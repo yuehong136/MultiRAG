@@ -9,6 +9,8 @@
   schedule: ["before 6am on monday"],
   prConcurrentLimit: 5,
   labels: ["dependencies"],
+  // 锁文件生成使用与 CI 相同的 uv 版本。
+  constraints: { uv: "0.13.10" },
   // pep621 manager 原生支持 uv.lock；改 pyproject 的 PR 会同步重锁
   lockFileMaintenance: {
     enabled: true,
