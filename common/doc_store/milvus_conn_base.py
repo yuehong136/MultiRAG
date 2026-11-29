@@ -28,6 +28,7 @@ from typing import Any
 from uuid import uuid4
 
 import numpy as np
+from pymilvus import MilvusClient
 from pymilvus.client.constants import DEFAULT_CONSISTENCY_LEVEL
 from pymilvus.client.types import ExceptionsMessage
 from pymilvus.exceptions import (
@@ -77,6 +78,11 @@ class MilvusConnectionBase(DocStoreConnection):
     def _get_connection(self, using: str | None = None):
         """Get the Milvus connection handler."""
         return connections._fetch_handler(using or self._using)
+
+    def _get_text_search_client(self) -> MilvusClient:
+        from common.doc_store.milvus_conn_pool import MILVUS_CONN
+
+        return MILVUS_CONN.get_client()
 
     def _create_connection(
         self,
@@ -841,6 +847,33 @@ class MilvusConnectionBase(DocStoreConnection):
 
         return {k: float(normalized[i]) for i, k in enumerate(keys)}
 
+    def _bm25_query_plan(
+        self,
+        expr: MatchTextExpr,
+        indexed_fields: dict[str, set[str]],
+    ) -> list[tuple[str, str, float, dict[str, Any]]]:
+        queries = []
+        selected_collections = set()
+        for field_expr in expr.fields:
+            field_name, boost = self._parse_field_weight(field_expr)
+            config = self.search_field_configs.get(field_name)
+            if not config:
+                continue
+            sparse_field = config["sparse_field"]
+            options = config.get("search_params", {"drop_ratio_search": 0.1})
+            for collection, fields in indexed_fields.items():
+                if sparse_field in fields:
+                    queries.append((collection, sparse_field, boost, options))
+                    selected_collections.add(collection)
+
+        # A legacy collection may have only the BM25 index generated from raw text.
+        # Select it by index availability, before seeing any search results.
+        legacy_options = self.search_field_configs.get("content_with_weight", {}).get("search_params", {"drop_ratio_search": 0.1})
+        for collection, fields in indexed_fields.items():
+            if collection not in selected_collections and "sparse_vector" in fields:
+                queries.append((collection, "sparse_vector", 1.0, legacy_options))
+        return queries
+
     def _execute_text_queries(
         self,
         collection_names: list[str],
@@ -850,98 +883,49 @@ class MilvusConnectionBase(DocStoreConnection):
         limit: int,
         offset: int,
     ) -> tuple[list[dict[str, Any]], dict[str, float], int]:
-        """Execute BM25 text search queries."""
+        """Execute BM25 queries against indexes available on each collection."""
         if not text_exprs:
             return [], {}, 0
 
-        conn = self._get_connection()
-        aggregated = {}
-        score_map = {}
+        client = self._get_text_search_client()
+        indexed_fields = {}
+        for collection in dict.fromkeys(collection_names):
+            indexes = (client.describe_index(collection, name) for name in client.list_indexes(collection))
+            indexed_fields[collection] = {index["field_name"] for index in indexes if index and index.get("metric_type") == "BM25" and index.get("state") == "Finished"}
+
+        output_fields = {collection: self._filter_collection_output_fields(client, collection, select_fields) for collection, fields in indexed_fields.items() if fields}
+        aggregated: dict[str, dict[str, Any]] = {}
+        score_map: dict[str, float] = {}
         total_hits = 0
         search_limit = max(limit + offset, 1)
 
         for expr in text_exprs:
-            expr_limit = expr.topn or search_limit
-            for field_expr in expr.fields:
-                field_name, boost = self._parse_field_weight(field_expr)
-                cfg = self.search_field_configs.get(field_name)
-                if not cfg:
-                    continue
+            for collection, sparse_field, weight, options in self._bm25_query_plan(expr, indexed_fields):
+                response = client.search(
+                    collection,
+                    data=[expr.raw_text],
+                    anns_field=sparse_field,
+                    search_params={**copy.deepcopy(options), "metric_type": "BM25"},
+                    limit=expr.topn or search_limit,
+                    filter=filter_expr,
+                    output_fields=output_fields[collection],
+                )
+                hits = response[0] if response else []
+                total_hits += len(hits)
+                for hit in hits:
+                    doc_id = str(hit.get("id", hit.get("pk", "")))
+                    if not doc_id:
+                        continue
+                    entry = aggregated.setdefault(doc_id, {"id": doc_id, "pk": doc_id})
+                    entity = {**(entry.get("entity") or {}), **(hit.get("entity") or {})}
+                    entry.update(hit)
+                    if entity:
+                        entry["entity"] = entity
+                    score_map[doc_id] = score_map.get(doc_id, 0.0) + weight * get_float(hit.get("distance", 0.0))
 
-                sparse_field = cfg["sparse_field"]
-                final_weight = boost
-                search_params = {"metric_type": "BM25", "params": copy.deepcopy(cfg.get("search_params", {"drop_ratio_search": 0.1}))}
-
-                for collection in collection_names:
-                    try:
-                        # Full-text schemas may legitimately omit some boosted
-                        # fields. Skip those explicitly; actual RPC failures must
-                        # reach the request error boundary instead of partial hits.
-                        schema = self._get_collection_schema_fields(conn, collection)
-                        if schema is not None and sparse_field not in schema:
-                            continue
-                        collection_select_fields = self._filter_collection_output_fields(conn, collection, select_fields)
-                        query_payload = expr.raw_text if hasattr(expr, "raw_text") else expr.matching_text
-                        res = conn.search(
-                            collection,
-                            data=[query_payload],
-                            anns_field=sparse_field,
-                            param=search_params,
-                            limit=expr_limit,
-                            expression=filter_expr if filter_expr else None,
-                            output_fields=collection_select_fields,
-                        )
-                    except Exception as e:
-                        self.logger.warning(f"BM25 search failed field={field_name}, collection={collection}: {e}")
-                        raise
-
-                    hits = res[0] if res else []
-                    total_hits += len(hits)
-                    for hit in hits:
-                        hit_dict = hit.to_dict()
-                        doc_id = str(hit_dict.get("id", hit_dict.get("pk", "")))
-                        if not doc_id:
-                            continue
-                        distance = get_float(hit_dict.get("distance", 0.0))
-                        entry = aggregated.setdefault(
-                            doc_id,
-                            {
-                                "hit": {"id": doc_id, "pk": doc_id},
-                                "entity": {},
-                                "distance": 0.0,
-                            },
-                        )
-                        entry["distance"] += final_weight * distance
-                        score_map[doc_id] = entry["distance"]
-
-                        entity = hit_dict.get("entity") or {}
-                        if entity:
-                            entry["entity"].update(entity)
-                        entry["hit"].update(hit_dict)
-
-        results = []
-        for doc_id, data in aggregated.items():
-            base_hit = data["hit"]
-            if isinstance(base_hit, dict):
-                hit = copy.deepcopy(base_hit)
-            else:
-                try:
-                    hit = base_hit.to_dict()
-                except Exception:
-                    hit = {"raw": str(base_hit)}
-            hit["distance"] = data["distance"]
-            hit["_score"] = data["distance"]
-            if data["entity"]:
-                if "entity" not in hit or not isinstance(hit["entity"], dict):
-                    hit["entity"] = {}
-                hit["entity"].update(data["entity"])
-            if "id" not in hit:
-                hit["id"] = doc_id
-            if "pk" not in hit:
-                hit["pk"] = doc_id
-            results.append(hit)
-
-        results.sort(key=lambda x: x.get("distance", 0.0), reverse=True)
+        for doc_id, hit in aggregated.items():
+            hit.update(distance=score_map[doc_id], _score=score_map[doc_id])
+        results = sorted(aggregated.values(), key=lambda hit: hit["distance"], reverse=True)
         return results, score_map, total_hits
 
     def _execute_dense_query(

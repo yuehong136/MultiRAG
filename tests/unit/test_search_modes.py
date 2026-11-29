@@ -226,11 +226,70 @@ def test_milvus_candidate_failure_is_not_empty_success(dense_only: bool) -> None
     store.logger = MagicMock()
     rpc = MagicMock()
     rpc.describe_collection.return_value = {"fields": [{"name": "sparse_vector"}]}
+    rpc.list_indexes.return_value = ["legacy_index"]
+    rpc.describe_index.return_value = {"field_name": "sparse_vector", "metric_type": "BM25", "state": "Finished"}
     rpc.search.side_effect = RuntimeError("candidate RPC failed")
     store._get_connection = lambda: rpc
+    store._get_text_search_client = lambda: rpc
     store.search_field_configs = {"content_ltks": {"sparse_field": "sparse_vector"}}
     with pytest.raises(RuntimeError, match="candidate RPC failed"):
         if dense_only:
             store._execute_dense_query(["scratch"], MatchDenseExpr("q_2_vec", [1.0, 0.0], "float", "cosine", 10), "doc_id == 'selected'", [], 10, 0)
         else:
             store._execute_text_queries(["scratch"], [MatchTextExpr(["content_ltks"], "keywords", 10)], "doc_id == 'selected'", [], 10, 0)
+
+
+def test_milvus_bm25_selects_legacy_index_per_collection() -> None:
+    from unittest.mock import Mock
+
+    from pymilvus import MilvusClient
+
+    from core.utils.milvus_conn import MilvusConnection
+
+    cls = next(cell.cell_contents for cell in MilvusConnection.__closure__ if isinstance(cell.cell_contents, type))
+    store = object.__new__(cls)
+    store.search_field_configs = {
+        "content_ltks": {"sparse_field": "content_ltks_sparse"},
+        "title_tks": {"sparse_field": "title_tks_sparse"},
+        "content_with_weight": {"sparse_field": "sparse_vector", "search_params": {"drop_ratio_search": 0.2}},
+    }
+    client = Mock(spec=MilvusClient)
+    store._get_text_search_client = lambda: client
+    indexes = {
+        "body_index": {"field_name": "content_ltks_sparse", "metric_type": "BM25", "state": "Finished"},
+        "title_index": {"field_name": "title_tks_sparse", "metric_type": "BM25", "state": "Finished"},
+        "legacy_index": {"field_name": "sparse_vector", "metric_type": "BM25", "state": "Finished"},
+        "building_index": {"field_name": "content_ltks_sparse", "metric_type": "BM25", "state": "InProgress"},
+        "dense_index": {"field_name": "vector", "metric_type": "COSINE", "state": "Finished"},
+    }
+    by_collection = {
+        "modern": ["body_index", "title_index", "legacy_index"],
+        "empty_result": ["body_index", "legacy_index"],
+        "legacy": ["building_index", "legacy_index"],
+        "without_bm25": ["dense_index"],
+    }
+    client.list_indexes.side_effect = by_collection.__getitem__
+    client.describe_index.side_effect = lambda _, name: indexes[name]
+    client.describe_collection.return_value = {"fields": [{"name": "pk"}, {"name": "doc_id"}]}
+    client.search.side_effect = [
+        [[{"pk": "modern", "distance": 3.0, "entity": {"doc_id": "doc-a"}}]],
+        [[]],
+        [[{"pk": "modern", "distance": 1.0, "entity": {"title": "title-a"}}]],
+        [[{"pk": "legacy", "distance": 4.0, "entity": {"doc_id": "doc-b"}}]],
+    ]
+    constraint = "kb_id in ['one', 'two'] && available_int == 1"
+    expression = MatchTextExpr(["content_ltks^2", "title_tks^3"], "parsed", 10, raw_text="raw terms")
+
+    rows, scores, total = store._execute_text_queries(list(by_collection), [expression], constraint, ["doc_id", "missing"], 5, 0)
+
+    calls = client.search.call_args_list
+    assert [(call.args[0], call.kwargs["anns_field"]) for call in calls] == [
+        ("modern", "content_ltks_sparse"),
+        ("empty_result", "content_ltks_sparse"),
+        ("modern", "title_tks_sparse"),
+        ("legacy", "sparse_vector"),
+    ]
+    assert all(call.kwargs["filter"] == constraint and call.kwargs["data"] == ["raw terms"] and call.kwargs["output_fields"] == ["doc_id"] for call in calls)
+    assert calls[-1].kwargs["search_params"] == {"metric_type": "BM25", "drop_ratio_search": 0.2}
+    assert scores == {"modern": 9.0, "legacy": 4.0} and total == 3
+    assert rows[0]["entity"] == {"doc_id": "doc-a", "title": "title-a"}

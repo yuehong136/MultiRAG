@@ -51,8 +51,11 @@ class FakeConnections:
         self.disconnect_calls.append(alias)
 
 
-def test_milvus_connection_pool_isolation_and_cache():
+def test_milvus_connection_pool_isolation_and_cache() -> None:
+    from unittest.mock import Mock
+
     fake_connections = FakeConnections()
+    sdk_client = Mock()
 
     utility_module = types.ModuleType("pymilvus.orm.utility")
 
@@ -72,6 +75,7 @@ def test_milvus_connection_pool_isolation_and_cache():
 
     pymilvus_module = types.ModuleType("pymilvus")
     pymilvus_module.orm = pymilvus_orm_module
+    pymilvus_module.MilvusClient = sdk_client
 
     common_settings_module = types.ModuleType("common.settings")
     common_settings_module.MILVUS = {
@@ -120,6 +124,8 @@ def test_milvus_connection_pool_isolation_and_cache():
     assert db_a_alias_1 != db_b_alias
     assert pool.get_conn() == default_alias
     assert len(fake_connections.connect_calls) == connect_calls_before_db + 2
+    assert pool.get_client() is pool.get_client()
+    sdk_client.assert_called_once_with(uri="http://fake-milvus:19530", user="root", password="Milvus", db_name="default")
 
 
 def _build_datav_app_module():

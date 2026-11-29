@@ -18,7 +18,10 @@ import logging
 import re
 import threading
 import time
+from contextlib import suppress
+from typing import Any
 
+from pymilvus import MilvusClient
 from pymilvus.orm import utility
 from pymilvus.orm.connections import connections
 
@@ -30,29 +33,22 @@ ATTEMPT_TIME = 2
 
 @singleton
 class MilvusConnectionPool:
-    def __init__(self):
+    def __init__(self) -> None:
         if hasattr(settings, "MILVUS"):
             self.MILVUS_CONFIG = settings.MILVUS
         else:
             self.MILVUS_CONFIG = settings.get_base_config("milvus", {"hosts": "http://localhost:19530", "db_name": "default"})
 
         uri = self.MILVUS_CONFIG.get("hosts", "http://localhost:19530")
-        user = self.MILVUS_CONFIG.get("username", "")
-        password = self.MILVUS_CONFIG.get("password", "")
-        db_name = self.MILVUS_CONFIG.get("db_name", "")
-        token = self.MILVUS_CONFIG.get("token", "")
-        timeout = self.MILVUS_CONFIG.get("timeout", None)
-        kwargs = self.MILVUS_CONFIG.get("kwargs", {})
-
-        self._using = None
-        self._uri = uri
+        self._using = ""
+        self._client: MilvusClient | None = None
         self._conn_lock = threading.RLock()
         self._db_aliases: dict[str, str] = {}
         self._default_alias = f"milvus_pool_{id(self)}"
 
         for _ in range(ATTEMPT_TIME):
             try:
-                self._using = self._create_connection(uri, user, password, db_name, token, timeout=timeout, alias=self._default_alias, **kwargs)
+                self._using = self._create_connection(self._default_alias)
                 version = utility.get_server_version(using=self._using)
                 self.is_self_hosted = bool(utility.get_server_type(using=self._using) == "milvus")
                 logging.info(f"Milvus {uri} connected, server version: {version}")
@@ -61,7 +57,7 @@ class MilvusConnectionPool:
                 logging.warning(f"{e!s}. Waiting Milvus {uri} to be healthy.")
                 time.sleep(5)
 
-        if self._using is None:
+        if not self._using:
             msg = f"Milvus {uri} is unhealthy in {ATTEMPT_TIME * 5}s."
             logging.error(msg)
             raise Exception(msg)
@@ -77,45 +73,34 @@ class MilvusConnectionPool:
             logging.error(msg)
             raise Exception(msg)
 
-    def _create_connection(
-        self,
-        uri: str,
-        user: str = "",
-        password: str = "",
-        db_name: str = "",
-        token: str = "",
-        timeout: float | None = None,
-        alias: str | None = None,
-        **kwargs,
-    ) -> str:
-        """Create a Milvus connection and return the connection alias."""
-        alias = alias or kwargs.pop("alias", None) or f"milvus_pool_{id(self)}"
-
-        # Build connection parameters
-        connect_kwargs = {
-            "alias": alias,
-            "uri": uri,
-        }
-
+    def _connection_options(self, db_name: str | None = None) -> dict[str, Any]:
+        config = self.MILVUS_CONFIG
+        user, password, token = config.get("username"), config.get("password"), config.get("token")
+        options: dict[str, Any] = {"uri": config.get("hosts", "http://localhost:19530")}
         if user and password:
-            connect_kwargs["user"] = user
-            connect_kwargs["password"] = password
+            options.update(user=user, password=password)
         elif token:
-            connect_kwargs["token"] = token
+            options["token"] = token
+        database = config.get("db_name")
+        if database:
+            options["db_name"] = database
+        if config.get("timeout") is not None:
+            options["timeout"] = config["timeout"]
+        options.update(config.get("kwargs", {}))
+        if db_name is not None:
+            options["db_name"] = db_name
+        return options
 
-        if db_name:
-            connect_kwargs["db_name"] = db_name
-
-        if timeout is not None:
-            connect_kwargs["timeout"] = timeout
-
-        # Add any additional kwargs
-        connect_kwargs.update(kwargs)
-
-        # Establish the connection
-        connections.connect(**connect_kwargs)
-
+    def _create_connection(self, alias: str, db_name: str | None = None) -> str:
+        connections.connect(**{**self._connection_options(db_name), "alias": alias})
         return alias
+
+    def get_client(self) -> MilvusClient:
+        """Reuse the public SDK client pinned to the configured default database."""
+        with self._conn_lock:
+            if self._client is None:
+                self._client = MilvusClient(**self._connection_options())
+            return self._client
 
     def get_conn(self) -> str:
         """Return the connection alias (using name)."""
@@ -147,27 +132,11 @@ class MilvusConnectionPool:
                         pass
                     self._db_aliases.pop(normalized_db_name, None)
 
-            uri = self.MILVUS_CONFIG.get("hosts", "http://localhost:19530")
-            user = self.MILVUS_CONFIG.get("username", "")
-            password = self.MILVUS_CONFIG.get("password", "")
-            token = self.MILVUS_CONFIG.get("token", "")
-            timeout = self.MILVUS_CONFIG.get("timeout", None)
-            kwargs = self.MILVUS_CONFIG.get("kwargs", {})
-
             db_name_hash = hashlib.md5(normalized_db_name.encode("utf-8")).hexdigest()[:8]
             db_name_clean = re.sub(r"[^a-zA-Z0-9_]", "_", normalized_db_name)
             alias = f"{self._default_alias}_db_{db_name_clean}_{db_name_hash}"
             try:
-                alias = self._create_connection(
-                    uri=uri,
-                    user=user,
-                    password=password,
-                    db_name=normalized_db_name,
-                    token=token,
-                    timeout=timeout,
-                    alias=alias,
-                    **kwargs,
-                )
+                alias = self._create_connection(alias, normalized_db_name)
                 utility.get_server_version(using=alias)
                 self._db_aliases[normalized_db_name] = alias
                 return alias
@@ -197,18 +166,14 @@ class MilvusConnectionPool:
                     pass
             self._db_aliases.clear()
 
-            uri = self.MILVUS_CONFIG.get("hosts", "http://localhost:19530")
-            user = self.MILVUS_CONFIG.get("username", "")
-            password = self.MILVUS_CONFIG.get("password", "")
-            db_name = self.MILVUS_CONFIG.get("db_name", "")
-            token = self.MILVUS_CONFIG.get("token", "")
-            timeout = self.MILVUS_CONFIG.get("timeout", None)
-            kwargs = self.MILVUS_CONFIG.get("kwargs", {})
-
-            self._using = self._create_connection(uri, user, password, db_name, token, timeout=timeout, alias=self._default_alias, **kwargs)
+            self._using = self._create_connection(self._default_alias)
             return self._using
 
-    def __del__(self):
+    def __del__(self) -> None:
+        client = getattr(self, "_client", None)
+        if client is not None:
+            with suppress(Exception):
+                client.close()
         aliases = set()
         if hasattr(self, "_using") and self._using:
             aliases.add(self._using)
