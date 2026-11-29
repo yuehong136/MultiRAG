@@ -46,7 +46,9 @@
 不把它们作为远程服务端运行所需依赖。
 知识库、记忆、图谱、历史恢复和升级探针使用公开的 MilvusClient。升级 SDK 时用探针对照既有行和 schema 回执，并回归真实检索与写入。
 
-同一集合的分块修改、反馈加减分和删除通过应用数据库协调。PostgreSQL 的事务级 advisory lock 覆盖强一致读取、计算和写入回执。已验证的 3.x 组合对声明字段使用 `partial_update`，旧组合在同一把锁内合并整行。通过其他工具直接写入 Milvus 的程序需要自行协调。[Milvus upsert 语义](https://milvus.io/docs/upsert-entities.md)
+分块字段修改和反馈加减分通过应用数据库协调。在 PostgreSQL 上，过滤条件明确指定一个物理主键时，先取集合共享锁，再取该分块的排他锁，直到强一致读取、计算和 Milvus 写入确认完成。同一集合的不同分块可以并行。按文档或多个主键更新、整行替换入口、删除及历史恢复的写入步骤继续使用集合排他锁。共享锁沿用原有的集合锁键，可与仍持有旧集合排他锁的 worker 协作。其他应用数据库保留集合级互斥。[PostgreSQL 事务级 advisory lock](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)
+
+Milvus 的同实体并发 upsert 缺少跨请求原子性。反馈加减分和标签去重都依赖旧值，因此锁要覆盖读取和写回。已验证的 3.x 组合对声明字段使用 `partial_update`，旧组合在相同锁范围内合并整行。经其他工具直接写 Milvus 的进程需要使用相同的协调协议。[Milvus upsert 语义](https://milvus.io/docs/upsert-entities.md)
 
 镜像版本与服务器返回串分别留存。本次官方 3.0.6 镜像返回
 `3.0-20261110-63100f8f5b4`，不能只用完整字符串的严格语义版本解析决定能力。

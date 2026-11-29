@@ -111,11 +111,29 @@ def chunk_list_value(field: str, value: Any) -> list[Any]:
     raise ValueError(f"Expected a list for chunk field {field}")
 
 
+def _milvus_filter_field(name: str) -> str:
+    return "pk" if name in {"id", "_id"} else name
+
+
+def _single_chunk_key(condition: dict[str, Any], primary_field: dict[str, Any]) -> str | int | None:
+    """Narrow the lock only when the actual filter pins the schema's primary key."""
+    for name, value in condition.items():
+        if _milvus_filter_field(name) != primary_field.get("name"):
+            continue
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        if primary_field.get("type") == DataType.VARCHAR and isinstance(value, str):
+            return value
+        if primary_field.get("type") == DataType.INT64 and type(value) is int:
+            return value
+    return None
+
+
 def build_milvus_update_filter(condition: dict[str, Any]) -> str:
     """Retain every mutation constraint, rejecting unsupported expressions."""
     parts = []
     for name, value in condition.items():
-        name = "pk" if name in {"id", "_id"} else name
+        name = _milvus_filter_field(name)
         if name in {"exists", "must_not"} or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError(f"Unsupported Milvus update condition: {name}")
         values = value if isinstance(value, list) else [value]
@@ -502,26 +520,33 @@ class MilvusConnection(MilvusConnectionBase):
 
     @staticmethod
     @contextmanager
-    def chunk_write_lock(collection_name: str) -> Iterator[None]:
-        """Coordinate filtered writes across API processes and workers sharing this SQL database.
-
-        A document filter can overlap a single-PK feedback request. Use the physical
-        collection as their common lock, held from the Strong read through the write.
-        """
+    def chunk_write_lock(collection_name: str, chunk_id: str | int | None = None) -> Iterator[None]:
+        """Hold the collection lock (shared for point writes) through the Milvus acknowledgement."""
         from sqlalchemy import text
 
         from api.db.db_models import DatabaseLock, SessionLocal
 
         digest = hashlib.sha256(("milvus:chunk-write:" + collection_name).encode()).digest()
         with SessionLocal() as session:
-            if session.get_bind().dialect.name == "postgresql":
-                key = int.from_bytes(digest[:8], signed=True)
-                with session.begin():
-                    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-                    yield
-            else:
+            if session.get_bind().dialect.name != "postgresql":
                 with DatabaseLock.create(session, digest.hex()):
                     yield
+                return
+
+            # Preserve the existing bigint key so older workers and range writes
+            # still exclude point writes. PostgreSQL's two-int key space is separate.
+            collection_key = int.from_bytes(digest[:8], signed=True)
+            with session.begin():
+                if chunk_id is None:
+                    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": collection_key})
+                else:
+                    session.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": collection_key})
+                    row_digest = hashlib.sha256(json.dumps([collection_name, chunk_id]).encode()).digest()
+                    session.execute(
+                        text("SELECT pg_advisory_xact_lock(:hi, :lo)"),
+                        {"hi": int.from_bytes(row_digest[:4], signed=True), "lo": int.from_bytes(row_digest[4:8], signed=True)},
+                    )
+                yield
 
     def insert(self, documents: list[dict] | dict | str, index_name: str | list[str] | dict | list[dict], dataset_id: str | None = None) -> list[str]:
         """
@@ -738,7 +763,7 @@ class MilvusConnection(MilvusConnectionBase):
 
     def update(self, condition: dict, new_value: dict, index_name: str | list[str], dataset_id: str) -> bool:
         """
-        Apply a scoped patch while holding the collection write lock.
+        Apply a scoped patch under a point or collection write lock.
         Use a partial upsert for supported fields and a complete row for legacy schemas.
         """
         if isinstance(index_name, list):
@@ -772,7 +797,8 @@ class MilvusConnection(MilvusConnectionBase):
             list_filters = {key: (value if isinstance(value, list) else [value]) for key, value in condition.items() if key in {"tag_kwd", "source_id"}}
             if any(not isinstance(item, str) for values in list_filters.values() for item in values):
                 return False
-            filter_expr = build_milvus_update_filter({key: value for key, value in condition.items() if key not in list_filters})
+            scalar_filters = {key: value for key, value in condition.items() if key not in list_filters}
+            filter_expr = build_milvus_update_filter(scalar_filters)
         except ValueError as e:
             self.logger.error(str(e))
             return False
@@ -804,7 +830,8 @@ class MilvusConnection(MilvusConnectionBase):
                 if schema_fields.get(field, {}).get("type") == DataType.ARRAY:
                     values = list_filters.pop(field)
                     filter_expr += f" && ARRAY_CONTAINS_ANY({field}, {json.dumps(values, ensure_ascii=False)})"
-            primary = self._extract_primary_field(schema)["name"]
+            primary_field = self._extract_primary_field(schema)
+            primary = primary_field["name"]
             changed = set(doc) | set(remove_fields) | set(remove_elements) | set(add_operations)
             if {primary, "id", "pk"} & changed:
                 return False
@@ -813,7 +840,7 @@ class MilvusConnection(MilvusConnectionBase):
             projection = {primary, *remove_fields, *remove_elements, *add_operations, *list_filters}
             if enabling:
                 projection.update(name for name in ("id", "mom_id") if name in schema_fields or schema.get("enable_dynamic_field"))
-            with self.chunk_write_lock(collection_name):
+            with self.chunk_write_lock(collection_name, _single_chunk_key(scalar_filters, primary_field)):
                 fields = sorted(projection) if partial else ["*"]
                 if list_filters:
                     results = []
@@ -913,7 +940,7 @@ class MilvusConnection(MilvusConnectionBase):
             filter_expr = build_milvus_update_filter(condition)
 
             partial = supports_verified_milvus_3(conn) and PAGERANK_FLD in schema_fields
-            with self.chunk_write_lock(collection_name):
+            with self.chunk_write_lock(collection_name, _single_chunk_key(condition, primary_field)):
                 rows = conn.query(collection_name, filter_expr, output_fields=[primary_name, PAGERANK_FLD] if partial else ["*"], consistency_level="Strong")
                 if not rows:
                     return False

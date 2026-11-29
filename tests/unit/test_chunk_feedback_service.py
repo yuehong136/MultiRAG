@@ -185,7 +185,7 @@ def test_milvus_adjust_uses_primary_key_kb_filter_and_upserts_clamped_weight() -
 
     fake = FakeMilvusClient()
     conn.get_client = lambda: fake
-    conn.chunk_write_lock = lambda name: nullcontext()
+    conn.chunk_write_lock = lambda name, chunk_id=None: nullcontext()
     fake.get_server_version = lambda **kw: "2.6.0"
 
     assert conn.adjust_chunk_pagerank_fea("c1", "idx", "kb-1", 5, 0, 100)

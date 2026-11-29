@@ -9,6 +9,25 @@ from common.doc_store.doc_store_base import OrderByExpr
 from common.doc_store.milvus_conn_base import MilvusConnectionBase
 
 
+@pytest.mark.parametrize(
+    ("condition", "primary", "field_type", "expected"),
+    [
+        ({"kb_id": "kb", "id": "a"}, "pk", DataType.VARCHAR, "a"),
+        ({"_id": ["a"]}, "pk", DataType.VARCHAR, "a"),
+        ({"pk": 0}, "pk", DataType.INT64, 0),
+        ({"chunk_key": 12}, "chunk_key", DataType.INT64, 12),
+        ({"doc_id": "a"}, "pk", DataType.VARCHAR, None),
+        ({"pk": ["a", "b"]}, "pk", DataType.VARCHAR, None),
+        ({"pk": "12"}, "pk", DataType.INT64, None),
+        ({"pk": True}, "pk", DataType.INT64, None),
+        # The filter translates id to pk even on schemas with a different primary field.
+        ({"id": "a"}, "id", DataType.VARCHAR, None),
+    ],
+)
+def test_chunk_lock_requires_one_typed_physical_primary_key(condition: dict[str, Any], primary: str, field_type: DataType, expected: str | int | None) -> None:
+    assert milvus_conn_module._single_chunk_key(condition, {"name": primary, "type": field_type}) == expected
+
+
 class _DummyMilvusStore(MilvusConnectionBase):
     def create_idx(self, *args: Any, **kwargs: Any) -> bool:
         raise NotImplementedError

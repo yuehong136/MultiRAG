@@ -1,9 +1,11 @@
 """Safe replacement against an owned real Milvus schema, with independent reads."""
 
 import copy
+import hashlib
 import json
 import logging
 import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -15,6 +17,7 @@ import numpy as np
 import pytest
 from pymilvus import DataType, Function, FunctionType, MilvusClient
 from pymilvus.client.search_result import Hit
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
@@ -368,7 +371,8 @@ def test_delete_retains_empty_zero_and_dataset_constraints(mutation_row: dict[st
     assert env["reader"].query(collection, filter='pk == "owned-chunk"', output_fields=["pk"], consistency_level="Strong") == []
 
 
-def test_concurrent_feedback_and_document_patches_preserve_all_fields(mutation_row: dict[str, Any]) -> None:
+@pytest.mark.parametrize("patch_field", ["id", "doc_id"])
+def test_concurrent_feedback_and_patches_preserve_all_fields(mutation_row: dict[str, Any], patch_field: str) -> None:
     env = mutation_row
     original = {**env["source"], "pagerank_fea": 10}
     assert env["reader"].upsert(env["collection"], [original])["upsert_count"] == 1
@@ -383,7 +387,7 @@ def test_concurrent_feedback_and_document_patches_preserve_all_fields(mutation_r
         store = second if i % 2 else env["store"]
         if i < 4:
             return store.adjust_chunk_pagerank_fea(original["pk"], env["collection"], original["kb_id"], 1)
-        return store.update({"doc_id": original["doc_id"]}, {"add": {"important_kwd": f"tag-{i}"}}, env["collection"], original["kb_id"])
+        return store.update({patch_field: original[patch_field]}, {"add": {"important_kwd": f"tag-{i}"}}, env["collection"], original["kb_id"])
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert all(pool.map(mutate, range(8)))
@@ -391,6 +395,53 @@ def test_concurrent_feedback_and_document_patches_preserve_all_fields(mutation_r
     assert after.pop("pagerank_fea") == 14
     assert sorted(after.pop("important_kwd")) == ["original", "tag-4", "tag-5", "tag-6", "tag-7"]
     assert after == {key: value for key, value in before.items() if key not in {"pagerank_fea", "important_kwd"}}
+
+
+def test_distinct_chunk_progress_and_previous_worker_lock(mutation_row: dict[str, Any], pg_scratch_engine: Engine, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    env = mutation_row
+    store, reader, collection = env["store"], env["reader"], env["collection"]
+    source = env["source"]
+    other_row = {**source, "pk": "parallel", "id": "parallel", "pagerank_fea": 10}
+    request.addfinalizer(lambda: reader.delete(collection, ids=[other_row["pk"]]))
+    assert reader.upsert(collection, [other_row])["upsert_count"] == 1
+    second = copy.copy(store)
+    second.get_client = lambda: reader
+
+    entered, resume = threading.Event(), threading.Event()
+    writer = store.get_client()
+    original_upsert = writer.upsert
+
+    def paused_upsert(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert resume.wait(30)
+        return original_upsert(*args, **kwargs)
+
+    monkeypatch.setattr(writer, "upsert", paused_upsert)
+    # Use the previous worker's SQL and key derivation independently of the new adapter.
+    legacy_key = int.from_bytes(hashlib.sha256(("milvus:chunk-write:" + collection).encode()).digest()[:8], signed=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            with pg_scratch_engine.begin() as previous_worker:
+                previous_worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": legacy_key})
+                first = pool.submit(store.update, {"_id": [source["pk"]]}, {"img_id": "new-image"}, collection, source["kb_id"])
+                blocked_by_me = text("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+                deadline = time.monotonic() + 10
+                while not previous_worker.scalar(blocked_by_me):
+                    assert time.monotonic() < deadline, "The point writer never waited on the previous worker's lock"
+                    time.sleep(0.02)
+
+            assert entered.wait(10)
+            with pg_scratch_engine.begin() as previous_worker:
+                assert previous_worker.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": legacy_key}) is False
+            # The first writer is between its Strong read and upsert. Another PK
+            # in the very same document must be able to finish during that interval.
+            assert pool.submit(second.adjust_chunk_pagerank_fea, other_row["pk"], collection, source["kb_id"], 1).result(timeout=10)
+            assert reader.get(collection, ids=[other_row["pk"]], output_fields=["pagerank_fea"], consistency_level="Strong")[0]["pagerank_fea"] == 11
+        finally:
+            resume.set()
+        assert first.result(timeout=10)
+
+    assert _read_row(env) == {**env["before"], "img_id": "new-image"}
 
 
 def test_element_patches_decode_old_lists_and_preserve_dataset_scope(mutation_row: dict[str, Any]) -> None:

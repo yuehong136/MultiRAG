@@ -134,9 +134,26 @@ def row_store() -> tuple[Any, _RowStore]:
     store.logger = logging.getLogger("test.milvus.safe_mutations")
     rpc = _RowStore(_source_row())
     store.get_client = lambda: rpc
-    store.chunk_write_lock = lambda name: nullcontext()
+    store.chunk_write_lock = lambda name, chunk_id=None: nullcontext()
     rpc.get_server_version = lambda **kwargs: "2.6.0"
     return store, rpc
+
+
+def test_non_postgres_point_writes_share_the_collection_lock(row_store: tuple[Any, _RowStore], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db import db_models
+
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "mysql"
+    monkeypatch.setattr(db_models, "SessionLocal", lambda: nullcontext(session))
+    create_lock = Mock(return_value=nullcontext())
+    monkeypatch.setattr(db_models.DatabaseLock, "create", create_lock)
+    lock = type(row_store[0]).chunk_write_lock
+    for key in (None, "chunk-a", "chunk-b"):
+        with lock("scratch", key):
+            pass
+    assert create_lock.call_count == 3
+    assert all(call == create_lock.call_args for call in create_lock.call_args_list)
+    session.execute.assert_not_called()
 
 
 @pytest.mark.parametrize("stage", ["index", "load"])
