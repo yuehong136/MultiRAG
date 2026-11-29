@@ -1,7 +1,8 @@
 from typing import Any
 
 from fastapi.params import Depends
-from pymilvus import CollectionSchema, DataType
+from pymilvus import CollectionSchema, DataType, MilvusClient
+from pymilvus.milvus_client.index import IndexParams
 from sqlalchemy.orm import Session
 
 from api.apps import manager
@@ -16,24 +17,22 @@ from common.misc_utils import thread_pool_exec
 class TextEmbeddingService:
     COLLECTION_NAME = "semantic_layer_elements"
 
-    def __init__(self, db: Session, user: Any):
+    def __init__(self, db: Session, user: Any) -> None:
         self.db = db
         self.user = user
-        self.vector_database = settings.docStoreConn
+        self.vector_database: MilvusClient = settings.docStoreConn.get_client()
 
     async def save_semantic_text_to_embedding(self, semantic_data: SemanticTextData):
         """将单条文本转为向量并保存到数据库"""
         await self.save_semantic_texts_to_embedding_batch([semantic_data])
 
-    async def save_semantic_texts_to_embedding_batch(self, semantic_data_list: list[SemanticTextData]):
+    async def save_semantic_texts_to_embedding_batch(self, semantic_data_list: list[SemanticTextData]) -> None:
         """批量将多个文本转为向量并保存到数据库"""
         if not semantic_data_list:
             return
 
         # 确保集合存在
         embedding_model_name = semantic_data_list[0].embedding_model
-        if not self.vector_database.has_collection(collection_name=self.COLLECTION_NAME):
-            await self._create_collection(embedding_model=embedding_model_name)
 
         # 批量生成嵌入向量
         texts = [item.text for item in semantic_data_list]
@@ -42,6 +41,10 @@ class TextEmbeddingService:
 
         # 使用asyncio.to_thread将同步encode方法转为异步
         vectors, _ = await thread_pool_exec(embedding_model.encode, texts)
+
+        if not await thread_pool_exec(self.vector_database.has_collection, self.COLLECTION_NAME):
+            schema = self._create_schema(len(vectors[0]))
+            await thread_pool_exec(self.vector_database.create_collection, self.COLLECTION_NAME, schema=schema, index_params=self._create_index())
 
         # 组装批量插入数据
         batch_data = []
@@ -103,52 +106,23 @@ class TextEmbeddingService:
         # 使用asyncio.to_thread将同步encode方法转为异步
         query_vector, _ = await thread_pool_exec(embedding_model_instance.encode, [query_text])
 
-        # 构建过滤条件
-        filter_conditions = []
-
-        # 添加元素类型过滤条件
-        if element_types and len(element_types) > 0:
-            element_type_values = [f"'{et.value}'" for et in element_types]
-            element_type_condition = f"element_type in [{', '.join(element_type_values)}]"
-            filter_conditions.append(element_type_condition)
-
-        # 添加主题域ID过滤条件
-        if theme_domain_ids and len(theme_domain_ids) > 0:
-            theme_domain_values = [f"'{tid}'" for tid in theme_domain_ids]
-            theme_domain_condition = f"theme_domain_id in [{', '.join(theme_domain_values)}]"
-            filter_conditions.append(theme_domain_condition)
-
-        # 添加数据集ID过滤条件
-        if dataset_ids and len(dataset_ids) > 0:
-            dataset_values = [f"'{did}'" for did in dataset_ids]
-            dataset_condition = f"dataset_id in [{', '.join(dataset_values)}]"
-            filter_conditions.append(dataset_condition)
-
-        # 添加模型ID过滤条件
-        if model_ids and len(model_ids) > 0:
-            model_values = [f"'{mid}'" for mid in model_ids]
-            model_condition = f"model_id in [{', '.join(model_values)}]"
-            filter_conditions.append(model_condition)
-
-        # 组合所有过滤条件
-        filter_expr = " and ".join(filter_conditions) if filter_conditions else ""
-
-        # 执行向量搜索
-        search_params = {
-            "metric_type": "COSINE",  # 使用余弦相似度
-            "params": {"nprobe": 16},  # 搜索参数，可根据性能需求调整
+        filters = {
+            "element_type": [kind.value for kind in element_types or []],
+            "theme_domain_id": theme_domain_ids,
+            "dataset_id": dataset_ids,
+            "model_id": model_ids,
         }
-
-        # 使用asyncio.to_thread将search_by_milvus方法转为异步
+        params = {field: values for field, values in filters.items() if values}
         results = await thread_pool_exec(
-            self.vector_database.search_by_milvus,
+            self.vector_database.search,
             collection_name=self.COLLECTION_NAME,
             data=[query_vector[0]],
             anns_field="vector",
-            filter=filter_expr if filter_expr else None,
+            filter=" and ".join(f"{field} in {{{field}}}" for field in params),
+            filter_params=params,
             output_fields=["element_type", "original_id", "element_id", "original_text", "model_id", "dataset_id", "theme_domain_id"],
             limit=top_k,
-            search_params=search_params,
+            search_params={"metric_type": "COSINE", "nprobe": 16},
         )
 
         # 处理搜索结果
@@ -171,7 +145,7 @@ class TextEmbeddingService:
 
         return processed_results
 
-    async def delete_by_owner_type_and_id(self, owner_type: OwnerType, original_id: str):
+    async def delete_by_owner_type_and_id(self, owner_type: OwnerType, original_id: str) -> dict | list:
         """删除指定类型和ID相关的数据
 
         Args:
@@ -192,11 +166,11 @@ class TextEmbeddingService:
 
         field_name = field_mapping[owner_type]
         # 使用asyncio.to_thread将delete方法转为异步
-        result = await thread_pool_exec(self.vector_database.delete, collection_name=self.COLLECTION_NAME, filter=f"{field_name} == '{original_id}'")
+        result = await thread_pool_exec(self.vector_database.delete, collection_name=self.COLLECTION_NAME, filter=f"{field_name} == {{value}}", filter_params={"value": original_id})
 
         return result
 
-    async def delete_by_element_type_and_id(self, element_type: SemanticElementType, original_id: str):
+    async def delete_by_element_type_and_id(self, element_type: SemanticElementType, original_id: str) -> dict | list:
         """删除指定元素类型和ID的向量数据
 
         Args:
@@ -218,33 +192,11 @@ class TextEmbeddingService:
         element_id = f"{element_type.value}_{original_id}"
 
         # 使用asyncio.to_thread将delete方法转为异步
-        result = await thread_pool_exec(self.vector_database.delete, collection_name=self.COLLECTION_NAME, filter=f"element_id == '{element_id}'")
+        result = await thread_pool_exec(self.vector_database.delete, collection_name=self.COLLECTION_NAME, filter="element_id == {value}", filter_params={"value": element_id})
 
         return result
 
-    async def _get_embedding_model_dim(self, embedding_model: str) -> int:
-        """获取嵌入模型的向量维度"""
-        embedding_model_config = get_model_config_by_type_and_name(self.db, self.user.id, "embedding", embedding_model)
-        embedding_model_instance = LLMBundle(self.db, self.user.id, embedding_model_config)
-        # 使用asyncio.to_thread将encode方法转为异步
-        sample_vec, _ = await thread_pool_exec(embedding_model_instance.encode, ["测试"])
-        vector_dim = len(sample_vec[0])
-        return vector_dim
-
-    async def _create_collection(self, embedding_model: str):
-        """创建Milvus集合
-
-        Args:
-            embedding_model (str): 嵌入模型的名称，用于确定向量维度
-        """
-        schema = await self._create_schema(embedding_model)
-        index_params = self._create_index()
-        dimension = await self._get_embedding_model_dim(embedding_model)
-
-        # 使用asyncio.to_thread将create_collection方法转为异步
-        await thread_pool_exec(self.vector_database.create_collection, collection_name=self.COLLECTION_NAME, dimension=dimension, schema=schema, index_params=index_params)
-
-    async def _create_schema(self, embedding_model: str) -> CollectionSchema:
+    def _create_schema(self, dimension: int) -> CollectionSchema:
         """创建集合的schema定义"""
         schema = self.vector_database.create_schema(enable_dynamic_field=True)
         schema.add_field(
@@ -292,13 +244,13 @@ class TextEmbeddingService:
             nullable=True,
             max_length=256,
         )
-        schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=await self._get_embedding_model_dim(embedding_model))
+        schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=dimension)
         return schema
 
-    def _create_index(self):
+    def _create_index(self) -> IndexParams:
         """创建集合的索引参数"""
         index_params = self.vector_database.prepare_index_params()
-        index_params.add_index(field_name="vector", metric_type="COSINE", index_type="IVF_FLAT", index_name="vector_index", param={"nlist": 1024})
+        index_params.add_index(field_name="vector", metric_type="COSINE", index_type="IVF_FLAT", index_name="vector_index", nlist=1024)
         index_params.add_index(field_name="element_type", index_type="BITMAP", index_name="element_type_index")
         index_params.add_index(field_name="original_id", index_type="INVERTED", index_name="original_id_index")
         index_params.add_index(field_name="element_id", index_type="INVERTED", index_name="element_id_index")

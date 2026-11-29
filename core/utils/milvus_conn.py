@@ -28,14 +28,11 @@ from functools import cmp_to_key
 from pathlib import Path
 from typing import Any
 
-from pymilvus import Collection, Function
-from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
-from pymilvus.client.constants import DEFAULT_CONSISTENCY_LEVEL
-from pymilvus.client.types import FunctionType, IndexState, LoadState, OmitZeroDict
+from pymilvus import AnnSearchRequest, Collection, CollectionSchema, DataType, FieldSchema, Function, FunctionType, MilvusClient
+from pymilvus.client.abstract import BaseRanker
+from pymilvus.client.types import IndexState, LoadState
 from pymilvus.milvus_client.index import IndexParam, IndexParams
 from pymilvus.orm import utility
-from pymilvus.orm.collection import CollectionSchema, FieldSchema
-from pymilvus.orm.types import DataType
 
 from common import settings
 from common.constants import PAGERANK_FLD, TAG_FLD
@@ -408,60 +405,51 @@ class MilvusConnection(MilvusConnectionBase):
         if not has_retrieval:
             # Query-only mode without vector search
             native_order_complete = False
-            for index_name in index_names:
-                collection_name = index_name
-                native_query_attempt = False
-                try:
-                    conn = self._get_connection()
-                    if not conn.has_collection(collection_name):
-                        continue
+            conn = self.get_client()
+            for collection_name in index_names:
+                if not conn.has_collection(collection_name):
+                    continue
 
-                    output_fields = self._filter_collection_output_fields(conn, collection_name, query_select_fields)
-                    native_page = (
-                        len(index_names) == 1
-                        and not agg_fields
-                        and not any("(" in field for field in select_fields)
-                        and type(offset) is int
-                        and type(limit) is int
-                        and offset >= 0
-                        and limit > 0
-                        and offset + limit <= 16384
-                    )
-                    native_query_attempt = native_page and bool(order_by and order_by.fields)
-                    native_order_by = self._build_native_query_order_by(conn, collection_name, order_by) if native_page else None
-                    native_query_attempt = bool(native_order_by)
-                    query_kwargs = {"consistency_level": "Strong"}
-                    query_limit = 10000
-                    # Multi-collection, aggregation and incomparable logical fields
-                    # retain the existing bounded read and application-side merge.
-                    if native_order_by:
-                        query_kwargs["order_by"] = native_order_by
-                        query_kwargs["offset"] = offset
-                        query_limit = limit
-                        counts = conn.query(collection_name, filter_expr, output_fields=["count(*)"], consistency_level="Strong")
-                        total_hits_count = int(counts[0]["count(*)"])
-                        native_order_complete = True
-                    results = conn.query(
-                        collection_name,
-                        filter_expr,
-                        output_fields=output_fields,
-                        limit=query_limit,
-                        **query_kwargs,
-                    )
+                output_fields = self._filter_collection_output_fields(conn, collection_name, query_select_fields)
+                native_page = (
+                    len(index_names) == 1
+                    and not agg_fields
+                    and not any("(" in field for field in select_fields)
+                    and type(offset) is int
+                    and type(limit) is int
+                    and offset >= 0
+                    and limit > 0
+                    and offset + limit <= 16384
+                )
+                native_order_by = self._build_native_query_order_by(conn, collection_name, order_by) if native_page else None
+                query_kwargs = {"consistency_level": "Strong"}
+                query_limit = 10000
+                # Multi-collection, aggregation and incomparable logical fields
+                # retain the existing bounded read and application-side merge.
+                if native_order_by:
+                    query_kwargs["order_by"] = native_order_by
+                    query_kwargs["offset"] = offset
+                    query_limit = limit
+                    counts = conn.query(collection_name, filter_expr, output_fields=["count(*)"], consistency_level="Strong")
+                    total_hits_count = int(counts[0]["count(*)"])
+                    native_order_complete = True
+                results = conn.query(
+                    collection_name,
+                    filter_expr,
+                    output_fields=output_fields,
+                    limit=query_limit,
+                    **query_kwargs,
+                )
 
-                    if results:
-                        if rank_boost and PAGERANK_FLD in select_fields:
-                            for result in results:
-                                pagerank = get_float(result.get(PAGERANK_FLD, 0))
-                                result["SCORE"] = pagerank * rank_boost.get(PAGERANK_FLD, 1.0)
+                if results:
+                    if rank_boost and PAGERANK_FLD in select_fields:
+                        for result in results:
+                            pagerank = get_float(result.get(PAGERANK_FLD, 0))
+                            result["SCORE"] = pagerank * rank_boost.get(PAGERANK_FLD, 1.0)
 
-                        all_results.extend(results)
-                        if not native_order_complete:
-                            total_hits_count += len(results)
-                except Exception as e:
-                    if native_query_attempt:
-                        raise
-                    self.logger.warning(f"Query collection {collection_name} failed: {e!s}")
+                    all_results.extend(results)
+                    if not native_order_complete:
+                        total_hits_count += len(results)
 
             if all_results:
                 if order_by and order_by.fields:
@@ -535,7 +523,10 @@ class MilvusConnection(MilvusConnectionBase):
             if not conn.has_collection(collection_name):
                 return None
 
-            filter_expr = f"pk == '{doc_id}'"
+            condition: dict[str, Any] = {"pk": doc_id}
+            if dataset_ids:
+                condition["kb_id"] = dataset_ids
+            filter_expr = build_milvus_update_filter(condition)
             results = conn.query(collection_name, filter_expr, output_fields=["*"], consistency_level="Strong")
 
             if results and len(results) > 0:
@@ -706,7 +697,7 @@ class MilvusConnection(MilvusConnectionBase):
         conn = self._get_connection()
         if not conn.has_collection(index_name):
             return []
-        iterator = Collection(index_name, using=self._using).query_iterator(expr=expression, output_fields=["*"], batch_size=512, consistency_level="Strong", timeout=60)
+        iterator = self.get_client().query_iterator(index_name, filter=expression, output_fields=["*"], batch_size=512, consistency_level="Strong", timeout=60)
         try:
             rows: list[dict[str, Any]] = []
             while batch := iterator.next():
@@ -786,6 +777,12 @@ class MilvusConnection(MilvusConnectionBase):
         doc.pop("id", None)
 
         try:
+            if not condition or any(value == [] for value in condition.values()):
+                return False
+            if dataset_id:
+                condition = {**condition, "kb_id": condition.get("kb_id", dataset_id)}
+                if condition["kb_id"] != dataset_id:
+                    return False
             filter_expr = build_milvus_update_filter(condition)
         except ValueError as e:
             self.logger.error(str(e))
@@ -960,50 +957,20 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
             return 0
 
-        conn = self._get_connection()
-
-        if not conn.has_collection(collection_name):
-            self.logger.warning(f"Collection {collection_name} does not exist")
-            return 0
-
-        # Mirror ES behaviour: inject kb_id from dataset_id into the condition so that
-        # the delete is always scoped to the correct knowledge base.
         condition = dict(condition)
-        if dataset_id and "kb_id" not in condition:
+        if dataset_id:
+            if "kb_id" in condition and condition["kb_id"] != dataset_id:
+                return 0
             condition["kb_id"] = dataset_id
-
-        # Build filter expression - combine id filter with other conditions
-        filter_parts = []
-
-        # Handle chunk IDs if present
-        chunk_ids = condition.get("id") or condition.get("pk")
-        if chunk_ids:
-            if not isinstance(chunk_ids, list):
-                chunk_ids = [chunk_ids]
-            if chunk_ids:
-                id_strs = [f"'{id}'" for id in chunk_ids]
-                filter_parts.append(f"pk in [{','.join(id_strs)}]")
-
-        # Add all other conditions
-        for k, v in condition.items():
-            if k in ("pk", "id") or not v:
-                continue
-            if isinstance(v, list):
-                filter_parts.append(build_milvus_filter_clause(k, v))
-            elif isinstance(v, str):
-                filter_parts.append(build_milvus_filter_clause(k, v))
-            elif isinstance(v, (int, float)):
-                filter_parts.append(build_milvus_filter_clause(k, v))
-
-        filter_expr = " && ".join(filter_parts) if filter_parts else ""
-
-        if not filter_expr:
-            self.logger.error("Delete operation requires valid conditions")
+        if not condition or any(value == [] for value in condition.values()):
             return 0
-
         try:
-            res = conn.delete(collection_name, expression=filter_expr)
-            return res.delete_count
+            expression = build_milvus_update_filter(condition)
+            client = self.get_client()
+            if not client.has_collection(collection_name):
+                return 0
+            result = client.delete(collection_name, filter=expression, consistency_level="Strong")
+            return len(result) if isinstance(result, list) else result["delete_count"]
         except Exception as e:
             self.logger.error(f"Delete from {collection_name} failed: {e!s}")
             return 0
@@ -1125,152 +1092,35 @@ class MilvusConnection(MilvusConnectionBase):
         timeout: float | None = None,
         schema: CollectionSchema | None = None,
         index_params: IndexParams | None = None,
-        **kwargs,
-    ):
-        """Create a Milvus collection with specified parameters."""
-        if schema is None:
-            return self._fast_create_collection(
-                collection_name,
-                dimension,
-                primary_field_name=primary_field_name,
-                id_type=id_type,
-                vector_field_name=vector_field_name,
-                metric_type=metric_type,
-                auto_id=auto_id,
-                timeout=timeout,
-                **kwargs,
-            )
-
-        return self._create_collection_with_schema(collection_name, schema, index_params, timeout=timeout, **kwargs)
-
-    def _fast_create_collection(
-        self,
-        collection_name: str,
-        dimension: int,
-        primary_field_name: str = "id",
-        id_type: DataType | str = DataType.INT64,
-        vector_field_name: str = "vector",
-        metric_type: str = "COSINE",
-        auto_id: bool = False,
-        timeout: float | None = None,
-        **kwargs,
-    ):
-        """Fast create collection with minimal configuration."""
-        from pymilvus.client.types import ExceptionsMessage
-        from pymilvus.exceptions import PrimaryKeyException
-
-        if dimension is None:
-            msg = "Missing required argument: 'dimension'"
-            raise TypeError(msg)
-        if "enable_dynamic_field" not in kwargs:
-            kwargs["enable_dynamic_field"] = True
-
-        schema = self.create_schema(auto_id=auto_id, **kwargs)
-
-        if id_type in ("int", DataType.INT64):
-            pk_data_type = DataType.INT64
-        elif id_type in ("string", "str", DataType.VARCHAR):
-            pk_data_type = DataType.VARCHAR
-        else:
-            raise PrimaryKeyException(message=ExceptionsMessage.PrimaryFieldType)
-
-        pk_args = {}
-        if "max_length" in kwargs and pk_data_type == DataType.VARCHAR:
-            pk_args["max_length"] = kwargs["max_length"]
-
-        schema.add_field(primary_field_name, pk_data_type, is_primary=True, **pk_args)
-        schema.add_field(vector_field_name, DataType.FLOAT_VECTOR, dim=dimension)
-        schema.verify()
-
-        conn = self._get_connection()
-        if "consistency_level" not in kwargs:
-            kwargs["consistency_level"] = DEFAULT_CONSISTENCY_LEVEL
-        try:
-            conn.create_collection(collection_name, schema, timeout=timeout, **kwargs)
-            self.logger.debug(f"Successfully created collection: {collection_name}")
-        except Exception as ex:
-            self.logger.error(f"Failed to create collection: {collection_name}")
-            raise ex from ex
-
-        index_params = IndexParams()
-        index_params.add_index(vector_field_name, index_type="AUTOINDEX", metric_type=metric_type)
-        self.create_index(collection_name, index_params, timeout=timeout)
-        self.load_collection(collection_name, timeout=timeout)
-
-    def _create_collection_with_schema(
-        self,
-        collection_name: str,
-        schema: CollectionSchema,
-        index_params: IndexParams | None = None,
-        timeout: float | None = None,
-        **kwargs,
-    ):
-        """Create collection with specified schema."""
-        schema.verify()
-
-        conn = self._get_connection()
-        if "consistency_level" not in kwargs:
-            kwargs["consistency_level"] = DEFAULT_CONSISTENCY_LEVEL
-        try:
-            conn.create_collection(collection_name, schema, timeout=timeout, **kwargs)
-            self.logger.debug(f"Successfully created collection: {collection_name}")
-        except Exception as ex:
-            self.logger.error(f"Failed to create collection: {collection_name}")
-            raise ex from ex
-
-        if index_params:
-            self.create_index(collection_name, index_params, timeout=timeout)
-            self.load_collection(collection_name, timeout=timeout)
+        **kwargs: Any,
+    ) -> None:
+        self.get_client().create_collection(
+            collection_name,
+            dimension=dimension,
+            primary_field_name=primary_field_name,
+            id_type=id_type,
+            vector_field_name=vector_field_name,
+            metric_type=metric_type,
+            auto_id=auto_id,
+            timeout=timeout,
+            schema=schema,
+            index_params=index_params,
+            **kwargs,
+        )
 
     def create_index(
         self,
         collection_name: str,
-        index_params: IndexParams | dict,
+        index_params: IndexParams | IndexParam | dict | list | tuple,
         timeout: float | None = None,
-        **kwargs,
-    ):
-        """Create index on collection."""
-        if isinstance(index_params, IndexParams):
-            for ip in index_params:
-                self._create_index(collection_name, ip, timeout=timeout, **kwargs)
-            return
-
-        if isinstance(index_params, IndexParam):
-            self._create_index(collection_name, index_params, timeout=timeout, **kwargs)
-            return
-
-        if isinstance(index_params, (list, tuple)):
-            for ip in index_params:
-                self._create_index(collection_name, ip, timeout=timeout, **kwargs)
-            return
-
-        self._create_index(collection_name, index_params, timeout=timeout, **kwargs)
-
-    def _create_index(self, collection_name: str, index_param, timeout: float | None = None, **kwargs):
-        """Create single index on collection."""
-        conn = self._get_connection()
-        try:
-            if isinstance(index_param, IndexParam):
-                field_name = index_param.field_name
-                index_name = index_param.index_name or field_name
-                params = index_param.get_index_configs()
-            else:
-                field_name = index_param.get("field_name")
-                index_name = index_param.get("index_name", field_name)
-                params = {k: v for k, v in index_param.items() if k not in ("field_name", "index_name")}
-
-            conn.create_index(
-                collection_name,
-                field_name,
-                params,
-                timeout=timeout,
-                index_name=index_name,
-                **kwargs,
-            )
-            self.logger.debug(f"Successfully created index on collection: {collection_name}")
-        except Exception as ex:
-            self.logger.error(f"Failed to create index on collection: {collection_name}")
-            raise ex from ex
+        **kwargs: Any,
+    ) -> None:
+        if not isinstance(index_params, IndexParams):
+            entries = index_params if isinstance(index_params, (list, tuple)) else [index_params]
+            index_params = MilvusClient.prepare_index_params()
+            for entry in entries:
+                index_params.add_index(**(entry.to_dict() if isinstance(entry, IndexParam) else entry))
+        self.get_client().create_index(collection_name, index_params, timeout=timeout, **kwargs)
 
     def hybrid_search(
         self,
@@ -1281,51 +1131,20 @@ class MilvusConnection(MilvusConnectionBase):
         output_fields: list[str] | None = None,
         timeout: float | None = None,
         partition_names: list[str] | None = None,
-        **kwargs,
-    ) -> list[list[dict]]:
-        """Perform hybrid search across multiple collections."""
+        **kwargs: Any,
+    ) -> list[dict]:
+        """Merge the SDK-ranked hits into the flat result expected by QA."""
+        client = self.get_client()
         collections = [collection_name] if isinstance(collection_name, str) else collection_name
         output_fields = sanitize_milvus_output_fields(output_fields)
-
-        conn = self._get_connection()
-        all_hits = []
-        costs = []
-
-        for coll in collections:
-            try:
-                collection_output_fields = self._filter_collection_output_fields(conn, coll, output_fields)
-                res = conn.hybrid_search(
-                    coll,
-                    reqs,
-                    ranker,
-                    limit=limit,
-                    partition_names=partition_names,
-                    output_fields=collection_output_fields,
-                    timeout=timeout,
-                    **kwargs,
-                )
-            except Exception:
-                self.logger.error(f"Hybrid search collection failed: {coll}", exc_info=True)
-                continue
-
-            for hits in res:
-                all_hits.extend(hits)
-
-            if hasattr(res, "cost"):
-                costs.append(res.cost)
-
-        all_hits.sort(key=lambda h: h.distance, reverse=True)
-        top_hits = all_hits[:limit]
-        result = [h.to_dict() for h in top_hits]
-
-        if costs:
-            from pymilvus.client.types import construct_cost_extra
-
-            extras = [construct_cost_extra(c) for c in costs]
-            extra_val = extras[0] if len(extras) == 1 else extras
-            return type("ExtraList", (list,), {"extra": extra_val})(result)
-
-        return result
+        hits = []
+        for name in collections:
+            result = client.hybrid_search(
+                name, reqs, ranker, limit=limit, partition_names=partition_names, output_fields=self._filter_collection_output_fields(client, name, output_fields), timeout=timeout, **kwargs
+            )
+            for group in result:
+                hits.extend(group)
+        return sorted(hits, key=lambda hit: hit["distance"], reverse=True)[:limit]
 
     def upsert(
         self,
@@ -1333,32 +1152,9 @@ class MilvusConnection(MilvusConnectionBase):
         data: dict | list[dict],
         timeout: float | None = None,
         partition_name: str | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> dict:
-        """Upsert data into collection."""
-        if isinstance(data, dict):
-            data = [data]
-
-        msg = f"Wrong type of argument 'data', expected 'Dict' or list of 'Dict', got '{type(data).__name__}'"
-
-        if not isinstance(data, list):
-            raise TypeError(msg)
-
-        if len(data) == 0:
-            return {"upsert_count": 0}
-
-        conn = self._get_connection()
-        try:
-            res = conn.upsert_rows(collection_name, data, partition_name=partition_name, timeout=timeout, **kwargs)
-        except Exception as ex:
-            raise ex from ex
-
-        return OmitZeroDict(
-            {
-                "upsert_count": res.upsert_count,
-                "cost": res.cost,
-            }
-        )
+        return self.get_client().upsert(collection_name, data, partition_name=partition_name or "", timeout=timeout, **kwargs)
 
     def create_collection_with_mapping(self, collection_name: str, mapping: dict[str, Any], auto_dimensions: dict[str, int] | None = None) -> None:
         """
@@ -1646,14 +1442,4 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.exception(f"MilvusConnection.get_cluster_stats: {e}")
             return None
 
-    @classmethod
-    def prepare_index_params(cls, field_name: str = "", **kwargs) -> IndexParams:
-        """Prepare index parameters."""
-        from pymilvus.exceptions import ParamError
-
-        index_params = IndexParams()
-        if field_name:
-            if not isinstance(field_name, str):
-                raise ParamError(message=f"Wrong type of argument 'field_name', expected str, got {type(field_name).__name__}")
-            index_params.add_index(field_name, **kwargs)
-        return index_params
+    prepare_index_params = staticmethod(MilvusClient.prepare_index_params)

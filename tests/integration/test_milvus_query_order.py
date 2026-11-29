@@ -70,8 +70,10 @@ def ordered_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest.
         store.logger = logging.getLogger("test.milvus.query_order")
         store._using = alias
         assert store._supports_native_query_order_by(), "This test requires the supported Milvus 3.x SDK/server pair"
-        rpc = RecordingConnection(store._get_connection())
-        store._get_connection = lambda: rpc
+        writer = MilvusClient(**options)
+        cleanup.callback(writer.close)
+        rpc = RecordingConnection(writer)
+        store.get_client = lambda: rpc
         schema = reader.create_schema(auto_id=False, enable_dynamic_field=False)
         schema.add_field("pk", DataType.VARCHAR, is_primary=True, max_length=64)
         schema.add_field("kb_id", DataType.VARCHAR, max_length=64)

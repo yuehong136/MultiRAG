@@ -244,46 +244,30 @@ class FilterConverter:
     """将统一过滤条件转换为各数据库语法"""
 
     @staticmethod
-    def to_milvus(filter_cond: FilterCondition | None) -> str:
-        """转换为 Milvus 过滤表达式"""
-        if filter_cond is None:
-            return ""
+    def to_milvus(filter_cond: FilterCondition | None, params: dict[str, Any] | None = None) -> str:
+        """Bind structured Milvus filter values while preserving explicit native expressions."""
+        if filter_cond is None or filter_cond.raw_expr:
+            return filter_cond.raw_expr if filter_cond and filter_cond.raw_expr else ""
 
-        # 如果有原生表达式，直接返回
-        if filter_cond.raw_expr:
-            return filter_cond.raw_expr
+        def operand(value: Any) -> str:
+            if params is None:
+                if isinstance(value, list):
+                    return "[" + ",".join(operand(item) for item in value) + "]"
+                return f"'{value}'" if isinstance(value, str) else str(value)
+            key = f"value_{len(params)}"
+            params[key] = value
+            return "{" + key + "}"
 
         parts = []
+        for conditions, operator in [(filter_cond.equals, "=="), (filter_cond.in_list, "in"), (filter_cond.not_equals, "!=")]:
+            for field, value in (conditions or {}).items():
+                parts.append(f"{field} {operator} {operand(value)}")
 
-        # 等值过滤
-        if filter_cond.equals:
-            for field, value in filter_cond.equals.items():
-                if isinstance(value, str):
-                    parts.append(f"{field} == '{value}'")
-                else:
-                    parts.append(f"{field} == {value}")
-
-        # 列表过滤
-        if filter_cond.in_list:
-            for field, values in filter_cond.in_list.items():
-                formatted_values = [f"'{v}'" if isinstance(v, str) else str(v) for v in values]
-                parts.append(f"{field} in [{','.join(formatted_values)}]")
-
-        # 不等值过滤
-        if filter_cond.not_equals:
-            for field, value in filter_cond.not_equals.items():
-                if isinstance(value, str):
-                    parts.append(f"{field} != '{value}'")
-                else:
-                    parts.append(f"{field} != {value}")
-
-        # 范围过滤
-        if filter_cond.range_filter:
-            for field, conditions in filter_cond.range_filter.items():
-                for op, value in conditions.items():
-                    op_map = {"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}
-                    if op in op_map:
-                        parts.append(f"{field} {op_map[op]} {value}")
+        operators = {"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}
+        for field, conditions in (filter_cond.range_filter or {}).items():
+            for op, value in conditions.items():
+                if op in operators:
+                    parts.append(f"{field} {operators[op]} {operand(value) if params is not None else value}")
 
         # 字段存在
         if filter_cond.exists:
@@ -395,13 +379,13 @@ class ResultNormalizer:
         """归一化 Milvus 检索结果"""
         results = []
         for hit in hits:
-            # 统一转为 dict
-            if hasattr(hit, "to_dict"):
-                hit = hit.to_dict()
-            elif not isinstance(hit, dict):
-                hit = {"id": str(hit), "distance": 0, "entity": {}}
-
-            doc_id = hit.get("id") or hit.get("pk", "")
+            if not isinstance(hit, dict):
+                hit = hit.to_dict() if hasattr(hit, "to_dict") else {"id": str(hit), "distance": 0, "entity": {}}
+            # SDK hits use the collection's primary field name as the top-level key.
+            primary = next((key for key in ("id", "pk") if key in hit), None)
+            if primary is None:
+                primary = next((key for key in hit if key not in {"distance", "entity", "highlight"}), None)
+            doc_id = hit[primary] if primary is not None else ""
             distance = float(hit.get("distance", 0) or 0)
 
             # entity 可能在子对象中，也可能直接在 hit 中
@@ -423,7 +407,7 @@ class ResultNormalizer:
             # 计算分数: L2 越小越好，COSINE/IP 越大越好
             score = 1.0 / (1.0 + distance) if distance_type == DistanceType.L2 else distance
 
-            results.append(SearchResultItem(id=str(doc_id), score=score, distance=distance or None, fields=fields, highlight=None))
+            results.append(SearchResultItem(id=str(doc_id), score=score, distance=distance, fields=fields, highlight=None))
 
         return results
 
@@ -577,6 +561,7 @@ def execute_vector_search(
     search_config: SearchConfig,
     database: str | None = None,
     trace_id: str | None = None,
+    filter_params: dict[str, Any] | None = None,
 ) -> tuple[list, int]:
     """
     执行向量检索
@@ -590,21 +575,20 @@ def execute_vector_search(
 
     if db_type == SupportedVectorDBType.MILVUS:
         # Milvus 检索
-        search_params = {"metric_type": distance_type.value, "params": {}}
+        search_params: dict[str, Any] = {"metric_type": distance_type.value}
         if search_config.nprobe:
-            search_params["params"]["nprobe"] = search_config.nprobe
+            search_params["nprobe"] = search_config.nprobe
         if search_config.ef_search:
-            search_params["params"]["ef"] = search_config.ef_search
+            search_params["ef"] = search_config.ef_search
 
         from common.doc_store.milvus_conn_pool import MILVUS_CONN
 
         try:
-            using_alias = MILVUS_CONN.get_conn_for_db(database)
+            client = MILVUS_CONN.get_client(database)
             logger.debug(
-                "Milvus search routing: trace_id=%s database=%s using_alias=%s collection=%s",
+                "Milvus search routing: trace_id=%s database=%s collection=%s",
                 trace_id or "-",
                 database or "<default>",
-                using_alias,
                 collection_name,
             )
         except Exception as e:
@@ -618,7 +602,10 @@ def execute_vector_search(
             output_fields=output_fields,
             search_params=search_params,
             anns_field=vector_field,
-            using=using_alias,
+            client=client,
+            offset=offset,
+            filter_params=filter_params or {},
+            client_request_id=trace_id or "",
         )
 
         return results, len(results)
@@ -831,7 +818,8 @@ def vector_search(request: VectorSearchRequest, db: Session = Depends(get_db), u
         conn = VectorDBFactory.get_connection(request.db_type, database=request.database)
 
         # 4. 转换过滤条件
-        filter_expr = FilterConverter.to_milvus(request.filter)
+        filter_params: dict[str, Any] | None = {} if request.db_type == SupportedVectorDBType.MILVUS else None
+        filter_expr = FilterConverter.to_milvus(request.filter, filter_params)
 
         # 5. 执行检索
         raw_results, total = execute_vector_search(
@@ -844,6 +832,7 @@ def vector_search(request: VectorSearchRequest, db: Session = Depends(get_db), u
             filter_expr=filter_expr,
             search_config=search_config,
             database=request.database,
+            filter_params=filter_params,
             trace_id=(request.extra or {}).get("trace_id") if isinstance(request.extra, dict) else None,
         )
 

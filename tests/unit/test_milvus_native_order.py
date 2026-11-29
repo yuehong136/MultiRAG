@@ -95,7 +95,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, QueryConnection]:
     connection.logger = MagicMock()
     connection._using = "owned-alias"
     rpc = QueryConnection()
-    connection._get_connection = lambda: rpc
+    connection.get_client = lambda: rpc
     monkeypatch.setattr(milvus_conn, "supports_native_query_order_by", lambda using: using == "owned-alias")
     return connection, rpc
 

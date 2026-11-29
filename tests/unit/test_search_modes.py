@@ -230,7 +230,7 @@ def test_milvus_candidate_failure_is_not_empty_success(dense_only: bool) -> None
     rpc.describe_index.return_value = {"field_name": "sparse_vector", "metric_type": "BM25", "state": "Finished"}
     rpc.search.side_effect = RuntimeError("candidate RPC failed")
     store._get_connection = lambda: rpc
-    store._get_text_search_client = lambda: rpc
+    store.get_client = lambda: rpc
     store.search_field_configs = {"content_ltks": {"sparse_field": "sparse_vector"}}
     with pytest.raises(RuntimeError, match="candidate RPC failed"):
         if dense_only:
@@ -254,7 +254,7 @@ def test_milvus_bm25_selects_legacy_index_per_collection() -> None:
         "content_with_weight": {"sparse_field": "sparse_vector", "search_params": {"drop_ratio_search": 0.2}},
     }
     client = Mock(spec=MilvusClient)
-    store._get_text_search_client = lambda: client
+    store.get_client = lambda: client
     indexes = {
         "body_index": {"field_name": "content_ltks_sparse", "metric_type": "BM25", "state": "Finished"},
         "title_index": {"field_name": "title_tks_sparse", "metric_type": "BM25", "state": "Finished"},
@@ -293,3 +293,20 @@ def test_milvus_bm25_selects_legacy_index_per_collection() -> None:
     assert calls[-1].kwargs["search_params"] == {"metric_type": "BM25", "drop_ratio_search": 0.2}
     assert scores == {"modern": 9.0, "legacy": 4.0} and total == 3
     assert rows[0]["entity"] == {"doc_id": "doc-a", "title": "title-a"}
+
+
+def test_milvus_table_aggregate_reports_interrupted_iterator() -> None:
+    from unittest.mock import Mock
+
+    from pymilvus import MilvusClient
+
+    from common.doc_store.milvus_conn_base import MilvusConnectionBase
+
+    client = Mock(spec=MilvusClient)
+    iterator = client.query_iterator.return_value
+    iterator.next.side_effect = [[{"doc_id": "first"}], RuntimeError("lost iterator")]
+    store = Mock(spec=MilvusConnectionBase)
+    with pytest.raises(RuntimeError, match="lost iterator"):
+        MilvusConnectionBase._query_all(store, client, "table", "", ["doc_id"])
+    iterator.close.assert_called_once()
+    client.query.assert_not_called()

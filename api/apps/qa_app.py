@@ -1362,23 +1362,12 @@ def check_collection_status(db: Session = Depends(get_db), user=Depends(manager)
         v1_exists = settings.docStoreConn.has_collection(v1_collection)
         v2_exists = settings.docStoreConn.has_collection(v2_collection)
 
-        # 统计记录数量
-        v1_count = 0
-        v2_count = 0
+        def tenant_count(name: str) -> int:
+            rows = settings.docStoreConn.query(name, filter="tenant_id == {tenant}", filter_params={"tenant": tenant_id}, output_fields=["count(*)"], consistency_level="Strong")
+            return int(rows[0]["count(*)"])
 
-        if v1_exists:
-            try:
-                v1_results = settings.docStoreConn.query(collection_name=v1_collection, filter=f'tenant_id == "{tenant_id}"', output_fields=["id"])
-                v1_count = len(v1_results) if v1_results else 0
-            except Exception as e:
-                logger.warning(f"无法统计V1集合记录数: {e}")
-
-        if v2_exists:
-            try:
-                v2_results = settings.docStoreConn.query(collection_name=v2_collection, filter=f'tenant_id == "{tenant_id}"', output_fields=["id"])
-                v2_count = len(v2_results) if v2_results else 0
-            except Exception as e:
-                logger.warning(f"无法统计V2集合记录数: {e}")
+        v1_count = tenant_count(v1_collection) if v1_exists else 0
+        v2_count = tenant_count(v2_collection) if v2_exists else 0
 
         # 确定当前活跃的集合
         current_active = None

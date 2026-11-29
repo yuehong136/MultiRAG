@@ -87,10 +87,9 @@ def _other_image_references(kb: Knowledgebase, document_id: str | None, candidat
     backend = store.db_type()
     rows: list[Any]
     if backend == "milvus":
-        from pymilvus import Collection
-
-        iterator = Collection(index, using=store._using).query_iterator(
-            expr=f"img_id in {json.dumps(sorted(candidates))}" + (f" && doc_id != {json.dumps(document_id)}" if document_id is not None else ""),
+        iterator = store.get_client().query_iterator(
+            index,
+            filter=f"img_id in {json.dumps(sorted(candidates))}" + (f" && doc_id != {json.dumps(document_id)}" if document_id is not None else ""),
             output_fields=["img_id", "doc_id"],
             batch_size=1000,
             consistency_level="Strong",

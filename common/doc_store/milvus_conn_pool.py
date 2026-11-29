@@ -13,16 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import hashlib
 import logging
-import re
 import threading
 import time
 from contextlib import suppress
 from typing import Any
 
 from pymilvus import MilvusClient
-from pymilvus.orm import utility
 from pymilvus.orm.connections import connections
 
 from common import settings
@@ -40,38 +37,25 @@ class MilvusConnectionPool:
             self.MILVUS_CONFIG = settings.get_base_config("milvus", {"hosts": "http://localhost:19530", "db_name": "default"})
 
         uri = self.MILVUS_CONFIG.get("hosts", "http://localhost:19530")
-        self._using = ""
-        self._client: MilvusClient | None = None
+        self._clients: dict[str, MilvusClient] = {}
         self._conn_lock = threading.RLock()
-        self._db_aliases: dict[str, str] = {}
         self._default_alias = f"milvus_pool_{id(self)}"
+        self._using = ""
 
-        for _ in range(ATTEMPT_TIME):
+        for attempt in range(ATTEMPT_TIME):
             try:
-                self._using = self._create_connection(self._default_alias)
-                version = utility.get_server_version(using=self._using)
-                self.is_self_hosted = bool(utility.get_server_type(using=self._using) == "milvus")
-                logging.info(f"Milvus {uri} connected, server version: {version}")
+                client = self.get_client()
+                version = client.get_server_version()
+                if not version:
+                    raise RuntimeError("Milvus returned an empty server version")
+                self.is_self_hosted = client.get_server_type() == "milvus"
+                logging.info("Milvus %s connected, server version: %s", uri, version)
                 break
-            except Exception as e:
-                logging.warning(f"{e!s}. Waiting Milvus {uri} to be healthy.")
+            except Exception as exc:
+                if attempt == ATTEMPT_TIME - 1:
+                    raise RuntimeError(f"Milvus {uri} health check failed") from exc
+                logging.warning("Waiting for Milvus at %s: %s", uri, exc)
                 time.sleep(5)
-
-        if not self._using:
-            msg = f"Milvus {uri} is unhealthy in {ATTEMPT_TIME * 5}s."
-            logging.error(msg)
-            raise Exception(msg)
-
-        # Verify connection health
-        try:
-            version = utility.get_server_version(using=self._using)
-            if not version:
-                raise Exception("Failed to get server version")
-            logging.info(f"Milvus {uri} is healthy.")
-        except Exception as e:
-            msg = f"Milvus {uri} health check failed: {e!s}"
-            logging.error(msg)
-            raise Exception(msg)
 
     def _connection_options(self, db_name: str | None = None) -> dict[str, Any]:
         config = self.MILVUS_CONFIG
@@ -91,99 +75,30 @@ class MilvusConnectionPool:
             options["db_name"] = db_name
         return options
 
-    def _create_connection(self, alias: str, db_name: str | None = None) -> str:
-        connections.connect(**{**self._connection_options(db_name), "alias": alias})
-        return alias
-
-    def get_client(self) -> MilvusClient:
-        """Reuse the public SDK client pinned to the configured default database."""
+    def get_client(self, db_name: str | None = None) -> MilvusClient:
+        """Share clients within one database without switching the database of in-flight requests."""
+        options = self._connection_options((db_name or "").strip() or None)
+        database = options.get("db_name") or "default"
         with self._conn_lock:
-            if self._client is None:
-                self._client = MilvusClient(**self._connection_options())
-            return self._client
+            if database not in self._clients:
+                self._clients[database] = MilvusClient(**options)
+            return self._clients[database]
 
     def get_conn(self) -> str:
-        """Return the connection alias (using name)."""
-        return self._using
-
-    def get_conn_for_db(self, db_name: str | None) -> str:
-        """Return connection alias for specified Milvus database without mutating default alias."""
-        normalized_db_name = (db_name or "").strip()
-        if not normalized_db_name:
-            return self._using
-
+        """Return the default ORM alias for stores still using Collection or GrpcHandler."""
         with self._conn_lock:
-            alias = self._db_aliases.get(normalized_db_name)
-            if alias:
-                try:
-                    version = utility.get_server_version(using=alias)
-                    if version:
-                        return alias
-                except Exception as e:
-                    logging.warning(
-                        "Milvus database alias unhealthy, reconnecting. db=%s alias=%s error=%s",
-                        normalized_db_name,
-                        alias,
-                        e,
-                    )
-                    try:
-                        connections.disconnect(alias=alias)
-                    except Exception:
-                        pass
-                    self._db_aliases.pop(normalized_db_name, None)
-
-            db_name_hash = hashlib.md5(normalized_db_name.encode("utf-8")).hexdigest()[:8]
-            db_name_clean = re.sub(r"[^a-zA-Z0-9_]", "_", normalized_db_name)
-            alias = f"{self._default_alias}_db_{db_name_clean}_{db_name_hash}"
-            try:
-                alias = self._create_connection(alias, normalized_db_name)
-                utility.get_server_version(using=alias)
-                self._db_aliases[normalized_db_name] = alias
-                return alias
-            except Exception as e:
-                raise Exception(f"Failed to connect Milvus database '{normalized_db_name}': {e!s}") from e
-
-    def refresh_conn(self) -> str:
-        """Check health and reconnect if needed."""
-        with self._conn_lock:
-            try:
-                version = utility.get_server_version(using=self._using)
-                if version:
-                    return self._using
-            except Exception as e:
-                logging.warning(f"Milvus connection unhealthy: {e}, reconnecting...")
-
-            # Try to disconnect and reconnect
-            try:
-                connections.disconnect(alias=self._using)
-            except Exception:
-                pass
-
-            for alias in set(self._db_aliases.values()):
-                try:
-                    connections.disconnect(alias=alias)
-                except Exception:
-                    pass
-            self._db_aliases.clear()
-
-            self._using = self._create_connection(self._default_alias)
+            if not self._using:
+                connections.connect(**{**self._connection_options(), "alias": self._default_alias})
+                self._using = self._default_alias
             return self._using
 
     def __del__(self) -> None:
-        client = getattr(self, "_client", None)
-        if client is not None:
+        for client in getattr(self, "_clients", {}).values():
             with suppress(Exception):
                 client.close()
-        aliases = set()
-        if hasattr(self, "_using") and self._using:
-            aliases.add(self._using)
-        if hasattr(self, "_db_aliases") and self._db_aliases:
-            aliases.update(self._db_aliases.values())
-        for alias in aliases:
-            try:
-                connections.disconnect(alias=alias)
-            except Exception:
-                pass
+        if getattr(self, "_using", ""):
+            with suppress(Exception):
+                connections.disconnect(alias=self._using)
 
 
 MILVUS_CONN = MilvusConnectionPool()

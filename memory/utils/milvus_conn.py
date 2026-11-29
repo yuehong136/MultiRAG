@@ -736,6 +736,23 @@ class MilvusConnection(MilvusConnectionBase):
 
         self.logger.info(f"MILVUS created message collection {collection_name} with vector size {vector_size}")
 
+    def _mutation_filter(self, condition: dict[str, Any], memory_id: str) -> tuple[str, dict[str, Any]]:
+        filters = ["memory_id == {owner}"]
+        params: dict[str, Any] = {"owner": memory_id}
+        for index, (key, value) in enumerate(condition.items()):
+            field = self.convert_field_name(key)
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+                raise ValueError(f"Invalid memory field: {field}")
+            if field == "source_id":
+                value = [_source_id(item) for item in value] if isinstance(value, list) else _source_id(value)
+            if field == "status_int" and isinstance(value, bool):
+                value = int(value)
+            param = f"value_{index}"
+            params[param] = value
+            operator = "in" if isinstance(value, list) else "=="
+            filters.append(f"{field} {operator} {{{param}}}")
+        return " and ".join(filters), params
+
     def update(self, condition: dict[str, Any], new_value: dict[str, Any], index_name: str, memory_id: str) -> bool:
         """
         Upsert updates without deleting the existing message before validation or write.
@@ -752,6 +769,8 @@ class MilvusConnection(MilvusConnectionBase):
         try:
             if not index_name or not memory_id:
                 raise ValueError("An owning index and memory are required")
+            if any(value == [] for value in condition.values()):
+                return False
             update_dict = _message_update_values(new_value, self.convert_field_name)
             collection_name = _message_collection_name(index_name, memory_id)
             if not utility.has_collection(collection_name, using=self._using):
@@ -759,9 +778,10 @@ class MilvusConnection(MilvusConnectionBase):
             use_partial = bool(update_dict) and set(update_dict) <= {"status_int", "forget_at"} and supports_verified_milvus_3(self._using)
             collection = Collection(collection_name, using=self._using)
             collection.load()
-            filter_expr = self._build_filter_expr(condition, memory_id, hide_forgotten=False)
+            filter_expr, params = self._mutation_filter(condition, memory_id)
             results = collection.query(
                 expr=filter_expr,
+                expr_params=params,
                 output_fields=["id", "memory_id"] if use_partial else ["*"],
                 limit=10000,
                 consistency_level="Strong",
@@ -796,39 +816,17 @@ class MilvusConnection(MilvusConnectionBase):
         :param memory_id: Memory ID
         :return: Number of deleted records
         """
-        collection_name = f"{index_name}_{memory_id}"
-        if not utility.has_collection(collection_name, using=self._using):
+        if not memory_id or not index_name or any(value == [] for value in condition.values()):
             return 0
-
-        collection = Collection(collection_name, using=self._using)
-        collection.load()
-
-        # Convert condition field names
-        condition_dict = {self.convert_field_name(k): v for k, v in condition.items()}
-
-        # Handle direct ID deletion
-        if "id" in condition_dict:
-            message_ids = condition_dict["id"]
-            if not isinstance(message_ids, list):
-                message_ids = [message_ids]
-            if message_ids:
-                ids = [f'"{mid}"' for mid in message_ids]
-                filter_expr = f"id in [{', '.join(ids)}]"
-            else:
-                filter_expr = self._build_filter_expr(condition, memory_id, hide_forgotten=False)
-        else:
-            filter_expr = self._build_filter_expr(condition, memory_id, hide_forgotten=False)
-
+        collection_name = _message_collection_name(index_name, memory_id)
         try:
-            # Query first to get count
-            results = collection.query(expr=filter_expr, output_fields=["id"], limit=10000)
-            count = len(results)
-
-            if count > 0:
-                collection.delete(filter_expr)
-                self.logger.debug(f"MILVUS deleted {count} messages from {collection_name}")
-
-            return count
+            expression, params = self._mutation_filter(condition, memory_id)
+            client = self.get_client()
+            if not client.has_collection(collection_name):
+                return 0
+            client.load_collection(collection_name)
+            result = client.delete(collection_name, filter=expression, filter_params=params, consistency_level="Strong")
+            return len(result) if isinstance(result, list) else result["delete_count"]
         except Exception as e:
             self.logger.warning(f"Milvus delete error: {e}")
             return 0

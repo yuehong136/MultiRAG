@@ -10,8 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pymilvus import AnnSearchRequest, CollectionSchema, DataType, FieldSchema, Function, FunctionType, WeightedRanker
-from pymilvus.client.constants import DEFAULT_CONSISTENCY_LEVEL
+from pymilvus import AnnSearchRequest, DataType, Function, FunctionType, WeightedRanker
 from sqlalchemy.orm import Session
 
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type
@@ -47,78 +46,30 @@ def _get_chat_bundle(db: Session, tenant_id: str, llm_name: str | None = None) -
 class QATemplateStorageService:
     """QA模板存储服务"""
 
-    def __init__(self):
-        self.collection_name = QA_TEMPLATE_COLLECTION
-
-    def _ensure_collection_exists(self, dim):
-        """确保QA模板集合存在"""
-        try:
-            if settings.docStoreConn.has_collection(self.collection_name):
-                return True, "集合已存在"
-
-            analyzer_params = {
-                "type": "chinese",
-            }
-            # 定义字段schema
-            fields = [
-                # 主键字段
-                FieldSchema(name="id", dtype=DataType.VARCHAR, max_length=100, is_primary=True),
-                # QA模板字段
-                FieldSchema(name="qa_id", dtype=DataType.VARCHAR, max_length=200),
-                FieldSchema(name="question_canonical", dtype=DataType.VARCHAR, max_length=2000, enable_analyzer=True, analyzer_params=analyzer_params),
-                FieldSchema(name="paraphrases", dtype=DataType.VARCHAR, max_length=8000),  # JSON字符串存储
-                FieldSchema(name="needed_params", dtype=DataType.VARCHAR, max_length=2000),  # JSON字符串存储
-                FieldSchema(name="sql_template", dtype=DataType.VARCHAR, max_length=8000),
-                FieldSchema(name="rule_id", dtype=DataType.VARCHAR, max_length=200),
-                FieldSchema(name="tenant_id", dtype=DataType.VARCHAR, max_length=100),
-                # 向量字段
-                FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=dim),  # 密集向量
-                FieldSchema(name="sparse_vector", dtype=DataType.SPARSE_FLOAT_VECTOR),  # 稀疏向量(BM25)
-                # 时间戳字段
-                FieldSchema(name="create_timestamp", dtype=DataType.FLOAT),
-                FieldSchema(name="update_timestamp", dtype=DataType.FLOAT),
-            ]
-
-            # 创建BM25函数
-            bm25_function_name = f"bm25_function_{str(uuid.uuid4())[:8]}"
-            bm25_function = Function(name=bm25_function_name, function_type=FunctionType.BM25, input_field_names=["question_canonical"], output_field_names="sparse_vector")
-
-            # 创建集合架构
-            description = f"QA模板集合（支持混合检索）- 创建于 {datetime.now().isoformat()}"
-            schema = CollectionSchema(fields=fields, description=description, enable_dynamic_field=True)
-            schema.add_function(bm25_function)
-
-            # 创建集合
-            conn = settings.docStoreConn._get_connection()
-            conn.create_collection(self.collection_name, schema, consistency_level=DEFAULT_CONSISTENCY_LEVEL)
-
-            # 为密集向量创建索引
-            dense_index_params = {"metric_type": "COSINE", "index_type": "IVF_FLAT", "params": {"nlist": 128}}
-            conn.create_index(self.collection_name, "vector", dense_index_params)
-
-            # 为稀疏向量创建索引
-            sparse_index_params = {
-                "metric_type": "BM25",
-                "index_type": "SPARSE_INVERTED_INDEX",
-                "params": {
-                    "inverted_index_algo": "DAAT_WAND",
-                    # DAAT_MAXSCORE (默认)：适合多、长topk, DAAT_WAND:适合少、短topk, TAAT_NAIVE：不推荐
-                    # 配置BM25参数
-                    "bm25_k1": 1.5,  # 控制术语频率饱和度，范围[1.2, 2.0]
-                    "bm25_b": 0.75,  # 控制文档长度归一化，范围[0, 1]
-                },
-            }
-            conn.create_index(self.collection_name, "sparse_vector", sparse_index_params)
-
-            # 加载集合
-            conn.load_collection(self.collection_name)
-
-            logger.info(f"QA模板集合 {self.collection_name} 创建成功")
-            return True, "QA模板集合创建成功"
-
-        except Exception as e:
-            logger.error(f"创建QA模板集合失败: {e}")
-            return False, f"创建集合失败: {e!s}"
+    def _store_rows(self, rows: list[dict[str, Any]], dimension: int, *, v2: bool) -> None:
+        name = f"{QA_TEMPLATE_COLLECTION}_v2" if v2 else QA_TEMPLATE_COLLECTION
+        client = settings.docStoreConn.get_client()
+        if not client.has_collection(name):
+            schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
+            schema.add_field("id", DataType.VARCHAR, max_length=100, is_primary=True)
+            schema.add_field("question_canonical", DataType.VARCHAR, max_length=2000, enable_analyzer=True, analyzer_params={"type": "chinese"})
+            lengths = {"qa_id": 200, "paraphrases": 8000, "needed_params": 2000, "sql_template": 8000, "rule_id": 200, "tenant_id": 100}
+            if v2:
+                lengths.update(needed_params_typed=4000, template_version=10)
+            for field, length in lengths.items():
+                schema.add_field(field, DataType.VARCHAR, max_length=length)
+            schema.add_field("vector", DataType.FLOAT_VECTOR, dim=dimension)
+            schema.add_field("sparse_vector", DataType.SPARSE_FLOAT_VECTOR)
+            for field in ("create_timestamp", "update_timestamp"):
+                schema.add_field(field, DataType.FLOAT)
+            schema.add_function(Function(name="bm25_question", function_type=FunctionType.BM25, input_field_names=["question_canonical"], output_field_names=["sparse_vector"]))
+            indexes = client.prepare_index_params()
+            indexes.add_index("vector", index_type="IVF_FLAT", metric_type="COSINE", nlist=128)
+            indexes.add_index("sparse_vector", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25", inverted_index_algo="DAAT_WAND", bm25_k1=1.5, bm25_b=0.75)
+            client.create_collection(name, schema=schema, index_params=indexes)
+        result = client.upsert(name, rows)
+        if result["upsert_count"] != len(rows):
+            raise RuntimeError(f"Expected {len(rows)} QA templates, Milvus acknowledged {result['upsert_count']}")
 
     def store_templates(self, db: Session, templates: list[dict[str, Any]], tenant_id: str) -> dict[str, Any]:
         """存储QA模板到Milvus"""
@@ -137,11 +88,6 @@ class QATemplateStorageService:
 
             # 批量向量化
             embeddings, _ = embedding_model.encode(texts_to_embed)
-
-            # 确保集合存在
-            success, message = self._ensure_collection_exists(len(embeddings[0]))
-            if not success:
-                return {"success": False, "message": message}
 
             # 准备插入数据
             insert_data = []
@@ -188,13 +134,7 @@ class QATemplateStorageService:
                 #     }
                 #     insert_data.append(paraphrase_record)
 
-            # 使用统一接口，兼容不同向量数据库
-            doc_store_result = settings.docStoreConn.insert(insert_data, self.collection_name)
-
-            # 检查 insert_count 是否与本批次长度一致
-            if doc_store_result.get("insert_count", 0) != len(insert_data):
-                error_message = f"Insert count mismatch: expected {len(insert_data)}, got {doc_store_result.get('insert_count', 0)}."
-                raise Exception(error_message)
+            self._store_rows(insert_data, len(embeddings[0]), v2=False)
 
             return {"success": True, "message": f"成功存储 {len(templates)} 个QA模板", "template_count": len(templates), "record_count": len(insert_data)}
 
@@ -216,11 +156,6 @@ class QATemplateStorageService:
 
             # 批量向量化
             embeddings, _ = embedding_model.encode(texts_to_embed)
-
-            # 确保集合存在（需要支持额外的字段）
-            success, message = self._ensure_collection_v2_exists(len(embeddings[0]))
-            if not success:
-                return {"success": False, "message": message}
 
             # 准备插入数据
             insert_data = []
@@ -257,13 +192,7 @@ class QATemplateStorageService:
                 }
                 insert_data.append(record)
 
-            # 使用统一接口，兼容不同向量数据库
-            doc_store_result = settings.docStoreConn.insert(insert_data, self.collection_name)
-
-            # 检查 insert_count 是否与本批次长度一致
-            if doc_store_result.get("insert_count", 0) != len(insert_data):
-                error_message = f"Insert count mismatch: expected {len(insert_data)}, got {doc_store_result.get('insert_count', 0)}."
-                raise Exception(error_message)
+            self._store_rows(insert_data, len(embeddings[0]), v2=True)
 
             return {"success": True, "message": f"成功存储 {len(templates)} 个QA模板V2（支持类型化参数）", "template_count": len(templates), "record_count": len(insert_data), "version": "v2"}
 
@@ -271,94 +200,17 @@ class QATemplateStorageService:
             logger.error(f"存储QA模板V2失败: {e}")
             return {"success": False, "message": f"存储模板V2失败: {e!s}"}
 
-    def _ensure_collection_v2_exists(self, dim):
-        """创建V2集合"""
-
-        # 确保使用正确的集合名称（避免重复添加后缀）
-        base_collection_name = QA_TEMPLATE_COLLECTION
-        v2_collection_name = f"{base_collection_name}_v2"
-
-        self.collection_name = v2_collection_name
-        try:
-            # 首先检查集合是否已存在
-            if settings.docStoreConn.has_collection(self.collection_name):
-                return True, f"V2集合 {self.collection_name} 已存在"
-            analyzer_params = {
-                "type": "chinese",
-            }
-            # 定义字段schema（包含V2新增字段）
-            fields = [
-                # 主键字段
-                FieldSchema(name="id", dtype=DataType.VARCHAR, max_length=100, is_primary=True),
-                # QA模板字段
-                FieldSchema(name="qa_id", dtype=DataType.VARCHAR, max_length=200),
-                FieldSchema(name="question_canonical", dtype=DataType.VARCHAR, max_length=2000, enable_analyzer=True, analyzer_params=analyzer_params),
-                FieldSchema(name="paraphrases", dtype=DataType.VARCHAR, max_length=8000),  # JSON字符串存储
-                FieldSchema(name="needed_params", dtype=DataType.VARCHAR, max_length=2000),  # JSON字符串存储（V1兼容）
-                FieldSchema(name="needed_params_typed", dtype=DataType.VARCHAR, max_length=4000),  # V2类型化参数信息
-                FieldSchema(name="sql_template", dtype=DataType.VARCHAR, max_length=8000),
-                FieldSchema(name="rule_id", dtype=DataType.VARCHAR, max_length=200),
-                FieldSchema(name="tenant_id", dtype=DataType.VARCHAR, max_length=100),
-                FieldSchema(name="template_version", dtype=DataType.VARCHAR, max_length=10),  # V2版本标记
-                # 向量字段
-                FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=dim),  # 密集向量
-                FieldSchema(name="sparse_vector", dtype=DataType.SPARSE_FLOAT_VECTOR),  # 稀疏向量(BM25)
-                # 时间戳字段
-                FieldSchema(name="create_timestamp", dtype=DataType.FLOAT),
-                FieldSchema(name="update_timestamp", dtype=DataType.FLOAT),
-            ]
-
-            # 创建BM25函数
-            bm25_function_name = f"bm25_function_{str(uuid.uuid4())[:8]}"
-            bm25_function = Function(name=bm25_function_name, function_type=FunctionType.BM25, input_field_names=["question_canonical"], output_field_names="sparse_vector")
-
-            # 创建集合架构
-            description = f"QA模板V2集合（支持类型化参数和混合检索）- 创建于 {datetime.now().isoformat()}"
-            schema = CollectionSchema(fields=fields, description=description, enable_dynamic_field=True)
-            schema.add_function(bm25_function)
-
-            # 创建集合
-            conn = settings.docStoreConn._get_connection()
-            conn.create_collection(self.collection_name, schema, consistency_level=DEFAULT_CONSISTENCY_LEVEL)
-
-            # 为密集向量创建索引
-            dense_index_params = {"metric_type": "COSINE", "index_type": "IVF_FLAT", "params": {"nlist": 128}}
-            conn.create_index(self.collection_name, "vector", dense_index_params)
-
-            # 为稀疏向量创建索引
-            sparse_index_params = {"metric_type": "BM25", "index_type": "SPARSE_INVERTED_INDEX", "params": {"inverted_index_algo": "DAAT_WAND", "bm25_k1": 1.5, "bm25_b": 0.75}}
-            conn.create_index(self.collection_name, "sparse_vector", sparse_index_params)
-
-            # 加载集合
-            conn.load_collection(self.collection_name)
-
-            logger.info(f"QA模板V2集合 {self.collection_name} 创建成功")
-            return True, f"QA模板V2集合 {self.collection_name} 创建成功"
-
-        except Exception as e:
-            logger.error(f"创建QA模板V2集合失败: {e}")
-            return False, f"创建V2集合失败: {e!s}"
-
     def clear_tenant_templates(self, tenant_id: str) -> dict[str, Any]:
         """清空指定租户的所有QA模板"""
         try:
-            conn = settings.docStoreConn._get_connection()
-
-            # 检查并清空V1和V2集合
-            base_collection_name = QA_TEMPLATE_COLLECTION
-            v2_collection_name = f"{base_collection_name}_v2"
-
+            if not tenant_id:
+                raise ValueError("tenant_id is required")
+            client = settings.docStoreConn.get_client()
             cleared_collections = []
-
-            # 清空V2集合
-            if conn.has_collection(v2_collection_name):
-                conn.drop_collection(v2_collection_name)
-                cleared_collections.append(f"{v2_collection_name} (V2)")
-
-            # 清空V1集合
-            if conn.has_collection(base_collection_name):
-                conn.drop_collection(base_collection_name)
-                cleared_collections.append(f"{base_collection_name} (V1)")
+            for name, label in [(f"{QA_TEMPLATE_COLLECTION}_v2", "V2"), (QA_TEMPLATE_COLLECTION, "V1")]:
+                if client.has_collection(name):
+                    client.delete(name, filter="tenant_id == {tenant}", filter_params={"tenant": tenant_id}, consistency_level="Strong")
+                    cleared_collections.append(f"{name} ({label})")
 
             if cleared_collections:
                 return {"success": True, "message": f"成功清空租户 {tenant_id} 的QA模板", "cleared_collections": cleared_collections}
@@ -378,7 +230,7 @@ class QATemplateStorageService:
         try:
             # 获取可用的集合名称
             matcher = QATemplateMatchingService()
-            collection_name, collection_version = matcher._get_available_collection()
+            collection_name, collection_version = matcher._get_available_collection(tenant_id)
 
             if not collection_name:
                 return {"success": False, "message": "未找到可用的QA模板集合"}
@@ -394,35 +246,16 @@ class QATemplateStorageService:
             for qa_id in qa_ids:
                 try:
                     if db_type == "milvus":
-                        # Milvus 使用 filter 表达式
-                        delete_expr = f'tenant_id == "{tenant_id}" && qa_id == "{qa_id}"'
-
-                        # 先查询要删除的记录数量
-                        query_results = settings.docStoreConn.query(collection_name=collection_name, filter=delete_expr, output_fields=["id"])
-
-                        if not query_results:
-                            logger.warning(f"未找到租户 {tenant_id} 中 qa_id 为 {qa_id} 的模板")
-                            failed_qa_ids.append(qa_id)
-                            continue
-
-                        # 执行删除操作
-                        delete_result = settings.docStoreConn.delete(
-                            # condition=delete_expr,
-                            condition={"tenant_id": tenant_id, "qa_id": qa_id},
-                            index_name=collection_name,
-                            dataset_id="",
+                        delete_result = settings.docStoreConn.get_client().delete(
+                            collection_name, filter="tenant_id == {tenant} && qa_id == {qa}", filter_params={"tenant": tenant_id, "qa": qa_id}, consistency_level="Strong"
                         )
-                        total_deleted += len(query_results)
+                        deleted_count = len(delete_result) if isinstance(delete_result, list) else delete_result.get("delete_count", 0)
                     else:
-                        # ES/OpenSearch/Infinity 使用位置参数: condition, index_name, knowledgebase_id
-                        delete_result = settings.docStoreConn.delete({"tenant_id": tenant_id, "qa_id": qa_id}, collection_name, "")
-                        # ES delete 返回删除的数量
-                        deleted_count = delete_result if isinstance(delete_result, int) else 0
-                        if deleted_count == 0:
-                            logger.warning(f"未找到租户 {tenant_id} 中 qa_id 为 {qa_id} 的模板")
-                            failed_qa_ids.append(qa_id)
-                            continue
-                        total_deleted += deleted_count
+                        deleted_count = delete_result = settings.docStoreConn.delete({"tenant_id": tenant_id, "qa_id": qa_id}, collection_name, "")
+                    if not deleted_count:
+                        failed_qa_ids.append(qa_id)
+                        continue
+                    total_deleted += deleted_count
 
                     logger.info(f"删除QA模板 {qa_id} 结果: {delete_result}")
                     success_qa_ids.append(qa_id)
@@ -467,14 +300,14 @@ class QATemplateMatchingService:
         self.v1_collection_name = QA_TEMPLATE_COLLECTION
         self.v2_collection_name = f"{QA_TEMPLATE_COLLECTION}_v2"
 
-    def _get_available_collection(self):
-        """获取可用的集合名称，优先使用V2集合"""
-        if settings.docStoreConn.has_collection(self.v2_collection_name):
-            return self.v2_collection_name, "v2"
-        elif settings.docStoreConn.has_collection(self.v1_collection_name):
-            return self.v1_collection_name, "v1"
-        else:
-            return None, None
+    def _get_available_collection(self, tenant_id: str) -> tuple[str | None, str | None]:
+        store = settings.docStoreConn
+        for name, version in [(self.v2_collection_name, "v2"), (self.v1_collection_name, "v1")]:
+            if store.has_collection(name) and (
+                store.db_type() != "milvus" or store.query(name, filter="tenant_id == {tenant}", filter_params={"tenant": tenant_id}, output_fields=["id"], limit=1, consistency_level="Strong")
+            ):
+                return name, version
+        return None, None
 
     def find_best_template(
         self,
@@ -492,7 +325,7 @@ class QATemplateMatchingService:
         """
         try:
             # 获取可用的集合
-            collection_name, collection_version = self._get_available_collection()
+            collection_name, collection_version = self._get_available_collection(tenant_id)
             if not collection_name:
                 logger.error("未找到可用的QA模板集合")
                 return None
@@ -510,25 +343,27 @@ class QATemplateMatchingService:
             else:
                 output_fields = ["qa_id", "question_canonical", "paraphrases", "needed_params", "sql_template", "rule_id"]
 
-            filters = f'tenant_id == "{tenant_id}"'  # 添加租户过滤
-
             dense_req = AnnSearchRequest(
                 data=[query_vector],
                 anns_field="vector",
-                param={"metric_type": "COSINE", "params": {"nprobe": 10}},
+                param={"metric_type": "COSINE", "nprobe": 10},
                 limit=top_k,
-                expr=filters,
+                filter="tenant_id == {tenant}",
+                expr_params={"tenant": tenant_id},
             )
             sparse_req = AnnSearchRequest(
                 data=[user_query],
                 anns_field="sparse_vector",
-                param={"metric_type": "BM25", "params": {"drop_ratio_search": 0.1}},
+                param={"metric_type": "BM25", "drop_ratio_search": 0.1},
                 limit=top_k,
-                expr=filters,
+                filter="tenant_id == {tenant}",
+                expr_params={"tenant": tenant_id},
             )
             ranker = WeightedRanker(hybrid_weight, 1 - hybrid_weight)
 
-            results = settings.docStoreConn.hybrid_search(collection_name=collection_name, reqs=[dense_req, sparse_req], ranker=ranker, limit=top_k, output_fields=output_fields)
+            results = settings.docStoreConn.hybrid_search(
+                collection_name=collection_name, reqs=[dense_req, sparse_req], ranker=ranker, limit=top_k, output_fields=output_fields, consistency_level="Strong"
+            )
             logger.info(f"混合检索结果: {results}")
 
             # 处理检索结果

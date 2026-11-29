@@ -15,6 +15,7 @@
 #
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -300,8 +301,8 @@ class DocStoreConnection(ABC):
         timeout: float | None = None,
         partition_names: list[str] | None = None,
         anns_field: str | None = None,
-        **kwargs,
-    ) -> list[list[dict]]:
+        **kwargs: Any,
+    ) -> list[dict]:
         """
         Milvus-specific vector search. Only implemented in MilvusConnection.
         """

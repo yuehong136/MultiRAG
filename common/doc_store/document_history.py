@@ -98,7 +98,7 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
             connection.rollback()
             store._release_connection(connection)
     if backend == "milvus":
-        from pymilvus import Collection, DataType
+        from pymilvus import DataType
 
         connection = store._get_connection()
         if not connection.has_collection(index_name):
@@ -106,8 +106,8 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         store.ensure_collection_loaded(index_name)
         fields = connection.describe_collection(index_name)["fields"]
         vectors = [field["name"] for field in fields if "VECTOR" in DataType(field["type"]).name and not field.get("is_function_output")]
-        iterator = Collection(index_name, using=store._using).query_iterator(
-            expr=f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}", output_fields=["*", *vectors], batch_size=1000, consistency_level="Strong"
+        iterator = store.get_client().query_iterator(
+            index_name, filter=f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}", output_fields=["*", *vectors], batch_size=1000, consistency_level="Strong"
         )
         rows = []
         try:

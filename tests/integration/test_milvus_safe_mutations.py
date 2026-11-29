@@ -347,3 +347,13 @@ def test_history_waits_for_concurrent_collection_initialization(mutation_collect
         record["collection_absent_after_cleanup"] = not reader.has_collection(name)
         env["save_record"]()
         assert record["collection_absent_after_cleanup"] is True
+
+
+def test_delete_retains_empty_zero_and_dataset_constraints(mutation_row: dict[str, Any]) -> None:
+    env = mutation_row
+    store, collection = env["store"], env["collection"]
+    for condition in ({"id": []}, {"available_int": 0}, {"id": "owned-chunk", "kb_id": "different"}, {"id": None}):
+        assert store.delete(condition, collection, "owned-dataset") == 0
+        assert _read_row(env) == env["before"]
+    assert store.delete({"id": ["owned-chunk"], "available_int": 1}, collection, "owned-dataset") == 1
+    assert env["reader"].query(collection, filter='pk == "owned-chunk"', output_fields=["pk"], consistency_level="Strong") == []

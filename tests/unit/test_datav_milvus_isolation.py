@@ -55,7 +55,7 @@ def test_milvus_connection_pool_isolation_and_cache() -> None:
     from unittest.mock import Mock
 
     fake_connections = FakeConnections()
-    sdk_client = Mock()
+    sdk_client = Mock(side_effect=lambda **_: Mock())
 
     utility_module = types.ModuleType("pymilvus.orm.utility")
 
@@ -115,17 +115,14 @@ def test_milvus_connection_pool_isolation_and_cache() -> None:
     assert default_alias
     assert default_alias in fake_connections.connected_aliases
 
-    connect_calls_before_db = len(fake_connections.connect_calls)
-    db_a_alias_1 = pool.get_conn_for_db("db_a")
-    db_a_alias_2 = pool.get_conn_for_db("db_a")
-    db_b_alias = pool.get_conn_for_db("db_b")
-
-    assert db_a_alias_1 == db_a_alias_2
-    assert db_a_alias_1 != db_b_alias
+    default = pool.get_client()
+    db_a = pool.get_client("db_a")
+    assert db_a is pool.get_client(" db_a ")
+    assert db_a is not pool.get_client("db_b")
+    assert default is pool.get_client("default") is pool.get_client(None)
     assert pool.get_conn() == default_alias
-    assert len(fake_connections.connect_calls) == connect_calls_before_db + 2
-    assert pool.get_client() is pool.get_client()
-    sdk_client.assert_called_once_with(uri="http://fake-milvus:19530", user="root", password="Milvus", db_name="default")
+    assert [call.kwargs["db_name"] for call in sdk_client.call_args_list] == ["default", "db_a", "db_b"]
+    assert all(call.kwargs["user"] == "root" and call.kwargs["password"] == "Milvus" for call in sdk_client.call_args_list)
 
 
 def _build_datav_app_module():
@@ -164,9 +161,9 @@ def _build_datav_app_module():
         )
 
 
-def test_datav_execute_vector_search_routes_to_database_alias():
+def test_datav_execute_vector_search_routes_to_database_client() -> None:
     class FakePool:
-        def get_conn_for_db(self, db_name: str | None):
+        def get_client(self, db_name: str | None) -> str:
             normalized = (db_name or "").strip()
             return "default_alias" if not normalized else f"alias_{normalized}"
 
@@ -182,7 +179,7 @@ def test_datav_execute_vector_search_routes_to_database_alias():
     milvus_pool_module = types.ModuleType("common.doc_store.milvus_conn_pool")
     milvus_pool_module.MILVUS_CONN = FakePool()
     conn = FakeConn()
-    search_cfg = module.SearchConfig()
+    search_cfg = module.SearchConfig(offset=3, nprobe=12)
 
     original_pool_module = sys.modules.get("common.doc_store.milvus_conn_pool")
     sys.modules["common.doc_store.milvus_conn_pool"] = milvus_pool_module
@@ -226,14 +223,15 @@ def test_datav_execute_vector_search_routes_to_database_alias():
         else:
             sys.modules["common.doc_store.milvus_conn_pool"] = original_pool_module
 
-    assert conn.calls[0]["using"] == "alias_db_a"
-    assert conn.calls[1]["using"] == "alias_db_b"
-    assert conn.calls[2]["using"] == "default_alias"
+    assert conn.calls[0]["client"] == "alias_db_a"
+    assert conn.calls[1]["client"] == "alias_db_b"
+    assert conn.calls[2]["client"] == "default_alias"
+    assert all(call["offset"] == 3 and call["search_params"] == {"metric_type": "COSINE", "nprobe": 12} for call in conn.calls)
 
 
 def test_datav_vector_search_returns_business_error_on_database_connection_failure():
     class FailingPool:
-        def get_conn_for_db(self, db_name: str | None):
+        def get_client(self, db_name: str | None) -> str:
             raise RuntimeError("db unavailable")
 
     class FakeEmbeddingModel:

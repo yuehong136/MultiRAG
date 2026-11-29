@@ -24,22 +24,14 @@ import logging
 import os
 import re
 from abc import abstractmethod
+from contextlib import closing
 from typing import Any
-from uuid import uuid4
 
 import numpy as np
-from pymilvus import MilvusClient
+from pymilvus import CollectionSchema, DataType, FieldSchema, MilvusClient
 from pymilvus.client.constants import DEFAULT_CONSISTENCY_LEVEL
-from pymilvus.client.types import ExceptionsMessage
-from pymilvus.exceptions import (
-    DataTypeNotMatchException,
-    MilvusException,
-    ParamError,
-)
-from pymilvus.orm import utility
-from pymilvus.orm.collection import CollectionSchema, FieldSchema
+from pymilvus.exceptions import MilvusException, ParamError
 from pymilvus.orm.connections import connections
-from pymilvus.orm.types import DataType
 
 from common.constants import PAGERANK_FLD
 from common.doc_store.doc_store_base import (
@@ -65,7 +57,7 @@ class MilvusConnectionBase(DocStoreConnection):
 
         self.logger = logging.getLogger(logger_name)
         self._using = MILVUS_CONN.get_conn()
-        self.is_self_hosted = bool(utility.get_server_type(using=self._using) == "milvus")
+        self.is_self_hosted = MILVUS_CONN.is_self_hosted
 
         # Load search field configs for BM25
         try:
@@ -79,30 +71,10 @@ class MilvusConnectionBase(DocStoreConnection):
         """Get the Milvus connection handler."""
         return connections._fetch_handler(using or self._using)
 
-    def _get_text_search_client(self) -> MilvusClient:
+    def get_client(self) -> MilvusClient:
         from common.doc_store.milvus_conn_pool import MILVUS_CONN
 
         return MILVUS_CONN.get_client()
-
-    def _create_connection(
-        self,
-        uri: str,
-        user: str = "",
-        password: str = "",
-        db_name: str = "",
-        token: str = "",
-        **kwargs,
-    ) -> str:
-        """Create a new connection to the Milvus server."""
-        using = kwargs.pop("alias", None) or uuid4().hex
-        try:
-            connections.connect(using, user, password, db_name, token, uri=uri, **kwargs)
-        except Exception as ex:
-            self.logger.error(f"Failed to create connection {using}: {ex!s}")
-            raise ex from ex
-        else:
-            self.logger.debug(f"Created connection: {using}")
-            return using
 
     """
     Database operations
@@ -113,7 +85,7 @@ class MilvusConnectionBase(DocStoreConnection):
 
     def health(self) -> dict:
         try:
-            version = utility.get_server_version(using=self._using)
+            version = self.get_client().get_server_version()
             return {"type": "milvus", "status": "green", "version": version}
         except MilvusException as e:
             return {"type": "milvus", "status": "red", "error": str(e)}
@@ -491,7 +463,7 @@ class MilvusConnectionBase(DocStoreConnection):
     SQL functionality
     """
 
-    def sql(self, sql: str, fetch_size: int, format: str):
+    def sql(self, sql: str, fetch_size: int, format: str) -> dict | list:
         """
         Execute SQL-like queries on Milvus by parsing SQL and converting to Milvus query API.
         Supports chunk_data JSON field with path expressions: chunk_data["field"].
@@ -547,7 +519,10 @@ class MilvusConnectionBase(DocStoreConnection):
             if where_match:
                 where_clause = where_match.group(1).strip()
 
-            if where_clause and re.match(r"^\s*(1\s*=\s*0|0\s*=\s*1|false)\s*", where_clause, re.IGNORECASE):
+            simple_count = re.fullmatch(r"COUNT\s*\(\s*\*\s*\)(?:\s+AS\s+(\w+))?", select_raw, re.IGNORECASE) if not group_by_field else None
+            if where_clause and re.fullmatch(r"1\s*=\s*0|0\s*=\s*1|false", where_clause, re.IGNORECASE):
+                if simple_count:
+                    return {"rows": [[0]], "columns": [{"name": simple_count.group(1) or "COUNT(*)"}]} if format == "json" else [[0]]
                 return {"rows": [], "columns": []}
 
             # --- Parse LIMIT ---
@@ -561,14 +536,17 @@ class MilvusConnectionBase(DocStoreConnection):
             self.logger.debug(f"Milvus filter_expr: {filter_expr}")
 
             # --- Execute Milvus query ---
-            conn = self._get_connection()
+            conn = self.get_client()
+            if simple_count:
+                count = conn.query(collection_name, filter=filter_expr, output_fields=["count(*)"])[0]["count(*)"]
+                return {"rows": [[count]], "columns": [{"name": simple_count.group(1) or "COUNT(*)"}]} if format == "json" else [[count]]
             # Always fetch chunk_data + doc_id + docnm_kwd for table parser queries
             output_fields = ["chunk_data", "doc_id", "docnm_kwd"]
             if has_aggregate:
                 # Aggregate queries need all matching rows; use iterator to bypass 16384 limit
                 results = self._query_all(conn, collection_name, filter_expr or "", output_fields)
             else:
-                results = conn.query(collection_name, expr=filter_expr or "", output_fields=output_fields, limit=limit)
+                results = conn.query(collection_name, filter=filter_expr or "", output_fields=output_fields, limit=limit)
 
             if not results and not literal_columns:
                 return {"rows": [], "columns": []} if format == "json" else []
@@ -718,35 +696,16 @@ class MilvusConnectionBase(DocStoreConnection):
             return {"rows": rows[:fetch_size] if fetch_size > 0 else rows, "columns": columns}
         return rows
 
-    def _query_all(self, conn, collection_name: str, expr: str, output_fields: list[str]) -> list[dict]:
-        """
-        Use query_iterator to fetch all matching rows, bypassing the 16384 single-query limit.
-        Falls back to regular query() if iterator is not available.
-        """
-        BATCH_SIZE = 1000
-        MAX_ROWS = 100000  # safety cap
-        all_results = []
-        try:
-            iterator = conn.query_iterator(
-                collection_name=collection_name,
-                expr=expr,
-                output_fields=output_fields,
-                batch_size=BATCH_SIZE,
-            )
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                all_results.extend(batch)
-                if len(all_results) >= MAX_ROWS:
-                    self.logger.warning(f"_query_all hit safety cap {MAX_ROWS}, stopping iteration")
-                    break
-            iterator.close()
-        except Exception as e:
-            self.logger.warning(f"query_iterator failed ({e}), falling back to query() with limit 16384")
-            all_results = conn.query(collection_name, expr=expr, output_fields=output_fields, limit=16384)
-        self.logger.debug(f"_query_all fetched {len(all_results)} rows from {collection_name}")
-        return all_results
+    def _query_all(self, conn: MilvusClient, collection_name: str, expr: str, output_fields: list[str]) -> list[dict]:
+        """Read the complete aggregate input or report that it exceeds the in-memory limit."""
+        max_rows = 100_000
+        rows: list[dict] = []
+        with closing(conn.query_iterator(collection_name, filter=expr, output_fields=output_fields, batch_size=1000, limit=max_rows + 1)) as iterator:
+            while batch := iterator.next():
+                rows.extend(batch)
+                if len(rows) > max_rows:
+                    raise ValueError(f"Aggregate exceeds the {max_rows}-row limit")
+        return rows
 
     @staticmethod
     def _compute_agg(func: str, col: str, df) -> int | float | None:
@@ -887,7 +846,7 @@ class MilvusConnectionBase(DocStoreConnection):
         if not text_exprs:
             return [], {}, 0
 
-        client = self._get_text_search_client()
+        client = self.get_client()
         indexed_fields = {}
         for collection in dict.fromkeys(collection_names):
             indexes = (client.describe_index(collection, name) for name in client.list_indexes(collection))
@@ -946,11 +905,8 @@ class MilvusConnectionBase(DocStoreConnection):
         if vector_data is None or vector_field is None:
             return [], {}, 0
 
-        conn = self._get_connection()
-        search_params = {
-            "metric_type": dense_expr.distance_type.upper(),
-            "params": {"nprobe": 10},
-        }
+        conn = self.get_client()
+        search_params = {"metric_type": dense_expr.distance_type.upper(), "nprobe": 10}
         if dense_expr.extra_options and "similarity" in dense_expr.extra_options:
             search_params["similarity"] = dense_expr.extra_options["similarity"]
 
@@ -966,8 +922,8 @@ class MilvusConnectionBase(DocStoreConnection):
                     collection_name=collection,
                     data=[vector_data],
                     anns_field=vector_field,
-                    param=search_params,
-                    expression=filter_expr,
+                    search_params=search_params,
+                    filter=filter_expr,
                     output_fields=collection_select_fields,
                     limit=query_limit,
                 )
@@ -978,7 +934,7 @@ class MilvusConnectionBase(DocStoreConnection):
             hits = res[0] if res else []
             total_hits += len(hits)
             for hit in hits:
-                hit_dict = hit.to_dict()
+                hit_dict = dict(hit)
                 doc_id = str(hit_dict.get("id", hit_dict.get("pk", "")))
                 vector_results.append(hit_dict)
                 if doc_id:
@@ -1088,27 +1044,14 @@ class MilvusConnectionBase(DocStoreConnection):
         conn = self._get_connection()
         return conn.describe_collection(collection_name, timeout=timeout, **kwargs)
 
-    def _get_collection_schema_fields(self, conn, collection_name: str) -> dict[str, dict] | None:
-        try:
-            schema = conn.describe_collection(collection_name)
-        except Exception:
-            self.logger.debug("Failed to describe collection schema: %s", collection_name, exc_info=True)
-            return None
-        fields = schema.get("fields", [])
-        if not fields:
-            return None
-        return {field.get("name"): field for field in fields if field.get("name")}
-
     def _filter_collection_output_fields(self, conn: Any, collection_name: str, output_fields: list[str] | None) -> list[str] | None:
         if not output_fields or output_fields == ["*"]:
             return output_fields
-        schema_fields = self._get_collection_schema_fields(conn, collection_name)
-        if not schema_fields:
-            return output_fields
-        fields = [field for field in output_fields if field in schema_fields]
-        if "raptor_kwd" in output_fields and "raptor_kwd" not in fields and conn.describe_collection(collection_name).get("enable_dynamic_field", False):
-            fields.append("raptor_kwd")
-        return fields
+        schema = conn.describe_collection(collection_name)
+        fields = {field["name"] for field in schema["fields"]}
+        if schema.get("enable_dynamic_field"):
+            fields.add("raptor_kwd")
+        return [field for field in output_fields if field in fields]
 
     def has_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
         conn = self._get_connection()
@@ -1130,10 +1073,7 @@ class MilvusConnectionBase(DocStoreConnection):
         conn = self._get_connection()
         conn.release_collection(collection_name, timeout=timeout, **kwargs)
 
-    @classmethod
-    def create_schema(cls, **kwargs):
-        kwargs["check_fields"] = False
-        return CollectionSchema([], **kwargs)
+    create_schema = staticmethod(MilvusClient.create_schema)
 
     def query(
         self,
@@ -1143,59 +1083,19 @@ class MilvusConnectionBase(DocStoreConnection):
         timeout: float | None = None,
         ids: list | str | int | None = None,
         partition_names: list[str] | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> list[dict]:
-        """Execute a query on a Milvus collection."""
-        if filter and not isinstance(filter, str):
-            raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
-
-        if filter and ids is not None:
-            raise ParamError(message=ExceptionsMessage.AmbiguousQueryFilterParam)
-
-        if isinstance(ids, (int, str)):
-            ids = [ids]
-
-        conn = self._get_connection()
-
-        if ids:
-            try:
-                schema_dict = conn.describe_collection(collection_name, timeout=timeout, **kwargs)
-            except Exception as ex:
-                self.logger.error("Failed to describe collection: %s", collection_name)
-                raise ex from ex
-            filter = self._pack_pks_expr(schema_dict, ids)
-
-        if not output_fields:
-            output_fields = ["*"]
-
-        try:
-            res = conn.query(
-                collection_name,
-                expr=filter,
-                output_fields=output_fields,
-                partition_names=partition_names,
-                timeout=timeout,
-                expr_params=kwargs.pop("filter_params", {}),
-                **kwargs,
-            )
-        except Exception as ex:
-            self.logger.error("Failed to query collection: %s", collection_name)
-            raise ex from ex
-
-        return res
-
-    def _pack_pks_expr(self, schema_dict: dict, pks: list) -> str:
-        """Build an expression to filter by primary keys."""
-        pk_field = self._extract_primary_field(schema_dict)
-        pk_name = pk_field.get("name", "id")
-        pk_type = pk_field.get("type", DataType.VARCHAR)
-
-        if pk_type in (DataType.VARCHAR, DataType.STRING):
-            pk_values = ", ".join([f"'{pk}'" for pk in pks])
-        else:
-            pk_values = ", ".join([str(pk) for pk in pks])
-
-        return f"{pk_name} in [{pk_values}]"
+        client = self.get_client()
+        if ids is not None:
+            if filter:
+                raise ParamError(message="Specify either a filter or primary keys")
+            keys = ids if isinstance(ids, list) else [ids]
+            if not keys:
+                return []
+            primary = self._extract_primary_field(client.describe_collection(collection_name, timeout=timeout))["name"]
+            filter = f"{primary} in {{keys}}"
+            kwargs["filter_params"] = {"keys": keys}
+        return client.query(collection_name, filter=filter, output_fields=output_fields, partition_names=partition_names, timeout=timeout, **kwargs)
 
     def _extract_primary_field(self, schema_dict: dict) -> dict:
         """Extract primary key field info from schema."""
@@ -1204,14 +1104,14 @@ class MilvusConnectionBase(DocStoreConnection):
             return {}
 
         for field_dict in fields:
-            if field_dict.get("is_primary", None) is not None:
+            if field_dict.get("is_primary"):
                 return field_dict
         return {}
 
     def search_by_milvus(
         self,
-        collection_name: str,
-        data: list[list] | list,
+        collection_name: str | list[str],
+        data: list,
         filter: str = "",
         limit: int = 10,
         output_fields: list[str] | None = None,
@@ -1219,64 +1119,34 @@ class MilvusConnectionBase(DocStoreConnection):
         timeout: float | None = None,
         partition_names: list[str] | None = None,
         anns_field: str | None = None,
-        **kwargs,
-    ) -> list[list[dict]]:
-        """Milvus-specific vector search."""
+        *,
+        client: MilvusClient | None = None,
+        **kwargs: Any,
+    ) -> list[dict]:
+        """Return the best hits across the requested collections."""
+        client = client if client is not None else self.get_client()
         collections = [collection_name] if isinstance(collection_name, str) else collection_name
-
-        using = kwargs.pop("using", None)
-        conn = self._get_connection(using=using)
         all_hits = []
-        costs = []
-        recalls = []
-
-        expr_params = kwargs.pop("filter_params", {})
-
-        for coll in collections:
-            try:
-                collection_output_fields = self._filter_collection_output_fields(conn, coll, output_fields)
-                res = conn.search(
-                    collection_name=coll,
-                    data=data,
-                    anns_field=anns_field or "",
-                    param=search_params or {},
-                    expression=filter,
-                    limit=limit,
-                    output_fields=collection_output_fields,
-                    partition_names=partition_names,
-                    expr_params=expr_params,
-                    timeout=timeout,
-                    **kwargs,
-                )
-            except Exception:
-                self.logger.error(f"Search failed for collection: {coll}", exc_info=True)
-                continue
-
-            for hits in res:
+        for name in collections:
+            response = client.search(
+                name,
+                data=data,
+                filter=filter or "",
+                anns_field=anns_field,
+                search_params=search_params,
+                limit=limit,
+                output_fields=self._filter_collection_output_fields(client, name, output_fields),
+                partition_names=partition_names,
+                timeout=timeout,
+                **kwargs,
+            )
+            for hits in response:
                 all_hits.extend(hits)
 
-            if hasattr(res, "cost"):
-                costs.append(res.cost)
-            if hasattr(res, "recalls"):
-                recalls.append(res.recalls)
-
-        all_hits.sort(key=lambda h: h.distance, reverse=True)
-        top_hits = all_hits[:limit]
-        result = [h.to_dict() for h in top_hits]
-
-        if costs or recalls:
-            extra = None
-            if costs:
-                from pymilvus.client.types import construct_cost_extra
-
-                extras = [construct_cost_extra(c) for c in costs]
-                extra = extras[0] if len(extras) == 1 else extras
-            recalls_val = None
-            if recalls:
-                recalls_val = recalls[0] if len(recalls) == 1 else recalls
-            return type("ExtraList", (list,), {"extra": extra, "recalls": recalls_val})(result)
-
-        return result
+        if len(collections) == 1 and len(data) == 1:
+            return all_hits
+        metric = (search_params or {}).get("metric_type", "COSINE").upper()
+        return sorted(all_hits, key=lambda hit: hit["distance"], reverse=metric not in {"L2", "HAMMING", "JACCARD"})[:limit]
 
     def close(self):
         """Close the Milvus connection."""

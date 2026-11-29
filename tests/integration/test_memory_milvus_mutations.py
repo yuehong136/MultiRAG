@@ -234,3 +234,15 @@ def test_forced_legacy_gate_full_upsert_and_failed_readback(memory_collection: d
     assert _read(env, row["id"]) == updated
     env["record"]["checks"].append("forced legacy version gate on 3.x uses complete-row status upsert and preserves row after SDK validation failure; not an actual 2.x run")
     env["save"]()
+
+
+def test_delete_respects_all_memory_conditions(memory_collection: dict[str, Any], memory_row: dict[str, Any]) -> None:
+    env, row = memory_collection, memory_row
+    store, index, bank = env["store"], env["index"], env["bank"]
+    before = _read(env, row["id"])
+    for condition in ({"id": []}, {"id": [row["id"]], "status": False}, {"id": [row["id"]], "memory_id": "other"}):
+        assert not store.update(condition, {"content": "must stay unchanged"}, index, bank)
+        assert store.delete(condition, index, bank) == 0
+        assert _read(env, row["id"]) == before
+    assert store.delete({"id": [row["id"]], "status": True}, index, bank) == 1
+    assert _read(env, row["id"]) is None
