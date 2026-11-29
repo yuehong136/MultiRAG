@@ -229,7 +229,6 @@ def test_milvus_candidate_failure_is_not_empty_success(dense_only: bool) -> None
     rpc.list_indexes.return_value = ["legacy_index"]
     rpc.describe_index.return_value = {"field_name": "sparse_vector", "metric_type": "BM25", "state": "Finished"}
     rpc.search.side_effect = RuntimeError("candidate RPC failed")
-    store._get_connection = lambda: rpc
     store.get_client = lambda: rpc
     store.search_field_configs = {"content_ltks": {"sparse_field": "sparse_vector"}}
     with pytest.raises(RuntimeError, match="candidate RPC failed"):
@@ -268,9 +267,9 @@ def test_milvus_bm25_selects_legacy_index_per_collection() -> None:
         "legacy": ["building_index", "legacy_index"],
         "without_bm25": ["dense_index"],
     }
-    client.list_indexes.side_effect = by_collection.__getitem__
+    client.list_indexes.side_effect = lambda name, field_name="": [idx for idx in by_collection[name] if not field_name or indexes[idx]["field_name"] == field_name]
     client.describe_index.side_effect = lambda _, name: indexes[name]
-    client.describe_collection.return_value = {"fields": [{"name": "pk"}, {"name": "doc_id"}]}
+    client.describe_collection.side_effect = lambda name: {"fields": [{"name": field} for field in ["pk", "doc_id", *(indexes[idx]["field_name"] for idx in by_collection[name])]]}
     client.search.side_effect = [
         [[{"pk": "modern", "distance": 3.0, "entity": {"doc_id": "doc-a"}}]],
         [[]],

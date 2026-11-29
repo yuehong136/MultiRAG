@@ -259,7 +259,7 @@ def test_zero_disabled_source_rest_legacy_worker_and_mixed_status(status_api: di
         for task_id, row in zip([env["task"], env["second_task"]], rows, strict=True):
             assert asyncio.run(
                 task_executor.insert_chunks(
-                    db, task_id, env["owners"][0], env["kb"], [row], lambda *args, **kwargs: None, env["collection"], settings.docStoreConn._get_connection().describe_collection(env["collection"])
+                    db, task_id, env["owners"][0], env["kb"], [row], lambda *args, **kwargs: None, env["collection"], settings.docStoreConn.get_client().describe_collection(env["collection"])
                 )
             )
     assert all(row["available_int"] == 0 for row in index_rows(env, env["zero"]))

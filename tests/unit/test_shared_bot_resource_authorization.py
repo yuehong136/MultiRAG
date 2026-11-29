@@ -20,29 +20,10 @@ def shared_client(client: TestClient) -> TestClient:
     return client
 
 
-@pytest.mark.parametrize("canvas_owner", [None, "foreign"])
-def test_persondata_rejects_other_agent_before_redis(shared_client: TestClient, monkeypatch: pytest.MonkeyPatch, canvas_owner: str | None) -> None:
-    from api.apps import datav_app
-
-    module = sys.modules["api.apps.restful_apis.bot"]
-    monkeypatch.setattr(module.UserCanvasService, "get_by_id", lambda *_: None if canvas_owner is None else SimpleNamespace(user_id=canvas_owner))
-    fetch = Mock(side_effect=AssertionError("Denied persondata request reached Redis"))
-    monkeypatch.setattr(datav_app, "fetch_persondata_list", fetch)
-    response = shared_client.get("/api/v1/agentbots/agent/persondataList")
-    assert response.status_code == 200 and response.json()["code"] == 102
-    fetch.assert_not_called()
-
-
-def test_persondata_owned_agent_still_reads_candidates(shared_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    from api.apps import datav_app
-
-    module = sys.modules["api.apps.restful_apis.bot"]
-    monkeypatch.setattr(module.UserCanvasService, "get_by_id", lambda *_: SimpleNamespace(user_id="owner"))
-    fetch = Mock(return_value=[{"title": "Owned candidate"}])
-    monkeypatch.setattr(datav_app, "fetch_persondata_list", fetch)
-    response = shared_client.get("/api/v1/agentbots/agent/persondataList")
-    assert response.json()["data"] == [{"title": "Owned candidate"}]
-    fetch.assert_called_once_with("agent")
+def test_retired_custom_endpoints_are_absent(client: TestClient) -> None:
+    paths = client.app.openapi()["paths"]
+    assert not any(path.startswith(("/v1/qa/", "/v1/datav/")) or "persondataList" in path for path in paths)
+    assert "/api/v1/agentbots/{agent_id}/inputs" in paths
 
 
 @pytest.mark.parametrize("membership_role", [None, "invite", "unknown"])

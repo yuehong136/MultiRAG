@@ -20,19 +20,19 @@ This module provides a specialized Milvus connection for storing and retrieving 
 
 import ast
 import copy
+import hashlib
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any
 
-from pymilvus import AnnSearchRequest, Collection, CollectionSchema, DataType, FieldSchema, Function, FunctionType, MilvusClient
-from pymilvus.client.abstract import BaseRanker
-from pymilvus.client.types import IndexState, LoadState
+from pymilvus import CollectionSchema, DataType, FieldSchema, Function, FunctionType, MilvusClient
+from pymilvus.client.types import LoadState
 from pymilvus.milvus_client.index import IndexParam, IndexParams
-from pymilvus.orm import utility
 
 from common import settings
 from common.constants import PAGERANK_FLD, TAG_FLD
@@ -44,14 +44,13 @@ from common.doc_store.doc_store_base import (
     MatchTextExpr,
     OrderByExpr,
 )
-from common.doc_store.milvus_capabilities import supports_native_query_order_by
-from common.doc_store.milvus_conn_base import MilvusConnectionBase
+from common.doc_store.milvus_capabilities import supports_native_query_order_by, supports_verified_milvus_3
+from common.doc_store.milvus_conn_base import MilvusConnectionBase, upsert_checked
 from common.file_utils import get_project_base_directory
 from common.float_utils import get_float
 from common.string_utils import truncate_utf8_bytes
 from common.tag_feature_utils import parse_tag_features
 
-ATTEMPT_TIME = 2
 ARRAY_FILTER_FIELDS = {"important_kwd", "question_kwd", "entities_kwd"}
 UNSUPPORTED_OUTPUT_FIELDS = {"row_id()"}
 MILVUS_NATIVE_ORDERABLE_TYPES = {getattr(DataType, type_name) for type_name in ("INT8", "INT16", "INT32", "INT64", "FLOAT", "DOUBLE", "VARCHAR") if hasattr(DataType, type_name)}
@@ -99,6 +98,19 @@ def decode_milvus_tag_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def chunk_list_value(field: str, value: Any) -> list[Any]:
+    """Decode list-valued chunk fields in both native and older VARCHAR collections."""
+    if isinstance(value, list):
+        return value
+    if value is None:
+        return []
+    if field == "source_id" and isinstance(value, str):
+        return [item for item in value.split("\n") if item]
+    if field == "tag_kwd" and isinstance(value, str):
+        return decode_milvus_tag_fields({field: value})[field]
+    raise ValueError(f"Expected a list for chunk field {field}")
+
+
 def build_milvus_update_filter(condition: dict[str, Any]) -> str:
     """Retain every mutation constraint, rejecting unsupported expressions."""
     parts = []
@@ -119,27 +131,6 @@ def build_milvus_update_filter(condition: dict[str, Any]) -> str:
         else:
             parts.append(f"{name} == {json.dumps(value, ensure_ascii=False)}")
     return " && ".join(parts)
-
-
-def quote_milvus_filter_value(value) -> str:
-    return f"'{value}'" if isinstance(value, str) else str(value)
-
-
-def build_milvus_filter_clause(field_name: str, value) -> str:
-    if field_name in ARRAY_FILTER_FIELDS:
-        if isinstance(value, list):
-            values = ",".join(quote_milvus_filter_value(item) for item in value)
-            return f"ARRAY_CONTAINS_ANY({field_name}, [{values}])"
-        return f"ARRAY_CONTAINS({field_name}, {quote_milvus_filter_value(value)})"
-
-    if isinstance(value, list):
-        values = ",".join(quote_milvus_filter_value(item) for item in value)
-        return f"{field_name} in [{values}]"
-
-    if isinstance(value, str):
-        return f"{field_name} == '{value}'"
-
-    return f"{field_name} == {value}"
 
 
 def sanitize_milvus_output_fields(output_fields: list[str] | None) -> list[str] | None:
@@ -264,7 +255,7 @@ class MilvusConnection(MilvusConnectionBase):
 
     def ensure_collection_loaded(self, collection_name: str, timeout: float = 60.0) -> None:
         """Wait for another initializer's vector indexes before loading or reading."""
-        conn = self._get_connection()
+        conn = self.get_client()
         deadline = time.monotonic() + timeout
 
         def remaining_budget() -> float:
@@ -275,15 +266,15 @@ class MilvusConnection(MilvusConnectionBase):
 
         state = conn.get_load_state(collection_name, timeout=remaining_budget())
         remaining_budget()
-        if state == LoadState.Loaded:
+        if state["state"] == LoadState.Loaded:
             return
         fields = conn.describe_collection(collection_name, timeout=remaining_budget())["fields"]
         vector_fields = {field["name"] for field in fields if "VECTOR" in DataType(field["type"]).name}
         while True:
-            indexes = conn.list_indexes(collection_name, timeout=remaining_budget())
-            if any(index.state == IndexState.Failed for index in indexes):
+            indexes = [conn.describe_index(collection_name, name, timeout=remaining_budget()) for name in conn.list_indexes(collection_name, timeout=remaining_budget())]
+            if any(index and index["state"] == "Failed" for index in indexes):
                 raise RuntimeError("Milvus collection index creation failed.")
-            if vector_fields <= {index.field_name for index in indexes if index.state == IndexState.Finished}:
+            if vector_fields <= {index["field_name"] for index in indexes if index and index["state"] == "Finished"}:
                 # The SDK waits for load completion. Existence alone does not
                 # make a collection safe for the source history snapshot.
                 conn.load_collection(collection_name, timeout=remaining_budget())
@@ -341,44 +332,23 @@ class MilvusConnection(MilvusConnectionBase):
         all_results = []
         total_hits_count = 0
 
-        # Build filter expression
-        filter_expr = ""
+        # The dealer supplies native predicates for auth and content, and values for scalar filters.
         filter_parts = []
-        if condition:
-            for k, v in condition.items():
-                if k == "pk" or (not v and k != "available_int"):
-                    continue
-                if k == "doc_id":
-                    if isinstance(v, list):
-                        kb_exprs = [f"doc_id == '{kb}'" for kb in v]
-                        filter_parts.append(f"({' || '.join(kb_exprs)})")
-                    else:
-                        filter_parts.append(f"doc_id == '{v}'")
-                elif k == "available_int":
-                    filter_parts.append(f"available_int == {int(v)}")
-                elif k == "auth":
-                    filter_parts.append(f"{v}")
-                elif k == "content_with_weight":
-                    filter_parts.append(f"{v}")
-                elif k == "exists":
-                    field_name = v
-                    filter_parts.append(f'{field_name} != ""')
-                elif k == "must_not":
-                    if isinstance(v, dict):
-                        for kk, vv in v.items():
-                            if kk == "exists":
-                                filter_parts.append(f'{vv} == ""')
-                elif isinstance(v, list):
-                    filter_parts.append(build_milvus_filter_clause(k, v))
-                elif isinstance(v, str):
-                    filter_parts.append(build_milvus_filter_clause(k, v))
-                elif isinstance(v, (int, float)):
-                    filter_parts.append(build_milvus_filter_clause(k, v))
-
-            if filter_parts:
-                filter_expr = " && ".join(filter_parts)
-            else:
-                filter_expr = "pk != ''"
+        for name, value in condition.items():
+            if name in {"auth", "content_with_weight"}:
+                if value:
+                    filter_parts.append(f"({value})")
+            elif name in {"exists", "must_not"}:
+                field = value.get("exists") if name == "must_not" and isinstance(value, dict) else value
+                if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z_]\w*", field):
+                    raise ValueError(f"Invalid {name} filter field")
+                operator = "!=" if name == "exists" else "=="
+                filter_parts.append(f'{field} {operator} ""')
+            elif value is not None:
+                if value == []:
+                    return [], 0
+                filter_parts.append(build_milvus_update_filter({name: value}))
+        filter_expr = " && ".join(filter_parts)
 
         text_exprs: list[MatchTextExpr] = []
         dense_expr: MatchDenseExpr | None = None
@@ -422,24 +392,16 @@ class MilvusConnection(MilvusConnectionBase):
                     and offset + limit <= 16384
                 )
                 native_order_by = self._build_native_query_order_by(conn, collection_name, order_by) if native_page else None
-                query_kwargs = {"consistency_level": "Strong"}
-                query_limit = 10000
-                # Multi-collection, aggregation and incomparable logical fields
-                # retain the existing bounded read and application-side merge.
                 if native_order_by:
-                    query_kwargs["order_by"] = native_order_by
-                    query_kwargs["offset"] = offset
-                    query_limit = limit
                     counts = conn.query(collection_name, filter_expr, output_fields=["count(*)"], consistency_level="Strong")
                     total_hits_count = int(counts[0]["count(*)"])
                     native_order_complete = True
-                results = conn.query(
-                    collection_name,
-                    filter_expr,
-                    output_fields=output_fields,
-                    limit=query_limit,
-                    **query_kwargs,
-                )
+                    results = conn.query(collection_name, filter_expr, output_fields=output_fields, limit=limit, offset=offset, order_by=native_order_by, consistency_level="Strong")
+                else:
+                    with closing(conn.query_iterator(collection_name, filter=filter_expr, output_fields=output_fields, batch_size=512, consistency_level="Strong")) as iterator:
+                        results = []
+                        while page := iterator.next():
+                            results.extend(page)
 
                 if results:
                     if rank_boost and PAGERANK_FLD in select_fields:
@@ -489,7 +451,7 @@ class MilvusConnection(MilvusConnectionBase):
         return fields
 
     def _supports_native_query_order_by(self) -> bool:
-        return supports_native_query_order_by(self._using)
+        return supports_native_query_order_by(self.get_client())
 
     def _build_native_query_order_by(self, conn: Any, collection_name: str, order_by: OrderByExpr | None) -> list[str] | None:
         if not order_by or not order_by.fields or not self._supports_native_query_order_by():
@@ -518,7 +480,7 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
             return None
 
-        conn = self._get_connection()
+        conn = self.get_client()
         try:
             if not conn.has_collection(collection_name):
                 return None
@@ -537,6 +499,29 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.warning(f"Get document {doc_id} from {collection_name} failed: {e!s}")
 
         return None
+
+    @staticmethod
+    @contextmanager
+    def chunk_write_lock(collection_name: str) -> Iterator[None]:
+        """Coordinate filtered writes across API processes and workers sharing this SQL database.
+
+        A document filter can overlap a single-PK feedback request. Use the physical
+        collection as their common lock, held from the Strong read through the write.
+        """
+        from sqlalchemy import text
+
+        from api.db.db_models import DatabaseLock, SessionLocal
+
+        digest = hashlib.sha256(("milvus:chunk-write:" + collection_name).encode()).digest()
+        with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                key = int.from_bytes(digest[:8], signed=True)
+                with session.begin():
+                    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+                    yield
+            else:
+                with DatabaseLock.create(session, digest.hex()):
+                    yield
 
     def insert(self, documents: list[dict] | dict | str, index_name: str | list[str] | dict | list[dict], dataset_id: str | None = None) -> list[str]:
         """
@@ -580,7 +565,7 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
             return []
 
-        conn = self._get_connection()
+        conn = self.get_client()
 
         # Create collection if not exists
         if not conn.has_collection(collection_name):
@@ -624,7 +609,6 @@ class MilvusConnection(MilvusConnectionBase):
         # This handles mixed-type chunk batches (e.g. graph/subgraph chunks alongside
         # entity/relation chunks) without requiring callers to know the full schema.
         #
-        # conn.describe_collection() returns a plain dict (GrpcHandler calls .dict()).
         # Field entries: {"name":..., "type": DataType, "params":{...}, "nullable": True, ...}
         # "nullable" / "is_primary" / "is_function_output" are only present when True.
         try:
@@ -683,10 +667,8 @@ class MilvusConnection(MilvusConnectionBase):
         try:
             if not processed_rows:
                 return []
-            res = conn.upsert_rows(collection_name, processed_rows)
-            if res.upsert_count != len(processed_rows):
-                raise RuntimeError(f"Milvus upsert count mismatch: expected {len(processed_rows)}, got {res.upsert_count}")
-            self.logger.debug(f"Successfully upserted {res.upsert_count} records into {collection_name}")
+            with self.chunk_write_lock(collection_name):
+                upsert_checked(conn, collection_name, processed_rows)
             return []
         except Exception as e:
             error_msg = str(e)
@@ -694,7 +676,7 @@ class MilvusConnection(MilvusConnectionBase):
             return [error_msg]
 
     def _graph_snapshot(self, index_name: str, expression: str) -> list[dict[str, Any]]:
-        conn = self._get_connection()
+        conn = self.get_client()
         if not conn.has_collection(index_name):
             return []
         iterator = self.get_client().query_iterator(index_name, filter=expression, output_fields=["*"], batch_size=512, consistency_level="Strong", timeout=60)
@@ -713,7 +695,7 @@ class MilvusConnection(MilvusConnectionBase):
 
     def graph_subgraph_rows(self, index_name: str, dataset_id: str, document_id: str) -> list[dict[str, Any]]:
         """Filter per-document checkpoints in storage instead of rescanning the KB."""
-        conn = self._get_connection()
+        conn = self.get_client()
         if not conn.has_collection(index_name):
             return []
         fields = {field["name"]: field for field in conn.describe_collection(index_name)["fields"]}
@@ -737,26 +719,27 @@ class MilvusConnection(MilvusConnectionBase):
 
     def graph_delete_rows(self, index_name: str, dataset_id: str, identifiers: list[str]) -> None:
         """Delete only an enumerated set, propagate failures and verify absence."""
-        conn = self._get_connection()
+        conn = self.get_client()
         for offset in range(0, len(identifiers), 128):
             batch = identifiers[offset : offset + 128]
             expression = f"kb_id == {json.dumps(dataset_id)} && pk in {json.dumps(batch)}"
-            conn.delete(index_name, expression=expression, timeout=60)
-            if conn.query(index_name, expr=expression, output_fields=["pk"], consistency_level="Strong", timeout=60):
+            with self.chunk_write_lock(index_name):
+                conn.delete(index_name, filter=expression, timeout=60)
+            if conn.query(index_name, filter=expression, output_fields=["pk"], consistency_level="Strong", timeout=60):
                 raise RuntimeError("GraphRAG prune readback still contains deleted rows")
 
     def document_chunk_count(self, document_id: str, index_name: str, dataset_id: str) -> int:
         """Strong read for the source insert/SQL-counter status boundary."""
-        conn = self._get_connection()
+        conn = self.get_client()
         if not conn.has_collection(index_name):
             return 0
-        rows = conn.query(index_name, expr=f"doc_id == {json.dumps(document_id)}", output_fields=["count(*)"], consistency_level="Strong")
+        rows = conn.query(index_name, filter="doc_id == {doc} && kb_id == {kb}", filter_params={"doc": document_id, "kb": dataset_id}, output_fields=["count(*)"], consistency_level="Strong")
         return int(rows[0]["count(*)"]) if rows else 0
 
     def update(self, condition: dict, new_value: dict, index_name: str | list[str], dataset_id: str) -> bool:
         """
-        Merge a patch into complete source rows and replace them in one upsert.
-        Never delete source rows before validating and submitting replacements.
+        Apply a scoped patch while holding the collection write lock.
+        Use a partial upsert for supported fields and a complete row for legacy schemas.
         """
         if isinstance(index_name, list):
             if not index_name:
@@ -770,7 +753,7 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
             return False
 
-        conn = self._get_connection()
+        conn = self.get_client()
 
         doc = copy.deepcopy(new_value)
         doc.pop("pk", None)
@@ -780,10 +763,16 @@ class MilvusConnection(MilvusConnectionBase):
             if not condition or any(value == [] for value in condition.values()):
                 return False
             if dataset_id:
-                condition = {**condition, "kb_id": condition.get("kb_id", dataset_id)}
-                if condition["kb_id"] != dataset_id:
+                if condition.get("kb_id", dataset_id) not in (dataset_id, [dataset_id]):
                     return False
-            filter_expr = build_milvus_update_filter(condition)
+                condition = {**condition, "kb_id": dataset_id}
+            # These logical lists can be native arrays, JSON text, comma-separated
+            # legacy tags or newline-separated sources. Compare decoded elements
+            # exactly within the dataset, including tags containing punctuation.
+            list_filters = {key: (value if isinstance(value, list) else [value]) for key, value in condition.items() if key in {"tag_kwd", "source_id"}}
+            if any(not isinstance(item, str) for values in list_filters.values() for item in values):
+                return False
+            filter_expr = build_milvus_update_filter({key: value for key, value in condition.items() if key not in list_filters})
         except ValueError as e:
             self.logger.error(str(e))
             return False
@@ -793,6 +782,7 @@ class MilvusConnection(MilvusConnectionBase):
 
         # Handle special operations (remove and add)
         remove_fields = []
+        remove_elements = {}
         add_operations = {}
 
         if "remove" in doc:
@@ -800,34 +790,53 @@ class MilvusConnection(MilvusConnectionBase):
             if isinstance(remove_val, str):
                 remove_fields.append(remove_val)
             elif isinstance(remove_val, dict):
-                for k, v in remove_val.items():
-                    self.logger.warning(f"Milvus doesn't support removing specific elements from list: {k}={v}, will be ignored")
+                remove_elements = remove_val
 
         if "add" in doc:
             add_val = doc.pop("add")
             if isinstance(add_val, dict):
                 add_operations = add_val
 
-        # Retry mechanism
-        for attempt in range(ATTEMPT_TIME):
-            try:
-                results = conn.query(collection_name, expr=filter_expr, output_fields=["*"], consistency_level="Strong")
-
+        try:
+            schema = conn.describe_collection(collection_name)
+            schema_fields = {field["name"]: field for field in schema["fields"]}
+            for field in list(list_filters):
+                if schema_fields.get(field, {}).get("type") == DataType.ARRAY:
+                    values = list_filters.pop(field)
+                    filter_expr += f" && ARRAY_CONTAINS_ANY({field}, {json.dumps(values, ensure_ascii=False)})"
+            primary = self._extract_primary_field(schema)["name"]
+            changed = set(doc) | set(remove_fields) | set(remove_elements) | set(add_operations)
+            if {primary, "id", "pk"} & changed:
+                return False
+            partial = bool(changed) and changed <= schema_fields.keys() and supports_verified_milvus_3(conn)
+            enabling = new_value == {"available_int": 1}
+            projection = {primary, *remove_fields, *remove_elements, *add_operations, *list_filters}
+            if enabling:
+                projection.update(name for name in ("id", "mom_id") if name in schema_fields or schema.get("enable_dynamic_field"))
+            with self.chunk_write_lock(collection_name):
+                fields = sorted(projection) if partial else ["*"]
+                if list_filters:
+                    results = []
+                    wanted = {field: set(values) for field, values in list_filters.items()}
+                    with closing(conn.query_iterator(collection_name, filter=filter_expr, output_fields=fields, batch_size=512, consistency_level="Strong")) as iterator:
+                        while batch := iterator.next():
+                            for row in batch:
+                                if all(not values.isdisjoint(chunk_list_value(field, row.get(field))) for field, values in wanted.items()):
+                                    results.append(row)
+                else:
+                    results = conn.query(collection_name, filter=filter_expr, output_fields=fields, consistency_level="Strong")
                 if not results:
                     self.logger.warning(f"No records found matching condition: {filter_expr}")
                     return False
 
                 updated_records = []
-                parent_ids = {record.get("mom_id") for record in results if record.get("mom_id")}
-                schema_dict = conn.describe_collection(collection_name)
-                schema_fields = {field["name"]: field for field in schema_dict.get("fields", [])}
-
+                parent_ids = {record["mom_id"] for record in results if record.get("mom_id")} if enabling else set()
                 for record in results:
                     # Handle remove fields
                     for field in remove_fields:
                         if field in record:
-                            if field == "pagerank_fea":
-                                record[field] = 0.0
+                            if field == PAGERANK_FLD:
+                                record[field] = 0 if schema_fields.get(field, {}).get("type") in MILVUS_INTEGER_TYPES else 0.0
                             elif field.endswith("_int"):
                                 record[field] = 0
                             elif field.endswith("_flt"):
@@ -837,8 +846,14 @@ class MilvusConnection(MilvusConnectionBase):
                             elif isinstance(record[field], str):
                                 record[field] = ""
 
+                    for field, value in remove_elements.items():
+                        if field in record:
+                            record[field] = [item for item in chunk_list_value(field, record[field]) if item != value]
+
                     # Handle add operations
                     for field, value in add_operations.items():
+                        if field in {"tag_kwd", "source_id"} or schema_fields.get(field, {}).get("type") == DataType.ARRAY:
+                            record[field] = chunk_list_value(field, record.get(field))
                         if field in record and isinstance(record[field], list):
                             if value not in record[field]:
                                 record[field].append(value)
@@ -848,30 +863,17 @@ class MilvusConnection(MilvusConnectionBase):
                             record[field] = value
 
                     updated_record = {**record, **doc}
-                    if set(new_value) == {"available_int"} and new_value["available_int"] == 1 and updated_record.get("id", updated_record.get("pk")) in parent_ids:
+                    if enabling and updated_record.get("id", updated_record.get("pk")) in parent_ids:
                         updated_record["available_int"] = 0
+                    if partial:
+                        updated_record = {key: updated_record[key] for key in changed | {primary} if key in updated_record}
                     updated_records.append(prepare_milvus_write_row(updated_record, schema_fields))
 
-                try:
-                    result = conn.upsert_rows(collection_name, updated_records)
-                except Exception as e:
-                    # A timeout can leave commit status unknown. Do not reapply
-                    # additive patches to a row that may already have changed.
-                    self.logger.error(f"Upsert updated records failed: {e!s}")
-                    return False
-                if result.upsert_count != len(updated_records):
-                    self.logger.error(f"Milvus update count mismatch: expected {len(updated_records)}, got {result.upsert_count}")
-                    return False
-                return True
-
-            except Exception as e:
-                self.logger.error(f"Update operation failed (attempt {attempt + 1}/{ATTEMPT_TIME}): {e!s}")
-                if re.search(r"(timeout|connection|conflict)", str(e).lower()):
-                    time.sleep(1)
-                    continue
-                break
-
-        return False
+                upsert_checked(conn, collection_name, updated_records, partial_update=partial)
+            return True
+        except Exception:
+            self.logger.exception("Milvus chunk update was not confirmed for %s", collection_name)
+            return False
 
     def adjust_chunk_pagerank_fea(
         self,
@@ -895,7 +897,7 @@ class MilvusConnection(MilvusConnectionBase):
             self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
             return False
 
-        conn = self._get_connection()
+        conn = self.get_client()
         try:
             if not conn.has_collection(collection_name):
                 return False
@@ -905,35 +907,23 @@ class MilvusConnection(MilvusConnectionBase):
             primary_field = self._extract_primary_field(schema_dict)
             primary_name = primary_field.get("name") or ("pk" if "pk" in schema_fields else "id")
 
-            filter_parts = [build_milvus_filter_clause(primary_name, chunk_id)]
+            condition = {primary_name: chunk_id}
             if knowledgebase_id and "kb_id" in schema_fields:
-                filter_parts.append(build_milvus_filter_clause("kb_id", knowledgebase_id))
-            filter_expr = " && ".join(filter_parts)
+                condition["kb_id"] = knowledgebase_id
+            filter_expr = build_milvus_update_filter(condition)
 
-            records = conn.query(collection_name, filter_expr, output_fields=["*"], consistency_level="Strong")
-            if not records:
-                return False
-
-            pagerank_field = schema_fields.get(PAGERANK_FLD, {})
-            pagerank_type = pagerank_field.get("type")
-            updated_records = []
-            for record in records:
-                current_weight = float(record.get(PAGERANK_FLD, 0) or 0)
-                new_weight = max(float(min_w), min(float(max_w), current_weight + float(delta)))
-                updated_record = copy.deepcopy(record)
-                if pagerank_type in {
-                    getattr(DataType, "INT8", object()),
-                    getattr(DataType, "INT16", object()),
-                    getattr(DataType, "INT32", object()),
-                    getattr(DataType, "INT64", object()),
-                }:
-                    updated_record[PAGERANK_FLD] = int(new_weight)
-                else:
-                    updated_record[PAGERANK_FLD] = float(new_weight)
-                updated_records.append(prepare_milvus_write_row(updated_record, schema_fields))
-
-            result = conn.upsert_rows(collection_name, updated_records)
-            return result.upsert_count == len(updated_records)
+            partial = supports_verified_milvus_3(conn) and PAGERANK_FLD in schema_fields
+            with self.chunk_write_lock(collection_name):
+                rows = conn.query(collection_name, filter_expr, output_fields=[primary_name, PAGERANK_FLD] if partial else ["*"], consistency_level="Strong")
+                if not rows:
+                    return False
+                updates = []
+                for row in rows:
+                    weight = max(min_w, min(max_w, float(row.get(PAGERANK_FLD) or 0) + delta))
+                    row[PAGERANK_FLD] = int(weight) if schema_fields.get(PAGERANK_FLD, {}).get("type") in MILVUS_INTEGER_TYPES else float(weight)
+                    updates.append(prepare_milvus_write_row(row, schema_fields))
+                upsert_checked(conn, collection_name, updates, partial_update=partial)
+            return True
         except Exception as e:
             self.logger.error(
                 "Milvus adjust_chunk_pagerank_fea failed: collection=%s chunk=%s error=%s",
@@ -969,7 +959,8 @@ class MilvusConnection(MilvusConnectionBase):
             client = self.get_client()
             if not client.has_collection(collection_name):
                 return 0
-            result = client.delete(collection_name, filter=expression, consistency_level="Strong")
+            with self.chunk_write_lock(collection_name):
+                result = client.delete(collection_name, filter=expression, consistency_level="Strong")
             return len(result) if isinstance(result, list) else result["delete_count"]
         except Exception as e:
             self.logger.error(f"Delete from {collection_name} failed: {e!s}")
@@ -1121,40 +1112,6 @@ class MilvusConnection(MilvusConnectionBase):
             for entry in entries:
                 index_params.add_index(**(entry.to_dict() if isinstance(entry, IndexParam) else entry))
         self.get_client().create_index(collection_name, index_params, timeout=timeout, **kwargs)
-
-    def hybrid_search(
-        self,
-        collection_name: str | list[str],
-        reqs: list[AnnSearchRequest],
-        ranker: BaseRanker,
-        limit: int = 10,
-        output_fields: list[str] | None = None,
-        timeout: float | None = None,
-        partition_names: list[str] | None = None,
-        **kwargs: Any,
-    ) -> list[dict]:
-        """Merge the SDK-ranked hits into the flat result expected by QA."""
-        client = self.get_client()
-        collections = [collection_name] if isinstance(collection_name, str) else collection_name
-        output_fields = sanitize_milvus_output_fields(output_fields)
-        hits = []
-        for name in collections:
-            result = client.hybrid_search(
-                name, reqs, ranker, limit=limit, partition_names=partition_names, output_fields=self._filter_collection_output_fields(client, name, output_fields), timeout=timeout, **kwargs
-            )
-            for group in result:
-                hits.extend(group)
-        return sorted(hits, key=lambda hit: hit["distance"], reverse=True)[:limit]
-
-    def upsert(
-        self,
-        collection_name: str,
-        data: dict | list[dict],
-        timeout: float | None = None,
-        partition_name: str | None = None,
-        **kwargs: Any,
-    ) -> dict:
-        return self.get_client().upsert(collection_name, data, partition_name=partition_name or "", timeout=timeout, **kwargs)
 
     def create_collection_with_mapping(self, collection_name: str, mapping: dict[str, Any], auto_dimensions: dict[str, int] | None = None) -> None:
         """
@@ -1310,136 +1267,85 @@ class MilvusConnection(MilvusConnectionBase):
         self.load_collection(collection_name, timeout=60)
         self.logger.info(f"Collection {collection_name} loaded")
 
-    def get_cluster_stats(self):
-        """Get Milvus cluster statistics."""
+    def get_cluster_stats(self) -> dict[str, Any]:
+        """Return observed totals and identify any collection with incomplete statistics."""
+        conn = self.get_client()
+        result = {
+            "cluster_name": settings.MILVUS.get("hosts", "milvus"),
+            "server_version": conn.get_server_version(),
+            "server_type": conn.get_server_type(),
+            "is_self_hosted": self.is_self_hosted,
+        }
         try:
-            server_version = utility.get_server_version(using=self._using)
-            server_type = utility.get_server_type(using=self._using)
-
-            res = {"cluster_name": settings.MILVUS.get("hosts", "milvus"), "status": "green", "server_version": server_version, "server_type": server_type, "is_self_hosted": self.is_self_hosted}
-
-            # Get resource groups info
+            groups = conn.list_resource_groups()
+        except Exception as exc:
+            # Some managed deployments do not expose resource groups.
+            self.logger.debug("Milvus resource groups unavailable: %s", exc)
+            groups = []
+        collections = conn.list_collections()
+        details: list[dict[str, Any]] = []
+        incomplete: dict[str, list[str]] = {}
+        for name in collections:
             try:
-                resource_groups = utility.list_resource_groups(using=self._using)
-                res["resource_groups"] = resource_groups
-                res["resource_groups_count"] = len(resource_groups)
-            except Exception as e:
-                self.logger.debug(f"Cannot get resource groups (may be cloud version): {e}")
-                res["resource_groups"] = []
-                res["resource_groups_count"] = 0
-
-            # Get all collections
-            collections = self.list_collections()
-            res["collections"] = len(collections)
-
-            # Collection statistics
-            total_rows = 0
-            total_fields = 0
-            total_shards = 0
-            total_partitions = 0
-            total_indexes = 0
-            total_replicas = 0
-            total_loaded_collections = 0
-            collection_details = []
-
-            for collection_name in collections:
-                try:
-                    coll = Collection(name=collection_name, using=self._using)
-
-                    # Get stats
-                    conn = self._get_connection()
-                    stats = conn.get_collection_stats(collection_name)
-                    stat_dict = {stat.key: stat.value for stat in stats}
-                    row_count = int(stat_dict.get("row_count", 0))
-                    total_rows += row_count
-
-                    # Collection description
-                    desc = self.describe_collection(collection_name)
-                    field_count = len(desc.get("fields", []))
-                    total_fields += field_count
-
-                    # Shards
-                    num_shards = coll.num_shards
-                    total_shards += num_shards
-
-                    # Partitions
-                    partitions = coll.partitions
-                    partition_count = len(partitions)
-                    total_partitions += partition_count
-
-                    # Indexes
-                    indexes = coll.indexes
-                    index_count = len(indexes)
-                    total_indexes += index_count
-
-                    index_details = []
-                    for idx in indexes:
-                        try:
-                            index_details.append({"field_name": idx.field_name, "index_type": idx.params.get("index_type", "Unknown"), "metric_type": idx.params.get("metric_type", "Unknown")})
-                        except Exception:
-                            pass
-
-                    # Load status
-                    try:
-                        load_status = utility.load_state(collection_name, using=self._using)
-                        is_loaded = load_status.name == "Loaded"
-                        if is_loaded:
-                            total_loaded_collections += 1
-                    except Exception:
-                        load_status = None
-                        is_loaded = False
-
-                    # Replicas
-                    replica_info = []
-                    replica_count = 0
-                    try:
-                        if is_loaded:
-                            replicas = coll.get_replicas()
-                            replica_count = len(replicas.groups)
-                            total_replicas += replica_count
-                            for replica in replicas.groups:
-                                replica_info.append({"replica_id": replica.id, "shard_count": len(replica.shards), "node_ids": replica.node_ids})
-                    except Exception as e:
-                        self.logger.debug(f"Get replicas for {collection_name} failed: {e}")
-
-                    collection_details.append(
-                        {
-                            "name": collection_name,
-                            "row_count": row_count,
-                            "field_count": field_count,
-                            "shard_count": num_shards,
-                            "partition_count": partition_count,
-                            "index_count": index_count,
-                            "indexes": index_details,
-                            "is_loaded": is_loaded,
-                            "load_state": load_status.name if load_status else "Unknown",
-                            "replica_count": replica_count,
-                            "replicas": replica_info,
-                        }
-                    )
-
-                except Exception as e:
-                    self.logger.warning(f"Get stats for collection {collection_name} failed: {e}")
-                    continue
-
-            res.update(
-                {
-                    "total_rows": total_rows,
-                    "total_fields": total_fields,
-                    "total_shards": total_shards,
-                    "total_partitions": total_partitions,
-                    "total_indexes": total_indexes,
-                    "total_replicas": total_replicas,
-                    "loaded_collections": total_loaded_collections,
-                    "collection_details": collection_details,
+                schema = conn.describe_collection(name)
+                indexes = conn.list_indexes(name)
+                detail = {
+                    "name": name,
+                    "row_count": int(conn.get_collection_stats(name)["row_count"]),
+                    "field_count": len(schema["fields"]),
+                    "shard_count": schema["num_shards"],
+                    "partition_count": len(conn.list_partitions(name)),
+                    "index_count": len(indexes),
+                    "indexes": [],
+                    "is_loaded": False,
+                    "load_state": "Unknown",
+                    "replica_count": 0,
+                    "replicas": [],
                 }
-            )
+            except Exception as exc:
+                self.logger.warning("Milvus collection statistics unavailable for %s: %s", name, exc)
+                incomplete[name] = ["collection"]
+                continue
+            details.append(detail)
+            for index_name in indexes:
+                try:
+                    idx = conn.describe_index(name, index_name)
+                    if idx is None:
+                        raise LookupError("Index disappeared during collection statistics read")
+                    detail["indexes"].append({"field_name": idx["field_name"], "index_type": idx.get("index_type", "Unknown"), "metric_type": idx.get("metric_type", "Unknown")})
+                except Exception as exc:
+                    self.logger.warning("Milvus index statistics unavailable for %s/%s: %s", name, index_name, exc)
+                    incomplete.setdefault(name, []).append(f"index:{index_name}")
+            try:
+                load_state = conn.get_load_state(name)["state"]
+                detail["load_state"] = load_state.name
+                detail["is_loaded"] = load_state == LoadState.Loaded
+            except Exception as exc:
+                self.logger.warning("Milvus load state unavailable for %s: %s", name, exc)
+                incomplete.setdefault(name, []).append("load_state")
+            if detail["is_loaded"]:
+                try:
+                    detail["replicas"] = [{"replica_id": replica.id, "shard_count": len(replica.shards), "node_ids": list(replica.group_nodes)} for replica in conn.describe_replica(name)]
+                    detail["replica_count"] = len(detail["replicas"])
+                except Exception as exc:
+                    self.logger.warning("Milvus replica statistics unavailable for %s: %s", name, exc)
+                    incomplete.setdefault(name, []).append("replicas")
 
-            self.logger.debug(f"MilvusConnection.get_cluster_stats: {res}")
-            return res
-
-        except Exception as e:
-            self.logger.exception(f"MilvusConnection.get_cluster_stats: {e}")
-            return None
+        return {
+            **result,
+            "status": "yellow" if incomplete else "green",
+            "resource_groups": groups,
+            "resource_groups_count": len(groups),
+            "collections": len(collections),
+            "collection_details": details,
+            "incomplete_collections": incomplete,
+            "loaded_collections": sum(row["is_loaded"] for row in details),
+            "total_rows": sum(row["row_count"] for row in details),
+            "total_fields": sum(row["field_count"] for row in details),
+            "total_shards": sum(row["shard_count"] for row in details),
+            "total_partitions": sum(row["partition_count"] for row in details),
+            "total_indexes": sum(row["index_count"] for row in details),
+            "total_replicas": sum(row["replica_count"] for row in details),
+        }
 
     prepare_index_params = staticmethod(MilvusClient.prepare_index_params)

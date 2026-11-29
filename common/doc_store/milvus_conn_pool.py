@@ -16,11 +16,9 @@
 import logging
 import threading
 import time
-from contextlib import suppress
 from typing import Any
 
 from pymilvus import MilvusClient
-from pymilvus.orm.connections import connections
 
 from common import settings
 from common.decorator import singleton
@@ -37,10 +35,8 @@ class MilvusConnectionPool:
             self.MILVUS_CONFIG = settings.get_base_config("milvus", {"hosts": "http://localhost:19530", "db_name": "default"})
 
         uri = self.MILVUS_CONFIG.get("hosts", "http://localhost:19530")
-        self._clients: dict[str, MilvusClient] = {}
+        self._client: MilvusClient | None = None
         self._conn_lock = threading.RLock()
-        self._default_alias = f"milvus_pool_{id(self)}"
-        self._using = ""
 
         for attempt in range(ATTEMPT_TIME):
             try:
@@ -57,7 +53,7 @@ class MilvusConnectionPool:
                 logging.warning("Waiting for Milvus at %s: %s", uri, exc)
                 time.sleep(5)
 
-    def _connection_options(self, db_name: str | None = None) -> dict[str, Any]:
+    def _connection_options(self) -> dict[str, Any]:
         config = self.MILVUS_CONFIG
         user, password, token = config.get("username"), config.get("password"), config.get("token")
         options: dict[str, Any] = {"uri": config.get("hosts", "http://localhost:19530")}
@@ -71,34 +67,20 @@ class MilvusConnectionPool:
         if config.get("timeout") is not None:
             options["timeout"] = config["timeout"]
         options.update(config.get("kwargs", {}))
-        if db_name is not None:
-            options["db_name"] = db_name
         return options
 
-    def get_client(self, db_name: str | None = None) -> MilvusClient:
-        """Share clients within one database without switching the database of in-flight requests."""
-        options = self._connection_options((db_name or "").strip() or None)
-        database = options.get("db_name") or "default"
+    def get_client(self) -> MilvusClient:
+        """Reuse the configured database connection across knowledge and memory operations."""
         with self._conn_lock:
-            if database not in self._clients:
-                self._clients[database] = MilvusClient(**options)
-            return self._clients[database]
+            if self._client is None:
+                self._client = MilvusClient(**self._connection_options())
+            return self._client
 
-    def get_conn(self) -> str:
-        """Return the default ORM alias for stores still using Collection or GrpcHandler."""
+    def close(self) -> None:
         with self._conn_lock:
-            if not self._using:
-                connections.connect(**{**self._connection_options(), "alias": self._default_alias})
-                self._using = self._default_alias
-            return self._using
-
-    def __del__(self) -> None:
-        for client in getattr(self, "_clients", {}).values():
-            with suppress(Exception):
-                client.close()
-        if getattr(self, "_using", ""):
-            with suppress(Exception):
-                connections.disconnect(alias=self._using)
+            if self._client is not None:
+                self._client.close()
+                self._client = None
 
 
 MILVUS_CONN = MilvusConnectionPool()

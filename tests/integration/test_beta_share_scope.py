@@ -23,7 +23,7 @@ from tests.support.resource_journal import ResourceJournal
 
 
 def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from api.apps import app, datav_app, manager
+    from api.apps import app, manager
     from api.apps.restful_apis import bot as route
     from api.db.services import dialog_service, task_service
 
@@ -107,11 +107,9 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
     monkeypatch.setattr(route.SearchService, "get_detail", search_detail)
     monkeypatch.setattr(route.UserCanvasService, "get_by_id", agent_detail)
     monkeypatch.setattr(route.KnowledgebaseService, "accessible", dataset_visible)
-    fetch = Mock(return_value=[{"title": "Owned candidate"}])
     mindmap = AsyncMock(return_value={"id": "controlled-root"})
     ask = Mock(wraps=route.async_ask)
     forbidden = Mock(side_effect=AssertionError("Denied shared request reached provider, retrieval or queue"))
-    monkeypatch.setattr(datav_app, "fetch_persondata_list", fetch)
     monkeypatch.setattr(route, "gen_mindmap", mindmap)
     monkeypatch.setattr(route, "async_ask", ask)
     for name in ["LLMBundle", "get_model_config_by_type_and_name", "get_tenant_default_model_by_type", "build_named_bundle_async", "build_bundle_by_id_async"]:
@@ -176,23 +174,18 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
         ]
         for label, headers in invalid:
             for method, path, body in [
-                ("GET", f"/api/v1/agentbots/{agents['owner']}/persondataList", None),
+                ("GET", f"/api/v1/agentbots/{agents['owner']}/inputs", None),
                 ("POST", "/api/v1/searchbots/mindmap", {"question": "q", "kb_ids": [datasets["owner"]]}),
             ]:
                 response = client.request(method, path, json=body, headers=headers)
                 assert response.status_code == 401 and response.json()["retcode"] == 109, (label, response.text)
                 assert readback() == before and not writes and not business_reads
-                fetch.assert_not_called()
                 mindmap.assert_not_awaited()
                 ask.assert_not_called()
                 forbidden.assert_not_called()
                 assert not storage.mock_calls
                 report["checks"].append({"case": label, "method": method, "status": 401, "code": 109, "sql_unchanged": True, "handler_io": 0})
         headers = {"Authorization": "Bearer " + beta["owner"]}
-        response = client.get(f"/api/v1/agentbots/{agents['foreign']}/persondataList", headers=headers)
-        assert response.status_code == 200 and response.json()["code"] == 102
-        fetch.assert_not_called()
-        report["checks"].append({"case": "foreign-agent", "code": 102, "redis_calls": 0})
         for role in ["foreign", "disabled_member"]:
             for method, path, body in [
                 ("GET", f"/api/v1/searchbots/detail?search_id={searches[role]}", None),
@@ -216,7 +209,6 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
             assert "text/event-stream" not in response.headers["content-type"]
             report["checks"].append({"case": path + "-denied-datasets", "count": len(selected), "code": 109, "provider_calls": 0})
         forbidden.assert_not_called()
-        fetch.assert_not_called()
         mindmap.assert_not_awaited()
         ask.assert_not_called()
         assert readback() == before and not writes and not storage.mock_calls
@@ -233,14 +225,10 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
         ask.assert_called_once()
         assert ask.call_args.args[1:4] == ("q", [], owners["owner"])
         assert readback() == before and not writes and not forbidden.mock_calls and not storage.mock_calls
-        fetch.assert_not_called()
         mindmap.assert_not_awaited()
         report["checks"].append({"case": "ask-empty-selection", "events": events, "data_frames": len(frames), "sql_unchanged": True, "provider_calls": 0, "retrieval_calls": 0, "queue_calls": 0})
         response = client.get(f"/api/v1/searchbots/detail?search_id={searches['owner']}", headers=headers)
         assert response.status_code == 200 and response.json()["retcode"] == 0 and response.json()["data"]["id"] == searches["owner"]
-        response = client.get(f"/api/v1/agentbots/{agents['owner']}/persondataList", headers=headers)
-        assert response.status_code == 200 and response.json()["data"] == [{"title": "Owned candidate"}]
-        fetch.assert_called_once_with(agents["owner"])
         response = client.post("/api/v1/searchbots/mindmap", json={"question": "q", "kb_ids": [datasets["owner"]], "search_id": searches["owner"]}, headers=headers)
         assert response.status_code == 200 and response.json()["data"] == {"id": "controlled-root"}
         mindmap.assert_awaited_once()
@@ -248,7 +236,7 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
         assert readback() == before and not writes and not storage.mock_calls
         forbidden.assert_not_called()
         assert not forbidden.mock_calls
-        report.update(request_sql_unchanged=True, sql_hash=before, controlled_persondata_calls=fetch.call_count, controlled_mindmap_calls=mindmap.await_count)
+        report.update(request_sql_unchanged=True, sql_hash=before, controlled_mindmap_calls=mindmap.await_count)
     finally:
         if client is not None:
             client.close()

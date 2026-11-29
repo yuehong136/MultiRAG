@@ -55,7 +55,7 @@ def test_parse_uses_milvus_collection_probe(monkeypatch):
 
     probed = []
     connection = types.SimpleNamespace(has_collection=lambda name: probed.append(name) or False)
-    store = types.SimpleNamespace(db_type=lambda: "milvus", _get_connection=lambda: connection)
+    store = types.SimpleNamespace(db_type=lambda: "milvus", get_client=lambda: connection)
     assert document_history(store, "multirag_t1_ds", "kb1", "d1") == []
     assert probed == ["multirag_t1_ds"]
 

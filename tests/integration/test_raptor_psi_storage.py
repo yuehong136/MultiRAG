@@ -120,8 +120,8 @@ async def test_failed_replacement_preserves_history(migration: dict[str, Any], m
     before = copy.deepcopy(_read(env))
     other = copy.deepcopy(_read(env, env["other"]))
     task, chunks, previous = await _generate(env, "psi")
-    native = env["store"]._get_connection()
-    assert env["store"]._get_connection() is native
+    native = env["store"].get_client()
+    assert env["store"].get_client() is native
     original_insert, original_delete = env["store"].insert, native.delete
     injected = False
 
@@ -139,7 +139,7 @@ async def test_failed_replacement_preserves_history(migration: dict[str, Any], m
         receipt = original_delete(*args, **kwargs)
         if failure == "delete-receipt" and not injected:
             injected = True
-            return SimpleNamespace(delete_count=None)
+            return {"delete_count": None}
         return receipt
 
     if failure == "delete-receipt":

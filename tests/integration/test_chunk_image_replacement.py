@@ -51,7 +51,7 @@ def chunk_api(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
         db.commit()
     row = {"id": chunk, "pk": chunk, "doc_id": doc, "kb_id": kb, "img_id": f"{kb}-{chunk}", "doc_type_kwd": "image", "content_with_weight": "old", "q_768_vec": [0.1] * 768}
     assert settings.docStoreConn.insert([row], env["collections"]["kb"], kb) == []
-    settings.docStoreConn._get_connection().flush([env["collections"]["kb"]], timeout=30)
+    settings.docStoreConn.get_client().flush(env["collections"]["kb"], timeout=30)
     old = _image("red", (8, 9))
     env["storage"].put(kb, chunk, old)
     module = sys.modules["api.apps.restful_apis.chunk"]

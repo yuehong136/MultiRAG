@@ -19,9 +19,7 @@ from urllib.parse import urlparse
 
 from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import Message
-from pymilvus import AnnSearchRequest, Collection, CollectionSchema, DataType, FieldSchema, Function, FunctionType, RRFRanker, connections, utility
-
-_ALIAS = "isolated_upgrade_probe"
+from pymilvus import AnnSearchRequest, CollectionSchema, DataType, FieldSchema, Function, FunctionType, MilvusClient, RRFRanker
 
 
 def validate_target(uri: str, prefix: str) -> None:
@@ -78,10 +76,10 @@ def _memory_row(message_id: int) -> dict[str, Any]:
     }
 
 
-def seed(prefix: str) -> None:
+def seed(client: MilvusClient, prefix: str) -> None:
     """Create representative pre-upgrade rows, including persisted updates and deletes."""
     names = [f"{prefix}_memory", f"{prefix}_bm25"]
-    if any(utility.has_collection(name, using=_ALIAS, timeout=30) for name in names):
+    if any(client.has_collection(name, timeout=30) for name in names):
         raise ValueError("Refusing to replace existing rehearsal collections")
     fields = [FieldSchema("id", DataType.VARCHAR, max_length=256, is_primary=True)]
     fields += [FieldSchema(name, DataType.INT64) for name in ("message_id", "source_id", "status_int", "zone_id")]
@@ -90,14 +88,16 @@ def seed(prefix: str) -> None:
         for name in ("message_type_kwd", "memory_id", "user_id", "agent_id", "session_id", "valid_at", "invalid_at", "forget_at", "content_ltks")
     ]
     fields.append(FieldSchema("q_4_vec", DataType.FLOAT_VECTOR, dim=4))
-    memory = Collection(names[0], CollectionSchema(fields, enable_dynamic_field=True), using=_ALIAS)
-    memory.create_index("q_4_vec", {"index_type": "HNSW", "metric_type": "COSINE", "params": {"M": 16, "efConstruction": 50}}, timeout=60)
-    memory.insert([_memory_row(i) for i in range(1, 7)], timeout=30)
+    memory, knowledge = names
+    indexes = client.prepare_index_params()
+    indexes.add_index("q_4_vec", index_type="HNSW", metric_type="COSINE", params={"M": 16, "efConstruction": 50})
+    client.create_collection(memory, schema=CollectionSchema(fields, enable_dynamic_field=True), index_params=indexes, timeout=60)
+    client.insert(memory, [_memory_row(i) for i in range(1, 7)], timeout=30)
     edited = _memory_row(3)
     edited["content_ltks"] = "修改后的旧正文 updated before backup"
-    memory.upsert([edited], timeout=30)
-    memory.delete('id == "memory_6"', timeout=30)
-    memory.flush(timeout=30)
+    client.upsert(memory, [edited], timeout=30)
+    client.delete(memory, filter='id == "memory_6"', timeout=30)
+    client.flush(memory, timeout=30)
     schema = CollectionSchema(
         [
             FieldSchema("id", DataType.VARCHAR, max_length=64, is_primary=True),
@@ -109,24 +109,37 @@ def seed(prefix: str) -> None:
         enable_dynamic_field=True,
     )
     schema.add_function(Function("bm25", input_field_names=["content"], output_field_names=["sparse"], function_type=FunctionType.BM25))
-    knowledge = Collection(names[1], schema, using=_ALIAS)
-    knowledge.create_index("vector", {"index_type": "AUTOINDEX", "metric_type": "COSINE", "params": {}}, timeout=60)
-    knowledge.create_index("sparse", {"index_type": "SPARSE_INVERTED_INDEX", "metric_type": "BM25", "params": {}}, timeout=60)
-    knowledge.insert(
+    indexes = client.prepare_index_params()
+    indexes.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
+    indexes.add_index("sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25")
+    client.create_collection(knowledge, schema=schema, index_params=indexes, timeout=60)
+    client.insert(
+        knowledge,
         [
             {"id": "k1", "content": "memory upgrade persistent provenance", "tags": {"values": ["中文", "tag,comma"]}, "vector": [1.0, 0.0, 0.0, 0.0]},
             {"id": "k2", "content": "tenant isolation archive retention", "tags": {"values": []}, "vector": [0.0, 1.0, 0.0, 0.0]},
         ],
         timeout=30,
     )
-    knowledge.flush(timeout=30)
+    client.flush(knowledge, timeout=30)
 
 
-def _collection_snapshot(collection: Collection, fields: list[str]) -> dict[str, Any]:
-    collection.load(timeout=60)
-    rows = collection.query('id != ""', output_fields=fields, limit=100, consistency_level="Strong", timeout=30)
+def _collection_snapshot(client: MilvusClient, collection: str, fields: list[str]) -> dict[str, Any]:
+    client.load_collection(collection, timeout=60)
+    rows = client.query(collection, 'id != ""', output_fields=fields, limit=100, consistency_level="Strong", timeout=30)
     rows.sort(key=lambda row: row["id"])
-    schema = semantic_schema(collection.schema.to_dict(), [index.to_dict() for index in collection.indexes])
+    # Keep receipt hashes compatible with the original upgrade probe. Progress counters
+    # describe the current build, not the persisted index configuration being compared.
+    indexes = []
+    for name in client.list_indexes(collection):
+        params = dict(client.describe_index(collection, name))
+        field = params.pop("field_name")
+        index_name = params.pop("index_name")
+        for key in ("total_rows", "indexed_rows", "pending_index_rows", "state"):
+            params.pop(key, None)
+        indexes.append({"field": field, "index_name": index_name, "index_param": params})
+    definition = CollectionSchema.construct_from_dict(client.describe_collection(collection))
+    schema = semantic_schema(definition.to_dict(), indexes)
     return {"count": len(rows), "rows_sha256": _digest(rows), "schema_sha256": _digest(schema), "schema": schema}
 
 
@@ -168,22 +181,23 @@ def semantic_schema(schema: dict[str, Any], indexes: list[dict[str, Any]]) -> di
     return result
 
 
-def snapshot(prefix: str, *, native_order: bool) -> dict[str, Any]:
+def snapshot(client: MilvusClient, prefix: str, *, native_order: bool) -> dict[str, Any]:
     """Independently read persisted rows, vector/BM25/hybrid search, and optional sorting."""
-    memory = Collection(f"{prefix}_memory", using=_ALIAS)
-    knowledge = Collection(f"{prefix}_bm25", using=_ALIAS)
+    memory = f"{prefix}_memory"
+    knowledge = f"{prefix}_bm25"
     result = {
-        "memory": _collection_snapshot(memory, ["*"]),
-        "bm25": _collection_snapshot(knowledge, ["id", "content", "tags", "vector"]),
+        "memory": _collection_snapshot(client, memory, ["*"]),
+        "bm25": _collection_snapshot(client, knowledge, ["id", "content", "tags", "vector"]),
     }
     active = 'status_int == 1 and forget_at == ""'
-    dense = memory.search([[1.0, 0.0, 0.0, 0.0]], "q_4_vec", {"metric_type": "COSINE", "params": {"ef": 16}}, limit=3, expr=active, timeout=30)
-    if not dense[0] or dense[0][0].id != "memory_1":
+    dense = client.search(memory, data=[[1.0, 0.0, 0.0, 0.0]], anns_field="q_4_vec", search_params={"metric_type": "COSINE", "params": {"ef": 16}}, limit=3, filter=active, timeout=30)
+    if not dense[0] or dense[0][0]["id"] != "memory_1":
         raise AssertionError("Legacy dense search did not return the expected active RAW")
-    keyword = knowledge.search(["memory upgrade"], "sparse", {"metric_type": "BM25", "params": {}}, limit=2, timeout=30)
-    if not keyword[0] or keyword[0][0].id != "k1":
+    keyword = client.search(knowledge, data=["memory upgrade"], anns_field="sparse", search_params={"metric_type": "BM25"}, limit=2, timeout=30)
+    if not keyword[0] or keyword[0][0]["id"] != "k1":
         raise AssertionError("Legacy BM25 function/index did not return k1")
-    hybrid = knowledge.hybrid_search(
+    hybrid = client.hybrid_search(
+        knowledge,
         [
             AnnSearchRequest([[1.0, 0.0, 0.0, 0.0]], "vector", {"metric_type": "COSINE", "params": {}}, limit=2),
             AnnSearchRequest(["memory upgrade"], "sparse", {"metric_type": "BM25", "params": {}}, limit=2),
@@ -192,28 +206,28 @@ def snapshot(prefix: str, *, native_order: bool) -> dict[str, Any]:
         limit=2,
         timeout=30,
     )
-    if not hybrid[0] or hybrid[0][0].id != "k1":
+    if not hybrid[0] or hybrid[0][0]["id"] != "k1":
         raise AssertionError("Legacy hybrid search did not return k1")
     if native_order:
-        rows = memory.query(active, output_fields=["message_id", "valid_at"], limit=100, order_by=["valid_at:desc", "message_id:desc"], consistency_level="Strong", timeout=30)
+        rows = client.query(memory, active, output_fields=["message_id", "valid_at"], limit=100, order_by=["valid_at:desc", "message_id:desc"], consistency_level="Strong", timeout=30)
         ids = [row["message_id"] for row in rows]
         if ids != sorted(ids, reverse=True):
             raise AssertionError("Native query ORDER BY was not applied")
     return result
 
 
-def write_after_upgrade(prefix: str) -> None:
+def write_after_upgrade(client: MilvusClient, prefix: str) -> None:
     """Exercise new writes without changing any pre-upgrade baseline collection schema."""
-    memory = Collection(f"{prefix}_memory", using=_ALIAS)
-    if memory.query('id == "memory_9"', output_fields=["id"], limit=1, consistency_level="Strong", timeout=30):
+    memory = f"{prefix}_memory"
+    if client.query(memory, 'id == "memory_9"', output_fields=["id"], limit=1, consistency_level="Strong", timeout=30):
         raise ValueError("Post-upgrade write probe has already run; inspect persisted state before any retry")
     row = _memory_row(9)
-    memory.insert([row], timeout=30)
+    client.insert(memory, [row], timeout=30)
     edited = _memory_row(3)
     edited["content_ltks"] = "升级后修改 updated after upgrade"
-    memory.upsert([edited], timeout=30)
-    memory.delete('id == "memory_2"', timeout=30)
-    memory.flush(timeout=30)
+    client.upsert(memory, [edited], timeout=30)
+    client.delete(memory, filter='id == "memory_2"', timeout=30)
+    client.flush(memory, timeout=30)
 
 
 def main() -> None:
@@ -227,16 +241,16 @@ def main() -> None:
     parser.add_argument("--native-order", action="store_true")
     args = parser.parse_args()
     validate_target(args.uri, args.prefix)
-    connections.connect(_ALIAS, uri=args.uri, timeout=10)
+    client = MilvusClient(uri=args.uri, timeout=10)
     try:
-        version = utility.get_server_version(using=_ALIAS, timeout=10)
+        version = client.get_server_version(timeout=10)
         if version != args.server_version:
             raise ValueError(f"Expected server {args.server_version}, got {version}")
         if args.mode == "seed":
-            seed(args.prefix)
+            seed(client, args.prefix)
         elif args.mode == "write":
-            write_after_upgrade(args.prefix)
-        actual = snapshot(args.prefix, native_order=args.native_order)
+            write_after_upgrade(client, args.prefix)
+        actual = snapshot(client, args.prefix, native_order=args.native_order)
         if args.baseline is not None and actual != json.loads(args.baseline.read_text())["snapshot"]:
             raise AssertionError("Persisted schema/row/count hashes differ from the supplied baseline")
         receipt = {"server_version": version, "native_order_checked": args.native_order, "snapshot": actual}
@@ -245,7 +259,7 @@ def main() -> None:
         summary = {name: {key: value for key, value in collection.items() if key != "schema"} for name, collection in actual.items()}
         print(json.dumps({**receipt, "snapshot": summary}, ensure_ascii=False))
     finally:
-        connections.disconnect(_ALIAS)
+        client.close()
 
 
 if __name__ == "__main__":

@@ -220,7 +220,7 @@ def _run(work: Path, *, hard_crash: bool) -> None:
                 "tail_sha256": expected,
                 "incomplete_sha256": archive_hash(work / "incomplete.json"),
                 "owned_postgresql": [url.host, url.port, url.database],
-                "owned_hosts": {key: target_config[key]["hosts" if key == "milvus" else "host"] for key in ("milvus", "minio", "redis", "datav_redis")},
+                "owned_hosts": {key: target_config[key]["hosts" if key == "milvus" else "host"] for key in ("milvus", "minio", "redis")},
             }
             private_consumer_file(work / "bindings.json", json.dumps(bindings), journal, [])
             subprocess.run(

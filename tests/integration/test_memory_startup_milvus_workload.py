@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from pymilvus import Collection, utility
 
 from common import settings
 from memory.revisions.storage import ManagedMessageStore
@@ -36,7 +35,7 @@ def workload_api(writes_api: dict[str, Any], request: pytest.FixtureRequest) -> 
     storage = settings.msgStoreConn
     assert "Milvus" in type(storage).__name__, "This workload requires real Milvus"
     tenant, mid = env["tenants"]["personal"], env["memory_id"]
-    env["startup_runtime_versions"] = {"pymilvus": version("pymilvus"), "milvus_server": utility.get_server_version(using=storage._using)}
+    env["startup_runtime_versions"] = {"pymilvus": version("pymilvus"), "milvus_server": storage.get_client().get_server_version()}
     env["journal"].event("reserve-startup-workload-dimension-rebuild", memory_id=mid, collection=index_name(tenant) + "_" + mid, dimension=1536, existing_owned_collection=True)
     storage.delete_idx(index_name(tenant), mid)
     assert not storage.index_exists_strict(index_name(tenant), mid)
@@ -216,9 +215,9 @@ def test_1536_fresh_second_pass_rejects_changed_physical_collection(workload_api
                     assert storage.create_idx(index_name(tenant), mid, 1536)
                     rows = [*env["scale_sources"], *env["scale_messages"][1:], replacement]
                 # Model a legacy/out-of-band projection change in this owned collection only.
-                collection = Collection(index_name(tenant) + "_" + mid, using=storage._using)
-                ack = collection.upsert([storage.map_message_to_milvus_fields(row) for row in rows], retry_times=0, retry_on_rate_limit=False)
-                assert ack.upsert_count == len(rows)
+                collection = index_name(tenant) + "_" + mid
+                ack = storage.get_client().upsert(collection, [storage.map_message_to_milvus_fields(row) for row in rows], retry_times=0, retry_on_rate_limit=False)
+                assert ack["upsert_count"] == len(rows)
 
             await asyncio.to_thread(change)
         return await original(self, memory_id, entry_ids, stage=stage)
@@ -231,8 +230,8 @@ def test_1536_fresh_second_pass_rejects_changed_physical_collection(workload_api
     env["journal"].event("startup-workload-physical-mutation-fail-closed", mutation=mutation, status=response.status_code, no_body_supplied=True)
     if mutation == "projection_rewrite":
         env["journal"].event("reserve-startup-workload-projection-restore", memory_id=mid, message_id=env["scale_messages"][0]["message_id"])
-        restored = Collection(index_name(tenant) + "_" + mid, using=storage._using).upsert([storage.map_message_to_milvus_fields(env["scale_messages"][0])], retry_times=0, retry_on_rate_limit=False)
-        assert restored.upsert_count == 1
+        restored = storage.get_client().upsert(index_name(tenant) + "_" + mid, [storage.map_message_to_milvus_fields(env["scale_messages"][0])], retry_times=0, retry_on_rate_limit=False)
+        assert restored["upsert_count"] == 1
         assert result(preview(env, entry_ids=[env["scale_entry_ids"][0]]))["items"] == first["items"]
         source = first["items"][0]["sources"][0]
         withdrawn = api_request(

@@ -16,7 +16,7 @@
 from typing import Any
 
 from agent.component.fillup import UserFillUp, UserFillUpParam
-from agent.persondata_input import decrypt_persondata_input_value, is_persondata_input
+from agent.persondata_input import is_persondata_input
 
 
 class BeginParam(UserFillUpParam):
@@ -57,7 +57,7 @@ class Begin(UserFillUp):
                     files = file_value if isinstance(file_value, list) else [file_value]
                     v = self._canvas.get_files(files, layout_recognize=layout_recognize)
             elif is_persondata_input(v):
-                v = decrypt_persondata_input_value(v, self._canvas)
+                raise ValueError("Unsupported workflow input type: person_data")
             else:
                 v = v.get("value")
             self.set_output(k, v)

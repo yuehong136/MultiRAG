@@ -5,7 +5,6 @@ do not establish a multi-request storage snapshot or backend throughput.
 """
 
 from copy import deepcopy
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,29 +47,28 @@ def document(identity: int = BIG_ID, **changes: Any) -> dict[str, Any]:
 @pytest.fixture
 def native(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
     adapter = connection(milvus_conn.MilvusConnection)
-    adapter._using = "strict-storage-contract"
     state: dict[str, Any] = {"rows": [document()], "calls": [], "present": True, "failure": None}
 
-    def exists(name: str, *, using: str) -> bool:
-        state["calls"].append(("exists", name, using))
-        if state["failure"] is not None:
-            raise state["failure"]
-        return state["present"]
+    class Client:
+        def has_collection(self, name: str) -> bool:
+            state["calls"].append(("exists", name))
+            if state["failure"] is not None:
+                raise state["failure"]
+            return state["present"]
 
-    class Collection:
-        def __init__(self, name: str, *, using: str) -> None:
-            state["calls"].append(("collection", name, using))
-            self.schema = SimpleNamespace(fields=[SimpleNamespace(name=field) for field in document()])
+        def describe_collection(self, name: str) -> dict[str, Any]:
+            state["calls"].append(("describe", name))
+            return {"fields": [{"name": field} for field in (state["rows"][0] if state["rows"] else document())]}
 
-        def load(self) -> None:
-            state["calls"].append(("load",))
+        def load_collection(self, name: str) -> None:
+            state["calls"].append(("load", name))
 
-        def query(self, **kwargs: Any) -> list[dict[str, Any]]:
+        def query(self, name: str, **kwargs: Any) -> list[dict[str, Any]]:
             state["calls"].append(("query", deepcopy(kwargs)))
             return deepcopy(state["rows"][: kwargs.get("limit", len(state["rows"]))])
 
-    monkeypatch.setattr(milvus_conn.utility, "has_collection", exists)
-    monkeypatch.setattr(milvus_conn, "Collection", Collection)
+    client = Client()
+    adapter.get_client = lambda: client
     monkeypatch.setitem(settings.__dict__, "msgStoreConn", adapter)
     return adapter, state
 
@@ -83,9 +81,9 @@ async def test_managed_native_read_uses_owner_routing_strong_scope_and_full_life
     assert result["status"] is False and result["forget_at"] == "2026-11-16 10:00:00"
     assert (result["user_id"], result["agent_id"], result["session_id"]) == ("", "", "")
     assert result["invalid_at"] == "2026-11-16 09:30:00"
-    assert state["calls"][:3] == [("exists", "memory_tenant_bank", "strict-storage-contract"), ("collection", "memory_tenant_bank", "strict-storage-contract"), ("load",)]
+    assert state["calls"][:3] == [(op, "memory_tenant_bank") for op in ("exists", "load", "describe")]
     query = state["calls"][3][1]
-    assert query["expr"] == f'memory_id == "bank" and message_id in [{BIG_ID}]'
+    assert query["filter"] == f'memory_id == "bank" and message_id in [{BIG_ID}]'
     assert query["consistency_level"] == "Strong" and query["limit"] == 2
     assert "order_by" not in query and "offset" not in query
     assert {"q_2_vec", "id", "message_id", "memory_id", "source_id", "content_ltks", "status_int", "forget_at", "valid_at", "invalid_at"} <= set(query["output_fields"])

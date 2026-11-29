@@ -33,7 +33,7 @@ from agent.a2ui import A2UI_EVENT
 from agent.component import component_class
 from agent.component.base import ComponentBase
 from agent.dsl_migration import normalize_chunker_dsl
-from agent.persondata_input import redact_persondata_payload
+from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
@@ -102,7 +102,6 @@ class Graph:
         self.components = {}
         self.error = ""
         self.dsl = normalize_chunker_dsl(json.loads(dsl))
-        self._sensitive_values = []
         self._tenant_id = tenant_id
         if run_context is not None and run_context.tenant_id != tenant_id:
             raise ValueError("run identity context is inconsistent")
@@ -152,7 +151,6 @@ class Graph:
 
     def reset(self):
         self.path = []
-        self._sensitive_values = []
         for k, cpn in self.components.items():
             self.components[k]["obj"].reset()
         try:
@@ -190,12 +188,9 @@ class Graph:
 
         return self._run_context
 
-    def register_sensitive_value(self, value: Any) -> None:
-        if isinstance(value, str) and value and value not in self._sensitive_values:
-            self._sensitive_values.append(value)
-
-    def redact_sensitive_data(self, value: Any) -> Any:
-        return redact_persondata_payload(value, self._sensitive_values)
+    @staticmethod
+    def redact_sensitive_data(value: Any) -> Any:
+        return redact_persondata_inputs(value)
 
     def get_value_with_variable(self, value: str) -> Any:
         pat = re.compile(r"\{* *\{([a-zA-Z:0-9]+@[A-Za-z0-9_.-]+|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\} *\}*")

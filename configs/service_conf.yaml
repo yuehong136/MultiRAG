@@ -167,18 +167,6 @@ redis:
   password: ''
   host: '127.0.0.1:6379'
 
-# datav 项目方提供的独立 Redis（用于读取 workflow inputPlugin persondataList 等数据）
-# 真实地址与密码放 local.service_conf.yaml
-datav_redis:
-  host: '127.0.0.1:6379'
-  db: 0
-  username: ''
-  password: ''
-
-datav_persondata_crypto:
-  aes_key_hex: '...'
-  aes_iv_hex: '...'
-
 task_executor:
   message_queue_type: 'redis'
   # Prometheus /metrics 端点（core/svr/executor_metrics.py）：

@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from pymilvus import DataType, MilvusClient, connections
+from pymilvus import DataType, MilvusClient
 
 from common.config_utils import CONFIGS
 from common.doc_store.doc_store_base import OrderByExpr
@@ -23,6 +23,10 @@ class RecordingConnection:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.connection, name)
+
+    def query_iterator(self, collection_name: str, **kwargs: Any) -> Any:
+        self.calls.append({"collection": collection_name, **kwargs})
+        return self.connection.query_iterator(collection_name, **kwargs)
 
     def query(self, collection_name: str, expression: str, **kwargs: Any) -> list[dict[str, Any]]:
         self.calls.append({"collection": collection_name, "expression": expression, **kwargs})
@@ -41,7 +45,7 @@ def ordered_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest.
         "timeout": 30,
     }
     identifier = uuid4().hex
-    collection, alias = f"native_order_{identifier}", f"native_order_writer_{identifier}"
+    collection = f"native_order_{identifier}"
     configured_report_dir = request.config.getoption("--test-report-dir")
     report_dir = Path(configured_report_dir) if configured_report_dir else tmp_path_factory.mktemp("milvus-query-order")
     report = report_dir / f"{collection}.json"
@@ -63,17 +67,14 @@ def ordered_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest.
             save_record()
 
         cleanup.callback(drop_owned_collection)
-        connections.connect(alias=alias, **options)
-        cleanup.callback(connections.disconnect, alias)
         cls = next(cell.cell_contents for cell in MilvusConnection.__closure__ or [] if isinstance(cell.cell_contents, type))
         store = object.__new__(cls)
         store.logger = logging.getLogger("test.milvus.query_order")
-        store._using = alias
-        assert store._supports_native_query_order_by(), "This test requires the supported Milvus 3.x SDK/server pair"
         writer = MilvusClient(**options)
         cleanup.callback(writer.close)
         rpc = RecordingConnection(writer)
         store.get_client = lambda: rpc
+        assert store._supports_native_query_order_by()
         schema = reader.create_schema(auto_id=False, enable_dynamic_field=False)
         schema.add_field("pk", DataType.VARCHAR, is_primary=True, max_length=64)
         schema.add_field("kb_id", DataType.VARCHAR, max_length=64)
@@ -151,4 +152,4 @@ def test_nullable_descending_and_encoded_position_keep_logical_order(ordered_col
     assert [row["pk"] for row in rows] == expected and total == 6
     assert len(ordered_collection["rpc"].calls) == 1
     request = ordered_collection["rpc"].calls[0]
-    assert request["limit"] == 10000 and "order_by" not in request and "offset" not in request
+    assert request["batch_size"] == 512 and "limit" not in request and "order_by" not in request and "offset" not in request

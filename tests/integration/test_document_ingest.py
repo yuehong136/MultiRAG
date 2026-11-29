@@ -435,7 +435,7 @@ def test_clear_fault_preserves_full_history_and_atomic_ledgers(ingest_api: dict[
     env = ingest_api
     completed(env, env["a"])
     before = snapshot(env)
-    native = settings.docStoreConn._get_connection()
+    native = settings.docStoreConn.get_client()
     original_delete = native.delete
     original_commit = Session.commit
     attempts = 0
@@ -447,7 +447,7 @@ def test_clear_fault_preserves_full_history_and_atomic_ledgers(ingest_api: dict[
             if fault in {"exception", "restore_failure"}:
                 original_delete(*args, **kwargs)
                 raise RuntimeError("Controlled store deletion failure")
-            return SimpleNamespace(delete_count=False if fault == "false" else 0)
+            return {"delete_count": False if fault == "false" else 0}
         return original_delete(*args, **kwargs)
 
     def failed_commit(db: Session) -> None:
@@ -734,7 +734,7 @@ def test_actual_paused_classic_worker_and_toc_generation(ingest_api: dict[str, A
                         [new_row],
                         lambda *args, **kwargs: None,
                         env["collection"],
-                        settings.docStoreConn._get_connection().describe_collection(env["collection"]),
+                        settings.docStoreConn.get_client().describe_collection(env["collection"]),
                     )
                 )
             increment_task_document(env["engine"], current, env["a"], env["kb"], 5, 1, 0)
@@ -897,7 +897,7 @@ def test_source_batch_failure_restores_full_rows_and_task_ledger(ingest_api: dic
         else:
             scope.setattr(settings.docStoreConn, "insert", insert)
         if fault == "restore_failure":
-            scope.setattr(settings.docStoreConn._get_connection(), "delete", lambda *args, **kwargs: SimpleNamespace(delete_count=False))
+            scope.setattr(settings.docStoreConn.get_client(), "delete", lambda *args, **kwargs: {"delete_count": False})
         with pytest.raises(RuntimeError):
             insert_source_chunks(env["engine"], [replacement], env["collection"], env["kb"], task_id)
     after = snapshot(env)

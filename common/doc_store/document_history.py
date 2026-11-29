@@ -18,7 +18,7 @@ def document_index_exists(store: Any, index_name: str, dataset_id: str) -> bool:
         response = client.indices.exists(index=index_name)
         exists = getattr(response, "body", response)
     elif backend == "milvus":
-        exists = store._get_connection().has_collection(index_name)
+        exists = store.get_client().has_collection(index_name)
     elif backend == "infinity":
         from infinity.common import InfinityException
         from infinity.errors import ErrorCode
@@ -100,7 +100,7 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
     if backend == "milvus":
         from pymilvus import DataType
 
-        connection = store._get_connection()
+        connection = store.get_client()
         if not connection.has_collection(index_name):
             return []
         store.ensure_collection_loaded(index_name)
@@ -198,7 +198,9 @@ def _delete_history_rows(store: Any, condition: dict[str, Any], index_name: str,
         expression = f"doc_id == {json.dumps(condition['doc_id'])} && kb_id == {json.dumps(dataset_id)}"
         if "id" in condition:
             expression += f" && pk in {json.dumps(condition['id'])}"
-        return store._get_connection().delete(index_name, expression=expression).delete_count
+        with store.chunk_write_lock(index_name):
+            result = store.get_client().delete(index_name, filter=expression)
+        return len(result) if isinstance(result, list) else result.get("delete_count")
     if backend == "infinity":
         connection = store.connPool.get_conn()
         try:

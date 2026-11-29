@@ -28,12 +28,9 @@ from contextlib import closing
 from typing import Any
 
 import numpy as np
-from pymilvus import CollectionSchema, DataType, FieldSchema, MilvusClient
-from pymilvus.client.constants import DEFAULT_CONSISTENCY_LEVEL
+from pymilvus import MilvusClient
 from pymilvus.exceptions import MilvusException, ParamError
-from pymilvus.orm.connections import connections
 
-from common.constants import PAGERANK_FLD
 from common.doc_store.doc_store_base import (
     DocStoreConnection,
     FusionExpr,
@@ -46,17 +43,25 @@ from common.file_utils import get_project_base_directory
 from common.float_utils import get_float
 from core.nlp import is_english
 
-ATTEMPT_TIME = 2
+# Mask literal contents when locating SELECT clauses. Keep offsets for slicing the original SQL.
+_SQL_QUOTED = r"'(?:''|\\.|[^'\\])*'" + "|" + r'"(?:""|\\.|[^"\\])*"'
+
+
+def upsert_checked(client: MilvusClient, collection: str, rows: list[dict[str, Any]], *, partial_update: bool = False) -> None:
+    """An unknown write outcome must not replay an additive patch. A numeric SDK timeout enables retries."""
+    result = client.upsert(collection, rows, partial_update=partial_update, retry_times=0, retry_on_rate_limit=False)
+    count = result.get("upsert_count")
+    if type(count) is not int or count != len(rows):
+        raise RuntimeError(f"Milvus upsert acknowledgement mismatch: expected {len(rows)}, got {count}")
 
 
 class MilvusConnectionBase(DocStoreConnection):
     """Base class for Milvus connections."""
 
-    def __init__(self, logger_name: str = "multirag.milvus_conn"):
+    def __init__(self, logger_name: str = "multirag.milvus_conn") -> None:
         from common.doc_store.milvus_conn_pool import MILVUS_CONN
 
         self.logger = logging.getLogger(logger_name)
-        self._using = MILVUS_CONN.get_conn()
         self.is_self_hosted = MILVUS_CONN.is_self_hosted
 
         # Load search field configs for BM25
@@ -66,10 +71,6 @@ class MilvusConnectionBase(DocStoreConnection):
         except Exception as e:
             self.logger.warning(f"Failed to load search field configs: {e}")
             self.search_field_configs = {}
-
-    def _get_connection(self, using: str | None = None):
-        """Get the Milvus connection handler."""
-        return connections._fetch_handler(using or self._using)
 
     def get_client(self) -> MilvusClient:
         from common.doc_store.milvus_conn_pool import MILVUS_CONN
@@ -94,146 +95,11 @@ class MilvusConnectionBase(DocStoreConnection):
     Table operations
     """
 
-    def create_idx(self, index_name: str | list[str], dataset_id: str, vector_size: int, parser_id: str = None):
-        """Create a Milvus collection based on the index name and vector size."""
-        if isinstance(index_name, list):
-            if not index_name:
-                self.logger.error("Index name list is empty")
-                return False
-            collection_name = index_name[0]
-            self.logger.debug(f"Index name is a list, using first element: {collection_name}")
-        elif isinstance(index_name, str):
-            collection_name = index_name
-        else:
-            self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
-            return False
+    @abstractmethod
+    def create_idx(self, index_name: str | list[str], dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+        """Create the concrete store's collection and indexes."""
 
-        try:
-            if self.index_exist(index_name, dataset_id):
-                self.logger.info(f"Collection {collection_name} already exists")
-                return True
-
-            mapping_path = os.path.join(get_project_base_directory(), "configs", "mapping.json")
-            if not os.path.exists(mapping_path):
-                self.logger.warning(f"Milvus mapping file not found, using default fields: {mapping_path}")
-                return self._create_default_collection(index_name, dataset_id, vector_size)
-
-            with open(mapping_path, encoding="utf-8") as f:
-                mapping = json.load(f)
-
-            fields = []
-            dynamic_templates = mapping.get("mappings", {}).get("dynamic_templates", [])
-            auto_dimensions = {f"q_{vector_size}_vec": vector_size}
-            primary_field_added = False
-            vector_field_added = False
-
-            for template in dynamic_templates:
-                for key, value in template.items():
-                    match_pattern = value.get("match_pattern", "")
-                    if match_pattern == "regex":
-                        continue
-
-                    match = value.get("match", "")
-                    mapping_type = value.get("mapping", {}).get("type", "")
-
-                    if value.get("mapping", {}).get("is_primary", False):
-                        max_length = value.get("mapping", {}).get("max_length", 512)
-                        fields.append(FieldSchema(name=match, dtype=DataType.VARCHAR, max_length=max_length, is_primary=True))
-                        primary_field_added = True
-                        continue
-
-                    if mapping_type == "FLOAT_VECTOR":
-                        dims = value.get("mapping", {}).get("dims", vector_size)
-                        if dims == "auto":
-                            dims = auto_dimensions.get(match, vector_size)
-                        fields.append(FieldSchema(name=match, dtype=DataType.FLOAT_VECTOR, dim=dims))
-                        vector_field_added = True
-                        continue
-
-                    if mapping_type == "VARCHAR":
-                        max_length = value.get("mapping", {}).get("max_length", 256)
-                        fields.append(FieldSchema(name=match, dtype=DataType.VARCHAR, max_length=max_length))
-                    elif mapping_type == "FLOAT":
-                        fields.append(FieldSchema(name=match, dtype=DataType.FLOAT))
-                    elif mapping_type == "INT64":
-                        fields.append(FieldSchema(name=match, dtype=DataType.INT64))
-                    elif mapping_type == "JSON":
-                        fields.append(FieldSchema(name=match, dtype=DataType.JSON))
-                    elif mapping_type == "ARRAY":
-                        element_type = value.get("mapping", {}).get("element_type", "VARCHAR")
-                        max_length = value.get("mapping", {}).get("max_length", 256)
-                        max_capacity = value.get("mapping", {}).get("max_capacity", 100)
-                        element_data_type = getattr(DataType, element_type) if isinstance(element_type, str) else element_type
-                        fields.append(FieldSchema(name=match, dtype=DataType.ARRAY, element_type=element_data_type, max_length=max_length, max_capacity=max_capacity))
-
-            if not vector_field_added:
-                fields.append(FieldSchema(name=f"q_{vector_size}_vec", dtype=DataType.FLOAT_VECTOR, dim=vector_size))
-
-            if not primary_field_added:
-                fields.append(FieldSchema(name="id", dtype=DataType.VARCHAR, max_length=512, is_primary=True))
-
-            if not any(field.name == PAGERANK_FLD for field in fields):
-                fields.append(FieldSchema(name=PAGERANK_FLD, dtype=DataType.FLOAT))
-
-            schema = CollectionSchema(fields=fields, description=f"Collection for {index_name} with {dataset_id}", enable_dynamic_field=True)
-
-            conn = self._get_connection()
-            conn.create_collection(collection_name, schema, consistency_level=DEFAULT_CONSISTENCY_LEVEL)
-
-            for field in fields:
-                if field.dtype == DataType.FLOAT_VECTOR:
-                    index_params = {"index_type": "IVF_FLAT", "metric_type": "COSINE", "params": {"nlist": 1024}}
-                    conn.create_index(collection_name, field.name, index_params)
-
-            conn.load_collection(collection_name)
-            self.logger.info(f"Successfully created collection {collection_name}, vector size {vector_size}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"Failed to create collection {collection_name}: {e!s}")
-            raise e
-
-    def _create_default_collection(self, index_name: str | list[str], dataset_id: str, vector_size: int):
-        """Create a collection with default fields when no mapping file is found."""
-        if isinstance(index_name, list):
-            if not index_name:
-                self.logger.error("Index name list is empty")
-                return False
-            collection_name = index_name[0]
-        elif isinstance(index_name, str):
-            collection_name = index_name
-        else:
-            self.logger.error(f"Index name must be string or list of strings, got: {type(index_name)}")
-            return False
-
-        fields = [
-            FieldSchema(name="id", dtype=DataType.VARCHAR, is_primary=True, max_length=512),
-            FieldSchema(name=f"q_{vector_size}_vec", dtype=DataType.FLOAT_VECTOR, dim=vector_size),
-            FieldSchema(name="kb_id", dtype=DataType.VARCHAR, max_length=128),
-            FieldSchema(name="available_int", dtype=DataType.INT64),
-            FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=65535),
-            FieldSchema(name="text_tks", dtype=DataType.VARCHAR, max_length=65535),
-            FieldSchema(name="create_time", dtype=DataType.VARCHAR, max_length=64),
-            FieldSchema(name="create_timestamp_flt", dtype=DataType.FLOAT),
-            FieldSchema(name="important_kwd", dtype=DataType.ARRAY, element_type=DataType.VARCHAR, max_length=256, max_capacity=4096),
-            FieldSchema(name="question_kwd", dtype=DataType.ARRAY, element_type=DataType.VARCHAR, max_length=1024, max_capacity=4096),
-            FieldSchema(name="position_int", dtype=DataType.JSON),
-            FieldSchema(name="page_num_int", dtype=DataType.JSON),
-            FieldSchema(name="top_int", dtype=DataType.JSON),
-            FieldSchema(name=PAGERANK_FLD, dtype=DataType.FLOAT),
-            FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=128),
-        ]
-
-        schema = CollectionSchema(fields=fields, description=f"Default collection for {index_name} with {dataset_id}", enable_dynamic_field=True)
-
-        conn = self._get_connection()
-        conn.create_collection(collection_name, schema, consistency_level=DEFAULT_CONSISTENCY_LEVEL)
-        conn.create_index(collection_name, f"q_{vector_size}_vec", {"index_type": "IVF_FLAT", "metric_type": "COSINE", "params": {"nlist": 1024}})
-        conn.load_collection(collection_name)
-        self.logger.info(f"Successfully created collection {collection_name} (default fields), vector size {vector_size}")
-        return True
-
-    def delete_idx(self, index_name: str | list[str], dataset_id: str):
+    def delete_idx(self, index_name: str | list[str], dataset_id: str) -> bool:
         """Delete a Milvus collection."""
         if isinstance(index_name, list):
             if not index_name:
@@ -247,7 +113,7 @@ class MilvusConnectionBase(DocStoreConnection):
             return False
 
         try:
-            conn = self._get_connection()
+            conn = self.get_client()
             if conn.has_collection(collection_name):
                 conn.drop_collection(collection_name)
                 self.logger.info(f"Successfully deleted collection {collection_name}")
@@ -270,7 +136,7 @@ class MilvusConnectionBase(DocStoreConnection):
             return False
 
         try:
-            conn = self._get_connection()
+            conn = self.get_client()
             return conn.has_collection(collection_name)
         except Exception as e:
             self.logger.warning(f"Failed to check if collection {collection_name} exists: {e!s}")
@@ -474,29 +340,30 @@ class MilvusConnectionBase(DocStoreConnection):
         self.logger.debug(f"Milvus sql() input: {sql}")
 
         try:
-            sql = re.sub(r" +", " ", sql).strip()
+            sql = sql.strip()
+            structure = re.sub(_SQL_QUOTED, lambda match: "x" * len(match[0]), sql)
 
             if not re.match(r"^SELECT\b", sql, re.IGNORECASE):
                 raise ValueError("Only SELECT statements are supported")
 
             # --- Parse FROM clause ---
-            from_match = re.search(r"\bFROM\s+(\w+)", sql, re.IGNORECASE)
+            from_match = re.search(r"\bFROM\s+(\w+)", structure, re.IGNORECASE)
             if not from_match:
                 raise ValueError("Cannot identify FROM clause")
             collection_name = from_match.group(1)
 
             # --- Parse SELECT clause ---
-            select_match = re.search(r"SELECT\s+(.*?)\s+FROM\b", sql, re.IGNORECASE | re.DOTALL)
-            select_raw = select_match.group(1).strip() if select_match else "*"
+            select_match = re.search(r"SELECT\s+(.*?)\s+FROM\b", structure, re.IGNORECASE | re.DOTALL)
+            select_raw = sql[slice(*select_match.span(1))].strip() if select_match else "*"
 
             # Detect aggregate functions
             has_aggregate = bool(re.search(r"\b(COUNT|SUM|AVG|MIN|MAX)\s*\(", select_raw, re.IGNORECASE))
 
             # Parse GROUP BY
             group_by_field = None
-            group_match = re.search(r"\bGROUP\s+BY\s+([\w\"\[\]\.]+)", sql, re.IGNORECASE)
+            group_match = re.search(r"\bGROUP\s+BY\s+([\w\"\[\]\.]+)", structure, re.IGNORECASE)
             if group_match:
-                group_by_field = group_match.group(1).strip().strip('"')
+                group_by_field = sql[slice(*group_match.span(1))].strip().strip('"')
 
             # --- Parse SELECT fields into (expr, alias) pairs ---
             select_items = []
@@ -515,9 +382,9 @@ class MilvusConnectionBase(DocStoreConnection):
 
             # --- Parse WHERE clause ---
             where_clause = ""
-            where_match = re.search(r"\bWHERE\s+(.*?)(?:\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)", sql, re.IGNORECASE | re.DOTALL)
+            where_match = re.search(r"\bWHERE\s+(.*?)(?:\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)", structure, re.IGNORECASE | re.DOTALL)
             if where_match:
-                where_clause = where_match.group(1).strip()
+                where_clause = sql[slice(*where_match.span(1))].strip()
 
             simple_count = re.fullmatch(r"COUNT\s*\(\s*\*\s*\)(?:\s+AS\s+(\w+))?", select_raw, re.IGNORECASE) if not group_by_field else None
             if where_clause and re.fullmatch(r"1\s*=\s*0|0\s*=\s*1|false", where_clause, re.IGNORECASE):
@@ -527,7 +394,7 @@ class MilvusConnectionBase(DocStoreConnection):
 
             # --- Parse LIMIT ---
             limit = fetch_size
-            limit_match = re.search(r"\bLIMIT\s+(\d+)", sql, re.IGNORECASE)
+            limit_match = re.search(r"\bLIMIT\s+(\d+)", structure, re.IGNORECASE)
             if limit_match:
                 limit = int(limit_match.group(1))
 
@@ -634,19 +501,18 @@ class MilvusConnectionBase(DocStoreConnection):
 
     def _where_to_milvus_expr(self, where_clause: str) -> str:
         """Convert SQL WHERE clause to Milvus filter expression with JSON path support."""
-        expr = where_clause
+        operators = {"=": "==", "<>": "!=", "and": "&&", "or": "||", "not": "!"}
 
-        # Convert chunk_data["field"] op 'value' → chunk_data["field"] op 'value' (already Milvus-compatible)
-        # Convert SQL operators to Milvus
-        expr = re.sub(r"(?<!=)=(?!=)", "==", expr)
-        expr = re.sub(r"\bAND\b", "&&", expr, flags=re.IGNORECASE)
-        expr = re.sub(r"\bOR\b", "||", expr, flags=re.IGNORECASE)
-        expr = re.sub(r"\bNOT\b", "!", expr, flags=re.IGNORECASE)
-        # IS NOT NULL → field != ""
-        expr = re.sub(r"(\S+)\s+IS\s+NOT\s+NULL", r'\1 != ""', expr, flags=re.IGNORECASE)
-        expr = re.sub(r"(\S+)\s+IS\s+NULL", r'\1 == ""', expr, flags=re.IGNORECASE)
+        def translate(match: re.Match[str]) -> str:
+            token = match[0]
+            if token.startswith("'"):
+                # SQL escapes an apostrophe by doubling it.
+                return json.dumps(token[1:-1].replace("''", "'"), ensure_ascii=False)
+            return operators.get(token.lower(), token)
 
-        return expr
+        # Native IS [NOT] NULL tests distinguish nulls from empty strings.
+        tokens = rf"{_SQL_QUOTED}|\bis\s+(?:not\s+)?null\b|>=|<=|!=|==|<>|=|\b(?:and|or|not)\b"
+        return re.sub(tokens, translate, where_clause, flags=re.IGNORECASE)
 
     def _execute_aggregate(self, select_raw: str, df, group_by_field: str | None, format: str, fetch_size: int) -> dict:
         """Execute aggregate functions (COUNT/SUM/AVG/MIN/MAX) in Python using pandas."""
@@ -847,12 +713,30 @@ class MilvusConnectionBase(DocStoreConnection):
             return [], {}, 0
 
         client = self.get_client()
-        indexed_fields = {}
+        requested = {self._parse_field_weight(field)[0] for expr in text_exprs for field in expr.fields}
+        candidates = {"sparse_vector", *(self.search_field_configs[field]["sparse_field"] for field in requested if field in self.search_field_configs)}
+        indexed_fields: dict[str, set[str]] = {}
+        output_fields = {}
         for collection in dict.fromkeys(collection_names):
-            indexes = (client.describe_index(collection, name) for name in client.list_indexes(collection))
-            indexed_fields[collection] = {index["field_name"] for index in indexes if index and index.get("metric_type") == "BM25" and index.get("state") == "Finished"}
+            schema = client.describe_collection(collection)
+            declared = {field["name"] for field in schema["fields"]}
+            wanted = candidates & declared
+            if not wanted:
+                continue
+            # Legacy collections usually have one usable sparse field. Ask the SDK
+            # for its actual index name, including names assigned by administrators.
+            field_name = next(iter(wanted)) if len(wanted) == 1 else ""
+            names = client.list_indexes(collection, field_name=field_name)
+            ready = set()
+            for name in sorted(names, key=lambda name: name not in wanted):
+                index = client.describe_index(collection, name)
+                if index and index["field_name"] in wanted and index.get("metric_type") == "BM25" and index.get("state") == "Finished":
+                    ready.add(index["field_name"])
+                    if ready == wanted:
+                        break
+            indexed_fields[collection] = ready
+            output_fields[collection] = self._project_output_fields(schema, select_fields)
 
-        output_fields = {collection: self._filter_collection_output_fields(client, collection, select_fields) for collection, fields in indexed_fields.items() if fields}
         aggregated: dict[str, dict[str, Any]] = {}
         score_map: dict[str, float] = {}
         total_hits = 0
@@ -1040,37 +924,42 @@ class MilvusConnectionBase(DocStoreConnection):
     Low-level Milvus operations
     """
 
-    def describe_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
-        conn = self._get_connection()
+    def describe_collection(self, collection_name: str, timeout: float | None = None, **kwargs: Any) -> dict[str, Any]:
+        conn = self.get_client()
         return conn.describe_collection(collection_name, timeout=timeout, **kwargs)
 
     def _filter_collection_output_fields(self, conn: Any, collection_name: str, output_fields: list[str] | None) -> list[str] | None:
         if not output_fields or output_fields == ["*"]:
             return output_fields
-        schema = conn.describe_collection(collection_name)
+        return self._project_output_fields(conn.describe_collection(collection_name), output_fields)
+
+    @staticmethod
+    def _project_output_fields(schema: dict[str, Any], output_fields: list[str] | None) -> list[str] | None:
+        if not output_fields or output_fields == ["*"]:
+            return output_fields
         fields = {field["name"] for field in schema["fields"]}
         if schema.get("enable_dynamic_field"):
             fields.add("raptor_kwd")
         return [field for field in output_fields if field in fields]
 
-    def has_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
-        conn = self._get_connection()
+    def has_collection(self, collection_name: str, timeout: float | None = None, **kwargs: Any) -> bool:
+        conn = self.get_client()
         return conn.has_collection(collection_name, timeout=timeout, **kwargs)
 
-    def list_collections(self, **kwargs):
-        conn = self._get_connection()
+    def list_collections(self, **kwargs: Any) -> list[str]:
+        conn = self.get_client()
         return conn.list_collections(**kwargs)
 
-    def drop_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
-        conn = self._get_connection()
+    def drop_collection(self, collection_name: str, timeout: float | None = None, **kwargs: Any) -> None:
+        conn = self.get_client()
         conn.drop_collection(collection_name, timeout=timeout, **kwargs)
 
-    def load_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
-        conn = self._get_connection()
+    def load_collection(self, collection_name: str, timeout: float | None = None, **kwargs: Any) -> None:
+        conn = self.get_client()
         conn.load_collection(collection_name, timeout=timeout, **kwargs)
 
-    def release_collection(self, collection_name: str, timeout: float | None = None, **kwargs):
-        conn = self._get_connection()
+    def release_collection(self, collection_name: str, timeout: float | None = None, **kwargs: Any) -> None:
+        conn = self.get_client()
         conn.release_collection(collection_name, timeout=timeout, **kwargs)
 
     create_schema = staticmethod(MilvusClient.create_schema)
@@ -1108,49 +997,7 @@ class MilvusConnectionBase(DocStoreConnection):
                 return field_dict
         return {}
 
-    def search_by_milvus(
-        self,
-        collection_name: str | list[str],
-        data: list,
-        filter: str = "",
-        limit: int = 10,
-        output_fields: list[str] | None = None,
-        search_params: dict | None = None,
-        timeout: float | None = None,
-        partition_names: list[str] | None = None,
-        anns_field: str | None = None,
-        *,
-        client: MilvusClient | None = None,
-        **kwargs: Any,
-    ) -> list[dict]:
-        """Return the best hits across the requested collections."""
-        client = client if client is not None else self.get_client()
-        collections = [collection_name] if isinstance(collection_name, str) else collection_name
-        all_hits = []
-        for name in collections:
-            response = client.search(
-                name,
-                data=data,
-                filter=filter or "",
-                anns_field=anns_field,
-                search_params=search_params,
-                limit=limit,
-                output_fields=self._filter_collection_output_fields(client, name, output_fields),
-                partition_names=partition_names,
-                timeout=timeout,
-                **kwargs,
-            )
-            for hits in response:
-                all_hits.extend(hits)
+    def close(self) -> None:
+        from common.doc_store.milvus_conn_pool import MILVUS_CONN
 
-        if len(collections) == 1 and len(data) == 1:
-            return all_hits
-        metric = (search_params or {}).get("metric_type", "COSINE").upper()
-        return sorted(all_hits, key=lambda hit: hit["distance"], reverse=metric not in {"L2", "HAMMING", "JACCARD"})[:limit]
-
-    def close(self):
-        """Close the Milvus connection."""
-        try:
-            connections.disconnect(alias=self._using)
-        except Exception:
-            pass
+        MILVUS_CONN.close()

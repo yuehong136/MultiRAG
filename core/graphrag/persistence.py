@@ -82,7 +82,7 @@ def validate_chunks(chunks: list[dict[str, Any]], index_name: str) -> None:
     # The capability guard must run before insert (Infinity insert deletes keys).
     if store.db_type() != "milvus":
         raise RuntimeError("GraphRAG checkpoints require checked atomic upsert storage")
-    conn = store._get_connection()
+    conn = store.get_client()
     fields = {field["name"]: field for field in conn.describe_collection(index_name)["fields"]}
     for chunk in chunks:
         for name in ("content_with_weight", "source_id"):
@@ -98,12 +98,12 @@ def checked_insert(chunks: list[dict[str, Any]], index_name: str, kb_id: str) ->
     """Upsert and independently read back the actual stored checkpoint payload."""
     validate_chunks(chunks, index_name)
     store = settings.docStoreConn
-    conn = store._get_connection()
+    conn = store.get_client()
     errors = store.insert(chunks, index_name, kb_id)
     if errors:
         raise RuntimeError(f"GraphRAG insert failed: {errors}")
     expression = f"kb_id == {json.dumps(kb_id)} && pk in {json.dumps([c['id'] for c in chunks])}"
-    actual = {row["pk"]: row for row in conn.query(index_name, expr=expression, output_fields=["*"], consistency_level="Strong")}
+    actual = {row["pk"]: row for row in conn.query(index_name, filter=expression, output_fields=["*"], consistency_level="Strong")}
     for chunk in chunks:
         row = actual.get(chunk["id"])
         if row is None or row.get("content_with_weight") != chunk["content_with_weight"] or row.get("knowledge_graph_kwd") != chunk["knowledge_graph_kwd"]:

@@ -1,12 +1,9 @@
 from typing import Any
 
-from fastapi.params import Depends
 from pymilvus import CollectionSchema, DataType, MilvusClient
 from pymilvus.milvus_client.index import IndexParams
 from sqlalchemy.orm import Session
 
-from api.apps import manager
-from api.db.db_models import get_db
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.llm_service import LLMBundle
 from api.service.semantic_layer_service.models import OwnerType, SemanticElementType, SemanticTextData
@@ -258,8 +255,3 @@ class TextEmbeddingService:
         index_params.add_index(field_name="dataset_id", index_type="INVERTED", index_name="dataset_id_index")
         index_params.add_index(field_name="theme_domain_id", index_type="INVERTED", index_name="theme_domain_id_index")
         return index_params
-
-
-async def get_text_embedding_service(db: Session = Depends(get_db), user=Depends(manager)) -> TextEmbeddingService:
-    """依赖注入获取TextEmbeddingService实例"""
-    return TextEmbeddingService(db, user)

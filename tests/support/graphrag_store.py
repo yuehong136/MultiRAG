@@ -38,12 +38,12 @@ class Store:
             self.rows[chunk["id"]] = {**chunk, "pk": chunk["id"]}
         return []
 
-    def _get_connection(self) -> "Store":
+    def get_client(self) -> "Store":
         return self
 
     def describe_collection(self, _name: str) -> dict[str, Any]:
         return {"fields": []}
 
-    def query(self, _name: str, *, expr: str, **kwargs: Any) -> list[dict[str, Any]]:
-        identifiers = json.loads(expr.split("pk in ")[1])
+    def query(self, _name: str, *, filter: str, **kwargs: Any) -> list[dict[str, Any]]:
+        identifiers = json.loads(filter.split("pk in ")[1])
         return [self.rows[cid] for cid in identifiers if cid in self.rows]

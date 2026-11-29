@@ -8,13 +8,12 @@ from contextlib import ExitStack
 from itertools import count
 from pathlib import Path
 from threading import Barrier
-from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import numpy as np
 import pytest
-from pymilvus import Collection, MilvusClient, connections
+from pymilvus import MilvusClient
 from pymilvus.exceptions import MilvusException
 
 from common.config_utils import CONFIGS
@@ -40,7 +39,7 @@ def memory_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest.T
         "timeout": 30,
     }
     identifier = uuid4().hex
-    index, bank, alias = "memory_safe_" + identifier, "bank" + identifier, "memory_safe_writer_" + identifier
+    index, bank = "memory_safe_" + identifier, "bank" + identifier
     name = f"{index}_{bank}"
     configured = request.config.getoption("--test-report-dir")
     report_dir = Path(configured) if configured else tmp_path_factory.mktemp("memory-milvus-mutations")
@@ -64,13 +63,13 @@ def memory_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest.T
             save()
 
         cleanup.callback(remove)
-        cleanup.callback(connections.disconnect, alias)
-        connections.connect(alias=alias, **options)
         cls = next(cell.cell_contents for cell in milvus_conn.MilvusConnection.__closure__ or [] if isinstance(cell.cell_contents, type))
         store = object.__new__(cls)
-        store._using = alias
+        writer = MilvusClient(**options)
+        cleanup.callback(writer.close)
+        store.get_client = lambda: writer
         store.logger = logging.getLogger("test.memory.milvus_mutations")
-        assert supports_verified_milvus_3(alias), "This suite requires a verified stable Milvus 3.x target"
+        assert supports_verified_milvus_3(writer), "This suite requires a verified stable Milvus 3.x target"
         store.create_idx(index, bank, 2)
         record["server_version"] = reader.get_server_version()
         save()
@@ -159,12 +158,12 @@ def test_partial_null_and_missing_row_behavior(memory_collection: dict[str, Any]
     assert env["reader"].upsert(env["collection"], [{"id": row["id"], "null_probe": None}], partial_update=True, retry_times=0, retry_on_rate_limit=False)["upsert_count"] == 1
     assert _read(env, row["id"]) == {**before, "null_probe": None}
     before = _read(env, row["id"])
-    collection = Collection(env["collection"], using=env["store"]._using)
+    client = env["store"].get_client()
     with pytest.raises(MilvusException):
-        collection.upsert([{"id": row["id"], "content_ltks": None}], partial_update=True, retry_times=0, retry_on_rate_limit=False)
+        client.upsert(env["collection"], [{"id": row["id"], "content_ltks": None}], partial_update=True, retry_times=0, retry_on_rate_limit=False)
     missing_id = f"{env['bank']}_999999999"
     with pytest.raises(MilvusException):
-        collection.upsert([{"id": missing_id, "status_int": 0}], partial_update=True, retry_times=0, retry_on_rate_limit=False)
+        client.upsert(env["collection"], [{"id": missing_id, "status_int": 0}], partial_update=True, retry_times=0, retry_on_rate_limit=False)
     assert _read(env, row["id"]) == before and _read(env, missing_id) is None
     assert not env["store"].update({"message_id": 999999999}, {"status": False}, env["index"], env["bank"])
     env["record"]["checks"].append("dynamic NULL works; nonnullable NULL and missing required-row partial reject without phantom rows")
@@ -193,7 +192,7 @@ def test_concurrent_status_and_forget_patches_both_survive(memory_collection: di
 
 def test_unknown_or_mismatched_write_ack_is_not_replayed(memory_collection: dict[str, Any], memory_row: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env, row = memory_collection, memory_row
-    collection_factory = milvus_conn.Collection
+    client = env["store"].get_client()
     calls: list[str] = []
     mode = ["unknown"]
 
@@ -204,14 +203,14 @@ def test_unknown_or_mismatched_write_ack_is_not_replayed(memory_collection: dict
         def __getattr__(self, name: str) -> Any:
             return getattr(self.collection, name)
 
-        def upsert(self, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
+        def upsert(self, name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
             calls.append(mode[0])
-            self.collection.upsert(rows, **kwargs)
+            self.collection.upsert(name, rows, **kwargs)
             if mode[0] == "unknown":
                 raise TimeoutError("controlled response loss after real upsert")
-            return SimpleNamespace(upsert_count=0)
+            return {"upsert_count": 0}
 
-    monkeypatch.setattr(milvus_conn, "Collection", lambda *args, **kwargs: UnconfirmedAck(collection_factory(*args, **kwargs)))
+    monkeypatch.setattr(env["store"], "get_client", lambda: UnconfirmedAck(client))
     before = _read(env, row["id"])
     assert not env["store"].update({"message_id": row["message_id"]}, {"status": False}, env["index"], env["bank"])
     assert calls == ["unknown"] and _read(env, row["id"]) == {**before, "status_int": 0}

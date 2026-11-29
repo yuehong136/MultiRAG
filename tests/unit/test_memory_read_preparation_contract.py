@@ -5,8 +5,7 @@ concurrent collection recreation are covered by the separately owned suite.
 """
 
 from copy import deepcopy
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -14,7 +13,7 @@ from common import settings
 from memory.revisions.domain import RevisionValidationError
 from memory.revisions.storage import ManagedMessageStore
 from memory.services.messages import SourceMessageBindingError
-from memory.utils import es_conn, infinity_conn, milvus_conn
+from memory.utils import es_conn, infinity_conn
 from tests.unit.test_memory_strict_storage_contract import BIG_ID, connection, document
 from tests.unit.test_memory_strict_storage_contract import native as native
 
@@ -41,10 +40,10 @@ async def test_prepared_store_reads_keep_full_strong_scalar_identity_contract(na
     assert second["forget_at"] == "2026-11-16 10:00:00" and second["invalid_at"] == "2026-11-16 09:30:00"
     assert (second["user_id"], second["agent_id"], second["session_id"]) == ("", "", "")
     calls = state["calls"]
-    assert [call[0] for call in calls] == ["exists", "collection", "load", "query", "query"]
-    assert calls[0][1:] == ("memory_tenant_bank", "strict-storage-contract")
+    assert [call[0] for call in calls] == ["exists", "load", "describe", "query", "query"]
+    assert calls[0][1:] == ("memory_tenant_bank",)
     for _, query in calls[3:]:
-        assert query["expr"] == f'memory_id == "bank" and message_id in [{BIG_ID}]'
+        assert query["filter"] == f'memory_id == "bank" and message_id in [{BIG_ID}]'
         assert query["consistency_level"] == "Strong" and query["limit"] == 2
         assert "order_by" not in query and "offset" not in query
         assert {"id", "memory_id", "message_id", "source_id", "status_int", "forget_at", "valid_at", "invalid_at", "content_ltks", "q_2_vec"} <= set(query["output_fields"])
@@ -52,20 +51,6 @@ async def test_prepared_store_reads_keep_full_strong_scalar_identity_contract(na
 
 async def test_new_pass_reconstructs_public_collection_and_vector_field_plan(native: Native, monkeypatch: pytest.MonkeyPatch) -> None:
     _, state = native
-    original = milvus_conn.Collection
-
-    class Collection:
-        def __init__(self, name: str, *, using: str) -> None:
-            self._original = original(name, using=using)
-            self.schema = SimpleNamespace(fields=[SimpleNamespace(name=key) for key in state["rows"][0]])
-
-        def load(self) -> None:
-            self._original.load()
-
-        def query(self, **kwargs: Any) -> list[dict[str, Any]]:
-            return cast(list[dict[str, Any]], self._original.query(**kwargs))
-
-    monkeypatch.setattr(milvus_conn, "Collection", Collection)
     store = ManagedMessageStore("tenant", "bank")
     async with store.prepared_read_pass():
         first = await store.read(BIG_ID)
@@ -77,7 +62,7 @@ async def test_new_pass_reconstructs_public_collection_and_vector_field_plan(nat
         second = await store.read(BIG_ID)
     assert first is not None and second is not None
     assert first["content_embed"] == [0.125, 0.75] and second["content_embed"] == [0.25, 0.5, 0.75]
-    assert sum(call[0] == "collection" for call in state["calls"]) == 2
+    assert sum(call[0] == "describe" for call in state["calls"]) == 2
     assert sum(call[0] == "load" for call in state["calls"]) == 2
     queries = [call[1] for call in state["calls"] if call[0] == "query"]
     assert "q_2_vec" in queries[0]["output_fields"] and "q_3_vec" not in queries[0]["output_fields"]
@@ -113,7 +98,7 @@ async def test_actual_prepared_query_error_cannot_become_missing(native: Native,
         state["calls"].append(("query-error", deepcopy(kwargs)))
         raise TimeoutError("controlled storage failure")
 
-    monkeypatch.setattr(milvus_conn.Collection, "query", query)
+    monkeypatch.setattr(native[0].get_client(), "query", query)
     store = ManagedMessageStore("tenant", "bank")
     async with store.prepared_read_pass():
         with pytest.raises(TimeoutError, match="controlled storage failure"):
@@ -128,7 +113,7 @@ async def test_confirmed_absence_is_not_a_pass_wide_negative_cache(native: Nativ
         assert await store.read(BIG_ID) is None
         state["present"] = True
         assert await store.read(BIG_ID) is not None
-    assert [call[0] for call in state["calls"]] == ["exists", "exists", "collection", "load", "query"]
+    assert [call[0] for call in state["calls"]] == ["exists", "exists", "load", "describe", "query"]
 
 
 @pytest.mark.parametrize("factory", [es_conn.ESConnection, infinity_conn.InfinityConnection])

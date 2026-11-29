@@ -2,7 +2,7 @@ import logging
 from typing import Any
 
 import pytest
-from pymilvus.orm.types import DataType
+from pymilvus import DataType
 
 import core.utils.milvus_conn as milvus_conn_module
 from common.doc_store.doc_store_base import OrderByExpr
@@ -10,6 +10,9 @@ from common.doc_store.milvus_conn_base import MilvusConnectionBase
 
 
 class _DummyMilvusStore(MilvusConnectionBase):
+    def create_idx(self, *args: Any, **kwargs: Any) -> bool:
+        raise NotImplementedError
+
     def search(self, *args, **kwargs):
         raise NotImplementedError
 
@@ -48,15 +51,15 @@ NATIVE_SORT_SCHEMA_FIELDS = {
 
 
 def test_build_filter_clause_uses_array_contains_any_for_array_fields() -> None:
-    clause = milvus_conn_module.build_milvus_filter_clause("entities_kwd", ["初三阶段", "初二阶段"])
+    clause = milvus_conn_module.build_milvus_update_filter({"entities_kwd": ["初三阶段", "初二阶段"]})
 
-    assert clause == "ARRAY_CONTAINS_ANY(entities_kwd, ['初三阶段','初二阶段'])"
+    assert clause == 'ARRAY_CONTAINS_ANY(entities_kwd, ["初三阶段", "初二阶段"])'
 
 
 def test_build_filter_clause_keeps_in_for_scalar_list_fields() -> None:
-    clause = milvus_conn_module.build_milvus_filter_clause("kb_id", ["kb-1", "kb-2"])
+    clause = milvus_conn_module.build_milvus_update_filter({"kb_id": ["kb-1", "kb-2"]})
 
-    assert clause == "kb_id in ['kb-1','kb-2']"
+    assert clause == 'kb_id in ["kb-1", "kb-2"]'
 
 
 def test_filter_collection_output_fields_keeps_only_schema_fields() -> None:

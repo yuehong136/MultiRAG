@@ -4,10 +4,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from pymilvus import DataType
 from pymilvus.client.prepare import Prepare
 from pymilvus.client.ts_utils import construct_guarantee_ts
 from pymilvus.client.types import get_consistency_level
-from pymilvus.orm.types import DataType
 
 from common.doc_store import milvus_capabilities
 from common.doc_store.doc_store_base import OrderByExpr
@@ -32,21 +32,22 @@ from core.utils import milvus_conn
 def test_shared_capability_requires_supported_sdk_and_actual_server(monkeypatch: pytest.MonkeyPatch, sdk: str, server: str, expected: bool) -> None:
     probe = MagicMock(return_value=server)
     monkeypatch.setattr(milvus_capabilities, "version", lambda name: sdk)
-    monkeypatch.setattr(milvus_capabilities.utility, "get_server_version", probe)
+    client = MagicMock(get_server_version=probe)
 
-    assert milvus_capabilities.supports_native_query_order_by("owned-alias") is expected
+    assert milvus_capabilities.supports_native_query_order_by(client) is expected
     if sdk in {"2.5.11", "3.0.3rc1"}:
         probe.assert_not_called()
     else:
-        probe.assert_called_once_with(using="owned-alias", timeout=5)
+        probe.assert_called_once_with(timeout=5)
 
 
 def test_shared_capability_does_not_hide_failed_server_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(milvus_capabilities, "version", lambda name: "3.0.3")
-    monkeypatch.setattr(milvus_capabilities.utility, "get_server_version", MagicMock(side_effect=ConnectionError("server unavailable")))
+    client = MagicMock()
+    client.get_server_version.side_effect = ConnectionError("server unavailable")
 
     with pytest.raises(ConnectionError, match="unavailable"):
-        milvus_capabilities.supports_native_query_order_by("owned-alias")
+        milvus_capabilities.supports_native_query_order_by(client)
 
 
 class QueryConnection:
@@ -76,6 +77,12 @@ class QueryConnection:
             raise self.schema_failure
         return {"fields": self.fields}
 
+    def query_iterator(self, collection_name: str, filter: str, *, output_fields: list[str], batch_size: int, **kwargs: Any) -> Any:
+        rows = self.query(collection_name, filter, output_fields=output_fields, **kwargs)
+        self.calls[-1]["batch_size"] = batch_size
+        pages = iter([rows[:1], rows[1:]])
+        return MagicMock(next=lambda: next(pages, []))
+
     def query(self, collection_name: str, expr: str, *, output_fields: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         self.calls.append({"collection": collection_name, "expr": expr, "output_fields": output_fields, **kwargs})
         request_options = dict(kwargs)
@@ -93,10 +100,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, QueryConnection]:
     cls = next(cell.cell_contents for cell in milvus_conn.MilvusConnection.__closure__ if isinstance(cell.cell_contents, type))
     connection = object.__new__(cls)
     connection.logger = MagicMock()
-    connection._using = "owned-alias"
     rpc = QueryConnection()
     connection.get_client = lambda: rpc
-    monkeypatch.setattr(milvus_conn, "supports_native_query_order_by", lambda using: using == "owned-alias")
+    monkeypatch.setattr(milvus_conn, "supports_native_query_order_by", lambda client: client is rpc)
     return connection, rpc
 
 
@@ -110,7 +116,7 @@ def test_native_page_serializes_order_offset_limit_and_preserves_total(store: tu
     count_request, page_request = rpc.requests
     assert list(count_request.output_fields) == ["count(*)"]
     assert not {"limit", "offset", "order_by_fields"} & {item.key for item in count_request.query_params}
-    assert count_request.expr == page_request.expr == "kb_id in ['owned']"
+    assert count_request.expr == page_request.expr == 'kb_id in ["owned"]'
     assert page_request.consistency_level == count_request.consistency_level == get_consistency_level("Strong")
     assert {item.key: item.value for item in page_request.query_params}.items() >= {"limit": "2", "offset": "1", "order_by_fields": "chunk_order_int:asc,pk:asc"}.items()
     assert rpc.calls[1]["output_fields"] == ["pk", "chunk_order_int"]
@@ -168,7 +174,7 @@ def test_incomparable_or_unsupported_queries_keep_legacy_fallback(store: tuple[A
 
     connection.search(selected, [], {}, [], order, offset, limit, indexes, [], agg_fields=aggregates)
 
-    assert rpc.calls and all(call["limit"] == 10000 for call in rpc.calls)
+    assert rpc.calls and all(call["batch_size"] == 512 and "limit" not in call for call in rpc.calls)
     assert not any("order_by" in call or "offset" in call for call in rpc.calls)
     assert all(request.consistency_level == get_consistency_level("Strong") for request in rpc.requests)
     assert not any(request.use_default_consistency for request in rpc.requests)

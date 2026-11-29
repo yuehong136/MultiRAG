@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from api.apps import manager
 from api.db.db_models import get_db
 from api.service.semantic_layer_service.models import OwnerType, SemanticElementType, SemanticTextData
-from api.service.semantic_layer_service.text_embedding_service import TextEmbeddingService, get_text_embedding_service
+from api.service.semantic_layer_service.text_embedding_service import TextEmbeddingService
 
 router = APIRouter()
 
@@ -140,6 +140,11 @@ class SearchVectorsRequest(BaseModel):
                 "score_threshold": 0.7,
             }
         }
+
+
+def get_text_embedding_service(db: Session = Depends(get_db), user: Any = Depends(manager)) -> TextEmbeddingService:
+    """依赖注入获取TextEmbeddingService实例"""
+    return TextEmbeddingService(db, user)
 
 
 @router.post("/save-text-to-embedding", summary="将单条文本转为向量并保存")

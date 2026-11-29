@@ -152,7 +152,6 @@ class RestoreStores:
             **base_configs,
             "postgresql": {"name": "postgresql", "host": "127.0.0.1", "port": self.ports[5432], "dbname": self.database, "user": _USER, "password": self.password},
             "redis": redis_config,
-            "datav_redis": redis_config,
             "milvus": {"hosts": self.milvus_uri, "db_name": "default", "username": "", "password": "", "token": ""},
             "minio": {"host": f"127.0.0.1:{self.ports[9000]}", "user": "minioadmin", "password": "minioadmin", "region": ""},
         }

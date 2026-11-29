@@ -1,4 +1,6 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 from api.db.services import chunk_feedback_service as service
@@ -177,14 +179,16 @@ def test_milvus_adjust_uses_primary_key_kb_filter_and_upserts_clamped_weight() -
         def delete(self, _collection_name, expression):
             self.delete_filter = expression
 
-        def upsert_rows(self, _collection_name: str, rows: list[dict]) -> SimpleNamespace:
+        def upsert(self, _collection_name: str, rows: list[dict], **kwargs: Any) -> dict[str, int]:
             self.inserted = rows
-            return SimpleNamespace(upsert_count=len(rows))
+            return {"upsert_count": len(rows)}
 
     fake = FakeMilvusClient()
-    conn._get_connection = lambda: fake
+    conn.get_client = lambda: fake
+    conn.chunk_write_lock = lambda name: nullcontext()
+    fake.get_server_version = lambda **kw: "2.6.0"
 
     assert conn.adjust_chunk_pagerank_fea("c1", "idx", "kb-1", 5, 0, 100)
-    assert fake.query_filter == "pk == 'c1' && kb_id == 'kb-1'"
+    assert fake.query_filter == 'pk == "c1" && kb_id == "kb-1"'
     assert fake.delete_filter is None
     assert fake.inserted[0][PAGERANK_FLD] == 100

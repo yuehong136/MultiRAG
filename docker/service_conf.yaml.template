@@ -146,17 +146,6 @@ redis:
   password: '${REDIS_PASSWORD:-}'
   host: '${REDIS_HOST:-redis}:6379'
 
-# datav 项目方提供的独立 Redis（用于读取 workflow inputPlugin persondataList 等数据）
-datav_redis:
-  host: '${DATAV_REDIS_HOST:-}'
-  db: ${DATAV_REDIS_DB:-0}
-  username: '${DATAV_REDIS_USERNAME:-}'
-  password: '${DATAV_REDIS_PASSWORD:-}'
-
-datav_persondata_crypto:
-  aes_key_hex: '${DATAV_PERSONDATA_AES_KEY_HEX:-}'
-  aes_iv_hex: '${DATAV_PERSONDATA_AES_IV_HEX:-}'
-
 task_executor:
   message_queue_type: 'redis'
 

@@ -50,17 +50,17 @@ class MutationCollection:
         self.count: Any = 1
         self.before_upsert: Any = None
 
-    def load(self) -> None:
+    def load_collection(self, name: str) -> None:
         pass
 
-    def query(self, **kwargs: Any) -> list[dict[str, Any]]:
+    def query(self, name: str, **kwargs: Any) -> list[dict[str, Any]]:
         self.query_calls.append(copy.deepcopy(kwargs))
         rows = self.query_result if self.query_result is not None else list(self.rows.values())
         if kwargs["output_fields"] == ["*"]:
             return copy.deepcopy(rows)
         return [{field: row[field] for field in kwargs["output_fields"] if field in row} for row in copy.deepcopy(rows)]
 
-    def upsert(self, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
+    def upsert(self, name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
         self.calls.append((copy.deepcopy(rows), copy.deepcopy(kwargs)))
         assert kwargs["retry_times"] == 0 and kwargs["retry_on_rate_limit"] is False
         assert "timeout" not in kwargs  # A numeric SDK timeout would override the retry count.
@@ -80,7 +80,7 @@ class MutationCollection:
         self.rows = replacement
         if self.commit_then_error:
             raise TimeoutError("response lost after accepted write")
-        return SimpleNamespace(upsert_count=self.count)
+        return {"upsert_count": self.count}
 
     def delete(self, *args: Any, **kwargs: Any) -> None:
         raise AssertionError("A replacement must not delete the source row first")
@@ -96,11 +96,10 @@ class MutationCollection:
 def mutation_store(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, MutationCollection]:
     cls = next(cell.cell_contents for cell in milvus_conn.MilvusConnection.__closure__ or [] if isinstance(cell.cell_contents, type))
     store = object.__new__(cls)
-    store._using = "unit-memory-mutation"
     store.logger = logging.getLogger("test.memory.milvus_mutations")
     collection = MutationCollection()
-    monkeypatch.setattr(milvus_conn, "Collection", lambda *args, **kwargs: collection)
-    monkeypatch.setattr(milvus_conn.utility, "has_collection", lambda *args, **kwargs: True)
+    store.get_client = lambda: collection
+    collection.has_collection = lambda name: True
     monkeypatch.setattr(milvus_conn, "supports_verified_milvus_3", lambda using: False)
     return store, collection
 
@@ -119,8 +118,8 @@ def test_insert_replaces_complete_row_without_delete_or_insert(mutation_store: t
 def test_admitted_index_creation_validates_existing_dimension(mutation_store: tuple[Any, MutationCollection], monkeypatch: pytest.MonkeyPatch, exists: bool) -> None:
     store, collection = mutation_store
     created: list[tuple[str, int]] = []
-    collection.schema = SimpleNamespace(fields=[SimpleNamespace(dtype=DataType.FLOAT_VECTOR, name="q_2_vec", params={"dim": 2})])
-    monkeypatch.setattr(milvus_conn.utility, "has_collection", lambda *args, **kwargs: exists)
+    collection.describe_collection = lambda name: {"fields": [{"type": DataType.FLOAT_VECTOR, "name": "q_2_vec", "params": {"dim": 2}}]}
+    monkeypatch.setattr(collection, "has_collection", lambda *args, **kwargs: exists)
     monkeypatch.setattr(store, "_create_message_collection", lambda name, dimension: created.append((name, dimension)))
     store.ensure_memory_index("memory_owner", "bank", 2)
     assert len(created) == (0 if exists else 1)

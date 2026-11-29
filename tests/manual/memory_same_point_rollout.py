@@ -155,7 +155,7 @@ def _collection_names(bindings: dict[str, Any]) -> list[str]:
 
 
 def _cold_probe(stores: RestoreStores, bindings: dict[str, Any], mode: Literal["seed", "verify", "write"]) -> dict[str, Any]:
-    from pymilvus import MilvusClient, connections
+    from pymilvus import MilvusClient
 
     from scripts import milvus_upgrade_probe as probe
 
@@ -165,15 +165,11 @@ def _cold_probe(stores: RestoreStores, bindings: dict[str, Any], mode: Literal["
         version = client.get_server_version()
         if version != _COLD_SERVER_BUILD:
             raise RuntimeError(f"Cold probe expected Milvus 3.0.6, got {version}")
-    connections.connect(probe._ALIAS, uri=stores.milvus_uri, timeout=10)
-    try:
         if mode == "seed":
-            probe.seed(prefix)
+            probe.seed(client, prefix)
         elif mode == "write":
-            probe.write_after_upgrade(prefix)
-        result = probe.snapshot(prefix, native_order=True)
-    finally:
-        connections.disconnect(probe._ALIAS)
+            probe.write_after_upgrade(client, prefix)
+        result = probe.snapshot(client, prefix, native_order=True)
     if mode == "write":
         with closing(MilvusClient(uri=stores.milvus_uri, timeout=8)) as client:
             rows = client.query(
@@ -218,7 +214,7 @@ def _cold_archive_negatives(work: Path, point: Point, journal: ResourceJournal) 
 
 
 def _child_environment(overlay: Path) -> dict[str, str]:
-    sections = ("POSTGRESQL", "REDIS", "DATAV_REDIS", "MILVUS", "MINIO")
+    sections = ("POSTGRESQL", "REDIS", "MILVUS", "MINIO")
     env = {key: value for key, value in os.environ.items() if not key.startswith(tuple(f"MULTIRAG_{name}__" for name in sections))}
     for key in ("ALEMBIC_DATABASE_URL", "DOC_ENGINE", "DB_TYPE", "RAG_PROJECT_BASE", "RAG_DEPLOY_BASE", "PYTHONPATH"):
         env.pop(key, None)
@@ -304,7 +300,6 @@ def _target(bindings_path: Path, probe: Path | None) -> None:
     pg = CONFIGS["postgresql"]
     assert [pg["host"], int(pg["port"]), pg["dbname"]] == expected_config["postgresql"]
     assert CONFIGS["redis"]["host"] == expected_config["redis"]
-    assert CONFIGS["datav_redis"]["host"] == expected_config["redis"]
     assert CONFIGS["milvus"]["hosts"] == expected_config["milvus"]
     assert CONFIGS["minio"]["host"] == expected_config["minio"]
     # A fixed, rehearsal-only signing key keeps resource initialization from

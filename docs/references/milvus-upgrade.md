@@ -44,8 +44,9 @@
 [pyproject.toml](../../pyproject.toml) 使用 `pymilvus>=3.0.3,<3.1.0`，锁文件固定 3.0.3。
 本次解析保留 grpcio 1.67.1 / protobuf 5.29.6；PyMilvus 不再默认安装 Milvus Lite 和 ujson，
 不把它们作为远程服务端运行所需依赖。
-PyMilvus 3.0.3 对 ORM API 发出 3.1 移除警告；本仓 adapter 仍有 ORM/内部 handler 调用，
-因此未来 3.1 需要独立迁移，不能放宽上界后直接重锁。
+知识库、记忆、图谱、历史恢复和升级探针使用公开的 MilvusClient。升级 SDK 时用探针对照既有行和 schema 回执，并回归真实检索与写入。
+
+同一集合的分块修改、反馈加减分和删除通过应用数据库协调。PostgreSQL 的事务级 advisory lock 覆盖强一致读取、计算和写入回执。已验证的 3.x 组合对声明字段使用 `partial_update`，旧组合在同一把锁内合并整行。通过其他工具直接写入 Milvus 的程序需要自行协调。[Milvus upsert 语义](https://milvus.io/docs/upsert-entities.md)
 
 镜像版本与服务器返回串分别留存。本次官方 3.0.6 镜像返回
 `3.0-20261110-63100f8f5b4`，不能只用完整字符串的严格语义版本解析决定能力。
@@ -63,7 +64,7 @@ schema 中 VARCHAR 时间必须保持可排序格式，显式唯一末尾排序�
 
 知识库的多集合合并、聚合、编码位置字段、不兼容的数值存储以及 nullable 降序仍用原有有界排序路径。
 Milvus nullable 降序将 NULL 放在前面，与当前逻辑比较器的 NULL 末尾语义不同，不能直接替换。
-旧排序路径仍有 10,000 行上限。已进入原生路径后的元数据、计数和查询错误直接传播，不能悄悄降级成局部结果。
+无法使用原生排序时，通过 `query_iterator` 分批读取所有匹配行，再执行所需的全局排序和分页。该路径的内存用量随匹配行数增长。原生路径的元数据、计数和查询错误会直接传播。
 官方接口及限制见 [Query API](https://milvus.io/api-reference/pymilvus/v3.0.x/MilvusClient/Vector/query.md)。
 
 记忆局部更新采用官方 [merge upsert](https://milvus.io/docs/upsert-entities.md)，当前仅开放适合现有接口的状态和遗忘字段。

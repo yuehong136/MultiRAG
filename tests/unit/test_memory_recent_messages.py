@@ -433,16 +433,14 @@ def milvus_recent_store(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, list
 
     cls = next(cell.cell_contents for cell in milvus_conn.MilvusConnection.__closure__ or [] if isinstance(cell.cell_contents, type))
     store = object.__new__(cls)
-    store._using = "unit-recent"
     calls: list[dict[str, Any]] = []
 
-    def query(**kwargs: Any) -> list[dict[str, Any]]:
+    def query(name: str, **kwargs: Any) -> list[dict[str, Any]]:
         calls.append(kwargs)
         return [{"id": "bank_1", "message_id": 1}]
 
-    collection = SimpleNamespace(load=lambda: None, query=query)
-    monkeypatch.setattr(milvus_conn, "Collection", lambda name, using: collection)
-    monkeypatch.setattr(milvus_conn.utility, "has_collection", lambda name, using: True)
+    client = SimpleNamespace(has_collection=lambda name: True, load_collection=lambda name: None, query=query, get_server_version=lambda **kwargs: "")
+    store.get_client = lambda: client
     return store, milvus_conn, calls
 
 
@@ -475,9 +473,9 @@ def test_native_capability_checks_both_sdk_and_actual_server(
         version_calls.append(kwargs)
         return server
 
-    monkeypatch.setattr(module.utility, "get_server_version", get_version)
+    monkeypatch.setattr(store.get_client(), "get_server_version", get_version)
     assert store.supports_recent_message_query() is expected
-    assert version_calls == ([] if sdk in {"2.5.11", "3.0.3rc1"} else [{"using": "unit-recent", "timeout": 5}])
+    assert version_calls == ([] if sdk in {"2.5.11", "3.0.3rc1"} else [{"timeout": 5}])
     assert calls == []
 
 
@@ -490,7 +488,7 @@ def test_native_capability_does_not_hide_server_failure(milvus_recent_store: tup
     def failed_version(**kwargs: Any) -> str:
         raise RuntimeError("unavailable")
 
-    monkeypatch.setattr(module.utility, "get_server_version", failed_version)
+    monkeypatch.setattr(store.get_client(), "get_server_version", failed_version)
     with pytest.raises(RuntimeError, match="unavailable"):
         store.supports_recent_message_query()
 
@@ -506,22 +504,21 @@ def test_native_milvus_query_uses_safe_scope_range_order_and_strong_read(milvus_
     assert request["consistency_level"] == "Strong" and request["limit"] == 11
     assert request["output_fields"] == ["message_id", "valid_at", "status_int", "content_ltks", "id"]
     assert "offset" not in request
-    assert 'memory_id == "bank\\" or true"' in request["expr"]
-    assert 'session_id in ["s\\" or true"]' in request["expr"]
-    assert 'user_id in [""]' in request["expr"] and "status_int in [0]" in request["expr"]
-    assert 'valid_at < "2026-11-15\\" or true"' in request["expr"]
-    assert "message_id < 17" in request["expr"] and 'forget_at == ""' in request["expr"]
+    assert 'memory_id == "bank\\" or true"' in request["filter"]
+    assert 'session_id in ["s\\" or true"]' in request["filter"]
+    assert 'user_id in [""]' in request["filter"] and "status_int in [0]" in request["filter"]
+    assert 'valid_at < "2026-11-15\\" or true"' in request["filter"]
+    assert "message_id < 17" in request["filter"] and 'forget_at == ""' in request["filter"]
 
 
 def test_native_milvus_failure_is_not_an_empty_success(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
 
     store, module, _ = milvus_recent_store
 
-    def failed_query(**kwargs: Any) -> list[dict[str, Any]]:
+    def failed_query(name: str, **kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("native scalar order rejected")
 
-    monkeypatch.setattr(module, "Collection", lambda name, using: SimpleNamespace(load=lambda: None, query=failed_query))
+    monkeypatch.setattr(store.get_client(), "query", failed_query, raising=False)
     with pytest.raises(RuntimeError, match="native scalar order rejected"):
         store.query_recent_rows(["message_id"], {}, "memory_owner", "bank", 2)
 
@@ -600,20 +597,19 @@ def test_strict_milvus_source_batch_uses_exact_ids_and_keeps_lifecycle_state(mil
     store, _, calls = milvus_recent_store
     result = store.query_source_rows(["message_id", "status", "forget_at", "content"], [1, 2, 1], "memory_owner", 'bank" or true')
     assert result == [{"id": "bank_1", "message_id": 1}]
-    assert calls[0]["expr"] == 'memory_id == "bank\\" or true" and message_id in [1, 2]'
-    assert "forget_at" not in calls[0]["expr"] and "status_int" not in calls[0]["expr"]
+    assert calls[0]["filter"] == 'memory_id == "bank\\" or true" and message_id in [1, 2]'
+    assert "forget_at" not in calls[0]["filter"] and "status_int" not in calls[0]["filter"]
     assert calls[0]["consistency_level"] == "Strong" and calls[0]["limit"] == 3
 
 
 def test_strict_milvus_source_error_propagates(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
 
     store, module, _ = milvus_recent_store
 
-    def unavailable(**kwargs: Any) -> list[dict[str, Any]]:
+    def unavailable(name: str, **kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("source query failed")
 
-    monkeypatch.setattr(module, "Collection", lambda name, using: SimpleNamespace(load=lambda: None, query=unavailable))
+    monkeypatch.setattr(store.get_client(), "query", unavailable, raising=False)
     with pytest.raises(RuntimeError, match="source query failed"):
         store.query_source_rows(["message_id"], [1], "memory_owner", "bank")
 
@@ -661,20 +657,19 @@ def test_strict_milvus_bounded_candidates_use_strong_filter_without_unsupported_
     store, _, calls = milvus_recent_store
     store.query_recent_candidates(["message_id", "content"], {"session_id": ["session"], "status": [0]}, "memory_owner", "bank", MAX_RECENT_MESSAGES_SCAN)
     assert calls[0]["consistency_level"] == "Strong" and calls[0]["limit"] == MAX_RECENT_MESSAGES_SCAN
-    assert 'memory_id == "bank"' in calls[0]["expr"] and 'session_id in ["session"]' in calls[0]["expr"]
-    assert "status_int in [0]" in calls[0]["expr"] and 'forget_at == ""' in calls[0]["expr"]
+    assert 'memory_id == "bank"' in calls[0]["filter"] and 'session_id in ["session"]' in calls[0]["filter"]
+    assert "status_int in [0]" in calls[0]["filter"] and 'forget_at == ""' in calls[0]["filter"]
     assert "order_by" not in calls[0] and "offset" not in calls[0]
 
 
 def test_strict_milvus_bounded_error_propagates(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
 
     store, module, _ = milvus_recent_store
 
-    def unavailable(**kwargs: Any) -> list[dict[str, Any]]:
+    def unavailable(name: str, **kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("bounded query failed")
 
-    monkeypatch.setattr(module, "Collection", lambda name, using: SimpleNamespace(load=lambda: None, query=unavailable))
+    monkeypatch.setattr(store.get_client(), "query", unavailable, raising=False)
     with pytest.raises(RuntimeError, match="bounded query failed"):
         store.query_recent_candidates(["message_id"], {}, "memory_owner", "bank", MAX_RECENT_MESSAGES_SCAN)
 
@@ -682,17 +677,16 @@ def test_strict_milvus_bounded_error_propagates(milvus_recent_store: tuple[Any, 
 @pytest.fixture
 def failing_milvus_search(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch) -> Any:
     import logging
-    from types import SimpleNamespace
 
     from common.doc_store.doc_store_base import MatchDenseExpr
 
     store, module, _ = milvus_recent_store
     store.logger = logging.getLogger("test.memory.strict_search")
 
-    def unavailable(**kwargs: Any) -> list[Any]:
+    def unavailable(name: str, **kwargs: Any) -> list[Any]:
         raise RuntimeError("private vector storage failure")
 
-    monkeypatch.setattr(module, "Collection", lambda name, using: SimpleNamespace(load=lambda: None, search=unavailable))
+    monkeypatch.setattr(store.get_client(), "search", unavailable, raising=False)
     monkeypatch.setitem(settings.__dict__, "msgStoreConn", store)
     return MatchDenseExpr("q_2_vec", [1.0, 0.0], "float", "cosine")
 
@@ -705,17 +699,17 @@ def test_milvus_search_keeps_legacy_empty_result_but_strict_chain_propagates(fai
 
 @pytest.mark.parametrize("vector", [False, True])
 def test_strict_milvus_query_and_ann_use_strong_without_changing_legacy_default(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, vector: bool) -> None:
-    from types import SimpleNamespace
 
     from common.doc_store.doc_store_base import MatchDenseExpr
 
     store, module, calls = milvus_recent_store
 
-    def read(**kwargs: Any) -> list[Any]:
+    def read(name: str, **kwargs: Any) -> list[Any]:
         calls.append(kwargs)
         return []
 
-    monkeypatch.setattr(module, "Collection", lambda name, using: SimpleNamespace(load=lambda: None, search=read, query=read))
+    monkeypatch.setattr(store.get_client(), "search", read, raising=False)
+    monkeypatch.setattr(store.get_client(), "query", read, raising=False)
     monkeypatch.setitem(settings.__dict__, "msgStoreConn", store)
     matches = [MatchDenseExpr("q_2_vec", [1.0, 0.0], "float", "cosine")] if vector else []
     MessageService.search_message(["bank"], {}, ["owner"], matches, 5)
@@ -774,5 +768,5 @@ def test_ob_search_sql_failure_already_propagates_through_strict_service(monkeyp
 def test_legacy_milvus_get_reads_strong_and_encodes_physical_id(milvus_recent_store: tuple[Any, Any, list[dict[str, Any]]]) -> None:
     store, _, calls = milvus_recent_store
     store.get('bank_1" or true', "memory_owner", ["bank"])
-    assert calls[0]["expr"] == 'id == "bank_1\\" or true"'
+    assert calls[0]["filter"] == 'id == "bank_1\\" or true"'
     assert calls[0]["consistency_level"] == "Strong"

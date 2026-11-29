@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
-from pymilvus import connections
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -267,7 +266,8 @@ def observe_reads(env: dict[str, Any], patch: pytest.MonkeyPatch, *, concurrent:
 
     for name, callback in (("begin", begin), ("commit", end), ("rollback", end), ("before_cursor_execute", sql)):
         sa.event.listen(Engine, name, callback)
-    handler = connections._fetch_handler(settings.msgStoreConn._using)
+    # This test instruments wire RPCs (including SDK-internal metadata reads).
+    handler = settings.msgStoreConn.get_client()._get_connection()
     try:
         for name in ("Query", "HasCollection", "DescribeCollection", "LoadCollection", "GetLoadingProgress", "GetLoadState"):
             original = getattr(handler._stub, name, None)

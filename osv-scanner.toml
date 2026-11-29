@@ -62,5 +62,5 @@ reason = "cryptography 修复线 49.0.0，同上被 <49.0.0 挡死（别名 CVE-
 
 [[IgnoredVulns]]
 id = "GHSA-g6cj-pr64-35w5"
-reason = "cryptography 修复线 50.0.0（Renovate PR #9 追的就是这条，因结构性不可达已关闭）；别名 CVE-2026-69247，severity high。受影响面是 pkcs7_decrypt_der/pem/smime 解密不可信 EnvelopedData 时暴露 Bleichenbacher 预言机，利用前提是 S/MIME 网关那类自动解密并高频回显结果的服务。我方不解密 PKCS#7 EnvelopedData——代码里的 PKCS7 只是 AES-CBC 的分组填充（common/crypto_utils.py、common/datav_persondata_crypto.py），是同名不同物。复查：上游放开 cryptography 上界。"
+reason = "cryptography 修复线 50.0.0（Renovate PR #9 追的就是这条，因结构性不可达已关闭）；别名 CVE-2026-69247，severity high。受影响面是 pkcs7_decrypt_der/pem/smime 解密不可信 EnvelopedData 时暴露 Bleichenbacher 预言机，利用前提是 S/MIME 网关那类自动解密并高频回显结果的服务。我方不解密 PKCS#7 EnvelopedData——代码里的 PKCS7 只是 AES-CBC 的分组填充（common/crypto_utils.py），是同名不同物。复查：上游放开 cryptography 上界。"
 

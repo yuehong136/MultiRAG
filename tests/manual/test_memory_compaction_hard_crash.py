@@ -88,7 +88,7 @@ def test_compaction_hard_crash_recovery(compaction_api: dict[str, Any]) -> None:
     context = {
         "database": database.database,
         "owned_postgres": [database.host, database.port, database.database],
-        "owned_hosts": {service: CONFIGS[service]["hosts" if service == "milvus" else "host"] for service in ("milvus", "redis", "datav_redis", "minio")},
+        "owned_hosts": {service: CONFIGS[service]["hosts" if service == "milvus" else "host"] for service in ("milvus", "redis", "minio")},
         "body": body,
         "memory": mid,
         "tenant": tenant,

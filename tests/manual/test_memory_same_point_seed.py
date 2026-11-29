@@ -36,7 +36,7 @@ def bootstrapped_engine(same_point_capture: Capture) -> Iterator[sa.Engine]:
     try:
         assert engine.url == db_models.engine.url
         owned_config = same_point_capture.stores.overlay({})
-        assert all(CONFIGS[store] == owned_config[store] for store in ("redis", "datav_redis", "milvus", "minio"))
+        assert all(CONFIGS[store] == owned_config[store] for store in ("redis", "milvus", "minio"))
         _owned_database(engine)
         with engine.begin() as conn:
             assert not sa.inspect(conn).has_schema("usr_ai")

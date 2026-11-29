@@ -1,5 +1,6 @@
 """Missing native indexes may skip cleanup; failed probes never may."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -15,7 +16,7 @@ def _store(backend: str, exists: bool = False) -> tuple[Any, Mock, Mock]:
     native = Mock()
     native.indices.exists.return_value = exists
     native.delete_by_query.return_value = {"deleted": 0, "timed_out": False, "failures": [], "version_conflicts": 0}
-    native.delete.return_value = SimpleNamespace(delete_count=0)
+    native.delete.return_value = {"delete_count": 0}
     native.get_database.return_value.get_table.return_value.delete.return_value = SimpleNamespace(error_code=0, deleted_rows=0)
     native.indices.refresh.return_value = {"_shards": {"total": 1, "successful": 1, "failed": 0}}
     native.has_collection.return_value = exists
@@ -26,7 +27,8 @@ def _store(backend: str, exists: bool = False) -> tuple[Any, Mock, Mock]:
         db_type=lambda: backend,
         es=native,
         os=native,
-        _get_connection=lambda: native,
+        get_client=lambda: native,
+        chunk_write_lock=lambda name: nullcontext(),
         connPool=pool,
         dbName="owned",
         index_exist=Mock(return_value=False),
@@ -121,7 +123,8 @@ def test_native_delete_failure_cannot_be_acknowledged_as_zero(backend: str, monk
     store.es = store.os = native
     store.connPool, store.dbName = pool, "owned"
     monkeypatch.setattr(store, "equivalent_condition_to_str", lambda *args: "doc_id = 'doc'", raising=False)
-    monkeypatch.setattr(store, "_get_connection", lambda: native, raising=False)
+    monkeypatch.setattr(store, "get_client", lambda: native, raising=False)
+    monkeypatch.setattr(store, "chunk_write_lock", lambda name: nullcontext(), raising=False)
     error = ConnectionError("controlled native deletion failed")
     native.delete_by_query.side_effect = error
     native.delete.side_effect = error

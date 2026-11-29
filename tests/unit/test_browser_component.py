@@ -268,7 +268,6 @@ async def test_browser_run_log_preserves_resolved_value_types(monkeypatch: pytes
     assert run.call_args.args[0] == expected_prompt
     # node_finished serializes these values after the public invoke wrapper.
     canvas = object.__new__(Canvas)
-    canvas._sensitive_values = []
     log_inputs = canvas.redact_sensitive_data(obj.get_input_values())
     assert json.loads(json.dumps(log_inputs, ensure_ascii=False)) == {"sys.query": value}
 

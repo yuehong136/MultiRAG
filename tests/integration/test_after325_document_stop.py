@@ -223,7 +223,7 @@ def test_confirmed_missing_collection_clears_only_selected_ledger(stop_api: dict
     store.delete_idx(env["collection"], env["kb"])
     assert not store.has_collection(env["collection"])
     deleted: list[Any] = []
-    native = store._get_connection()
+    native = store.get_client()
     actual_delete = native.delete
 
     def forbidden_delete(*args: Any, **kwargs: Any) -> Any:
@@ -260,14 +260,14 @@ def test_backend_failure_is_error_and_restores_storage_sql_and_cancel_flag(stop_
     before = _snapshot(env)
     with monkeypatch.context() as scoped:
         if fault == "native-probe":
-            client = store._get_connection()
+            client = store.get_client()
 
             def fail_probe(*args: Any, **kwargs: Any) -> bool:
                 raise ConnectionError("controlled native collection probe failure")
 
             scoped.setattr(client, "has_collection", fail_probe)
         else:
-            native = store._get_connection()
+            native = store.get_client()
             actual = native.delete
             failed = False
 

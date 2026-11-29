@@ -13,8 +13,10 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-from pymilvus import DataType, Function, FunctionType, MilvusClient, connections
+from pymilvus import DataType, Function, FunctionType, MilvusClient
 from pymilvus.client.search_result import Hit
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
 
 from common.config_utils import CONFIGS
 from common.doc_store.document_history import document_history
@@ -39,7 +41,7 @@ def mutation_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest
         "timeout": 30,
     }
     identifier = uuid4().hex
-    name, alias = "safe_mutation_" + identifier, "safe_mutation_writer_" + identifier
+    name = "safe_mutation_" + identifier
     configured_report_dir = request.config.getoption("--test-report-dir")
     report_dir = Path(configured_report_dir) if configured_report_dir else tmp_path_factory.mktemp("milvus-safe-mutations")
     record_path = report_dir / (name + ".json")
@@ -62,12 +64,12 @@ def mutation_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest
             save_record()
 
         cleanup.callback(drop_owned_collection)
-        cleanup.callback(connections.disconnect, alias)
-        connections.connect(alias=alias, **options)
         cls = next(cell.cell_contents for cell in MilvusConnection.__closure__ or [] if isinstance(cell.cell_contents, type))
         store = cls.__new__(cls)
         store.logger = logging.getLogger("test.milvus.safe_mutations.integration")
-        store._using = alias
+        writer = MilvusClient(**options)
+        cleanup.callback(writer.close)
+        store.get_client = lambda: writer
 
         schema = reader.create_schema(auto_id=False, enable_dynamic_field=True)
         schema.add_field("pk", DataType.VARCHAR, is_primary=True, max_length=512)
@@ -91,6 +93,13 @@ def mutation_collection(request: pytest.FixtureRequest, tmp_path_factory: pytest
         record["server_version"] = reader.get_server_version()
         save_record()
         yield {"store": store, "reader": reader, "collection": name, "record": record, "save_record": save_record}
+
+
+@pytest.fixture(autouse=True)
+def scratch_write_locks(pg_scratch_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db import db_models
+
+    monkeypatch.setattr(db_models, "SessionLocal", sessionmaker(bind=pg_scratch_engine))
 
 
 @pytest.fixture
@@ -189,7 +198,7 @@ def test_feedback_clamps_weight_and_preserves_complete_row(mutation_row: dict[st
 
 def test_feedback_native_schema_rejection_keeps_source(mutation_row: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = mutation_row
-    rpc = env["store"]._get_connection()
+    rpc = env["store"].get_client()
     calls: list[list[dict[str, Any]]] = []
 
     def reject_feedback_rows(collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
@@ -199,16 +208,16 @@ def test_feedback_native_schema_rejection_keeps_source(mutation_row: dict[str, A
         for row in invalid_rows:
             row["pagerank_fea"] = [100]
         calls.append(invalid_rows)
-        return rpc.upsert_rows(collection_name, invalid_rows, **kwargs)
+        return rpc.upsert(collection_name, invalid_rows, **kwargs)
 
     class RejectedFeedbackWriter:
         def __getattr__(self, name: str) -> Any:
             return getattr(rpc, name)
 
-        def upsert_rows(self, collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
+        def upsert(self, collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
             return reject_feedback_rows(collection_name, rows, **kwargs)
 
-    monkeypatch.setattr(env["store"], "_get_connection", lambda: RejectedFeedbackWriter())
+    monkeypatch.setattr(env["store"], "get_client", lambda: RejectedFeedbackWriter())
     assert env["store"].adjust_chunk_pagerank_fea("owned-chunk", env["collection"], "owned-dataset", 5) is False
     assert len(calls) == 1
     assert _read_row(env) == env["before"]
@@ -357,3 +366,77 @@ def test_delete_retains_empty_zero_and_dataset_constraints(mutation_row: dict[st
         assert _read_row(env) == env["before"]
     assert store.delete({"id": ["owned-chunk"], "available_int": 1}, collection, "owned-dataset") == 1
     assert env["reader"].query(collection, filter='pk == "owned-chunk"', output_fields=["pk"], consistency_level="Strong") == []
+
+
+def test_concurrent_feedback_and_document_patches_preserve_all_fields(mutation_row: dict[str, Any]) -> None:
+    env = mutation_row
+    original = {**env["source"], "pagerank_fea": 10}
+    assert env["reader"].upsert(env["collection"], [original])["upsert_count"] == 1
+    before = _read_row(env)
+    client = env["reader"]
+    second = copy.copy(env["store"])
+    second.get_client = lambda: client
+    barrier = threading.Barrier(8)
+
+    def mutate(i: int) -> bool:
+        barrier.wait(timeout=10)
+        store = second if i % 2 else env["store"]
+        if i < 4:
+            return store.adjust_chunk_pagerank_fea(original["pk"], env["collection"], original["kb_id"], 1)
+        return store.update({"doc_id": original["doc_id"]}, {"add": {"important_kwd": f"tag-{i}"}}, env["collection"], original["kb_id"])
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(pool.map(mutate, range(8)))
+    after = _read_row(env)
+    assert after.pop("pagerank_fea") == 14
+    assert sorted(after.pop("important_kwd")) == ["original", "tag-4", "tag-5", "tag-6", "tag-7"]
+    assert after == {key: value for key, value in before.items() if key not in {"pagerank_fea", "important_kwd"}}
+
+
+def test_element_patches_decode_old_lists_and_preserve_dataset_scope(mutation_row: dict[str, Any]) -> None:
+    env = mutation_row
+    store, reader, collection = env["store"], env["reader"], env["collection"]
+    dataset = "tag-patch-scratch"
+    old, new = '旧,标签"🚀', "新标签"
+    rows = [
+        {**env["source"], "kb_id": dataset, "pk": "replace", "tag_kwd": json.dumps([old, "keep"])},
+        {**env["source"], "kb_id": dataset, "pk": "similar", "tag_kwd": json.dumps([old + "b"])},
+        {**env["source"], "kb_id": "foreign", "pk": "foreign", "tag_kwd": json.dumps([old])},
+        {**env["source"], "kb_id": dataset, "pk": "legacy", "tag_kwd": "plain, keep"},
+    ]
+    assert reader.upsert(collection, rows)["upsert_count"] == len(rows)
+    assert store.update({"tag_kwd": old, "kb_id": [dataset]}, {"remove": {"tag_kwd": old}, "add": {"tag_kwd": new}}, collection, dataset)
+    assert store.update({"tag_kwd": "plain", "kb_id": [dataset]}, {"remove": {"tag_kwd": "plain"}}, collection, dataset)
+    assert store.update({"source_id": "source-a", "kb_id": dataset}, {"remove": {"source_id": "source-a"}}, collection, dataset)
+    actual = reader.get(collection, ids=[row["pk"] for row in rows], output_fields=["pk", "tag_kwd", "source_id", "q_2_vec"], consistency_level="Strong")
+    by_pk = {row["pk"]: row for row in actual}
+    assert json.loads(by_pk["replace"]["tag_kwd"]) == ["keep", new]
+    assert json.loads(by_pk["similar"]["tag_kwd"]) == [old + "b"]
+    assert json.loads(by_pk["legacy"]["tag_kwd"]) == ["keep"]
+    assert json.loads(by_pk["foreign"]["tag_kwd"]) == [old]
+    assert by_pk["foreign"]["source_id"] == "source-a\nsource-b"
+    assert all(by_pk[key]["source_id"] == "source-b" for key in ("replace", "similar", "legacy"))
+    assert all(list(row["q_2_vec"]) == env["source"]["q_2_vec"] for row in actual)
+
+
+def test_native_tag_array_rename_preserves_other_members(mutation_collection: dict[str, Any]) -> None:
+    store, reader = mutation_collection["store"], mutation_collection["reader"]
+    name = mutation_collection["collection"] + "_array"
+    schema = reader.create_schema(auto_id=False, enable_dynamic_field=False)
+    schema.add_field("pk", DataType.VARCHAR, is_primary=True, max_length=64)
+    schema.add_field("kb_id", DataType.VARCHAR, max_length=64)
+    schema.add_field("tag_kwd", DataType.ARRAY, element_type=DataType.VARCHAR, max_length=64, max_capacity=20)
+    schema.add_field("vec", DataType.FLOAT_VECTOR, dim=2)
+    indexes = reader.prepare_index_params()
+    indexes.add_index("vec", index_type="FLAT", metric_type="COSINE")
+    try:
+        reader.create_collection(name, schema=schema, index_params=indexes)
+        rows = [{"pk": key, "kb_id": "owned", "tag_kwd": tags, "vec": [0.25, -0.5]} for key, tags in (("a", ["x", "y", "z"]), ("b", ["xy"]))]
+        assert reader.upsert(name, rows)["upsert_count"] == 2
+        assert store.update({"kb_id": ["owned"], "tag_kwd": "x"}, {"remove": {"tag_kwd": "x"}, "add": {"tag_kwd": "z"}}, name, "owned")
+        actual = {row["pk"]: row for row in reader.get(name, ids=["a", "b"], output_fields=["pk", "tag_kwd", "vec"], consistency_level="Strong")}
+        assert list(actual["a"]["tag_kwd"]) == ["y", "z"]
+        assert list(actual["b"]["tag_kwd"]) == ["xy"]
+        assert all(list(row["vec"]) == [0.25, -0.5] for row in actual.values())
+    finally:
+        reader.drop_collection(name)

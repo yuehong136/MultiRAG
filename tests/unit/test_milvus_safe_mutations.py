@@ -4,14 +4,16 @@ import ast
 import copy
 import json
 import logging
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from beartype.roar import BeartypeCallHintParamViolation
 from pymilvus import DataType
 from pymilvus.client.search_result import Hit
-from pymilvus.client.types import IndexState, LoadState
+from pymilvus.client.types import LoadState
 
 from core.utils import milvus_conn
 from core.utils.milvus_conn import MilvusConnection, decode_milvus_tag_fields
@@ -91,11 +93,11 @@ class _RowStore:
                 raise AssertionError(f"Unexpected filter in test RPC: {part}")
         return True
 
-    def query(self, collection_name: str, expr: str, output_fields: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+    def query(self, collection_name: str, filter: str, output_fields: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         assert collection_name == "scratch"
         assert output_fields == ["*"] or "q_2_vec" in output_fields
-        self.query_filters.append(expr)
-        return [copy.deepcopy(row) for row in self.rows.values() if self._matches(row, expr)]
+        self.query_filters.append(filter)
+        return [copy.deepcopy(row) for row in self.rows.values() if self._matches(row, filter)]
 
     def delete(self, collection_name: str, expression: str, **kwargs: Any) -> Any:
         assert collection_name == "scratch"
@@ -105,7 +107,8 @@ class _RowStore:
             del self.rows[key]
         return type("DeleteResult", (), {"delete_count": len(keys)})()
 
-    def _write(self, rows: list[dict[str, Any]], count_name: str) -> Any:
+    def upsert(self, collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> dict[str, int]:
+        assert collection_name == "scratch"
         if self.write_error:
             raise self.write_error
         for row in rows:
@@ -121,15 +124,7 @@ class _RowStore:
         count = len(rows) if self.write_count is None else self.write_count
         if count == len(rows):
             self.rows.update({row["pk"]: copy.deepcopy(row) for row in rows})
-        return type("MutationResult", (), {count_name: count})()
-
-    def insert_rows(self, collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
-        assert collection_name == "scratch"
-        return self._write(rows, "insert_count")
-
-    def upsert_rows(self, collection_name: str, rows: list[dict[str, Any]], **kwargs: Any) -> Any:
-        assert collection_name == "scratch"
-        return self._write(rows, "upsert_count")
+        return {"upsert_count": count}
 
 
 @pytest.fixture
@@ -138,7 +133,9 @@ def row_store() -> tuple[Any, _RowStore]:
     store = cls.__new__(cls)
     store.logger = logging.getLogger("test.milvus.safe_mutations")
     rpc = _RowStore(_source_row())
-    store._get_connection = lambda: rpc
+    store.get_client = lambda: rpc
+    store.chunk_write_lock = lambda name: nullcontext()
+    rpc.get_server_version = lambda **kwargs: "2.6.0"
     return store, rpc
 
 
@@ -182,9 +179,9 @@ def test_collection_readiness_rpcs_share_one_budget(row_store: tuple[Any, _RowSt
         now += durations[stage]
 
     class RPC:
-        def get_load_state(self, collection: str, timeout: float) -> LoadState:
+        def get_load_state(self, collection: str, timeout: float) -> dict[str, LoadState]:
             advance("state", timeout)
-            return LoadState.Loaded if overrun == "already_loaded" else LoadState.NotLoad
+            return {"state": LoadState.Loaded if overrun == "already_loaded" else LoadState.NotLoad}
 
         def describe_collection(self, collection: str, timeout: float) -> dict[str, Any]:
             advance("describe", timeout)
@@ -192,12 +189,16 @@ def test_collection_readiness_rpcs_share_one_budget(row_store: tuple[Any, _RowSt
 
         def list_indexes(self, collection: str, timeout: float) -> list[Any]:
             advance("indexes", timeout)
-            return [SimpleNamespace(field_name="q_2_vec", state=IndexState.Finished)]
+            return ["q_2_vec"]
+
+        def describe_index(self, collection: str, name: str, timeout: float) -> dict[str, str]:
+            assert timeout > 0
+            return {"field_name": name, "state": "Finished"}
 
         def load_collection(self, collection: str, timeout: float) -> None:
             advance("load", timeout)
 
-    monkeypatch.setattr(store, "_get_connection", lambda: RPC())
+    monkeypatch.setattr(store, "get_client", lambda: RPC())
     monkeypatch.setattr(milvus_conn, "time", SimpleNamespace(monotonic=lambda: now))
     if overrun:
         with pytest.raises(TimeoutError, match="indexes are not ready"):
@@ -206,6 +207,48 @@ def test_collection_readiness_rpcs_share_one_budget(row_store: tuple[Any, _RowSt
         store.ensure_collection_loaded("scratch")
         assert now == 59.0
     assert calls == expected
+
+
+def test_index_replaced_during_readiness_wait(row_store: tuple[Any, _RowStore]) -> None:
+    store, _ = row_store
+    rpc = Mock()
+    store.get_client = lambda: rpc
+    rpc.get_load_state.return_value = {"state": LoadState.NotLoad}
+    rpc.describe_collection.return_value = {"fields": [{"name": "vec", "type": DataType.FLOAT_VECTOR}]}
+    rpc.list_indexes.side_effect = [["old_index"], ["new_index"]]
+    rpc.describe_index.side_effect = [None, {"field_name": "vec", "state": "Finished"}]
+
+    store.ensure_collection_loaded("scratch")
+
+    assert rpc.list_indexes.call_count == 2
+    rpc.load_collection.assert_called_once()
+
+
+def test_partial_cluster_stats_identify_incomplete_totals(row_store: tuple[Any, _RowStore]) -> None:
+    store, _ = row_store
+    store.is_self_hosted = True
+    rpc = Mock()
+    store.get_client = lambda: rpc
+    rpc.list_resource_groups.return_value = ["default"]
+    rpc.list_collections.return_value = ["healthy", "reindexing", "unavailable"]
+    rpc.describe_collection.return_value = {"fields": [{}], "num_shards": 1}
+    rpc.get_collection_stats.return_value = {"row_count": 8}
+    rpc.list_partitions.side_effect = [["default"], ["default"], RuntimeError("unavailable")]
+    rpc.list_indexes.return_value = ["vec"]
+    rpc.describe_index.side_effect = [{"field_name": "vec"}, None]
+    rpc.get_load_state.side_effect = [{"state": LoadState.Loaded}, {"state": LoadState.NotLoad}]
+    rpc.describe_replica.return_value = [SimpleNamespace(id=1, shards=[1], group_nodes=[2])]
+
+    stats = store.get_cluster_stats()
+
+    assert stats["status"] == "yellow"
+    assert stats["incomplete_collections"] == {"reindexing": ["index:vec"], "unavailable": ["collection"]}
+    assert stats["collections"] == 3 and stats["total_rows"] == 16
+    assert stats["loaded_collections"] == stats["total_replicas"] == 1
+    assert [row["name"] for row in stats["collection_details"]] == ["healthy", "reindexing"]
+    rpc.list_collections.side_effect = RuntimeError("catalog unavailable")
+    with pytest.raises(RuntimeError, match="catalog unavailable"):
+        store.get_cluster_stats()
 
 
 @pytest.mark.parametrize("payload", [{"tag_kwd": []}, {"content_with_weight": ["invalid varchar"]}, {"q_2_vec": [0.25]}])
@@ -425,10 +468,10 @@ def test_direct_get_observes_acknowledged_update_without_bounded_stale_rows(row_
     store, rpc = row_store
     original_query = rpc.query
 
-    def query(collection_name: str, expr: str, output_fields: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+    def query(collection_name: str, filter: str, output_fields: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         if kwargs.get("consistency_level") != "Strong":
             return [row]
-        return original_query(collection_name, expr, output_fields, **kwargs)
+        return original_query(collection_name, filter, output_fields, **kwargs)
 
     monkeypatch.setattr(rpc, "query", query)
     assert store.update({"id": row["id"]}, {"content_with_weight": "acknowledged content"}, "scratch", "kb-owned")

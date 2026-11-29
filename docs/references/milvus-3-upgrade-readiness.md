@@ -56,7 +56,7 @@ nullable 与字段退役是两个独立改动：已有 q 字段变 nullable 仍�
 | --- | --- |
 | 知识库 chunk 物理字段 | 本次升级准备的退役目标 |
 | 检索结果、对话引用的内存字段 | 保留输出契约，由 q 字段映射；[dialog_service](../../api/db/services/dialog_service.py) 仍消费它 |
-| QA / 语义层独立集合 | [qa_service](../../api/db/services/qa_service.py)、[text_embedding_service](../../api/service/semantic_layer_service/text_embedding_service.py) 使用它作为实际 ANN 字段，不属于冗余字段清理 |
+| 语义层独立集合 | [text_embedding_service](../../api/service/semantic_layer_service/text_embedding_service.py) 使用它作为实际 ANN 字段，不属于冗余字段清理 |
 | 搜索模式、相似度分数与前端展示名 | 不属于数据库字段，不改名 |
 
 2026-10-04 静态检查 Web 的 `DocumentChunk.vector?` 类型和搜索展示，未发现对知识库
@@ -160,7 +160,7 @@ ARRAY/JSON 的整体替换语义，partial update 不会自动合并 JSON 内键
 | 更新与恢复 | 元数据更新保留向量，补写 embedding 后可检索，清空向量符合业务状态；失败重试不丢行、不重复计数 |
 | 真实消费路径 | 768 及非 768 维，RAPTOR、父子 chunk、graph、引用/结果输出、权限与 available 过滤 |
 | 其他集合入口 | [基类建表](../../common/doc_store/milvus_conn_base.py)、[memory adapter](../../memory/utils/milvus_conn.py) 的独立 schema/生命周期；不要给全部向量字段统一放开 nullable |
-| SDK 行为 | 内部 handler 调用、函数生成的 BM25 字段、索引状态、过滤/分页；query 排序能力开关仍需单独验证 |
+| SDK 行为 | 公开 MilvusClient 的写入回执、函数生成的 BM25 字段、索引状态、过滤和分页。独立验证 query 排序能力开关 |
 | 质量与性能 | 固定检索集的召回/排序差异、P95、错误率、吞吐、索引体积和资源峰值；迁移前后采用同一参数 |
 
 BM25 分支可能命中 dense 向量为空的记录，hybrid 不应假定每条命中都有 dense 向量。

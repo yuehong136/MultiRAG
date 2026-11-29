@@ -105,7 +105,7 @@ class PostgresConfig(_Section):
 
 
 class RedisConfig(_Section):
-    """redis / datav_redis section（host 字段形如 'host:port'）。"""
+    """redis section（host 字段形如 'host:port'）。"""
 
     db: int = 1
     username: str = ""
@@ -1001,7 +1001,6 @@ class AppConfig(BaseModel):
     postgresql: PostgresConfig = PostgresConfig()
     vastbase: VastbaseConfig = VastbaseConfig()
     redis: RedisConfig = RedisConfig()
-    datav_redis: RedisConfig = RedisConfig()
     minio: MinioConfig = MinioConfig()
     s3: S3LikeConfig = S3LikeConfig()
     oss: S3LikeConfig = S3LikeConfig()

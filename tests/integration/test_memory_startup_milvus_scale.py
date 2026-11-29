@@ -13,7 +13,6 @@ from typing import Any, Literal, cast
 
 import pytest
 import sqlalchemy as sa
-from pymilvus import Collection, utility
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -32,7 +31,7 @@ from tests.support.web_consumer import pinned_web_checkout, private_consumer_fil
 def scale_api(writes_api: dict[str, Any], request: pytest.FixtureRequest) -> Iterator[dict[str, Any]]:
     env = writes_api
     assert "Milvus" in type(settings.msgStoreConn).__name__, "This test requires real Milvus, never a fallback backend"
-    env["startup_runtime_versions"] = {"pymilvus": version("pymilvus"), "milvus_server": utility.get_server_version(using=settings.msgStoreConn._using)}
+    env["startup_runtime_versions"] = {"pymilvus": version("pymilvus"), "milvus_server": settings.msgStoreConn.get_client().get_server_version()}
     env["journal"].event("startup-milvus-runtime-preflight", **env["startup_runtime_versions"])
     size, confirmed = getattr(request, "param", (130, 128))
     try:
@@ -127,9 +126,9 @@ def test_actual_milvus_alias_projection_is_not_truncated_into_success(scale_api:
     # Author one old/corrupt PK directly; production writers must keep refusing aliases.
     payload = storage.map_message_to_milvus_fields(env["scale_messages"][0])
     payload.update(id=message["id"], content_ltks=message["content"])
-    collection = Collection(storage_index(env) + "_" + env["memory_id"], using=storage._using)
-    ack = collection.upsert([payload], retry_times=0, retry_on_rate_limit=False)
-    assert ack.upsert_count == 1
+    collection = storage_index(env) + "_" + env["memory_id"]
+    ack = storage.get_client().upsert(collection, [payload], retry_times=0, retry_on_rate_limit=False)
+    assert ack["upsert_count"] == 1
     rows = storage.query_source_rows(["id", "message_id", "content", "status", "memory_id"], [MESSAGE_BASE], storage_index(env), env["memory_id"])
     assert len(rows) == 2, "The real scalar-ID query must expose the extra alias sentinel"
     response = preview(env, entry_ids=[env["scale_entry_ids"][0]])

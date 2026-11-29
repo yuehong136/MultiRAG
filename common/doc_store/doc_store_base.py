@@ -15,7 +15,6 @@
 #
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 
@@ -289,24 +288,6 @@ class DocStoreConnection(ABC):
     These methods are primarily used by MilvusConnection.
     Other implementations provide compatible fallbacks using standard interfaces.
     """
-
-    def search_by_milvus(
-        self,
-        collection_name: str | list,
-        data: list[list] | list,
-        filter: str = "",
-        limit: int = 10,
-        output_fields: list[str] | None = None,
-        search_params: dict | None = None,
-        timeout: float | None = None,
-        partition_names: list[str] | None = None,
-        anns_field: str | None = None,
-        **kwargs: Any,
-    ) -> list[dict]:
-        """
-        Milvus-specific vector search. Only implemented in MilvusConnection.
-        """
-        raise NotImplementedError(f"{self.db_type()} does not support search_by_milvus")
 
     def describe_collection(
         self,
