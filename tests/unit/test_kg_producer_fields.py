@@ -108,7 +108,7 @@ async def test_set_graph_passes_real_paths_and_persists_before_independent_readb
     change = utils.GraphChange(added_updated_nodes=set(graph.nodes), added_updated_edges=set(graph.edges))
     await utils.set_graph("tenant", "kb", embedding_boundary, graph, change, None)
     # Readback uses the store query API separately from producer output lists.
-    actual = store.query("scratch", expr='kb_id == "kb" && pk in ' + json.dumps([utils.entity_chunk_id("kb", "A"), utils.relation_chunk_id("kb", "A", "B")]))
+    actual = store.query("scratch", filter='kb_id == "kb" && pk in ' + json.dumps([utils.entity_chunk_id("kb", "A"), utils.relation_chunk_id("kb", "A", "B")]))
     saved = tmp_path / "actual-graph-rows.json"
     saved.write_text(json.dumps(actual, allow_nan=False))
     entity, relation = json.loads(saved.read_text())
@@ -179,7 +179,7 @@ async def test_incremental_merge_refreshes_old_entity_rank_paths_without_reembed
     for source, target in second.edges:
         second.edges[source, target]["source_id"] = ["second-document"]
     merged = await index.merge_subgraph("tenant", "kb", "second-document", second, embedding_boundary, lambda **_: None)
-    actual = producer_store.query("scratch", expr='kb_id == "kb" && pk in ' + json.dumps([utils.entity_chunk_id("kb", "A")]))[0]
+    actual = producer_store.query("scratch", filter='kb_id == "kb" && pk in ' + json.dumps([utils.entity_chunk_id("kb", "A")]))[0]
     assert initial.nodes["A"]["pagerank"] == old_row["rank_flt"]
     assert actual["rank_flt"] == merged.nodes["A"]["pagerank"] != old_row["rank_flt"]
     assert json.loads(actual["n_hop_with_weight"]) == [{"path": ["A", "B", "C"], "weights": [3.0, 7.0]}]
