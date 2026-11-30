@@ -186,7 +186,7 @@ def test_futurmix_catalog_initialization_is_complete_and_repeatable(llm_catalog_
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory])
     tenant_id = uuid.uuid4().hex
 
-    def register(db: Session, owner: str, *kinds: str, used_tokens: int = 0) -> str:
+    def register(db: Session, owner: str, model_name: str, *kinds: str, used_tokens: int = 0) -> str:
         provider_id, instance_id, identifier = (uuid.uuid4().hex for _ in range(3))
         db.add(TenantModelProvider(id=provider_id, tenant_id=owner, provider_name="FuturMix", status="active"))
         db.flush()
@@ -197,7 +197,7 @@ def test_futurmix_catalog_initialization_is_complete_and_repeatable(llm_catalog_
                 id=identifier,
                 provider_id=provider_id,
                 instance_id=instance_id,
-                model_name="gpt-4o",
+                model_name=model_name,
                 model_type=sum(MODEL_TYPE_BITS[kind] for kind in kinds),
                 extra={"max_tokens": 8192, "is_tools": True},
                 used_tokens=used_tokens,
@@ -205,11 +205,11 @@ def test_futurmix_catalog_initialization_is_complete_and_repeatable(llm_catalog_
         )
         return identifier
 
-    # Reproduce a partially initialized environment whose first chat row survived.
+    # A retired catalog entry may still have a registered tenant model.
     with Session(llm_catalog_engine) as db:
         if existing_chat:
             db.add(LLM(fid="FuturMix", llm_name="gpt-4o", mdl_type="chat", tags="CHAT"))
-        chat_id = register(db, tenant_id, "chat", used_tokens=37)
+        chat_id = register(db, tenant_id, "gpt-4o", "chat", used_tokens=37)
         db.commit()
 
     for _ in range(2):
@@ -220,9 +220,9 @@ def test_futurmix_catalog_initialization_is_complete_and_repeatable(llm_catalog_
         # A separate connection reads the initializer's committed results.
         with Session(llm_catalog_engine) as db:
             rows = list(db.scalars(sa.select(LLM).where(LLM.fid == "FuturMix")))
-            assert len(rows) == 14
-            assert {r.mdl_type for r in rows} == {"chat", "image2text", "embedding", "rerank", "speech2text", "tts"}
-            assert next(r for r in rows if r.llm_name == "gpt-4o").mdl_type == "image2text"
+            assert {r.llm_name: r.mdl_type for r in rows} == {m["llm_name"]: m["mdl_type"] for m in factory["llm"]}
+            vision = next(r for r in rows if r.llm_name == "gpt-5.5")
+            assert vision.mdl_type == "chat" and "IMAGE2TEXT" in vision.tags.split(",")
             existing = db.get(TenantModel, chat_id)
             assert existing is not None
             assert (existing.model_types, db.get(TenantModelInstance, existing.instance_id).api_key, existing.used_tokens) == (["chat"], "fixture-key", 37)
@@ -230,7 +230,7 @@ def test_futurmix_catalog_initialization_is_complete_and_repeatable(llm_catalog_
     # New registrations use one multimodal row; existing chat tenants stay intact.
     multimodal_tenant = uuid.uuid4().hex
     with Session(llm_catalog_engine) as db:
-        multimodal_id = register(db, multimodal_tenant, "chat", "image2text")
+        multimodal_id = register(db, multimodal_tenant, "gpt-5.5", "chat", "image2text")
         db.commit()
     with Session(llm_catalog_engine) as db:
         configs = [get_model_config_by_id(db, multimodal_id, tenant_id=multimodal_tenant, model_type=kind) for kind in ("chat", "image2text")]
