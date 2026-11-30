@@ -252,7 +252,7 @@ def parser_api(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, 
 
         def register_lock(connection: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
             if "advisory_xact_lock" in statement:
-                manifest["advisory_locks"].append(parameters["key"])
+                manifest["advisory_locks"].append({"statement": statement, "parameters": dict(parameters)})
                 save(record_path, env["parser_record"])
 
         sa.event.listen(Session, "before_flush", register_tasks)
