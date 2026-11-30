@@ -1435,7 +1435,7 @@ def test_actual_exact_image_lock_serializes_mutation_windows(parser_api: dict[st
         raise RuntimeError("Controlled failure before image compensation")
 
     def lock_attempt(connection: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
-        if writer_thread and threading.get_ident() == writer_thread[0] and "pg_advisory_xact_lock" in statement and parameters["key"] == key:
+        if writer_thread and threading.get_ident() == writer_thread[0] and "pg_advisory_xact_lock(" in statement and parameters.get("key") == key:
             attempted.set()
 
     winner = b"Later writer bytes inside the image mutation window"
