@@ -15,8 +15,9 @@ import redis
 from pymilvus import MilvusClient, connections
 from sqlalchemy import delete, event, select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from api.db import db_models
 from api.db.db_models import Document, Knowledgebase, SourceRecoveryRecord, Task
 from api.db.services.document_image_lock import task_image_reservation_key
 from api.db.services.document_source_recovery import source_recovery_key
@@ -81,6 +82,7 @@ def worker_index(bootstrapped_engine: Engine, service_manager: ServiceManager, m
         monkeypatch.setattr(REDIS_CONN, "REDIS", cache)
         monkeypatch.setattr(task_executor.search, "index_name_one", lambda *args: collection)
         monkeypatch.setattr(task_executor, "db_connection", lambda: Session(bootstrapped_engine))
+        monkeypatch.setattr(db_models, "SessionLocal", sessionmaker(bind=bootstrapped_engine))
         with Session(bootstrapped_engine) as db:
             db.add(Knowledgebase(id=dataset, tenant_id=tenant, created_by=tenant, name="dimension-owned", embd_id="controlled"))
             db.add(Document(id=document, kb_id=dataset, created_by=tenant, type="txt", parser_id="naive", name="title", run="1"))
