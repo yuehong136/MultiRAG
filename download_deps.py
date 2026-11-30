@@ -19,11 +19,11 @@ from pathlib import Path
 import nltk
 from huggingface_hub import snapshot_download
 
-UV_VERSION = "0.12.5"
+UV_VERSION = "0.13.10"
 UV_RELEASE_BASE_URL = f"https://releases.astral.sh/github/uv/releases/download/{UV_VERSION}"
 UV_ARCHIVE_SHA256 = {
-    "uv-x86_64-unknown-linux-gnu.tar.gz": "68a509da24b06b4223a1c0175fb5eb5bc79342b76cbeff0cfe51ac3f5b17b6b2",
-    "uv-aarch64-unknown-linux-gnu.tar.gz": "9bf43b4d1a07665bf64d4c4e710930b382321a785e0eb10aac07f46471f86a31",
+    "uv-x86_64-unknown-linux-gnu.tar.gz": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+    "uv-aarch64-unknown-linux-gnu.tar.gz": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
 }
 NLTK_RESOURCES = {
     "wordnet": Path("corpora/wordnet.zip"),

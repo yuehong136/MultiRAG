@@ -244,9 +244,8 @@ eval = [
 test = []
 
 [tool.uv]
-# 工具链防漂：本地与 CI 必须同一 minor 的 uv（锁文件由 0.12.x 产出；
-# 升级 uv 时本地、CI 四处 pin、重锁三者同一提交完成）
-required-version = ">=0.12,<0.13"
+# 使用 uv 0.13.x 维护锁文件。升级时同步 CI、Renovate、主 Docker 构建和锁文件。
+required-version = ">=0.13.10,<0.14"
 # Crawl4AI's fork installs the same litellm namespace as our direct dependency.
 # Keep one owner of those modules so install order cannot change the runtime.
 exclude-dependencies = ["unclecode-litellm"]
