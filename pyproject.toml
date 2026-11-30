@@ -10,7 +10,7 @@ dependencies = [
     "akshare>=1.15.78,<2.0.0",
     "alembic>=1.13.2",
     "anthropic==0.76.0",
-    "arxiv==4.0.0",
+    "arxiv==4.1.0",
     "asana>=5.2.2",
     "atlassian-python-api==4.0.7",
     # Discord voice support uses audioop, removed from the Python 3.13 stdlib.
@@ -30,7 +30,7 @@ dependencies = [
     "browser-use>=0.11.13,<0.12",
     "captcha>=0.7.1",
     "chardet>=5.2.0,<6.0.0",
-    "cn2an==0.5.22",
+    "cn2an==0.5.24",
     "cohere==5.6.2",
     "Crawl4AI>=0.8.0,<1.0.0",
     # Channel provider credentials are persisted with AES-256-GCM authenticated encryption.
