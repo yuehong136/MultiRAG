@@ -120,7 +120,7 @@ def _registered() -> tuple[sa.Table, sa.Table]:
     return llms, models
 
 
-def _validate(bind: sa.Connection, table: sa.Table) -> None:
+def _validate(bind: sa.Connection, table: sa.Table, *, model_first: bool) -> None:
     """Accept a table created model-first only when it matches this revision."""
     inspector = sa.inspect(bind)
     columns = {column["name"]: column for column in inspector.get_columns(table.name, schema=SCHEMA)}
@@ -140,9 +140,19 @@ def _validate(bind: sa.Connection, table: sa.Table) -> None:
             raise RuntimeError(f"Missing model gateway unique constraint: {table.name}")
         if isinstance(constraint, sa.CheckConstraint) and constraint.name not in actual_checks:
             raise RuntimeError(f"Missing model gateway check constraint: {table.name}.{constraint.name}")
-    actual_indexes = {(tuple(index["column_names"]), bool(index["unique"])) for index in inspector.get_indexes(table.name, schema=SCHEMA)}
-    if any((tuple(column.name for column in index.columns), bool(index.unique)) not in actual_indexes for index in table.indexes):
-        raise RuntimeError(f"Missing model gateway indexes: {table.name}")
+    actual_indexes = inspector.get_indexes(table.name, schema=SCHEMA)
+    for index in table.indexes:
+        matching = [item for item in actual_indexes if item["column_names"] == list(index.columns.keys())]
+        if index.name == "uq_gateway_model_settings_tenant_alias":
+            aliases = {(index.name, True)}
+            if model_first and {"deployment_order", "weight"} <= columns.keys():
+                # Revision 1b3d5f7a9c2e permits several deployments to share an alias.
+                aliases.add(("ix_gateway_model_settings_tenant_alias", False))
+            valid = any((item["name"], bool(item["unique"])) in aliases and str(item.get("dialect_options", {}).get("postgresql_where", "")).strip("()") == "alias IS NOT NULL" for item in matching)
+        else:
+            valid = any(bool(item["unique"]) == bool(index.unique) for item in matching)
+        if not valid:
+            raise RuntimeError(f"Missing model gateway index: {table.name}.{index.name}")
 
 
 def _carry_over(bind: sa.Connection, model_settings: sa.Table) -> None:
@@ -200,7 +210,7 @@ def upgrade() -> None:
     model_settings, settings = _tables(model_first=model_first)
     for table in (model_settings, settings):
         if sa.inspect(bind).has_table(table.name, schema=SCHEMA):
-            _validate(bind, table)
+            _validate(bind, table, model_first=model_first)
         else:
             table.create(bind)
     if "allowed_instance_ids" not in {column["name"] for column in sa.inspect(bind).get_columns(_KEYS, schema=SCHEMA)}:

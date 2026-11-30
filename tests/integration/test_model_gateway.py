@@ -140,6 +140,16 @@ def _assert_schema_matches_models(connection: sa.Connection, schema: str) -> Non
     assert not inspector.has_table("t_ai_gateway_models", schema=schema)
 
 
+def test_catalog_rejects_model_first_alias_index_with_wrong_predicate(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, catalog = _revisions()
+    with owned_engine.begin() as connection:
+        _point_at(monkeypatch, connection, "usr_ai", catalog)
+        connection.exec_driver_sql("DROP INDEX usr_ai.ix_gateway_model_settings_tenant_alias")
+        connection.exec_driver_sql("CREATE INDEX ix_gateway_model_settings_tenant_alias ON usr_ai.t_ai_gateway_model_settings (tenant_id, alias) WHERE alias IS NULL")
+        with pytest.raises(RuntimeError, match="Missing model gateway index: t_ai_gateway_model_settings"):
+            catalog.upgrade()
+
+
 def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fresh metadata and sequential gateway upgrades agree on constraints and types."""
     tables_revision, catalog_revision = _revisions()
