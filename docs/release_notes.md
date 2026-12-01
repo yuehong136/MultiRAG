@@ -12,7 +12,7 @@ Web 源码按[消费者固定版本](../.github/consumer-web.json)核对。Go CL
 | Langfuse 按会话聚合多轮观测 | 同步与异步对话入口以及 `LLMBundle` 通过 Langfuse 传播会话属性。会话归属按租户、用户和会话标识生成，观测失败时业务请求仍可继续。本地覆盖采用受控 SDK 验证。见[对话实现](../api/db/services/dialog_service.py)、[会话属性](../api/db/services/tenant_llm_service.py)和[会话测试](../tests/unit/test_langfuse_sessions.py)。 |
 | 补齐法国法语界面 | 当前 Web locale registry 提供简体中文、英语和韩语。上游法语增量未纳入这一客户端。见 Web 的 `src/locales/locale-registry.ts`。 |
 | Embedding token 用量、输入截断和错误归因 | 已有批次用量累加、适用模型的输入截断，以及供应商错误分类与诊断信息脱敏。覆盖以各供应商实现和回归用例为准。见 [Embedding 实现](../core/llm/embedding.py)、[批次及截断测试](../tests/unit/test_embedding_provider_batches.py)和[错误分类测试](../tests/unit/test_embedding_model_errors.py)。 |
-| Chat Completions 的 legacy 流式模式 | `POST /api/v1/chat/completions` 支持请求体 `legacy: true`，流式输出累计的 `answer` 并嵌入 `<think>…</think>` 标记。默认仍使用结构化的流式事件。见[对话 API](../api/apps/restful_apis/chat_api.py)及 [SSE 回归测试](../tests/unit/test_async_chat_routes.py)。 |
+| Chat Completions 的 legacy 流式模式 | `POST /api/v1/chat/completions` 默认输出文本增量和独立的思考标记。请求体传 `legacy: true` 时输出累积的 `answer` 并嵌入 `<think>…</think>`。见[会话补全与流式示例](references/http_api_reference.md#会话补全)及 [SSE 回归测试](../tests/unit/test_async_chat_routes.py)。 |
 
 本批新增面向 Linux、macOS 和 Windows 的 Go CLI 发布工作流。安装包包含 Office 原生解析能力，
 安装脚本用 release 的 `SHA256SUMS` 验证对应平台的 CLI。资产与用法见 [Go CLI 安装说明](../tools/scripts/INSTALL_SCRIPTS_README.md)。

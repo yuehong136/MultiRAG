@@ -600,7 +600,9 @@ PUT /chats/{chat_id}/sessions/{session_id}/messages/{msg_id}/feedback
 
 ### 会话补全
 
-基于指定会话继续生成回答。
+通过一个入口直接聊天或继续聊天助手的会话。省略 `chat_id` 时直接使用租户默认聊天模型，
+也可用 `llm_id` 指定模型，直接聊天不保存会话。提供 `chat_id` 但省略 `session_id` 时
+为该助手新建会话，两者都提供时继续指定会话。
 
 **请求**
 
@@ -614,14 +616,18 @@ POST /chat/completions
 {
   "chat_id": "chat-uuid",
   "session_id": "session-uuid",
-  "messages": [
-    {
-      "role": "user",
-      "content": "Hello"
-    }
-  ],
-  "stream": true
+  "question": "hi"
 }
+```
+
+将上面的 JSON 保存为 `request.json`，填入可访问的助手和会话 ID。
+`MULTIRAG_URL` 填服务地址，例如 `http://localhost:8123`，`MULTIRAG_TOKEN` 填 API Key 或会话 JWT。
+
+```bash
+curl --no-buffer --request POST "${MULTIRAG_URL}/api/v1/chat/completions" \
+  --header "Authorization: Bearer ${MULTIRAG_TOKEN}" \
+  --header 'Content-Type: application/json' \
+  --data @request.json
 ```
 
 可传 `messages` 或 `question`；同时提供时采用 `messages`，其最后一项必须是用户消息。
@@ -629,15 +635,62 @@ POST /chat/completions
 需要按客户端选择的分支重放完整历史时，显式传布尔值
 `pass_all_history_messages: true`；省略或 `false` 使用服务端历史。
 `session_id` 可由 `conversation_id` 回落，两者同时提供时必须一致；
-会话仍须属于当前认证身份和指定助手，body 中的 `user_id` 不授予其他身份。
-`stream` 默认为 `true`。默认 SSE 帧的 `data.answer` 是文本增量，思考段由
-`start_to_think` 和 `end_to_think` 标记。遇到 `final: true` 时，非空的
-`answer` 是包含引用等修订的完整答案，应整体替换累积文本。空的 `answer` 表示保留
-累积文本并应用终帧的引用等元数据。显式传 `legacy: true` 时，各文本帧携带累积答案，
-思考段以内嵌的 `<think>...</think>` 表示，终帧也携带完整答案。
-`legacy` 只影响流式响应。旧 `/v1/conversation/completion` 的完整历史合同独立。
+提供会话 ID 时必须同时提供 `chat_id`，且会话须隶属于当前租户拥有的指定助手。
+请求身份和新会话归属取自认证凭据。
 
-旧应用补全入口 `/v1/conversation/completion` 另支持
+#### 流式响应示例
+
+`stream` 默认为 `true`，`legacy` 默认为 `false`。设为 `stream: false` 时返回 JSON，
+`legacy` 只影响 SSE。以下示例保留了与文本组装有关的字段，实际会话帧还包含
+`id`、`chat_id`、`session_id` 和 `reference`。
+
+默认模式按顺序追加 `final: false` 帧的 `data.answer`。模型有思考内容时，
+`start_to_think` 和 `end_to_think` 标出其范围。收到 `final: true` 时应用终帧的
+`reference` 等元数据。若该帧的 `answer` 非空，将累积文本整体替换为该完整答案，
+其中可能包含新增的引用标记。若 `answer` 为空，保留此前累积的文本。
+
+```text
+data:{"code":0,"message":"","data":{"answer":"","final":false,"start_to_think":true}}
+
+data:{"code":0,"message":"","data":{"answer":"reason","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":false,"end_to_think":true}}
+
+data:{"code":0,"message":"","data":{"answer":"an","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"swer","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":true}}
+
+data:{"code":0,"message":"","data":true}
+```
+
+在相同请求的 JSON 顶层加 `"legacy": true` 后，每个文本帧的 `answer` 都是
+截至该帧的累积快照。思考标记以内嵌的 `<think>...</think>` 表示，帧中省略
+`start_to_think` 和 `end_to_think`。更新显示时用快照替换前一帧文本。
+
+```text
+data:{"code":0,"message":"","data":{"answer":"<think>","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>an","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>answer","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>answer","final":true}}
+
+data:{"code":0,"message":"","data":true}
+```
+
+两种模式均以 `{"code":0,"message":"","data":true}` 确认成功结束，已有会话在发送前保存。
+若流中出现非零 `code`，该请求失败，即使此前已收到 `final: true`。
+
+旧应用补全入口 `/v1/conversation/completion` 有独立的完整历史合同，另支持
 `audio_output: "configured" | "none"`，省略时为 `"configured"`，保持应用原有
 TTS 行为。`"none"` 只在本次请求的配置副本中关闭逐段语音合成，不修改应用配置，
 不影响引用、会话保存或独立 `/v1/conversation/tts` 朗读入口。
@@ -645,7 +698,9 @@ TTS 行为。`"none"` 只在本次请求的配置副本中关闭逐段语音合�
 
 ### 对话补全
 
-与助手进行对话（流式或非流式）。
+此 SDK 入口继续提供按助手 ID 的 `question` 合同。新会话的首个请求返回助手开场白，
+传会话 ID 后可流式或非流式提问。使用 `messages` 或选择 SSE 格式时调用
+[会话补全](#会话补全)。
 
 **请求**
 
@@ -689,9 +744,7 @@ POST /chats/{chat_id}/completions
 }
 ```
 
-旧会话路径 `/chats/{chat_id}/sessions/{session_id}/completions` 已退出，messages 请求应使用
-上面的统一 `/chat/completions`。`/chats/{chat_id}/completions` 保持 SDK question 合同，
-无 `session_id` 时创建会话并返回开场白，不把客户端 messages 静默转换为 question。
+旧会话路径 `/chats/{chat_id}/sessions/{session_id}/completions` 已退出，返回 HTTP 404。
 
 **OpenAI 兼容补全**
 
@@ -701,7 +754,7 @@ POST /chats/{chat_id}/completions
 POST /openai/{chat_id}/chat/completions
 ```
 
-`model` 必填；传 `"model"` 使用聊天助手已配置的模型，传具体模型名（例如 `glm-4-flash@ZHIPU-AI`）时必须是当前租户可用的聊天模型。`messages` 最后一条必须为用户消息；文本数组内容支持 `type: "text"`，图片等非文本内容会返回参数错误。省略 `stream` 时新路径返回非流式响应；设为 `true` 则返回 SSE。旧路径 `/chats_openai/{chat_id}/chat/completions` 暂保留，省略 `stream` 时仍默认流式，已标记 deprecated。
+`model` 必填；传 `"model"` 使用聊天助手已配置的模型，传具体模型名（例如 `glm-4-flash@ZHIPU-AI`）时必须是当前租户可用的聊天模型。`messages` 最后一条必须为用户消息；文本数组内容支持 `type: "text"`，图片等非文本内容会返回参数错误。省略 `stream` 时返回非流式响应，设为 `true` 则返回 SSE。旧路径 `/chats_openai/{chat_id}/chat/completions` 已退出，返回 HTTP 404。
 
 此 OpenAI 入口按请求中的 `messages` 生成回答，不读取或写入持久会话；
 传入 `session_id` 也不会改变该行为。需要保存历史时使用上述 REST 会话补全。
@@ -1626,7 +1679,7 @@ DELETE /chats
 
 ### 执行 Agent
 
-执行 Agent 工作流。
+执行 Agent 工作流，使用请求体中的 `agent_id` 选择 Agent。
 
 **请求**
 
@@ -1665,10 +1718,11 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 }
 ```
 
-此模式返回 OpenAI `choices` 或 SSE 形状，默认 `stream: false`；普通模式默认
-`stream: true`，返回本地 Agent 事件合同。两种模式均可用 `session_id` 继续会话，
-并沿用已授权 Agent 和固定 DSL；可选 `model` 字段不替代 `agent_id` 路由。
-旧 `/agents/{agent_id}/completions` 未注册，不能作为此请求的备用路径。
+此模式返回 OpenAI `choices` 或 SSE，默认 `stream: false`。普通模式默认
+`stream: true`，返回 [Agent 事件](#agent-草稿-runtime-结果)。首次调用可传
+`release: true` 选择最新发布快照，默认使用草稿。两种模式均可传 `session_id` 继续
+会话，并沿用会话首次执行时固定的 DSL。旧 `/agents/{agent_id}/completions` 和
+`/agents_openai/{agent_id}/chat/completions` 均已退出，返回 HTTP 404。
 
 ## Go Provider API（并行实现）
 
