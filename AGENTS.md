@@ -15,7 +15,7 @@
 
 MultiRAG 的当前生产后端使用 Python、FastAPI、SQLAlchemy 和 uv。
 只读与任务有关的实现、调用方及下列章节；普通修订无需先通读架构、账本或部署文档。
-`server/` 与 Go 侧 `cmd/`、`internal/` 是停滞的并行实现，不是 Python 后端的扩展入口。
+`server/` 是停滞的并行实现。Go 侧 `cmd/`、`internal/` 独立于生产 Python 后端，按对应 RAGFlow 提交跟进。
 
 | 任务 | 入口 / 适用约定 |
 |---|---|
@@ -27,7 +27,7 @@ MultiRAG 的当前生产后端使用 Python、FastAPI、SQLAlchemy 和 uv。
 | Channel | 修改 `api/channels/`、`api/channel_control/`、`api/channel_execution/`、`api/channel_runtime/` 时读 [Channel README](docs/channel-program/README.md)，按协议更新账本，提交标题带对应 CHN ID |
 | 模型网关 | 修改 `api/model_gateway/` 或 `api/apps/restful_apis/model_gateway_api.py` 时读 [Model Gateway README](docs/model-gateway/README.md)；只经 `catalog` 读取模型配置，不依赖 `core/llm` |
 | EIM / Run Platform | 分别从 [EIM README](docs/enterprise-identity-mcp/README.md)、[Run Platform README](docs/run-platform/README.md) 定位当前任务和契约，不扩展相邻任务 |
-| 跟进指定 RAGFlow commit / PR | 使用项目 [port-ragflow-commit](.agents/skills/port-ragflow-commit/SKILL.md) Skill |
+| 跟进指定 RAGFlow commit / PR | 使用项目 [port-ragflow-commit](.agents/skills/port-ragflow-commit/SKILL.md)。涉及 Go 的规划、派工与集成验收共用 [Go 逐提交对齐规则](.claude/skills/port-ragflow-commit/references/go.md#逐提交派工与验收) |
 | 修改协作指令 / Skills / 派工示例 | [维护协作指令](docs/development.md#维护协作指令) |
 
 ## 验证
