@@ -28,6 +28,7 @@ _DELTA = b'data: {"choices":[{"index":0,"delta":{"content":"hi"}}],"usage":null}
 _USAGE_ONLY = b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
 _DONE = b"data: [DONE]\n\n"
 _SSE = {"content-type": "text/event-stream"}
+_TEXT = {"modality": "text->text", "input_modalities": ["text"], "output_modalities": ["text"]}
 
 
 CHAT_ID = "a" * 32
@@ -44,6 +45,8 @@ class FakeStore:
             "restricted": ResolvedModel(RESTRICTED_ID, "restricted", "chat", UpstreamTarget(RESTRICTED_ID, "VLLM", "other", "http://upstream.test/v1", "upstream-key")),
         }
         self.records: list[RequestLogEntry] = []
+        # Names of the models that read images.
+        self.vision: set[str] = set()
         self.fail_record = False
         self.used_tokens = 0
 
@@ -53,7 +56,11 @@ class FakeStore:
         return self.caller
 
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
-        return [PublicModel(model.name, 1700000000) for model in self.models.values() if not isinstance(model, list) and caller.may_use(model.model_id, "instance-1")]
+        return [
+            PublicModel(model.name, 1700000000, endpoints=(model.model_type,), vision=model.name in self.vision)
+            for model in self.models.values()
+            if not isinstance(model, list) and caller.may_use(model.model_id, "instance-1")
+        ]
 
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         found = self.models.get(name)
@@ -148,10 +155,36 @@ def test_models_endpoint_lists_only_models_the_key_may_use():
     assert response.json() == {
         "object": "list",
         "data": [
-            {"id": "chat-default", "object": "model", "created": 1700000000, "owned_by": "multirag"},
-            {"id": "embed-default", "object": "model", "created": 1700000000, "owned_by": "multirag"},
+            {"id": "chat-default", "object": "model", "created": 1700000000, "owned_by": "multirag", "architecture": _TEXT},
+            {
+                "id": "embed-default",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "multirag",
+                "architecture": {"modality": "text->embeddings", "input_modalities": ["text"], "output_modalities": ["embeddings"]},
+            },
         ],
     }
+
+
+def test_models_endpoint_says_which_models_read_images():
+    gateway = Gateway(_completion)
+    gateway.store.vision = {"chat-default"}
+
+    listed = {model["id"]: model["architecture"] for model in gateway.call("GET", "/v1/models", headers=AUTH).json()["data"]}
+
+    assert listed["chat-default"] == {"modality": "text+image->text", "input_modalities": ["text", "image"], "output_modalities": ["text"]}
+
+
+def test_image_parts_reach_the_upstream_untouched():
+    gateway = Gateway(_completion)
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "low"}}
+    body = {"model": "chat-default", "messages": [{"role": "user", "content": [{"type": "text", "text": "what is this?"}, picture]}]}
+
+    response = gateway.call("POST", CHAT, headers=AUTH, json=body)
+
+    assert response.status_code == 200
+    assert gateway.upstream_json() == {**body, "model": "qwen-upstream"}
 
 
 def test_chat_request_is_forwarded_with_upstream_model_and_credential():

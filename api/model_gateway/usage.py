@@ -25,6 +25,8 @@ class Usage:
     source: str = "unavailable"
     # Prompt tokens served from the upstream's cache; part of ``prompt_tokens``.
     cache_read_tokens: int | None = None
+    # Prompt tokens written to the upstream's cache, which Anthropic charges at another rate; part of ``prompt_tokens``.
+    cache_write_tokens: int | None = None
 
 
 UNAVAILABLE = Usage()
@@ -34,11 +36,23 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _usage_from_meta(payload: Any) -> Usage:
+    """Cohere-shaped rerank answers report tokens under ``meta.tokens`` and have no ``usage``."""
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    tokens = meta.get("tokens") if isinstance(meta, dict) else None
+    if not isinstance(tokens, dict):
+        return UNAVAILABLE
+    prompt, completion = _count(tokens.get("input_tokens")), _count(tokens.get("output_tokens"))
+    if prompt is None and completion is None:
+        return UNAVAILABLE
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=(prompt or 0) + (completion or 0), source="reported")
+
+
 def usage_from_payload(payload: Any) -> Usage:
     """Read the ``usage`` object of an OpenAI-shaped response body or stream chunk."""
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
-        return UNAVAILABLE
+        return _usage_from_meta(payload)
     prompt, completion, total = _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens")), _count(usage.get("total_tokens"))
     if prompt is None and completion is None and total is None:
         return UNAVAILABLE
@@ -48,6 +62,37 @@ def usage_from_payload(payload: Any) -> Usage:
     if cached is None:
         cached = _count(usage.get("prompt_cache_hit_tokens"))
     return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
+
+
+_ANTHROPIC_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def anthropic_usage(usage: Any) -> Usage:
+    """Anthropic's ``usage`` object in the gateway's terms.
+
+    Anthropic counts cached input apart from ``input_tokens``; here, as in
+    OpenAI's usage, the prompt is everything that was sent.
+    """
+    if not isinstance(usage, dict):
+        return UNAVAILABLE
+    fresh, output, read, written = (_count(usage.get(name)) for name in _ANTHROPIC_COUNTS)
+    if fresh is None and output is None:
+        return UNAVAILABLE
+    prompt = (fresh or 0) + (read or 0) + (written or 0)
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=output,
+        total_tokens=prompt + (output or 0),
+        details={"cache_creation_input_tokens": written} if written else None,
+        source="reported",
+        cache_read_tokens=read,
+        cache_write_tokens=written,
+    )
+
+
+def anthropic_usage_from_payload(payload: Any) -> Usage:
+    """The usage of a complete Messages answer."""
+    return anthropic_usage(payload.get("usage")) if isinstance(payload, dict) else UNAVAILABLE
 
 
 def _event_payload(event: bytes) -> Any:
@@ -118,3 +163,72 @@ class SSEUsageTap:
         if usage.source == "reported":
             self.usage = usage
         return not (self._hide and payload.get("choices") == [])
+
+
+def responses_usage_from_payload(payload: Any) -> Usage:
+    """The usage of an OpenAI Responses answer: ``input_tokens`` and ``output_tokens``, cached input counted inside the input."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return UNAVAILABLE
+    prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
+    if prompt is None and completion is None and total is None:
+        return UNAVAILABLE
+    details = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    cached = _count(details.get("input_tokens_details", {}).get("cached_tokens"))
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
+
+
+# The events that end a Responses stream; each carries the final response object.
+_RESPONSES_FINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
+
+
+class ResponsesUsageTap(SSEUsageTap):
+    """Pass a Responses event stream through untouched; usage is on the event that ends it.
+
+    There is no ``[DONE]`` sentinel: the stream ends with ``response.completed``,
+    ``response.incomplete`` or ``response.failed``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+
+    def _keep(self, event: bytes) -> bool:
+        if b"response." not in event:
+            return True
+        payload = _event_payload(event)
+        if isinstance(payload, dict) and payload.get("type") in _RESPONSES_FINAL:
+            self.finished = True
+            usage = responses_usage_from_payload(payload.get("response"))
+            if usage.source == "reported":
+                self.usage = usage
+        return True
+
+
+class AnthropicUsageTap(SSEUsageTap):
+    """Pass a Messages event stream through untouched while reading its usage.
+
+    ``message_start`` carries the input counts and ``message_delta`` the
+    running output count; later values replace earlier ones. The stream ends
+    with ``message_stop``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+        self._counts: dict[str, Any] = {}
+
+    def _keep(self, event: bytes) -> bool:
+        if b"message_" not in event:
+            return True
+        payload = _event_payload(event)
+        if not isinstance(payload, dict):
+            return True
+        kind = payload.get("type")
+        if kind == "message_stop":
+            self.finished = True
+            return True
+        message = payload.get("message")
+        usage = message.get("usage") if kind == "message_start" and isinstance(message, dict) else payload.get("usage") if kind == "message_delta" else None
+        if isinstance(usage, dict):
+            self._counts.update({name: usage[name] for name in _ANTHROPIC_COUNTS if _count(usage.get(name)) is not None})
+            self.usage = anthropic_usage(self._counts)
+        return True

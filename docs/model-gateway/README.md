@@ -1,7 +1,7 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages` 已实现；rerank 与 P3 余项尚未实现**（见第 10 节）
-> 最后核验：2026-11-25
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传）已实现；P3 余项尚未实现**（见第 10 节）
+> 最后核验：2026-12-01
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
@@ -21,7 +21,7 @@ uv run python -m api.model_gateway.server
 使用自定义配置文件时，主 API 和数据面进程均需启用 `model_gateway.enabled`。配置段是 `model_gateway`
 （`common/app_config.py` 的 `ModelGatewayConfig`）：监听地址默认 `127.0.0.1:9390`，
 `public_base_url` 是调用方使用的地址（显示在管理页面上，留空时由监听地址推导），
-另有请求体上限、四个超时、多部署的重试次数和冷却时间（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5，见第 4 节）
+另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数和冷却时间（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5，见第 4 节）
 和调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）。
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
 `health_check_interval_seconds` 开启后台健康检查，见第 4 节；`price_map_refresh_hours` 和 `price_map_url` 控制价格表的定时拉取，见第 6 节。
@@ -87,7 +87,8 @@ uv run python -m api.model_gateway.server
 
 | 属性 | 含义 |
 |---|---|
-| `servable_types` | 网关有端点的能力，目前是 `chat`、`embedding` 的子集 |
+| `servable_types` | 网关能在哪些端点上服务它，目前是 `chat`、`embedding`、`rerank` 的子集。登记能力到端点的对应：`chat` 和 `image2text` 都由 `chat` 端点服务，`embedding`、`rerank` 各由同名端点服务 |
+| `supports_vision` | 是否读图：登记能力里有 `image2text`，或 LiteLLM 价格表里这个模型的 `supports_vision` 为真。只用于展示和 `/v1/models`，不参与授权和路由 |
 | `reason` | 当前不能服务的原因：`provider_not_supported`（厂商不在转发规则里）、`endpoint_not_supported`（没有可服务的能力）、`model_disabled`（模型、连接或厂商在模型管理里停用） |
 | `enabled` | 开放开关。没人设置过时取租户默认值（`enabled_by_default` 为真） |
 | `state` | 有 `reason` 时为 `unavailable`；否则关闭为 `closed`，开放为 `callable` |
@@ -242,11 +243,95 @@ python -m api.model_gateway.import_keys migration.json --apply
 
 | 端点 | 行为 |
 |---|---|
-| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状 |
-| `POST /v1/chat/completions` | 透传，含流式 |
+| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状，每项另带 `architecture`（见下面的视觉模型） |
+| `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
+| `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
+| `POST /v1/responses` | OpenAI 的 Responses API，透传给提供这个接口的上游，见下面的 Responses |
 
-`/v1/rerank`、`/v1/responses` 等按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+其余端点按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+
+### Responses（`/v1/responses`）
+
+OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做透传，不做转换：
+
+- **哪些模型可用**：对话模型（含只登记了 `image2text` 的）所在的上游要提供这个接口，由转发规则的 `responses` 标记决定：
+  `OpenAI`、`Tongyi-Qianwen`（DashScope 的兼容根地址提供 `/responses`，已对真实服务核对），以及五个自部署厂商。
+  自部署服务各不相同，所以一律尝试，服务没有这个接口时它自己的 404 / 405 原样返回。
+  其余托管厂商在核对其服务确实提供之前不开放；这些模型和 Anthropic 协议的模型在这个端点上返回 400 `model_endpoint_mismatch`，不调用上游。
+  管理目录每个模型的 `endpoints` 列出它能被调用的端点（`chat.completions`、`messages`、`responses`、`embeddings`、`rerank`）。
+- **请求与响应**：上游地址是对话的根地址加 `/responses`。请求体只改 `model`，类型化的输入项（`input_text`、`input_image`、`input_file`）、
+  `instructions`、`tools`、`reasoning` 都原样到达上游；整段和流式响应逐字节返回。不注入 `stream_options`。
+- **流的完成**：没有 `[DONE]`，以 `response.completed`、`response.incomplete` 或 `response.failed` 事件为完成标志；
+  流中失败以一条 `event: error` 结束。
+- **用量**：读 `usage.input_tokens` / `output_tokens` / `total_tokens`，缓存命中取 `input_tokens_details.cached_tokens`（包含在输入里）；
+  流式从结束事件的 `response.usage` 读。
+- **多部署**：选部署、换部署重试、限额与对话相同，但只在提供 Responses 的部署之间选。上游以 404 / 405 表示没有这个接口时换下一个部署，
+  并且不把它算作这个部署的故障（不触发冷却），因为它的对话接口并没有问题。
+- **有状态的用法受限**：响应对象存在上游。网关只转发 `POST /v1/responses`，不提供按 ID 取回、删除、取消和 `input_items`。
+  `previous_response_id` 只有在后续请求落到同一个上游账号时才有效，名字有多个部署时不能保证；需要多轮时让调用方每次带上完整输入（Agents SDK 的默认做法）。
+- **没有做**：把 Responses 请求转换成 chat completion 发给不提供这个接口的上游。已安装的 LiteLLM 里有这套转换
+  （`litellm/responses/litellm_completion_transformation`），但它的流式部分依赖 LiteLLM 自己的流对象，接到网关的字节流上需要单独立项和验证。
+- 真实上游：通义千问已跑过（2026-12-01，`qwen-flash`，真实 OpenAI SDK 的 `responses.create`）：整段和流式都返回 200，流以 `response.completed` 结束，用量来自上游。
+  `OpenAI` 本家和自部署服务只有受控的假上游。
+
+### 重排序（`/v1/rerank`）
+
+重排序没有 OpenAI 的标准接口，事实标准是 Cohere 和 Jina 的形状，LiteLLM、Xinference、vLLM、SiliconFlow 都用它：
+请求 `{"model", "query", "documents", "top_n", "return_documents"}`，响应 `{"results": [{"index", "relevance_score"}]}`。网关接受的就是这个形状。
+
+- **地址规则与对话不同**（`catalog.py` 的 `_RerankRule`）：各厂商的重排序驱动各自从登记的地址推出请求地址，不共用对话的根地址，所以每条规则复刻一个驱动，
+  并由契约测试逐个比对（`tests/unit/test_model_gateway_rerank.py`）：
+
+  | 厂商 | 请求地址 |
+  |---|---|
+  | `OpenAI-API-Compatible`、`LocalAI`、`SILICONFLOW`、`FuturMix` | 登记的地址后补 `/rerank`（已以它结尾则不补）；后两家留空时用公开地址 |
+  | `Xinference` | 去掉末尾的 `/rerank`、补上版本段，再补 `/rerank` |
+  | `VLLM` | 登记的地址后加 `/rerank`：驱动把地址交给 Cohere 客户端，客户端把它当作带版本的根地址（契约测试用本地服务实测得到） |
+  | `NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI` | 登记的地址本身就是请求地址；留空时用该厂商的公开重排序地址 |
+  | `Tongyi-Qianwen` | DashScope 原生的 `…/api/v1/services/rerank/text-rerank/text-rerank`，主机的换算与驱动一致 |
+
+  `LM-Studio` 的重排序驱动是空实现，不收录。其余厂商没有重排序驱动。
+- **通义千问需要转换协议**（`api/model_gateway/rerank.py`）：DashScope 只有 `qwen3-rerank` 有兼容形状的接口，原生接口才覆盖全部重排序模型，
+  驱动用的也是原生接口。网关把请求改成 `{"model", "input": {"query", "documents"}, "parameters": {…}}`，把 `output.results` 和 `usage.total_tokens` 改回调用方的形状
+  （`usage.total_tokens` 和 `meta.tokens.input_tokens` 都给）；4xx 的 `{"code", "message"}` 放进网关的错误信封。`qwen3-rerank` 不接受 `return_documents`，与驱动一样不发。
+  其他厂商的请求和响应原样透传。
+- **用量**：先读 `usage`（Jina、DashScope），没有时读 `meta.tokens`（Cohere、SiliconFlow）。只报了 `meta.billed_units.search_units` 的按次计费记为未知，
+  这类价格也没有（第 6 节的未做项）。
+- 选部署、换部署重试、限额、调用记录与其他端点相同，调用记录的 `endpoint` 是 `rerank`；`/v1/models` 里重排序模型的 `architecture.modality` 是 `text->scores`。
+- **健康检查**：一条查询加一篇文档、`top_n: 1`，按上游自己的请求形状发。
+- 没有做：Cohere v2 的 `/v2/rerank` 路径；多模态重排序（`qwen3-vl-rerank` 的图片文档）；不在上表的厂商。
+- 真实上游：通义千问已跑过（2026-12-01，`gte-rerank-v2` 与 `qwen3-rerank`，登记的是兼容根地址）：都返回 200，把相关文档排在第一，用量来自上游。
+  其余厂商只有契约测试和受控的假上游。
+
+### 视觉模型（image2text）
+
+识图不是单独的端点。模型管理里的 `image2text` 是「会读图的对话模型」：`core/llm` 的视觉驱动对它发的就是带图片内容块的
+chat completions。所以网关把它当作 `chat` 端点能服务的另一种登记能力，同类网关也都把视觉当作对话模型的能力标记
+（LiteLLM 的 `supports_vision`、OpenRouter 的 `input_modalities`）。
+
+- **调用方式**：`/v1/chat/completions` 的 `image_url` 内容块，或 `/v1/messages` 的 `image` 内容块（base64 或 URL，
+  由 LiteLLM 适配器转成 `image_url`）。请求体原样透传，网关不解析、不下载、不改写图片。
+- **只登记了 `image2text` 的模型**（自部署视觉模型常这样登记）可以调用：解析配置时先按 `chat` 取，取不到再按 `image2text` 取，
+  上游路径都是 `chat/completions`。这类模型也接受纯文本请求。选部署、限额、调用记录与其他对话模型相同，`endpoint` 仍是 `chat.completions` 或 `messages`。
+- **收录范围**：只有在 `core/llm` 里有视觉驱动、且该驱动在同一根地址上调 chat completions 的厂商，才转发它的 `image2text` 登记：
+  五个自部署厂商、`OpenAI`、`Tongyi-Qianwen`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`FuturMix`。
+  其余厂商没有视觉驱动，平台自己也用不了它们的纯 `image2text` 登记，目录里显示 `endpoint_not_supported`；它们同时登记为 `chat` 的视觉模型不受影响。
+  契约测试逐个比对视觉驱动与网关的地址和模型名。`ZHIPU-AI` 的视觉驱动不理会登记的地址、总是调公开根地址，网关则和对话一样使用登记的地址。
+- **不做预检**：网关不检查「非视觉模型收到了图片」，上游的 400 原样返回，与不改写请求参数的原则一致。
+- **`/v1/models` 的 `architecture`**：OpenAI 的模型对象不带能力信息，所以按 OpenRouter 的字段给出
+  `{"modality": "text+image->text", "input_modalities": ["text", "image"], "output_modalities": ["text"]}`；
+  不读图的对话模型是 `text->text`，向量模型是 `text->embeddings`。带 `anthropic-version` 头的 Anthropic 分页形状不变。
+- **请求体上限**：图片以 base64 放在请求体里，`max_request_bytes` 默认从 10 MiB 调到 32 MiB，即 Anthropic Messages API 文档记载的上限
+  （OpenAI 的图片文档写的是单次请求 512 MB）。请求体整段读入内存，调大前按并发估算占用；上游自己的上限更小时，它的 413 原样返回。
+- **费用和用量**：上游把图片折算进 `prompt_tokens`，按 token 的计费直接适用；按张计价的模型没有价格（第 6 节的未做项）。
+- **健康检查**：纯 `image2text` 模型用对话探测，纯文本、`max_tokens: 1`，不发图片。
+- 没有做：单独的图片描述端点（没有对应的标准协议）；文生图 `/v1/images/generations`；`/v1/responses` 的 `input_image`；
+  视频输入（通义的视觉驱动另走 DashScope 原生接口处理视频，网关只透传 OpenAI 兼容接口接受的内容）。
+- 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。通义千问已跑过
+  （2026-12-01，`qwen3.5-plus` 只登记为 `image2text`，默认地址，OpenAI SDK 经 `/v1/chat/completions` 发一张内联 PNG）：
+  返回 200 并答对图片内容，用量来自上游，`prompt_tokens_details.image_tokens` 原样到达调用方。
+  `/v1/messages` 的 `image` 块只用受控的假上游和真实的 Anthropic SDK 验证过。
 
 ### `/v1/messages`：Anthropic 协议入口
 
@@ -283,9 +368,33 @@ python -m api.model_gateway.import_keys migration.json --apply
   上游的 4xx 保留它的 `message`。流到一半失败时以一条 `error` 事件结束。
 - 流式时网关总是让上游返回用量，因为 Messages 格式在最后的 `message_delta` 里报告用量。
 - `litellm` 导入要几秒，所以按需加载，不在数据面导入时加载；`messages_api_warm_up` 为真时启动后在后台预先加载。
-- 还没有做的：上游本身是 Anthropic 协议时的原生透传（见第 11 节）；`tool_result.is_error` 不会传给上游；
+- 上面的转换只用于 OpenAI 协议的上游。上游本身说 Anthropic 协议时原样透传，见下面的小节。
+- 还没有做的（都只涉及转换路径）：`tool_result.is_error` 不会传给上游；
   多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）。
-- 只用受控的假上游和真实 Anthropic SDK 验证过，没有对真实上游或真实 Claude Code 跑过。
+- 转换路径只用受控的假上游和真实 Anthropic SDK 验证过，没有对真实 Claude Code 跑过。
+
+### Anthropic 协议的上游：原样透传
+
+`Anthropic` 厂商下登记的模型（Anthropic 本家，以及智谱 `/api/anthropic`、百炼 `/apps/anthropic` 这类 Anthropic 兼容端点）说的是 Messages 协议。
+对它们，`/v1/messages` 的请求不经过任何转换，做法与 new-api 的 Claude 渠道、Bifrost 的 Anthropic 透传、LiteLLM 主干的 native handler 相同：
+
+- **请求**：请求体只改 `model`，`cache_control`、`thinking`（含带签名的思考块）、托管工具、`metadata` 等全部原样到达上游。
+  上游地址是登记的根地址去掉末尾的 `/v1` 再加 `/v1/messages`，留空时为 `https://api.anthropic.com`，与驱动一致（契约测试钉住）。
+- **请求头**：上游凭据放在 `x-api-key`，不发 `Authorization`；`anthropic-version` 用调用方的，没有时为 `2023-06-01`；调用方的 `anthropic-beta` 原样转发。
+- **响应**：整段和流式都逐字节返回。流式不注入 `stream_options`，以 `message_stop` 事件为完成标志；流中失败以 Anthropic 的 `error` 事件结束。
+- **用量**：整段读响应的 `usage`，流式读 `message_start` 和 `message_delta`（后到的值覆盖先到的）。Anthropic 把缓存命中和缓存写入与 `input_tokens` 分开报，
+  记入调用记录时合并：`prompt_tokens` = 三者之和，`cache_read_input_tokens` 是命中部分，写入部分在 `usage_details.cache_creation_input_tokens`。
+  费用里缓存写入按 `cache_creation_input_token_cost` 计（第 6 节）。
+- **错误**：上游的 4xx 连同它的错误体原样返回，调用记录的 `error_code` 取上游的 `error.type`；401 / 403 仍然是网关的 502。
+- **只在 `/v1/messages` 上可调用**。网关没有把 chat completion 转成 Messages 请求的方向，所以这些模型在 `/v1/chat/completions` 上返回 400
+  `model_endpoint_mismatch`，提示改用 `/v1/messages`。管理目录的 `protocol` 字段标出 `anthropic`，其余模型是 `openai`。
+- **同一个名字下混有两种协议的部署**时（例如一个别名下既有 Anthropic 部署又有 OpenAI 协议的部署），`/v1/messages` 的请求对每个部署各取所需：
+  Anthropic 部署收到原始请求，其余部署收到转换后的请求；`/v1/chat/completions` 只在 OpenAI 协议的部署之间选。
+- **视觉**：`image` 内容块属于请求体，原样透传；`Anthropic` 厂商的 `image2text` 登记同样由这个端点服务。
+- **健康检查**：发一条 `max_tokens: 1` 的 Messages 请求，带上述请求头；被 400 / 422 拒绝时不做 OpenAI 推理模型那种重试。
+- 没有做：`/v1/messages/count_tokens` 仍是本地估算，不转给上游；`/v1/messages/batches` 和 Files API。
+- 真实上游：百炼的 Anthropic 兼容端点已跑过（2026-12-01，`qwen-flash` 登记在 `Anthropic` 厂商下，地址 `https://dashscope.aliyuncs.com/apps/anthropic`，
+  真实 Anthropic SDK）：整段和流式都返回 200，用量来自上游。Anthropic 本家、缓存写入和带签名的思考块没有对真实上游跑过。
 
 ### 为什么透传而不是经过模型驱动
 
@@ -307,6 +416,8 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `DeepSeek`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`PPIO`、`NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI`、`LongCat`、`n1n`、`Avian` | 只转发对话。登记的地址原样使用；留空时为该厂商的公开根地址，与 `core.llm.FACTORY_DEFAULT_BASE_URL` 和驱动构造函数的默认值逐个一致。这些厂商的向量驱动登记的是另一种地址形态，网关不转发其向量模型（`endpoint_not_supported`） |
 | `CometAPI`、`DeerAPI`、`PerfXCloud`、`Upstage`、`Astraflow`、`Astraflow-CN`、`FuturMix` | 对话和向量都转发：向量驱动是同一根地址上的 OpenAI 协议。地址规则同上一行 |
 
+| `Anthropic` | Messages 协议，只在 `/v1/messages` 上原样透传，见上面的「Anthropic 协议的上游」。登记的地址去掉末尾的 `/v1`；留空时为 `https://api.anthropic.com` |
+
 尚未收录但驱动走 OpenAI 协议的厂商：`OpenRouter`、`MiniMax`、`VolcEngine`（登记的 Key 是带附加字段的编码，需要先解码）、
 `xAI`、`Groq`、`TogetherAI`、`DeepInfra`、`NVIDIA`（驱动把地址交给 LiteLLM 内置表，本仓库没有可对照的默认值）。
 
@@ -317,10 +428,10 @@ python -m api.model_gateway.import_keys migration.json --apply
   向量驱动和原生地址上的聊天驱动走 DashScope 原生接口，契约测试钉住的是同一主机和同一模型名。
 - 网关不改写请求参数。驱动为某些模型做的参数裁剪（例如去掉不被支持的采样参数）不会发生在网关里；
   上游拒绝时，它的错误原样返回给调用方。
-- rerank 的上游路径各厂商不一致，逐个收录。
+- rerank 的上游地址各厂商不一致，按驱动逐个收录，见上面的重排序。
 - 目录里标出不在收录范围的厂商（`provider_not_supported`），派发前再校验一次。
 
-不走 OpenAI 协议的厂商以后直接调用已依赖的 `litellm` SDK 做协议转换，同样不经过 `core/llm`。
+其余不走 OpenAI 协议的厂商（以及把 chat completion 发给 Anthropic 协议上游的方向）以后直接调用已依赖的 `litellm` SDK 做协议转换，同样不经过 `core/llm`。
 
 ### 多部署：顺序、权重、冷却和换部署重试
 
@@ -479,7 +590,9 @@ OpenAI 兼容端点继续接收目录中的调用名称。
   不少于当前在用条目数的一半），通过才替换；拉取失败或校验不过时继续用上一次成功的结果，从没成功过就用包里那份。
   数据面有定时循环；主 API 没有，改为在打开模型目录时按需在后台触发。两个进程各拉各的，可能短暂不一致。
   它是一个对外网络请求，访问不了时只会记一条警告、继续用现有价格。已经存进调用记录的费用不受影响。
-- 尚未做：图像、音频、按次计费等非 token 价格；按服务层级（batch / flex）区分价格。
+- **缓存写入**：Anthropic 协议的上游单独报告写入缓存的输入 token，按价格表的 `cache_creation_input_token_cost` 计；没有该价格时按输入价。
+  管理者自定的价格没有这一项，写入部分按其输入价计。
+- 尚未做：图像、音频、按次计费等非 token 价格；按服务层级（batch / flex）区分价格；按缓存时长（5 分钟 / 1 小时）区分写入价。
 
 ## 7. 限额
 
@@ -529,7 +642,7 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 
 | 路由 | 用途 |
 |---|---|
-| `GET /api/v1/model-gateway/catalog` | 全部已登记模型的目录（第 3 节的属性、近 7 天请求数、生效价格 `pricing` 及其来源、管理者定的 `custom_pricing`、价格表里的上下文长度），以及全部连接和租户默认值 |
+| `GET /api/v1/model-gateway/catalog` | 全部已登记模型的目录（第 3 节的属性，含 `supports_vision`、近 7 天请求数、生效价格 `pricing` 及其来源、管理者定的 `custom_pricing`、价格表里的上下文长度），以及全部连接和租户默认值 |
 | `PATCH /api/v1/model-gateway/catalog/models/{model_id}` | 开放或关闭模型，设置别名、首选、多部署的权重和顺序（`weight`、`order`）、说明、模型级限额和价格（三个价格字段，传 `null` 回到价格表；只填输出价或缓存价而没有输入价返回 422）；别名已被另一个模型使用时返回 409 |
 | `PATCH /api/v1/model-gateway/catalog/instances/{instance_id}` | 开放或关闭一个连接下的全部模型 |
 | `PATCH /api/v1/model-gateway/settings` | 设置新登记模型的默认开放状态 |
@@ -606,8 +719,11 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 清理、费用与按日汇总（**已实现**） | 调用记录保留期清理；按 LiteLLM 价格表和管理者定价记费用；按日汇总表及回填 | 清理分批且不动汇总；两条引导路径的 schema 一致；费用、汇总与调用记录逐项对得上 |
 | 多部署（**已实现**） | 同名或同别名的模型共同承接一个名字；顺序、权重、冷却、换部署重试；调用记录里的尝试记录 | 首选部署失败时由后备部署应答且记在后备名下；Key 的范围对每个部署生效；迁移后原首选模型仍排第一 |
 | 共享状态、健康检查、Key 轮换、`/v1/messages`、价格表拉取（**已实现**） | Redis 限额计数与冷却共享；后台健康检查；带宽限期的 Key 轮换；Anthropic 协议入口；定时拉取 LiteLLM 价格表 | 两个限流器共用一个 Redis 时合并计数，Redis 不可用时退回本进程；健康检查结果进目录且不写调用记录；宽限期内新旧密钥都可用；Anthropic SDK 完成普通和流式调用；拉取失败或内容异常时价格不变 |
-| P2 余项（未实现） | rerank | 单独验收 |
-| P3 按需 | 非 OpenAI 协议厂商；`/v1/responses`；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
+| 视觉模型（**已实现**） | `image2text` 登记由 `chat` 端点服务；目录和 `/v1/models` 标出读图能力；请求体上限 32 MiB | 只登记 `image2text` 的模型可被 OpenAI SDK 带图调用、被 Anthropic SDK 用 `image` 块调用，图片原样到达上游；视觉驱动与网关的地址一致 |
+| 重排序（**已实现**） | `/v1/rerank`；按驱动收录的地址规则；DashScope 原生接口的协议转换；`meta.tokens` 用量 | 每个厂商的请求地址与驱动一致；通义的请求和响应双向转换后调用方看到的是同一形状；真实上游排序正确 |
+| Anthropic 协议上游（**已实现**） | `Anthropic` 厂商的模型在 `/v1/messages` 上原样透传；`anthropic-version` / `anthropic-beta` 转发；Messages 用量解析；缓存写入价 | 真实 Anthropic SDK 的请求原样到达上游，流式逐字节返回；调用记录里的用量把缓存部分并入输入；混合协议的部署各收到自己协议的请求 |
+| Responses（**原生透传已实现**） | `/v1/responses` 透传给提供该接口的上游；Responses 用量解析；目录的 `endpoints` | 真实 OpenAI SDK 的 `responses.create` 整段和流式调用成功且带图片的输入原样到达上游；不提供该接口的模型被拒绝且不调用上游；404 不触发冷却 |
+| P3 按需 | 其余非 OpenAI 协议厂商；Responses 到 chat completion 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
 
@@ -630,13 +746,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 
 ## 11. 未决事项
 
-**待做：Anthropic 协议上游的原生透传（2026-11-26 记录）。** 现在转发规则只有 OpenAI 协议，上游是 Anthropic 本家或兼容
-Anthropic 协议的厂商时，`/v1/messages` 的请求会先转成 chat completion 再由上游转回去，`cache_control`、带签名的思考块、
-托管工具都过不去。参考实现都是"上游说 Anthropic 协议就原样透传"：new-api `relay/channel/claude/adaptor.go`
-（`ConvertClaudeRequest` 原样返回，设 `x-api-key`，`anthropic-version` 缺省 `2023-06-01`，合并转发 `anthropic-beta`）、
-Bifrost `integrations/anthropic.go` 的 `checkAnthropicPassthrough`、LiteLLM 主干 `messages/native/handler.py`。
-要补的是：转发规则加协议标记和 `messages` 端点；转发 `anthropic-version` / `anthropic-beta`；按 `message_start` / `message_delta`
-读用量的解析器；价格里加缓存写入价。另外 LiteLLM 锁在 `~=1.82.0`，升级后请求侧的清理和流式转换可以换回它的实现。
+**待做：升级 LiteLLM。** 依赖锁在 `~=1.82.0`，升级后 `/v1/messages` 转换路径的请求清理和流式转换可以换回它的实现（Anthropic 协议上游的原生透传已于 2026-12-01 实现，不依赖 LiteLLM）。
 
 **待做：预算告警（2026-11-25 记录，有需求时再做）。** 现在只有 Token 配额：用完即拒绝，管理页面上配额条超过 80% 变成警告色，
 没有任何主动通知，也没有按花费（美元）设的预算。要补的内容和可以照搬的设计：
@@ -684,6 +794,11 @@ Bifrost `integrations/anthropic.go` 的 `checkAnthropicPassthrough`、LiteLLM �
 | 默认资源范围内即可签发 Key；部门和成本中心用标签承载 | [OpenAI 项目 API Key](https://developers.openai.com/api/reference/resources/organization/subresources/projects/subresources/api_keys)、[百炼业务空间](https://help.aliyun.com/zh/model-studio/use-workspace)、[方舟 API Key](https://docs.volcengine.com/docs/82379/1541594) |
 | 费用用 LiteLLM 的价格表、字段名和算法，不自建价格数据 | [LiteLLM `model_prices_and_context_window.json`](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)、[`llm_cost_calc/utils.py`](https://github.com/BerriAI/litellm/blob/main/litellm/litellm_core_utils/llm_cost_calc/utils.py)（`85ba26ff`） |
 | 按日汇总表的列名和 upsert 累加；调用记录分批清理 | [LiteLLM `schema.prisma` 的 DailyUserSpend、`daily_spend_bulk_upsert.py`、`spend_log_cleanup.py`](https://github.com/BerriAI/litellm/tree/main/litellm/proxy/db)（`85ba26ff`） |
+| 视觉是对话模型的能力标记，不是单独的端点；模型列表用 `architecture.input_modalities` 说明能不能读图 | LiteLLM 价格表的 `supports_vision`（随依赖安装的版本）、[OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md)（2026-12-01 核对） |
+| 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
+| 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
+| 上游说 Anthropic 协议时原样透传，凭据放 `x-api-key`，版本缺省 `2023-06-01`，转发 `anthropic-beta` | new-api `relay/channel/claude/adaptor.go`、Bifrost `integrations/anthropic.go`、LiteLLM 主干 `messages/native/handler.py`（2026-11-26 记录时核对，2026-12-01 实现时未重新核对）；[Anthropic Messages 流式事件](https://platform.claude.com/docs/en/api/messages-streaming)（凭已有了解，由真实 SDK 的集成测试印证） |
+| Responses 只透传给原生提供它的上游 | [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses)（凭已有了解，事件和用量字段由真实 OpenAI SDK 的集成测试和对 DashScope 的真实调用印证）；LiteLLM 对不支持的上游另有 Responses→chat 的转换，本网关未采用（见第 4 节） |
 | 限流响应头和 `x-request-id` | [OpenAI 限流说明](https://developers.openai.com/api/docs/guides/rate-limits) |
 
 更细的第三方源码对照不在仓库文档里维护，分层规则见

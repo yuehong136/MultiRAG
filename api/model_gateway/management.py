@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.model_gateway import catalog
-from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory
+from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
 from api.model_gateway.limits import Quota
 from api.model_gateway.price_refresh import refresher_of
@@ -61,6 +61,11 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
         "instance_name": model.instance_name,
         "model_types": list(model.model_types),
         "servable_types": list(model.servable_types),
+        "supports_vision": supports_vision(model),
+        # ``anthropic`` models are called on /v1/messages only; the rest speak the OpenAI protocol.
+        "protocol": catalog.dialect_of(model.provider) or "openai",
+        # The data plane endpoints the model can be called on.
+        "endpoints": [name for kind in model.servable_types for name in (catalog.chat_endpoints(model.provider) if kind == "chat" else ("embeddings" if kind == "embedding" else kind,))],
         "state": model.state,
         "reason": model.reason,
         "enabled": model.enabled,

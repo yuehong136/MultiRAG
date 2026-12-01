@@ -9,24 +9,47 @@ the upstream credential, is dropped at the end. No credential is printed.
         uv run python tests/manual/model_gateway_live.py
 
 Optional: MODEL_GATEWAY_LIVE_FACTORY (default ``OpenAI``),
-MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default) and
-MODEL_GATEWAY_LIVE_EMBEDDING_MODEL.
+MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default),
+MODEL_GATEWAY_LIVE_EMBEDDING_MODEL, MODEL_GATEWAY_LIVE_VISION_MODEL and
+MODEL_GATEWAY_LIVE_RERANK_MODEL. The vision model is registered as
+``image2text`` only and is asked about a picture; the rerank model has to put
+the matching document first. MODEL_GATEWAY_LIVE_ANTHROPIC_MODEL, with
+MODEL_GATEWAY_LIVE_ANTHROPIC_BASE_URL, registers a model of an
+Anthropic-protocol service under the ``Anthropic`` provider with the same key
+and calls it with the Anthropic SDK, complete and streamed.
+MODEL_GATEWAY_LIVE_RESPONSES=1 also calls the chat model through the Responses
+API, complete and streamed; the provider's service has to offer it.
 """
 
+import base64
 import os
+import struct
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from uuid import uuid4
 
+import anthropic
 import openai
 from sqlalchemy.orm import Session
 
 from tests.support.database import scratch_database
-from tests.support.model_gateway import MANAGEMENT_PREFIX, data_plane, logs, management, register_model, sdk
+from tests.support.model_gateway import MANAGEMENT_PREFIX, anthropic_sdk, data_plane, logs, management, register_model, sdk
 from tests.support.provider_instances import tenant
 
 _PROMPT = [{"role": "user", "content": "Reply with the single word: pong"}]
+
+
+def _red_square(side: int = 64) -> str:
+    """A solid red PNG as a data URL; providers refuse images of only a few pixels."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = (b"\x00" + b"\xff\x00\x00" * side) * side
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 def main() -> int:
@@ -38,6 +61,9 @@ def main() -> int:
     factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "OpenAI")
     base_url = os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", "")
     embedding_model = os.environ.get("MODEL_GATEWAY_LIVE_EMBEDDING_MODEL", "")
+    vision_model = os.environ.get("MODEL_GATEWAY_LIVE_VISION_MODEL", "")
+    rerank_model = os.environ.get("MODEL_GATEWAY_LIVE_RERANK_MODEL", "")
+    anthropic_model = os.environ.get("MODEL_GATEWAY_LIVE_ANTHROPIC_MODEL", "")
     owner = uuid4().hex
     failures: list[str] = []
 
@@ -47,6 +73,13 @@ def main() -> int:
             registered = {"live-chat": (register_model(db, owner, factory, chat_model, "chat", base_url, api_key), "chat")}
             if embedding_model:
                 registered["live-embedding"] = (register_model(db, owner, factory, embedding_model, "embedding", base_url, api_key), "embedding")
+            if vision_model:
+                registered["live-vision"] = (register_model(db, owner, factory, vision_model, "image2text", base_url, api_key), "image2text")
+            if rerank_model:
+                registered["live-rerank"] = (register_model(db, owner, factory, rerank_model, "rerank", base_url, api_key), "rerank")
+            if anthropic_model:
+                anthropic_base = os.environ.get("MODEL_GATEWAY_LIVE_ANTHROPIC_BASE_URL", "")
+                registered["live-anthropic"] = (register_model(db, owner, "Anthropic", anthropic_model, "chat", anthropic_base, api_key), "chat")
             db.commit()
 
         with management(engine, owner) as admin:
@@ -74,6 +107,43 @@ def main() -> int:
                 if embedding_model:
                     embedding = client.embeddings.create(model="live-embedding", input="model gateway live check")
                     print(f"embedding: model={embedding.model!r} dimensions={len(embedding.data[0].embedding)} usage={embedding.usage.model_dump()}")
+                if vision_model:
+                    question = [{"type": "text", "text": "What colour is this image? Answer with one word."}, {"type": "image_url", "image_url": {"url": _red_square()}}]
+                    seen = client.chat.completions.create(model="live-vision", messages=[{"role": "user", "content": question}])  # type: ignore[list-item]
+                    answer = seen.choices[0].message.content or ""
+                    print(f"vision: model={seen.model!r} content={answer[:80]!r} usage={seen.usage.model_dump() if seen.usage else None}")
+                    if "red" not in answer.lower() and "红" not in answer:
+                        failures.append("the vision model did not describe the picture it was sent")
+                if rerank_model:
+                    documents = ["Bananas are yellow fruit.", "A gateway relays requests to model services.", "The sea is salty."]
+                    ranked = gateway.post(
+                        "/v1/rerank", headers={"authorization": f"Bearer {gateway_key}"}, json={"model": "live-rerank", "query": "What does a gateway do?", "documents": documents, "top_n": 3}
+                    )
+                    answer = ranked.json()
+                    print(f"rerank: status={ranked.status_code} order={[item.get('index') for item in answer.get('results', [])]} usage={answer.get('usage')} meta={answer.get('meta')}")
+                    if ranked.status_code != 200 or answer["results"][0]["index"] != 1:
+                        failures.append(f"rerank did not put the matching document first: HTTP {ranked.status_code} {str(answer)[:200]}")
+                if os.environ.get("MODEL_GATEWAY_LIVE_RESPONSES") == "1":
+                    answered = client.responses.create(model="live-chat", input="Reply with the single word: pong")
+                    print(
+                        f"responses: model={answered.model!r} status={answered.status!r} text={answered.output_text[:80]!r} usage={answered.usage.model_dump(exclude_none=True) if answered.usage else None}"
+                    )
+                    kinds = [event.type for event in client.responses.create(model="live-chat", input="Reply with the single word: pong", stream=True)]
+                    print(f"responses stream: events={len(kinds)} first={kinds[0]!r} last={kinds[-1]!r}")
+                    if "pong" not in answered.output_text.lower() or kinds[-1] != "response.completed":
+                        failures.append("the Responses API did not answer as a chat completion would")
+                if anthropic_model:
+                    claude = anthropic_sdk(gateway, gateway_key)
+                    reply = claude.messages.create(model="live-anthropic", max_tokens=64, messages=_PROMPT)  # type: ignore[arg-type]
+                    print(f"messages: model={reply.model!r} content={[block.type for block in reply.content]} stop={reply.stop_reason!r} usage={reply.usage.model_dump(exclude_none=True)}")
+                    with claude.messages.stream(model="live-anthropic", max_tokens=64, messages=_PROMPT) as events:  # type: ignore[arg-type]
+                        streamed = "".join(events.text_stream)
+                        final = events.get_final_message()
+                    print(f"messages stream: content={streamed[:80]!r} usage={final.usage.model_dump(exclude_none=True)}")
+                    if "pong" not in streamed.lower():
+                        failures.append("the Anthropic-protocol stream did not carry the answer")
+            except anthropic.APIStatusError as error:
+                failures.append(f"gateway returned HTTP {error.status_code} to the Anthropic SDK: {error.message}")
             except openai.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} code={error.code!r}: {error.message}")
 

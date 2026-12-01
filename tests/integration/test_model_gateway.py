@@ -81,14 +81,45 @@ class _Upstream:
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
+        # The headers of each request, in the same order.
+        self.headers: list[httpx.Headers] = []
         # Hosts that answer 503 for now.
         self.failing: set[str] = set()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": body})
+        self.headers.append(request.headers)
         if request.url.host in self.failing:
             return httpx.Response(503, json={"error": {"message": "overloaded", "code": "overloaded"}})
+        if request.url.path.endswith("/responses"):
+            answer = _response_object(body["model"])
+            if body.get("stream"):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks(_response_events(answer)))
+            return httpx.Response(200, json=answer)
+        if request.url.path.endswith("/v1/messages"):
+            # An Anthropic-protocol service: cached input is reported apart from input_tokens.
+            usage = {"input_tokens": 4, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 30, "output_tokens": 2}
+            if body.get("stream"):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks(_messages_events(usage)))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": body["model"],
+                    "content": [{"type": "text", "text": "hi"}],
+                    "stop_reason": "end_turn",
+                    "stop_sequence": None,
+                    "usage": usage,
+                },
+            )
+        if request.url.path.endswith("/text-rerank"):
+            # DashScope's native rerank service has its own envelope.
+            return httpx.Response(200, json={"output": {"results": [{"index": 1, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.2}]}, "usage": {"total_tokens": 9}, "request_id": "ds-1"})
+        if request.url.path.endswith("/rerank"):
+            return httpx.Response(200, json={"id": "r1", "results": [{"index": 1, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.2}], "meta": {"tokens": {"input_tokens": 7}}})
         if request.url.path.endswith("/embeddings"):
             return httpx.Response(
                 200, json={"object": "list", "model": body["model"], "data": [{"object": "embedding", "index": 0, "embedding": _EMBEDDING_B64}], "usage": {"prompt_tokens": 4, "total_tokens": 4}}
@@ -106,6 +137,49 @@ class _Upstream:
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
             },
         )
+
+
+def _response_object(model: str) -> dict[str, Any]:
+    """A completed OpenAI Responses object, with the fields the SDK's types require."""
+    text = {"type": "output_text", "text": "hi", "annotations": []}
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": model,
+        "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [text]}],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {"input_tokens": 9, "input_tokens_details": {"cached_tokens": 4}, "output_tokens": 2, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 11},
+    }
+
+
+def _response_events(answer: dict[str, Any]) -> list[bytes]:
+    def event(kind: str, number: int, **fields: Any) -> bytes:
+        return f"event: {kind}\ndata: {json.dumps({'type': kind, 'sequence_number': number, **fields})}\n\n".encode()
+
+    return [
+        event("response.created", 0, response={**answer, "status": "in_progress", "output": [], "usage": None}),
+        event("response.output_text.delta", 1, item_id="msg_1", output_index=0, content_index=0, delta="hi", logprobs=[]),
+        event("response.completed", 2, response=answer),
+    ]
+
+
+def _messages_events(usage: dict[str, int]) -> list[bytes]:
+    def event(kind: str, **fields: Any) -> bytes:
+        return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n".encode()
+
+    message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-native", "content": [], "stop_reason": None, "stop_sequence": None, "usage": {**usage, "output_tokens": 1}}
+    return [
+        event("message_start", message=message),
+        event("content_block_start", index=0, content_block={"type": "text", "text": ""}),
+        event("content_block_delta", index=0, delta={"type": "text_delta", "text": "hi"}),
+        event("content_block_stop", index=0),
+        event("message_delta", delta={"stop_reason": "end_turn", "stop_sequence": None}, usage={"output_tokens": usage["output_tokens"]}),
+        event("message_stop"),
+    ]
 
 
 def _revisions() -> tuple[Any, Any]:
@@ -416,7 +490,7 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         chat_id = register_model(db, owner, "VLLM", "qwen-upstream___VLLM", "chat", "http://models.internal:8000", "upstream-secret")
         closed_id = register_model(db, owner, "VLLM", "qwen-closed", "chat", "http://models.internal:8000", "upstream-secret")
         embed_id = register_model(db, owner, "Xinference", "bge-upstream", "embedding", "http://models.internal:9997/v1", "x")
-        hosted_id = register_model(db, owner, "Anthropic", "claude-hosted", "chat", "https://api.anthropic.com", "hosted-secret")
+        hosted_id = register_model(db, owner, "Gemini", "gemini-hosted", "chat", "https://generativelanguage.googleapis.com", "hosted-secret")
         twin_id = register_model(db, owner, "OpenAI-API-Compatible", "qwen-upstream", "chat", "http://twin.internal:8000", "twin-secret")
         foreign_id = register_model(db, other_owner, "VLLM", "foreign-model", "chat", "http://models.internal:8001", "foreign-secret")
         vllm = instance_id(db, owner, "VLLM")
@@ -430,7 +504,7 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         models = {item["model_id"]: item for item in catalog["models"]}
         assert set(models) == {chat_id, closed_id, embed_id, hosted_id, twin_id}
         assert catalog["new_models_enabled"] is True
-        assert {item["provider"] for item in catalog["connections"]} == {"VLLM", "Xinference", "Anthropic", "OpenAI-API-Compatible"}
+        assert {item["provider"] for item in catalog["connections"]} == {"VLLM", "Xinference", "Gemini", "OpenAI-API-Compatible"}
         chat = models[chat_id]
         assert (chat["call_name"], chat["state"], chat["enabled_by_default"], chat["shares_name"], chat["servable_types"]) == ("qwen-upstream", "callable", True, True, ["chat"])
         assert chat["names"] == ["qwen-upstream", "VLLM/qwen-upstream", "VLLM/default/qwen-upstream"]
@@ -518,7 +592,7 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
                 client.chat.completions.create(model=name, messages=[])
             assert missing.value.code == "model_not_found"
         with pytest.raises(openai.InternalServerError) as unsupported:
-            client.chat.completions.create(model="claude-hosted", messages=[])
+            client.chat.completions.create(model="gemini-hosted", messages=[])
         assert (unsupported.value.status_code, unsupported.value.code) == (503, "model_unavailable")
         with pytest.raises(openai.BadRequestError) as mismatch:
             client.embeddings.create(model="qwen-upstream", input="x")
@@ -728,6 +802,211 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
     # Being open in the gateway, or named in a key, does not keep a model from being deleted.
     assert _run(blocking_references(embed_id)) == []
     assert _run(blocking_references(chat_id)) == []
+
+
+def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        # Registered the way the vision drivers need it: no chat capability at all.
+        vision_id = register_model(db, owner, "Xinference", "qwen-vl", "image2text", "http://vision.internal:9997", "x")
+        speech_id = register_model(db, owner, "Xinference", "whisper", "speech2text", "http://vision.internal:9997", "x")
+        db.commit()
+    upstream = _Upstream()
+    picture = "data:image/png;base64,iVBORw0KGgo="
+    question = [{"role": "user", "content": [{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": picture}}]}]
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        vision = models[vision_id]
+        assert (vision["model_types"], vision["servable_types"], vision["supports_vision"], vision["state"], vision["reason"]) == (["image2text"], ["chat"], True, "callable", None)
+        assert (models[speech_id]["servable_types"], models[speech_id]["supports_vision"], models[speech_id]["reason"]) == ([], False, "endpoint_not_supported")
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "vision", "allow_all_models": True}).json()["data"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key["key"])
+        (listed,) = client.models.list().data
+        assert (listed.id, listed.to_dict()["architecture"]) == ("qwen-vl", {"modality": "text+image->text", "input_modalities": ["text", "image"], "output_modalities": ["text"]})
+
+        completion = client.chat.completions.create(model="qwen-vl", messages=question)  # type: ignore[arg-type]
+        assert completion.choices[0].message.content == "hi"
+        assert upstream.requests[-1] == {"url": "http://vision.internal:9997/v1/chat/completions", "authorization": None, "body": {"model": "qwen-vl", "messages": question}}
+
+        # Anthropic's image block arrives upstream as the same chat-completions image part.
+        source = {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
+        message = anthropic_sdk(gateway, key["key"]).messages.create(
+            model="qwen-vl", max_tokens=32, messages=[{"role": "user", "content": [{"type": "image", "source": source}, {"type": "text", "text": "what is this?"}]}]
+        )
+        assert message.content[0].text == "hi"
+        sent = upstream.requests[-1]["body"]["messages"][-1]["content"]
+        assert [part["type"] for part in sent] == ["image_url", "text"] and sent[0]["image_url"]["url"] == picture
+
+        forwarded = len(upstream.requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            client.embeddings.create(model="qwen-vl", input="x")
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    async def health_round() -> list[HealthResult]:
+        engine = create_async_engine(owned_engine.url)
+        try:
+            store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as probe_client:
+                return await HealthChecker(probe_client, store, Router(), interval_seconds=300.0).run_once()
+        finally:
+            await engine.dispose()
+
+    # The probe of a vision model is the plain chat probe: text only, one token.
+    assert [(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner] == [(vision_id, "healthy")]
+    assert upstream.requests[-1]["url"] == "http://vision.internal:9997/v1/chat/completions"
+    assert upstream.requests[-1]["body"]["max_tokens"] == 1 and isinstance(upstream.requests[-1]["body"]["messages"][0]["content"], str)
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.status_code, row.upstream_model_id, row.error_code) for row in rows] == [
+        ("chat.completions", 200, vision_id, None),
+        ("messages", 200, vision_id, None),
+        ("embeddings", 400, None, "model_endpoint_mismatch"),
+    ]
+
+
+def test_rerank_models_are_served_on_the_rerank_endpoint(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        plain_id = register_model(db, owner, "Xinference", "bge-reranker", "rerank", "http://rerank.internal:9997", "x")
+        native_id = register_model(db, owner, "Tongyi-Qianwen", "gte-rerank-v2", "rerank", "", "dashscope-secret")
+        chat_id = register_model(db, owner, "Xinference", "qwen-chat", "chat", "http://rerank.internal:9997", "x")
+        db.commit()
+    upstream = _Upstream()
+    request = {"query": "what is a gateway?", "documents": ["a fruit", "a relay"], "top_n": 2}
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert [(models[item]["servable_types"], models[item]["state"]) for item in (plain_id, native_id)] == [(["rerank"], "callable")] * 2
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "rerank", "allowed_model_ids": [plain_id, native_id, chat_id]}).json()["data"]["key"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        auth = {"authorization": f"Bearer {key}"}
+        architectures = {model.id: model.to_dict()["architecture"]["modality"] for model in sdk(gateway, key).models.list().data}
+        assert architectures == {"bge-reranker": "text->scores", "gte-rerank-v2": "text->scores", "qwen-chat": "text->text"}
+
+        plain = gateway.post("/v1/rerank", headers=auth, json={"model": "bge-reranker", **request})
+        assert (plain.status_code, [item["index"] for item in plain.json()["results"]]) == (200, [1, 0])
+        assert upstream.requests[-1] == {"url": "http://rerank.internal:9997/v1/rerank", "authorization": None, "body": {"model": "bge-reranker", **request}}
+
+        # The same request reaches DashScope's native service in its own shape and comes back in the caller's.
+        native = gateway.post("/v1/rerank", headers=auth, json={"model": "gte-rerank-v2", **request})
+        assert (native.status_code, native.json()["results"][0], native.json()["usage"]) == (200, {"index": 1, "relevance_score": 0.8}, {"total_tokens": 9})
+        assert upstream.requests[-1] == {
+            "url": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+            "authorization": "Bearer dashscope-secret",
+            "body": {"model": "gte-rerank-v2", "input": {"query": request["query"], "documents": request["documents"]}, "parameters": {"top_n": 2}},
+        }
+
+        forwarded = len(upstream.requests)
+        assert gateway.post("/v1/rerank", headers=auth, json={"model": "qwen-chat", **request}).json()["error"]["code"] == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.status_code, row.upstream_model_id, row.prompt_tokens, row.total_tokens, row.usage_source) for row in rows] == [
+        ("rerank", 200, plain_id, 7, 7, "reported"),
+        ("rerank", 200, native_id, None, 9, "reported"),
+        ("rerank", 400, None, None, None, "unavailable"),
+    ]
+
+
+def test_an_anthropic_protocol_model_is_relayed_natively_on_messages(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        # Registered with the /v1 of the OpenAI habit, which the driver and the gateway both take off.
+        native_id = register_model(db, owner, "Anthropic", "claude-native", "chat", "https://anthropic.internal/v1", "anthropic-secret")
+        db.commit()
+    upstream = _Upstream()
+    system = [{"type": "text", "text": "long instructions", "cache_control": {"type": "ephemeral"}}]
+    question = [{"role": "user", "content": "hello"}]
+
+    with management(owned_engine, owner) as admin:
+        (model,) = admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]
+        assert (model["model_id"], model["protocol"], model["servable_types"], model["state"]) == (native_id, "anthropic", ["chat"], "callable")
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "claude", "allowed_model_ids": [native_id]}).json()["data"]["key"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = anthropic_sdk(gateway, key)
+        message = client.messages.create(model="claude-native", max_tokens=32, system=system, messages=question)  # type: ignore[arg-type]
+        assert (message.content[0].text, message.usage.input_tokens, message.usage.cache_read_input_tokens, message.usage.output_tokens) == ("hi", 4, 30, 2)
+        # The request arrives as the SDK built it: cache control intact, the upstream's own credential and no bearer token.
+        assert upstream.requests[-1] == {
+            "url": "https://anthropic.internal/v1/messages",
+            "authorization": None,
+            "body": {"model": "claude-native", "max_tokens": 32, "system": system, "messages": question},
+        }
+        assert (upstream.headers[-1]["x-api-key"], upstream.headers[-1]["anthropic-version"]) == ("anthropic-secret", "2023-06-01")
+
+        with client.messages.stream(model="claude-native", max_tokens=32, messages=question) as stream:  # type: ignore[arg-type]
+            assert "".join(stream.text_stream) == "hi"
+            final = stream.get_final_message()
+        assert (final.usage.output_tokens, final.usage.cache_read_input_tokens) == (2, 30)
+        assert "stream_options" not in upstream.requests[-1]["body"]
+
+        forwarded = len(upstream.requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            sdk(gateway, key).chat.completions.create(model="claude-native", messages=question)  # type: ignore[arg-type]
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.stream, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.cache_read_input_tokens, row.usage_source) for row in rows] == [
+        ("messages", False, 200, 34, 2, 36, 30, "reported"),
+        ("messages", True, 200, 34, 2, 36, 30, "reported"),
+        ("chat.completions", False, 400, None, None, None, None, "unavailable"),
+    ]
+
+
+def test_responses_requests_are_relayed_to_services_that_offer_the_api(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        serving_id = register_model(db, owner, "Tongyi-Qianwen", "qwen-served", "chat", "", "dashscope-secret")
+        plain_id = register_model(db, owner, "DeepSeek", "deepseek-plain", "chat", "", "deepseek-secret")
+        db.commit()
+    upstream = _Upstream()
+    picture = {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+    question = [{"role": "user", "content": [{"type": "input_text", "text": "what is this?"}, picture]}]
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert models[serving_id]["endpoints"] == ["chat.completions", "messages", "responses"]
+        assert models[plain_id]["endpoints"] == ["chat.completions", "messages"]
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "agents", "allowed_model_ids": [serving_id, plain_id]}).json()["data"]["key"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key)
+        answer = client.responses.create(model="qwen-served", instructions="be brief", input=question, user="job-9")  # type: ignore[arg-type]
+        assert (answer.output_text, answer.usage.total_tokens if answer.usage else None) == ("hi", 11)
+        assert upstream.requests[-1] == {
+            "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/responses",
+            "authorization": "Bearer dashscope-secret",
+            "body": {"model": "qwen-served", "instructions": "be brief", "input": question, "user": "job-9"},
+        }
+
+        events = list(client.responses.create(model="qwen-served", input="hello", stream=True))
+        assert [event.type for event in events] == ["response.created", "response.output_text.delta", "response.completed"]
+        assert events[-1].response.usage.input_tokens_details.cached_tokens == 4  # type: ignore[union-attr]
+        assert "stream_options" not in upstream.requests[-1]["body"]
+
+        forwarded = len(upstream.requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            client.responses.create(model="deepseek-plain", input="hello")
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.stream, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.cache_read_input_tokens, row.end_user) for row in rows] == [
+        ("responses", False, 200, 9, 2, 11, 4, "job-9"),
+        ("responses", True, 200, 9, 2, 11, 4, None),
+        ("responses", False, 400, None, None, None, None, None),
+    ]
 
 
 def test_web_key_import(owned_engine: Engine) -> None:

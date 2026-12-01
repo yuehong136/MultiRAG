@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from api.model_gateway.catalog import RELAY_FACTORIES, ModelUnavailable, relay_types, upstream_from_config
+from api.model_gateway.catalog import RELAY_FACTORIES, ModelUnavailable, endpoints_of, relay_types, upstream_from_config
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
 _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1/", "https://relay.internal/openai/v1", "https://relay.internal/custom"]
@@ -59,7 +59,7 @@ def test_credential_is_not_printed():
 @pytest.mark.parametrize(
     ("config", "reason"),
     [
-        (_config("Anthropic", "https://api.anthropic.com"), "provider_not_supported"),
+        (_config("Ollama", "http://models.internal:11434"), "provider_not_supported"),
         (_config("Gemini", ""), "provider_not_supported"),
         # A native-only DashScope proxy has no OpenAI-compatible root to relay to.
         (_config("Tongyi-Qianwen", "https://dashscope-proxy.internal/api/v1"), "unsupported_base_url"),
@@ -250,9 +250,48 @@ def test_hosted_embedding_address_matches_the_embedding_driver(factory, api_base
     assert (target.base_url, target.model_name) == _driver_address(driver)
 
 
+@pytest.mark.parametrize("factory", sorted(RELAY_FACTORIES))
+def test_vision_registrations_are_relayed_exactly_where_a_vision_driver_exists(factory):
+    from core.llm import CvModel
+
+    assert ("image2text" in relay_types(factory)) == (factory in CvModel)
+
+
+@pytest.mark.parametrize("factory", sorted(factory for factory in RELAY_FACTORIES if "image2text" in relay_types(factory)))
+@pytest.mark.parametrize(
+    "api_base", ["", "http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
+)
+def test_vision_address_matches_the_vision_driver(factory, api_base):
+    from core.llm import CvModel
+
+    try:
+        target = upstream_from_config(_config(factory, api_base), MODEL_ID, "image2text")
+    except ModelUnavailable:
+        # Self-hosted servers have no default address; their drivers refuse or cannot call one either.
+        assert factory in _SELF_HOSTED and api_base == ""
+        return
+    if factory in {"ZHIPU-AI", "Anthropic"} and api_base:
+        # These drivers ignore a stored address and always call the public root; the gateway honours it, as for chat.
+        return
+    driver = CvModel[factory](key="upstream-key", model_name="served-model", base_url=api_base)
+
+    assert (target.base_url, target.model_name) == _driver_address(driver)
+    # The driver calls chat.completions on this client (Anthropic's: messages), which is the path the gateway relays to.
+    assert target.endpoint_url("chat") == f"{target.base_url}/{'v1/messages' if factory == 'Anthropic' else 'chat/completions'}"
+
+
+def test_vision_is_a_capability_of_the_chat_endpoint():
+    assert endpoints_of(("image2text",)) == ("chat",)
+    assert endpoints_of(("image2text", "chat", "embedding", "rerank", "speech2text")) == ("chat", "embedding", "rerank")
+    assert endpoints_of(("tts",)) == ()
+    with pytest.raises(ModelUnavailable) as raised:
+        upstream_from_config(_config("DeepSeek", ""), MODEL_ID, "image2text")
+    assert raised.value.reason == "endpoint_not_supported"
+
+
 @pytest.mark.parametrize("factory", sorted(set(_HOSTED) - set(_HOSTED_WITH_EMBEDDING)))
 def test_chat_only_providers_do_not_relay_embeddings(factory):
-    assert relay_types(factory) == {"chat"}
+    assert "embedding" not in relay_types(factory)
     with pytest.raises(ModelUnavailable) as raised:
         upstream_from_config(_config(factory, ""), MODEL_ID, "embedding")
 
@@ -260,4 +299,4 @@ def test_chat_only_providers_do_not_relay_embeddings(factory):
 
 
 def test_providers_outside_the_rules_relay_nothing():
-    assert relay_types("Anthropic") == frozenset()
+    assert relay_types("Gemini") == frozenset()

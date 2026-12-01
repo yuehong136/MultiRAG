@@ -39,7 +39,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
-from api.model_gateway.catalog import UpstreamTarget
+from api.model_gateway import rerank
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, UpstreamTarget
 from api.model_gateway.router import Router
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,9 @@ class HealthStore(Protocol):
 def probe_body(target: HealthTarget, *, reasoning: bool = False) -> dict[str, Any]:
     if target.model_type == "embedding":
         return {"model": target.upstream.model_name, "input": HEALTH_CHECK_PROMPT}
+    if target.model_type == "rerank":
+        # One short document against a short query, in the upstream's own request shape.
+        return rerank.to_upstream(target.upstream.dialect, {"model": target.upstream.model_name, "query": HEALTH_CHECK_PROMPT, "documents": [HEALTH_CHECK_PROMPT], "top_n": 1})
     body: dict[str, Any] = {"model": target.upstream.model_name, "messages": [{"role": "user", "content": HEALTH_CHECK_PROMPT}]}
     if reasoning:
         body["max_completion_tokens"] = REASONING_PROBE_TOKENS
@@ -229,10 +233,9 @@ class HealthChecker:
 
     async def _probe(self, target: HealthTarget) -> tuple[HealthResult, float | None]:
         upstream = target.upstream
-        headers = {"content-type": "application/json", "accept": "application/json"}
-        authorization = upstream.authorization()
-        if authorization:
-            headers["authorization"] = authorization
+        headers = {"content-type": "application/json", "accept": "application/json", **upstream.credential_headers()}
+        if upstream.dialect == ANTHROPIC:
+            headers["anthropic-version"] = ANTHROPIC_VERSION
         started, checked_at = time.monotonic(), datetime.now(UTC)
         status_code: int | None = None
         error: str | None = None
@@ -243,7 +246,7 @@ class HealthChecker:
             async with asyncio.timeout(self._timeout):
                 url = upstream.endpoint_url(target.model_type)
                 response = await self._client.post(url, json=probe_body(target), headers=headers)
-                if response.status_code in _REQUEST_REJECTED and target.model_type == "chat":
+                if response.status_code in _REQUEST_REJECTED and target.model_type == "chat" and upstream.dialect != ANTHROPIC:
                     response = await self._client.post(url, json=probe_body(target, reasoning=True), headers=headers)
             status_code = response.status_code
             status, failure = classify(status_code, response.text if status_code >= 400 else "")
