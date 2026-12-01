@@ -345,3 +345,50 @@ def test_other_rejections_and_the_callers_own_chat_completions_are_not_reworded(
     assert (refused.status_code, refused.json()["type"], "temperature" in refused.json()["error"]["message"], len(rejecting.upstream_requests)) == (400, "error", True, 1)
     # A chat completion is the caller's request as written; the gateway does not rewrite it.
     assert (direct.status_code, direct.json()["error"]["code"], len(passing.upstream_requests)) == (400, "unsupported_parameter", 1)
+
+
+_TOOL = {"name": "get_weather", "description": "weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}
+_AGENT = {**_HELLO, "tools": [_TOOL], "thinking": {"type": "enabled", "budget_tokens": 4000}}
+
+
+def _refusing_reasoning_with_tools(request: httpx.Request) -> httpx.Response:
+    """An OpenAI model that reasons with function tools on the Responses API only."""
+    body = json.loads(request.content)
+    if "max_tokens" in body:
+        return _refusing_max_tokens(request)
+    if body.get("tools") and body.get("reasoning_effort", "medium") != "none":
+        message = "Function tools with reasoning_effort are not supported for gpt-upstream in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."
+        return httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error", "param": None, "code": None}})
+    return _completion(request)
+
+
+def test_a_model_that_refuses_reasoning_with_tools_keeps_the_tools():
+    gateway = Gateway(_refusing_reasoning_with_tools)
+
+    with TestClient(gateway.app) as client:
+        first = client.post("/v1/messages", headers=AUTH, json=_AGENT)
+        again = client.post("/v1/messages", headers=AUTH, json=_AGENT)
+        plain = client.post("/v1/messages", headers=AUTH, json={**_HELLO, "thinking": _AGENT["thinking"]})
+
+    assert (first.status_code, again.status_code, plain.status_code) == (200, 200, 200)
+    sent = [json.loads(request.content) for request in gateway.upstream_requests]
+    # One deployment may need both rewordings; each is learned from its own refusal, then remembered.
+    assert [("max_tokens" in body, body.get("reasoning_effort")) for body in sent[:3]] == [(True, sent[0]["reasoning_effort"]), (False, sent[0]["reasoning_effort"]), (False, "none")]
+    assert sent[0]["reasoning_effort"] != "none" and [tool["function"]["name"] for tool in sent[2]["tools"]] == ["get_weather"]
+    assert (len(sent), sent[3]["reasoning_effort"], "max_completion_tokens" in sent[3]) == (5, "none", True)
+    # Without tools nothing stands in the way of reasoning, so the caller's thinking is passed on.
+    assert "tools" not in sent[4] and sent[4]["reasoning_effort"] == sent[0]["reasoning_effort"]
+    assert [entry.status_code for entry in gateway.store.records] == [200, 200, 200]
+
+
+def test_a_refusal_that_a_rewording_did_not_cure_is_relayed():
+    def handler(request: httpx.Request) -> httpx.Response:
+        message = "Function tools with reasoning_effort are not supported for gpt-upstream in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."
+        return httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error"}})
+
+    gateway = Gateway(handler)
+
+    response = gateway.call("POST", "/v1/messages", headers=AUTH, json=_AGENT)
+
+    # Asked once more with the rewording and no further; the upstream's own words reach the caller.
+    assert (response.status_code, len(gateway.upstream_requests), "/v1/responses" in response.json()["error"]["message"]) == (400, 2, True)

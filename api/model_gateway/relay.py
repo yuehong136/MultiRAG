@@ -99,19 +99,40 @@ def _upstream_error_code(raw: bytes) -> str | None:
     return str(code)[:64] if isinstance(code, (str, int)) and not isinstance(code, bool) else None
 
 
-async def _rejects_max_tokens(response: httpx.Response) -> bool:
-    """Whether an upstream refused the request because it takes ``max_completion_tokens`` instead of ``max_tokens``.
+# How a chat completion the gateway built from a Messages request is reworded for an upstream that refused it.
+COMPLETION_TOKENS = "max_completion_tokens"
+NO_REASONING_WITH_TOOLS = "no_reasoning_with_tools"
 
-    OpenAI's newer models do. The body is read here and stays on the response for whoever relays it.
+
+async def _rewording(response: httpx.Response) -> str | None:
+    """What an upstream's refusal asks to be worded differently, if it is something the translation chose.
+
+    The body is read here and stays on the response for whoever relays it.
     """
     try:
         error = json.loads(await response.aread()).get("error")
     except (ValueError, UnicodeDecodeError, AttributeError, httpx.HTTPError):
-        return False
+        return None
     if not isinstance(error, dict):
-        return False
+        return None
     message = str(error.get("message") or "")
-    return error.get("param") == "max_tokens" or ("max_tokens" in message and "max_completion_tokens" in message)
+    if error.get("param") == "max_tokens" or ("max_tokens" in message and "max_completion_tokens" in message):
+        # OpenAI's newer models take the output limit only under its new name.
+        return COMPLETION_TOKENS
+    if "reasoning_effort" in message and "tools" in message.lower() and "'none'" in message:
+        # Some OpenAI models reason with function tools on the Responses API only, and say how to go on without.
+        return NO_REASONING_WITH_TOOLS
+    return None
+
+
+def _reword(body: dict[str, Any], rewordings: frozenset[str] | set[str], *, openai: bool) -> None:
+    """Apply what is known about a deployment to a translated chat completion, in place."""
+    if "max_tokens" in body and (openai or COMPLETION_TOKENS in rewordings):
+        # Messages requires ``max_tokens``. OpenAI replaced it with ``max_completion_tokens`` and its newer models refuse the old name.
+        body["max_completion_tokens"] = body.pop("max_tokens")
+    if NO_REASONING_WITH_TOOLS in rewordings and body.get("tools"):
+        # The caller's tools are kept and the thinking is given up: without tools an agent cannot work at all.
+        body["reasoning_effort"] = "none"
 
 
 def _key_subject(caller: Caller) -> Subject | None:
@@ -151,8 +172,8 @@ class Relay:
         self._background: set[asyncio.Task[None]] = set()
         # Requests that passed admission and still hold slots, by request id.
         self._admitted: dict[str, list[Subject]] = {}
-        # Deployments that refused ``max_tokens`` in a translated request, learned from their answer.
-        self._completion_tokens: set[str] = set()
+        # What each deployment's refusals have taught about wording translated requests for it.
+        self._rewordings: dict[str, set[str]] = {}
 
     async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format."""
@@ -294,9 +315,13 @@ class Relay:
             translating = translation if dialect != ANTHROPIC else None
             try:
                 response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry, translated=translating is not None)
-                if translating is not None and response.status_code in (400, 422) and resolved.model_id not in self._completion_tokens and await _rejects_max_tokens(response):
-                    # The limit is the gateway's own wording of Anthropic's required field, so the gateway rewords it.
-                    self._completion_tokens.add(resolved.model_id)
+                while translating is not None and response.status_code in (400, 422):
+                    # The refused wording was the gateway's choice in translating, so the gateway chooses again; each rewording is tried once.
+                    rewording = await _rewording(response)
+                    known = self._rewordings.setdefault(resolved.model_id, set())
+                    if rewording is None or rewording in known:
+                        break
+                    known.add(rewording)
                     await response.aclose()
                     response, caller_asked_for_usage = await self._send(request, translating.body, resolved, entry, translated=True)
             except GatewayError as error:
@@ -347,9 +372,8 @@ class Relay:
         upstream = resolved.upstream
         body = dict(payload)
         body["model"] = upstream.model_name
-        if translated and "max_tokens" in body and (upstream.factory == "OpenAI" or resolved.model_id in self._completion_tokens):
-            # Messages requires ``max_tokens``. OpenAI replaced it with ``max_completion_tokens`` and its newer models refuse the old name.
-            body["max_completion_tokens"] = body.pop("max_tokens")
+        if translated:
+            _reword(body, self._rewordings.get(resolved.model_id, frozenset()), openai=upstream.factory == "OpenAI")
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
         responses = entry.endpoint == RESPONSES
