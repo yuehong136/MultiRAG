@@ -270,7 +270,7 @@ jobs:
           tagged_commit="$(awk -v ref="$tag_ref" '
             $2 == ref { tag = $1 }
             $2 == ref "^{}" { peeled = $1 }
-            END { print peeled != "" ? peeled : tag }
+            END { print (peeled != "" ? peeled : tag) }
           ' <<< "$tags")"
           if [[ "$tagged_commit" != "$commit" ]]; then
             echo "::error::Release tag $RELEASE_TAG moved during the build"

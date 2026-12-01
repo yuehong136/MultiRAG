@@ -53,8 +53,8 @@ After installing, `multirag_cli --version` prints the tag and source commit.
 
 Each release build enables CGO and statically links the pinned
 `office_oxide` parser. Local `PARSE FILE` for Office documents uses that
-parser. The CLI uses the operating system's runtime libraries. Use a
-glibc-based distribution for Linux. Installation needs no separate
+parser. The CLI uses the operating system's runtime libraries. Use Ubuntu 24.04
+or a compatible glibc-based runtime for Linux. Installation needs no separate
 `office_oxide` library, headers, or compiler.
 
 Ordinary source builds keep the settings in [Development](../../docs/development.md).
