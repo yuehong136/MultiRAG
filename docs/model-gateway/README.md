@@ -1,7 +1,7 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages` 已实现；rerank 与 P3 余项尚未实现**（见第 10 节）
-> 最后核验：2026-11-25
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）已实现；rerank 与 P3 余项尚未实现**（见第 10 节）
+> 最后核验：2026-12-01
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
@@ -21,7 +21,7 @@ uv run python -m api.model_gateway.server
 使用自定义配置文件时，主 API 和数据面进程均需启用 `model_gateway.enabled`。配置段是 `model_gateway`
 （`common/app_config.py` 的 `ModelGatewayConfig`）：监听地址默认 `127.0.0.1:9390`，
 `public_base_url` 是调用方使用的地址（显示在管理页面上，留空时由监听地址推导），
-另有请求体上限、四个超时、多部署的重试次数和冷却时间（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5，见第 4 节）
+另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数和冷却时间（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5，见第 4 节）
 和调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）。
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
 `health_check_interval_seconds` 开启后台健康检查，见第 4 节；`price_map_refresh_hours` 和 `price_map_url` 控制价格表的定时拉取，见第 6 节。
@@ -87,7 +87,8 @@ uv run python -m api.model_gateway.server
 
 | 属性 | 含义 |
 |---|---|
-| `servable_types` | 网关有端点的能力，目前是 `chat`、`embedding` 的子集 |
+| `servable_types` | 网关能在哪些端点上服务它，目前是 `chat`、`embedding` 的子集。登记能力到端点的对应：`chat` 和 `image2text` 都由 `chat` 端点服务，`embedding` 由 `embedding` 端点服务 |
+| `supports_vision` | 是否读图：登记能力里有 `image2text`，或 LiteLLM 价格表里这个模型的 `supports_vision` 为真。只用于展示和 `/v1/models`，不参与授权和路由 |
 | `reason` | 当前不能服务的原因：`provider_not_supported`（厂商不在转发规则里）、`endpoint_not_supported`（没有可服务的能力）、`model_disabled`（模型、连接或厂商在模型管理里停用） |
 | `enabled` | 开放开关。没人设置过时取租户默认值（`enabled_by_default` 为真） |
 | `state` | 有 `reason` 时为 `unavailable`；否则关闭为 `closed`，开放为 `callable` |
@@ -242,11 +243,38 @@ python -m api.model_gateway.import_keys migration.json --apply
 
 | 端点 | 行为 |
 |---|---|
-| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状 |
-| `POST /v1/chat/completions` | 透传，含流式 |
+| `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状，每项另带 `architecture`（见下面的视觉模型） |
+| `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
 
 `/v1/rerank`、`/v1/responses` 等按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+
+### 视觉模型（image2text）
+
+识图不是单独的端点。模型管理里的 `image2text` 是「会读图的对话模型」：`core/llm` 的视觉驱动对它发的就是带图片内容块的
+chat completions。所以网关把它当作 `chat` 端点能服务的另一种登记能力，同类网关也都把视觉当作对话模型的能力标记
+（LiteLLM 的 `supports_vision`、OpenRouter 的 `input_modalities`）。
+
+- **调用方式**：`/v1/chat/completions` 的 `image_url` 内容块，或 `/v1/messages` 的 `image` 内容块（base64 或 URL，
+  由 LiteLLM 适配器转成 `image_url`）。请求体原样透传，网关不解析、不下载、不改写图片。
+- **只登记了 `image2text` 的模型**（自部署视觉模型常这样登记）可以调用：解析配置时先按 `chat` 取，取不到再按 `image2text` 取，
+  上游路径都是 `chat/completions`。这类模型也接受纯文本请求。选部署、限额、调用记录与其他对话模型相同，`endpoint` 仍是 `chat.completions` 或 `messages`。
+- **收录范围**：只有在 `core/llm` 里有视觉驱动、且该驱动在同一根地址上调 chat completions 的厂商，才转发它的 `image2text` 登记：
+  五个自部署厂商、`OpenAI`、`Tongyi-Qianwen`、`Moonshot`、`ZHIPU-AI`、`SILICONFLOW`、`StepFun`、`01.AI`、`BaiduYiyan`、`Tencent Hunyuan`、`FuturMix`。
+  其余厂商没有视觉驱动，平台自己也用不了它们的纯 `image2text` 登记，目录里显示 `endpoint_not_supported`；它们同时登记为 `chat` 的视觉模型不受影响。
+  契约测试逐个比对视觉驱动与网关的地址和模型名。`ZHIPU-AI` 的视觉驱动不理会登记的地址、总是调公开根地址，网关则和对话一样使用登记的地址。
+- **不做预检**：网关不检查「非视觉模型收到了图片」，上游的 400 原样返回，与不改写请求参数的原则一致。
+- **`/v1/models` 的 `architecture`**：OpenAI 的模型对象不带能力信息，所以按 OpenRouter 的字段给出
+  `{"modality": "text+image->text", "input_modalities": ["text", "image"], "output_modalities": ["text"]}`；
+  不读图的对话模型是 `text->text`，向量模型是 `text->embeddings`。带 `anthropic-version` 头的 Anthropic 分页形状不变。
+- **请求体上限**：图片以 base64 放在请求体里，`max_request_bytes` 默认从 10 MiB 调到 32 MiB，即 Anthropic Messages API 文档记载的上限
+  （OpenAI 的图片文档写的是单次请求 512 MB）。请求体整段读入内存，调大前按并发估算占用；上游自己的上限更小时，它的 413 原样返回。
+- **费用和用量**：上游把图片折算进 `prompt_tokens`，按 token 的计费直接适用；按张计价的模型没有价格（第 6 节的未做项）。
+- **健康检查**：纯 `image2text` 模型用对话探测，纯文本、`max_tokens: 1`，不发图片。
+- 没有做：单独的图片描述端点（没有对应的标准协议）；文生图 `/v1/images/generations`；`/v1/responses` 的 `input_image`；
+  视频输入（通义的视觉驱动另走 DashScope 原生接口处理视频，网关只透传 OpenAI 兼容接口接受的内容）。
+- 只用受控的假上游和真实的 OpenAI、Anthropic SDK 验证过；真实上游用 `tests/manual/model_gateway_live.py` 的
+  `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。
 
 ### `/v1/messages`：Anthropic 协议入口
 
@@ -529,7 +557,7 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 
 | 路由 | 用途 |
 |---|---|
-| `GET /api/v1/model-gateway/catalog` | 全部已登记模型的目录（第 3 节的属性、近 7 天请求数、生效价格 `pricing` 及其来源、管理者定的 `custom_pricing`、价格表里的上下文长度），以及全部连接和租户默认值 |
+| `GET /api/v1/model-gateway/catalog` | 全部已登记模型的目录（第 3 节的属性，含 `supports_vision`、近 7 天请求数、生效价格 `pricing` 及其来源、管理者定的 `custom_pricing`、价格表里的上下文长度），以及全部连接和租户默认值 |
 | `PATCH /api/v1/model-gateway/catalog/models/{model_id}` | 开放或关闭模型，设置别名、首选、多部署的权重和顺序（`weight`、`order`）、说明、模型级限额和价格（三个价格字段，传 `null` 回到价格表；只填输出价或缓存价而没有输入价返回 422）；别名已被另一个模型使用时返回 409 |
 | `PATCH /api/v1/model-gateway/catalog/instances/{instance_id}` | 开放或关闭一个连接下的全部模型 |
 | `PATCH /api/v1/model-gateway/settings` | 设置新登记模型的默认开放状态 |
@@ -606,6 +634,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 清理、费用与按日汇总（**已实现**） | 调用记录保留期清理；按 LiteLLM 价格表和管理者定价记费用；按日汇总表及回填 | 清理分批且不动汇总；两条引导路径的 schema 一致；费用、汇总与调用记录逐项对得上 |
 | 多部署（**已实现**） | 同名或同别名的模型共同承接一个名字；顺序、权重、冷却、换部署重试；调用记录里的尝试记录 | 首选部署失败时由后备部署应答且记在后备名下；Key 的范围对每个部署生效；迁移后原首选模型仍排第一 |
 | 共享状态、健康检查、Key 轮换、`/v1/messages`、价格表拉取（**已实现**） | Redis 限额计数与冷却共享；后台健康检查；带宽限期的 Key 轮换；Anthropic 协议入口；定时拉取 LiteLLM 价格表 | 两个限流器共用一个 Redis 时合并计数，Redis 不可用时退回本进程；健康检查结果进目录且不写调用记录；宽限期内新旧密钥都可用；Anthropic SDK 完成普通和流式调用；拉取失败或内容异常时价格不变 |
+| 视觉模型（**已实现**） | `image2text` 登记由 `chat` 端点服务；目录和 `/v1/models` 标出读图能力；请求体上限 32 MiB | 只登记 `image2text` 的模型可被 OpenAI SDK 带图调用、被 Anthropic SDK 用 `image` 块调用，图片原样到达上游；视觉驱动与网关的地址一致 |
 | P2 余项（未实现） | rerank | 单独验收 |
 | P3 按需 | 非 OpenAI 协议厂商；`/v1/responses`；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
@@ -684,6 +713,8 @@ Bifrost `integrations/anthropic.go` 的 `checkAnthropicPassthrough`、LiteLLM �
 | 默认资源范围内即可签发 Key；部门和成本中心用标签承载 | [OpenAI 项目 API Key](https://developers.openai.com/api/reference/resources/organization/subresources/projects/subresources/api_keys)、[百炼业务空间](https://help.aliyun.com/zh/model-studio/use-workspace)、[方舟 API Key](https://docs.volcengine.com/docs/82379/1541594) |
 | 费用用 LiteLLM 的价格表、字段名和算法，不自建价格数据 | [LiteLLM `model_prices_and_context_window.json`](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)、[`llm_cost_calc/utils.py`](https://github.com/BerriAI/litellm/blob/main/litellm/litellm_core_utils/llm_cost_calc/utils.py)（`85ba26ff`） |
 | 按日汇总表的列名和 upsert 累加；调用记录分批清理 | [LiteLLM `schema.prisma` 的 DailyUserSpend、`daily_spend_bulk_upsert.py`、`spend_log_cleanup.py`](https://github.com/BerriAI/litellm/tree/main/litellm/proxy/db)（`85ba26ff`） |
+| 视觉是对话模型的能力标记，不是单独的端点；模型列表用 `architecture.input_modalities` 说明能不能读图 | LiteLLM 价格表的 `supports_vision`（随依赖安装的版本）、[OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md)（2026-12-01 核对） |
+| 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
 | 限流响应头和 `x-request-id` | [OpenAI 限流说明](https://developers.openai.com/api/docs/guides/rate-limits) |
 
 更细的第三方源码对照不在仓库文档里维护，分层规则见

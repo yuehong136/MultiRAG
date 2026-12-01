@@ -168,7 +168,7 @@ class PriceTable:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def lookup(self, provider: str, model_name: str) -> ModelPrice | None:
+    def _entry(self, provider: str, model_name: str) -> Mapping[str, Any] | None:
         slugs = PROVIDER_SLUGS.get(provider)
         if not slugs or not model_name:
             return None
@@ -176,12 +176,19 @@ class PriceTable:
         for slug in slugs:
             entry = self._entries.get(f"{slug}/{name}")
             if entry is not None:
-                return price_from_entry(entry)
+                return entry
         # OpenAI models are listed without a prefix; the entry names its provider.
         entry = self._entries.get(name)
-        if entry is not None and entry.get("litellm_provider") in slugs:
-            return price_from_entry(entry)
-        return None
+        return entry if entry is not None and entry.get("litellm_provider") in slugs else None
+
+    def lookup(self, provider: str, model_name: str) -> ModelPrice | None:
+        entry = self._entry(provider, model_name)
+        return price_from_entry(entry) if entry is not None else None
+
+    def supports_vision(self, provider: str, model_name: str) -> bool:
+        """LiteLLM's ``supports_vision`` for the model; false when it is not listed."""
+        entry = self._entry(provider, model_name)
+        return entry is not None and entry.get("supports_vision") is True
 
 
 def cost_map_path() -> Path | None:

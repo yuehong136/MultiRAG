@@ -189,6 +189,28 @@ async def test_what_an_openai_upstream_cannot_take_is_translated_or_left_out():
     assert (tool["role"], tool["tool_call_id"], tool["content"]) == ("tool", "t1", "sunny")
 
 
+async def test_image_blocks_become_image_parts_of_the_chat_request():
+    payload = {
+        **_HELLO,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+                    {"type": "image", "source": {"type": "url", "url": "https://images.test/cat.png"}},
+                    {"type": "text", "text": "compare these"},
+                ],
+            }
+        ],
+    }
+
+    content = (await anthropic.translate_request(payload)).body["messages"][-1]["content"]
+
+    assert [part["type"] for part in content] == ["image_url", "image_url", "text"]
+    assert content[0]["image_url"]["url"] == "data:image/png;base64,iVBORw0KGgo="
+    assert content[1]["image_url"]["url"] == "https://images.test/cat.png"
+
+
 def test_a_complete_answer_uses_anthropics_ids_names_and_block_shapes():
     def answer(request: httpx.Request) -> httpx.Response:
         call = {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'}}

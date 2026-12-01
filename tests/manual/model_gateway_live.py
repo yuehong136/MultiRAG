@@ -9,13 +9,17 @@ the upstream credential, is dropped at the end. No credential is printed.
         uv run python tests/manual/model_gateway_live.py
 
 Optional: MODEL_GATEWAY_LIVE_FACTORY (default ``OpenAI``),
-MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default) and
-MODEL_GATEWAY_LIVE_EMBEDDING_MODEL.
+MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default),
+MODEL_GATEWAY_LIVE_EMBEDDING_MODEL and MODEL_GATEWAY_LIVE_VISION_MODEL. The
+vision model is registered as ``image2text`` only and is asked about a picture.
 """
 
+import base64
 import os
+import struct
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,6 +33,17 @@ from tests.support.provider_instances import tenant
 _PROMPT = [{"role": "user", "content": "Reply with the single word: pong"}]
 
 
+def _red_square(side: int = 64) -> str:
+    """A solid red PNG as a data URL; providers refuse images of only a few pixels."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = (b"\x00" + b"\xff\x00\x00" * side) * side
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
 def main() -> int:
     api_key = os.environ.get("MODEL_GATEWAY_LIVE_API_KEY", "")
     chat_model = os.environ.get("MODEL_GATEWAY_LIVE_CHAT_MODEL", "")
@@ -38,6 +53,7 @@ def main() -> int:
     factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "OpenAI")
     base_url = os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", "")
     embedding_model = os.environ.get("MODEL_GATEWAY_LIVE_EMBEDDING_MODEL", "")
+    vision_model = os.environ.get("MODEL_GATEWAY_LIVE_VISION_MODEL", "")
     owner = uuid4().hex
     failures: list[str] = []
 
@@ -47,6 +63,8 @@ def main() -> int:
             registered = {"live-chat": (register_model(db, owner, factory, chat_model, "chat", base_url, api_key), "chat")}
             if embedding_model:
                 registered["live-embedding"] = (register_model(db, owner, factory, embedding_model, "embedding", base_url, api_key), "embedding")
+            if vision_model:
+                registered["live-vision"] = (register_model(db, owner, factory, vision_model, "image2text", base_url, api_key), "image2text")
             db.commit()
 
         with management(engine, owner) as admin:
@@ -74,6 +92,13 @@ def main() -> int:
                 if embedding_model:
                     embedding = client.embeddings.create(model="live-embedding", input="model gateway live check")
                     print(f"embedding: model={embedding.model!r} dimensions={len(embedding.data[0].embedding)} usage={embedding.usage.model_dump()}")
+                if vision_model:
+                    question = [{"type": "text", "text": "What colour is this image? Answer with one word."}, {"type": "image_url", "image_url": {"url": _red_square()}}]
+                    seen = client.chat.completions.create(model="live-vision", messages=[{"role": "user", "content": question}])  # type: ignore[list-item]
+                    answer = seen.choices[0].message.content or ""
+                    print(f"vision: model={seen.model!r} content={answer[:80]!r} usage={seen.usage.model_dump() if seen.usage else None}")
+                    if "red" not in answer.lower() and "红" not in answer:
+                        failures.append("the vision model did not describe the picture it was sent")
             except openai.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} code={error.code!r}: {error.message}")
 

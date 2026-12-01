@@ -730,6 +730,71 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
     assert _run(blocking_references(chat_id)) == []
 
 
+def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        # Registered the way the vision drivers need it: no chat capability at all.
+        vision_id = register_model(db, owner, "Xinference", "qwen-vl", "image2text", "http://vision.internal:9997", "x")
+        speech_id = register_model(db, owner, "Xinference", "whisper", "speech2text", "http://vision.internal:9997", "x")
+        db.commit()
+    upstream = _Upstream()
+    picture = "data:image/png;base64,iVBORw0KGgo="
+    question = [{"role": "user", "content": [{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": picture}}]}]
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        vision = models[vision_id]
+        assert (vision["model_types"], vision["servable_types"], vision["supports_vision"], vision["state"], vision["reason"]) == (["image2text"], ["chat"], True, "callable", None)
+        assert (models[speech_id]["servable_types"], models[speech_id]["supports_vision"], models[speech_id]["reason"]) == ([], False, "endpoint_not_supported")
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "vision", "allow_all_models": True}).json()["data"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key["key"])
+        (listed,) = client.models.list().data
+        assert (listed.id, listed.to_dict()["architecture"]) == ("qwen-vl", {"modality": "text+image->text", "input_modalities": ["text", "image"], "output_modalities": ["text"]})
+
+        completion = client.chat.completions.create(model="qwen-vl", messages=question)  # type: ignore[arg-type]
+        assert completion.choices[0].message.content == "hi"
+        assert upstream.requests[-1] == {"url": "http://vision.internal:9997/v1/chat/completions", "authorization": None, "body": {"model": "qwen-vl", "messages": question}}
+
+        # Anthropic's image block arrives upstream as the same chat-completions image part.
+        source = {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
+        message = anthropic_sdk(gateway, key["key"]).messages.create(
+            model="qwen-vl", max_tokens=32, messages=[{"role": "user", "content": [{"type": "image", "source": source}, {"type": "text", "text": "what is this?"}]}]
+        )
+        assert message.content[0].text == "hi"
+        sent = upstream.requests[-1]["body"]["messages"][-1]["content"]
+        assert [part["type"] for part in sent] == ["image_url", "text"] and sent[0]["image_url"]["url"] == picture
+
+        forwarded = len(upstream.requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            client.embeddings.create(model="qwen-vl", input="x")
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    async def health_round() -> list[HealthResult]:
+        engine = create_async_engine(owned_engine.url)
+        try:
+            store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as probe_client:
+                return await HealthChecker(probe_client, store, Router(), interval_seconds=300.0).run_once()
+        finally:
+            await engine.dispose()
+
+    # The probe of a vision model is the plain chat probe: text only, one token.
+    assert [(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner] == [(vision_id, "healthy")]
+    assert upstream.requests[-1]["url"] == "http://vision.internal:9997/v1/chat/completions"
+    assert upstream.requests[-1]["body"]["max_tokens"] == 1 and isinstance(upstream.requests[-1]["body"]["messages"][0]["content"], str)
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.status_code, row.upstream_model_id, row.error_code) for row in rows] == [
+        ("chat.completions", 200, vision_id, None),
+        ("messages", 200, vision_id, None),
+        ("embeddings", 400, None, "model_endpoint_mismatch"),
+    ]
+
+
 def test_web_key_import(owned_engine: Engine) -> None:
     from api.db.db_models import User
 

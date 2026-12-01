@@ -945,8 +945,9 @@ class ModelGatewayConfig(_Section):
     http_port: int = 9390
     # 调用方访问数据面的地址（含 /v1），显示在管理页面上；留空时由监听地址推导，监听通配地址时由页面按当前主机名补全
     public_base_url: str = ""
-    # 请求体上限（字节）；超过返回 413，不转发
-    max_request_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    # 请求体上限（字节）；超过返回 413，不转发。带图片的请求把图片以 base64 放在请求体里，
+    # 默认值取 Anthropic Messages API 文档记载的 32 MB；请求体整段读入内存，调大前按并发估算占用
+    max_request_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
     connect_timeout_seconds: float = Field(default=10.0, gt=0)
     # 等待上游返回响应头的上限；非流式请求的响应头在生成结束后才到，所以要给足
     first_response_timeout_seconds: float = Field(default=600.0, gt=0)

@@ -9,7 +9,7 @@ URL (for self-hosted servers, versioned by ``ensure_api_version``) and the
 driver change that moves the address shows up there.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -52,17 +52,16 @@ class _AddressRule:
     # A provider-specific mapping of the stored base URL; replaces the two fields above.
     root: Callable[[str], str] | None = None
     # Capabilities whose driver uses this root. A provider whose embedding driver
-    # is registered with another address shape is relayed for chat only.
-    model_types: frozenset[str] = frozenset({"chat", "embedding"})
+    # is registered with another address shape is relayed for chat only, and one
+    # without a vision driver has no ``image2text`` registrations to relay.
+    model_types: frozenset[str] = frozenset({"chat", "image2text", "embedding"})
 
 
-_CHAT = frozenset({"chat"})
-
-
-def _hosted(default_base_url: str, *, embedding: bool = False) -> _AddressRule:
+def _hosted(default_base_url: str, *, embedding: bool = False, vision: bool = False) -> _AddressRule:
     """A hosted OpenAI-protocol provider: its driver uses the stored base URL
     verbatim and falls back to the provider's public root."""
-    return _AddressRule(default_base_url=default_base_url, ensure_version=False, model_types=frozenset({"chat", "embedding"}) if embedding else _CHAT)
+    model_types = {"chat"} | ({"embedding"} if embedding else set()) | ({"image2text"} if vision else set())
+    return _AddressRule(default_base_url=default_base_url, ensure_version=False, model_types=frozenset(model_types))
 
 
 # Providers reachable over the OpenAI ``/v1/...`` protocol. Others are added one
@@ -80,15 +79,16 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     # defaults repeat ``core.llm.FACTORY_DEFAULT_BASE_URL`` and the constructor
     # defaults of the drivers; the contract test compares them one by one.
     # Embeddings are relayed where the embedding driver is ``OpenAIEmbed`` on
-    # the same root.
+    # the same root, vision registrations where the vision driver calls chat
+    # completions on it.
     "DeepSeek": _hosted("https://api.deepseek.com/v1"),
-    "Moonshot": _hosted("https://api.moonshot.cn/v1"),
-    "ZHIPU-AI": _hosted("https://open.bigmodel.cn/api/paas/v4"),
-    "SILICONFLOW": _hosted("https://api.siliconflow.cn/v1"),
-    "StepFun": _hosted("https://api.stepfun.com/v1"),
-    "01.AI": _hosted("https://api.lingyiwanwu.com/v1"),
-    "BaiduYiyan": _hosted("https://qianfan.baidubce.com/v2"),
-    "Tencent Hunyuan": _hosted("https://api.hunyuan.cloud.tencent.com/v1"),
+    "Moonshot": _hosted("https://api.moonshot.cn/v1", vision=True),
+    "ZHIPU-AI": _hosted("https://open.bigmodel.cn/api/paas/v4", vision=True),
+    "SILICONFLOW": _hosted("https://api.siliconflow.cn/v1", vision=True),
+    "StepFun": _hosted("https://api.stepfun.com/v1", vision=True),
+    "01.AI": _hosted("https://api.lingyiwanwu.com/v1", vision=True),
+    "BaiduYiyan": _hosted("https://qianfan.baidubce.com/v2", vision=True),
+    "Tencent Hunyuan": _hosted("https://api.hunyuan.cloud.tencent.com/v1", vision=True),
     "PPIO": _hosted("https://api.ppinfra.com/v3/openai"),
     "NovitaAI": _hosted("https://api.novita.ai/v3/openai"),
     "GiteeAI": _hosted("https://ai.gitee.com/v1"),
@@ -103,17 +103,27 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "Upstage": _hosted("https://api.upstage.ai/v1/solar", embedding=True),
     "Astraflow": _hosted("https://api-us-ca.umodelverse.ai/v1", embedding=True),
     "Astraflow-CN": _hosted("https://api.modelverse.cn/v1", embedding=True),
-    "FuturMix": _hosted("https://futurmix.ai/v1", embedding=True),
+    "FuturMix": _hosted("https://futurmix.ai/v1", embedding=True, vision=True),
 }
 RELAY_FACTORIES: frozenset[str] = frozenset(_RELAY_RULES)
 _ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings"}
-SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(_ENDPOINT_PATHS)
+# The endpoint each registered capability is called on. ``image2text`` is a
+# model that reads images: the vision drivers send it chat completions with
+# image parts, so to the gateway it is a chat model registered under another name.
+_ENDPOINT_OF: dict[str, str] = {"chat": "chat", "image2text": "chat", "embedding": "embedding"}
+SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(_ENDPOINT_OF)
+VISION = "image2text"
 
 
 def relay_types(factory: str) -> frozenset[str]:
     """The capabilities the gateway can relay for a provider; empty when it is not in the rules."""
     rule = _RELAY_RULES.get(factory)
     return rule.model_types & SUPPORTED_MODEL_TYPES if rule is not None else frozenset()
+
+
+def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
+    """The endpoints that serve these capabilities, each once, in the order given."""
+    return tuple(dict.fromkeys(_ENDPOINT_OF[kind] for kind in model_types if kind in _ENDPOINT_OF))
 
 
 # Drivers treat these stored values as "no credential".
@@ -167,15 +177,24 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
     return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=str(config.get("api_key") or ""))
 
 
-async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, model_type: str) -> UpstreamTarget:
-    """Resolve an owner's registered model for one capability, or raise ModelUnavailable."""
-    if model_type not in SUPPORTED_MODEL_TYPES:
-        raise ModelUnavailable("endpoint_not_supported")
-    try:
-        config = await model_provider_service.resolve_config(db, tenant_id, model_id, model_type)
-    except LookupError as error:
-        raise ModelUnavailable("model_not_available") from error
-    return upstream_from_config(config, model_id, model_type)
+async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, endpoint: str) -> UpstreamTarget:
+    """Resolve an owner's registered model for one endpoint, or raise ModelUnavailable.
+
+    The model is read under whichever of its capabilities the endpoint serves,
+    the endpoint's own first, so only a vision-only registration is read twice.
+    """
+    unavailable = ModelUnavailable("endpoint_not_supported")
+    for capability in sorted((kind for kind, served_by in _ENDPOINT_OF.items() if served_by == endpoint), key=lambda kind: kind != endpoint):
+        try:
+            config = await model_provider_service.resolve_config(db, tenant_id, model_id, capability)
+        except LookupError:
+            unavailable = ModelUnavailable("model_not_available")
+            continue
+        try:
+            return upstream_from_config(config, model_id, capability)
+        except ModelUnavailable as error:
+            unavailable = error
+    raise unavailable
 
 
 @dataclass(frozen=True, slots=True)

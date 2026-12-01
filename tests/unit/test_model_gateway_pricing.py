@@ -40,6 +40,24 @@ TABLE = PriceTable(
 )
 
 
+def test_vision_support_is_read_from_the_same_entry_as_the_price():
+    table = PriceTable(
+        {
+            "gpt-4o": {"litellm_provider": "openai", "supports_vision": True},
+            "dashscope/qwen-vl-max": {"litellm_provider": "dashscope", "supports_vision": True},
+            "dashscope/qwen-turbo": {"litellm_provider": "dashscope", "supports_vision": False},
+            "azure/gpt-4o": {"litellm_provider": "azure", "supports_vision": True},
+        }
+    )
+
+    assert table.supports_vision("OpenAI", "GPT-4o") and table.supports_vision("Tongyi-Qianwen", "qwen-vl-max")
+    assert not table.supports_vision("Tongyi-Qianwen", "qwen-turbo")
+    # Another provider's entry, an unlisted model and a self-hosted server say nothing.
+    assert not table.supports_vision("Tongyi-Qianwen", "gpt-4o")
+    assert not table.supports_vision("OpenAI", "gpt-unknown")
+    assert not table.supports_vision("VLLM", "gpt-4o")
+
+
 def test_lookup_goes_by_provider_and_upstream_model_name():
     assert TABLE.lookup("OpenAI", "gpt-4o").base.input == D("0.0000025")
     assert TABLE.lookup("OpenAI", "GPT-4o").max_input_tokens == 128000

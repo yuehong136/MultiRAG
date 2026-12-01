@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
@@ -22,13 +23,24 @@ from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
 from api.model_gateway.relay import REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
 from api.model_gateway.retention import LogCleaner, LogPruner
-from api.model_gateway.store import GatewayStore, SqlGatewayStore
+from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
 from common.app_config import ModelGatewayConfig, get_app_config
 
 logger = logging.getLogger(__name__)
 
 _MAX_UPSTREAM_CONNECTIONS = 1000
 _MAX_KEEPALIVE_CONNECTIONS = 100
+
+
+def _architecture(model: PublicModel) -> dict[str, Any]:
+    """What a model takes and returns, in the shape of OpenRouter's model list.
+
+    OpenAI's model object says nothing about capabilities, so a caller could not
+    tell which models read images; clients that know OpenRouter's field can.
+    """
+    inputs = ["text", "image"] if model.vision else ["text"]
+    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"]
+    return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
 
 def _speaks_anthropic(request: Request) -> bool:
@@ -143,7 +155,7 @@ def create_app(
         if _speaks_anthropic(request):
             # Claude Code and Anthropic's SDKs list models with their own page shape.
             return JSONResponse(content=anthropic.models_page([(model.name, model.created) for model in models]), headers=_request_headers(request))
-        data = [{"id": model.name, "object": "model", "created": model.created, "owned_by": "multirag"} for model in models]
+        data = [{"id": model.name, "object": "model", "created": model.created, "owned_by": "multirag", "architecture": _architecture(model)} for model in models]
         return JSONResponse(content={"object": "list", "data": data}, headers={REQUEST_ID_HEADER: request_id_of(request)})
 
     @app.post("/v1/chat/completions")

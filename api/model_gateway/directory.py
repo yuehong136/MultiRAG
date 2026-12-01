@@ -31,9 +31,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayModelSetting, GatewaySetting
 from api.model_gateway import catalog
-from api.model_gateway.catalog import SUPPORTED_MODEL_TYPES, Connection, RegisteredModel
+from api.model_gateway.catalog import VISION, Connection, RegisteredModel, endpoints_of
 from api.model_gateway.limits import NO_LIMITS, Limits
-from api.model_gateway.pricing import ModelPrice, custom_price
+from api.model_gateway.pricing import ModelPrice, PriceTable, custom_price, default_table
 
 CALLABLE = "callable"
 CLOSED = "closed"
@@ -106,7 +106,7 @@ class DirectoryModel:
     instance_id: str
     instance_name: str
     model_types: tuple[str, ...]
-    # Capabilities the gateway has an endpoint for; empty when none.
+    # The endpoints the gateway serves it on (``chat``, ``embedding``); empty when none.
     servable_types: tuple[str, ...]
     # Why the gateway cannot serve it right now, whatever its switch says.
     reason: str | None
@@ -137,6 +137,11 @@ class DirectoryModel:
         if self.reason is not None:
             return UNAVAILABLE
         return CALLABLE if self.enabled else CLOSED
+
+
+def supports_vision(model: DirectoryModel, table: PriceTable | None = None) -> bool:
+    """Whether the model reads images: registered as a vision model, or listed as one by LiteLLM."""
+    return VISION in model.model_types or (table or default_table()).supports_vision(model.provider, model.model_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +204,7 @@ def build_directory(
     models = []
     for model in registered:
         setting = settings.get(model.model_id)
-        servable = tuple(kind for kind in model.model_types if kind in SUPPORTED_MODEL_TYPES and kind in model.relay_types)
+        servable = endpoints_of(kind for kind in model.model_types if kind in model.relay_types)
         models.append(
             DirectoryModel(
                 model_id=model.model_id,

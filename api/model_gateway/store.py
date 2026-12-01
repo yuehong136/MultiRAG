@@ -19,8 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, Tenant
 from api.model_gateway import errors
-from api.model_gateway.catalog import ModelUnavailable, UpstreamTarget, resolve_upstream
-from api.model_gateway.directory import CALLABLE, load_directory
+from api.model_gateway.catalog import ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
+from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
 from api.model_gateway.limits import NO_LIMITS, Limits, Quota
@@ -55,6 +55,9 @@ class Caller:
 class PublicModel:
     name: str
     created: int
+    # The endpoints it is served on, and whether it reads images.
+    endpoints: tuple[str, ...] = ("chat",)
+    vision: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +265,11 @@ class SqlGatewayStore:
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
         async with self._sessions() as db:
             directory = await load_directory(db, caller.tenant_id)
-        return [PublicModel(name=model.call_name, created=model.created // 1000) for model in directory.models if model.state == CALLABLE and caller.may_use(model.model_id, model.instance_id)]
+        return [
+            PublicModel(name=model.call_name, created=model.created // 1000, endpoints=model.servable_types, vision=supports_vision(model))
+            for model in directory.models
+            if model.state == CALLABLE and caller.may_use(model.model_id, model.instance_id)
+        ]
 
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         async with self._sessions() as db:
@@ -274,7 +281,7 @@ class SqlGatewayStore:
             models = [model for model in models if caller.may_use(model.model_id, model.instance_id)]
             if not models:
                 raise errors.model_not_allowed(name)
-            models = [model for model in models if model_type in model.model_types]
+            models = [model for model in models if model_type in endpoints_of(model.model_types)]
             if not models:
                 raise errors.invalid_request(f"The model '{name}' is not available on this endpoint.", param="model", code="model_endpoint_mismatch")
             deployments = []

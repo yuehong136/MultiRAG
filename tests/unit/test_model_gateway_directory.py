@@ -4,8 +4,9 @@ import pytest
 
 from api.db.db_models import GatewayModelSetting
 from api.model_gateway.catalog import RegisteredModel
-from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory
+from api.model_gateway.directory import CALLABLE, CLOSED, UNAVAILABLE, NameSource, assign_names, build_directory, supports_vision
 from api.model_gateway.limits import Limits
+from api.model_gateway.pricing import PriceTable
 from api.model_gateway.store import Caller
 
 
@@ -118,10 +119,33 @@ def test_models_the_gateway_cannot_serve_say_why_whatever_their_switch(model, re
     assert (entry.state, entry.reason) == (UNAVAILABLE, reason)
 
 
-def test_servable_types_keep_only_capabilities_with_an_endpoint():
-    entry = build_directory([_registered(1, types=("chat", "image2text", "embedding"))], {}, new_models_enabled=True).models[0]
+def test_servable_types_are_the_endpoints_that_serve_the_registered_capabilities():
+    entry = build_directory([_registered(1, types=("image2text", "chat", "embedding", "rerank"))], {}, new_models_enabled=True).models[0]
 
     assert entry.servable_types == ("chat", "embedding")
+
+
+def test_a_vision_only_registration_is_a_callable_chat_model():
+    vision, speech = build_directory([_registered(1, "qwen-vl", types=("image2text",)), _registered(2, "paraformer", types=("speech2text",))], {}, new_models_enabled=True).models
+
+    assert (vision.servable_types, vision.reason, vision.state) == (("chat",), None, CALLABLE)
+    assert (speech.servable_types, speech.reason) == ((), "endpoint_not_supported")
+
+
+def test_a_model_reads_images_when_registered_so_or_listed_so_by_litellm():
+    table = PriceTable({"gpt-4o": {"litellm_provider": "openai", "supports_vision": True}, "gpt-3.5-turbo": {"litellm_provider": "openai"}})
+    registered, listed, plain, self_hosted = build_directory(
+        [
+            _registered(1, "qwen-vl", types=("image2text", "chat")),
+            _registered(2, "gpt-4o", provider="OpenAI"),
+            _registered(3, "gpt-3.5-turbo", provider="OpenAI"),
+            _registered(4, "gpt-4o", provider="VLLM"),
+        ],
+        {},
+        new_models_enabled=True,
+    ).models
+
+    assert [supports_vision(model, table) for model in (registered, listed, plain, self_hosted)] == [True, True, False, False]
 
 
 def test_lookup_answers_every_name_and_marks_shared_names():
