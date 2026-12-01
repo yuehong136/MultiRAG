@@ -2204,3 +2204,80 @@ def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api:
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (5, tokens, 5, tokens)
         assert task_row.progress == 1
     evidence(env, "embedding-batches", {"path": path, "calls": calls, "tokens": tokens, "readback": rows})
+
+
+def test_pdf_provider_windows_index_once_with_original_page_positions(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    import numpy as np
+    from pypdf import PdfReader
+
+    from api.db.joint_services import tenant_model_service
+    from core.app import naive
+    from core.svr import task_executor as worker
+    from deepdoc.parser import opendataloader_parser
+    from tests.pdf_bbox_support import make_pdf
+
+    env = ingest_api
+    doc_id = env["b"]
+    binary = make_pdf(5)
+    env["storage_adapter"].put(env["kb"], "b.txt", binary)
+    with Session(env["engine"]) as db:
+        doc = db.get(Document, doc_id)
+        assert doc is not None
+        doc.type, doc.name, doc.size = "pdf", "b.pdf", len(binary)
+        doc.parser_config = {**doc.parser_config, "layout_recognize": "OpenDataLoader", "task_page_size": 2, "chunk_token_num": 0}
+        db.commit()
+
+    class Encoder:
+        max_length = 128
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            return np.full((len(texts), 768), 0.2, dtype=np.float32), len(texts)
+
+    submitted: list[list[str]] = []
+
+    def parse(**kwargs: Any) -> Any:
+        with PdfReader(BytesIO(kwargs["files"]["file"][1])) as reader:
+            pages = [page.extract_text().splitlines()[0] for page in reader.pages]
+        submitted.append(pages)
+        blocks = [
+            {"type": "paragraph", "content": f"{text} contains indexed source text for the selected original page.", "page_number": i, "bounding_box": [30, 40, 80, 60]}
+            for i, text in enumerate(pages, 1)
+        ]
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"json_doc": {"children": blocks}})
+
+    parser = opendataloader_parser.OpenDataLoaderParser()
+    parser.api_url = "http://opendataloader.invalid"
+    monkeypatch.setattr(opendataloader_parser, "requests", SimpleNamespace(post=parse))
+    monkeypatch.setattr(tenant_model_service, "get_ocr_model_reference", lambda *_args: "controlled-odl")
+    monkeypatch.setattr(naive, "get_model_config_by_type_and_name", lambda *_args: {})
+    monkeypatch.setattr(naive, "LLMBundle", lambda *_args, **_kwargs: SimpleNamespace(mdl=parser))
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *_args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *_args, **_kwargs: Encoder())
+
+    response = post(env, [doc_id])
+    assert response["code"] == 0, response
+    scheduled = sorted(tasks(env, doc_id), key=lambda task: task["from_page"])
+    assert [(task["from_page"], task["to_page"]) for task in scheduled] == [(0, 2), (2, 4), (4, 5)]
+    assert REDIS_CONN.REDIS.xlen(env["queue"]) == len(scheduled)
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    for entry in scheduled:
+        with Session(env["engine"]) as db:
+            task = TaskService.get_task(db, entry["id"])
+            assert task is not None
+            asyncio.run(worker.do_handle_task(db, task))
+
+    assert submitted == [["PAGE1", "PAGE2"], ["PAGE3", "PAGE4"], ["PAGE5"]]
+    indexed = sorted(index_snapshot(env), key=lambda row: row["page_num_int"])
+    assert [row["page_num_int"] for row in indexed] == [[1], [2], [3], [4], [5]]
+    assert [row["content_with_weight"].split()[0] for row in indexed] == [f"PAGE{i}" for i in range(1, 6)]
+    objects = object_snapshot(env)
+    assert objects[f"{env['kb']}/b.txt"] == binary
+    assert all(row["img_id"] and row["img_id"].replace("-", "/", 1) in objects for row in indexed)
+    with Session(env["engine"]) as db:
+        DocumentService.update_progress_immediately(db, [{"id": doc_id}])
+    with env["engine"].connect() as reader:
+        assert reader.execute(sa.select(Document.chunk_num, Document.progress).where(Document.id == doc_id)).one() == (5, 1)
+        assert reader.scalars(sa.select(Task.progress).where(Task.doc_id == doc_id)).all() == [1, 1, 1]
+    evidence(env, "pdf-page-windows", {"ranges": submitted, "page_numbers": [row["page_num_int"] for row in indexed], "images": [row["img_id"] for row in indexed]})

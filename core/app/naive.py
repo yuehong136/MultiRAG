@@ -986,7 +986,8 @@ def chunk(
             return []
 
         if name != "mineru" and (table_context_size or image_context_size):
-            tables = append_context2table_image4pdf(sections, tables, image_context_size)
+            section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr"} else 0
+            tables = append_context2table_image4pdf(sections, tables, image_context_size, section_page_offset=section_page_offset)
 
         if name in ["tcadp", "docling", "mineru", "paddleocr", "opendataloader"]:
             if int(parser_config.get("chunk_token_num", 0)) <= 0:

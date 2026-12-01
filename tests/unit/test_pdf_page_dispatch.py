@@ -147,3 +147,15 @@ def test_mineru_one_upload_preserves_body_and_selected_tables(monkeypatch: pytes
         assert "First cell contains original source text\tSecond cell" in table["content_with_weight"] and not table.get("doc_type_kwd")
     else:
         assert table["content_with_weight"] == table_html and table["doc_type_kwd"] == "table"
+
+
+def test_pdf_media_context_uses_the_same_original_page_as_the_table() -> None:
+    from core.nlp import append_context2table_image4pdf
+
+    sections = [("Context from this page.", "@@1\t0.0\t20.0\t5.0\t8.0##")]
+    positions = [(4, 0, 20, 30, 40)]
+    tables = [((None, "Positioned table"), positions), ((None, "Unpositioned table"), [])]
+    result = append_context2table_image4pdf(sections, tables, 10, section_page_offset=4)
+
+    assert result[0] == ((None, "Context from this page.Positioned table"), positions)
+    assert result[1] == tables[1]

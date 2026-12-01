@@ -637,6 +637,11 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         # traceback.print_exc()
         raise
 
+    def parse_progress(prog: float | int | None = None, msg: str = "Processing...") -> None:
+        # Parsers can report 100% for their own stage. The task must remain
+        # writable while storing previews and indexing the resulting chunks.
+        progress_callback(prog=min(prog, 0.7) if prog is not None else None, msg=msg)
+
     try:
         async with chunk_limiter:
             cks = await thread_pool_exec(
@@ -646,7 +651,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 from_page=task["from_page"],
                 to_page=task["to_page"],
                 lang=task_language,
-                callback=progress_callback,
+                callback=parse_progress,
                 kb_id=task["kb_id"],
                 parser_config=merge_table_parser_config_from_kb(task),
                 tenant_id=task["tenant_id"],
