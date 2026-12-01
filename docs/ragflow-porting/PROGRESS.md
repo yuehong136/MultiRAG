@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-01 · fcebcebe 后二十项本地验收
+
+逐项主干可达提交、实际 Go/Python/Web 组合、固定 Web pin 和保留的验证边界见
+[fcebcebe 后二十项本地验收](batch-after-fcebcebe.md)。本批本地连续验收及派发末项为
+`0c92a38055b8256cb0bc56544c4d442fe9b8067f`。未 push、未部署，远程 `ci-required` 待运行。
+
 ## 2026-10-30 · after-10bbe6b5-20 本地验收索引
 
 连续 20 项、128 条逐提交路径的处置、质量比较、实际 main/master 接受、固定 Web 消费者
