@@ -2148,6 +2148,7 @@ def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api:
     calls: list[list[str]] = []
     contents = [str(i) for i in range(5)]
     normalized = contents.copy()
+    toc_payload = json.dumps([{"title": "目录", "ids": ["body-chunk"]}], ensure_ascii=False)
     if path == "classic_blank":
         contents = ["0", "<table><tr><td></td></tr></table>", "\u00a0\u2003\u3000", " \t\n", "4"]
         normalized = ["0", "None", "None", "None", "4"]
@@ -2164,7 +2165,10 @@ def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api:
         return [source(env, doc_id, text=text) for text in contents]
 
     async def pipeline_output(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"chunks": [{"text": str(i)} for i in range(5)], "embedding_token_consumption": 7}
+        chunks = [{"text": text} for text in contents]
+        chunks[0]["id"] = "body-chunk"
+        chunks[-1].update(toc=toc_payload, content_with_weight=toc_payload, toc_kwd="toc", available_int=0)
+        return {"chunks": chunks, "embedding_token_consumption": 7}
 
     monkeypatch.setattr(worker.settings, "EMBEDDING_BATCH_SIZE", 2)
     monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
@@ -2179,7 +2183,11 @@ def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api:
         asyncio.run(worker.do_handle_task(db, task))
     rows = sorted(index_snapshot(env), key=lambda row: row["chunk_order_int"])
     assert len(rows) == 5
-    assert [row["content_with_weight"] for row in rows] == contents
+    assert [row["content_with_weight"] for row in rows] == (contents[:-1] + [toc_payload] if path == "dataflow" else contents)
+    if path == "dataflow":
+        assert rows[-1]["available_int"] == 0
+        assert "toc" not in rows[-1]
+        assert json.loads(rows[-1]["content_with_weight"])[0]["ids"] == [rows[0]["id"]]
     for i, row in enumerate(rows):
         content_vector = float(normalized[i]) if normalized[i].isdigit() else 10.0
         expected = i if path == "dataflow" else 2.5 + 0.75 * content_vector

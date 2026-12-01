@@ -128,7 +128,7 @@ def doc_store_exists(collection_name: str, kb_id: str = "") -> bool:
     return bool(settings.docStoreConn.index_exist(collection_name, kb_id))
 
 
-def _normalize_pipeline_output_chunks(output: dict) -> tuple[list[dict], int]:
+def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     embedding_token_consumption = output.get("embedding_token_consumption", 0)
 
     if "chunks" in output:
@@ -146,7 +146,12 @@ def _normalize_pipeline_output_chunks(output: dict) -> tuple[list[dict], int]:
 
     if not chunks or not isinstance(chunks, list):
         return [], embedding_token_consumption
-    return copy.deepcopy(chunks), embedding_token_consumption
+    normalized = copy.deepcopy(chunks)
+    for chunk in normalized:
+        if isinstance(chunk, dict) and chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
+            # The extractor exposes `toc` to pipeline consumers. Indexes use `content_with_weight`.
+            chunk.pop("toc", None)
+    return normalized, embedding_token_consumption
 
 
 FACTORY = {

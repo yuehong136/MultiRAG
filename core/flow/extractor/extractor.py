@@ -16,6 +16,7 @@ import json
 import logging
 import random
 from copy import deepcopy
+from typing import Any
 
 import xxhash
 
@@ -37,7 +38,7 @@ class ExtractorParam(ProcessParamBase, LLMParam):
 class Extractor(ProcessBase, LLM):
     component_name = "Extractor"
 
-    async def _build_TOC(self, docs):
+    async def _build_TOC(self, docs: list[dict[str, Any]]) -> dict[str, Any] | None:
         self.callback(0.2, message="Start to generate table of content ...")
         docs = sorted(
             docs,
@@ -65,7 +66,7 @@ class Extractor(ProcessBase, LLM):
         if toc:
             d = deepcopy(docs[-1])
             d["doc_id"] = self._canvas._doc_id
-            d["content_with_weight"] = json.dumps(toc, ensure_ascii=False)
+            d["toc"] = d["content_with_weight"] = json.dumps(toc, ensure_ascii=False)
             d["toc_kwd"] = "toc"
             d["available_int"] = 0
             d["page_num_int"] = [100000000]
@@ -73,7 +74,7 @@ class Extractor(ProcessBase, LLM):
             return d
         return None
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         self.set_output("output_format", "chunks")
         self.callback(random.randint(1, 5) / 100.0, "Start to generate.")
         inputs = self.get_input_elements()
@@ -92,7 +93,8 @@ class Extractor(ProcessBase, LLM):
                     ck["doc_id"] = self._canvas._doc_id
                     ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()
                 toc = await self._build_TOC(chunks)
-                chunks.append(toc)
+                if toc is not None:
+                    chunks.append(toc)
                 self.set_output("chunks", chunks)
                 return
 
