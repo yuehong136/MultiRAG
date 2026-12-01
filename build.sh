@@ -16,6 +16,7 @@ CPP_DIR="$PROJECT_ROOT/internal/cpp"
 BUILD_DIR="$CPP_DIR/cmake-build-release"
 MultiRAG_SERVER_BINARY="$PROJECT_ROOT/bin/server_main"
 ADMIN_SERVER_BINARY="$PROJECT_ROOT/bin/admin_server"
+INGESTOR_BINARY="$PROJECT_ROOT/bin/ingestor"
 MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag_cli"
 
 echo -e "${GREEN}=== MultiRAG Go Server Build Script ===${NC}"
@@ -140,9 +141,10 @@ build_go() {
     fi
     
     mkdir -p "$PROJECT_ROOT/bin"
-    echo "Building Go binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, and $MULTIRAG_CLI_BINARY"
+    echo "Building Go binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, and $MULTIRAG_CLI_BINARY"
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
+    GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag_cli.go
 
     if [ ! -f "$MultiRAG_SERVER_BINARY" ]; then
@@ -155,6 +157,11 @@ build_go() {
         exit 1
     fi
 
+    if [ ! -x "$INGESTOR_BINARY" ]; then
+        echo -e "${RED}Error: Failed to build ingestor binary${NC}"
+        exit 1
+    fi
+
     if [ ! -f "$MULTIRAG_CLI_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG CLI binary${NC}"
         exit 1
@@ -162,6 +169,7 @@ build_go() {
 
     echo -e "${GREEN}✓ Go server_main built successfully: $MultiRAG_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go admin_server built successfully: $ADMIN_SERVER_BINARY${NC}"
+    echo -e "${GREEN}✓ Go ingestor built successfully: $INGESTOR_BINARY${NC}"
     echo -e "${GREEN}✓ Go multirag_cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
 }
 
@@ -172,6 +180,7 @@ clean() {
     rm -rf "$BUILD_DIR"
     rm -f "$MultiRAG_SERVER_BINARY"
     rm -f "$ADMIN_SERVER_BINARY"
+    rm -f "$INGESTOR_BINARY"
     rm -f "$MULTIRAG_CLI_BINARY"
 
     echo -e "${GREEN}✓ Build artifacts cleaned${NC}"
@@ -179,38 +188,41 @@ clean() {
 
 # Run the server
 run() {
-    if [ ! -x "$ADMIN_SERVER_BINARY" ] || [ ! -x "$MultiRAG_SERVER_BINARY" ]; then
-        echo -e "${RED}Error: Binary not found. Build first with --all or --go${NC}"
-        exit 1
-    fi
+    local binary pid status=0
+    local -a pids=()
+    for binary in "$ADMIN_SERVER_BINARY" "$MultiRAG_SERVER_BINARY" "$INGESTOR_BINARY"; do
+        if [ ! -x "$binary" ]; then
+            echo -e "${RED}Error: $binary not found or executable. Build first with --all or --go${NC}"
+            return 1
+        fi
+    done
 
     cd "$PROJECT_ROOT"
-    local admin_pid api_pid ended status=0
     cleanup_servers() {
-        kill "$admin_pid" "$api_pid" 2>/dev/null || true
-        wait "$admin_pid" 2>/dev/null || true
-        wait "$api_pid" 2>/dev/null || true
+        if (( ${#pids[@]} > 0 )); then
+            kill "${pids[@]}" 2>/dev/null || true
+            wait "${pids[@]}" 2>/dev/null || true
+        fi
     }
-    print_section "Starting ADMIN server"
-    "$ADMIN_SERVER_BINARY" &
-    admin_pid=$!
-    print_section "Starting server"
-    "$MultiRAG_SERVER_BINARY" &
-    api_pid=$!
     trap cleanup_servers EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    while kill -0 "$admin_pid" 2>/dev/null && kill -0 "$api_pid" 2>/dev/null; do
+    for binary in "$ADMIN_SERVER_BINARY" "$INGESTOR_BINARY" "$MultiRAG_SERVER_BINARY"; do
+        print_section "Starting $(basename "$binary")"
+        "$binary" &
+        pids+=("$!")
+    done
+    while true; do
+        for pid in "${pids[@]}"; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                wait "$pid" || status=$?
+                cleanup_servers
+                trap - EXIT INT TERM
+                return "$status"
+            fi
+        done
         sleep 0.1
     done
-    ended="$api_pid"
-    if ! kill -0 "$admin_pid" 2>/dev/null; then
-        ended="$admin_pid"
-    fi
-    wait "$ended" || status=$?
-    cleanup_servers
-    trap - EXIT INT TERM
-    return "$status"
 }
 
 # Show help
@@ -280,7 +292,7 @@ main() {
             build_cpp
             build_go
             echo -e "\n${GREEN}=== Build completed successfully! ===${NC}"
-            echo "Binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $MULTIRAG_CLI_BINARY"
+            echo "Binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, $MULTIRAG_CLI_BINARY"
             ;;
         *)
             echo -e "${RED}Unknown option: $1${NC}"

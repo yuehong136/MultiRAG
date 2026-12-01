@@ -38,6 +38,9 @@ func printHelp() {
 	fmt.Fprintf(os.Stderr, "MultiRAG Server - Enterprise-grade RAG engine based on deep document understanding\n\n")
 	fmt.Fprintf(os.Stderr, "Options:\n")
 	fmt.Fprintf(os.Stderr, "  -p, --port int\tServer port (overrides config file)\n")
+	fmt.Fprintln(os.Stderr, "  --config string  Path to configuration file")
+	fmt.Fprintln(os.Stderr, "  -v, --version    Print version information and exit")
+	fmt.Fprintln(os.Stderr, "  --debug          Enable debug-level logging")
 	fmt.Fprintf(os.Stderr, "  -h, --help   \tShow this help message and exit\n")
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
 	fmt.Fprintf(os.Stderr, "  %s           # Start server with config file port\n", os.Args[0])
@@ -50,11 +53,22 @@ func main() {
 	var portFlag int
 	flag.IntVar(&portFlag, "port", 0, "Server port (overrides config file)")
 	flag.IntVar(&portFlag, "p", 0, "Server port (shorthand, overrides config file)")
+	var debugFlag bool
+	flag.BoolVar(&debugFlag, "debug", false, "Enable debug-level logging")
+	var versionFlag bool
+	flag.BoolVar(&versionFlag, "version", false, "Print version information and exit")
+	flag.BoolVar(&versionFlag, "v", false, "Print version information and exit")
+
+	configPath := flag.String("config", "", "Path to configuration file")
 
 	// Custom help message
 	flag.Usage = printHelp
 
 	flag.Parse()
+	if versionFlag {
+		fmt.Printf("MultiRAG version: %s\n", utility.GetMultiRAGVersion())
+		return
+	}
 
 	// Initialize logger with default level
 	if err := common.Init("info"); err != nil {
@@ -65,7 +79,7 @@ func main() {
 	server.SetLogger(common.Logger)
 
 	// Initialize configuration
-	if err := server.Init(""); err != nil {
+	if err := server.Init(*configPath); err != nil {
 		common.Fatal("Failed to initialize config", zap.Error(err))
 	}
 
@@ -78,6 +92,10 @@ func main() {
 
 	if config.Server.Port == 0 {
 		common.Fatal("Server port is not configured. Please specify via --port flag or config file.")
+	}
+
+	if debugFlag {
+		config.Log.Level = "debug"
 	}
 
 	// Update the shared level without replacing captured loggers

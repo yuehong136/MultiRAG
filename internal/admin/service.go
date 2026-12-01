@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1698,10 +1699,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 // InitDefaultAdmin initialize default admin user
 // This matches Python's init_default_admin behavior
 func (s *Service) InitDefaultAdmin() error {
-	// Default superuser settings (matching Python's DEFAULT_SUPERUSER_* defaults)
-	defaultNickname := "admin"
-	defaultEmail := "admin@multirag.com"
-	defaultPassword := "admin"
+	cfg := server.GetConfig().DefaultSuperUser
 
 	// Query superusers
 	var users []*entity.User
@@ -1717,15 +1715,15 @@ func (s *Service) InitDefaultAdmin() error {
 		loginChannel := "password"
 		isSuperuser := true
 
-		hashedPassword, err := common.HashPassword(defaultPassword)
+		hashedPassword, err := common.HashPassword(cfg.Password)
 		if err != nil {
 			return fmt.Errorf("failed to hash password: %w", err)
 		}
 
 		user := &entity.User{
 			ID:              userID,
-			Email:           defaultEmail,
-			Nickname:        defaultNickname,
+			Email:           cfg.Email,
+			Nickname:        cfg.Nickname,
 			Password:        &hashedPassword,
 			AccessToken:     &accessToken,
 			Status:          &status,
@@ -1736,34 +1734,39 @@ func (s *Service) InitDefaultAdmin() error {
 			IsSuperuser:     &isSuperuser,
 		}
 
-		if err := dao.DB.Create(user).Error; err != nil {
-			return fmt.Errorf("can't init admin: %w", err)
+		if err := dao.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(user).Error; err != nil {
+				return fmt.Errorf("can't init admin: %w", err)
+			}
+			return s.addTenantForAdmin(tx, userID, cfg.Nickname)
+		}); err != nil {
+			return err
 		}
 
-		if err := s.addTenantForAdmin(userID, defaultNickname); err != nil {
-			return fmt.Errorf("failed to add tenant for admin: %w", err)
-		}
-
+		common.Info("Init default super user successfully")
 		return nil
 	}
 
-	for _, user := range users {
-		if !user.IsActive {
-			return fmt.Errorf("no active admin. Please update 'is_active' in db manually")
-		}
+	hasActiveAdmin := slices.ContainsFunc(users, func(user *entity.User) bool { return user.IsActive })
+	if !hasActiveAdmin {
+		return fmt.Errorf("no active admin. Please update 'is_active' in db manually")
 	}
 
 	for _, user := range users {
-		if user.Email == defaultEmail {
+		if user.Email == cfg.Email {
 			// Check if tenant exists
 			var count int64
-			dao.DB.Model(&entity.UserTenant{}).Where("user_id = ? AND status = ?", user.ID, "1").Count(&count)
+			if err := dao.DB.Model(&entity.Tenant{}).Where("id = ?", user.ID).Count(&count).Error; err != nil {
+				return err
+			}
 			if count == 0 {
-				nickname := defaultNickname
+				nickname := cfg.Nickname
 				if user.Nickname != "" {
 					nickname = user.Nickname
 				}
-				if err := s.addTenantForAdmin(user.ID, nickname); err != nil {
+				if err := dao.DB.Transaction(func(tx *gorm.DB) error {
+					return s.addTenantForAdmin(tx, user.ID, nickname)
+				}); err != nil {
 					return err
 				}
 			}
@@ -1771,11 +1774,12 @@ func (s *Service) InitDefaultAdmin() error {
 		}
 	}
 
+	common.Info("Init default super user successfully")
 	return nil
 }
 
 // addTenantForAdmin add tenant for admin user
-func (s *Service) addTenantForAdmin(userID, nickname string) error {
+func (s *Service) addTenantForAdmin(tx *gorm.DB, userID, nickname string) error {
 	status := "1"
 	role := "owner"
 	tenantName := nickname + "'s Kingdom"
@@ -1785,7 +1789,7 @@ func (s *Service) addTenantForAdmin(userID, nickname string) error {
 		Name: &tenantName,
 	}
 
-	if err := dao.DB.Create(tenant).Error; err != nil {
+	if err := tx.Create(tenant).Error; err != nil {
 		return err
 	}
 
@@ -1797,5 +1801,5 @@ func (s *Service) addTenantForAdmin(userID, nickname string) error {
 		Status:    &status,
 	}
 
-	return dao.DB.Create(userTenant).Error
+	return tx.Create(userTenant).Error
 }

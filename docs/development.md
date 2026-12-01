@@ -125,7 +125,7 @@ prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_o
 | `bin/ingestor` | [`cmd/ingestor.go`](../cmd/ingestor.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
 
 `cmd/` 下有多个 `main`，应逐文件构建，不能用 `go build ./cmd` 合并编译。
-`--go` 构建 API、管理服务和 CLI，对每个产物检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
+`--go` 构建 API、管理服务、ingestor 和 CLI，对每个产物检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
 直接构建到自有临时目录时，使用同一组入口：
 
 ```bash
@@ -140,7 +140,7 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 在含有 `./resource` 词典的目录下运行该程序。本地验证可使用独立工作目录中的词典副本，
 程序会在缺少 trie 缓存时生成缓存。
 
-`./build.sh --clean` 删除当前 checkout 的三个 binary 和 native 构建目录。
+`./build.sh --clean` 删除当前 checkout 的四个 binary 和 native 构建目录。
 仅在确认它们属于本任务时执行，避免清理共享工作目录中的他人产物。
 
 `./build.sh --run` 构建后从 `bin/` 同时启动 API 与管理服务；任一进程退出时，
