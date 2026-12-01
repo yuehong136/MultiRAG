@@ -479,7 +479,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	}
 
 	var password, session string
-	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !users.VerifyPassword(password, "new plain password") || session != p+"session" {
+	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !common.VerifyPassword("new plain password", password) || session != p+"session" {
 		t.Fatal("reset SQL/session readback")
 	}
 	if status, _ := doES(t.Context(), "DELETE", "/"+index, nil); status != 200 {

@@ -133,7 +133,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	}
 	users := service.NewUserService()
 	active, inactive := "1", "0"
-	hash, err := users.HashPassword("old-password")
+	hash, err := common.HashPassword("old-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	run("password-malformed", "owner", "PATCH", settings, `{"password":"invalid"}`, false, nil)
 	run("password-success", "owner", "PATCH", settings, `{"password":"`+encrypt("old-password")+`","new_password":"`+encrypt("new-password")+`"}`, true, func(_ map[string]any) {
 		var stored string
-		if err := readback.QueryRow("SELECT password FROM t_ai_users WHERE id='owner'").Scan(&stored); err != nil || !users.VerifyPassword(stored, "new-password") {
+		if err := readback.QueryRow("SELECT password FROM t_ai_users WHERE id='owner'").Scan(&stored); err != nil || !common.VerifyPassword("new-password", stored) {
 			t.Fatal("password readback", err)
 		}
 	})
