@@ -205,8 +205,8 @@ run() {
         fi
     }
     trap cleanup_servers EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'cleanup_servers; trap - EXIT; exit 130' INT
+    trap 'cleanup_servers; trap - EXIT; exit 143' TERM
     for binary in "$ADMIN_SERVER_BINARY" "$INGESTOR_BINARY" "$MultiRAG_SERVER_BINARY"; do
         print_section "Starting $(basename "$binary")"
         "$binary" &
