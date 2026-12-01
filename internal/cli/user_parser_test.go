@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -41,5 +42,33 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 		if _, err := NewParser("ADD MODEL 'a' TO PROVIDER 'vllm' INSTANCE 'test' WITH " + options + ";").Parse(false); err == nil {
 			t.Fatalf("accepted invalid options %q", options)
 		}
+	}
+}
+
+func TestParseAddModelOptionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		names   string
+		options string
+		want    string
+	}{
+		{"first second", "CHAT, CHAT TOKEN 0 TOKENS 5;", "duplicate token limit for model second"},
+		{"first second", "CHAT THINK, CHAT THINK THINK;", "duplicate THINK for model second"},
+		{"first second", "CHAT, VISION CHAT VISION;", "duplicate model capability image2text for model second"},
+		{"first second", "CHAT, TOKENS 0;", "model type required for second"},
+		{"first second", "CHAT, ;", "model type required for second"},
+		{"first second", "CHAT;", "model config count must match model name count"},
+		{"first", "CHAT, CHAT;", "too many model configs"},
+		{"first", "CHAT", "expected semicolon"},
+		{"first", "CHAT; CHAT", "unexpected trailing model option"},
+		{"first first", "CHAT, CHAT;", "duplicate model name: first"},
+		{" ", "CHAT;", "between 1 and 100 model names required"},
+	} {
+		t.Run(tc.names+" "+tc.options, func(t *testing.T) {
+			input := fmt.Sprintf("ADD MODEL '%s' TO PROVIDER 'vllm' INSTANCE 'test' WITH %s", tc.names, tc.options)
+			cmd, err := NewParser(input).Parse(false)
+			if err == nil || cmd != nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parsed %v with error %v, want %q", cmd, err, tc.want)
+			}
+		})
 	}
 }

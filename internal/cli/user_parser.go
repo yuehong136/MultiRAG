@@ -1743,11 +1743,11 @@ type customModelDeclaration struct {
 // parseAddModel parses a custom model declaration using the established capability names.
 func (p *Parser) parseAddModel() (*Command, error) {
 	p.nextToken()
-	name, err := p.parseQuotedString()
+	rawModelNames, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
-	names, err := parseModelNames(name)
+	modelNames, err := parseModelNames(rawModelNames)
 	if err != nil {
 		return nil, err
 	}
@@ -1760,7 +1760,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 		return nil, fmt.Errorf("expected PROVIDER")
 	}
 	p.nextToken()
-	provider, err := p.parseQuotedString()
+	providerName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
@@ -1769,7 +1769,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 		return nil, fmt.Errorf("expected INSTANCE")
 	}
 	p.nextToken()
-	instance, err := p.parseQuotedString()
+	instanceName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
@@ -1779,9 +1779,9 @@ func (p *Parser) parseAddModel() (*Command, error) {
 	}
 	p.nextToken()
 	cmd := NewCommand("add_custom_model")
-	cmd.Params["provider_name"], cmd.Params["instance_name"] = provider, instance
-	models := make([]customModelDeclaration, 0, len(names))
-	for _, modelName := range names {
+	cmd.Params["provider_name"], cmd.Params["instance_name"] = providerName, instanceName
+	models := make([]customModelDeclaration, 0, len(modelNames))
+	for modelIndex, currentModelName := range modelNames {
 		var types []string
 		tokens := 0
 		tokenLimitSet := false
@@ -1827,7 +1827,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 				selected = "doc_parse"
 			case TokenToken, TokenTokens:
 				if tokenLimitSet {
-					return nil, fmt.Errorf("duplicate token limit")
+					return nil, fmt.Errorf("duplicate token limit for model %s", currentModelName)
 				}
 				p.nextToken()
 				value, err := p.parseNumber()
@@ -1838,7 +1838,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 				tokenLimitSet = true
 			case TokenThink:
 				if thinking {
-					return nil, fmt.Errorf("duplicate THINK")
+					return nil, fmt.Errorf("duplicate THINK for model %s", currentModelName)
 				}
 				thinking = true
 			default:
@@ -1846,19 +1846,19 @@ func (p *Parser) parseAddModel() (*Command, error) {
 			}
 			if selected != "" {
 				if slices.Contains(types, selected) {
-					return nil, fmt.Errorf("duplicate model capability")
+					return nil, fmt.Errorf("duplicate model capability %s for model %s", selected, currentModelName)
 				}
 				types = append(types, selected)
 			}
 			p.nextToken()
 		}
 		if len(types) == 0 {
-			return nil, fmt.Errorf("model type required for %s", modelName)
+			return nil, fmt.Errorf("model type required for %s", currentModelName)
 		}
 		if thinking && !slices.Contains(types, "chat") && !slices.Contains(types, "image2text") {
 			return nil, fmt.Errorf("THINK requires chat or vision")
 		}
-		model := customModelDeclaration{Name: modelName, Types: types, MaxTokens: tokens, MaxDimension: maxDimension, Dimensions: dimensions}
+		model := customModelDeclaration{Name: currentModelName, Types: types, MaxTokens: tokens, MaxDimension: maxDimension, Dimensions: dimensions}
 		if thinking {
 			value := true
 			model.Thinking = &value
@@ -1867,12 +1867,12 @@ func (p *Parser) parseAddModel() (*Command, error) {
 		if p.curToken.Type != TokenComma {
 			break
 		}
-		if len(models) == len(names) {
+		if modelIndex == len(modelNames)-1 {
 			return nil, fmt.Errorf("too many model configs")
 		}
 		p.nextToken()
 	}
-	if len(models) != len(names) || p.curToken.Type == TokenComma {
+	if len(models) != len(modelNames) {
 		return nil, fmt.Errorf("model config count must match model name count")
 	}
 	if p.curToken.Type != TokenSemicolon {
