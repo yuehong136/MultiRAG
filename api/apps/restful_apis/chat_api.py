@@ -20,7 +20,7 @@ from typing import Any, Self
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
@@ -134,7 +134,15 @@ class SessionCompletionRequest(GenerationParameters):
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
     stream: StrictBool = True
+    legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
+
+    @field_validator("legacy", mode="before")
+    @classmethod
+    def parse_legacy_flag(cls, value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
 
     @model_validator(mode="after")
     def validate_completion(self) -> Self:
@@ -1320,6 +1328,7 @@ async def session_completion(
     req.pop("user_id", None)
     chat_model_id = req.pop("llm_id", "")
     stream_mode = req.pop("stream", True)
+    legacy = req.pop("legacy", False)
 
     chat_model_config = pop_generation_config(req)
 
@@ -1402,13 +1411,42 @@ async def session_completion(
 
         async def stream_response() -> AsyncIterator[str]:
             answered = False
+            answer_parts: list[str] = []
+            final_answer: dict[str, Any] | None = None
             try:
                 async with aclosing(async_chat(dialog, messages, db, True, **req)) as answers:
                     async for ans in answers:
-                        answered = answered or (isinstance(ans.get("answer"), str) and not ans.get("start_to_think") and not ans.get("end_to_think"))
-                        yield "data:" + json.dumps(sanitize_chat_json({"code": 0, "message": "", "data": _format_answer(ans)}), ensure_ascii=False, allow_nan=False) + "\n\n"
+                        answer = ans.get("answer")
+                        starts_thinking = ans.get("start_to_think")
+                        ends_thinking = ans.get("end_to_think")
+                        answered = answered or (isinstance(answer, str) and not starts_thinking and not ends_thinking)
+                        chunk = _format_answer(ans)
+                        if ans.get("final"):
+                            if legacy:
+                                final_answer = chunk
+                                continue
+                            # The final text may add citations or replace the streamed text.
+                            # Persist the original final answer and omit its wire text only if already sent.
+                            if answer and answer == "".join(answer_parts):
+                                chunk = {**chunk, "answer": ""}
+                        else:
+                            text = "<think>" if starts_thinking else "</think>" if ends_thinking else answer
+                            if text:
+                                answer_parts.append(text)
+                            if legacy:
+                                if not text:
+                                    continue
+                                chunk = {**chunk, "answer": "".join(answer_parts)}
+                                chunk.pop("start_to_think", None)
+                                chunk.pop("end_to_think", None)
+                        yield "data:" + json.dumps(sanitize_chat_json({"code": 0, "message": "", "data": chunk}), ensure_ascii=False, allow_nan=False) + "\n\n"
                 if not answered:
                     raise RuntimeError("Chat completion returned no answer.")
+                if final_answer is not None:
+                    final_chunk = {**final_answer, "answer": final_answer.get("answer") or "".join(answer_parts)}
+                    final_chunk.pop("start_to_think", None)
+                    final_chunk.pop("end_to_think", None)
+                    yield "data:" + json.dumps(sanitize_chat_json({"code": 0, "message": "", "data": final_chunk}), ensure_ascii=False, allow_nan=False) + "\n\n"
                 await persist_answer()
             except asyncio.CancelledError:
                 await db.rollback()

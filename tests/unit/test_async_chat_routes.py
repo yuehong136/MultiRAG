@@ -215,6 +215,50 @@ def test_session_completion_streams(client, monkeypatch, chat_route_stubs):
     assert chat_route_stubs.updates == ["conv-1"]
 
 
+@pytest.mark.parametrize("legacy_flag, legacy", [(None, False), (False, False), (True, True), (" YES ", True), ("false", False)])
+@pytest.mark.parametrize("final_text", ["", "<think>reason</think>answer", "<think>reason</think>answer ##0$$"])
+def test_session_completion_stream_wire_mode_and_persisted_answer(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any, legacy_flag: bool | str | None, legacy: bool, final_text: str
+) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    calls: list[dict[str, Any]] = []
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(ConversationService, "update_by_id", classmethod(lambda cls, db, cid, payload: saved.append(payload) or True))
+    events = [
+        {"answer": "", "reference": {}, "final": False, "start_to_think": True},
+        {"answer": "reason", "reference": {}, "final": False},
+        {"answer": "", "reference": {}, "final": False, "end_to_think": True},
+        {"answer": "an", "reference": {}, "final": False},
+        {"answer": "", "reference": {}, "final": False},
+        {"answer": "swer", "reference": {}, "final": False},
+        {"answer": final_text, "reference": {"doc_aggs": [{"doc_id": "d"}]}, "final": True},
+    ]
+    monkeypatch.setattr(chat_api, "async_chat", _fake_async_chat(events, calls))
+    request = {"chat_id": "dlg-1", "session_id": "conv-1", "question": "hi"}
+    if legacy_flag is not None:
+        request["legacy"] = legacy_flag
+    response = client.post("/api/v1/chat/completions", json=request)
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert all(frame["code"] == 0 for frame in frames) and frames[-1]["data"] is True
+    chunks = [frame["data"] for frame in frames[:-1]]
+    original = "<think>reason</think>answer"
+    expected_answer = final_text or original
+    if legacy:
+        assert [chunk["answer"] for chunk in chunks] == ["<think>", "<think>reason", "<think>reason</think>", "<think>reason</think>an", original, expected_answer]
+        assert all("start_to_think" not in chunk and "end_to_think" not in chunk for chunk in chunks)
+    else:
+        assert [chunk["answer"] for chunk in chunks] == ["", "reason", "", "an", "", "swer", final_text if final_text != original else ""]
+        assert chunks[0]["start_to_think"] is True and chunks[2]["end_to_think"] is True
+    assert [chunk for chunk in chunks if chunk["final"]] == [chunks[-1]]
+    assert chunks[-1]["reference"]["doc_aggs"] == [{"doc_id": "d"}]
+    assert len(calls) == 1 and calls[0]["stream"] is True and "legacy" not in calls[0]
+    assert len(saved) == 1 and saved[0]["message"][-1]["content"] == expected_answer
+    assert saved[0]["reference"][-1] == chunks[-1]["reference"]
+
+
 def test_chat_completion_autocreates_session_when_missing(client, monkeypatch, chat_route_stubs):
     chat_api = _route_module("api.apps.restful_apis.chat")
     created = {}
