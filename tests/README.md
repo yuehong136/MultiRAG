@@ -12,8 +12,9 @@
 | `make integration INTEGRATION_WORKERS=0` | 串行调试；显式 pytest `-n 0` 也会覆盖默认并行数 |
 | `make integration-system` | 数据库进程事务恢复，以及真实 worker 被终止后的消息重投、取消恢复 |
 | `make integration-infinity` | Infinity 真库契约；可用 `INFINITY_TEST_URI` 明确选择实例 |
+| `make integration-elasticsearch` | Elasticsearch 真库的 ID、排序与 RAPTOR 替换契约；可用 `METADATA_TEST_ES_URL` 选择隔离实例 |
 | `make integration-consumer` | 独立 Web 检索、导入日志、模型配置与生成文档下载客户端；需要已安装依赖的 `WEB_DATASET_CHECKOUT` / `WEB_COMPLETION_CHECKOUT` |
-| `make integration-all` | 核心、Infinity 和 Web 消费者全部执行 |
+| `make integration-all` | 核心、Infinity、Elasticsearch 和 Web 消费者全部执行 |
 | `make eval` | 固定版本本地 OCR、中文向量模型、解析与真实 Milvus 检索回归 |
 | `make eval-generation` | 显式真实模型回答、引用、拒答和工具选择评测 |
 
@@ -21,9 +22,8 @@
 [`integration_suites.py`](support/integration_suites.py)，新增文件默认纳入核心完整依赖，
 经确认后才能加入数据库或并行分组。标签负责用例筛选，文件分组负责避免收集无关模块。
 
-核心门禁显式排除独立 Infinity 文件和 `external_consumer` 用例，不将缺失环境的 skip
-计作成功；CI 为 Infinity 单独运行必过 job，Web 消费者由对应专项命令证明。
-涉及 Infinity 或 Web 契约的修改必须运行专项。
+Infinity、Elasticsearch 和 `external_consumer` 由各自的 CI 必过 job 验证。
+依赖 SQL 或组合搜索后端的 ES 测试仍在核心或消费者分片。涉及独立分片契约的修改运行对应专项。
 `test_provider_web_consumers.py` 在 consumer 专项中使用固定 `WEB_COMPLETION_CHECKOUT`
 （HEAD 与 `.github/consumer-web.json` 一致且相关源码/config 干净），执行实际 Web 模型与
 Microsoft connector domain clients、完整应用/JWT、隔离 SQL/对象及独立读回。
@@ -89,10 +89,11 @@ PR 后续更新取消尚未结束的旧运行；已有同一提交的适用通�
 手动 dispatch 表示明确重验，仍执行完整运行时检查。
 
 - `changes` 仅对明确的纯文档路径省去运行时；未知基线、空差异、workflow/工具链/锁文件及测试语料变化均保守执行。lint/security 始终运行。
-- lint、typecheck、unit、Go、Infinity、smoke 与 consumer 分别执行。core 按当前文件集合稳定切成四片，每片独立 runner/服务并串行运行其文件，不扩大进程内并行白名单。新增 core 文件自动分配；汇总检查核对同 SHA、四片完整且不重复、runner/JUnit 成功及零意外 skip（保留既有 xfail 语义）。
+- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。测试 job 在收集前预取 `cl100k_base`。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
+- core 按活动文件集合稳定切成四片，每片独立 runner 和服务，在片内串行运行；新增 core 文件自动分配。汇总检查核对同 SHA、四片完整且不重复、runner/JUnit 成功及零意外 skip（保留既有 xfail 语义）。Infinity 与 Elasticsearch 通过既有集成入口独立启动所需服务、探测实际协议后再收集测试，并各自上传证据。
 - `ci-required` 为唯一汇总入口，拒绝任何适用 job 的失败、取消或跳过；文档 job 的合法跳过由范围判定约束。**仓库保护规则应要求 `ci-required`，启用 merge queue 时也要求此检查。** 远程保护规则属于仓库设置，不会随本地工作流提交自动启用。
 - consumer 使用 [consumer-web.json](../.github/consumer-web.json) 的仓库与完整 SHA，安装真实 npm 依赖并执行现有 Web helper/浏览器合同。调整消费者版本需明确更新该文件，不跟随移动的 master；必须先发布所固定的 Web commit。若固定提交尚未推送，发布依赖后此 job 才能远程 checkout；不能用 skip 或旧客户端代替。
-- Go job 显式准备与 `go.mod` 同系列的 Go patch、CMake 4、编译器、PCRE2/SIMDe、真实 native 静态库，以及固定提交的 `infiniflow/resource` 字典。准备独立 MinIO 后，再跑 build/vet、三个独立 cmd 和默认 race 套件。需要真实外部服务的 Go opt-in 由 `scripts/ci_checks.py` 明确列出；JSON 审计拒绝其他 skip、失败、空报告或未完成的包，不将这些 opt-in skip 称为已验收。
+- Go job 显式准备与 `go.mod` 同系列的 Go patch、CMake 4、编译器、PCRE2/SIMDe、真实 native 静态库，以及固定提交的 `infiniflow/resource` 字典。准备独立 MinIO 后，再跑 build/vet、四个独立 cmd 和默认 race 套件。需要真实外部服务的 Go opt-in 由 `scripts/ci_checks.py` 明确列出；JSON 审计拒绝其他 skip、失败、空报告或未完成的包，不将这些 opt-in skip 称为已验收。
 - Go job 的 legacy Skill embedding SQL 回归使用 job 独占的 PostgreSQL 服务，动态发布端口并以 tmpfs 保存数据；DSN 只供该步，服务随 job 清理。该测试实际运行，不通过增加 skip 例外绕过；其他显式 live opt-in 仍按各自私有配置运行。
 - Go job 同时为 DeepSeek 目录发现回归生成私有 `MULTIRAG_DEEPSEEK_CONFIG`（`admin_dsn`、
   同一 loopback `pg_endpoint`），测试在登记后创建并清理独占 scratch DB，实际跑 service、handler

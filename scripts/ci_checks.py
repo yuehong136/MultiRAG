@@ -14,7 +14,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CORE_SHARDS = 4
-RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "consumer", "go", "smoke"})
+RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "integration-elasticsearch", "consumer", "go", "smoke"})
 # These tests require separate owned HTTP/SQL harnesses; ordinary skips are errors.
 GO_LIVE_OPT_INS = {
     "admin": {

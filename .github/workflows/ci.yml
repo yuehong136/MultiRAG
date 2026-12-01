@@ -34,6 +34,36 @@ jobs:
           persist-credentials: false
       - id: scope
         run: python3 scripts/ci_checks.py scope
+      - name: Select Go files from the evaluated merge
+        id: go_paths
+        if: github.event_name == 'pull_request' && steps.scope.outputs.runtime == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed="$RUNNER_TEMP/gofmt-paths"
+          git diff --name-only --diff-filter=ACMRT -z "$BASE_SHA" HEAD -- '*.go' > "$changed"
+          if [[ -s "$changed" ]]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v6
+        if: steps.go_paths.outputs.present == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check gofmt of changed Go files
+        if: steps.go_paths.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r -d '' path; do
+            formatted="$(gofmt -l "./$path")"
+            if [[ -n "$formatted" ]]; then
+              printf 'Run gofmt on %s\n' "$path"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/gofmt-paths"
+          exit "$failed"
 
   lint:
     runs-on: ubuntu-24.04
@@ -95,24 +125,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.13.10"  # 与 uv.lock 同源，见 lint job 注释
-          enable-cache: true
-          cache-dependency-glob: uv.lock
       # 全量同步：mypy 需要真实三方包的内联类型
-      # git 依赖源（gitee）偶发超时，重试兜底；命中 uv 缓存后不再走网络
-      - name: uv sync (retry)
-        run: |
-          for i in 1 2 3; do
-            uv sync --python 3.12 --group dev --frozen && exit 0
-            echo "uv sync failed (attempt $i), retrying..." >&2
-            sleep 15
-          done
-          exit 1
+      - uses: ./.github/actions/setup-python
       - run: uv run --no-sync mypy
 
   unit:
@@ -128,22 +142,10 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/setup-python
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.13.10"  # 与 uv.lock 同源，见 lint job 注释
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: uv sync (retry)
-        run: |
-          for i in 1 2 3; do
-            uv sync --python ${{ matrix.python-version }} --group dev --frozen && exit 0
-            echo "uv sync failed (attempt $i), retrying..." >&2
-            sleep 15
-          done
-          exit 1
+          tokenizer: 'true'
       # rag_tokenizer/synonym 运行时需要 NLTK 语料（与 download_deps.py 清单一致）
       - name: Provision NLTK corpora
         run: uv run --no-sync python -m nltk.downloader punkt punkt_tab wordnet
@@ -154,8 +156,9 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  # Start jobs that provision infrastructure only after scope, lint and unit pass.
   integration:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     strategy:
       fail-fast: false
@@ -167,21 +170,21 @@ jobs:
       shard: ${{ matrix.shard }}
 
   consumer:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: consumer
 
   smoke:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: smoke
 
   integration-infinity:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -200,8 +203,28 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
+  integration-elasticsearch:
+    needs: [changes, lint, unit]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-python
+        with:
+          tokenizer: 'true'
+      - name: Real Elasticsearch contracts
+        run: make integration-elasticsearch
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-elasticsearch-evidence
+          path: .test-results/
+          include-hidden-files: true
+          retention-days: 14
+
   go:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -236,23 +259,6 @@ jobs:
         with:
           version: '0.13.10'
       - uses: ./.github/actions/setup-go-native
-      - name: Check gofmt of changed Go files
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          changed="$RUNNER_TEMP/gofmt-paths"
-          git diff --name-only --diff-filter=ACMRT -z "$BASE_SHA...$HEAD_SHA" -- '*.go' > "$changed"
-          failed=0
-          while IFS= read -r -d '' path; do
-            if [[ -n "$(gofmt -l "./$path")" ]]; then
-              printf 'Run gofmt on %s\n' "$path"
-              failed=1
-            fi
-          done < "$changed"
-          exit "$failed"
       - name: Private configuration for owned MinIO test buckets
         run: |
           set -euo pipefail
@@ -566,7 +572,7 @@ jobs:
   required:
     name: ci-required
     if: always()
-    needs: [changes, lint, security, typecheck, unit, integration, integration-infinity, consumer, go, smoke]
+    needs: [changes, lint, security, typecheck, unit, integration, integration-infinity, integration-elasticsearch, consumer, go, smoke]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

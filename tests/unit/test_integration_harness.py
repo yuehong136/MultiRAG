@@ -39,8 +39,13 @@ def test_metadata_es_dependency_is_prepared_before_collection() -> None:
     assert "elasticsearch" in required_services(suite_paths("core"))
 
 
-def test_keyword_id_contract_prepares_only_disposable_es() -> None:
-    assert required_services([INTEGRATION / "test_es_conn_keyword_ids.py"]) == {"elasticsearch"}
+def test_elasticsearch_suite_prepares_only_disposable_es_and_retains_full_coverage() -> None:
+    paths = suite_paths("elasticsearch")
+    assert {path.name for path in paths} == {"test_es_conn_keyword_ids.py", "test_raptor_search_storage.py"}
+    assert required_services(paths) == {"elasticsearch"}
+    assert set(paths).isdisjoint(suite_paths("core"))
+    assert set(paths).isdisjoint(suite_paths("infinity"))
+    assert set(paths) <= set(suite_paths("all"))
 
 
 def test_infinity_metadata_prepares_sql_and_engine_before_collection() -> None:

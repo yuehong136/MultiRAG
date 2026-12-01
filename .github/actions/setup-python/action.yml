@@ -1,5 +1,5 @@
 name: Locked Python test environment
-description: Sync frozen dependencies; prepare corpora and OCR assets only when requested.
+description: Sync frozen dependencies and prepare test assets on request.
 inputs:
   python-version:
     default: '3.12'
@@ -9,7 +9,10 @@ inputs:
     description: Include the optional local quality dependencies
   assets:
     default: 'false'
-    description: Provision OCR import assets and NLTK corpora
+    description: Provision the tokenizer, OCR import assets and NLTK corpora
+  tokenizer:
+    default: 'false'
+    description: Provision only the cl100k_base tokenizer
 runs:
   using: composite
   steps:
@@ -35,6 +38,11 @@ runs:
           sleep 15
         done
         exit 1
+    # Test collection can import the tokenizer before the first test and while
+    # outbound network access is already restricted.
+    - if: inputs.assets == 'true' || inputs.tokenizer == 'true'
+      shell: bash
+      run: uv run --no-sync python -c 'from common.token_utils import encoder; assert encoder.encode("MultiRAG")'
     - if: inputs.assets == 'true'
       uses: actions/cache@v4
       with:
