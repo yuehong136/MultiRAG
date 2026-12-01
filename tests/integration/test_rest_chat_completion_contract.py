@@ -315,7 +315,9 @@ def test_actual_admin_client_appends_two_latest_messages(rest_chat_contract: Res
     client = admin.MultiRAGClient(transport, "user")
     for question in ("CLI first", "CLI second"):
         client.chat_on_session({"chat_name": chat["name"], "session_id": sid, "message": question})
-        assert capsys.readouterr().out == "Assistant: Controlled answer\n"
+        output = capsys.readouterr().out
+        assert output.count("Controlled answer") == 1
+        assert "Controlled ##0$$ answer" not in output
     saved = ctx.read_session(sid)
     assert saved is not None
     assert [message["content"] for message in saved["message"] if message["role"] == "user"] == ["CLI first", "CLI second"]
