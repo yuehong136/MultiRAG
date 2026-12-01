@@ -1261,3 +1261,73 @@ async def test_start_fails_closed_when_sdk_never_connects() -> None:
 
     assert sdk.websocket.stopped.is_set()
     assert not channel.is_running
+
+
+async def test_real_lark_clients_keep_separate_thread_loops_and_stop_independently(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = _LarkOapiSDK()
+    ws_module = sdk._ws_module
+    monkeypatch.setattr(ws_module, "loop", ws_module.loop)
+    running_loop = asyncio.get_running_loop()
+    received: asyncio.Queue[tuple[str, asyncio.AbstractEventLoop, int, bytes]] = asyncio.Queue()
+
+    class _LoopSocket:
+        def __init__(self) -> None:
+            self.loop = asyncio.get_running_loop()
+            self.frames: asyncio.Queue[bytes] = asyncio.Queue()
+            self.closed = False
+
+        async def recv(self) -> bytes:
+            return await self.frames.get()
+
+        async def send(self, frame: bytes) -> None:
+            assert self.loop is asyncio.get_running_loop()
+
+        async def close(self) -> None:
+            assert self.loop is asyncio.get_running_loop()
+            self.closed = True
+
+        def deliver(self, frame: bytes) -> None:
+            self.loop.call_soon_threadsafe(self.frames.put_nowait, frame)
+
+    connections: dict[str, _LoopSocket] = {}
+
+    def connection_url(client: Any) -> str:
+        return f"ws://127.0.0.1/{client._app_id}?{ws_module.DEVICE_ID}=test&{ws_module.SERVICE_ID}=1"
+
+    async def connect(url: str, **kwargs: Any) -> _LoopSocket:
+        socket = _LoopSocket()
+        connections[url.split("/")[3].split("?")[0]] = socket
+        return socket
+
+    async def handle_message(client: Any, frame: bytes) -> None:
+        result = (client._app_id, asyncio.get_running_loop(), threading.get_ident(), frame)
+        running_loop.call_soon_threadsafe(received.put_nowait, result)
+
+    monkeypatch.setattr(ws_module.Client, "_get_conn_url", connection_url)
+    monkeypatch.setattr(ws_module.websockets, "connect", connect)
+    monkeypatch.setattr(ws_module.Client, "_handle_message", handle_message)
+
+    first = FeishuChannel(FeishuAccount("first", "cli_first", "synthetic"), sdk=sdk)
+    second = FeishuChannel(FeishuAccount("second", "cli_second", "synthetic"), sdk=_LarkOapiSDK())
+    try:
+        await first.start()
+        await second.start()
+        first_loop, second_loop = connections["cli_first"].loop, connections["cli_second"].loop
+        first_thread, second_thread = first._ws_thread, second._ws_thread
+        assert first_thread is not None and second_thread is not None
+        assert first_loop is not second_loop and running_loop not in (first_loop, second_loop)
+        connections["cli_first"].deliver(b"after-second-start")
+        connections["cli_second"].deliver(b"on-second")
+        assert {await asyncio.wait_for(received.get(), 2) for _ in range(2)} == {
+            ("cli_first", first_loop, first_thread.ident, b"after-second-start"),
+            ("cli_second", second_loop, second_thread.ident, b"on-second"),
+        }
+
+        await first.stop()
+        assert connections["cli_first"].closed and first_loop.is_closed() and not first_thread.is_alive()
+        connections["cli_second"].deliver(b"after-first-stop")
+        assert await asyncio.wait_for(received.get(), 2) == ("cli_second", second_loop, second_thread.ident, b"after-first-stop")
+        await second.stop()
+        assert connections["cli_second"].closed and second_loop.is_closed() and not second_thread.is_alive()
+    finally:
+        await asyncio.gather(first.stop(), second.stop())
