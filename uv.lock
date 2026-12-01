@@ -4682,7 +4682,7 @@ eval = [
 [package.metadata]
 requires-dist = [
     { name = "agentrun-sdk", specifier = ">=0.0.23,<1.0.0" },
-    { name = "aiohttp", specifier = ">=3.9.0,<4.0.0" },
+    { name = "aiohttp", specifier = ">=3.14.1,<4.0.0" },
     { name = "akshare", specifier = ">=1.15.78,<2.0.0" },
     { name = "alembic", specifier = ">=1.13.2" },
     { name = "alibabacloud-dingtalk", specifier = ">=2.0.0" },
