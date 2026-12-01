@@ -332,6 +332,12 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 		ev.AgentName = a.Name(ctx)
 		ev.RunPath = getRunCtx(ctx).getRunPath()
 		gen.Send(ev)
+	} else if cc := getCancelContext(ctx); cc != nil && cc.shouldCancel() {
+		// A request can arrive while child agents finish without an interrupt.
+		// Acknowledge it without checkpointing children that already ran.
+		if err, accepted := cc.createAndMarkHandled(); accepted {
+			gen.Send(&AgentEvent{Err: err})
+		}
 	}
 	return nil
 }

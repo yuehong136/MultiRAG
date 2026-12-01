@@ -466,15 +466,9 @@ func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M
 	it, gen := NewAsyncIteratorPair[*TypedAgentEvent[M]]()
 	go func() {
 		defer gen.Close()
-		endedByCancel := false
-		defer func() {
-			// Only mark done on actual cancellation, not on normal completion.
-			// This prevents a shared cancelContext from being marked done by a
-			// sub-agent that finishes naturally, which would block later cancel calls.
-			if endedByCancel || cc.shouldCancel() {
-				cc.markDone()
-			}
-		}()
+		// The iterator owns this explicit cancel option. Inheriting a
+		// workflow's context does not wrap a child with the shared handle.
+		defer cc.markDone()
 		for {
 			event, ok := iter.Next()
 			if !ok {
@@ -485,7 +479,6 @@ func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M
 					err.interruptSignal = event.Action.internalInterrupted
 					gen.Send(&TypedAgentEvent[M]{Err: err})
 				}
-				endedByCancel = true
 				return
 			}
 			gen.Send(event)

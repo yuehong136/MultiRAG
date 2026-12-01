@@ -504,6 +504,19 @@ func TestWrapIterWithMarkDone(t *testing.T) {
 			t.Fatal("expected event")
 		}
 	})
+	t.Run("CompletedRunRejectsCancellation", func(t *testing.T) {
+		cc := newCancelContext()
+		it, gen := NewAsyncIteratorPair[*TypedAgentEvent[*schema.Message]]()
+		wrapped := wrapIterWithCancelCtx(it, cc)
+		gen.Close()
+		if _, ok := wrapped.Next(); ok {
+			t.Fatal("expected completed event stream")
+		}
+		handle, accepted := cc.buildCancelFunc()()
+		if accepted || !errors.Is(handle.Wait(), ErrExecutionEnded) {
+			t.Fatal("expected cancellation to report normal completion")
+		}
+	})
 }
 
 // ---- TestHandleRunFuncError_AlreadyHandled_NoDuplicate ----
@@ -594,23 +607,54 @@ func TestWithCancel_LoopAgent(t *testing.T) {
 }
 
 func TestWithCancel_ParallelAgent(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAgents := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAgents)
+	barrier := &testMiddleware{
+		afterAgent: func(ctx context.Context, _ *ReActAgentState) (context.Context, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return ctx, nil
+			case <-ctx.Done():
+				return ctx, ctx.Err()
+			}
+		},
+	}
 	m1 := &mockModel{}
 	m1.addResp("P1")
 	m2 := &mockModel{}
 	m2.addResp("P2")
-	a1 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m1})
+	a1 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m1, Middlewares: []TypedReActMiddleware[*schema.Message]{barrier}})
 	a1.name = "p1"
-	a2 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m2})
+	a2 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m2, Middlewares: []TypedReActMiddleware[*schema.Message]{barrier}})
 	a2.name = "p2"
-	ctx := context.Background()
+	ctx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
 	wf, err := NewParallel(ctx, &ParallelConfig{Name: "par", Description: "test", SubAgents: []Agent{a1, a2}})
 	if err != nil {
 		t.Fatalf("NewParallel: %v", err)
 	}
 	opt, cancel := WithCancel()
 	iter := wf.Run(ctx, &AgentInput{Messages: []Message{schema.UserMessage("run")}}, opt)
-	cancel()
-	drainAndAssertCancelError(t, iter)
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("parallel children did not start")
+		}
+	}
+	handle, accepted := cancel()
+	if !accepted {
+		t.Fatal("expected cancellation while both children were running")
+	}
+	releaseAgents()
+	drainEventsAndAssertCancelError(t, iter)
+	if err := handle.Wait(); err != nil {
+		t.Fatalf("cancellation was not handled: %v", err)
+	}
 }
 
 func TestCheckCancel_Sequential_BetweenSubAgents(t *testing.T) {
