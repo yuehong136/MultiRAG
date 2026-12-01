@@ -5,6 +5,7 @@ import (
 
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestAfter22CatalogCanonicalAndCapabilities(t *testing.T) {
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(manager.ListAllModels()); got != 3737 {
+	if got := len(manager.ListAllModels()); got != 3739 {
 		t.Fatal("incomplete catalog", got)
 	}
 	for _, name := range []string{"gemini-2.5-pro", "meta-llama/llama-2-7b", "amazon.titan-embed-text-v1", "azure/gpt-4o", "models/gemini-3.5-flash", "BAAI-Bge-Base-1.5"} {
@@ -41,6 +42,16 @@ func TestAfter22CatalogCanonicalAndCapabilities(t *testing.T) {
 		}
 		if tc.dimension == 0 && row.MaxDimension != nil || tc.dimension != 0 && (row.MaxDimension == nil || *row.MaxDimension != tc.dimension) {
 			t.Fatalf("catalog dimension for %q: %v", tc.lookup, row.MaxDimension)
+		}
+	}
+	for _, name := range []string{"PaddleOCR-VL-1.6", "PP-OCRv6"} {
+		global, err := manager.GetModelByNameOrAlias(name)
+		if err != nil || !slices.Contains(global.ModelTypes, "ocr") || global.MaxTokens != 16384 {
+			t.Fatalf("PaddleOCR catalog metadata for %q: %#v, %v", name, global, err)
+		}
+		cloud, err := manager.GetModelByName("PaddleOCR", name)
+		if err != nil || !slices.Contains(cloud.ModelTypes, "ocr") || cloud.MaxTokens != 16384 {
+			t.Fatalf("PaddleOCR provider metadata for %q: %#v, %v", name, cloud, err)
 		}
 	}
 	row, err := manager.GetModelByName("Gitee", "jina-clip-v2")
