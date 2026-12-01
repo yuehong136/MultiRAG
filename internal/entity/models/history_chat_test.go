@@ -160,22 +160,22 @@ func TestBoundHistoryRejectsTruncationAndInvalidConfig(t *testing.T) {
 	}
 	off, on := false, true
 	defaults := ChatConfig{Thinking: &on}
-	c, err := chatGenerationConfig(nil, defaults)
+	c, err := chatGenerationConfig(nil, defaults, "moonshot")
 	if err != nil || c.Stream != nil || c.Thinking == nil || !*c.Thinking {
 		t.Fatalf("nil defaults=%#v %v", c, err)
 	}
-	c, err = chatGenerationConfig(map[string]interface{}{"stream": false, "thinking": false}, defaults)
+	c, err = chatGenerationConfig(map[string]interface{}{"stream": false, "thinking": false}, defaults, "moonshot")
 	if err != nil || c.Stream == nil || *c.Stream != off || *c.Thinking {
 		t.Fatalf("false=%#v %v", c, err)
 	}
-	c, err = chatGenerationConfig(map[string]interface{}{"effort": "high", "verbosity": "low", "stop": []interface{}{"stop"}, "max_tokens": 32.0}, defaults)
+	c, err = chatGenerationConfig(map[string]interface{}{"effort": "high", "verbosity": "low", "stop": []interface{}{"stop"}, "max_tokens": 32.0}, defaults, "moonshot")
 	if err != nil || c.Effort == nil || *c.Effort != "high" || c.Verbosity == nil || *c.Verbosity != "low" || c.Stop == nil || len(*c.Stop) != 1 || c.MaxTokens == nil || *c.MaxTokens != 32 {
 		t.Fatalf("persisted JSON config=%#v %v", c, err)
 	}
-	if _, err := chatGenerationConfig(map[string]interface{}{"stream": "false"}, defaults); err == nil {
+	if _, err := chatGenerationConfig(map[string]interface{}{"stream": "false"}, defaults, "moonshot"); err == nil {
 		t.Fatal("invalid boolean accepted")
 	}
-	if _, err := chatGenerationConfig(map[string]interface{}{"stream": func() {}}, defaults); err == nil {
+	if _, err := chatGenerationConfig(map[string]interface{}{"stream": func() {}}, defaults, "moonshot"); err == nil {
 		t.Fatal("invalid JSON accepted")
 	}
 }

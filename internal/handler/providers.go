@@ -642,11 +642,6 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		return
 	}
 
-	if req.Thinking != nil && !*req.Thinking {
-		req.Effort = nil
-		req.Verbosity = nil
-	}
-
 	apiConfig := models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	chatConfig := models.ChatConfig{
 		Thinking:  req.Thinking,
