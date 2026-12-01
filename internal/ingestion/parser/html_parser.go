@@ -43,8 +43,7 @@ func NewHTMLParser(libType string) (*HTMLParser, error) {
 	}
 }
 
-func (p *HTMLParser) Parse(filename string, data []byte) error {
-	fmt.Printf("Parsing HTML file: %s\n", filename)
+func (p *HTMLParser) Parse(_ string, data []byte) error {
 	switch p.libType {
 	case Official:
 		return p.OfficialHTMLParse(data)

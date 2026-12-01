@@ -43,8 +43,7 @@ func NewMarkdownParser(libType string) (*MarkdownParser, error) {
 	}
 }
 
-func (p *MarkdownParser) Parse(filename string, data []byte) error {
-	fmt.Printf("Parsing Markdown file: %s\n", filename)
+func (p *MarkdownParser) Parse(_ string, data []byte) error {
 	switch p.libType {
 	case GoMarkdown:
 		return p.GoMarkdownParse(data)

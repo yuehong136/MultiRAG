@@ -21,7 +21,7 @@ func TestOfficeNativeExtraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := Parse(name, data, map[string]string{"lib_type": OfficeOxide})
+		result, err := extractOfficeFixture(name, data, map[string]string{"lib_type": OfficeOxide})
 		if err != nil {
 			t.Errorf("%s extraction failed: %v", name, err)
 			continue

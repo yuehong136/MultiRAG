@@ -5,7 +5,21 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"multirag/internal/utility"
 )
+
+type DOCXParser struct {
+	officeParser
+}
+
+func NewDOCXParser(libType string) (*DOCXParser, error) {
+	p, err := newOfficeParser(utility.FileTypeDOCX, libType, parseDOCX)
+	if err != nil {
+		return nil, err
+	}
+	return &DOCXParser{p}, nil
+}
 
 func parseDOCX(a *officeArchive) (*Result, error) {
 	data, err := a.read("word/document.xml")

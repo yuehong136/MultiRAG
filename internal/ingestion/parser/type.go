@@ -4,6 +4,8 @@ package parser
 import (
 	"errors"
 	"fmt"
+	"strings"
+
 	"multirag/internal/utility"
 )
 
@@ -21,12 +23,30 @@ type Result struct {
 	Backend  string `json:"backend"`
 }
 
-// GetParser selects a local tree parser for the detected file type.
+// GetParser selects the backend for a detected local file type.
 func GetParser(fileType utility.FileType, config map[string]string) (FileParser, error) {
-	if _, ok := config["lib_type"]; !ok {
+	libType, ok := config["lib_type"]
+	if !ok {
 		return nil, fmt.Errorf("missing lib_type config")
 	}
+	for key := range config {
+		if key != "lib_type" {
+			return nil, fmt.Errorf("unknown parser configuration %q", key)
+		}
+	}
 	switch fileType {
+	case utility.FileTypePPTX:
+		return NewPPTXParser(libType)
+	case utility.FileTypePPT:
+		return NewPPTParser(libType)
+	case utility.FileTypeXLSX:
+		return NewXLSXParser(libType)
+	case utility.FileTypeXLS:
+		return NewXLSParser(libType)
+	case utility.FileTypeDOCX:
+		return NewDOCXParser(libType)
+	case utility.FileTypeDOC:
+		return NewDOCParser(libType)
 	case utility.FileTypeHTML:
 		return NewHTMLParser(Official)
 	case utility.FileTypeMarkdown:
@@ -36,60 +56,57 @@ func GetParser(fileType utility.FileType, config map[string]string) (FileParser,
 	}
 }
 
-// FileParser parses a document and prints its tree.
+// FileParser parses a local document using its selected backend.
 type FileParser interface {
 	Parse(filename string, data []byte) error
 	String() string
 }
 
-// Parse selects a real backend from config. No fallback silently ignores options.
-func Parse(filename string, data []byte, config map[string]string) (*Result, error) {
+type officeParser struct {
+	format  utility.FileType
+	libType string
+	builtin func(*officeArchive) (*Result, error)
+	result  *Result
+}
+
+func newOfficeParser(format utility.FileType, libType string, builtin func(*officeArchive) (*Result, error)) (officeParser, error) {
+	if libType != OfficeOxide && !(libType == Builtin && builtin != nil) {
+		return officeParser{}, fmt.Errorf("%w: library %q for %s", ErrUnsupported, libType, format)
+	}
+	return officeParser{format: format, libType: libType, builtin: builtin}, nil
+}
+
+func (p *officeParser) Parse(_ string, data []byte) error {
+	p.result = nil
 	if len(data) == 0 || len(data) > MaxDocumentBytes {
-		return nil, fmt.Errorf("document size must be 1..%d bytes", MaxDocumentBytes)
+		return fmt.Errorf("document size must be 1..%d bytes", MaxDocumentBytes)
 	}
-	for key := range config {
-		if key != "lib_type" {
-			return nil, fmt.Errorf("unknown parser configuration %q", key)
-		}
-	}
-	backend := config["lib_type"]
-	if backend == "" {
-		return nil, fmt.Errorf("missing lib_type config")
-	}
-	format := utility.GetFileExtension(filename)
-	switch backend {
-	case Builtin:
-		if format != "docx" && format != "pptx" && format != "xlsx" {
-			return nil, fmt.Errorf("%w: builtin %s", ErrUnsupported, format)
-		}
-		archive, err := openOfficeArchive(data)
+	if p.libType == OfficeOxide {
+		result, err := parseOfficeOxide(string(p.format), data)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var result *Result
-		switch format {
-		case "docx":
-			result, err = parseDOCX(archive)
-		case "pptx":
-			result, err = parsePPTX(archive)
-		case "xlsx":
-			result, err = parseXLSX(archive)
-		default:
-			return nil, fmt.Errorf("%w: builtin %s", ErrUnsupported, format)
-		}
-		if err != nil {
-			return nil, err
-		}
-		result.Format, result.Backend = format, backend
-		return result, nil
-	case OfficeOxide:
-		switch format {
-		case "doc", "docx", "xls", "ppt", "pptx", "xlsx":
-			return parseOfficeOxide(format, data)
-		default:
-			return nil, fmt.Errorf("%w: office_oxide %s", ErrUnsupported, format)
-		}
-	default:
-		return nil, fmt.Errorf("%w: library %q", ErrUnsupported, backend)
+		p.result = result
+		return nil
 	}
+
+	archive, err := openOfficeArchive(data)
+	if err != nil {
+		return err
+	}
+	result, err := p.builtin(archive)
+	if err != nil {
+		return err
+	}
+	result.Format, result.Backend = string(p.format), p.libType
+	p.result = result
+	return nil
+}
+
+func (p *officeParser) Result() *Result {
+	return p.result
+}
+
+func (p *officeParser) String() string {
+	return strings.ToUpper(string(p.format)) + "Parser"
 }
