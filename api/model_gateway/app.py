@@ -168,6 +168,12 @@ def create_app(
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="embeddings", model_type="embedding")
 
+    @app.post("/v1/responses")
+    async def responses(request: Request) -> Response:
+        """OpenAI's Responses API, relayed to chat models whose service offers it."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat")
+
     @app.post("/v1/rerank")
     async def rerank(request: Request) -> Response:
         """Cohere's and Jina's rerank request, relayed to the model's own rerank service."""

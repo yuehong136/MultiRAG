@@ -64,6 +64,8 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
         "supports_vision": supports_vision(model),
         # ``anthropic`` models are called on /v1/messages only; the rest speak the OpenAI protocol.
         "protocol": catalog.dialect_of(model.provider) or "openai",
+        # The data plane endpoints the model can be called on.
+        "endpoints": [name for kind in model.servable_types for name in (catalog.chat_endpoints(model.provider) if kind == "chat" else ("embeddings" if kind == "embedding" else kind,))],
         "state": model.state,
         "reason": model.reason,
         "enabled": model.enabled,

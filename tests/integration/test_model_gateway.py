@@ -92,6 +92,11 @@ class _Upstream:
         self.headers.append(request.headers)
         if request.url.host in self.failing:
             return httpx.Response(503, json={"error": {"message": "overloaded", "code": "overloaded"}})
+        if request.url.path.endswith("/responses"):
+            answer = _response_object(body["model"])
+            if body.get("stream"):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks(_response_events(answer)))
+            return httpx.Response(200, json=answer)
         if request.url.path.endswith("/v1/messages"):
             # An Anthropic-protocol service: cached input is reported apart from input_tokens.
             usage = {"input_tokens": 4, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 30, "output_tokens": 2}
@@ -132,6 +137,34 @@ class _Upstream:
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
             },
         )
+
+
+def _response_object(model: str) -> dict[str, Any]:
+    """A completed OpenAI Responses object, with the fields the SDK's types require."""
+    text = {"type": "output_text", "text": "hi", "annotations": []}
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": model,
+        "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [text]}],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {"input_tokens": 9, "input_tokens_details": {"cached_tokens": 4}, "output_tokens": 2, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 11},
+    }
+
+
+def _response_events(answer: dict[str, Any]) -> list[bytes]:
+    def event(kind: str, number: int, **fields: Any) -> bytes:
+        return f"event: {kind}\ndata: {json.dumps({'type': kind, 'sequence_number': number, **fields})}\n\n".encode()
+
+    return [
+        event("response.created", 0, response={**answer, "status": "in_progress", "output": [], "usage": None}),
+        event("response.output_text.delta", 1, item_id="msg_1", output_index=0, content_index=0, delta="hi", logprobs=[]),
+        event("response.completed", 2, response=answer),
+    ]
 
 
 def _messages_events(usage: dict[str, int]) -> list[bytes]:
@@ -927,6 +960,52 @@ def test_an_anthropic_protocol_model_is_relayed_natively_on_messages(owned_engin
         ("messages", False, 200, 34, 2, 36, 30, "reported"),
         ("messages", True, 200, 34, 2, 36, 30, "reported"),
         ("chat.completions", False, 400, None, None, None, None, "unavailable"),
+    ]
+
+
+def test_responses_requests_are_relayed_to_services_that_offer_the_api(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        serving_id = register_model(db, owner, "Tongyi-Qianwen", "qwen-served", "chat", "", "dashscope-secret")
+        plain_id = register_model(db, owner, "DeepSeek", "deepseek-plain", "chat", "", "deepseek-secret")
+        db.commit()
+    upstream = _Upstream()
+    picture = {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+    question = [{"role": "user", "content": [{"type": "input_text", "text": "what is this?"}, picture]}]
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert models[serving_id]["endpoints"] == ["chat.completions", "messages", "responses"]
+        assert models[plain_id]["endpoints"] == ["chat.completions", "messages"]
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "agents", "allowed_model_ids": [serving_id, plain_id]}).json()["data"]["key"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key)
+        answer = client.responses.create(model="qwen-served", instructions="be brief", input=question, user="job-9")  # type: ignore[arg-type]
+        assert (answer.output_text, answer.usage.total_tokens if answer.usage else None) == ("hi", 11)
+        assert upstream.requests[-1] == {
+            "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/responses",
+            "authorization": "Bearer dashscope-secret",
+            "body": {"model": "qwen-served", "instructions": "be brief", "input": question, "user": "job-9"},
+        }
+
+        events = list(client.responses.create(model="qwen-served", input="hello", stream=True))
+        assert [event.type for event in events] == ["response.created", "response.output_text.delta", "response.completed"]
+        assert events[-1].response.usage.input_tokens_details.cached_tokens == 4  # type: ignore[union-attr]
+        assert "stream_options" not in upstream.requests[-1]["body"]
+
+        forwarded = len(upstream.requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            client.responses.create(model="deepseek-plain", input="hello")
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.stream, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.cache_read_input_tokens, row.end_user) for row in rows] == [
+        ("responses", False, 200, 9, 2, 11, 4, "job-9"),
+        ("responses", True, 200, 9, 2, 11, 4, None),
+        ("responses", False, 400, None, None, None, None, None),
     ]
 
 

@@ -17,6 +17,8 @@ the matching document first. MODEL_GATEWAY_LIVE_ANTHROPIC_MODEL, with
 MODEL_GATEWAY_LIVE_ANTHROPIC_BASE_URL, registers a model of an
 Anthropic-protocol service under the ``Anthropic`` provider with the same key
 and calls it with the Anthropic SDK, complete and streamed.
+MODEL_GATEWAY_LIVE_RESPONSES=1 also calls the chat model through the Responses
+API, complete and streamed; the provider's service has to offer it.
 """
 
 import base64
@@ -121,6 +123,15 @@ def main() -> int:
                     print(f"rerank: status={ranked.status_code} order={[item.get('index') for item in answer.get('results', [])]} usage={answer.get('usage')} meta={answer.get('meta')}")
                     if ranked.status_code != 200 or answer["results"][0]["index"] != 1:
                         failures.append(f"rerank did not put the matching document first: HTTP {ranked.status_code} {str(answer)[:200]}")
+                if os.environ.get("MODEL_GATEWAY_LIVE_RESPONSES") == "1":
+                    answered = client.responses.create(model="live-chat", input="Reply with the single word: pong")
+                    print(
+                        f"responses: model={answered.model!r} status={answered.status!r} text={answered.output_text[:80]!r} usage={answered.usage.model_dump(exclude_none=True) if answered.usage else None}"
+                    )
+                    kinds = [event.type for event in client.responses.create(model="live-chat", input="Reply with the single word: pong", stream=True)]
+                    print(f"responses stream: events={len(kinds)} first={kinds[0]!r} last={kinds[-1]!r}")
+                    if "pong" not in answered.output_text.lower() or kinds[-1] != "response.completed":
+                        failures.append("the Responses API did not answer as a chat completion would")
                 if anthropic_model:
                     claude = anthropic_sdk(gateway, gateway_key)
                     reply = claude.messages.create(model="live-anthropic", max_tokens=64, messages=_PROMPT)  # type: ignore[arg-type]

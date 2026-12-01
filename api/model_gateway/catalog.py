@@ -129,6 +129,9 @@ class _AddressRule:
     rerank: _RerankRule | None = None
     # What the provider speaks for chat; empty for the OpenAI protocol.
     dialect: str = ""
+    # The provider's service offers OpenAI's Responses API next to chat completions.
+    # Self-hosted servers differ, so theirs is tried and the server's own answer relayed.
+    responses: bool = False
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -146,14 +149,15 @@ def _hosted(default_base_url: str, *, embedding: bool = False, vision: bool = Fa
 # the rule names another dialect. Others are added one by one together with
 # their address rule and a contract test.
 _RELAY_RULES: dict[str, _AddressRule] = {
-    "VLLM": _AddressRule(rerank=_RerankRule(_rerank_cohere_client)),
-    "OpenAI-API-Compatible": _AddressRule(rerank=_RerankRule(_rerank_appended)),
-    "Xinference": _AddressRule(rerank=_RerankRule(_rerank_versioned)),
-    "LocalAI": _AddressRule(rerank=_RerankRule(_rerank_appended)),
-    "LM-Studio": _AddressRule(),
+    "VLLM": _AddressRule(responses=True, rerank=_RerankRule(_rerank_cohere_client)),
+    "OpenAI-API-Compatible": _AddressRule(responses=True, rerank=_RerankRule(_rerank_appended)),
+    "Xinference": _AddressRule(responses=True, rerank=_RerankRule(_rerank_versioned)),
+    "LocalAI": _AddressRule(responses=True, rerank=_RerankRule(_rerank_appended)),
+    "LM-Studio": _AddressRule(responses=True),
     # The driver uses the configured base URL verbatim and has a default.
-    "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False),
-    "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
+    "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True),
+    # DashScope serves the Responses API on its compatible root (checked against the live service).
+    "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, responses=True, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
     # The Messages API, relayed as it is and only on ``/v1/messages``. The vision
     # driver sends image blocks to the same API.
     "Anthropic": _AddressRule(root=_anthropic_root, model_types=frozenset({"chat", "image2text"}), dialect=ANTHROPIC),
@@ -190,7 +194,7 @@ _RELAY_RULES: dict[str, _AddressRule] = {
 }
 RELAY_FACTORIES: frozenset[str] = frozenset(_RELAY_RULES)
 # Paths under the provider's root. Rerank has none: its rule yields the whole URL.
-_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings"}
+_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings", "responses": "responses"}
 # The endpoint each registered capability is called on. ``image2text`` is a
 # model that reads images: the vision drivers send it chat completions with
 # image parts, so to the gateway it is a chat model registered under another name.
@@ -209,6 +213,16 @@ def dialect_of(factory: str) -> str:
     """What a provider speaks for chat: ``anthropic``, or empty for the OpenAI protocol."""
     rule = _RELAY_RULES.get(factory)
     return rule.dialect if rule is not None else ""
+
+
+def chat_endpoints(factory: str) -> tuple[str, ...]:
+    """The data plane endpoints a provider's chat models can be called on."""
+    rule = _RELAY_RULES.get(factory)
+    if rule is None:
+        return ()
+    if rule.dialect == ANTHROPIC:
+        return ("messages",)
+    return ("chat.completions", "messages", "responses") if rule.responses else ("chat.completions", "messages")
 
 
 def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
@@ -241,11 +255,14 @@ class UpstreamTarget:
     endpoint: str | None = None
     # The protocol the upstream speaks on that endpoint when the gateway has to translate; empty otherwise.
     dialect: str = ""
+    # The service also takes OpenAI Responses requests, at ``responses`` under the same root.
+    responses: bool = False
 
     def endpoint_url(self, model_type: str) -> str:
         if self.endpoint:
             return self.endpoint
         if self.dialect == ANTHROPIC:
+            # Whatever the caller's endpoint, this service has only the Messages API.
             return f"{self.base_url}/v1/messages"
         return f"{self.base_url}/{_ENDPOINT_PATHS[model_type]}"
 
@@ -286,7 +303,7 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
         base_url = ensure_api_version(configured) if rule.ensure_version else configured.rstrip("/")
     if not base_url:
         raise ModelUnavailable("missing_base_url")
-    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect)
+    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.responses)
 
 
 async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, endpoint: str) -> UpstreamTarget:

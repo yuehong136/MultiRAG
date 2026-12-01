@@ -1,6 +1,6 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传已实现；P3 余项尚未实现**（见第 10 节）
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传）已实现；P3 余项尚未实现**（见第 10 节）
 > 最后核验：2026-12-01
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
@@ -247,8 +247,33 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
 | `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
+| `POST /v1/responses` | OpenAI 的 Responses API，透传给提供这个接口的上游，见下面的 Responses |
 
-`/v1/responses` 等按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+其余端点按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+
+### Responses（`/v1/responses`）
+
+OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做透传，不做转换：
+
+- **哪些模型可用**：对话模型（含只登记了 `image2text` 的）所在的上游要提供这个接口，由转发规则的 `responses` 标记决定：
+  `OpenAI`、`Tongyi-Qianwen`（DashScope 的兼容根地址提供 `/responses`，已对真实服务核对），以及五个自部署厂商。
+  自部署服务各不相同，所以一律尝试，服务没有这个接口时它自己的 404 / 405 原样返回。
+  其余托管厂商在核对其服务确实提供之前不开放；这些模型和 Anthropic 协议的模型在这个端点上返回 400 `model_endpoint_mismatch`，不调用上游。
+  管理目录每个模型的 `endpoints` 列出它能被调用的端点（`chat.completions`、`messages`、`responses`、`embeddings`、`rerank`）。
+- **请求与响应**：上游地址是对话的根地址加 `/responses`。请求体只改 `model`，类型化的输入项（`input_text`、`input_image`、`input_file`）、
+  `instructions`、`tools`、`reasoning` 都原样到达上游；整段和流式响应逐字节返回。不注入 `stream_options`。
+- **流的完成**：没有 `[DONE]`，以 `response.completed`、`response.incomplete` 或 `response.failed` 事件为完成标志；
+  流中失败以一条 `event: error` 结束。
+- **用量**：读 `usage.input_tokens` / `output_tokens` / `total_tokens`，缓存命中取 `input_tokens_details.cached_tokens`（包含在输入里）；
+  流式从结束事件的 `response.usage` 读。
+- **多部署**：选部署、换部署重试、限额与对话相同，但只在提供 Responses 的部署之间选。上游以 404 / 405 表示没有这个接口时换下一个部署，
+  并且不把它算作这个部署的故障（不触发冷却），因为它的对话接口并没有问题。
+- **有状态的用法受限**：响应对象存在上游。网关只转发 `POST /v1/responses`，不提供按 ID 取回、删除、取消和 `input_items`。
+  `previous_response_id` 只有在后续请求落到同一个上游账号时才有效，名字有多个部署时不能保证；需要多轮时让调用方每次带上完整输入（Agents SDK 的默认做法）。
+- **没有做**：把 Responses 请求转换成 chat completion 发给不提供这个接口的上游。已安装的 LiteLLM 里有这套转换
+  （`litellm/responses/litellm_completion_transformation`），但它的流式部分依赖 LiteLLM 自己的流对象，接到网关的字节流上需要单独立项和验证。
+- 真实上游：通义千问已跑过（2026-12-01，`qwen-flash`，真实 OpenAI SDK 的 `responses.create`）：整段和流式都返回 200，流以 `response.completed` 结束，用量来自上游。
+  `OpenAI` 本家和自部署服务只有受控的假上游。
 
 ### 重排序（`/v1/rerank`）
 
@@ -697,7 +722,8 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 视觉模型（**已实现**） | `image2text` 登记由 `chat` 端点服务；目录和 `/v1/models` 标出读图能力；请求体上限 32 MiB | 只登记 `image2text` 的模型可被 OpenAI SDK 带图调用、被 Anthropic SDK 用 `image` 块调用，图片原样到达上游；视觉驱动与网关的地址一致 |
 | 重排序（**已实现**） | `/v1/rerank`；按驱动收录的地址规则；DashScope 原生接口的协议转换；`meta.tokens` 用量 | 每个厂商的请求地址与驱动一致；通义的请求和响应双向转换后调用方看到的是同一形状；真实上游排序正确 |
 | Anthropic 协议上游（**已实现**） | `Anthropic` 厂商的模型在 `/v1/messages` 上原样透传；`anthropic-version` / `anthropic-beta` 转发；Messages 用量解析；缓存写入价 | 真实 Anthropic SDK 的请求原样到达上游，流式逐字节返回；调用记录里的用量把缓存部分并入输入；混合协议的部署各收到自己协议的请求 |
-| P3 按需 | 其余非 OpenAI 协议厂商；`/v1/responses`；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
+| Responses（**原生透传已实现**） | `/v1/responses` 透传给提供该接口的上游；Responses 用量解析；目录的 `endpoints` | 真实 OpenAI SDK 的 `responses.create` 整段和流式调用成功且带图片的输入原样到达上游；不提供该接口的模型被拒绝且不调用上游；404 不触发冷却 |
+| P3 按需 | 其余非 OpenAI 协议厂商；Responses 到 chat completion 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
 
@@ -772,6 +798,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
 | 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
 | 上游说 Anthropic 协议时原样透传，凭据放 `x-api-key`，版本缺省 `2023-06-01`，转发 `anthropic-beta` | new-api `relay/channel/claude/adaptor.go`、Bifrost `integrations/anthropic.go`、LiteLLM 主干 `messages/native/handler.py`（2026-11-26 记录时核对，2026-12-01 实现时未重新核对）；[Anthropic Messages 流式事件](https://platform.claude.com/docs/en/api/messages-streaming)（凭已有了解，由真实 SDK 的集成测试印证） |
+| Responses 只透传给原生提供它的上游 | [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses)（凭已有了解，事件和用量字段由真实 OpenAI SDK 的集成测试和对 DashScope 的真实调用印证）；LiteLLM 对不支持的上游另有 Responses→chat 的转换，本网关未采用（见第 4 节） |
 | 限流响应头和 `x-request-id` | [OpenAI 限流说明](https://developers.openai.com/api/docs/guides/rate-limits) |
 
 更细的第三方源码对照不在仓库文档里维护，分层规则见

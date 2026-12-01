@@ -165,6 +165,45 @@ class SSEUsageTap:
         return not (self._hide and payload.get("choices") == [])
 
 
+def responses_usage_from_payload(payload: Any) -> Usage:
+    """The usage of an OpenAI Responses answer: ``input_tokens`` and ``output_tokens``, cached input counted inside the input."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return UNAVAILABLE
+    prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
+    if prompt is None and completion is None and total is None:
+        return UNAVAILABLE
+    details = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    cached = _count(details.get("input_tokens_details", {}).get("cached_tokens"))
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
+
+
+# The events that end a Responses stream; each carries the final response object.
+_RESPONSES_FINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
+
+
+class ResponsesUsageTap(SSEUsageTap):
+    """Pass a Responses event stream through untouched; usage is on the event that ends it.
+
+    There is no ``[DONE]`` sentinel: the stream ends with ``response.completed``,
+    ``response.incomplete`` or ``response.failed``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+
+    def _keep(self, event: bytes) -> bool:
+        if b"response." not in event:
+            return True
+        payload = _event_payload(event)
+        if isinstance(payload, dict) and payload.get("type") in _RESPONSES_FINAL:
+            self.finished = True
+            usage = responses_usage_from_payload(payload.get("response"))
+            if usage.source == "reported":
+                self.usage = usage
+        return True
+
+
 class AnthropicUsageTap(SSEUsageTap):
     """Pass a Messages event stream through untouched while reading its usage.
 

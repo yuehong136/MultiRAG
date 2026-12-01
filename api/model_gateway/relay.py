@@ -32,7 +32,7 @@ from api.model_gateway.limits import Limiter, Subject
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
-from api.model_gateway.usage import AnthropicUsageTap, SSEUsageTap, anthropic_usage_from_payload, usage_from_payload
+from api.model_gateway.usage import AnthropicUsageTap, ResponsesUsageTap, SSEUsageTap, anthropic_usage_from_payload, responses_usage_from_payload, usage_from_payload
 from common.app_config import ModelGatewayConfig
 
 logger = logging.getLogger(__name__)
@@ -68,10 +68,16 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def _sse_error(error: GatewayError, *, native: bool = False) -> bytes:
+RESPONSES = "responses"
+
+
+def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
     """A failure after the status line went out, as the last event of the stream the caller is reading."""
-    if native:
+    if style == ANTHROPIC:
         return anthropic_stream.sse(anthropic.gateway_error_body(error))
+    if style == RESPONSES:
+        # The Responses stream's own error event.
+        return b"event: error\ndata: " + json.dumps({"type": "error", "code": error.code, "message": error.message, "param": None}).encode("utf-8") + b"\n\n"
     return b"data: " + json.dumps(error.body()).encode("utf-8") + b"\n\n"
 
 
@@ -157,7 +163,14 @@ class Relay:
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
-            if not messages_api and model_type == "chat":
+            if entry.endpoint == RESPONSES:
+                # Responses requests are relayed, never rebuilt: only services that offer the API can answer them.
+                deployments = [item for item in deployments if item.upstream.responses]
+                if not deployments:
+                    raise errors.invalid_request(
+                        f"The model '{model_name}' is not served on /v1/responses: its service does not offer the Responses API.", param="model", code="model_endpoint_mismatch"
+                    )
+            elif not messages_api and model_type == "chat":
                 # An Anthropic-protocol model takes Messages requests only; nothing here turns a chat completion into one.
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
                 if not deployments:
@@ -273,7 +286,9 @@ class Relay:
                 await self._release(entry.id, subject)
                 continue
             if response.status_code >= 400:
-                await self._failed(resolved, response.status_code, len(plan))
+                # A server without the Responses API says so with 404 or 405; that is no fault of the deployment.
+                if not (entry.endpoint == RESPONSES and response.status_code in (404, 405)):
+                    await self._failed(resolved, response.status_code, len(plan))
                 entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
                 if may_retry and is_retryable(response.status_code):
                     await response.aclose()
@@ -309,7 +324,9 @@ class Relay:
         body["model"] = upstream.model_name
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
-        if resolved.model_type == "chat" and entry.stream and not native:
+        responses = entry.endpoint == RESPONSES
+        # A Responses stream always ends with the usage; only chat completions have to be asked for it.
+        if resolved.model_type == "chat" and entry.stream and not native and not responses:
             options = body.get("stream_options")
             options = dict(options) if isinstance(options, dict) else {}
             caller_asked_for_usage = options.get("include_usage") is True
@@ -325,7 +342,7 @@ class Relay:
             headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
             if "anthropic-beta" in request.headers:
                 headers["anthropic-beta"] = request.headers["anthropic-beta"]
-        upstream_request = self._client.build_request("POST", upstream.endpoint_url(resolved.model_type), content=_encode_body(body), headers=headers)
+        upstream_request = self._client.build_request("POST", upstream.endpoint_url(RESPONSES if responses else resolved.model_type), content=_encode_body(body), headers=headers)
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
                 return await self._client.send(upstream_request, stream=True), caller_asked_for_usage
@@ -339,9 +356,9 @@ class Relay:
     ) -> Response:
         content_type = response.headers.get("content-type", "application/json")
         if "text/event-stream" in content_type:
-            native = dialect == ANTHROPIC
-            tap = AnthropicUsageTap() if native else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
-            events = self._stream(response, tap, entry, started, deadline, native=native)
+            style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if entry.endpoint == RESPONSES else ""
+            tap = AnthropicUsageTap() if style == ANTHROPIC else ResponsesUsageTap() if style == RESPONSES else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
+            events = self._stream(response, tap, entry, started, deadline, style=style)
             return StreamingResponse(
                 translation.stream(events) if translation is not None else events,
                 status_code=response.status_code,
@@ -358,7 +375,8 @@ class Relay:
         finally:
             await response.aclose()
         try:
-            entry.usage = anthropic_usage_from_payload(json.loads(raw)) if dialect == ANTHROPIC else usage_from_payload(json.loads(raw))
+            answer = json.loads(raw)
+            entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if entry.endpoint == RESPONSES else usage_from_payload(answer)
         except (ValueError, UnicodeDecodeError):
             pass
         body = bytes(raw)
@@ -405,7 +423,7 @@ class Relay:
             return Response(content=anthropic.upstream_error_body(status, bytes(raw), entry.id), status_code=status, media_type="application/json", headers=headers)
         return Response(content=bytes(raw), status_code=status, media_type=content_type, headers=headers)
 
-    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, native: bool = False) -> AsyncIterator[bytes]:
+    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, style: str = "") -> AsyncIterator[bytes]:
         # The status line is already sent, so failures are reported as a final
         # SSE error event. "client_closed" stands until the stream ends itself.
         outcome = "client_closed"
@@ -413,7 +431,7 @@ class Relay:
             async for chunk in response.aiter_raw():
                 if time.monotonic() > deadline:
                     outcome = "upstream_timeout"
-                    yield _sse_error(errors.upstream_timeout(), native=native)
+                    yield _sse_error(errors.upstream_timeout(), style=style)
                     break
                 forwarded = tap.feed(chunk)
                 if forwarded:
@@ -432,10 +450,10 @@ class Relay:
                 outcome = "completed"
         except httpx.TimeoutException:
             outcome = "upstream_timeout"
-            yield _sse_error(errors.upstream_timeout(), native=native)
+            yield _sse_error(errors.upstream_timeout(), style=style)
         except httpx.HTTPError:
             outcome = "upstream_stream_error"
-            yield _sse_error(errors.upstream_unreachable(), native=native)
+            yield _sse_error(errors.upstream_unreachable(), style=style)
         finally:
             # A caller that hangs up right after the terminator received everything.
             if outcome == "client_closed" and tap.finished:
