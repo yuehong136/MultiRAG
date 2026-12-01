@@ -269,75 +269,46 @@ func migrateTenantLLMPrimaryKey(db *gorm.DB) error {
 	})
 }
 
-// migrateAddUniqueEmail adds unique index on t_ai_users.email
+// migrateAddUniqueEmail verifies the canonical index or creates it if migration
+// of another user column stopped before GORM reached its indexes.
 func migrateAddUniqueEmail(db *gorm.DB) error {
-	if !db.Migrator().HasTable("t_ai_users") {
-		return nil
-	}
-
-	// Check if unique index already exists using raw SQL
-	var count int64
-	if IsPostgres() {
-		db.Raw(`SELECT COUNT(*) FROM pg_indexes
-			WHERE schemaname = current_schema() AND tablename = 't_ai_users' AND indexname = 'idx_user_email_unique'`).Scan(&count)
-	} else {
-		db.Raw(`SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
-			WHERE TABLE_NAME = 't_ai_users' AND INDEX_NAME = 'idx_user_email_unique'`).Scan(&count)
-	}
-	if count > 0 {
-		return nil
-	}
-
-	// Check if there's a duplicate email issue first
-	var duplicateCount int64
+	const indexName = "idx_user_email_unique"
+	var valid bool
 	if IsPostgres() {
 		err := db.Raw(`
-			SELECT COUNT(*) FROM (
-				SELECT email FROM t_ai_users GROUP BY email HAVING COUNT(*) > 1
-			) AS duplicates
-		`).Scan(&duplicateCount).Error
+			SELECT EXISTS (
+				SELECT 1 FROM pg_index i
+				JOIN pg_class idx ON idx.oid = i.indexrelid
+				JOIN pg_class tab ON tab.oid = i.indrelid
+				JOIN pg_namespace ns ON ns.oid = tab.relnamespace
+				JOIN pg_attribute col ON col.attrelid = tab.oid AND col.attnum = i.indkey[0]
+				WHERE ns.nspname = current_schema() AND tab.relname = 't_ai_users'
+				  AND idx.relname = ? AND col.attname = 'email' AND i.indnkeyatts = 1
+				  AND i.indisunique AND i.indisvalid AND i.indpred IS NULL
+			)`, indexName).Scan(&valid).Error
 		if err != nil {
 			return err
 		}
 	} else {
 		err := db.Raw(`
-			SELECT COUNT(*) FROM (
-				SELECT email FROM t_ai_users GROUP BY email HAVING COUNT(*) > 1
-			) AS duplicates
-		`).Scan(&duplicateCount).Error
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.statistics
+				WHERE table_schema = DATABASE() AND table_name = 't_ai_users' AND index_name = ?
+				GROUP BY index_name
+				HAVING COUNT(*) = 1 AND MAX(non_unique) = 0
+				   AND MAX(column_name) = 'email' AND MAX(sub_part) IS NULL
+			)`, indexName).Scan(&valid).Error
 		if err != nil {
 			return err
 		}
 	}
-
-	if duplicateCount > 0 {
-		common.Warn("Found duplicate emails in t_ai_users table, cannot add unique index", zap.Int64("count", duplicateCount))
+	if valid {
 		return nil
 	}
-
-	common.Info("Adding unique index on t_ai_users.email...")
-	if IsPostgres() {
-		if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_unique ON t_ai_users (email)`).Error; err != nil {
-			errStr := err.Error()
-			if strings.Contains(errStr, "already exists") {
-				common.Info("Index already exists, skipping", zap.String("error", errStr))
-				return nil
-			}
-			return fmt.Errorf("failed to add unique index on email: %w", err)
-		}
-	} else {
-		if err := db.Exec(`ALTER TABLE t_ai_users ADD UNIQUE INDEX idx_user_email_unique (email)`).Error; err != nil {
-			// Check if error is MySQL duplicate index error (Error 1061)
-			errStr := err.Error()
-			if strings.Contains(errStr, "Error 1061") && strings.Contains(errStr, "Duplicate key name") {
-				common.Info("Index already exists, skipping", zap.String("error", errStr))
-				return nil
-			}
-			return fmt.Errorf("failed to add unique index on email: %w", err)
-		}
+	if db.Migrator().HasIndex(&entity.User{}, indexName) {
+		return fmt.Errorf("index %s does not enforce email uniqueness", indexName)
 	}
-
-	return nil
+	return db.Migrator().CreateIndex(&entity.User{}, indexName)
 }
 
 // modifyColumnTypes modifies column types that need explicit ALTER statements

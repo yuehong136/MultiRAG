@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"multirag/internal/common"
@@ -34,6 +33,8 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/utility"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 	gormLogger "gorm.io/gorm/logger"
 
@@ -191,38 +192,42 @@ func GetModelProviderManager() *modelModule.ProviderManager {
 	return modelProviderManager
 }
 
-// autoMigrateSafely runs AutoMigrate and ignores duplicate index errors
-// This handles cases where indexes already exist (e.g., created by Python backend)
-func autoMigrateSafely(db *gorm.DB, model interface{}) error {
+// autoMigrateSafely tolerates known schema drift before manual migrations.
+func autoMigrateSafely(db *gorm.DB, model any) error {
 	err := db.AutoMigrate(model)
 	if err == nil {
 		return nil
 	}
 
-	errStr := err.Error()
-	// MySQL errors
-	if strings.Contains(errStr, "Error 1061") && strings.Contains(errStr, "Duplicate key name") {
-		common.Info("Index already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	if strings.Contains(errStr, "Error 1060") && strings.Contains(errStr, "Duplicate column name") {
-		common.Info("Column already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	if strings.Contains(errStr, "Error 1050") && strings.Contains(errStr, "Table") {
-		common.Info("Table already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	// PostgreSQL errors
-	// 42P07: duplicate_table, 42701: duplicate_column, 42P16: invalid_table_definition (e.g., column in primary key)
-	// 23502: not_null_violation (existing data has NULLs, AutoMigrate can't add NOT NULL constraint)
-	if strings.Contains(errStr, "42P07") || strings.Contains(errStr, "42701") ||
-		strings.Contains(errStr, "42P16") || strings.Contains(errStr, "23502") ||
-		strings.Contains(errStr, "already exists") {
-		common.Info("Schema conflict (will be handled by migrations), skipping", zap.String("error", errStr))
-		return nil
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1061:
+			common.Warn("Index already exists, skipping", zap.Error(err))
+			return nil
+		case 1060:
+			common.Warn("Column already exists, skipping", zap.Error(err))
+			return nil
+		case 1050:
+			common.Warn("Table already exists, skipping", zap.Error(err))
+			return nil
+		case 1091:
+			common.Warn("Index or column already dropped, skipping", zap.Error(err))
+			return nil
+		case 1138:
+			common.Warn("NULL value in existing rows, skipping migration change", zap.Error(err))
+			return nil
+		}
 	}
 
+	var postgresErr *pgconn.PgError
+	if errors.As(err, &postgresErr) {
+		switch postgresErr.Code {
+		case "42P07", "42701", "42P16", "23502":
+			common.Warn("Schema conflict (will be handled by migrations), skipping", zap.Error(err))
+			return nil
+		}
+	}
 	return err
 }
 
