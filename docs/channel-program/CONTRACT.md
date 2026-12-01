@@ -633,3 +633,4 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 | 2026-08-25 | v1（private capability additive，不 bump） | CHN-U18 在既有 generation-scoped preflight 增加 `interaction_delivery=true`。它只证明该 API/worker 版本能消费 U15 durable outbox，不镜像默认关闭且携密钥的 producer 配置；worker 不再读取该配置或要求 payload key。旧 API 缺字段、404/超时/非法响应仍默认 false。发布可恢复为 migration + 新 API disabled → 新 worker 取得 consumer 能力 → API producer enabled，不再存在先产 form、后启 worker 的空窗 | 本次提交 |
 
 | 2026-11-09 | v1（provider/endpoint additive，不 bump） | CHN-P15 注册 Discord、Telegram、LINE、WeCom；管理表单仍为 v1，原私有 DTO 不变。新增 API 统一 callback listener 与派生 workload token 保护的 generation-scoped inbox peek/ack；地址、字段、容量、失败与发布规则见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。多 secret merge-patch 保留未提交的 secret。真实厂商与生产 rollout 尚未验收 | 本次提交 |
+| 2026-12-02 | v1（provider 加法） | CHN-P16 增加 `qqbot` manifest，使用现有 `text`、`password`、`string_list` 控件。App ID 是公开配置，Client Secret 由现有密钥库封存。管理与私有运行时字段沿用现有 v1。操作边界见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |

@@ -1,6 +1,6 @@
-# Managed 文本渠道（CHN-P15）
+# Managed 文本渠道（CHN-P15、CHN-P16）
 
-Discord、Telegram、LINE、WeCom 已有实际 transport 与 registry/spec/descriptor 接线；当前交付是本地代码与受控验收，尚未部署。飞书、钉钉继续使用原 transport。
+Discord、Telegram、LINE、WeCom、QQ Bot 已有实际 transport 与 registry/spec/descriptor 接线；当前交付是本地代码与受控验收，尚未部署。飞书、钉钉继续使用原 transport。
 
 ## 管理与凭据
 
@@ -12,8 +12,9 @@ Discord、Telegram、LINE、WeCom 已有实际 transport 与 registry/spec/descr
 | Telegram | `bot_id` | `bot_token` | Bot API long polling；已有 webhook 时拒绝启动，不自动删除或丢弃 backlog |
 | LINE | `channel_id` | `channel_secret`、`access_token` | API 统一签名回调；出站使用 push |
 | WeCom | `corp_id`、`agent_id` | `corp_secret`、`callback_token`、`aes_key` | API 统一加密回调；企业应用文本消息 |
+| QQ Bot | `app_id` | `client_secret` | QQ Gateway WebSocket；启用对应的 QQ 开放平台事件权限 |
 
-每种 provider 都可设置 `allowed_user_ids`。新 transport 只处理文本；Discord/Telegram/LINE 群消息仍受 binding 的 `private_chat_only` 策略控制，默认只接收私聊。WeCom 当前仅私聊。四种 provider 都不声明渐进卡片、交互表单、取消或反馈控件；Discord/Telegram 支持 reply threading。它们尚无独立 `/verify` credential probe，Discord/Telegram 在 worker 启动时核对真实 bot ID。
+每种 provider 都可设置 `allowed_user_ids`。新 transport 只处理文本；Discord/Telegram/LINE/QQ Bot 群消息仍受 binding 的 `private_chat_only` 策略控制，默认只接收私聊。WeCom 当前仅私聊。这五种 provider 均不声明渐进卡片、交互表单、取消或反馈控件；Discord/Telegram/QQ Bot 支持回复到原消息。它们尚无独立 `/verify` credential probe，Discord/Telegram 在 worker 启动时核对真实 bot ID。
 
 secret 通过现有行绑定 AES-GCM store 加密，公开 config 与响应不含明文或密文。多 secret 的 PATCH 解密后合并，仅替换本次明确提交的字段；启用前检查每个必填 secret。WeCom 的账号冲突身份同时包含 corp/app，允许同一企业的不同应用。
 
@@ -36,8 +37,12 @@ inbox 是十分钟的有界接入缓冲。确认边界是 worker 内存接纳，
 
 Discord 登录并等待 ready 后才完成启动；Gateway 终止由通用 worker monitor 判错。Telegram 启动先调用 getMe/getWebhookInfo，轮询失败有限退避后停止；message ID 加 chat 前缀，避免不同聊天的同号消息被去重。LINE/WeCom 启动先验证当前私有 inbox 可读。HTTP/SDK send 失败显式抛分类错误，不当作已交付；文本按平台字符/字节限制分段，Discord 禁止自动提及。
 
+QQ Bot worker 按绑定启动，经固定 QQ HTTP 端点换取 token 并发现同源 WebSocket 网关，收到 READY 后才完成启动。网关以 Identify/Resume 鉴权并按订阅间隔交换心跳，恢复失效时重新 Identify。支持 QQ 单聊、群聊、频道私信、频道 @ 的文本接收和原消息回复。频道私信按私聊处理，收件人取该私信会话的 `guild_id`。群聊和频道 @ 沿用绑定的私聊开关与发件人白名单。
+
+QQ Bot 只通过长连接接收事件。停止先关闭入口，再给已入站的 dispatch 最多四秒收尾，超时发出取消。已进入绑定队列的执行仍由共享 worker 的停机流程收尾。网关 Resume 提供会话内重放，共享绑定去重处理已接纳事件。QQ Bot 没有 API callback 也没有独立凭据自检；请以 worker 的 READY 状态判断真实连接。停用只撤销当前绑定的运行配置。
+
 现有私有 runtime DTO 没有新增字段。本批发布顺序为安装锁定依赖 → 新 API（callback/inbox 可用）→ 重启认识新 registry 的 supervisor/worker → 配置平台 callback。Web 使用兼容的 manifest 加法。回滚前停用本批新 provider 的 binding，再回退代码；现有飞书/钉钉无需迁移。该顺序仅为后续部署说明，本批不部署或重启共享服务。
 
-验证入口为 `tests/unit/test_channel_managed_transports.py`、既有 provider/control/runtime/worker/bridge 回归，以及 `tests/integration/test_channel_managed_transports.py`。集成使用 scratch PostgreSQL、真实加密、随机作用域 Redis key 和独占 loopback listener；供应商 origin 与 Web 登录为受控边界。Web 同批记录真实页面保存、刷新和独立 SQL 解密。局部通过不代表真实供应商、桌面全矩阵、生产或远程 `ci-required` 通过。
+验证入口为 `tests/unit/test_channel_managed_transports.py`、既有 provider/control/runtime/worker/bridge 回归，QQ Bot 受控网关 `tests/unit/test_qqbot_channel.py`，以及 `tests/integration/test_channel_managed_transports.py`。集成使用 scratch PostgreSQL、真实加密、随机作用域 Redis key 和独占 loopback listener；供应商 origin 与 Web 登录为受控边界。Web 同批记录真实页面保存、刷新和独立 SQL 解密。局部通过不代表真实供应商、桌面全矩阵、生产或远程 `ci-required` 通过。
 
 实现参考冻结上游 `b5a426e6e091867fa27f8c9e1c59618749cf06d4` 的协议行为，并保留本仓既有控制面与历史机制；没有复制上游嵌入 API 的 bootstrap、plaintext CRUD、固定端口共享表或 MD5 会话算法。后续上游具备等价的安全边界时重新比较这些适配层，不建立平行 Channel 执行引擎。

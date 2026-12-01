@@ -44,8 +44,8 @@ def encrypted_wecom(message: bytes, *, corp: str = "corp-test", padding: int | N
 
 
 def test_registry_only_publishes_real_managed_providers() -> None:
-    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom"}
-    for provider in ("discord", "telegram", "line", "wecom"):
+    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
+    for provider in ("discord", "telegram", "line", "wecom", "qqbot"):
         assert worker_provider(provider).name == provider
         assert provider_spec(provider).capabilities.progressive_reply is False
 
@@ -57,6 +57,7 @@ def test_registry_only_publishes_real_managed_providers() -> None:
         ("telegram", {"bot_id": "123", "bot_token": "bot-test"}),
         ("line", {"channel_id": "123", "channel_secret": "channel-test", "access_token": "access-test"}),
         ("wecom", WECOM_CREDENTIAL),
+        ("qqbot", {"app_id": "12345", "client_secret": "qq-test"}),
     ],
 )
 def test_config_secrets_are_removed_and_whole_credential_is_required(provider: str, credential: dict[str, str]) -> None:

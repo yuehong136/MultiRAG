@@ -74,10 +74,11 @@ def runtime_headers(env: dict[str, Any], binding: str, generation: int) -> dict[
 def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dict[str, Any]) -> None:
     env = channel_http
     providers = request(env, "GET", "/chat-channels/providers")["data"]["items"]
-    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom"}
+    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
     for provider, credential in [
         ("discord", {"bot_id": "123", "bot_token": "discord-secret"}),
         ("telegram", {"bot_id": "123", "bot_token": "telegram-secret"}),
+        ("qqbot", {"app_id": "12345", "client_secret": "qq-secret"}),
         ("line", {"channel_id": "123", "channel_secret": "line-secret", "access_token": "line-access"}),
         ("wecom", {"corp_id": "corp-test", "agent_id": "1001", "corp_secret": "corp-secret", "callback_token": "callback-secret", "aes_key": "a" * 43}),
     ]:
@@ -170,6 +171,50 @@ def test_channel_status_writes_and_active_runtime_are_scoped(channel_http: dict[
     with Session(env["engine"]) as db:
         assert db.get(ChatChannel, channel) is None and db.get(ChannelBinding, binding) is None
         assert db.scalar(select(ChannelSecret.id).where(ChannelSecret.channel_id == channel)) is None
+
+
+def test_qqbot_disable_revokes_only_its_binding_runtime(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    credential = {"app_id": "12345", "client_secret": "qq-secret"}
+    qqbot = create(env, "qqbot", credential, enabled=True)
+    other = create(env, "discord", {"bot_id": "123", "bot_token": "discord-secret"}, enabled=True)
+    qq_binding, other_binding = qqbot["binding"], other["binding"]
+
+    def desired() -> dict[str, str]:
+        response = requests.get(
+            env["base"] + "/api/v1/internal/channel-runtimes/desired",
+            headers={"Authorization": "Bearer " + env["master_token"]},
+            timeout=10,
+        )
+        assert response.status_code == 200
+        return {item["binding_id"]: item["provider"] for item in response.json()["items"]}
+
+    endpoint = f"{env['base']}/api/v1/internal/channel-bindings/{qq_binding['id']}/runtime-config"
+    headers = runtime_headers(env, qq_binding["id"], qq_binding["generation"])
+
+    def load_runtime(headers: dict[str, str]) -> requests.Response:
+        return requests.get(endpoint, headers=headers, timeout=10)
+
+    assert desired() == {qq_binding["id"]: "qqbot", other_binding["id"]: "discord"}
+    assert load_runtime(runtime_headers(env, other_binding["id"], other_binding["generation"])).status_code == 401
+    loaded = load_runtime(headers)
+    assert loaded.status_code == 200
+    assert loaded.json()["credential"]["fields"] == credential
+
+    route = f"/chat-channels/{qqbot['id']}"
+    assert request(env, "POST", route + "/disable", actor="other")["retcode"] != 0
+    forbidden_binding = {"target_type": "multirag.dialog", "target_id": env["dialogs"]["other"], "enabled": True}
+    assert request(env, "PATCH", route, body={"binding": forbidden_binding})["retcode"] != 0
+    assert desired() == {qq_binding["id"]: "qqbot", other_binding["id"]: "discord"}
+
+    disabled = request(env, "POST", route + "/disable")["data"]
+    assert disabled["binding"]["generation"] == qq_binding["generation"] + 1
+    assert desired() == {other_binding["id"]: "discord"}
+    assert load_runtime(headers).status_code == 409
+    enabled = request(env, "POST", route + "/enable")["data"]
+    assert load_runtime(headers).status_code == 409
+    latest = load_runtime(runtime_headers(env, qq_binding["id"], enabled["binding"]["generation"]))
+    assert latest.status_code == 200 and latest.json()["credential"]["fields"] == credential
 
 
 def test_line_callback_auth_scope_generation_and_bounded_queue(channel_http: dict[str, Any]) -> None:
