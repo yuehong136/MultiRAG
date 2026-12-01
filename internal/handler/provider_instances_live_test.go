@@ -316,7 +316,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			outcomes[i], _ = svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "concurrent", ModelType: "chat", MaxTokens: 1024}, "owner")
+			outcomes[i], _ = svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "concurrent", ModelType: "chat", MaxTokens: 1024}, "owner")
 		}()
 	}
 	group.Wait()
@@ -371,7 +371,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.CreateProviderInstance("vllm", "default", "fixture-key-default", "owner", "", fixtures[0].URL+"/v1"); err != nil || code != common.CodeSuccess {
 		t.Fatalf("default instance %v", err)
 	}
-	if code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", "default-model@vllm"); err != nil {

@@ -60,7 +60,7 @@ func TestCustomModelTypesAndExtra(t *testing.T) {
 		t.Fatalf("%v %v", extra, err)
 	}
 	raw, err := json.Marshal(extra)
-	if err != nil || string(raw) != `{"max_tokens":2048,"thinking":false}` {
+	if err != nil || string(raw) != `{"max_tokens":2048,"max_dimension":0,"dimensions":null,"thinking":false}` {
 		t.Fatalf("%s %v", raw, err)
 	}
 }
@@ -163,18 +163,18 @@ func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 
 func TestCustomModelBoundaryBeforeDatabase(t *testing.T) {
 	service := &ModelProviderService{}
-	for _, request := range []*AddCustomModelRequest{nil, {}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: "valid", ModelTypes: []string{}, MaxTokens: 0}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: " valid ", ModelTypes: []string{"chat"}, MaxTokens: 0}} {
+	for _, request := range []*ModelRequest{nil, {}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: "valid", ModelTypes: []string{}, MaxTokens: 0}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: " valid ", ModelTypes: []string{"chat"}, MaxTokens: 0}} {
 		if code, err := service.AddCustomModel(request, "owner"); err == nil || code != common.CodeBadRequest {
 			t.Fatalf("invalid request reached database: %v %v", code, err)
 		}
 	}
 	for _, raw := range []string{`{"model_name":"valid","model_types":["ocr"]}`, `{"max_tokens":null}`, `{"max_tokens":1.1}`, `{"max_tokens":"1"}`} {
-		var request AddCustomModelRequest
+		var request ModelRequest
 		if err := json.Unmarshal([]byte(raw), &request); err == nil {
 			t.Fatalf("accepted malformed token limit: %s", raw)
 		}
 	}
-	var request AddCustomModelRequest
+	var request ModelRequest
 	if err := json.Unmarshal([]byte(`{"model_name":"valid","model_types":["ocr"],"max_tokens":0}`), &request); err != nil || request.MaxTokens != 0 {
 		t.Fatalf("rejected legal zero: %v", err)
 	}
@@ -190,9 +190,40 @@ func TestCustomModelRejectsNullAndDuplicateInventories(t *testing.T) {
 		`{"model_name":null,"model_type":"chat","max_tokens":0}`,
 		`{"model_name":"x","model_types":["chat"],"max_tokens":0,"max_tokens":1}`,
 	} {
-		var request AddCustomModelRequest
+		var request ModelRequest
 		if json.Unmarshal([]byte(raw), &request) == nil {
 			t.Fatal("accepted ambiguous declaration", raw)
 		}
+	}
+}
+
+func TestModelInfoWithTenantExtraCopiesMetadata(t *testing.T) {
+	maxDimension := 128
+	base := &models.Model{
+		Name: "fixture", MaxTokens: 8192, MaxDimension: &maxDimension, Dimensions: []int{64, 128},
+		Alias: []string{"alias"}, ModelTypes: []string{"embedding", "chat"},
+		ModelTypeMap: map[string]bool{"embedding": true, "chat": true},
+		Thinking:     &models.ModelThinking{DefaultValue: true},
+	}
+	registered := &entity.TenantModel{
+		ModelType: "embedding",
+		Extra:     `{"max_tokens":1024,"max_dimension":64,"dimensions":[32,64],"model_types":["embedding"],"thinking":false}`,
+	}
+	merged, err := modelInfoWithTenantExtra(base, registered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.MaxTokens != 1024 || *merged.MaxDimension != 64 || !reflect.DeepEqual(merged.Dimensions, []int{32, 64}) ||
+		!reflect.DeepEqual(merged.ModelTypes, []string{"embedding"}) || merged.ModelTypeMap["chat"] || merged.Thinking.DefaultValue {
+		t.Fatalf("wrong merged metadata: %#v", merged)
+	}
+	merged.Dimensions[0] = 4
+	merged.ModelTypes[0] = "chat"
+	merged.Alias[0] = "changed"
+	merged.Thinking.DefaultValue = true
+	delete(merged.ModelTypeMap, "embedding")
+	if base.MaxTokens != 8192 || *base.MaxDimension != 128 || base.Dimensions[0] != 64 || base.ModelTypes[0] != "embedding" ||
+		base.Alias[0] != "alias" || !base.Thinking.DefaultValue || !base.ModelTypeMap["embedding"] {
+		t.Fatalf("catalog metadata changed: %#v", base)
 	}
 }

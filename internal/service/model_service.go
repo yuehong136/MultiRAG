@@ -18,10 +18,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -530,6 +533,9 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 			data["model_types"] = types
 			data["model_type"] = types[0]
 			data["max_tokens"] = extra.MaxTokens
+			data["model_id"] = stored.ID
+			data["max_dimension"] = extra.MaxDimension
+			data["dimensions"] = extra.Dimensions
 			data["extra"] = stored.Extra
 			if extra.Thinking != nil {
 				data["thinking"] = *extra.Thinking
@@ -600,6 +606,10 @@ func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceNam
 // applyModelChatDefaults respects explicit false and uses the selected model's defaults.
 func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatConfig) {
 	config.ModelClass = model.Class
+	if config.MaxTokens == nil && model.MaxTokens > 0 {
+		tokens := model.MaxTokens
+		config.MaxTokens = &tokens
+	}
 	if config.Thinking == nil && model.Thinking != nil {
 		value := model.Thinking.DefaultValue
 		config.Thinking = &value
@@ -788,6 +798,11 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	if err != nil {
 		return nil, "", nil, err
 	}
+	return m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, name, model, modelType, identity, chatDefaults...)
+}
+
+// getModelConfigFromProviderInstance binds the resolved model and credentials for both selectors.
+func (m *ModelProviderService) getModelConfigFromProviderInstance(ctx context.Context, providerInfo *modelModule.Provider, instance *entity.TenantModelInstance, name string, model *modelModule.Model, modelType entity.ModelType, identity *EmbeddingModelIdentity, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	supported := false
 	for _, typ := range model.ModelTypes {
 		if modelTypeMatches(typ, modelType) {
@@ -800,7 +815,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	if len(chatDefaults) > 0 {
 		applyModelChatDefaults(model, chatDefaults[0])
 	}
-	driver, config, err := instanceModelDriver(providerInfo, &instance, m.driverFactory)
+	driver, config, err := instanceModelDriver(providerInfo, instance, m.driverFactory)
 	if err == nil && identity != nil {
 		extra, extraErr := decodeProviderInstanceExtra(instance.Extra)
 		if extraErr != nil {
@@ -817,6 +832,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	}
 	if config != nil {
 		config.Context = ctx
+		config.ModelInfo = model
 	}
 	return driver, name, config, err
 }
@@ -975,6 +991,40 @@ func resolvedEmbeddingIdentity(driver modelModule.ModelDriver, provider, name, e
 	return EmbeddingModelIdentity{Provider: strings.ToLower(provider), Model: name, Endpoint: strings.TrimRight(extra.BaseURL, "/"), Region: region}, nil
 }
 
+// getModelInstanceAndProviderByID resolves the registered chain inside the caller's DB scope.
+func getModelInstanceAndProviderByID(db *gorm.DB, tenantID, modelID string) (entity.TenantModel, entity.TenantModelInstance, entity.TenantModelProvider, error) {
+	var model entity.TenantModel
+	var instance entity.TenantModelInstance
+	var provider entity.TenantModelProvider
+	err := db.Session(&gorm.Session{}).Where("id = ? AND status = ?", modelID, "active").Take(&model).Error
+	if err == nil {
+		err = db.Session(&gorm.Session{}).Where("id = ? AND provider_id = ? AND status = ?", model.InstanceID, model.ProviderID, "active").Take(&instance).Error
+	}
+	if err == nil {
+		err = db.Session(&gorm.Session{}).Where("id = ? AND tenant_id = ?", instance.ProviderID, tenantID).Take(&provider).Error
+	}
+	return model, instance, provider, err
+}
+
+func (m *ModelProviderService) getRegisteredModelConfigByID(ctx context.Context, tenantID, modelID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	stored, instance, provider, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, modelID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if m.providerManager == nil {
+		return nil, "", nil, fmt.Errorf("model provider catalog unavailable")
+	}
+	providerInfo := m.providerManager.FindProvider(provider.ProviderName)
+	if providerInfo == nil {
+		return nil, "", nil, fmt.Errorf("model provider unavailable")
+	}
+	model, err := m.registeredModelDefinition(providerInfo, &stored)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return m.getModelConfigFromProviderInstance(ctx, providerInfo, &instance, stored.ModelName, model, modelType, nil)
+}
+
 func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID string, id int64, modelType entity.ModelType, identity *EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
 		return nil, "", nil, err
@@ -1064,6 +1114,192 @@ func tenantDefaultBindingID(tenant *entity.Tenant, modelType entity.ModelType) *
 	return nil
 }
 
+type AddModelRequest struct {
+	ProviderName string         `json:"provider_name"`
+	InstanceName string         `json:"instance_name"`
+	Models       []ModelRequest `json:"models"`
+}
+
+type ModelRequest struct {
+	ProviderName string   `json:"provider_name"`
+	InstanceName string   `json:"instance_name"`
+	ModelName    string   `json:"model_name" binding:"required"`
+	ModelType    string   `json:"model_type"`
+	ModelTypes   []string `json:"model_types"`
+	MaxTokens    int      `json:"max_tokens"`
+	MaxDimension int      `json:"max_dimension"`
+	Dimensions   []int    `json:"dimensions"`
+	Thinking     *bool    `json:"thinking"`
+}
+
+// UnmarshalJSON distinguishes a legal zero token limit from a missing value.
+func (r *ModelRequest) UnmarshalJSON(data []byte) error {
+	type declaration ModelRequest
+	var payload struct {
+		*declaration
+		MaxTokens *int `json:"max_tokens"`
+	}
+	payload.declaration = (*declaration)(r)
+	// The wire declaration must not reinterpret explicit null inventories or
+	// duplicate fields as an omitted capability list.
+	fields, err := strictJSONObject(data)
+	if err != nil {
+		return fmt.Errorf("invalid model declaration")
+	}
+	for _, key := range []string{"model_name", "model_type", "model_types", "provider_name", "instance_name"} {
+		if raw, exists := fields[key]; exists && strings.TrimSpace(string(raw)) == "null" {
+			return fmt.Errorf("invalid model declaration")
+		}
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return fmt.Errorf("invalid model declaration")
+	}
+	if payload.MaxTokens == nil {
+		return fmt.Errorf("max_tokens is required")
+	}
+	r.MaxTokens = *payload.MaxTokens
+	return nil
+}
+
+// AddModel declares the complete batch atomically under the owned instance lock.
+func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRequest, userID string) (common.ErrorCode, error) {
+	if request == nil {
+		return common.CodeBadRequest, fmt.Errorf("request is required")
+	}
+	providerName, instanceName, requests := request.ProviderName, request.InstanceName, request.Models
+	if providerName == "" || providerName != strings.TrimSpace(providerName) || instanceName == "" || instanceName != strings.TrimSpace(instanceName) || strings.Contains(instanceName, "@") || len(requests) == 0 || len(requests) > 100 {
+		return common.CodeBadRequest, fmt.Errorf("valid provider, instance and 1 to 100 models are required")
+	}
+	modelsToCreate := make([]entity.TenantModel, 0, len(requests))
+	seen := make(map[string]bool, len(requests))
+	for _, request := range requests {
+		if request.ProviderName != "" && request.ProviderName != providerName || request.InstanceName != "" && request.InstanceName != instanceName {
+			return common.CodeBadRequest, fmt.Errorf("model declaration does not match route")
+		}
+		types, err := normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
+		if err != nil || request.MaxTokens < 0 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || strings.Contains(request.ModelName, "@") || seen[request.ModelName] {
+			return common.CodeBadRequest, fmt.Errorf("valid unique model names, types and nonnegative max_tokens are required")
+		}
+		if request.Thinking != nil && !slices.Contains(types, string(entity.ModelTypeChat)) && !slices.Contains(types, string(entity.ModelTypeImage2Text)) {
+			return common.CodeBadRequest, fmt.Errorf("thinking requires chat or image2text")
+		}
+		if request.MaxDimension < 0 {
+			return common.CodeBadRequest, fmt.Errorf("max_dimension must be non-negative")
+		}
+		for _, dimension := range request.Dimensions {
+			if dimension <= 0 {
+				return common.CodeBadRequest, fmt.Errorf("dimensions must contain positive values")
+			}
+			if request.MaxDimension > 0 && dimension > request.MaxDimension {
+				return common.CodeBadRequest, fmt.Errorf("dimension %d exceeds max_dimension %d", dimension, request.MaxDimension)
+			}
+		}
+		seen[request.ModelName] = true
+		extra, err := json.Marshal(customModelExtra{MaxTokens: request.MaxTokens, Thinking: request.Thinking, ModelTypes: types, MaxDimension: request.MaxDimension, Dimensions: request.Dimensions})
+		if err != nil {
+			return common.CodeServerError, err
+		}
+		id := utility.GenerateToken()
+		modelsToCreate = append(modelsToCreate, entity.TenantModel{ID: id, ModelName: request.ModelName, ModelType: types[0], Status: "active", Extra: string(extra)})
+	}
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var owner entity.UserTenant
+		if err := tx.Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").First(&owner).Error; err != nil {
+			return err
+		}
+		var provider entity.TenantModelProvider
+		if err := tx.Where("tenant_id = ? AND provider_name = ?", owner.TenantID, providerName).First(&provider).Error; err != nil {
+			return err
+		}
+		var instance entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
+			return err
+		}
+		if instance.Status != "active" {
+			return errModelInstanceDisabled
+		}
+		if m.providerManager.FindProvider(providerName) == nil {
+			return gorm.ErrRecordNotFound
+		}
+		for i := range modelsToCreate {
+			model := &modelsToCreate[i]
+			if _, err := m.providerManager.GetModelByName(providerName, model.ModelName); err == nil {
+				return errCustomModelExists
+			}
+			var count int64
+			if err := tx.Model(&entity.TenantModel{}).Where("provider_id = ? AND instance_id = ? AND model_name = ?", provider.ID, instance.ID, model.ModelName).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return errCustomModelExists
+			}
+			model.ProviderID, model.InstanceID = provider.ID, instance.ID
+		}
+		return tx.Create(&modelsToCreate).Error
+	})
+	if errors.Is(err, errCustomModelExists) {
+		return common.CodeConflict, err
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.CodeNotFound, fmt.Errorf("provider instance not found")
+	}
+	if errors.Is(err, errModelInstanceDisabled) {
+		return common.CodeDataError, err
+	}
+	if err != nil {
+		return common.CodeServerError, err
+	}
+	return common.CodeSuccess, nil
+}
+func modelInfoWithTenantExtra(definition *modelModule.Model, stored *entity.TenantModel) (*modelModule.Model, error) {
+	extra, err := decodeCustomModelExtra(stored.Extra)
+	if err != nil {
+		return nil, err
+	}
+	model := *definition
+	model.ModelTypes = slices.Clone(definition.ModelTypes)
+	model.Dimensions = slices.Clone(definition.Dimensions)
+	model.Alias = slices.Clone(definition.Alias)
+	model.ModelTypeMap = maps.Clone(definition.ModelTypeMap)
+	if definition.Thinking != nil {
+		thinking := *definition.Thinking
+		model.Thinking = &thinking
+	}
+	if definition.MaxDimension != nil {
+		maxDimension := *definition.MaxDimension
+		model.MaxDimension = &maxDimension
+	}
+	if definition.Class != nil {
+		class := *definition.Class
+		model.Class = &class
+	}
+	if extra.MaxTokens > 0 {
+		model.MaxTokens = extra.MaxTokens
+	}
+	if extra.MaxDimension > 0 {
+		model.MaxDimension = &extra.MaxDimension
+	}
+	if len(extra.Dimensions) > 0 {
+		model.Dimensions = slices.Clone(extra.Dimensions)
+	}
+	types, err := normalizeCustomModelTypes(stored.ModelType, extra.ModelTypes)
+	if err != nil {
+		return nil, err
+	}
+	model.ModelTypes = types
+	model.ModelTypeMap = make(map[string]bool, len(types))
+	for _, typ := range types {
+		model.ModelTypeMap[typ] = true
+	}
+	if extra.Thinking != nil {
+		if model.Thinking == nil {
+			model.Thinking = &modelModule.ModelThinking{}
+		}
+		model.Thinking.DefaultValue = *extra.Thinking
+	}
+	return &model, nil
+}
+
 // ListAllModels returns static metadata and its total, without consulting tenant state.
 // Pages are zero based; size zero requests the complete catalog.
 func (m *ModelProviderService) ListAllModels(page, size int) ([]*modelModule.Model, int, error) {
@@ -1107,7 +1343,10 @@ func (m *ModelProviderService) ShowModel(name string) (*modelModule.Model, error
 // The driver receives the original callable ID even when an alias supplied it.
 func (m *ModelProviderService) newEmbeddingModel(driver modelModule.ModelDriver, name string, config *modelModule.APIConfig) *modelModule.EmbeddingModel {
 	bound := modelModule.NewEmbeddingModel(driver, &name, config)
-	if m.providerManager != nil {
+	if config.ModelInfo != nil {
+		bound.MaxDimension = config.ModelInfo.MaxDimension
+		bound.Dimensions = config.ModelInfo.Dimensions
+	} else if m.providerManager != nil {
 		row := m.providerManager.DescribeSupportedModels(driver.Name(), []string{name})[0]
 		bound.MaxDimension = row.MaxDimension
 		if row.Dimensions != nil {

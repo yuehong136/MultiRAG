@@ -99,7 +99,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "other-instance", ProviderID: "other-provider", InstanceName: "local-0", APIKey: "other-fixture", Status: "active", Extra: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("other declaration %d %v", code, err)
 	}
 	before := count("tenant_model", "owner-tenant")
@@ -198,7 +198,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	started := make(chan struct{}, 3)
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "Google", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
+		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Google", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
