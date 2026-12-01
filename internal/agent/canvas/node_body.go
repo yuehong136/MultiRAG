@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cloudwego/eino/compose"
+
 	"multirag/internal/agent/runtime"
 )
 
@@ -59,38 +61,26 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 	}
 }
 
+// withStateBracket applies the normal state handlers to a Loop child using
+// the outer workflow's Eino state. After a resume, the checkpoint and request
+// hold distinct state objects, so both must see completed child outputs.
 func withStateBracket(body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
-		state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
-		if state != nil {
-			if in == nil {
-				in = map[string]any{}
-			}
-			snapshot := state.Snapshot()
-			wrapped := make(map[string]any, len(in)+1)
-			for k, v := range in {
-				wrapped[k] = v
-			}
-			wrapped["state"] = snapshot
-			in = wrapped
+		if err := compose.ProcessState(ctx, func(ctx context.Context, state *CanvasState) error {
+			prepared, err := statePre(ctx, in, state)
+			in = prepared
+			return err
+		}); err != nil {
+			return nil, err
 		}
 		out, err := body(ctx, in)
 		if err != nil {
 			return nil, err
 		}
-		if state == nil || out == nil {
-			return out, nil
-		}
-		cpnID, _ := out["__cpn_id__"].(string)
-		if cpnID == "" {
-			return out, nil
-		}
-		for k, v := range out {
-			if k == "__cpn_id__" || k == "state" || k == "__legacy_noop__" {
-				continue
-			}
-			state.SetVar(cpnID, k, v)
-		}
-		return out, nil
+		err = compose.ProcessState(ctx, func(ctx context.Context, state *CanvasState) error {
+			_, err := statePost(ctx, out, state)
+			return err
+		})
+		return out, err
 	}
 }

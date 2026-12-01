@@ -84,11 +84,6 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 	loopComp := c.Components[loopID]
 
 	members := collectDescendants(c, loopID)
-	for id := range members {
-		if strings.EqualFold(c.Components[id].Obj.ComponentName, "UserFillUp") {
-			return nil, fmt.Errorf("canvas: UserFillUp inside Loop %q: checkpointed shared-state resume is not supported", loopID)
-		}
-	}
 
 	initValues, err := resolveInitialVariables(loopComp.Obj.Params)
 	if err != nil {
@@ -222,18 +217,9 @@ func buildSubWorkflow(
 	)
 	nodes[loopInitKey] = initNode
 
-	// Body nodes: each member becomes a real factory-built (or
-	// placeholder, when no factory is registered) component invoke
-	// wrapped by withStateBracket so it shares the same state
-	// snapshot / result-persistence contract as outer-graph nodes.
-	// We do NOT use eino's StatePreHandler / StatePostHandler here
-	// because the sub-workflow has no WithGenLocalState of its own:
-	// state flows in through ctx (runtime.WithState) attached by
-	// the caller, and is read back via runtime.GetStateFromContext
-	// inside withStateBracket. This is what lets a Loop body
-	// actually mutate CanvasState (e.g. VariableAssigner
-	// incrementing the loop counter) so the LoopCondition closure
-	// can observe the change on the next iteration.
+	// The sub-workflow inherits the outer Eino state. Each body node
+	// uses that state before and after invocation so a nested interrupt
+	// preserves completed work and loop variables in the outer checkpoint.
 	for cpnID := range members {
 		name := c.Components[cpnID].Obj.ComponentName
 		if name == "" {
