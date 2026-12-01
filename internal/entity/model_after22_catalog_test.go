@@ -15,10 +15,10 @@ func TestAfter22CatalogCanonicalAndCapabilities(t *testing.T) {
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(manager.ListAllModels()); got != 2042 {
+	if got := len(manager.ListAllModels()); got != 3266 {
 		t.Fatal("incomplete catalog", got)
 	}
-	for _, name := range []string{"gemini-2.5-pro", "meta-llama/llama-2-7b", "amazon.titan-embed-text-v1", "azure/gpt-4o"} {
+	for _, name := range []string{"gemini-2.5-pro", "meta-llama/llama-2-7b", "amazon.titan-embed-text-v1", "azure/gpt-4o", "models/gemini-3.5-flash", "BAAI-Bge-Base-1.5"} {
 		row, err := manager.GetModelByNameOrAlias(name)
 		if err != nil || row == nil {
 			t.Fatal(name, err)
