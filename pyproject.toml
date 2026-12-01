@@ -47,7 +47,7 @@ dependencies = [
     "elasticsearch-dsl==8.12.0",
     "email-validator>=2.2.0",
     "extract-msg>=0.55.0",
-    "fastapi>=0.139.0",
+    "fastapi>=0.165.0",
     "fastapi-login>=1.10.1",
     "feedparser>=6.0.11,<7.0.0",
     "ffmpeg-python>=0.2.0",
@@ -134,6 +134,7 @@ dependencies = [
     "psycopg2-binary>=2.9.11,<3.0.0",
     "pyclipper>=1.4.0,<2.0.0",
     "pycryptodomex==3.20.0",
+    "pydantic>=2.14.4,<3",
     # ORM 接口将在 3.1 移除；迁移到 MilvusClient 后再放宽上界。
     "pymilvus>=3.0.3,<3.1.0",
     "pymssql>=2.3,<3.0.0",
