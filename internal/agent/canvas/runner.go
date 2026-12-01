@@ -60,7 +60,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 			if value, err := state.GetVar(id + "@content"); err == nil {
 				if content, ok := value.(string); ok {
 					message := map[string]any{"content": content, "component_id": id}
-					for _, key := range []string{"audio", "audio_error"} {
+					for _, key := range []string{"audio", "audio_error", "downloads", "memory_error"} {
 						if v, err := state.GetVar(id + "@" + key); err == nil && v != nil {
 							message[key] = v
 						}

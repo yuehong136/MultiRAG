@@ -27,8 +27,10 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -48,6 +50,8 @@ type MessageComponent struct {
 	stream      bool
 	format      OutputFormat
 	audioConfig audio.SynthesizeRequest
+	memorySave  bool
+	memoryIDs   []string
 }
 
 // NewMessageComponent constructs a Message component. The params map
@@ -63,12 +67,15 @@ type MessageComponent struct {
 // error would be louder than a missing template).
 func NewMessageComponent(params map[string]any) (Component, error) {
 	format, _ := params["output_format"].(string)
-	if save, _ := params["memory_save"].(bool); save {
-		return nil, fmt.Errorf("Message memory persistence: %w", ErrNotImplemented)
-	}
+	save, _ := params["memory_save"].(bool)
+	memoryIDs, _ := sliceFrom(params, "memory_ids")
 	tpl := extractMessageText(params)
 	stream, _ := params["stream"].(bool)
-	return &MessageComponent{format: OutputFormat(format), audioConfig: extractAudioConfig(params, audio.SynthesizeRequest{}), name: componentNameMessage, text: tpl, stream: stream}, nil
+	return &MessageComponent{
+		name: componentNameMessage, text: tpl, stream: stream, format: OutputFormat(format),
+		audioConfig: extractAudioConfig(params, audio.SynthesizeRequest{}),
+		memorySave:  save, memoryIDs: memoryIDs,
+	}, nil
 }
 
 // extractMessageText reads text / content from params in the v1 / v2
@@ -126,8 +133,8 @@ func (m *MessageComponent) Name() string { return m.name }
 // from params at build time) as a template against the current
 // *CanvasState, returns the resolved string at outputs["content"], and
 // (if inputs["stream"] == true) records the number of chunks in
-// outputs["streamed_chunks"]. Memory persistence (memory_save) is
-// explicitly unavailable and returns an error.
+// outputs["streamed_chunks"]. A failed memory save is reported alongside
+// the message.
 //
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
@@ -154,21 +161,26 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		return nil, fmt.Errorf("Message: template resolve: %w", err)
 	}
 
-	if memSave, _ := inputs["memory_save"].(bool); memSave {
-		return nil, fmt.Errorf("Message memory persistence: %w", ErrNotImplemented)
-	}
-
-	format := m.format
-	if value, ok := inputs["output_format"].(string); ok {
-		format = OutputFormat(value)
-	}
+	format := m.outputFormat(inputs)
 	var downloads []DownloadInfo
 	for _, key := range slices.Sorted(maps.Keys(inputs)) {
 		if key != "state" {
 			downloads = append(downloads, ExtractDownloads(inputs[key])...)
 		}
 	}
-	out := map[string]any{"content": Render(RenderRequest{Format: format, Text: resolved, Downloads: downloads})}
+	downloads = validDownloads(downloads)
+	rendered := renderMessage(RenderRequest{Format: format, Text: resolved, Downloads: downloads})
+	out := map[string]any{"content": rendered}
+	if len(downloads) > 0 {
+		// Keep only descriptor metadata in the checkpoint and SSE payload.
+		metadata := make([]map[string]any, 0, len(downloads))
+		for _, download := range downloads {
+			metadata = append(metadata, map[string]any{
+				"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL,
+			})
+		}
+		out["downloads"] = metadata
+	}
 	request := extractAudioConfig(inputs, m.audioConfig)
 	if request.Engine != audio.EngineEmpty && strings.TrimSpace(resolved) != "" {
 		request.Text = resolved
@@ -179,30 +191,98 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 			out["audio"] = map[string]any{"media_type": response.MediaType, "data_b64": response.Audio}
 		}
 	}
+	memorySave := m.memorySave
+	if override, present := inputs["memory_save"].(bool); present {
+		memorySave = override
+	}
+	if memorySave {
+		memoryIDs := m.memoryIDs
+		if override, present := sliceFrom(inputs, "memory_ids"); present {
+			memoryIDs = override
+		}
+		if len(memoryIDs) > 0 {
+			userID, _ := state.GetSys("user_id").(string)
+			query, _ := state.GetSys("query").(string)
+			if err := saveMemory(ctx, MemorySaveRequest{
+				MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: state.TaskID, SessionID: state.RunID,
+				UserInput: query, AgentResponse: rendered,
+			}); err != nil {
+				out["memory_error"] = "Unable to persist the message to memory."
+				if errors.Is(err, ErrMemoryServiceMissing) {
+					out["memory_error"] = ErrMemoryServiceMissing.Error()
+				}
+			}
+		}
+	}
 	streamOn := m.stream
 	if override, present := inputs["stream"].(bool); present {
 		streamOn = override
 	}
 	if streamOn {
-		// P0: one chunk for the whole resolved content. A later phase
-		// can split on token / sentence boundaries.
-		out["streamed_chunks"] = 1
+		out["streamed_chunks"] = len(messageChunks(out, format))
 	}
 	return out, nil
 }
 
-// Stream is the SSE variant. The P0 implementation produces a single
-// chunk containing the resolved content (key "content") and closes the
-// channel. A future phase can split the resolved string into multiple
-// chunks; for now the contract is "one chunk, then close".
-func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := m.Invoke(ctx, inputs)
-	if err != nil {
-		return nil, err
+func (m *MessageComponent) outputFormat(inputs map[string]any) OutputFormat {
+	if value, ok := inputs["output_format"].(string); ok {
+		return OutputFormat(value)
 	}
-	ch := make(chan map[string]any, 1)
-	ch <- out
-	close(ch)
+	return m.format
+}
+
+var sentenceBoundary = regexp.MustCompile(`[.!?]\s+`)
+
+func messageChunks(result map[string]any, format OutputFormat) []string {
+	text := result["content"].(string)
+	if format == OutputFormatHTML || format == OutputFormatMarkdown || result["downloads"] != nil {
+		return []string{text}
+	}
+	var chunks []string
+	start := 0
+	for _, boundary := range sentenceBoundary.FindAllStringIndex(text, -1) {
+		chunks = append(chunks, text[start:boundary[1]])
+		start = boundary[1]
+	}
+	if start < len(text) || len(chunks) == 0 {
+		chunks = append(chunks, text[start:])
+	}
+	return chunks
+}
+
+// Stream emits complete sentences for plain text and a final completion frame.
+func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	ch := make(chan map[string]any, 16)
+	go func() {
+		defer close(ch)
+		if ctx.Err() != nil {
+			return
+		}
+		result, err := m.Invoke(ctx, inputs)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			ch <- map[string]any{"error": err.Error()}
+			return
+		}
+		for i, chunk := range messageChunks(result, m.outputFormat(inputs)) {
+			frame := map[string]any{"content": chunk, "thinking": ""}
+			if i == 0 {
+				maps.Copy(frame, result)
+				frame["content"] = chunk
+			}
+			select {
+			case ch <- frame:
+			case <-ctx.Done():
+				return
+			}
+		}
+		select {
+		case ch <- map[string]any{"done": true}:
+		case <-ctx.Done():
+		}
+	}()
 	return ch, nil
 }
 
@@ -211,8 +291,9 @@ func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<
 func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
 		"text":        "Template string with {{...}} references; resolved against the canvas state.",
-		"stream":      "When true, the resolved content is delivered as an SSE stream (P0: one chunk).",
-		"memory_save": "Unavailable: true is rejected until persistence is implemented.",
+		"stream":      "When true, report the number of frames of rendered content.",
+		"memory_save": "Persist the message when the run has an authorized memory writer.",
+		"memory_ids":  "Memory store IDs selected for persistence.",
 	}
 }
 
@@ -221,6 +302,8 @@ func (m *MessageComponent) Outputs() map[string]string {
 	return map[string]string{
 		"content":         "Resolved template string (the message text).",
 		"streamed_chunks": "Number of SSE chunks emitted (present when stream=true).",
+		"downloads":       "Attachment descriptors with validated URLs.",
+		"memory_error":    "Reported when memory persistence fails.",
 	}
 }
 

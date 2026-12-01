@@ -1,8 +1,7 @@
 // Package component — LLM (Phase 2 P0, plan §2.11.3 row 5).
 //
 // One-shot LLM call. Reads system_prompt + user_prompt, dispatches to a
-// chat model, and returns the assistant's content. Streaming variant
-// forwards incremental chunks via Stream.
+// chat model, and returns the assistant's content with response metadata.
 //
 // Model invocation is abstracted behind a small ChatInvoker interface so
 // tests can inject a stub without touching the network. The default
@@ -17,17 +16,19 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
-	"multirag/internal/agent/component/prompts"
-	"multirag/internal/agent/runtime"
-	"sync"
+	"github.com/cloudwego/eino/components/model"
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/cloudwego/eino/components/model"
+	"multirag/internal/agent/component/prompts"
+	"multirag/internal/agent/runtime"
 )
 
 // LLMComponent is a one-shot chat call.
@@ -63,6 +64,7 @@ type LLMParam struct {
 	OutputStructure          map[string]any
 	MaxRetries               int
 	DelayAfterError          time.Duration
+	VisualFiles              []string
 }
 
 // LLMInput is the resolved input map the factory / Invoke expects.
@@ -113,10 +115,11 @@ type ChatInvokeRequest struct {
 
 // ChatInvokeResponse mirrors what the LLM component writes to its outputs.
 type ChatInvokeResponse struct {
-	Content string
-	Model   string
-	Stopped bool
-	Tokens  int
+	Content  string
+	Thinking string
+	Model    string
+	Stopped  bool
+	Tokens   int
 }
 
 // defaultChatInvokerMu guards defaultChatInvoker swaps during tests.
@@ -202,7 +205,11 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 	if out == nil {
 		return nil, fmt.Errorf("component: model returned no response")
 	}
-	return &ChatInvokeResponse{Content: out.Content, Model: req.ModelName, Stopped: true}, nil
+	resp := &ChatInvokeResponse{Content: out.Content, Thinking: out.ReasoningContent, Model: req.ModelName, Stopped: true}
+	if out.ResponseMeta != nil && out.ResponseMeta.Usage != nil {
+		resp.Tokens = out.ResponseMeta.Usage.TotalTokens
+	}
+	return resp, nil
 }
 
 // toEinoMessages converts the LLM component's Message slice to eino's.
@@ -217,7 +224,18 @@ func toEinoMessages(msgs []schema.Message) []*schema.Message {
 		if role == "" {
 			role = schema.User
 		}
-		out = append(out, &schema.Message{Role: role, Content: m.Content})
+		parts := slices.Clone(m.UserInputMultiContent)
+		for i := range parts {
+			if source := parts[i].Image; source != nil {
+				image := *source
+				if source.URL != nil {
+					location := *source.URL
+					image.URL = &location
+				}
+				parts[i].Image = &image
+			}
+		}
+		out = append(out, &schema.Message{Role: role, Content: m.Content, UserInputMultiContent: parts})
 	}
 	return out
 }
@@ -236,6 +254,13 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		return nil, err
 	}
 	p := mergeLLMParam(c.param, inputs)
+	if files, present := inputs["visual_files"]; present {
+		var err error
+		p.VisualFiles, err = visualFileValues(files)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
 	}
@@ -269,14 +294,14 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	if p.Cite {
 		p.SystemPrompt = injectCitationPrompt(p.SystemPrompt)
 	}
-	msgs := buildMessages(p.SystemPrompt, p.UserPrompt)
+	msgs := buildMessagesWithImages(p.SystemPrompt, p.UserPrompt, p.VisualFiles)
 	if p.MessageHistoryWindowSize > 0 {
 		if state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx); state != nil {
 			msgs = prependHistory(msgs, state.HistorySnapshot(), p.MessageHistoryWindowSize)
 		}
 	}
 	inv := chatInvokerFor(ctx)
-	if p.MaxRetries > 0 {
+	if p.MaxRetries > 0 || p.DelayAfterError > 0 {
 		delay := p.DelayAfterError
 		if delay <= 0 {
 			delay = retryInvokerBackoff
@@ -315,7 +340,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 			resp = retry
 		}
 	}
-	out := map[string]any{"content": resp.Content, "model": resp.Model, "stopped": resp.Stopped, "tokens": resp.Tokens}
+	out := map[string]any{"content": resp.Content, "thinking": resp.Thinking, "model": resp.Model, "stopped": resp.Stopped, "tokens": resp.Tokens}
 	if structured != nil {
 		out["structured"] = structured
 	}
@@ -327,18 +352,24 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	return out, nil
 }
 
-// Stream implements Component.Stream. It forwards incremental chunks via
-// the returned channel. When the model finishes, the channel is closed.
+// Stream frames one complete response followed by a completion marker.
 func (c *LLMComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out := make(chan map[string]any, 1)
+	out := make(chan map[string]any, 2)
 	go func() {
 		defer close(out)
+		if ctx.Err() != nil {
+			return
+		}
 		result, err := c.Invoke(ctx, inputs)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			out <- map[string]any{"error": err.Error()}
 			return
 		}
 		out <- result
+		out <- map[string]any{"done": true, "model": result["model"]}
 	}()
 	return out, nil
 }
@@ -346,25 +377,30 @@ func (c *LLMComponent) Stream(ctx context.Context, inputs map[string]any) (<-cha
 // Inputs returns parameter metadata for tooling.
 func (c *LLMComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":      "Authorized tenant model ID",
-		"system_prompt": "Optional system prompt prepended to the conversation",
-		"user_prompt":   "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
-		"temperature":   "Sampling temperature (0.0-2.0). Optional.",
-		"max_tokens":    "Maximum tokens to generate. Optional.",
-		"json_output":   "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
-		"driver":        "Provider driver name (openai, anthropic, …). Resolved by the authorized tenant model.",
-		"api_key":       "Unsupported: credentials come from saved tenant models.",
+		"model_id":         "Authorized tenant model ID",
+		"system_prompt":    "Optional system prompt prepended to the conversation",
+		"user_prompt":      "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
+		"temperature":      "Sampling temperature (0.0-2.0). Optional.",
+		"top_p":            "Optional nucleus sampling cutoff between 0 and 1.",
+		"visual_files":     "Inline image data URIs for an authorized model that accepts images.",
+		"cite":             "Append citation instructions to the system prompt. Defaults to true.",
+		"output_structure": "Expected top-level JSON keys.",
+		"max_tokens":       "Maximum tokens to generate. Optional.",
+		"json_output":      "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
+		"driver":           "Provider driver name (openai, anthropic, …). Resolved by the authorized tenant model.",
+		"api_key":          "Unsupported: credentials come from saved tenant models.",
 	}
 }
 
 // Outputs returns output metadata.
 func (c *LLMComponent) Outputs() map[string]string {
 	return map[string]string{
-		"content": "Assistant text response",
-		"model":   "Model identifier echoed back (sanity check)",
-		"stopped": "True if the model finished naturally",
-		"tokens":  "Reported token count (0 when not reported by the driver)",
-		"json":    "When json_output=true and content parses as a JSON object, the parsed map",
+		"content":  "Assistant text response",
+		"thinking": "Model reasoning, when available.",
+		"model":    "Model identifier echoed back (sanity check)",
+		"stopped":  "True if the model finished naturally",
+		"tokens":   "Reported token count (0 when not reported by the driver)",
+		"json":     "When json_output=true and content parses as a JSON object, the parsed map",
 	}
 }
 
@@ -379,6 +415,57 @@ func buildMessages(system, user string) []schema.Message {
 		out = append(out, schema.Message{Role: schema.User, Content: user})
 	}
 	return out
+}
+
+var dataImagePattern = regexp.MustCompile(`data:image/[a-zA-Z0-9.+-]+;base64,[a-zA-Z0-9+/]+={0,2}`)
+
+func visualFileValues(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var values []string
+	if text, ok := raw.(string); ok {
+		values = []string{text}
+	} else {
+		var ok bool
+		values, ok = sliceFrom(map[string]any{"visual_files": raw}, "visual_files")
+		if !ok {
+			return nil, &ParamError{Field: "visual_files", Reason: "expected inline image data"}
+		}
+	}
+	seen := make(map[string]bool)
+	var images []string
+	for _, value := range values {
+		for _, image := range dataImagePattern.FindAllString(value, -1) {
+			if !seen[image] {
+				images = append(images, image)
+				seen[image] = true
+			}
+		}
+	}
+	if len(images) == 0 && strings.TrimSpace(strings.Join(values, "")) != "" {
+		return nil, &ParamError{Field: "visual_files", Reason: "expected inline image data URIs"}
+	}
+	return images, nil
+}
+
+func buildMessagesWithImages(system, user string, images []string) []schema.Message {
+	messages := buildMessages(system, user)
+	if len(images) == 0 {
+		return messages
+	}
+	parts := make([]schema.MessageInputPart, 0, 1+len(images))
+	if user != "" {
+		messages = messages[:len(messages)-1]
+		parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: user})
+	}
+	for _, location := range images {
+		parts = append(parts, schema.MessageInputPart{
+			Type:  schema.ChatMessagePartTypeImageURL,
+			Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &location}},
+		})
+	}
+	return append(messages, schema.Message{Role: schema.User, UserInputMultiContent: parts})
 }
 
 func matchOutputStructure(content string, expected map[string]any) (map[string]any, bool) {
@@ -623,7 +710,7 @@ func validateLLMOptions(inputs map[string]any) error {
 			return &ParamError{Field: "max_tokens", Reason: "must be a positive integer"}
 		}
 	}
-	for _, field := range []string{"visual_files", "chat_template_kwargs"} {
+	for _, field := range []string{"chat_template_kwargs"} {
 		switch value := inputs[field].(type) {
 		case nil:
 		case []any:
@@ -666,7 +753,12 @@ func init() {
 		if err := validateLLMOptions(params); err != nil {
 			return nil, err
 		}
-		p := mergeLLMParam(LLMParam{}, params)
+		p := mergeLLMParam(LLMParam{Cite: true}, params)
+		images, err := visualFileValues(params["visual_files"])
+		if err != nil {
+			return nil, err
+		}
+		p.VisualFiles = images
 		return NewLLMComponent(p), nil
 	})
 }

@@ -400,6 +400,13 @@ func (s *CanvasState) HistorySnapshot() []map[string]any {
 	return cloneValue(s.History).([]map[string]any)
 }
 
+// AppendHistory records a conversation entry under the state lock.
+func (s *CanvasState) AppendHistory(role, content string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.History = append(s.History, map[string]any{"role": role, "content": content})
+}
+
 // GetRetrievalChunks returns a snapshot of the chunks recorded in
 // state.Retrieval["chunks"]. The Retrieval map is the canvas-level
 // aggregate that the Retrieval tool populates during the ReAct loop;

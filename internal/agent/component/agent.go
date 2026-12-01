@@ -14,6 +14,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -22,6 +23,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/cloudwego/eino/components/model"
+	"multirag/internal/agent/component/prompts"
+	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 )
 
@@ -32,15 +35,33 @@ type AgentComponent struct {
 
 // AgentParam captures the (resolved) DSL parameters for an Agent node.
 type AgentParam struct {
-	ModelID      string
-	SystemPrompt string
-	UserPrompt   string
-	Tools        []string                  // Agent-visible tool names resolved into Eino BaseTool instances
-	ToolParams   map[string]map[string]any // node-level tool constructor params keyed by tool name
-	MaxRounds    int
-	Driver       string
-	APIKey       string
-	BaseURL      string
+	ModelID               string
+	SystemPrompt          string
+	UserPrompt            string
+	TopP                  *float64
+	Tools                 []string                  // Agent-visible tool names resolved into Eino BaseTool instances
+	ToolParams            map[string]map[string]any // node-level tool constructor params keyed by tool name
+	MaxRounds             int
+	Cite                  bool
+	OptimizeMultiTurn     bool
+	OptimizeHistoryWindow int
+	Meta                  AgentMeta
+	Driver                string
+	APIKey                string
+	BaseURL               string
+}
+
+// AgentMeta describes the inputs exposed to callers inspecting an Agent.
+type AgentMeta struct {
+	Name        string
+	Description string
+	Parameters  map[string]AgentMetaParam
+}
+
+type AgentMetaParam struct {
+	Type        string
+	Description string
+	Required    bool
 }
 
 // AgentOutput mirrors the outputs map (per plan §2.11.3 row 8):
@@ -89,6 +110,9 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	}
 
 	input := []*schema.Message{schema.UserMessage(p.UserPrompt)}
+	if p.TopP != nil {
+		return agent.Generate(ctx, input, react.WithChatModelOptions(model.WithTopP(float32(*p.TopP))))
+	}
 	return agent.Generate(ctx, input)
 }
 
@@ -117,6 +141,39 @@ func NewAgentComponent(p AgentParam) *AgentComponent {
 // Name returns the registered component name.
 func (c *AgentComponent) Name() string { return "Agent" }
 
+// GetInputForm returns the Agent schema and any forms provided by its tools.
+func (c *AgentComponent) GetInputForm() map[string]any {
+	meta := c.param.Meta
+	meta.Parameters = maps.Clone(meta.Parameters)
+	form := map[string]any{"self": meta}
+	tools, err := buildAgentTools(c.param)
+	if err != nil {
+		return form
+	}
+	for _, tool := range tools {
+		if getter, ok := tool.(interface{ InputForm() map[string]any }); ok {
+			info, err := tool.Info(context.Background())
+			if err == nil && info != nil && info.Name != "" && info.Name != "self" {
+				form[info.Name] = getter.InputForm()
+			}
+		}
+	}
+	return form
+}
+
+// Reset resets tool instances that expose a reset operation.
+func (c *AgentComponent) Reset() {
+	tools, err := buildAgentTools(c.param)
+	if err != nil {
+		return
+	}
+	for _, tool := range tools {
+		if resetter, ok := tool.(interface{ Reset() }); ok {
+			resetter.Reset()
+		}
+	}
+}
+
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
 func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
@@ -140,6 +197,15 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if p.MaxRounds <= 0 || p.MaxRounds > 100 {
 		return nil, &ParamError{Field: "max_rounds", Reason: "must be between 1 and 100"}
 	}
+	if _, present := inputs["top_p"]; present {
+		value, ok := floatFrom(inputs, "top_p")
+		if !ok || value < 0 || value > 1 {
+			return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
+		}
+	}
+	if p.TopP != nil && (*p.TopP < 0 || *p.TopP > 1) {
+		return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
+	}
 	var err error
 	p.SystemPrompt, err = resolvePrompt(ctx, p.SystemPrompt)
 	if err != nil {
@@ -149,6 +215,12 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if err != nil {
 		return nil, fmt.Errorf("Agent user prompt: %w", err)
 	}
+	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if p.OptimizeMultiTurn && state != nil {
+		if question := optimizeMultiTurnQuestion(ctx, p, state.HistorySnapshot()); question != "" {
+			p.UserPrompt = question
+		}
+	}
 	msg, err := agentRunner(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
@@ -156,11 +228,100 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if msg == nil {
 		return nil, fmt.Errorf("component: Agent: model returned no response")
 	}
-	return map[string]any{
+	calls := extractToolCalls(msg)
+	if state != nil && len(calls) > 0 {
+		if summary := summarizeToolCalls(ctx, p, calls); summary != "" {
+			state.AppendHistory("assistant", summary)
+		}
+	}
+	out := map[string]any{
 		"content":    msg.Content,
-		"tool_calls": extractToolCalls(msg),
+		"tool_calls": calls,
 		"artifacts":  []map[string]any{},
-	}, nil
+	}
+	if p.Cite {
+		content, status := groundAgentAnswer(ctx, p, msg.Content, state.GetRetrievalChunks())
+		out["content"] = content
+		if status != "" {
+			out["grounding_status"] = status
+		}
+	}
+	return out, nil
+}
+
+func groundAgentAnswer(ctx context.Context, p AgentParam, content string, chunks []map[string]any) (string, string) {
+	sources := make([]prompts.CitationSource, 0, len(chunks))
+	for _, chunk := range chunks {
+		id, _ := chunk["id"].(string)
+		text, _ := chunk["content"].(string)
+		if strings.TrimSpace(id) != "" && strings.TrimSpace(text) != "" {
+			sources = append(sources, prompts.CitationSource{ID: id, Content: text})
+		}
+	}
+	if len(sources) == 0 {
+		return content, "no_chunks"
+	}
+	if strings.TrimSpace(content) == "" {
+		return content, ""
+	}
+	system, _ := prompts.CitationPlusPrompt(sources)
+	grounded, err := invokeAgentFollowUp(ctx, p, system, content)
+	if err != nil {
+		return content, "error: citation model unavailable"
+	}
+	if grounded == "" || grounded == content {
+		return content, ""
+	}
+	return grounded, "applied"
+}
+
+func optimizeMultiTurnQuestion(ctx context.Context, p AgentParam, history []map[string]any) string {
+	if len(history) < 2 {
+		return ""
+	}
+	window := p.OptimizeHistoryWindow
+	if window <= 0 {
+		window = 3
+	}
+	var previous strings.Builder
+	for _, entry := range history[max(0, len(history)-window):] {
+		role, _ := entry["role"].(string)
+		content, _ := entry["content"].(string)
+		if (role == "user" || role == "assistant") && content != "" {
+			fmt.Fprintf(&previous, "%s: %s\n", role, content)
+		}
+	}
+	if previous.Len() == 0 {
+		return ""
+	}
+	question, _ := invokeAgentFollowUp(ctx, p,
+		"Rewrite the user's latest input as a self-contained question using the conversation history. Output only the rewritten question.",
+		"Conversation history:\n"+previous.String()+"\nUser's latest input:\n"+p.UserPrompt)
+	return question
+}
+
+func summarizeToolCalls(ctx context.Context, p AgentParam, calls []map[string]any) string {
+	var transcript strings.Builder
+	for _, call := range calls {
+		fmt.Fprintf(&transcript, "%s(%v)\n", call["name"], call["arguments"])
+	}
+	summary, _ := invokeAgentFollowUp(ctx, p,
+		"Summarize the assistant's tool calls for conversation history. Output only one sentence of at most 30 words.",
+		transcript.String())
+	return summary
+}
+
+func invokeAgentFollowUp(ctx context.Context, p AgentParam, system, user string) (string, error) {
+	response, err := chatInvokerFor(ctx).Invoke(ctx, ChatInvokeRequest{
+		ModelName: p.ModelID, Messages: buildMessages(system, user), TopP: p.TopP,
+	})
+	if err != nil {
+		return "", err
+	}
+	if response == nil {
+		return "", fmt.Errorf("component: Agent follow-up returned no response")
+	}
+	return strings.TrimSpace(response.Content), nil
 }
 
 // Stream implements Component.Stream. Mirrors Invoke then pushes the
@@ -182,23 +343,28 @@ func (c *AgentComponent) Stream(ctx context.Context, inputs map[string]any) (<-c
 // Inputs returns parameter metadata for tooling.
 func (c *AgentComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":      "Provider-side model identifier (e.g. \"gpt-4o-mini\")",
-		"system_prompt": "Optional system prompt",
-		"user_prompt":   "User prompt; supports {{cpn_id@param}} references",
-		"tools":         "List of tool names to make available to the ReAct agent.",
-		"tool_params":   "Optional node-level tool constructor params keyed by tool name (e.g. execute_sql DB config).",
-		"max_rounds":    "Maximum ReAct rounds (default 3).",
-		"driver":        "Provider driver name",
-		"api_key":       "Override API key for this call.",
+		"model_id":                "Provider-side model identifier (e.g. \"gpt-4o-mini\")",
+		"system_prompt":           "Optional system prompt",
+		"user_prompt":             "User prompt; supports {{cpn_id@param}} references",
+		"tools":                   "List of tool names to make available to the ReAct agent.",
+		"tool_params":             "Optional node-level tool constructor params keyed by tool name (e.g. execute_sql DB config).",
+		"max_rounds":              "Maximum ReAct rounds (default 3).",
+		"top_p":                   "Optional nucleus sampling cutoff between 0 and 1.",
+		"cite":                    "Ground the final answer using retrieved chunks.",
+		"optimize_multi_turn":     "Rewrite the question using the current conversation history.",
+		"optimize_history_window": "Number of recent history entries supplied to the question rewriter.",
+		"driver":                  "Provider driver name",
+		"api_key":                 "Override API key for this call.",
 	}
 }
 
 // Outputs returns output metadata.
 func (c *AgentComponent) Outputs() map[string]string {
 	return map[string]string{
-		"content":    "Final assistant content (after the ReAct loop terminates)",
-		"tool_calls": "One entry per tool call observed during the run",
-		"artifacts":  "Artifacts collected from tool responses (empty in P0)",
+		"content":          "Final assistant content (after the ReAct loop terminates)",
+		"tool_calls":       "One entry per tool call observed during the run",
+		"artifacts":        "Reserved output for tool artifacts.",
+		"grounding_status": "Citation grounding result, when enabled.",
 	}
 }
 
@@ -252,6 +418,18 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v
+	}
+	if v, ok := floatFrom(inputs, "top_p"); ok {
+		p.TopP = &v
+	}
+	if v, ok := boolFrom(inputs, "cite"); ok {
+		p.Cite = v
+	}
+	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
+		p.OptimizeMultiTurn = v
+	}
+	if v, ok := intFrom(inputs, "optimize_history_window"); ok {
+		p.OptimizeHistoryWindow = v
 	}
 	if v, ok := stringFrom(inputs, "driver"); ok {
 		p.Driver = v
@@ -316,38 +494,12 @@ func nestedMapFrom(inputs map[string]any, name string) (map[string]map[string]an
 // init registers AgentComponent with the orchestrator-owned registry.
 func init() {
 	Register("Agent", func(params map[string]any) (Component, error) {
-		var p AgentParam
-		if v, ok := stringFrom(params, "model_id"); ok {
-			p.ModelID = v
-		} else if v, ok := stringFrom(params, "llm_id"); ok {
-			p.ModelID = v
+		if _, present := params["top_p"]; present {
+			value, ok := floatFrom(params, "top_p")
+			if !ok || value < 0 || value > 1 {
+				return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
+			}
 		}
-		if v, ok := stringFrom(params, "system_prompt"); ok {
-			p.SystemPrompt = v
-		} else if v, ok := stringFrom(params, "sys_prompt"); ok {
-			p.SystemPrompt = v
-		}
-		if v, ok := stringFrom(params, "user_prompt"); ok {
-			p.UserPrompt = v
-		}
-		if v, ok := sliceFrom(params, "tools"); ok {
-			p.Tools = v
-		}
-		if v, ok := nestedMapFrom(params, "tool_params"); ok {
-			p.ToolParams = v
-		}
-		if v, ok := intFrom(params, "max_rounds"); ok {
-			p.MaxRounds = v
-		}
-		if v, ok := stringFrom(params, "driver"); ok {
-			p.Driver = v
-		}
-		if v, ok := stringFrom(params, "api_key"); ok {
-			p.APIKey = v
-		}
-		if v, ok := stringFrom(params, "base_url"); ok {
-			p.BaseURL = v
-		}
-		return NewAgentComponent(p), nil
+		return NewAgentComponent(mergeAgentParam(AgentParam{}, params)), nil
 	})
 }

@@ -254,17 +254,14 @@ func TestSwitch_RetainsSavedConditions(t *testing.T) {
 	}
 }
 
-func TestMessage_RejectsSavedMemoryPersistence(t *testing.T) {
-	if node, err := NewMessageComponent(map[string]any{"text": "message", "memory_save": true}); node != nil || !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("static memory request ignored: %v,%v", node, err)
-	}
-	node, err := NewMessageComponent(map[string]any{"text": "message", "stream": true})
+func TestMessage_ReportsUnavailableMemoryPersistence(t *testing.T) {
+	node, err := NewMessageComponent(map[string]any{"text": "message", "stream": true, "memory_save": true, "memory_ids": []string{"test-memory"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := canvas.WithState(context.Background(), canvas.NewCanvasState("run", "task"))
 	out, err := node.Invoke(ctx, nil)
-	if err != nil || out["streamed_chunks"] != 1 {
+	if err != nil || out["streamed_chunks"] != 1 || out["content"] != "message" || out["memory_error"] != ErrMemoryServiceMissing.Error() {
 		t.Fatal(out, err)
 	}
 }

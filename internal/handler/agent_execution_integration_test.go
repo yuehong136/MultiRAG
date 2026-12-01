@@ -267,7 +267,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if err := read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1 AND user_id=$2", id, owner).Scan(&stored); err != nil || stored != "wire" {
 		t.Fatal("independent HTTP create readback", err)
 	}
-	_, raw = request("POST", "/agents/"+id+"/run", `{"query":"wire"}`)
+	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
 	var runID string
 	messages, finished := 0, false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -323,12 +323,12 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if n, err := redisRead.Exists(t.Context(), "agent:cp:"+runID, "agent:execution:"+runID+":lock").Result(); err != nil || n != 0 {
 		t.Fatal("HTTP terminal resources survived")
 	}
-	_, raw = request("POST", "/agents/"+id+"/run?version=unknown", `{}`)
+	_, raw = request("POST", "/agents/"+id+"/run?session_id=python-session", `{}`)
 	var rejected struct {
 		Code common.ErrorCode `json:"code"`
 	}
 	if json.Unmarshal(raw, &rejected) != nil || rejected.Code != common.CodeArgumentError {
-		t.Fatalf("unsupported query: %s", raw)
+		t.Fatalf("imported session id: %s", raw)
 	}
 }
 

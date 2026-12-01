@@ -286,8 +286,7 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 // bridges the two surfaces so existing v1 DSLs keep compiling.
 //
 // Defaults applied: db_type defaults to "mysql" (matches the v1
-// Python default); top_n is mapped to max_records; port is coerced
-// from JSON-decoded float64 to int. See TestExeSQL_V1DSLParamsAccepted.
+// Python default) and top_n is mapped to max_records.
 func newExeSQLComponent(params map[string]any) (Component, error) {
 	toolParams := translateExeSQLParamsToToolShape(params)
 	conn, err := agenttool.NewExeSQLConnParams(toolParams)
@@ -310,7 +309,7 @@ func newExeSQLComponent(params map[string]any) (Component, error) {
 //	database            → database
 //	username            → username
 //	host                → host
-//	port (float64)      → port           (coerced to int)
+//	port                → port
 //	password            → password
 //	top_n (numeric)     → max_records    (and dropped from out)
 //
@@ -327,29 +326,12 @@ func translateExeSQLParamsToToolShape(v1Params map[string]any) map[string]any {
 	if _, ok := out["db_type"]; !ok {
 		out["db_type"] = "mysql"
 	}
-	// port: JSON-decoded numeric comes through as float64, but
-	// NewExeSQLConnParams asserts on int via type-switch. Coerce.
-	if v, ok := out["port"]; ok {
-		switch x := v.(type) {
-		case float64:
-			out["port"] = int(x)
-		case int64:
-			out["port"] = int(x)
-		}
-	}
 	// top_n: v1's row-limit param. Map to max_records (the tool's
 	// equivalent). If both keys are present, max_records wins — the
 	// tool's name is the canonical one.
 	if v, ok := out["top_n"]; ok {
 		if _, hasMaxRecords := out["max_records"]; !hasMaxRecords {
-			switch x := v.(type) {
-			case float64:
-				out["max_records"] = int(x)
-			case int:
-				out["max_records"] = x
-			case int64:
-				out["max_records"] = int(x)
-			}
+			out["max_records"] = v
 		}
 		delete(out, "top_n")
 	}

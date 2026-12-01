@@ -142,9 +142,11 @@ func TestLLM_Stream(t *testing.T) {
 	if got["content"] != "streamed" {
 		t.Errorf("chunk content=%v, want 'streamed'", got["content"])
 	}
-	// Verify the channel closes after the single chunk.
+	if done := <-ch; done["done"] != true || done["model"] != "echo" {
+		t.Fatalf("completion frame = %v", done)
+	}
 	if _, open := <-ch; open {
-		t.Error("Stream channel did not close after single chunk")
+		t.Error("Stream channel did not close after completion")
 	}
 }
 

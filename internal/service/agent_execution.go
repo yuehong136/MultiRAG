@@ -231,7 +231,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx = component.WithModelResolver(runCtx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
 		return s.modelResolver(callCtx, record.TenantID, id)
 	})
-	state := canvas.NewCanvasState(runID, runID)
+	state := canvas.NewCanvasState(runID, canvasID)
 	state.SetSys("user_id", actorID)
 	state.SetSys("query", record.Input["query"])
 	state.Path = graph.Path

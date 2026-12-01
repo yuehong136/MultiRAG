@@ -82,12 +82,12 @@ type RenderRequest struct {
 	Downloads []DownloadInfo
 }
 
-// Render applies the format to the request. Unknown formats
-// fall back to plain text so downstream nodes always see a
-// non-empty string.
-func Render(req RenderRequest) string {
-	downloads := make([]DownloadInfo, 0, len(req.Downloads))
-	for _, descriptor := range req.Downloads {
+func validDownloads(descriptors []DownloadInfo) []DownloadInfo {
+	var downloads []DownloadInfo
+	for _, descriptor := range descriptors {
+		if descriptor.DocID == "" || descriptor.Filename == "" || descriptor.MimeType == "" {
+			continue
+		}
 		location, err := url.Parse(descriptor.URL)
 		if err != nil || location.User != nil {
 			continue
@@ -98,14 +98,24 @@ func Render(req RenderRequest) string {
 			downloads = append(downloads, descriptor)
 		}
 	}
+	return downloads
+}
+
+// Render formats the message and its validated attachments.
+func Render(req RenderRequest) string {
+	req.Downloads = validDownloads(req.Downloads)
+	return renderMessage(req)
+}
+
+func renderMessage(req RenderRequest) string {
 	format := req.Format
 	if format == OutputFormatEmpty {
 		format = OutputFormatPlain
 	}
 	body := req.Text
 	var dlBlock string
-	if len(downloads) > 0 {
-		dlBlock = renderDownloads(format, downloads)
+	if len(req.Downloads) > 0 {
+		dlBlock = renderDownloads(format, req.Downloads)
 	}
 	switch format {
 	case OutputFormatHTML:
@@ -239,6 +249,14 @@ func ExtractDownloads(value any) []DownloadInfo {
 		return out
 	case []DownloadInfo:
 		return v
+	case []map[string]any:
+		var out []DownloadInfo
+		for _, item := range v {
+			if IsDownloadInfo(item) {
+				out = append(out, downloadFromMap(item))
+			}
+		}
+		return out
 	}
 	return nil
 }

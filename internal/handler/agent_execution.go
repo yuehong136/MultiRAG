@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -124,18 +126,57 @@ func (h *AgentHandler) DeleteAgentVersion(c *gin.Context) {
 	}
 	jsonResponse(c, code, true, "success")
 }
+
+func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return service.AgentRunRequest{}, err
+	}
+	for key, values := range query {
+		if (key != "version" && key != "user_input") || len(values) != 1 {
+			return service.AgentRunRequest{}, errors.New("invalid Go run query")
+		}
+	}
+	var body struct {
+		service.AgentRunRequest
+		UserInput *string `json:"user_input"`
+		Message   *string `json:"message"`
+	}
+	if c.Request.ContentLength != 0 || len(query) == 0 {
+		if err := bindAgentRequest(c, &body, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume", "user_input", "message"); err != nil {
+			return service.AgentRunRequest{}, err
+		}
+	}
+	req := body.AgentRunRequest
+	if req.RunID != "" && (len(query) != 0 || body.UserInput != nil || body.Message != nil) {
+		return service.AgentRunRequest{}, errors.New("run aliases are available for new runs")
+	}
+	switch {
+	case body.UserInput != nil && *body.UserInput != "":
+		req.Query = *body.UserInput
+	case req.Query != "":
+	case body.Message != nil && *body.Message != "":
+		req.Query = *body.Message
+	default:
+		req.Query = query.Get("user_input")
+	}
+	if version := query.Get("version"); version != "" {
+		if req.VersionID != "" && req.VersionID != version {
+			return service.AgentRunRequest{}, errors.New("conflicting run versions")
+		}
+		req.VersionID = version
+	}
+	return req, nil
+}
+
 func (h *AgentHandler) RunAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, message)
 		return
 	}
-	if c.Request.URL.RawQuery != "" {
-		jsonError(c, common.CodeArgumentError, "Go run options belong in the JSON body.")
-		return
-	}
-	var req service.AgentRunRequest
-	if err := bindAgentRequest(c, &req, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume"); err != nil {
+	req, err := bindAgentRunRequest(c)
+	if err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid Go agent run request.")
 		return
 	}
@@ -143,7 +184,11 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 	defer cancel()
 	events, code, err := h.agentService.RunAgent(runCtx, user.ID, c.Param("agent_id"), &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		if code == common.CodeNotImplemented {
+			jsonError(c, code, "Agent DSL cannot execute.")
+		} else {
+			jsonError(c, code, err.Error())
+		}
 		return
 	}
 	c.Header("Content-Type", "text/event-stream")
