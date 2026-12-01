@@ -27,6 +27,8 @@ func GetParser(fileType utility.FileType, config map[string]string) (FileParser,
 		return nil, fmt.Errorf("missing lib_type config")
 	}
 	switch fileType {
+	case utility.FileTypeHTML:
+		return NewHTMLParser(Official)
 	case utility.FileTypeMarkdown:
 		return NewMarkdownParser(GoMarkdown)
 	default:

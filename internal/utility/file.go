@@ -25,18 +25,19 @@ import (
 type FileType string
 
 const (
-	FileTypePDF      = "pdf"
-	FileTypeDOC      = "doc"
-	FileTypeDOCX     = "docx"
-	FileTypePPT      = "ppt"
-	FileTypePPTX     = "pptx"
-	FileTypeXLS      = "xls"
-	FileTypeXLSX     = "xlsx"
-	FileTypeMarkdown = "md"
-	FileTypeVISUAL   = "visual"
-	FileTypeAURAL    = "aural"
-	FileTypeFOLDER   = "folder"
-	FileTypeOTHER    = "other"
+	FileTypePDF               = "pdf"
+	FileTypeDOC               = "doc"
+	FileTypeDOCX              = "docx"
+	FileTypePPT               = "ppt"
+	FileTypePPTX              = "pptx"
+	FileTypeXLS               = "xls"
+	FileTypeXLSX              = "xlsx"
+	FileTypeHTML     FileType = "html"
+	FileTypeMarkdown FileType = "md"
+	FileTypeVISUAL            = "visual"
+	FileTypeAURAL             = "aural"
+	FileTypeFOLDER            = "folder"
+	FileTypeOTHER             = "other"
 )
 
 var (
@@ -71,6 +72,8 @@ func GetFileType(filename string) FileType {
 		return FileTypePPT
 	case "pptx":
 		return FileTypePPTX
+	case "html", "htm":
+		return FileTypeHTML
 	case "md":
 		return FileTypeMarkdown
 	default:

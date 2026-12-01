@@ -36,6 +36,12 @@ Input is capped at 32 MiB; builtin ZIP expansion, cumulative part reads and
 combined Text/Markdown output each at 64 MiB, with at most 4096 ZIP entries.
 Repeated part and shared-string references remain valid within those budgets.
 
+`PARSE FILE` also routes `.md` to the `go_markdown` AST parser and
+`.html`/`.htm` to the `official` HTML tree parser. Both print the parsed tree
+to the terminal, including for empty files. The format selects the backend.
+When a config file is supplied for these formats, it must contain `lib_type`.
+The CLI enforces the same 32 MiB read limit for all local formats.
+
 `office_oxide` delegates Office extraction to the pinned native binding. Build
 with `-tags office_oxide` and the header/library prefix selected in `build.sh`.
 Missing native builds, unsupported formats, open failures, text failures and

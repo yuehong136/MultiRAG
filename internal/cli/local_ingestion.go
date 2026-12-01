@@ -88,7 +88,7 @@ func (c *MultiRAGClient) LocalParseCommand(cmd *Command) (ResponseIf, error) {
 	}
 	filename, _ := cmd.Params["file"].(string)
 	fileType := utility.GetFileType(filename)
-	treeParser := fileType == utility.FileTypeMarkdown
+	treeParser := fileType == utility.FileTypeMarkdown || fileType == utility.FileTypeHTML
 	var config map[string]string
 	if treeParser {
 		config = map[string]string{"lib_type": parser.OfficeOxide}
