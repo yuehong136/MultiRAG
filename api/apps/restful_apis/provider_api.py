@@ -22,6 +22,7 @@ from api.db.model_contract import (
     DropModelsInput,
     InstanceInput,
     InstanceModelInput,
+    InstanceModelTypesInput,
     InstancePatch,
     ModelPatch,
     ProviderInput,
@@ -235,6 +236,13 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
     if flag(request, "supported"):
         return page([model.model_dump() for model in service.catalog(_provider.provider_name, service.instance_projection(instance, _provider)["region"])], request)
     return page([service.model_projection(*row) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+
+
+@router.put("/providers/{provider_name}/instances/{instance_name}/models")
+async def update_instance_models(
+    provider_name: str, instance_name: str, body: InstanceModelTypesInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
+    return await write(db, lambda: service.update_instance_models(db, user.id, provider_name, instance_name, body))
 
 
 @router.post("/providers/{provider_name}/instances/{instance_name}/models")

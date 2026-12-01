@@ -124,6 +124,19 @@ class InstanceModelInput(ModelInput):
         return ModelRegistration(model_name=self.model_name, model_types=self.model_type, max_tokens=self.max_tokens, is_tools=self.extra.get("is_tools", False))
 
 
+class InstanceModelTypesInput(ModelInput):
+    model_name: list[Annotated[StrictStr, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=100)
+    model_type: list[ModelType] = Field(min_length=1, max_length=7)
+
+    @model_validator(mode="after")
+    def distinct_values(self) -> "InstanceModelTypesInput":
+        if len(self.model_name) != len(set(self.model_name)):
+            raise ValueError("Duplicate model name")
+        if len(self.model_type) != len(set(self.model_type)):
+            raise ValueError("Duplicate model capability")
+        return self
+
+
 class ModelPatch(ModelInput):
     model_id: ModelID | None = None
     status: ModelStatus | None = None

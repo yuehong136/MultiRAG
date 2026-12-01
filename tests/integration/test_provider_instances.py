@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -412,6 +412,112 @@ def test_instances_preserve_credentials_capabilities_defaults_and_secret_project
         assert db.scalar(select(func.count()).select_from(TenantModelProvider)) == 0
         assert db.scalar(select(func.count()).select_from(TenantModelInstance)) == 0
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
+
+
+def test_batch_instance_model_types_drive_inventory_defaults_and_inference(http: tuple[Any, ...]) -> None:
+    from api.db.joint_services.tenant_model_service import resolve_model_type
+
+    client, owner, engine, _module = http
+    create(client, "first")
+    create(client, "second", models=[])
+    path = "/api/v1/providers/OpenAI/instances/first/models"
+    defaults = "/api/v1/models/default"
+    catalog = "/api/v1/providers/OpenAI/models"
+    assert client.post(path, json={"model_name": "owned/custom", "model_type": ["chat"], "max_tokens": 0, "extra": {"thinking": True}}).status_code == 200
+    before = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
+    ids = {name: row["id"] for name, row in before.items()}
+    catalog_id = ids["catalog-chat"]
+    custom_id = ids["owned/custom"]
+    assert client.patch(defaults, json={"model_type": "image2text", "model_id": catalog_id}).status_code == 200
+    assert client.patch(f"{path}/owned%2Fcustom", json={"model_id": custom_id, "status": "inactive"}).status_code == 200
+    with Session(engine) as db:
+        db.get(TenantModel, custom_id).used_tokens = 13
+        db.commit()
+
+    request = {"model_name": list(ids), "model_type": ["chat", "embedding"]}
+    for _ in range(2):
+        response = client.put(path, json=request)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"code": 0, "message": "success", "data": None}
+    inventory = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
+    assert {name: row["id"] for name, row in inventory.items()} == ids
+    assert {tuple(row["model_types"]) for row in inventory.values()} == {("chat", "embedding")}
+    assert inventory["owned/custom"]["status"] == "inactive"
+    assert client.get("/api/v1/models?active=true&model_type=image2text").json()["data"]["items"] == []
+    assert [row["id"] for row in client.get("/api/v1/models?active=true&model_type=embedding").json()["data"]["items"]] == [catalog_id]
+    assert client.get(defaults).json()["data"]["models"] == [
+        {"model_type": "image2text", "model_id": catalog_id, "model_provider": "OpenAI", "model_instance": "first", "model_name": "catalog-chat", "enable": False}
+    ]
+    assert client.patch(defaults, json={"model_type": "image2text", "model_id": catalog_id}).status_code == 400
+    assert client.patch(defaults, json={"model_type": "embedding", "model_id": catalog_id}).status_code == 200
+
+    declared = client.get(catalog).json()["data"]["items"]
+    assert client.get(path + "?supported=true").json()["data"]["items"] == declared
+    assert client.post(catalog + "/discovery", json={}).json()["data"]["items"][0]["model_types"] == ["chat", "image2text"]
+    with Session(engine) as db:
+        row = db.get(TenantModel, custom_id)
+        assert row.model_types == ["chat", "embedding"] and row.status == "inactive" and row.used_tokens == 13
+        assert row.extra == {"max_tokens": 0, "is_tools": False, "thinking": True}
+        assert resolve_model_type(db, owner, catalog_id) == ["chat", "embedding"]
+        assert get_tenant_default_model_by_type(db, owner, "embedding")["id"] == catalog_id
+        assert get_model_config_by_id(db, catalog_id, tenant_id=owner, model_type="chat")["is_tools"] is True
+        with pytest.raises(LookupError, match="does not support"):
+            get_model_config_by_id(db, catalog_id, tenant_id=owner, model_type="image2text")
+        with pytest.raises(LookupError, match="does not support"):
+            get_tenant_default_model_by_type(db, owner, "image2text")
+
+    second_path = "/api/v1/providers/OpenAI/instances/second/models"
+    assert client.put(second_path, json={"model_name": ["catalog-chat"], "model_type": ["chat"]}).status_code == 200
+    second = {row["name"]: row for row in client.get(second_path).json()["data"]["items"]}["catalog-chat"]
+    assert second["model_types"] == ["chat"] and second["id"] != catalog_id
+    assert second["max_tokens"] == 8192 and second["is_tools"] is True
+
+    assert client.patch(f"{path}/catalog-chat", json={"status": "inactive"}).status_code == 200
+    assert client.patch(f"{path}/catalog-chat", json={"status": "active"}).status_code == 200
+    assert client.get("/api/v1/models?active=true&model_type=image2text").json()["data"]["items"] == []
+    assert client.put(path, json={"model_name": ["catalog-chat"], "model_type": ["chat", "image2text"]}).status_code == 200
+    assert next(row for row in client.get(defaults).json()["data"]["models"] if row["model_type"] == "image2text")["enable"] is True
+
+
+def test_batch_instance_model_types_reject_and_rollback_without_side_effects(http: tuple[Any, ...]) -> None:
+    from api.utils.api_utils import async_current_user
+
+    client, _owner, engine, _module = http
+    create(client)
+    path = "/api/v1/providers/OpenAI/instances/first/models"
+    assert client.post(path, json={"model_name": "custom", "model_type": ["chat"], "max_tokens": 1}).status_code == 200
+    request = {"model_name": ["custom", "catalog-chat"], "model_type": ["rerank"]}
+    openapi_path = "/api/v1/providers/{provider_name}/instances/{instance_name}/models"
+    assert "put" in client.get("/openapi.json").json()["paths"][openapi_path]
+
+    original_principal = client.app.dependency_overrides.pop(async_current_user)
+    response = client.put(path, headers={"Authorization": "Bearer invalid-token"}, json=request)
+    assert response.status_code == 401, response.text
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    client.app.dependency_overrides[async_current_user] = lambda: SimpleNamespace(id=other)
+    assert client.put(path, json=request).status_code == 404
+    client.app.dependency_overrides[async_current_user] = original_principal
+
+    assert client.put(path, json={**request, "model_name": ["custom", "missing"]}).status_code == 404
+    for invalid in (
+        {"model_name": "custom", "model_type": ["chat"]},
+        {"model_name": [], "model_type": ["chat"]},
+        {"model_name": ["custom", "custom"], "model_type": ["chat"]},
+        {"model_name": ["custom"], "model_type": []},
+        {"model_name": ["custom"], "model_type": ["image_generation"]},
+        {"model_name": ["custom"], "model_type": ["chat", "chat"]},
+    ):
+        assert client.put(path, json=invalid).status_code == 422
+
+    with engine.begin() as db:
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CHECK (model_name <> 'catalog-chat' OR model_type <> 16)"))
+    response = client.put(path, json=request)
+    assert response.status_code == 409, response.text
+    with Session(engine) as db:
+        assert {row.model_name: row.model_types for row in db.scalars(select(TenantModel))} == {"catalog-chat": ["chat", "image2text"], "custom": ["chat"]}
 
 
 def test_inactive_instances_and_models_keep_stable_order_across_pages(http: tuple[Any, ...]) -> None:
