@@ -340,7 +340,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Fatalf("default custom model %v %v", defaultModel, err)
 	}
 	tenantSvc := service.NewTenantService()
-	if err := tenantSvc.SetTenantDefaultModels("owner", "vllm", "local-1", "Qwen/custom", "chat"); err != nil {
+	if err := tenantSvc.SetTenantDefaultModels("owner", "vllm", "local-1", "Qwen/custom", "chat", ""); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeChat)
