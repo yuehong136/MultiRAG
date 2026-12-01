@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -162,26 +161,10 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 	return client.Eval(ctx, `if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`, []string{agentRecordKey(runID) + ":lock"}, token).Err()
 }
 
-func decodeExecutableCanvas(raw json.RawMessage) (*canvas.Canvas, error) {
-	var graph canvas.Canvas
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if err := d.Decode(&graph); err != nil || len(graph.Components) == 0 || len(graph.Components) > 256 {
-		return nil, fmt.Errorf("Agent DSL must contain 1 to 256 v1 components.")
-	}
-	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("Agent DSL must contain one JSON object.")
-	}
-	if graph.Version > 1 {
-		return nil, fmt.Errorf("Go execution currently accepts v1 canvas DSL.")
-	}
-	return &graph, nil
-}
-
 // RunAgent authorizes SQL access before touching execution metadata or models.
 // The Redis lease serializes resume across processes; each invocation is bounded.
 func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, req *AgentRunRequest) (<-chan AgentRunEvent, common.ErrorCode, error) {
-	row, code, err := s.GetAgent(ctx, actorID, canvasID)
+	row, code, err := s.loadAgent(ctx, actorID, canvasID)
 	if err != nil {
 		return nil, code, err
 	}

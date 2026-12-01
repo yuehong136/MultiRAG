@@ -1,18 +1,17 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"multirag/internal/agent/dsl"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -25,19 +24,6 @@ type SaveAgentRequest struct {
 	Permission  *string         `json:"permission,omitempty"`
 	CanvasType  *string         `json:"canvas_type,omitempty"`
 	DSL         json.RawMessage `json:"dsl,omitempty"`
-}
-
-func decodeAgentDSL(raw json.RawMessage) (entity.JSONMap, error) {
-	var value entity.JSONMap
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if err := d.Decode(&value); err != nil || value == nil {
-		return nil, fmt.Errorf("dsl must be a JSON object")
-	}
-	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("dsl must contain one JSON object")
-	}
-	return value, nil
 }
 
 func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, error) {
@@ -57,12 +43,32 @@ func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, erro
 		return nil, fmt.Errorf("permission must be me or team")
 	}
 	if req.DSL != nil {
-		return decodeAgentDSL(req.DSL)
+		value, err := decodeAgentDSL(req.DSL)
+		return dsl.NormalizeForCanvas(value), err
 	}
 	return nil, nil
 }
 
 func (s *AgentService) GetAgent(ctx context.Context, actorID, canvasID string) (*dao.AgentCanvas, common.ErrorCode, error) {
+	row, code, err := s.loadAgent(ctx, actorID, canvasID)
+	if err != nil {
+		return nil, code, err
+	}
+	if len(row.DSL) != 0 && string(row.DSL) != "null" {
+		object, err := decodeAgentDSL(row.DSL)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("Unable to read agent DSL.")
+		}
+		row.DSL, err = json.Marshal(dsl.NormalizeForCanvas(object))
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("Unable to read agent DSL.")
+		}
+	}
+	return row, code, nil
+}
+
+// loadAgent reads the draft as stored. Resume uses its immutable run snapshot.
+func (s *AgentService) loadAgent(ctx context.Context, actorID, canvasID string) (*dao.AgentCanvas, common.ErrorCode, error) {
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, canvasID); err != nil {
 		return nil, code, err
 	}
@@ -209,6 +215,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 		}
 		return tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", row.ID, actorID).Update("release", true).Error
 	})
+	if version != nil && err == nil {
+		version.DSL = dsl.NormalizeForCanvas(version.DSL)
+	}
 	return version, code, err
 }
 

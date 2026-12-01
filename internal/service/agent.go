@@ -33,6 +33,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
+	"multirag/internal/agent/dsl"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -292,6 +293,7 @@ func (s *AgentService) GetVersion(ctx context.Context, userID, canvasID, version
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read agent version.")
 	}
+	version.DSL = dsl.NormalizeForCanvas(version.DSL)
 	return version, common.CodeSuccess, nil
 }
 
