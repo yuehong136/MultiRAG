@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.event.deleted == false
     runs-on: ubuntu-24.04
     outputs:
       release_tag: ${{ steps.release.outputs.tag }}
@@ -46,12 +47,55 @@ jobs:
 
   build_cli:
     needs: prepare
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-24.04
+            archive: native-linux-x86_64.tar.gz
+            sha256: 43d2c392a95fc02e0980c4d96532ad48123fe6d14b7f3b2108aba8376537629a
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            archive: native-linux-aarch64.tar.gz
+            sha256: f5db7b4d492e0d0d7656f098cf23e9969ff50359716602bc6d8853005820dfce
+          - os: darwin
+            arch: amd64
+            runner: macos-15-intel
+            archive: native-macos-x86_64.tar.gz
+            sha256: df1876dd47b7b5de6e5821a7a32de4814012e565b03bb4c7140fd66d7f3cd298
+          - os: darwin
+            arch: arm64
+            runner: macos-15
+            archive: native-macos-aarch64.tar.gz
+            sha256: f8c597a86977da66f1daf573db25e2a2f9700d28923b437b105a9272b9b8b88c
+          - os: windows
+            arch: amd64
+            runner: windows-2025
+            msystem: CLANG64
+            msys_prefix: mingw-w64-clang-x86_64
+            rust_target: x86_64-pc-windows-gnullvm
+            extension: .exe
+          - os: windows
+            arch: arm64
+            runner: windows-11-arm
+            msystem: CLANGARM64
+            msys_prefix: mingw-w64-clang-aarch64
+            rust_target: aarch64-pc-windows-gnullvm
+            extension: .exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-      CGO_ENABLED: '0'
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+      CLI_ASSET: multirag_cli-${{ needs.prepare.outputs.release_tag }}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.extension }}
+      CGO_ENABLED: '1'
       GOFLAGS: -mod=readonly
       GOTOOLCHAIN: local
+      OFFICE_OXIDE_VERSION: '0.1.2'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -60,27 +104,135 @@ jobs:
         with:
           go-version: '1.25.14'
           cache-dependency-path: go.sum
-      - name: Build Go CLI release binaries
+      - name: Prepare office_oxide for Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          ARCHIVE_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/office_oxide"
+          archive="$RUNNER_TEMP/$ARCHIVE"
+          mkdir -p "$prefix"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/yfedoseev/office_oxide/releases/download/v${OFFICE_OXIDE_VERSION}/$ARCHIVE" \
+            --output "$archive"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$prefix"
+          test -s "$prefix/include/office_oxide_c/office_oxide.h"
+          test -s "$prefix/lib/liboffice_oxide.a"
+          echo "OFFICE_OXIDE_PREFIX=$prefix" >> "$GITHUB_ENV"
+      - name: Build Go CLI for Linux and macOS
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
+          archive="$OFFICE_OXIDE_PREFIX/lib/liboffice_oxide.a"
+          case "$GOOS" in
+            linux) flags="-lm -ldl -lpthread -static-libgcc" ;;
+            darwin) flags="-framework Security -framework CoreFoundation -liconv -lpthread -lm" ;;
+          esac
+          export CGO_CFLAGS="\"-I$OFFICE_OXIDE_PREFIX/include/office_oxide_c\""
+          export CGO_LDFLAGS="\"$archive\" $flags"
           mkdir -p dist/cli
-          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-            os=${platform%/*}
-            arch=${platform#*/}
-            output="dist/cli/multirag_cli-${RELEASE_TAG}-${os}-${arch}"
-            if [[ "$os" == windows ]]; then
-              output+=.exe
-            fi
-            GOOS=$os GOARCH=$arch go build -trimpath \
-              -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=${GITHUB_SHA}" \
-              -o "$output" ./cmd/multirag_cli.go
-          done
-          test "$(dist/cli/multirag_cli-${RELEASE_TAG}-linux-amd64 --version)" = "multirag_cli ${RELEASE_TAG} (${GITHUB_SHA})"
+          output="dist/cli/$CLI_ASSET"
+          go build -tags office_oxide -trimpath \
+            -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
+            -o "$output" ./cmd/multirag_cli.go
+          if [[ "$GOOS" == linux ]]; then
+            dependencies="$(ldd "$output")"
+          else
+            dependencies="$(otool -L "$output")"
+          fi
+          printf '%s\n' "$dependencies"
+          if grep -E 'office_oxide|not found' <<< "$dependencies"; then
+            echo "::error::The Go CLI has an unexpected runtime dependency"
+            exit 1
+          fi
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: ${{ matrix.msystem }}
+          path-type: inherit
+          update: true
+          install: >-
+            ${{ matrix.msys_prefix }}-clang
+            ${{ matrix.msys_prefix }}-lld
+            ${{ matrix.msys_prefix }}-llvm
+      - name: Build Go CLI for Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          OFFICE_OXIDE_REV: 60e29f1322ffdb4c30a0c06ddd45f25f60b12ce3
+        run: |
+          set -euo pipefail
+          source_dir="$(cygpath -u "$RUNNER_TEMP")/office_oxide"
+          mkdir -p "$source_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/yfedoseev/office_oxide/tar.gz/$OFFICE_OXIDE_REV" \
+            --output "$source_dir/source.tar.gz"
+          tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
+          rustup target add "$RUST_TARGET"
+          export CC="$(cygpath -m "$(command -v clang.exe)")"
+          export AR="$(cygpath -m "$(command -v llvm-ar.exe)")"
+          linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
+          export "${linker_env//-/_}=$CC"
+          (
+            cd "$source_dir"
+            RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-fuse-ld=lld" \
+              cargo rustc --release --lib --locked --no-default-features --target "$RUST_TARGET" --crate-type staticlib
+          )
+          prefix="$(cygpath -m "$source_dir")"
+          archive="$prefix/target/$RUST_TARGET/release/liboffice_oxide.a"
+          test -s "$archive"
+          export CGO_CFLAGS="\"-I$prefix/include/office_oxide_c\""
+          export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32"
+          mkdir -p dist/cli
+          go build -tags office_oxide -trimpath \
+            -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
+            -o "dist/cli/$CLI_ASSET" ./cmd/multirag_cli.go
+      - name: Verify release binary without the build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, shutil, subprocess, tempfile
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tag = os.environ["RELEASE_TAG"]
+          env = dict(os.environ)
+          if os.name == "nt":
+              system = Path(os.environ["SystemRoot"])
+              env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
+          else:
+              env["PATH"] = "/usr/bin:/bin"
+          for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+              env.pop(name, None)
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              binary = Path(shutil.copy2(Path("dist/cli") / os.environ["CLI_ASSET"], root))
+              version = subprocess.check_output([binary, "--version"], cwd=root, env=env, text=True).strip()
+              assert version == f"multirag_cli {tag} ({commit})", version
+              marker = "MultiRAG release native smoke"
+              with ZipFile(root / "smoke.docx", "w") as docx:
+                  docx.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+                  docx.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+                  docx.writestr("word/document.xml", f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{marker}</w:t></w:r></w:p></w:body></w:document>')
+              result = subprocess.check_output([binary, "-o", "json", "PARSE FILE 'smoke.docx';"], cwd=root, env=env, text=True)
+              rows = json.loads(result)
+              assert len(rows) == 1, result
+              data = rows[0]
+              assert data["backend"] == "office_oxide" and marker in data["text"], result
+              print(version, data["backend"], data["text"].strip())
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-all
-          path: dist/cli/*
+          name: cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/cli/${{ env.CLI_ASSET }}
           if-no-files-found: error
 
   publish_cli_assets:
@@ -112,8 +264,20 @@ jobs:
           done
           sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
+          commit="$(git rev-parse HEAD)"
+          tag_ref="refs/tags/$RELEASE_TAG"
+          tags="$(git ls-remote --exit-code origin "$tag_ref" "$tag_ref^{}")"
+          tagged_commit="$(awk -v ref="$tag_ref" '
+            $2 == ref { tag = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print peeled != "" ? peeled : tag }
+          ' <<< "$tags")"
+          if [[ "$tagged_commit" != "$commit" ]]; then
+            echo "::error::Release tag $RELEASE_TAG moved during the build"
+            exit 1
+          fi
           printf 'Go CLI built from commit %s. Verify binaries with SHA256SUMS before running them.\n' \
-            "$(git rev-parse HEAD)" > ../release_body.md
+            "$commit" > ../release_body.md
       - name: Upload Go CLI release assets
         uses: softprops/action-gh-release@v2
         with:

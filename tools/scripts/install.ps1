@@ -106,7 +106,7 @@ function Test-Installation {
 
     $reported = & $CliPath --version
     $pattern = '^{0} {1} \([^)]+\)$' -f [regex]::Escape($CliName), [regex]::Escape($ResolvedVersion)
-    if ($LASTEXITCODE -ne 0 -or $reported -notmatch $pattern) {
+    if ($LASTEXITCODE -ne 0 -or $reported -isnot [string] -or $reported -cnotmatch $pattern) {
         throw "Downloaded CLI could not report its expected version: $ResolvedVersion"
     }
     Write-Host $reported
@@ -126,7 +126,8 @@ function Main {
         Download-File -Url $downloadInfo.ChecksumUrl -OutputPath $tempSums
         Test-Checksum -BinaryPath $tempBinary -ChecksumPath $tempSums -FileName $downloadInfo.FileName
         Test-Installation -CliPath $tempBinary -ResolvedVersion $resolvedVersion
-        Install-CLI -TempFile $tempBinary -TargetDir $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+        $targetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+        Install-CLI -TempFile $tempBinary -TargetDir $targetDir
     }
     finally {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue

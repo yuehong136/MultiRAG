@@ -349,6 +349,7 @@ Options:
   --admin, -admin        Run in admin mode
   -o/--output and --admin also work after the command.
   --help                 Show this help message
+  --version              Show the CLI release tag and source commit
 
 Mode:
   --admin, -admin        Run in admin mode (prompt: MultiRAG(admin)>)

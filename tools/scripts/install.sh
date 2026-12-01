@@ -54,7 +54,7 @@ resolve_version() {
         VERSION="$(printf '%s\n' "$response" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     fi
     case "$VERSION" in
-        ''|*[!a-zA-Z0-9.-]*|.|..) error "Invalid release tag: $VERSION" ;;
+        ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9.-]*) error "Invalid release tag: $VERSION" ;;
     esac
 }
 
