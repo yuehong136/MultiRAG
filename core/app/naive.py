@@ -17,7 +17,7 @@
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import reduce
 from io import BytesIO
 from timeit import default_timer as timer
@@ -649,6 +649,9 @@ class Pdf(PdfParser):
             return [(b["text"], self._line_tag(b, zoomin)) for b in self.boxes], tbls
 
 
+MAX_IMAGE_REDIRECTS = 5
+
+
 class Markdown(MarkdownParser):
     def md_to_html(self, sections):
         if not sections:
@@ -717,10 +720,13 @@ class Markdown(MarkdownParser):
 
         return urls
 
-    def load_images_from_urls(self, urls, cache=None):
+    def load_images_from_urls(self, urls: Iterable[str], cache: dict[str, Image.Image | None] | None = None) -> tuple[list[Image.Image], dict[str, Image.Image | None]]:
         from pathlib import Path
+        from urllib.parse import urljoin
 
         import requests
+
+        from common.ssrf_guard import assert_url_is_safe, pin_dns
 
         cache = cache or {}
         images = []
@@ -732,9 +738,28 @@ class Markdown(MarkdownParser):
             img_obj = None
             try:
                 if url.startswith(("http://", "https://")):
-                    response = requests.get(url, stream=True, timeout=30)
-                    if response.status_code == 200 and response.headers.get("Content-Type", "").startswith("image/"):
-                        img_obj = Image.open(BytesIO(response.content)).convert("RGB")
+                    current_url = url
+                    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+                        with requests.Session() as session:
+                            session.trust_env = False
+                            request = session.prepare_request(requests.Request("GET", current_url))
+                            assert request.url is not None
+                            hostname, ip = assert_url_is_safe(request.url)
+                            # The adapter sends one hop without ambient proxies or Session.send's redirect-body read.
+                            with pin_dns(hostname, ip):
+                                response = session.get_adapter(request.url).send(request, stream=True, timeout=30)
+                            with response:
+                                if response.status_code in (301, 302, 303, 307, 308):
+                                    location = response.headers.get("Location")
+                                    if location:
+                                        if hop == MAX_IMAGE_REDIRECTS:
+                                            raise ValueError(f"Exceeded {MAX_IMAGE_REDIRECTS} redirects fetching a Markdown image.")
+                                        current_url = urljoin(request.url, location)
+                                        continue
+                                if response.status_code == 200 and response.headers.get("Content-Type", "").startswith("image/"):
+                                    with Image.open(BytesIO(response.content)) as image:
+                                        img_obj = image.convert("RGB")
+                                break
                 else:
                     local_path = Path(url)
                     if local_path.exists():
