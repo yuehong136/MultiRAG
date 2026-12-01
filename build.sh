@@ -188,7 +188,8 @@ clean() {
 
 # Run the server
 run() {
-    local binary pid status=0
+    local config_path="${1:-}"
+    local binary config_flag pid status=0
     local -a pids=()
     for binary in "$ADMIN_SERVER_BINARY" "$MultiRAG_SERVER_BINARY" "$INGESTOR_BINARY"; do
         if [ ! -x "$binary" ]; then
@@ -209,7 +210,15 @@ run() {
     trap 'cleanup_servers; trap - EXIT; exit 143' TERM
     for binary in "$ADMIN_SERVER_BINARY" "$INGESTOR_BINARY" "$MultiRAG_SERVER_BINARY"; do
         print_section "Starting $(basename "$binary")"
-        "$binary" &
+        if [[ -n "$config_path" ]]; then
+            config_flag=--config
+            if [[ "$binary" == "$INGESTOR_BINARY" ]]; then
+                config_flag=-f
+            fi
+            "$binary" "$config_flag" "$config_path" &
+        else
+            "$binary" &
+        fi
         pids+=("$!")
     done
     while true; do
@@ -238,7 +247,7 @@ OPTIONS:
     --cpp-test      Build the C++ analyzer test executable
     --go, -g        Build Go services and CLI (requires C++ library to be built)
     --clean, -C     Clean all build artifacts
-    --run, -r       Build and run the server
+    --run, -r       Build and run the Go services [--config PATH]
     --help, -h      Show this help message
 
 EXAMPLES:
@@ -246,7 +255,7 @@ EXAMPLES:
     $0 --cpp        # Build only C++ library
     $0 --cpp-test   # Build the C++ analyzer test executable
     $0 --go         # Build Go services and CLI
-    $0 --run        # Build and run
+    $0 --run --config /absolute/path/to/go.yaml  # Build and run with a private Go configuration
     $0 --clean      # Clean build artifacts
 
 DEPENDENCIES:
@@ -277,11 +286,21 @@ main() {
             clean
             ;;
         --run|-r)
+            local run_config=""
+            if [[ $# -eq 3 && "$2" == --config && -f "$3" ]]; then
+                run_config="$3"
+                if [[ "$run_config" != /* ]]; then
+                    run_config="$PWD/$run_config"
+                fi
+            elif [[ $# -ne 1 ]]; then
+                echo "Usage: $0 --run [--config PATH]" >&2
+                return 2
+            fi
             check_cpp_deps
             check_go_deps
             build_cpp
             build_go
-            run
+            run "$run_config"
             ;;
         --help|-h)
             show_help

@@ -143,8 +143,10 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 `./build.sh --clean` 删除当前 checkout 的四个 binary 和 native 构建目录。
 仅在确认它们属于本任务时执行，避免清理共享工作目录中的他人产物。
 
-`./build.sh --run` 构建后从 `bin/` 同时启动 API 与管理服务；任一进程退出时，
-脚本停止并等待另一个自有子进程，返回先退出进程的状态。启动就绪仍需检查服务端点。
+`./build.sh --run --config /absolute/path/to/go.yaml` 构建后启动 API、管理服务和 ingestor。
+任一进程退出时，脚本停止并等待其他子进程，返回先退出进程的状态。
+私有 Go 配置需要连接独立 NATS JetStream 并设置 `task_executor.message_queue_type: nats`。
+启动就绪仍需检查服务端点。
 
 ### 本地服务与 CLI
 
@@ -154,18 +156,18 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 
 Go 服务默认从 `./configs/service_conf.yaml`、当前目录或 `/etc/multirag/` 查找配置；
 字段映射和端口变换以 [`internal/server/config.go`](../internal/server/config.go) 为准。
-管理服务支持 `--config` 指定私有配置，API 服务支持 `--port` 覆盖端口。
-确认生效配置后，在两个终端从仓库根目录分别启动：
+管理服务和 API 使用 `--config` 指定私有配置，ingestor 使用 `-f`。
+API 的 `-p` 或 `--port` 可覆盖端口。三个服务均支持 `--debug`、`-v` 和 `--version`。
+确认配置后，可从仓库根目录分别启动：
 
 ```bash
-./bin/admin_server
+./bin/admin_server --config /absolute/path/to/go.yaml
+./bin/server_main --config /absolute/path/to/go.yaml
+./bin/ingestor -f /absolute/path/to/go.yaml
 ```
 
-```bash
-./bin/server_main
-```
-
-API 服务与管理服务通过心跳通信。端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
+确需初始化超级管理员时，另给管理服务传 `--init-superuser`。
+API 和 ingestor 向管理服务报告心跳。端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
 连接 Go 实例时应显式传入其实际端口，例如独立配置的 `9384`：
 
 ```bash
