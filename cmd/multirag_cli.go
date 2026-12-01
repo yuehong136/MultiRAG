@@ -10,9 +10,18 @@ import (
 	"multirag/internal/common"
 )
 
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
 func main() { os.Exit(runCLI()) }
 
 func runCLI() int {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("multirag_cli %s (%s)\n", version, commit)
+		return 0
+	}
 	defer common.Sync()
 	if err := common.Init("error"); err != nil {
 		fmt.Fprintln(os.Stderr, err)

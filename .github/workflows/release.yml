@@ -43,3 +43,86 @@ jobs:
             echo "tag=$tag"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
+
+  build_cli:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.14'
+          cache-dependency-path: go.sum
+      - name: Build Go CLI release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/cli
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${platform%/*}
+            arch=${platform#*/}
+            output="dist/cli/multirag_cli-${RELEASE_TAG}-${os}-${arch}"
+            if [[ "$os" == windows ]]; then
+              output+=.exe
+            fi
+            GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=${GITHUB_SHA}" \
+              -o "$output" ./cmd/multirag_cli.go
+          done
+          test "$(dist/cli/multirag_cli-${RELEASE_TAG}-linux-amd64 --version)" = "multirag_cli ${RELEASE_TAG} (${GITHUB_SHA})"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-all
+          path: dist/cli/*
+          if-no-files-found: error
+
+  publish_cli_assets:
+    needs: [prepare, build_cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: cli-*
+          path: dist/cli
+          merge-multiple: true
+      - name: Prepare CLI release assets
+        shell: bash
+        working-directory: dist/cli
+        run: |
+          set -euo pipefail
+          assets=()
+          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64.exe windows-arm64.exe; do
+            asset="multirag_cli-${RELEASE_TAG}-${platform}"
+            test -s "$asset"
+            assets+=("$asset")
+          done
+          sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          printf 'Go CLI built from commit %s. Verify binaries with SHA256SUMS before running them.\n' \
+            "$(git rev-parse HEAD)" > ../release_body.md
+      - name: Upload Go CLI release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          body_path: dist/release_body.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/cli/multirag_cli-*
+            dist/cli/SHA256SUMS
+            tools/scripts/install.sh
+            tools/scripts/install.ps1
