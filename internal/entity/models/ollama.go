@@ -272,7 +272,7 @@ func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, ap
 		}
 	}
 }
-func (o *OllamaModel) ListModels(api *APIConfig) ([]string, error) {
+func (o *OllamaModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	response, err := o.request(http.MethodGet, o.URLSuffix.Models, local, nil)
@@ -304,7 +304,7 @@ func (o *OllamaModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, o.Name(), names, nil)
 }
 func (o *OllamaModel) CheckConnection(api *APIConfig) error { _, err := o.ListModels(api); return err }
 

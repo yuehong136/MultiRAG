@@ -143,7 +143,7 @@ func TestGoogleModelPaginationAndConnection(t *testing.T) {
 	defer server.Close()
 	g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	_, _, api := googleTestConfig()
-	names, err := g.ListModels(api)
+	names, err := discoveredModelNames(g.ListModels(api))
 	if err != nil || !reflect.DeepEqual(names, []string{"models/first", "models/second"}) {
 		t.Fatalf("names %v err %v", names, err)
 	}
@@ -173,7 +173,7 @@ func TestGooglePageErrorsAndEmptyListing(t *testing.T) {
 			defer server.Close()
 			g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 			_, _, api := googleTestConfig()
-			names, err := g.ListModels(api)
+			names, err := discoveredModelNames(g.ListModels(api))
 			if mode == "empty" {
 				if err != nil || names == nil || len(names) != 0 {
 					t.Fatalf("empty %v %v", names, err)
@@ -241,7 +241,7 @@ func TestGoogleValidationAndUnsupportedCapabilities(t *testing.T) {
 	name, message, api := googleTestConfig()
 	blank := "  "
 	for _, config := range []*APIConfig{nil, {}, {APIKey: &blank}} {
-		if _, err := g.ListModels(config); err == nil {
+		if _, err := discoveredModelNames(g.ListModels(config)); err == nil {
 			t.Fatal("missing key accepted")
 		}
 	}

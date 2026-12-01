@@ -33,7 +33,7 @@ func togetherAIChatBody(name string, messages []Message, config *ChatConfig, str
 	return body, nil
 }
 
-func (t *TogetherAIModel) ListModels(api *APIConfig) ([]string, error) {
+func (t *TogetherAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := t.request(http.MethodGet, t.URLSuffix.Models, local, nil)
@@ -58,7 +58,7 @@ func (t *TogetherAIModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, t.Name(), names, nil)
 }
 
 func (t *TogetherAIModel) CheckConnection(api *APIConfig) error {

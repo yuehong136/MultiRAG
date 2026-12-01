@@ -244,11 +244,12 @@ func (m *SiliconFlowModel) Embed(modelName *string, texts []string, apiConfig *A
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
-func (m *SiliconFlowModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (m *SiliconFlowModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("siliconflow: model discovery API key is required")
 	}
-	return listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig, true)
+	names, err := listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig, true)
+	return ParseListModel(apiConfig, m.Name(), names, err)
 }
 
 type siliconFlowBalanceResponse struct {

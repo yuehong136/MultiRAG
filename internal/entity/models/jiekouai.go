@@ -57,8 +57,9 @@ func (j *JieKouAIModel) Rerank(name *string, query string, texts []string, api *
 	return rerankHTTP(j.httpClient, j.BaseURL, j.URLSuffix.Rerank, jieKouAIModelName(name), strings.TrimSpace(query), texts, api, config, map[string]any{"return_documents": nil})
 }
 
-func (j *JieKouAIModel) ListModels(api *APIConfig) ([]string, error) {
-	return listStrictHostedModels(j.openAIChatDriver, api)
+func (j *JieKouAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+	names, err := listStrictHostedModels(j.openAIChatDriver, api)
+	return ParseListModel(api, j.Name(), names, err)
 }
 
 func (j *JieKouAIModel) CheckConnection(api *APIConfig) error {

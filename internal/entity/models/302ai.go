@@ -142,8 +142,9 @@ func listStrictHostedModels(driver *openAIChatDriver, api *APIConfig) ([]string,
 	return names, nil
 }
 
-func (a *AI302Model) ListModels(api *APIConfig) ([]string, error) {
-	return listStrictHostedModels(a.openAIChatDriver, api)
+func (a *AI302Model) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+	names, err := listStrictHostedModels(a.openAIChatDriver, api)
+	return ParseListModel(api, a.Name(), names, err)
 }
 
 func (a *AI302Model) CheckConnection(api *APIConfig) error { _, err := a.ListModels(api); return err }

@@ -119,7 +119,7 @@ func TestProviderFixDiscoveryRawHTTP(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key")})
+				result, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")}))
 				valid := raw == `{"data":[]}` || strings.Contains(raw, `"owned_by"`)
 				if (err == nil) != valid {
 					t.Fatal(result, err)
@@ -147,7 +147,7 @@ func TestProviderFixDiscoveryDenialAndCancellation(t *testing.T) {
 			}))
 			driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
 			for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}} {
-				if _, err := driver.ListModels(api); err == nil {
+				if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
 					t.Fatal("missing auth accepted")
 				}
 			}
@@ -156,12 +156,12 @@ func TestProviderFixDiscoveryDenialAndCancellation(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
 			defer cancel()
-			if _, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx}); err == nil {
+			if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx})); err == nil {
 				t.Fatal("cancel accepted")
 			}
 			empty, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": srv.URL}, URLSuffix{Models: " / "})
 			before := calls.Load()
-			if _, err := empty.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx}); err == nil {
+			if _, err := discoveredModelNames(empty.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx})); err == nil {
 				t.Fatal("blank suffix accepted")
 			}
 			if calls.Load() != before {

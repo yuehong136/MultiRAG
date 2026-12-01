@@ -398,7 +398,7 @@ func (r *ReplicateModel) ChatStreamlyWithSender(name string, messages []Message,
 	return sender(&done, nil)
 }
 
-func (r *ReplicateModel) ListModels(api *APIConfig) ([]string, error) {
+func (r *ReplicateModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	endpoint, err := r.endpoint(r.URLSuffix.Models, local)
@@ -437,7 +437,7 @@ func (r *ReplicateModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, r.Name(), names, nil)
 }
 
 func (r *ReplicateModel) CheckConnection(api *APIConfig) error {

@@ -131,8 +131,8 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "owner")
-	if err != nil || !reflect.DeepEqual(rows, expected) {
+	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -222,7 +222,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		}
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	for _, target := range []string{"/api/v1/all-models", "/api/v1/admin/all-models"} {

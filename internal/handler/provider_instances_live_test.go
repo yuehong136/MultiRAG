@@ -200,8 +200,8 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if row["status"] != "active" || row["max_tokens"] != float64(131072) || row["thinking"] != true {
 			t.Fatalf("model metadata %v", row)
 		}
-		names, err := svc.ListSupportedModelsWithContext(t.Context(), "vllm", instance, "owner")
-		if err != nil || len(names) != 1 || names[0].Name != "Qwen/custom" {
+		names, err := svc.ListSupportedModels(t.Context(), "vllm", instance, "owner")
+		if err != nil || len(names) != 1 || names[0]["name"] != "Qwen/custom" {
 			t.Fatalf("discovery %v %v", names, err)
 		}
 		if _, err := svc.CheckProviderConnection("vllm", instance, "owner"); err != nil {

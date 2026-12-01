@@ -290,8 +290,9 @@ func (l *LocalAIModel) Embed(name *string, texts []string, api *APIConfig, confi
 func (l *LocalAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
 	return rerankHTTP(l.httpClient, l.BaseURL, l.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{optionalAPIKey: true})
 }
-func (l *LocalAIModel) ListModels(api *APIConfig) ([]string, error) {
-	return listProviderModels(l.httpClient, l.BaseURL, l.URLSuffix.Models, api, false)
+func (l *LocalAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+	names, err := listProviderModels(l.httpClient, l.BaseURL, l.URLSuffix.Models, api, false)
+	return ParseListModel(api, l.Name(), names, err)
 }
 func (l *LocalAIModel) CheckConnection(api *APIConfig) error { _, err := l.ListModels(api); return err }
 func (l *LocalAIModel) Balance(api *APIConfig) (map[string]interface{}, error) {

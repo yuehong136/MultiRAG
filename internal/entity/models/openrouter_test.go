@@ -76,7 +76,7 @@ func TestOpenRouterChatHTTP(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 				t.Fatal(frames, err)
 			}
-			if names, err := driver.ListModels(api); err != nil || !reflect.DeepEqual(names, []string{instance}) {
+			if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{instance}) {
 				t.Fatal(names, err)
 			}
 		})
@@ -111,7 +111,7 @@ func TestOpenRouterDiscoveryFailures(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewOpenRouterModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-			if _, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil || strings.Contains(err.Error(), "private-body") {
+			if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(err)
 			}
 		})

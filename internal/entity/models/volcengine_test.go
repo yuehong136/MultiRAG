@@ -47,7 +47,7 @@ func TestVolcEngineChatAndDiscovery(t *testing.T) {
 	if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 		t.Fatalf("response = %#v, %v", response, err)
 	}
-	names, err := driver.ListModels(config)
+	names, err := discoveredModelNames(driver.ListModels(config))
 	if err != nil || !reflect.DeepEqual(names, []string{"doubao"}) {
 		t.Fatalf("models = %v, %v", names, err)
 	}

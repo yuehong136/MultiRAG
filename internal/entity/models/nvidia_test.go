@@ -46,7 +46,7 @@ func TestNVIDIADiscoveryOptionalKeyHTTP(t *testing.T) {
 			configs = append(configs, nil)
 		}
 		for _, api := range configs {
-			names, err := driver.ListModels(api)
+			names, err := discoveredModelNames(driver.ListModels(api))
 			if err != nil || !reflect.DeepEqual(names, []string{"nvidia/model"}) {
 				t.Fatal(names, err)
 			}

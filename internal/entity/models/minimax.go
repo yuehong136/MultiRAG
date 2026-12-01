@@ -241,7 +241,7 @@ func (m *MinimaxModel) Embed(modelName *string, texts []string, apiConfig *APICo
 	return nil, fmt.Errorf("embedding is not implemented for %s", m.Name())
 }
 
-func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -293,7 +293,7 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]string, error) {
 		}
 		names = append(names, strings.TrimSpace(model.ID))
 	}
-	return names, nil
+	return ParseListModel(apiConfig, m.Name(), names, nil)
 }
 
 func (m *MinimaxModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {

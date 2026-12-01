@@ -61,7 +61,7 @@ func (h *HuaweiCloudModel) ChatStreamlyWithSender(name string, messages []Messag
 	return h.chatDriver(name).ChatStreamlyWithSender(name, messages, huaweiCloudAPI(api), config, sender)
 }
 
-func (h *HuaweiCloudModel) ListModels(api *APIConfig) ([]string, error) {
+func (h *HuaweiCloudModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return h.openAIChatDriver.ListModels(huaweiCloudAPI(api))
 }
 func (h *HuaweiCloudModel) CheckConnection(api *APIConfig) error {

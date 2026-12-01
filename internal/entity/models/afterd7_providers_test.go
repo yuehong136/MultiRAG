@@ -97,7 +97,7 @@ func TestAfterD7HostedChatDiscoveryAndVectors(t *testing.T) {
 			}); err != nil || answer != "answer[DONE]" || reasoning != "reason" {
 				t.Fatal(answer, reasoning, err)
 			}
-			if names, err := driver.ListModels(api); err != nil || strings.Join(names, ",") != name {
+			if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || strings.Join(names, ",") != name {
 				t.Fatal(names, err)
 			}
 			if err := driver.CheckConnection(api); err != nil {
@@ -137,7 +137,7 @@ func TestAfterD7HostedRejectMalformedVectorsAndDiscovery(t *testing.T) {
 					var err error
 					switch kind {
 					case "models":
-						_, err = driver.ListModels(&APIConfig{APIKey: &key})
+						_, err = discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key}))
 					case "embedding":
 						_, err = driver.Embed(&name, []string{"one"}, &APIConfig{APIKey: &key}, nil)
 					case "rerank":

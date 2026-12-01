@@ -200,7 +200,7 @@ func (x *XAIModel) ChatStreamlyWithSender(name string, messages []Message, apiCo
 	}
 	return io.ErrUnexpectedEOF
 }
-func (x *XAIModel) ListModels(config *APIConfig) ([]string, error) {
+func (x *XAIModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
 	resp, err := x.request(http.MethodGet, x.URLSuffix.Models, local, nil)
@@ -212,7 +212,7 @@ func (x *XAIModel) ListModels(config *APIConfig) ([]string, error) {
 	if err == nil {
 		err = requestContext(local).Err()
 	}
-	return names, err
+	return ParseListModel(config, x.Name(), names, err)
 }
 
 func (x *XAIModel) CheckConnection(config *APIConfig) error {

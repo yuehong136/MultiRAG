@@ -165,7 +165,7 @@ func TestDummyMethodsNeverSucceed(t *testing.T) {
 		},
 		func() error { _, e := d.Embed(&name, []string{message}, nil, nil); return e },
 		func() error { _, e := d.Rerank(&name, message, []string{message}, nil, nil); return e },
-		func() error { _, e := d.ListModels(nil); return e },
+		func() error { _, e := discoveredModelNames(d.ListModels(nil)); return e },
 		func() error { _, e := d.Balance(nil); return e },
 		func() error {
 			return d.ChatStreamlyWithSender(name, nil, nil, nil, func(*string, *string) error { t.Error("stub emitted success"); return nil })

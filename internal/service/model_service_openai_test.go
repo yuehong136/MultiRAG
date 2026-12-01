@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"multirag/internal/entity"
@@ -40,7 +39,7 @@ func TestOpenAIConfiguredInstanceHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			ids, err := driver.ListModels(api)
-			if err != nil || !reflect.DeepEqual(ids, []string{instance}) {
+			if err != nil || (len(ids) != 1 || ids[0].Name != instance) {
 				t.Fatal(ids, err)
 			}
 			if err := driver.CheckConnection(api); err != nil {

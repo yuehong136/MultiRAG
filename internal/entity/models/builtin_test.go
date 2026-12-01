@@ -213,12 +213,12 @@ func TestBuiltinConfigurationAndDiscovery(t *testing.T) {
 	if model.Name() != "Builtin" {
 		t.Fatal("wrong provider name", model.Name())
 	}
-	list, err := model.ListModels(nil)
+	list, err := discoveredModelNames(model.ListModels(nil))
 	if err != nil || len(list) != 1 || list[0] != "owned-model" {
 		t.Fatal("model discovery", list, err)
 	}
 	list[0] = "poison"
-	list, _ = model.ListModels(nil)
+	list, _ = discoveredModelNames(model.ListModels(nil))
 	if list[0] != "owned-model" {
 		t.Fatal("discovery leaked mutable model state")
 	}

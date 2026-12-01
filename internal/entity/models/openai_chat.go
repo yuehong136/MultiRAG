@@ -502,7 +502,7 @@ type openAIStreamChoice struct {
 	Delta        *openAIStreamDelta `json:"delta"`
 }
 
-func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
+func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Models, local, nil)
@@ -515,7 +515,7 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
 		if err == nil {
 			err = requestContext(local).Err()
 		}
-		return names, err
+		return ParseListModel(config, d.Name(), names, err)
 	}
 	var result struct {
 		Data *[]struct {
@@ -542,7 +542,7 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(config, d.Name(), names, nil)
 }
 
 // activeModelStream bounds inactivity even when a provider stalls within an SSE line.

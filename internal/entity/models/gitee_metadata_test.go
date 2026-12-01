@@ -73,7 +73,7 @@ func TestGiteePublicDiscoveryStrictIDs(t *testing.T) {
 			}))
 			d := NewGiteeModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
 			for _, api := range []*APIConfig{nil, {APIKey: stringPtr("private-key")}} {
-				got, err := d.ListModels(api)
+				got, err := discoveredModelNames(d.ListModels(api))
 				valid := raw == `{"data":[]}` || strings.Contains(raw, "metadata")
 				if valid && (err != nil || got == nil) || !valid && (err == nil || got != nil) {
 					t.Fatal(got, err)
@@ -103,7 +103,7 @@ func TestGiteeMetadataPreflightAndSafeErrors(t *testing.T) {
 	if _, err := d.Balance(api); err == nil {
 		t.Fatal("unknown region accepted")
 	}
-	if _, err := d.ListModels(api); err == nil {
+	if _, err := discoveredModelNames(d.ListModels(api)); err == nil {
 		t.Fatal("unknown discovery region accepted")
 	}
 	if calls.Load() != 0 {
@@ -114,7 +114,7 @@ func TestGiteeMetadataPreflightAndSafeErrors(t *testing.T) {
 		if balance {
 			_, err = d.Balance(&APIConfig{APIKey: stringPtr("private-key")})
 		} else {
-			_, err = d.ListModels(nil)
+			_, err = discoveredModelNames(d.ListModels(nil))
 		}
 		if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), "private-") {
 			t.Fatal("unsafe or missing status error", err)
@@ -152,7 +152,7 @@ func TestGiteeMetadataBoundedAndCancelled(t *testing.T) {
 					if balance {
 						_, err = d.Balance(api)
 					} else {
-						_, err = d.ListModels(api)
+						_, err = discoveredModelNames(d.ListModels(api))
 					}
 					done <- err
 				}()
@@ -218,7 +218,7 @@ func TestGiteeMetadataDoesNotFollowRedirects(t *testing.T) {
 	if _, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || strings.Contains(err.Error(), origin.URL) || strings.Contains(err.Error(), "private-") {
 		t.Fatal("unsafe redirect error", err)
 	}
-	if _, err := d.ListModels(nil); err == nil {
+	if _, err := discoveredModelNames(d.ListModels(nil)); err == nil {
 		t.Fatal("discovery followed redirect")
 	}
 	if forwarded.Load() != 0 || d.httpClient.CheckRedirect != nil {

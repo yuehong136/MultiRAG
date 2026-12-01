@@ -93,7 +93,7 @@ func TestBedrockConverseAndCatalog(t *testing.T) {
 	if err != nil || *result.Answer != "Hello world" {
 		t.Fatal(result, err)
 	}
-	if names, err := driver.ListModels(api); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
+	if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
 		t.Fatal(names, err)
 	}
 	if err := driver.CheckConnection(api); err != nil {
@@ -115,7 +115,7 @@ func TestBedrockStrictRawResponses(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"modelSummaries":null}`, `{"modelSummaries":[{"modelId":" "}]}`, `{"modelSummaries":[{"modelId":"m"},{"modelId":"m"}]}`, `{"modelSummaries":[{}]}`, `{"modelSummaries":[],"error":"private-secret"}`, `{"modelSummaries":[]} {}`} {
 		server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 		driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-		if names, err := driver.ListModels(bedrockTestAPI()); err == nil || names != nil || strings.Contains(err.Error(), "private-secret") {
+		if names, err := discoveredModelNames(driver.ListModels(bedrockTestAPI())); err == nil || names != nil || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(names, err)
 		}
 		server.Close()
@@ -132,7 +132,7 @@ func TestBedrockInvalidInputsNoHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
 	for _, key := range []string{"", `null`, `{}`, `not-json`, `{"auth_mode":"unknown","bedrock_region":"us-east-1"}`, `{"auth_mode":"access_key_secret","bedrock_ak":"a","bedrock_sk":"b","bedrock_region":"../host"}`, `{"auth_mode":"access_key_secret","bedrock_ak":"a"}`, `{"auth_mode":"iam_role"}`} {
-		if _, err := driver.ListModels(&APIConfig{APIKey: &key}); err == nil || strings.Contains(err.Error(), "not-json") {
+		if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key})); err == nil || strings.Contains(err.Error(), "not-json") {
 			t.Fatal(err)
 		}
 	}
@@ -294,7 +294,7 @@ func TestBedrockInstanceIsolation(t *testing.T) {
 				defer wg.Done()
 				raw, _ := json.Marshal(bedrockKey{AuthMode: "access_key_secret", Region: region, AccessKey: key, SecretKey: secret})
 				blob := string(raw)
-				names, err := driver.ListModels(&APIConfig{APIKey: &blob})
+				names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &blob}))
 				if err != nil || !reflect.DeepEqual(names, []string{region}) {
 					t.Error(names, err)
 				}
@@ -314,7 +314,7 @@ func TestBedrockTransportFailures(t *testing.T) {
 			fmt.Fprint(w, "private-secret")
 		}))
 		driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-		if _, err := driver.ListModels(bedrockTestAPI()); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
+		if _, err := discoveredModelNames(driver.ListModels(bedrockTestAPI())); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(err)
 		}
 	}
@@ -328,7 +328,7 @@ func TestBedrockTransportFailures(t *testing.T) {
 	cancel()
 	api := bedrockTestAPI()
 	api.Context = ctx
-	if _, err := driver.ListModels(api); !errors.Is(err, context.Canceled) {
+	if _, err := discoveredModelNames(driver.ListModels(api)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 0 {
@@ -373,7 +373,7 @@ func TestBedrockSTSFailureHasNoRuntimeCall(t *testing.T) {
 			key := `{"auth_mode":"iam_role","bedrock_region":"us-east-1","aws_role_arn":"arn:aws:iam::123456789012:role/Owned"}`
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
-			value, err := driver.ListModels(&APIConfig{APIKey: &key, Context: ctx})
+			value, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Context: ctx}))
 			if err == nil || value != nil || strings.Contains(err.Error(), "private-secret") || runtime.Load() != 0 {
 				t.Fatal(value, err, runtime.Load())
 			}

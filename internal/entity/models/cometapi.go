@@ -31,7 +31,7 @@ func (c *CometAPIModel) Embed(name *string, texts []string, api *APIConfig, conf
 	return embedHTTPWithConfig(c.httpClient, c.BaseURL, c.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (c *CometAPIModel) ListModels(api *APIConfig) ([]string, error) {
+func (c *CometAPIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	// Comet's public catalog does not require tenant credentials.
@@ -65,7 +65,7 @@ func (c *CometAPIModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, c.Name(), names, nil)
 }
 
 func (c *CometAPIModel) Balance(api *APIConfig) (map[string]any, error) {

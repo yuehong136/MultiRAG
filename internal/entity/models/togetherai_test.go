@@ -108,7 +108,7 @@ func TestTogetherAIArrayDiscovery(t *testing.T) {
 			defer srv.Close()
 			d := NewTogetherAIModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
 			valid := response == `[{"id":"served-chat"}]` || response == `[]`
-			names, err := d.ListModels(&APIConfig{APIKey: &key})
+			names, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: &key}))
 			if valid != (err == nil) || valid && response != `[]` && strings.Join(names, ",") != "served-chat" {
 				t.Fatal(names, err)
 			}

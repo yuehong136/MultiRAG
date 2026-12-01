@@ -27,17 +27,17 @@ func TestZhipuDiscovery(t *testing.T) {
 			}))
 			defer server.Close()
 			driver := NewZhipuAIModel(map[string]string{"default": server.URL + "/v4/"}, URLSuffix{Models: "models"})
-			got, err := driver.ListModels(&APIConfig{APIKey: &key})
+			got, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key}))
 			if err != nil || !reflect.DeepEqual(got, []string{"glm", "embedding"}) {
 				t.Fatalf("%v %v", got, err)
 			}
 			region := "unknown"
-			if _, err = driver.ListModels(&APIConfig{Region: &region}); err == nil {
+			if _, err = discoveredModelNames(driver.ListModels(&APIConfig{Region: &region})); err == nil {
 				t.Fatal("unknown region accepted")
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err = driver.ListModels(&APIConfig{Context: ctx}); !errors.Is(err, context.Canceled) {
+			if _, err = discoveredModelNames(driver.ListModels(&APIConfig{Context: ctx})); !errors.Is(err, context.Canceled) {
 				t.Fatalf("cancel: %v", err)
 			}
 		})
@@ -47,7 +47,7 @@ func TestZhipuDiscovery(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 			defer srv.Close()
 			d := NewZhipuAIModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
-			if _, err := d.ListModels(nil); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(nil)); err == nil {
 				t.Fatal("invalid discovery accepted")
 			}
 		})
@@ -61,7 +61,7 @@ func TestProviderDiscoveryRejectsHTTPErrorAndOversizedJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := NewZhipuAIModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
-	if _, err := d.ListModels(nil); err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "private provider error") {
+	if _, err := discoveredModelNames(d.ListModels(nil)); err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "private provider error") {
 		t.Fatal("HTTP error contract", err)
 	}
 	var result any

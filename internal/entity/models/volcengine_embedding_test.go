@@ -150,7 +150,7 @@ func TestSiliconFlowDiscoveryNilConfigAndEmptyRegionHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr("")}} {
-		if _, err := driver.ListModels(api); err == nil {
+		if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
 			t.Fatal("missing key accepted")
 		}
 		if err := driver.CheckConnection(api); err == nil {
@@ -160,7 +160,7 @@ func TestSiliconFlowDiscoveryNilConfigAndEmptyRegionHTTP(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("missing key reached HTTP")
 	}
-	if names, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")}); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
+	if names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
 		t.Fatal(names, err)
 	}
 }

@@ -25,7 +25,7 @@ func NewAvianModel(urls map[string]string, suffix URLSuffix) *AvianModel {
 	return &AvianModel{d}
 }
 
-func (a *AvianModel) ListModels(api *APIConfig) ([]string, error) {
+func (a *AvianModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := a.request(http.MethodGet, a.URLSuffix.Models, local, nil)
@@ -49,7 +49,7 @@ func (a *AvianModel) ListModels(api *APIConfig) ([]string, error) {
 	}
 
 	err = requestContext(local).Err()
-	return names, err
+	return ParseListModel(api, a.Name(), names, err)
 }
 
 func (a *AvianModel) CheckConnection(api *APIConfig) error {

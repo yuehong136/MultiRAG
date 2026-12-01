@@ -20,7 +20,7 @@ func NewFishAudioModel(baseURL map[string]string, suffix URLSuffix) *FishAudioMo
 
 func (f *FishAudioModel) Name() string { return "fishaudio" }
 
-func (f *FishAudioModel) ListModels(api *APIConfig) ([]string, error) {
+func (f *FishAudioModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := f.driver.request(http.MethodGet, f.URLSuffix.Models, local, nil)
@@ -55,7 +55,7 @@ func (f *FishAudioModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, f.Name(), names, nil)
 }
 
 func (f *FishAudioModel) Balance(api *APIConfig) (map[string]interface{}, error) {

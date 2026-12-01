@@ -291,7 +291,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 			urls["default"] = "http://127.0.0.1:1"
-			if _, err := driver.ListModels(addedProviderAPI()); err == nil {
+			if _, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil {
 				t.Fatal("HTTP failure accepted")
 			}
 			if provider != "Baichuan" && calls.Load() != 1 {
@@ -299,7 +299,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 			}
 			calls.Store(0)
 			for _, api := range []*APIConfig{nil, {}, {APIKey: addedProviderName(" ")}, {APIKey: addedProviderName("fixture-key"), Region: addedProviderName("unknown")}} {
-				if _, err := driver.ListModels(api); err == nil {
+				if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
 					t.Fatal("invalid configuration accepted")
 				}
 				if _, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, api, nil); err == nil {
@@ -387,7 +387,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 				}
 			})
 			driver := addedProviderDriver(t, provider, server.URL)
-			names, err := driver.ListModels(addedProviderAPI())
+			names, err := discoveredModelNames(driver.ListModels(addedProviderAPI()))
 			expected := []string{"first", "second"}
 			if provider == "FishAudio" {
 				expected = []string{"voice", "id2"}
@@ -415,7 +415,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/bad-list-%d", provider, i), func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
 				driver := addedProviderDriver(t, provider, server.URL)
-				if names, err := driver.ListModels(addedProviderAPI()); err == nil || names != nil {
+				if names, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil || names != nil {
 					t.Fatal(names, err)
 				}
 			})

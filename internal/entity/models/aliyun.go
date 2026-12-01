@@ -201,7 +201,7 @@ func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APICon
 }
 
 // ListModels checks the configured endpoint and returns model names.
-func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	resp, err := m.request(http.MethodGet, m.URLSuffix.Models, apiConfig, nil)
@@ -237,7 +237,7 @@ func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]string, error) {
 			names = append(names, item.Name)
 		}
 	}
-	return names, nil
+	return ParseListModel(apiConfig, m.Name(), names, nil)
 }
 
 func (m *AliyunModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {

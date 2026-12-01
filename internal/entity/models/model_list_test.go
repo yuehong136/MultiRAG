@@ -19,7 +19,7 @@ func TestDeepSeekListModels(t *testing.T) {
 	apiKey := "key"
 	model := NewDeepSeekModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
 
-	models, err := model.ListModels(&APIConfig{APIKey: &apiKey})
+	models, err := discoveredModelNames(model.ListModels(&APIConfig{APIKey: &apiKey}))
 	if err != nil {
 		t.Fatalf("ListModels() error = %v", err)
 	}
@@ -39,7 +39,7 @@ func TestMoonshotListModels(t *testing.T) {
 	apiKey := "key"
 	model := NewMoonshotModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
 
-	models, err := model.ListModels(&APIConfig{APIKey: &apiKey})
+	models, err := discoveredModelNames(model.ListModels(&APIConfig{APIKey: &apiKey}))
 	if err != nil {
 		t.Fatalf("ListModels() error = %v", err)
 	}
@@ -83,4 +83,15 @@ func TestMoonshotBalanceMissingField(t *testing.T) {
 	if _, err := model.Balance(&APIConfig{APIKey: &apiKey}); err == nil {
 		t.Fatal("Balance() expected error for missing available_balance")
 	}
+}
+
+func discoveredModelNames(rows []ListModelResponse, err error) ([]string, error) {
+	if rows == nil {
+		return nil, err
+	}
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		names[i] = row.Name
+	}
+	return names, err
 }

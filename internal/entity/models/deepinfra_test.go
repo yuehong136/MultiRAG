@@ -47,7 +47,7 @@ func TestDeepInfraDiscoveryAndBalanceHTTP(t *testing.T) {
 			var err error
 			if test.path == "models/list" {
 				var names []string
-				names, err = d.ListModels(api)
+				names, err = discoveredModelNames(d.ListModels(api))
 				if test.valid && names == nil || !test.valid && names != nil {
 					t.Fatal(names, err)
 				}

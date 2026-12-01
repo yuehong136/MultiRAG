@@ -102,7 +102,7 @@ func TestReplicateDiscoveryCallableIDs(t *testing.T) {
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.raw) }))
-			names, err := newReplicateTestModel(srv.URL).ListModels(&APIConfig{APIKey: stringPtr("key")})
+			names, err := discoveredModelNames(newReplicateTestModel(srv.URL).ListModels(&APIConfig{APIKey: stringPtr("key")}))
 			if (err == nil) != (tc.names != nil) || !reflect.DeepEqual(names, tc.names) {
 				t.Fatal(names, err)
 			}

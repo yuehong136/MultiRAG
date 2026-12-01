@@ -285,7 +285,7 @@ func anthropicImageSource(source map[string]any) (map[string]any, error) {
 	}
 }
 
-func (a *AnthropicModel) ListModels(api *APIConfig) ([]string, error) {
+func (a *AnthropicModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := a.request(http.MethodGet, a.URLSuffix.Models, local, nil)
@@ -320,7 +320,7 @@ func (a *AnthropicModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, a.Name(), names, nil)
 }
 
 func (a *AnthropicModel) CheckConnection(api *APIConfig) error {

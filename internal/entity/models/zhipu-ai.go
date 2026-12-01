@@ -226,8 +226,9 @@ func (z *ZhipuAIModel) Embed(modelName *string, texts []string, apiConfig *APICo
 	return embedHTTPWithConfig(z.httpClient, z.BaseURL, z.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
-func (z *ZhipuAIModel) ListModels(apiConfig *APIConfig) ([]string, error) {
-	return listProviderModels(z.httpClient, z.BaseURL, z.URLSuffix.Models, apiConfig, false)
+func (z *ZhipuAIModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
+	names, err := listProviderModels(z.httpClient, z.BaseURL, z.URLSuffix.Models, apiConfig, false)
+	return ParseListModel(apiConfig, z.Name(), names, err)
 }
 
 func (z *ZhipuAIModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {

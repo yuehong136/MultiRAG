@@ -188,9 +188,9 @@ func (m *ModelProviderService) DeleteModelProvider(providerName, userID string) 
 	return common.CodeSuccess, nil
 }
 
-// ListSupportedModelsWithContext keeps SQL ownership checks and remote discovery
+// ListSupportedModels keeps SQL ownership checks and remote discovery
 // in the request's cancellation scope. No inventory result is persisted.
-func (m *ModelProviderService) ListSupportedModelsWithContext(ctx context.Context, providerName, instanceName, userID string) ([]modelModule.SupportedModel, error) {
+func (m *ModelProviderService) ListSupportedModels(ctx context.Context, providerName, instanceName, userID string) ([]map[string]interface{}, error) {
 	if ctx == nil {
 		return nil, errors.New("request context is required")
 	}
@@ -224,14 +224,26 @@ func (m *ModelProviderService) ListSupportedModelsWithContext(ctx context.Contex
 		return nil, err
 	}
 	apiConfig.Context = ctx
-	names, err := driver.ListModels(apiConfig)
+	apiConfig.Catalog = m.providerManager
+	modelList, err := driver.ListModels(apiConfig)
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return m.providerManager.DescribeSupportedModels(providerName, names), nil
+	result := make([]map[string]interface{}, 0, len(modelList))
+	for _, model := range modelList {
+		result = append(result, map[string]interface{}{
+			"name":          model.Name,
+			"max_dimension": model.MaxDimension,
+			"dimensions":    model.Dimensions,
+			"max_tokens":    model.MaxTokens,
+			"model_types":   model.ModelTypes,
+			"thinking":      model.Thinking,
+		})
+	}
+	return result, nil
 }
 
 func (m *ModelProviderService) CreateProviderInstance(providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {

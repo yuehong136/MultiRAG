@@ -37,7 +37,7 @@ func TestLocalConnectionDiscoveryHTTP(t *testing.T) {
 				if err := driver.CheckConnection(api); err != nil {
 					t.Fatal(err)
 				}
-				names, err := driver.ListModels(api)
+				names, err := discoveredModelNames(driver.ListModels(api))
 				if err != nil || !reflect.DeepEqual(names, []string{"loaded"}) {
 					t.Fatal(names, err)
 				}
