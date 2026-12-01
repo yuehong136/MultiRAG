@@ -211,3 +211,8 @@ func (g *StateGraph) ValidateStateSchema() error {
 func (g *StateGraph) GetStateSchemaInfo() (map[string]*fieldInfo, error) {
 	return validateStateSchema(g.stateSchema)
 }
+
+// GetStateSchema returns the schema used to build the graph's channels.
+func (g *StateGraph) GetStateSchema() interface{} {
+	return g.stateSchema
+}
