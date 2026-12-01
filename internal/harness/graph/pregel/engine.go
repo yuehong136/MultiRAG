@@ -3,6 +3,7 @@ package pregel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"reflect"
@@ -53,6 +54,14 @@ type deferredCheckpoint struct {
 	CheckpointID string
 	Step         int
 	Checkpoint   map[string]interface{}
+}
+
+const interruptCursorKey = "__pregel_interrupt_cursor__"
+
+type interruptCursor struct {
+	Step              int
+	CompletedTasks    map[string]bool
+	LastCompletedNode string
 }
 
 // NewEngine creates a new Pregel engine bound to a StateGraph.
@@ -248,6 +257,8 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 		// Get thread ID for checkpointing
 		threadID := e.getThreadID()
 
+		cursor := interruptCursor{CompletedTasks: make(map[string]bool)}
+		resumingInterrupt := false
 		// Load checkpoint only when resuming (input == nil).
 		// New executions (input != nil) start from scratch — checkpoint is not loaded,
 		// preventing state from bleeding across independent runs on the same Engine.
@@ -260,6 +271,19 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 				return
 			}
 			if cpData != nil {
+				if raw, ok := cpData[interruptCursorKey]; ok {
+					encoded, ok := raw.(string)
+					if !ok {
+						errCh <- fmt.Errorf("invalid interrupt checkpoint cursor: %T", raw)
+						return
+					}
+					if err := json.Unmarshal([]byte(encoded), &cursor); err != nil {
+						errCh <- fmt.Errorf("decode interrupt checkpoint cursor: %w", err)
+						return
+					}
+					delete(cpData, interruptCursorKey)
+					resumingInterrupt = true
+				}
 				if err := channelRegistry.RestoreFromCheckpoint(cpData); err != nil {
 					errCh <- fmt.Errorf("failed to restore from checkpoint: %w", err)
 					return
@@ -283,11 +307,18 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 		// Replace engine-level backgroundExec reference for use by async pipeline
 		e.backgroundExec = backgroundExec
 
-		// Execute Pregel loop
-		step := 0
-		completedTasks := make(map[string]bool)
-		lastCompletedNode := ""
+		step := cursor.Step
+		completedTasks := cursor.CompletedTasks
+		lastCompletedNode := cursor.LastCompletedNode
 		lastState := input
+		if resumingInterrupt {
+			var err error
+			lastState, err = e.buildOutput(channelRegistry, nil)
+			if err != nil {
+				errCh <- fmt.Errorf("restore interrupted state: %w", err)
+				return
+			}
+		}
 
 		for {
 			// Check context cancellation at each superstep.
@@ -325,11 +356,28 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 			}
 
 			// Check for interrupts
-			interruptedTasks := e.shouldInterrupt(channelRegistry, tasks, triggers)
+			interruptedTasks := e.shouldInterrupt(tasks)
+			if resumingInterrupt {
+				// Continue past the checkpoint's existing breakpoint once.
+				interruptedTasks = nil
+				resumingInterrupt = false
+			}
 			if len(interruptedTasks) > 0 {
 				// Save checkpoint
 				if e.checkpointer != nil {
 					checkpoint := channelRegistry.CreateCheckpoint()
+					if _, exists := checkpoint[interruptCursorKey]; exists {
+						errCh <- fmt.Errorf("channel name %q is reserved for the interrupt cursor", interruptCursorKey)
+						return
+					}
+					encoded, err := json.Marshal(interruptCursor{
+						Step: step, CompletedTasks: completedTasks, LastCompletedNode: lastCompletedNode,
+					})
+					if err != nil {
+						errCh <- fmt.Errorf("encode interrupt checkpoint cursor: %w", err)
+						return
+					}
+					checkpoint[interruptCursorKey] = string(encoded)
 					if err := e.checkpointer.Put(ctx, map[string]interface{}{
 						constants.ConfigKeyThreadID: threadID,
 					}, checkpoint); err != nil {
@@ -371,7 +419,7 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 			// Terminate immediately rather than infinitely re-scheduling the
 			// same failing nodes (e.g. a panicking node caught by recover()).
 			if allFailed {
-				errCh <- fmt.Errorf("all %d tasks failed in step %d", len(results), step)
+				errCh <- fmt.Errorf("all %d tasks failed in step %d: %w", len(results), step, results[0].Err)
 				return
 			}
 
@@ -604,45 +652,13 @@ func (e *Engine) buildIncomingEdges() map[string][]string {
 }
 
 // shouldInterrupt checks if graph should be interrupted.
-func (e *Engine) shouldInterrupt(
-	registry *channels.Registry,
-	tasks []*Task,
-	triggerToNodes map[string]struct{},
-) []*Task {
-	interrupted := make([]*Task, 0)
-
-	// Check if any triggered node should interrupt
-	if len(e.interrupts) == 0 {
-		return interrupted
-	}
-
-	// Check if "*" is set (interrupt all)
-	interruptAll := e.interrupts[types.All]
-
+func (e *Engine) shouldInterrupt(tasks []*Task) []*Task {
+	var interrupted []*Task
 	for _, task := range tasks {
-		shouldInterrupt := false
-		if interruptAll {
-			shouldInterrupt = true
-		} else {
-			shouldInterrupt = e.interrupts[task.Name]
-		}
-
-		if shouldInterrupt {
-			// Check if this task was triggered by a channel update
-			triggered := false
-			for trigger := range task.Triggers {
-				if _, ok := triggerToNodes[trigger]; ok {
-					triggered = true
-					break
-				}
-			}
-
-			if triggered {
-				interrupted = append(interrupted, task)
-			}
+		if e.interrupts[types.All] || e.interrupts[task.Name] {
+			interrupted = append(interrupted, task)
 		}
 	}
-
 	return interrupted
 }
 
@@ -972,7 +988,14 @@ func (e *Engine) executeTask(
 // readTaskInput reads the input for a task from channels.
 func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (interface{}, error) {
 	if len(task.Channels) == 0 {
-		return nil, nil
+		if e.stateStructType() == nil {
+			return nil, nil
+		}
+		values, err := registry.GetValues()
+		if err != nil {
+			return nil, err
+		}
+		return e.mapToStateSchema(values)
 	}
 
 	// Read values from specified channels
@@ -991,7 +1014,53 @@ func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (interfa
 		}
 	}
 
-	return values, nil
+	return e.mapToStateSchema(values)
+}
+
+// stateStructType returns the schema type when graph nodes expect a struct.
+func (e *Engine) stateStructType() reflect.Type {
+	schema := reflect.TypeOf(e.graph.GetStateSchema())
+	if schema != nil && schema.Kind() == reflect.Ptr {
+		schema = schema.Elem()
+	}
+	if schema != nil && schema.Kind() == reflect.Struct {
+		return schema
+	}
+	return nil
+}
+
+// mapToStateSchema builds a node's typed state from the registered channels.
+func (e *Engine) mapToStateSchema(values map[string]interface{}) (interface{}, error) {
+	stateType := e.stateStructType()
+	if stateType == nil {
+		return values, nil
+	}
+	state := reflect.New(stateType)
+	for i := 0; i < stateType.NumField(); i++ {
+		field := stateType.Field(i)
+		target := state.Elem().Field(i)
+		value, exists := values[field.Name]
+		if !target.CanSet() || !exists || value == nil {
+			continue
+		}
+		source := reflect.ValueOf(value)
+		if source.Type().AssignableTo(target.Type()) {
+			target.Set(source)
+			continue
+		}
+		// JetStream restores JSON values. Decode them into the declared field type.
+		data, err := json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("encode state field %q: %w", field.Name, err)
+		}
+		if err := json.Unmarshal(data, target.Addr().Interface()); err != nil {
+			return nil, fmt.Errorf("decode state field %q: %w", field.Name, err)
+		}
+	}
+	if reflect.TypeOf(e.graph.GetStateSchema()).Kind() == reflect.Ptr {
+		return state.Interface(), nil
+	}
+	return state.Elem().Interface(), nil
 }
 
 // Task represents a task to execute.
@@ -1203,11 +1272,10 @@ func (e *Engine) getThreadID() string {
 func (e *Engine) buildOutput(registry *channels.Registry, lastState interface{}) (interface{}, error) {
 	values, err := registry.GetValues()
 	if err != nil {
-		return lastState, nil
+		return nil, err
 	}
-
 	if len(values) > 0 {
-		return values, nil
+		return e.mapToStateSchema(values)
 	}
 
 	return lastState, nil
@@ -1280,24 +1348,11 @@ func toMap(v interface{}) (map[string]interface{}, error) {
 		}
 		value := rv.Field(i).Interface()
 
-		// Convert field name to snake_case for consistency
-		fieldName := toSnakeCase(field.Name)
-		result[fieldName] = value
+		// Struct channels are keyed by the declared field name.
+		result[field.Name] = value
 	}
 
 	return result, nil
-}
-
-// toSnakeCase converts CamelCase to snake_case.
-func toSnakeCase(s string) string {
-	var result []rune
-	for i, r := range s {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			result = append(result, '_')
-		}
-		result = append(result, r)
-	}
-	return strings.ToLower(string(result))
 }
 
 // saveCheckpoint saves a checkpoint to the checkpointer.
