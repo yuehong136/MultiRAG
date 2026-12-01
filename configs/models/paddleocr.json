@@ -1,12 +1,33 @@
 {
   "name": "PaddleOCR",
   "url": {
-    "default": "https://paddleocr.aistudio-app.com/api"
+    "default": "https://paddleocr.aistudio-app.com"
   },
   "class": "paddleocr",
   "models": [
     {
+      "name": "PaddleOCR-VL-1.6",
+      "max_tokens": 16384,
+      "model_types": [
+        "ocr"
+      ]
+    },
+    {
       "name": "PaddleOCR-VL-1.5",
+      "max_tokens": 16384,
+      "model_types": [
+        "ocr"
+      ]
+    },
+    {
+      "name": "PaddleOCR-VL",
+      "max_tokens": 16384,
+      "model_types": [
+        "ocr"
+      ]
+    },
+    {
+      "name": "PP-OCRv6",
       "max_tokens": 16384,
       "model_types": [
         "ocr"
@@ -28,6 +49,6 @@
     }
   ],
   "url_suffix": {
-    "ocr": "v2/ocr/jobs"
+    "ocr": "api/v2/ocr/jobs"
   }
 }

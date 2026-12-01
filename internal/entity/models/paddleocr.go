@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
 )
 
-const paddleOCRBaseURL = "https://paddleocr.aistudio-app.com/api"
+const (
+	paddleOCRBaseURL  = "https://paddleocr.aistudio-app.com"
+	paddleOCRJobsPath = "/api/v2/ocr/jobs"
+)
 
 type PaddleOCRModel struct {
 	*DummyModel
@@ -22,7 +27,7 @@ type PaddleOCRModel struct {
 }
 
 func NewPaddleOCRModel(base map[string]string, suffix URLSuffix) *PaddleOCRModel {
-	return &PaddleOCRModel{DummyModel: NewDummyModel(base, suffix), httpClient: &http.Client{Transport: openAIChatTransport}, pollInterval: time.Second}
+	return &PaddleOCRModel{DummyModel: NewDummyModel(base, suffix), httpClient: &http.Client{Transport: openAIChatTransport}, pollInterval: 3 * time.Second}
 }
 func (p *PaddleOCRModel) Name() string { return "paddleocr" }
 
@@ -39,7 +44,8 @@ func (p *PaddleOCRModel) jobConfig(name string, api *APIConfig) (string, *APICon
 	if p.URLSuffix.OCR == "" {
 		return "", nil, fmt.Errorf("PaddleOCR endpoint required")
 	}
-	endpoint := joinModelURL(base, p.URLSuffix.OCR)
+	endpoint := base
+	appendSuffix := true
 	token := strings.TrimSpace(*api.APIKey)
 	if strings.HasPrefix(token, "[") || strings.HasPrefix(token, `"`) {
 		return "", nil, fmt.Errorf("PaddleOCR configuration must be an object")
@@ -85,21 +91,34 @@ func (p *PaddleOCRModel) jobConfig(name string, api *APIConfig) (string, *APICon
 		if err != nil {
 			return "", nil, err
 		}
-		if strings.TrimRight(base, "/") == paddleOCRBaseURL {
+		if normalized := strings.TrimRight(base, "/"); normalized == paddleOCRBaseURL || normalized == paddleOCRBaseURL+"/api" {
 			if keyBase != "" {
-				endpoint = joinModelURL(keyBase, p.URLSuffix.OCR)
+				endpoint = keyBase
 			} else if keyURL != "" {
 				endpoint = keyURL
+				appendSuffix = false
 			}
 		}
 	}
 	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
 		return "", nil, fmt.Errorf("invalid PaddleOCR job endpoint")
+	}
+	suffix := "/" + strings.TrimLeft(p.URLSuffix.OCR, "/")
+	path := strings.TrimRight(parsed.Path, "/")
+	if !strings.HasSuffix(path, suffix) && !strings.HasSuffix(path, paddleOCRJobsPath) && (appendSuffix || path == "" || path == "/api") {
+		// Accept instances saved against the old factory URL ending in /api.
+		if suffix == paddleOCRJobsPath {
+			path = strings.TrimSuffix(path, "/api")
+		}
+		path += suffix
+	}
+	if path != parsed.Path {
+		parsed.Path, parsed.RawPath = path, ""
 	}
 	resolved := *api
 	resolved.APIKey = &token
-	return strings.TrimRight(endpoint, "/"), &resolved, nil
+	return parsed.String(), &resolved, nil
 }
 
 func (p *PaddleOCRModel) jobJSON(method, endpoint string, api *APIConfig, contentType string, body io.Reader, target any) error {
@@ -108,6 +127,7 @@ func (p *PaddleOCRModel) jobJSON(method, endpoint string, api *APIConfig, conten
 		return fmt.Errorf("invalid PaddleOCR request")
 	}
 	req.Header.Set("Authorization", "Bearer "+*api.APIKey)
+	req.Header.Set("Client-Platform", "ragflow")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -161,7 +181,10 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 	if err != nil {
 		return nil, err
 	}
-	options := map[string]bool{"useDocOrientationClassify": false, "useDocUnwarping": false, "useChartRecognition": false}
+	options := map[string]bool{"useDocOrientationClassify": false, "useDocUnwarping": false}
+	if *name != "PP-OCRv5" && *name != "PP-OCRv6" {
+		options["useChartRecognition"] = false
+	}
 	var body bytes.Buffer
 	contentType := "application/json"
 	if fileURL != "" {
@@ -177,7 +200,17 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 		if err := w.WriteField("optionalPayload", string(raw)); err != nil {
 			return nil, err
 		}
-		part, err := w.CreateFormFile("file", "document.pdf")
+		filename, fileContentType := "document.pdf", "application/pdf"
+		if detected := http.DetectContentType(content); strings.HasPrefix(detected, "image/") {
+			fileContentType = detected
+			if extensions, _ := mime.ExtensionsByType(detected); len(extensions) > 0 {
+				filename = "image" + extensions[0]
+			}
+		}
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": filename}))
+		header.Set("Content-Type", fileContentType)
+		part, err := w.CreatePart(header)
 		if err != nil {
 			return nil, err
 		}
@@ -203,6 +236,9 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 	if err := ValidateTaskID(submit.Data.JobID); err != nil {
 		return nil, fmt.Errorf("invalid PaddleOCR job ID")
 	}
+	pollURL, _ := url.Parse(endpoint)
+	pollURL.Path += "/" + submit.Data.JobID
+	interval := p.pollInterval
 	for attempt := 0; attempt < 120; attempt++ {
 		var status struct {
 			Data *struct {
@@ -213,7 +249,7 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 				} `json:"resultUrl"`
 			} `json:"data"`
 		}
-		if err := p.jobJSON(http.MethodGet, endpoint+"/"+submit.Data.JobID, resolved, "", nil, &status); err != nil {
+		if err := p.jobJSON(http.MethodGet, pollURL.String(), resolved, "", nil, &status); err != nil {
 			return nil, err
 		}
 		if status.Data == nil {
@@ -226,13 +262,16 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 				resultURL = status.Data.ResultJSONURL
 			}
 			return p.downloadResult(endpoint, resultURL, resolved)
-		case "failed":
-			return nil, fmt.Errorf("PaddleOCR job failed")
+		case "failed", "expired", "canceled", "cancelled":
+			return nil, fmt.Errorf("PaddleOCR job %s", status.Data.State)
 		case "pending", "running":
 		default:
 			return nil, fmt.Errorf("unknown PaddleOCR job state")
 		}
-		timer := time.NewTimer(p.pollInterval)
+		// The first job status request is immediate. Match the Go upstream
+		// progression: start at 3s, grow before waiting, and cap at 15s.
+		interval = min(time.Duration(float64(interval)*1.5), 15*time.Second)
+		timer := time.NewTimer(interval)
 		select {
 		case <-requestContext(resolved).Done():
 			timer.Stop()

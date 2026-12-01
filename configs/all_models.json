@@ -23987,6 +23987,13 @@
     ]
   },
   {
+    "name": "PaddleOCR-VL-1.6",
+    "model_types": [
+      "ocr"
+    ],
+    "max_tokens": 16384
+  },
+  {
     "name": "paddleocr/paddleocr-vl-0.9b",
     "alias": [
       "paddleocr-vl-1.5"
@@ -23994,6 +24001,13 @@
     "model_types": [
       "ocr"
     ]
+  },
+  {
+    "name": "PP-OCRv6",
+    "model_types": [
+      "ocr"
+    ],
+    "max_tokens": 16384
   },
   {
     "name": "paddleocr/pp-ocrv5",
