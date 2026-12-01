@@ -34,7 +34,7 @@ func TestLocalIngestionCommandsFailClosed(t *testing.T) {
 		for _, admin := range []bool{false, true} {
 			for _, format := range []string{"table", "plain", "json"} {
 				args, err := ParseConnectionArgs([]string{input, "-o", format})
-				if err != nil || !args.IsSQLMode || looksLikeContextEngine(input) {
+				if err != nil || !args.IsSQLMode || looksLikeFilesystem(input) {
 					t.Fatalf("local ingestion routed outside SQL: %#v, %v", args, err)
 				}
 				mode := "user"

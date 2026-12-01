@@ -63,11 +63,21 @@ func (p *Parser) Parse(adminCommand bool) (*Command, error) {
 		return p.parseMetaCommand()
 	}
 
+	if looksLikeFilesystem(p.lexer.input) {
+		return p.parseFileSystemCommand()
+	}
+
 	// Common local commands share one grammar in either mode.
 	if cmd, handled, err := p.parseServerCommand(); handled {
 		return cmd, err
 	}
 	return p.parseSQLCommand(adminCommand)
+}
+
+func (p *Parser) parseFileSystemCommand() (*Command, error) {
+	cmd := NewCommand("file_system_command")
+	cmd.Params["command"] = p.lexer.input
+	return cmd, nil
 }
 
 func (p *Parser) parseMetaCommand() (*Command, error) {

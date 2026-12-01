@@ -170,23 +170,23 @@ The local parser requires a configured instance URL. Submission returns a pendin
 task; poll the task for completed segments. Its URL submission and task listing
 capabilities remain unavailable.
 
-`PARSE FILE` submits the client's file bytes to the selected document-parser
-provider through the Go `/api/v1/file/parse` endpoint. It requires user credentials
-and an explicit `WITH 'model@instance@provider'` or a model selected by `USE MODEL`.
-This command does not attach a document to a dataset; `IN DATASET` is unsupported.
-`-o json` reports the returned task ID and status; a pending task has no parsed
-segments. Provider task execution is separate from Python dataset ingestion.
+Provider parsing via `PARSE WITH 'model@instance@provider' FILE 'path';`
+submits file bytes to Go `/api/v1/file/parse`. It uses user credentials and
+returns the provider task status. Dataset attachment is a separate command.
 
-Standalone local `CHUNK ... WITH ...`, `EXPLAIN CHUNK ...` and the multi-model
-`PARSE FILE ... VISION ... CHAT ...` grammar are unavailable. There is no local
-DSL ingestion engine behind these commands. They fail without submitting work
-or printing a successful parse/chunk result.
+`PARSE FILE 'path';` invokes the local file parser. Markdown and HTML print
+their trees. Office returns extracted text and Markdown and uses the native
+`office_oxide` backend by default. To select the built-in OOXML backend,
+use `PARSE FILE 'path' WITH 'config.json';` with
+`{"lib_type":"builtin"}`. See the [local ingestion guide](../ingestion/README.md)
+for chunk commands and format limits.
 
 ## Architecture
 
 ```
 internal/cli/
-├── cli.go              # REPL, single-command mode, ParseConnectionArgs, executeContextEngine
+├── cli.go              # REPL, connection arguments and common command dispatch
+├── filesystem_command.go # API-mode filesystem command execution and rendering
 ├── client.go           # MultiRAGClient + ExecuteCommand dispatch + httpClientAdapter
 ├── http_client.go      # HTTP client for API communication
 ├── lexer.go            # Lexical analyzer
@@ -210,7 +210,8 @@ internal/cli/
 ## Context Engine
 
 The Context Engine provides a unified virtual filesystem over MultiRAG's existing
-RESTful APIs. All logic is client-side; no server changes are required.
+RESTful APIs. Filesystem commands require API user mode in both the interactive
+shell and the single-command CLI.
 
 ### Supported paths
 
@@ -220,6 +221,7 @@ RESTful APIs. All logic is client-side; no server changes are required.
 | `datasets/{name}` | List documents in a dataset |
 | `datasets/{name}/{doc}` | Document info |
 | `{folder}` / `files/{folder}` | File manager folders/files |
+| `skills` / `skills/{space}` | Skill search |
 
 ### Commands
 
@@ -232,14 +234,15 @@ ls datasets/kb1                 # List documents in dataset kb1
 ls datasets -n 50               # List 50 datasets
 ```
 
-#### `search -q <query> [options]` — semantic search in datasets
+#### `search <query> [path] [-n number]` — search datasets or skills
 
-Options: `-d/--dir <path>` (repeatable), `-q/--query <query>` (required),
-`-k/--top-k <n>` (default 10), `-t/--threshold <0.0-1.0>` (default 0.2).
-Output defaults to JSON; use `-o plain` / `-o table`.
+Options: `-d/--dir <path>` (repeatable), `-q/--query <query>`,
+`-n/--number <n>` (also `-k/--top-k`, default 10), and
+`-t/--threshold <0.0-1.0>` (default 0.2). Use `-o json` for JSON output.
 
 ```bash
-search -q "machine learning"                    # Search all datasets
+search "machine learning"                       # Search all datasets
+search "release checklist" skills -n 5           # Search the default skill space
 search -d datasets/kb1 -q "neural networks"     # Search in kb1
 search -q "RAG" -k 20 -t 0.5                     # 20 results, threshold 0.5
 ```

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"regexp"
@@ -49,12 +50,9 @@ func skillPositive(value string) (int64, error) {
 	return number, nil
 }
 
-func (c *CLI) executeSkills(args []string) error {
-	if c.client.ServerType == "admin" {
-		return fmt.Errorf("Skills commands require user mode")
-	}
+func (c *CLI) executeSkills(args []string, output io.Writer) error {
 	if len(args) == 0 || args[0] == "help" {
-		fmt.Println(skillsUsage)
+		fmt.Fprintln(output, skillsUsage)
 		return nil
 	}
 	key := ""
@@ -305,7 +303,7 @@ func (c *CLI) executeSkills(args []string) error {
 		if command == "wait" {
 			data, err = httpClient.waitSkillOperation(ctx, id)
 			if len(data) > 0 {
-				printSkillsData(data)
+				printSkillsData(output, data)
 			}
 			return err
 		}
@@ -328,7 +326,7 @@ func (c *CLI) executeSkills(args []string) error {
 		if err != nil {
 			return err
 		}
-		return printSkillsData(data)
+		return printSkillsData(output, data)
 	default:
 		return fmt.Errorf("unknown Skills command %q; use skills help", command)
 	}
@@ -339,14 +337,14 @@ func (c *CLI) executeSkills(args []string) error {
 	if err != nil {
 		return err
 	}
-	return printSkillsData(data)
+	return printSkillsData(output, data)
 }
 
-func printSkillsData(data []byte) error {
+func printSkillsData(output io.Writer, data []byte) error {
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, data, "", "  "); err != nil {
 		return err
 	}
-	fmt.Println(pretty.String())
+	fmt.Fprintln(output, pretty.String())
 	return nil
 }
