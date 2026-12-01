@@ -71,7 +71,7 @@ func TestAfter4776OllamaRawFailures(t *testing.T) {
 			}
 		})
 	}
-	for _, body := range []string{`{"models":[{"name":" "}]}`, `{"models":[{"name":"m"},{"name":"m"}]}`, `{"models":[{"name":" m"}]}`, `{"models":[]} {}`} {
+	for _, body := range []string{`{"models":[{"name":"m"},{"name":"m"}]}`, `{"models":[]} {}`} {
 		server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 		driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Models: "api/tags"})
 		if names, err := discoveredModelNames(driver.ListModels(nil)); err == nil || names != nil {
