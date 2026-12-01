@@ -273,8 +273,10 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - **健康检查**：纯 `image2text` 模型用对话探测，纯文本、`max_tokens: 1`，不发图片。
 - 没有做：单独的图片描述端点（没有对应的标准协议）；文生图 `/v1/images/generations`；`/v1/responses` 的 `input_image`；
   视频输入（通义的视觉驱动另走 DashScope 原生接口处理视频，网关只透传 OpenAI 兼容接口接受的内容）。
-- 只用受控的假上游和真实的 OpenAI、Anthropic SDK 验证过；真实上游用 `tests/manual/model_gateway_live.py` 的
-  `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。
+- 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。通义千问已跑过
+  （2026-12-01，`qwen3.5-plus` 只登记为 `image2text`，默认地址，OpenAI SDK 经 `/v1/chat/completions` 发一张内联 PNG）：
+  返回 200 并答对图片内容，用量来自上游，`prompt_tokens_details.image_tokens` 原样到达调用方。
+  `/v1/messages` 的 `image` 块只用受控的假上游和真实的 Anthropic SDK 验证过。
 
 ### `/v1/messages`：Anthropic 协议入口
 
