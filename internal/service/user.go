@@ -17,28 +17,15 @@
 package service
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/sha512"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"hash"
 	"multirag/internal/common"
 	"multirag/internal/server"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/crypto/pbkdf2"
-	"golang.org/x/crypto/scrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -131,18 +118,17 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 		return nil, common.CodeOperatingError, fmt.Errorf("Email: %s has already registered!", req.Email)
 	}
 
-	decryptedPassword, err := s.decryptPassword(req.Password)
+	decryptedPassword, err := common.DecryptPassword(req.Password)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Fail to decrypt password")
 	}
 
 	// New regular accounts use the current Python backend password format.
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(decryptedPassword), 12)
+	hashedPassword, err := common.HashPassword(decryptedPassword)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	passwordHash := string(hashedPassword)
 	userID := utility.GenerateToken()
 	accessToken := utility.GenerateToken()
 	status := "1"
@@ -159,7 +145,7 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 		AccessToken:     &accessToken,
 		Email:           req.Email,
 		Nickname:        req.Nickname,
-		Password:        &passwordHash,
+		Password:        &hashedPassword,
 		Status:          &status,
 		IsActive:        true,
 		IsAuthenticated: true,
@@ -261,13 +247,13 @@ func (s *UserService) Login(req *LoginRequest) (*entity.User, common.ErrorCode, 
 		return nil, common.CodeForbidden, fmt.Errorf("password login unavailable")
 	}
 	// Decrypt password using RSA
-	decryptedPassword, err := s.decryptPassword(req.Password)
+	decryptedPassword, err := common.DecryptPassword(req.Password)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to decrypt password: %w", err)
 	}
 
 	// Verify password
-	if user.Password == nil || !s.VerifyPassword(*user.Password, decryptedPassword) {
+	if user.Password == nil || !common.VerifyPassword(decryptedPassword, *user.Password) {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("invalid username or password")
 	}
 
@@ -304,12 +290,12 @@ func (s *UserService) LoginByEmail(req *EmailLoginRequest) (*entity.User, common
 	if user.AccountKind == "external" {
 		return nil, common.CodeForbidden, fmt.Errorf("password login unavailable")
 	}
-	decryptedPassword, err := s.decryptPassword(req.Password)
+	decryptedPassword, err := common.DecryptPassword(req.Password)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("fail to crypt password")
 	}
 
-	if user.Password == nil || !s.VerifyPassword(*user.Password, decryptedPassword) {
+	if user.Password == nil || !common.VerifyPassword(decryptedPassword, *user.Password) {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("email and password do not match!")
 	}
 
@@ -376,252 +362,6 @@ func (s *UserService) ListUsers(page, pageSize int) ([]*UserResponse, int64, com
 	}
 
 	return responses, total, common.CodeSuccess, nil
-}
-
-// HashPassword generate password hash using scrypt (werkzeug compatible)
-// The password should already be base64 encoded (from decrypt process)
-// Werkzeug default format: scrypt:32768:8:1$base64(salt)$hex(hash)
-// IMPORTANT: werkzeug uses the base64-encoded salt string as UTF-8 bytes, NOT the decoded bytes
-func (s *UserService) HashPassword(password string) (string, error) {
-	// Generate random bytes (12 bytes will produce 16-char base64 string)
-	randomBytes, err := s.generateSalt()
-	if err != nil {
-		return "", fmt.Errorf("failed to generate salt: %w", err)
-	}
-
-	// Encode to base64 string (this will be 16 characters)
-	saltB64 := base64.StdEncoding.EncodeToString(randomBytes)
-
-	// Use scrypt with werkzeug default parameters: N=32768, r=8, p=1, keyLen=64
-	// IMPORTANT: werkzeug uses the base64 string as UTF-8 bytes, NOT the decoded bytes
-	hash, err := scrypt.Key([]byte(password), []byte(saltB64), 32768, 8, 1, 64)
-	if err != nil {
-		return "", fmt.Errorf("failed to compute scrypt hash: %w", err)
-	}
-
-	// Format: scrypt:n:r:p$base64(salt)$hex(hash)
-	return fmt.Sprintf("scrypt:32768:8:1$%s$%x", saltB64, hash), nil
-}
-
-// VerifyPassword verify password
-// Supports both werkzeug pbkdf2 format (pbkdf2:sha256:iterations$salt$hash) and scrypt format
-func (s *UserService) VerifyPassword(hashedPassword, password string) bool {
-	// Support Python's current bcrypt hashes (e.g. $2b$12$...).
-	if s.isBcryptHash(hashedPassword) {
-		return bcrypt.CompareHashAndPassword([]byte(hashedPassword), []byte(password)) == nil
-	}
-
-	// Check if it's pbkdf2 format (werkzeug)
-	if strings.HasPrefix(hashedPassword, "pbkdf2:") {
-		return s.verifyPBKDF2Password(hashedPassword, password)
-	}
-
-	// Check if it's scrypt format
-	if strings.HasPrefix(hashedPassword, "scrypt:") {
-		return s.verifyScryptPassword(hashedPassword, password)
-	}
-
-	return false
-}
-
-func (s *UserService) isBcryptHash(hashedPassword string) bool {
-	return strings.HasPrefix(hashedPassword, "$2a$") ||
-		strings.HasPrefix(hashedPassword, "$2b$") ||
-		strings.HasPrefix(hashedPassword, "$2y$")
-}
-
-// verifyPBKDF2Password verifies password using PBKDF2 (werkzeug format)
-// Format: pbkdf2:sha256:iterations$salt$hash
-func (s *UserService) verifyPBKDF2Password(hashedPassword, password string) bool {
-	parts := strings.Split(hashedPassword, "$")
-	if len(parts) != 3 {
-		return false
-	}
-
-	// Parse method (e.g., "pbkdf2:sha256:150000")
-	methodParts := strings.Split(parts[0], ":")
-	if len(methodParts) != 3 {
-		return false
-	}
-
-	if methodParts[0] != "pbkdf2" {
-		return false
-	}
-
-	var hashFunc func() hash.Hash
-	switch methodParts[1] {
-	case "sha256":
-		hashFunc = sha256.New
-	case "sha512":
-		hashFunc = sha512.New
-	default:
-		return false
-	}
-
-	iterations, err := strconv.Atoi(methodParts[2])
-	if err != nil {
-		return false
-	}
-
-	salt := parts[1]
-	expectedHash := parts[2]
-
-	// Decode salt from base64
-	saltBytes, err := base64.StdEncoding.DecodeString(salt)
-	if err != nil {
-		// Try hex encoding
-		saltBytes, err = hex.DecodeString(salt)
-		if err != nil {
-			return false
-		}
-	}
-
-	// Generate hash using PBKDF2
-	key := pbkdf2.Key([]byte(password), saltBytes, iterations, 32, hashFunc)
-	computedHash := base64.StdEncoding.EncodeToString(key)
-
-	return computedHash == expectedHash
-}
-
-// verifyScryptPassword verifies password using scrypt format
-// Format: scrypt:n:r:p$base64(salt)$hex(hash)
-// IMPORTANT: werkzeug uses the base64-encoded salt string as UTF-8 bytes, NOT the decoded bytes
-func (s *UserService) verifyScryptPassword(hashedPassword, password string) bool {
-	// Parse hash format: scrypt:n:r:p$base64(salt)$hex(hash)
-	parts := strings.Split(hashedPassword, "$")
-	if len(parts) != 3 {
-		return false
-	}
-
-	params := strings.Split(parts[0], ":")
-	if len(params) != 4 || params[0] != "scrypt" {
-		return false
-	}
-
-	n, err := strconv.ParseUint(params[1], 10, 0)
-	if err != nil {
-		return false
-	}
-	r, err := strconv.ParseUint(params[2], 10, 0)
-	if err != nil {
-		return false
-	}
-	p, err := strconv.ParseUint(params[3], 10, 0)
-	if err != nil {
-		return false
-	}
-
-	saltB64 := parts[1]
-	hashHex := parts[2]
-
-	// IMPORTANT: werkzeug uses the base64 string as UTF-8 bytes, NOT decoded bytes
-	// This is the key difference from standard implementations
-	salt := []byte(saltB64)
-
-	// Decode expected hash from hex
-	expectedHash, err := hex.DecodeString(hashHex)
-	if err != nil {
-		return false
-	}
-
-	// Compute password hash
-	computed, err := scrypt.Key([]byte(password), salt, int(n), int(r), int(p), len(expectedHash))
-	if err != nil {
-		return false
-	}
-
-	// Constant time comparison
-	return s.constantTimeCompare(expectedHash, computed)
-}
-
-// generateSalt generates a random 12-byte salt (werkzeug default)
-func (s *UserService) generateSalt() ([]byte, error) {
-	salt := make([]byte, 12)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, fmt.Errorf("failed to generate random salt: %w", err)
-	}
-	return salt, nil
-}
-
-// constantTimeCompare constant time comparison
-func (s *UserService) constantTimeCompare(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	var result byte
-	for i := 0; i < len(a); i++ {
-		result |= a[i] ^ b[i]
-	}
-
-	return result == 0
-}
-
-// loadPrivateKey loads and decrypts the RSA private key from configs/private.pem
-// nolint:staticcheck // DecryptPEMBlock is deprecated but still works for traditional PEM encryption
-func (s *UserService) loadPrivateKey() (*rsa.PrivateKey, error) {
-	// Read private key file
-	keyData, err := os.ReadFile("configs/private.pem")
-	if err != nil {
-		return nil, fmt.Errorf("failed to read private key file: %w", err)
-	}
-
-	// Parse PEM block
-	block, _ := pem.Decode(keyData)
-	if block == nil {
-		return nil, errors.New("failed to decode PEM block")
-	}
-
-	// Decrypt the PEM block if it's encrypted
-	var privateKey interface{}
-	if block.Headers["Proc-Type"] == "4,ENCRYPTED" {
-		// Decrypt using password "Welcome"
-		// Note: DecryptPEMBlock is deprecated but still functional for traditional PEM encryption
-		decryptedData, err := x509.DecryptPEMBlock(block, []byte("Welcome"))
-		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt private key: %w", err)
-		}
-
-		// Parse the decrypted key
-		privateKey, err = x509.ParsePKCS1PrivateKey(decryptedData)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key: %w", err)
-		}
-	} else {
-		// Not encrypted, parse directly
-		privateKey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key: %w", err)
-		}
-	}
-
-	rsaPrivateKey, ok := privateKey.(*rsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("not an RSA private key")
-	}
-
-	return rsaPrivateKey, nil
-}
-
-// decryptPassword decrypts the password using RSA private key
-func (s *UserService) decryptPassword(encryptedPassword string) (string, error) {
-	ciphertext, err := base64.StdEncoding.DecodeString(encryptedPassword)
-	if err != nil {
-		return "", fmt.Errorf("invalid encrypted password")
-	}
-	privateKey, err := s.loadPrivateKey()
-	if err != nil {
-		return "", err
-	}
-	plaintext, err := rsa.DecryptPKCS1v15(nil, privateKey, ciphertext)
-	if err != nil {
-		return "", fmt.Errorf("invalid encrypted password")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(string(plaintext))
-	if err != nil {
-		return "", fmt.Errorf("invalid password payload")
-	}
-	return string(decoded), nil
 }
 
 // GetUserByToken gets user by authorization header
@@ -770,16 +510,16 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 		return common.CodeArgumentError, fmt.Errorf("current password is required")
 	}
 	if req.Password != nil {
-		old, err := s.decryptPassword(*req.Password)
-		if err != nil || user.Password == nil || !s.VerifyPassword(*user.Password, old) {
+		old, err := common.DecryptPassword(*req.Password)
+		if err != nil || user.Password == nil || !common.VerifyPassword(old, *user.Password) {
 			return common.CodeAuthenticationError, fmt.Errorf("Password error!")
 		}
 		if req.NewPassword != nil {
-			next, err := s.decryptPassword(*req.NewPassword)
+			next, err := common.DecryptPassword(*req.NewPassword)
 			if err != nil || len(next) < 6 || len(next) > 72 {
 				return common.CodeArgumentError, fmt.Errorf("Invalid new password.")
 			}
-			hash, err := s.HashPassword(next)
+			hash, err := common.HashPassword(next)
 			if err != nil {
 				return common.CodeServerError, fmt.Errorf("Unable to update password.")
 			}
@@ -803,14 +543,14 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 func (s *UserService) ChangePassword(user *entity.User, req *ChangePasswordRequest) (common.ErrorCode, error) {
 	// If password is provided, verify current password
 	if req.Password != nil {
-		if user.Password == nil || !s.VerifyPassword(*user.Password, *req.Password) {
+		if user.Password == nil || !common.VerifyPassword(*req.Password, *user.Password) {
 			return common.CodeBadRequest, fmt.Errorf("current password is incorrect")
 		}
 	}
 
 	// If new password is provided, update password
 	if req.NewPassword != nil {
-		hashedPassword, err := s.HashPassword(*req.NewPassword)
+		hashedPassword, err := common.HashPassword(*req.NewPassword)
 		if err != nil {
 			return common.CodeServerError, fmt.Errorf("failed to hash new password: %w", err)
 		}

@@ -25,7 +25,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/service"
 	"multirag/internal/utility"
 )
 
@@ -73,7 +72,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	active, access := "1", "active-admin-session"
-	hash, err := service.NewUserService().HashPassword("variable-password")
+	hash, err := common.HashPassword("variable-password")
 	if err != nil {
 		t.Fatal(err)
 	}
