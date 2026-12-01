@@ -99,6 +99,21 @@ def _upstream_error_code(raw: bytes) -> str | None:
     return str(code)[:64] if isinstance(code, (str, int)) and not isinstance(code, bool) else None
 
 
+async def _rejects_max_tokens(response: httpx.Response) -> bool:
+    """Whether an upstream refused the request because it takes ``max_completion_tokens`` instead of ``max_tokens``.
+
+    OpenAI's newer models do. The body is read here and stays on the response for whoever relays it.
+    """
+    try:
+        error = json.loads(await response.aread()).get("error")
+    except (ValueError, UnicodeDecodeError, AttributeError, httpx.HTTPError):
+        return False
+    if not isinstance(error, dict):
+        return False
+    message = str(error.get("message") or "")
+    return error.get("param") == "max_tokens" or ("max_tokens" in message and "max_completion_tokens" in message)
+
+
 def _key_subject(caller: Caller) -> Subject | None:
     if caller.limits or caller.quota is not None:
         return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quota=caller.quota)
@@ -136,6 +151,8 @@ class Relay:
         self._background: set[asyncio.Task[None]] = set()
         # Requests that passed admission and still hold slots, by request id.
         self._admitted: dict[str, list[Subject]] = {}
+        # Deployments that refused ``max_tokens`` in a translated request, learned from their answer.
+        self._completion_tokens: set[str] = set()
 
     async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format."""
@@ -276,7 +293,12 @@ class Relay:
             # What this deployment's answer has to be turned back from, if anything.
             translating = translation if dialect != ANTHROPIC else None
             try:
-                response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry)
+                response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry, translated=translating is not None)
+                if translating is not None and response.status_code in (400, 422) and resolved.model_id not in self._completion_tokens and await _rejects_max_tokens(response):
+                    # The limit is the gateway's own wording of Anthropic's required field, so the gateway rewords it.
+                    self._completion_tokens.add(resolved.model_id)
+                    await response.aclose()
+                    response, caller_asked_for_usage = await self._send(request, translating.body, resolved, entry, translated=True)
             except GatewayError as error:
                 status = STATUS_TIMEOUT if error.code == "upstream_timeout" else STATUS_UNREACHABLE
                 await self._failed(resolved, status, len(plan))
@@ -317,11 +339,17 @@ class Relay:
             admitted.remove(subject)
         await self._limiter.settle(request_id, [subject], None)
 
-    async def _send(self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry) -> tuple[httpx.Response, bool]:
-        """Call one deployment and return its response once the status line is in."""
+    async def _send(self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False) -> tuple[httpx.Response, bool]:
+        """Call one deployment and return its response once the status line is in.
+
+        ``translated`` marks a chat completion the gateway built from a Messages request.
+        """
         upstream = resolved.upstream
         body = dict(payload)
         body["model"] = upstream.model_name
+        if translated and "max_tokens" in body and (upstream.factory == "OpenAI" or resolved.model_id in self._completion_tokens):
+            # Messages requires ``max_tokens``. OpenAI replaced it with ``max_completion_tokens`` and its newer models refuse the old name.
+            body["max_completion_tokens"] = body.pop("max_tokens")
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
         responses = entry.endpoint == RESPONSES
