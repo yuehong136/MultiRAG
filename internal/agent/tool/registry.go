@@ -34,12 +34,9 @@ type Factory func(params map[string]any) (einotool.BaseTool, error)
 var ErrToolUnavailable = errors.New("agent tool is unavailable")
 
 var unavailableTools = map[string]string{
-	"akshare":           "AkShare runtime is not implemented",
-	"code_exec":         "sandbox client is not implemented",
-	"jin10":             "WebSocket subscription is not implemented",
-	"retrieval":         "authorized retrieval runtime is not implemented",
-	"search_my_dateset": "authorized retrieval runtime is not implemented",
-	"wencai":            "Wencai runtime is not implemented",
+	"akshare": "AkShare runtime is not implemented",
+	"jin10":   "WebSocket subscription is not implemented",
+	"wencai":  "Wencai runtime is not implemented",
 }
 
 var registry = map[string]Factory{
@@ -59,6 +56,7 @@ var registry = map[string]Factory{
 	"pubmed":            noConfig("pubmed", func() einotool.BaseTool { return NewPubMedTool() }),
 	"qweather":          noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
 	"retrieval":         noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
+	"search_my_dataset": noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dateset": noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"searxng":           noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
 	"tavily":            noConfig("tavily", func() einotool.BaseTool { return NewTavilyTool() }),
@@ -121,7 +119,7 @@ func BuildAll(names []string, perToolParams map[string]map[string]any) ([]einoto
 }
 
 func buildExeSQLTool(params map[string]any) (einotool.BaseTool, error) {
-	conn, err := decodeExeSQLConnParams(params)
+	conn, err := NewExeSQLConnParams(params)
 	if err != nil {
 		return nil, err
 	}

@@ -14,14 +14,7 @@
 //  limitations under the License.
 //
 
-// Package tool implements RAGFlow agent canvas tool adapters in Go.
-//
-// See plan: .claude/plans/agent-go-port.md §2.11.4 (Tool 移植矩阵, 21 tools)
-// and §5 Phase 3 (Tool 库, 3-4 周, 按使用频率分 4 批). Phase 3 batch 1 ships
-// the HTTP底座 (http_helper.go) and 4 必装 tools: Retrieval, CodeExec, ExeSQL,
-// Crawler. All tools implement eino's tool.InvokableTool interface and are
-// intended to be registered with the agent canvas via a factory function
-// (see .claude/plans/agent-go-port.md §2.11.4 "Tool 关键统一模式").
+// Package tool implements Eino tool adapters for MultiRAG Canvas.
 package tool
 
 import (

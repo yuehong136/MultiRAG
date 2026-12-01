@@ -107,6 +107,15 @@ type exesqlConnParams struct {
 	MaxRecords int
 }
 
+// ExeSQLConnParams is the DSL-facing connection configuration.
+type ExeSQLConnParams = exesqlConnParams
+
+// NewExeSQLConnParams checks and decodes the connection params shared by the
+// ExeSQL component and the Agent tool registry.
+func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
+	return decodeExeSQLConnParams(params)
+}
+
 // exesqlArgs is the JSON shape the model sends in. Matches the Python
 // ExeSQLParam ToolMeta (sql is required, database is optional).
 type exesqlArgs struct {
