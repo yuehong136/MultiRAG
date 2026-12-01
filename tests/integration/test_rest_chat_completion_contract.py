@@ -1,7 +1,7 @@
 """Real completion routes, controlled LLMs, and independently committed history."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from uuid import uuid4
 
@@ -72,8 +72,8 @@ def test_legacy_text_only_completion_preserves_saved_tts_and_history(rest_chat_c
 
 
 @pytest.mark.parametrize("credential", ["jwt", "api_key"])
-@pytest.mark.parametrize("stream", [False, True])
-def test_three_completion_modes_and_committed_history(rest_chat_contract: RestChatContract, credential: str, stream: bool) -> None:
+@pytest.mark.parametrize(("stream", "legacy"), [(False, False), (False, True), (True, False), (True, True)])
+def test_three_completion_modes_and_committed_history(rest_chat_contract: RestChatContract, credential: str, stream: bool, legacy: bool) -> None:
     ctx = rest_chat_contract
     chat = ctx.create_chat(credential=credential, prompt_config={"system": "Answer directly", "parameters": []})
     session = ctx.request("POST", f"/chats/{chat['id']}/sessions", credential=credential, json={}).json()["data"]
@@ -81,6 +81,8 @@ def test_three_completion_modes_and_committed_history(rest_chat_contract: RestCh
         before = ctx.snapshot()
         message_id = uuid4().hex
         body: dict[str, Any] = {"messages": [{"id": message_id, "role": "user", "content": f"Question {mode}"}], "stream": stream, "user_id": "forged-session-owner"}
+        if legacy:
+            body["legacy"] = True
         if mode != "direct":
             body["chat_id"] = chat["id"]
         if mode == "session":
@@ -92,11 +94,15 @@ def test_three_completion_modes_and_committed_history(rest_chat_contract: RestCh
                 frames = [json.loads(line[5:]) for line in response.iter_lines(decode_unicode=True) if line.startswith("data:")]
                 assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames), frames
                 answer = frames[-2]["data"]
+                assert answer["final"] is True
+                chunks = [frame["data"]["answer"] for frame in frames[:-2]]
+                assert "".join(chunks) == "Controlled answer"
+                assert answer["answer"] == ("Controlled answer" if legacy else "")
             else:
                 result = response.json()
                 assert result["code"] == 0, result
                 answer = result["data"]
-            assert answer["answer"] == "Controlled answer"
+                assert answer["answer"] == "Controlled answer"
             assert {"answer", "reference", "audio_binary", "id", "session_id"}.issubset(answer)
             assert answer["id"] == message_id
             if mode == "direct":
@@ -110,7 +116,7 @@ def test_three_completion_modes_and_committed_history(rest_chat_contract: RestCh
                 assert persisted["user_id"] == ctx.runtime["owners"][credential == "api_key"]
                 assert persisted["user_id"] != body["user_id"]
                 assert persisted["message"][-2]["id"] == message_id
-                assert persisted["message"][-1]["content"] == answer["answer"]
+                assert persisted["message"][-1]["content"] == "Controlled answer"
                 history = ctx.request("GET", f"/chats/{chat['id']}/sessions/{answer['session_id']}", credential=credential).json()
                 assert history["code"] == 0 and history["data"]["messages"] == persisted["message"]
     assert len(ctx.provider["calls"]) == 3
@@ -283,12 +289,23 @@ def test_invalid_rest_contract_has_no_committed_or_provider_side_effects(rest_ch
 
 def test_actual_admin_client_appends_two_latest_messages(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     import importlib
+    import sys
     from pathlib import Path
     from urllib.parse import urlsplit
 
     ctx = rest_chat_contract
     chat = ctx.create_chat(prompt_config={"system": "Answer directly", "parameters": []})
     sid = ctx.request("POST", f"/chats/{chat['id']}/sessions", json={}).json()["data"]["id"]
+    route = sys.modules["api.apps.restful_apis.chat"]
+    real_chat = route.async_chat
+
+    async def with_final_citation(dialog: Any, messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        async for event in real_chat(dialog, messages, *args, **kwargs):
+            if event.get("final") and messages[-1]["content"] == "CLI second":
+                event = {**event, "answer": "Controlled ##0$$ answer"}
+            yield event
+
+    monkeypatch.setattr(route, "async_chat", with_final_citation)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
     admin, http = importlib.import_module("multirag_client"), importlib.import_module("http_client")
     address = urlsplit(ctx.runtime["base"])
@@ -298,10 +315,11 @@ def test_actual_admin_client_appends_two_latest_messages(rest_chat_contract: Res
     client = admin.MultiRAGClient(transport, "user")
     for question in ("CLI first", "CLI second"):
         client.chat_on_session({"chat_name": chat["name"], "session_id": sid, "message": question})
-        assert "Controlled answer" in capsys.readouterr().out
+        assert capsys.readouterr().out == "Assistant: Controlled answer\n"
     saved = ctx.read_session(sid)
     assert saved is not None
     assert [message["content"] for message in saved["message"] if message["role"] == "user"] == ["CLI first", "CLI second"]
+    assert saved["message"][-1]["content"] == "Controlled ##0$$ answer"
 
 
 def test_question_attachment_uses_uploaded_authority_and_committed_descriptor(rest_chat_contract: RestChatContract) -> None:

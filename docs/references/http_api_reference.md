@@ -630,7 +630,12 @@ POST /chat/completions
 `pass_all_history_messages: true`；省略或 `false` 使用服务端历史。
 `session_id` 可由 `conversation_id` 回落，两者同时提供时必须一致；
 会话仍须属于当前认证身份和指定助手，body 中的 `user_id` 不授予其他身份。
-这些参数属于统一 REST 补全；旧 `/v1/conversation/completion` 的完整历史合同独立。
+`stream` 默认为 `true`。默认 SSE 帧的 `data.answer` 是文本增量，思考段由
+`start_to_think` 和 `end_to_think` 标记。遇到 `final: true` 时，非空的
+`answer` 是包含引用等修订的完整答案，应整体替换累积文本。空的 `answer` 表示保留
+累积文本并应用终帧的引用等元数据。显式传 `legacy: true` 时，各文本帧携带累积答案，
+思考段以内嵌的 `<think>...</think>` 表示，终帧也携带完整答案。
+`legacy` 只影响流式响应。旧 `/v1/conversation/completion` 的完整历史合同独立。
 
 旧应用补全入口 `/v1/conversation/completion` 另支持
 `audio_output: "configured" | "none"`，省略时为 `"configured"`，保持应用原有

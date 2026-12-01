@@ -1628,7 +1628,7 @@ class MultiRAGClient:
             return sessions
         self._print_table_simple(sessions)
 
-    def chat_on_session(self, command: dict):
+    def chat_on_session(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
@@ -1655,6 +1655,7 @@ class MultiRAGClient:
             print(f"Fail to chat on session, status code: {response.status_code}")
             return
         print("Assistant: ", end="", flush=True)
+        streamed_answer = ""
         for line in response.iter_lines():
             if not line:
                 continue
@@ -1668,8 +1669,16 @@ class MultiRAGClient:
                 data_json = json.loads(data_str)
                 if data_json.get("data") is True:
                     break
-                answer = data_json.get("data", {}).get("answer", "")
-                if answer:
+                chunk = data_json.get("data", {})
+                answer = chunk.get("answer", "")
+                if not answer:
+                    continue
+                if chunk.get("final"):
+                    # A final snapshot can revise text already printed to the terminal.
+                    if answer.startswith(streamed_answer):
+                        print(answer[len(streamed_answer) :], end="", flush=True)
+                else:
+                    streamed_answer += answer
                     print(answer, end="", flush=True)
             except json.JSONDecodeError:
                 continue
