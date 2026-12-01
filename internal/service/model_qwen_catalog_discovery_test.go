@@ -62,7 +62,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	const expectedCatalogSize = 3266
+	const expectedCatalogSize = 3869
 	if len(catalog) != expectedCatalogSize {
 		t.Fatalf("catalog entries = %d, want %d", len(catalog), expectedCatalogSize)
 	}
@@ -117,6 +117,13 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "gitee", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
 		t.Fatal("fixture instance creation failed")
 	}
+	const registeredName = "BAAI/bge-m3"
+	if err := db.Create(&entity.TenantModel{
+		ID: "registered-embedding", ProviderID: "gitee", InstanceID: "primary",
+		ModelName: registeredName, ModelType: "embedding", Status: "active", Extra: `{"max_tokens":4000}`,
+	}).Error; err != nil {
+		t.Fatal("fixture model registration failed")
+	}
 	snapshot := func() string {
 		t.Helper()
 		var result string
@@ -131,6 +138,15 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
+	bound, err := svc.GetEmbeddingModel("tenant", registeredName+"@primary@Gitee")
+	if err != nil || *bound.ModelName != registeredName || bound.APIConfig.ModelInfo.MaxTokens != 4000 ||
+		bound.MaxDimension == nil || *bound.MaxDimension != 1024 || bound.Dimensions == nil {
+		t.Fatalf("registered model lost its callable ID, tenant limit or shared dimensions: %v", err)
+	}
+	if bound.ValidateDimension(&modelModule.EmbeddingConfig{Dimension: 1024}) != nil ||
+		bound.ValidateDimension(&modelModule.EmbeddingConfig{Dimension: 1025}) == nil || calls.Load() != 0 {
+		t.Fatal("registered model dimension validation reached provider or violated the catalog limit")
+	}
 	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
 	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
@@ -178,12 +194,14 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			{"qwen3-asr-1.7b", "qwen/qwen3-asr-1.7b", 65536},
 			{"Qwen3-Embedding-8B", "qwen/qwen3-embedding-8b", 32768},
 			{"QWEN/QWEN3.6-27B", "qwen/qwen3.6-27b", 262144},
-			{"DEEPSEEK-CHAT", "deepseek-v4-flash", 1048576},
+			{"DEEPSEEK-CHAT", "deepseek-ai/deepseek-v4-flash", 1048576},
 			{"qwen-plus", "qwen/qwen-plus", 1000000},
-			{"z-ai/glm-4.5v", "zai-org/glm-4.5v", 128000},
+			{"z-ai/glm-4.5v", "zai-org/GLM-4.5V", 128000},
 			{"embedding-3", "zai-org/embedding-3", 8192},
 			{"jina-embeddings-v3", "jinaai/jina-embeddings-v3", 8192},
 			{"BAAI-Bge-Base-1.5", "BAAI/bge-base-en-v1.5", 512},
+			{"bge-m3", "bge-m3", 8192},
+			{"ai21/jamba-large-1.7", "ai21/jamba-large-1.7", 256000},
 		} {
 			show, err := cli.NewParser("SHOW MODEL '" + tc.alias + "';").Parse(mode == "admin")
 			if err != nil {
@@ -239,5 +257,5 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("catalog, discovery, success or failure changed SQL inventory/bindings")
 	}
-	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userAdminListShow": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
+	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userAdminListShow": true, "registeredModelResolved": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
 }

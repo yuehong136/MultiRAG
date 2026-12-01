@@ -162,7 +162,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	seen := map[string]bool{}
 	models := 0
 	for _, model := range catalog {
-		if !strings.HasPrefix(model.Name, "deepseek-") {
+		if !strings.HasPrefix(model.Name, "deepseek-") && !strings.HasPrefix(model.Name, "deepseek/") {
 			continue
 		}
 		models++
@@ -179,8 +179,8 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			}
 		}
 	}
-	if models != 89 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 89", models)
+	if models != 169 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 169", models)
 	}
 	ids = append(ids, "unknown-provider-model")
 	expected = append(expected, modelModule.SupportedModel{Name: "unknown-provider-model"})
@@ -234,9 +234,14 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
-	*rows[0]["max_tokens"].(*int) = 1
-	rows[0]["thinking"].(*modelModule.ModelThinking).DefaultValue = false
-	rows[0]["model_types"].([]string)[0] = "changed"
+	for i, id := range ids {
+		if id == "deepseek-chat" {
+			*rows[i]["max_tokens"].(*int) = 1
+			rows[i]["thinking"].(*modelModule.ModelThinking).DefaultValue = false
+			rows[i]["model_types"].([]string)[0] = "changed"
+			break
+		}
+	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(func(c *gin.Context) {
@@ -281,7 +286,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail, ok := shown.(*cli.CommonDataResponse)
-	if !ok || detail.Data["name"] != "deepseek-ocr-2" || detail.Data["max_tokens"] != float64(8192) {
+	if !ok || detail.Data["name"] != "deepseek-ai/deepseek-ocr-2" || detail.Data["max_tokens"] != float64(8192) {
 		t.Fatal("SHOW MODEL failed mixed-case catalog alias")
 	}
 	remoteBefore := calls.Load()

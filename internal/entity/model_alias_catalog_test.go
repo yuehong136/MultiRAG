@@ -81,13 +81,13 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 		tokens      int
 		thinking    bool
 	}{
-		{"deepseek-v4-flash", "DEEPSEEK-CHAT", []string{"chat"}, 1048576, true},
-		{"deepseek-v4-pro", "DeepSeek-AI/DeepSeek-V4-Pro", []string{"chat"}, 1048576, true},
-		{"deepseek-r1", "DeepSeek-AI/DEEPSEEK-R1", []string{"chat"}, 163840, true},
-		{"deepseek-r1-distill-qwen-32b", "DEEPSEEK-R1-DISTILL-QWEN-32B-250120", []string{"chat"}, 131072, true},
-		{"deepseek-ocr-2", "DEEPSEEK-AI/DEEPSEEK-OCR-2", []string{"ocr", "chat", "vision", "image2text"}, 8192, false},
-		{"deepseek-vl2-tiny", "DEEPSEEK-AI/DEEPSEEK-VL2-TINY", []string{"image2text"}, 4096, false},
-		{"deepseek-coder-6.7b-base", "DEEPSEEK-AI/DEEPSEEK-CODER-6.7B-BASE", []string{"chat"}, 16384, false},
+		{"deepseek-ai/deepseek-v4-flash", "DEEPSEEK-CHAT", []string{"chat"}, 1048576, true},
+		{"deepseek-ai/deepseek-v4-pro", "DeepSeek-AI/DeepSeek-V4-Pro", []string{"chat"}, 1048576, true},
+		{"deepseek-ai/deepseek-r1", "DeepSeek-AI/DEEPSEEK-R1", []string{"chat"}, 163840, false},
+		{"deepseek-ai/deepseek-r1-distill-qwen-32b", "DEEPSEEK-R1-DISTILL-QWEN-32B-250120", []string{"chat"}, 131072, false},
+		{"deepseek-ai/deepseek-ocr-2", "DEEPSEEK-AI/DEEPSEEK-OCR-2", []string{"ocr"}, 8192, false},
+		{"deepseek-ai/deepseek-vl2-tiny", "DEEPSEEK-AI/DEEPSEEK-VL2-TINY", []string{"image2text"}, 4096, false},
+		{"deepseek-ai/deepseek-coder-6.7b-base", "DEEPSEEK-AI/DEEPSEEK-CODER-6.7B-BASE", []string{"chat"}, 16384, false},
 	} {
 		model, err := pm.GetModelByNameOrAlias(tc.alias)
 		if err != nil || model.Name != tc.name || model.MaxTokens != tc.tokens || !reflect.DeepEqual(model.ModelTypes, tc.types) || (model.Thinking != nil) != tc.thinking {
@@ -96,7 +96,7 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 	}
 	count := 0
 	for _, model := range pm.ListAllModels() {
-		if !strings.HasPrefix(model.Name, "deepseek-") {
+		if !strings.HasPrefix(model.Name, "deepseek-") && !strings.HasPrefix(model.Name, "deepseek/") {
 			continue
 		}
 		count++
@@ -111,7 +111,7 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if count != 89 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 89", count)
+	if count != 169 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 169", count)
 	}
 }

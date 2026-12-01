@@ -160,7 +160,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal("shipped catalog load", err)
 	}
-	if len(manager.ListAllModels()) != 3266 {
+	if len(manager.ListAllModels()) != 3869 {
 		t.Fatal("shipped catalog incomplete")
 	}
 	for _, model := range manager.ListAllModels() {
