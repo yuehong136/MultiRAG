@@ -12,7 +12,13 @@ TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl"
 
 def provider_urls(name: str) -> dict[str, str]:
     """Publish official regional endpoints without changing stored custom URLs."""
-    return dict(TONGYI_URLS) if name == "Tongyi-Qianwen" else {}
+    if name == "Tongyi-Qianwen":
+        return dict(TONGYI_URLS)
+    if name != "PaddleOCR":
+        return {}
+    factory: dict[str, Any] = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == name), {})
+    url = factory.get("url")
+    return {"default": url} if isinstance(url, str) and url else {}
 
 
 def public_factories() -> list[dict[str, Any]]:

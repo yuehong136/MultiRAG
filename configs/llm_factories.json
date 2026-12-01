@@ -2668,7 +2668,45 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "url": "https://paddleocr.aistudio-app.com",
+            "llm": [
+                {
+                    "llm_name": "PaddleOCR-VL-1.6",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PaddleOCR-VL-1.5",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PaddleOCR-VL",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-OCRv6",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-OCRv5",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-StructureV3",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "OpenDataLoader",

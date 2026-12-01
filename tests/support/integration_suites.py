@@ -329,7 +329,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name in {"test_file_commits.py", "file_commit_go_acceptance.py"}:
             required.update(("postgresql", "minio"))
             continue
-        if path.name == "test_connector_task_controls.py":
+        if path.name in {"test_connector_task_controls.py", "test_paddleocr_service_contract.py"}:
             required.add("postgresql")
             continue
         if path.name == "test_after325_native_history.py":
