@@ -6,14 +6,14 @@ usage() {
 Usage: $0 [multirag|task_executor|admin|data_sync|all]...
 
 Without arguments, starts multirag and task_executor.
-  multirag       Start the Python API (also: ragflow, server, webserver)
+  multirag       Start the API (also: ragflow, server, webserver)
   task_executor  Start WS workers (default: 1)
-  admin          Start the Python admin API
+  admin          Start the admin API
   data_sync      Start the data source sync service
   all            Start all four services
 
-API_PROXY_SCHEME=go starts the Go API from bin/server_main.
-API_PROXY_SCHEME=hybrid starts both APIs. Python is the default.
+API_PROXY_SCHEME selects Python (default), Go, or both (hybrid) for API and admin.
+Go binaries: bin/server_main and bin/admin_server.
 USAGE
 }
 
@@ -50,14 +50,15 @@ case "$scheme" in
     python|go|hybrid) ;;
     *) echo "Unknown API_PROXY_SCHEME: $scheme" >&2; exit 2 ;;
 esac
-if (( start_api )) && [[ "$scheme" != python && ! -x bin/server_main ]]; then
-    echo "Go API binary missing: bin/server_main" >&2
-    exit 1
-fi
-
-# Resolve the interpreter only when at least one Python process will start.
-if [[ "$scheme" != go ]] || (( start_workers || start_admin || start_sync )); then
-    python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
+if [[ "$scheme" != python ]]; then
+    if (( start_api )) && [[ ! -x bin/server_main ]]; then
+        echo "Go API binary missing: bin/server_main" >&2
+        exit 1
+    fi
+    if (( start_admin )) && [[ ! -x bin/admin_server ]]; then
+        echo "Go admin binary missing: bin/admin_server" >&2
+        exit 1
+    fi
 fi
 workers=${WS:-1}
 if [[ "$workers" =~ ^[0-9]+$ ]] && (( 10#$workers > 0 )); then
@@ -68,22 +69,28 @@ fi
 
 pids=()
 
+# Give each background job a process group so TERM reaches subprocesses too.
+set -m
 cleanup() {
-    if (( ${#pids[@]} )); then
-        kill -TERM "${pids[@]}" 2>/dev/null || true
-        wait "${pids[@]}" 2>/dev/null || true
-    fi
+    local job
+    trap '' TERM INT HUP
+    for job in $(jobs -p); do
+        kill -TERM -- "-$job" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
 }
 
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 run_service() {
+    set +m
     local label=$1 child= attempt exit_code
     shift
-    # Forward termination to the current child or retry timer and reap it.
-    trap 'if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi; exit 0' TERM INT
+    # The launcher signals the whole process group. Reap the active child.
+    trap 'if [[ -n "$child" ]]; then wait "$child" 2>/dev/null || true; fi; exit 0' TERM
 
     for ((attempt = 1; attempt <= 5; attempt++)); do
         echo "Starting $label (attempt $attempt/5)"
@@ -107,6 +114,11 @@ run_service() {
     return "$exit_code"
 }
 
+# Resolve the interpreter only when at least one Python process will start.
+if [[ "$scheme" != go ]] || (( start_workers || start_sync )); then
+    python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
+fi
+
 if (( start_api )) && [[ "$scheme" != go ]]; then
     # Other services may query the schema as soon as they start.
     "$python" -c 'from api.db.schema_bootstrap import bootstrap_database_schema; bootstrap_database_schema()' &
@@ -129,8 +141,13 @@ if (( start_workers )); then
     done
 fi
 
-if (( start_admin )); then
+if (( start_admin )) && [[ "$scheme" != go ]]; then
     run_service "admin API" "$python" admin/server/admin_server.py &
+    pids+=("$!")
+fi
+
+if (( start_admin )) && [[ "$scheme" != python ]]; then
+    run_service "Go admin API" bin/admin_server &
     pids+=("$!")
 fi
 
