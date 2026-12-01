@@ -319,3 +319,13 @@ func (r *DefaultModelsResponse) UnmarshalJSON(data []byte) error {
 	r.Data.Models = *wire.Data.Models
 	return nil
 }
+
+// FileSystemResponse carries the rendered output of a filesystem command.
+type FileSystemResponse struct {
+	Output string
+}
+
+func (r *FileSystemResponse) Type() string                 { return "filesystem" }
+func (r *FileSystemResponse) TimeCost() float64            { return 0 }
+func (r *FileSystemResponse) SetOutputFormat(OutputFormat) {}
+func (r *FileSystemResponse) PrintOut()                    { fmt.Print(r.Output) }

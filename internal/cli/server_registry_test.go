@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,11 +31,7 @@ func registryCommand(t *testing.T, c *CLI, input string) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, handled, err := c.executeCommon(cmd)
-	if !handled {
-		return c.client.ExecuteCommand(cmd)
-	}
-	return response, err
+	return c.ExecuteCommand(cmd)
 }
 
 func registryConfigPath(t *testing.T) string {
@@ -99,12 +96,12 @@ func TestTrailingGlobalFlagsAndContextOptions(t *testing.T) {
 		}
 	}
 	for _, input := range []string{"ls -n 2", "search --help", "cat file"} {
-		if !looksLikeContextEngine(input) {
+		if !looksLikeFilesystem(input) {
 			t.Fatal(input)
 		}
 	}
-	if _, err := NewParser("ls datasets").Parse(false); err == nil {
-		t.Fatal("retired secondary CE grammar survived")
+	if cmd, err := NewParser("ls datasets").Parse(false); err != nil || cmd.Type != "file_system_command" {
+		t.Fatalf("filesystem command did not use the shared parser: %#v %v", cmd, err)
 	}
 }
 
@@ -391,5 +388,51 @@ func TestRegistryQuotedKeywordsHaveNoSideEffects(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("invalid grammar wrote configuration")
 		}
+	}
+}
+
+func TestFilesystemCommandUsesCurrentMode(t *testing.T) {
+	c := registryCLI(t)
+	c.outputFormat = OutputFormatJSON
+	var requests atomic.Int32
+	api := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/skill-core/search" || r.Header.Get("Authorization") != "Bearer api-canary" {
+			t.Errorf("unexpected filesystem request: %s %s", r.Method, r.URL.Path)
+		}
+		var request struct {
+			Query string `json:"query"`
+			Space string `json:"space_id"`
+			Size  int    `json:"page_size"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Query != "quoted query" || request.Space != "default" || request.Size != 2 {
+			t.Errorf("unexpected search arguments: %+v, error %v", request, err)
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"skills":[{"skill_id":"fixture","name":"found","tags":["test"],"bm25_score":0.5}],"total":1}}`)
+	}))
+	host := strings.TrimPrefix(api.URL, "http://")
+	for _, setup := range []string{
+		fmt.Sprintf("ADD API SERVER 'g' HOST '%s' TOKEN 'api-canary';", host),
+		fmt.Sprintf("ADD ADMIN SERVER HOST '%s';", host),
+		"USE ADMIN;",
+	} {
+		if _, err := registryCommand(t, c, setup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := `search "quoted query" skills -n 2`
+	if result, err := registryCommand(t, c, command); err == nil || result != nil || !strings.Contains(err.Error(), "only allowed in USER mode") || requests.Load() != 0 {
+		t.Fatalf("admin filesystem command reached execution: response %v, error %v, requests %d", result, err, requests.Load())
+	}
+	if _, err := registryCommand(t, c, "USE API 'g';"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := registryCommand(t, c, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, ok := result.(*FileSystemResponse)
+	if !ok || !strings.Contains(response.Output, `"skill_id": "fixture"`) || !strings.Contains(response.Output, `"bm25_score": 0.5`) || requests.Load() != 1 {
+		t.Fatalf("unexpected API filesystem response: %#v, requests %d", result, requests.Load())
 	}
 }

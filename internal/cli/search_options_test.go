@@ -221,11 +221,11 @@ func TestSearchMetadataGrammarFormatAndContextRouting(t *testing.T) {
 		}
 	}
 	for _, input := range []string{"search needle datasets", "search --help", "ls datasets", "cat datasets/a/doc"} {
-		if !looksLikeContextEngine(input) {
+		if !looksLikeFilesystem(input) {
 			t.Error("Context Engine command lost routing", input)
 		}
 	}
-	if looksLikeContextEngine("SEARCH 'q' ON DATASETS 'a' WITH TOP_K 0;") {
+	if looksLikeFilesystem("SEARCH 'q' ON DATASETS 'a' WITH TOP_K 0;") {
 		t.Fatal("SQL dataset search routed to Context Engine")
 	}
 	if !isKeyword(TokenPanic) || isKeyword(TokenFloat) || isKeyword(TokenLBracket) || isKeyword(TokenRBracket) {

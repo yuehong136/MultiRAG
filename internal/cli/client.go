@@ -268,7 +268,7 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "user_chunk_command", "user_explain_chunk_command":
 		return c.LocalChunkCommand(cmd)
 	case "user_parse_local_file_command":
-		return c.LocalParseCommand(cmd)
+		return c.UserParseLocalFile(cmd)
 	case "parse_file_user_command":
 		return c.ParseFileCommand(cmd)
 	case "list_tasks_user_command":

@@ -7,7 +7,7 @@ import (
 )
 
 // parseSearchCommand parses the dataset search grammar. Context Engine search
-// continues to use its own flag grammar in cli.go.
+// uses the filesystem command grammar.
 func (p *Parser) parseSearchCommand() (*Command, error) {
 	p.nextToken() // consume SEARCH
 	if p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {

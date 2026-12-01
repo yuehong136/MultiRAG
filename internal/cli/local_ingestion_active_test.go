@@ -56,7 +56,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.client.Transport = &registryTransport{}
 	for i, input := range commands {
-		if looksLikeContextEngine(input) {
+		if looksLikeFilesystem(input) {
 			t.Fatal("local command escaped SQL parser")
 		}
 		cmd, err := NewParser(input).Parse(false)

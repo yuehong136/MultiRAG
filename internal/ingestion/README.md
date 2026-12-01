@@ -25,8 +25,9 @@ filtering and metadata. Overlap reads the previous original merged chunk so it
 does not recursively accumulate earlier overlaps. `language` metadata is a
 Chinese/English heuristic, not language identification by a model.
 
-`parser.Parse(filename, data, config)` requires `lib_type` and returns `Format`,
-`Text`, `Markdown`, and `Backend`; it never prints. `builtin` supports body
+`parser.GetParser(utility.GetFileType(filename), config)` requires `lib_type`.
+For Office, `Parse(filename, data)` populates `Format`, `Text`, `Markdown`, and
+`Backend` for the CLI without printing. `builtin` supports body
 paragraph/table-cell text in DOCX, presentation-order slide text in PPTX, and
 worksheet values in XLSX (shared/inline strings, coordinates and cached formula
 values). It does not calculate formulas, recognize images, preserve Office
@@ -36,7 +37,14 @@ Input is capped at 32 MiB; builtin ZIP expansion, cumulative part reads and
 combined Text/Markdown output each at 64 MiB, with at most 4096 ZIP entries.
 Repeated part and shared-string references remain valid within those budgets.
 
-`office_oxide` delegates Office extraction to the pinned native binding. Build
+`PARSE FILE` also routes `.md` to the `go_markdown` AST parser and
+`.html`/`.htm` to the `official` HTML tree parser. Both print the parsed tree
+to the terminal, including for empty files. The format selects the backend.
+When a config file is supplied for these formats, it must contain `lib_type`.
+The CLI enforces the same 32 MiB read limit for all local formats.
+
+The CLI defaults to `office_oxide` for Office, delegating extraction to the pinned
+native binding. Supply a config with `"lib_type":"builtin"` to use pure Go. Build
 with `-tags office_oxide` and the header/library prefix selected in `build.sh`.
 Missing native builds, unsupported formats, open failures, text failures and
 Markdown failures are errors. DOC/PPT/XLS support depends on the native library

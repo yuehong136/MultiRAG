@@ -19,7 +19,7 @@ func (p *Parser) finishParseCommand() error {
 
 func (p *Parser) parseFileCommand() (*Command, error) {
 	if p.curToken.Type == TokenFile {
-		return p.parseLocalFileCommand()
+		return p.parseParseLocalFileCommand()
 	}
 	cmd := NewCommand("parse_file_user_command")
 	if p.curToken.Type == TokenWith {
