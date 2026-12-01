@@ -2,6 +2,9 @@
 
 2026-12-01 依冻结 Git 对象核对从 `59aedad5` 之后到 `b3ac03b9` 的 20 个第一父差异。
 冻结上限为 `519e7d98a5651564d4e35d6648f006cba4baaf4f`。逐提交路径共 272 条。
+
+## 首轮交付
+
 受验后端为 `447b2fe19f54ed7d3ae66007d12355796ed239da`，受验 Web 和消费者 pin 为 `caabdf12c15f1172f240298c99f11ae75cadbc6b`。
 
 本地连续验收到第 16 项 `2290bb0023f45d755d5475aa9380a2116e518733`。已派末项为
@@ -41,7 +44,7 @@
 - **基线诊断。** Web 文件体积检查仍报 `src/types/api.ts` 超出一行。Web `test:ci` 的 source Node 1136 项通过，Vitest 1883 项通过，韩语目录实际 54 与元数据 49 的差异使后续 lane 未运行。Python 在两种解释器上的依赖元数据诊断与各自基线一致。
 - **原始退出。** 环境准备、错误的 Go 工具路径、首次 Go 集成调用漏传构建标签、Web 测试 lane 与历史用例登记路径的原始结果均保留。相关补跑已经核对实际收集与业务结果。
 
-## 第 17 项剩余差异
+## 首轮第 17 项剩余差异
 
 逐路径登记 A 146、T 66、W 19。冻结范围中 18 个删除路径有 9 个在本轮清退、9 个在基线已缺席。A 有 14 条涉及开放能力，28 条尚缺独立对齐证据。完整逐路径列表、测试和脚本对应关系见外部收据。
 
@@ -54,3 +57,27 @@
 逐提交来源、实际命令和原始退出、仓库保护和资源读回位于
 `~/.local/state/multirag/validation/20261201-batch-after-59aedad5/delivery-complete.json`。
 隔离服务、登记的候选 Git 引用与工作树均经精确清理并读回，另有基线其他工作树、分支与上游 WIP 哈希对照。
+
+## 第 17 项补修与连续验收
+
+本轮补修按同一个编号接收。冻结目标为 `e45659868a1322b1631d9ece38dbff43021b8d3e`。
+末项 `b3ac03b96cdfd13e5c8c8ff209d513661aaabd54` 现已连续验收，也是本批已派末项。
+受验后端为 `9f710de171d8379d0bd7b563de2c971e98229a1a`，受验 Web 与消费者 pin 为 `39b5aa516248b5f3d1a7b45ec090f21398353033`。
+上面的首轮结果和游标作为历史保留。
+
+- `8bfdda57`、`638f75d0`、`9f710de1` 覆盖普通 DAG 分支并行与单次汇合、Agent 引用补全和组件输出、Go 新 run 别名与版本鉴权，以及 Loop 内 `UserFillUp` 的嵌套中断。两次暂停各发独立中断 ID，重建服务和 Redis 客户端后使用原 DSL 和累积状态恢复。跨用户、跨 Canvas 和已消费的中断 ID 受拒。真实 Go 二进制还验证取消清除 checkpoint 及拒绝续跑。
+- `2c422172` 验证并修复 E2B、SSH 和 Aliyun。使用回环 SDK 或实际 SSH 传输覆盖实例、命令结果、产物及清理。Aliyun 已验证签名控制面，冻结目标未实现可用的认证执行数据面。
+- Web `39b5aa51` 对 Canvas、版本历史、Dataflow 与 MCP 的现役导出应用共享 JSON 排序，补全 Dataflow 和 Agent 分享的 SSE 兼容。后端 `62dc0d22` 固定该 Web 提交。
+- 逐条核对 231 条第一父路径（A 146、T 66、W 19），另在最终组合读回 18 条删除和 1 条改名。A 的 42 条首轮待定路径均有补修、现役覆盖或冻结边界的证据。生产 Web 继续消费 Python 的 session 合同，Go 独立 run 入口使用已绑定租户的 run 和 interrupt。
+
+### 组合证据
+
+- Go 1.26.2 原生 CMake、`go build`、`go vet`、变更文件 gofmt、四个独立入口和实际启动均通过。race 有 979 条通过事件，两个 E2B 真实凭据用例及四个要求固定 5432 的历史 SQL 用例跳过。隔离 PostgreSQL、Redis 和 HTTP 测试通过 9 个顶层用例和 4 个子用例。独立签名 JWT 用例验证版本选择、越权拒绝和 Redis 读回。
+- Python DSL 桥接与会话 116 项通过，3 项实际 Web/后端消费者通过。Web 构建、Agent 类型、API、SSE 和导出定向检查通过。Chrome 明暗两种主题下验证导出和 legacy 流式响应。Python 和 Web 证据复用经过源文件、锁和 pin 的有效输入核对。
+- Go router 首测因旧测试把合法 `version` 别名送进了无 DAO 的夹具而失败。修复后跑过合法指定版本、非法混用、重复键和租户隔离。完整 Web `test:ci` 仍因既有韩语 common 目录 54 对 49 的断言失败，文件体积门禁仍报 `src/types/api.ts` 超一行。保留各次原始退出。
+
+### 后续提交与运行边界
+
+- 普通 DAG 和 Loop 内恢复已有实测。按输入逐项展开的 Iteration/Parallel 子图归 `3f805a64`。
+- 真正的 provider 视觉、工具协议、Canvas 记忆落地、PDF 字体注册、Agent 产物汇集与授权托管、混合检索、MCP legacy SSE 调用、Go completion/rerun 的首次可用提交均登记在机器索引。真实供应商、Linux/gVisor 和远程 `ci-required` 待验证。
+- 本地受验 SHA、验收路径、原始命令、后修索引与资源清理记录见批次的 `handoffs/I-17-followup.json`。历史机读回执保存在 `delivery-partial-original.json`。本轮仅本地提交。
