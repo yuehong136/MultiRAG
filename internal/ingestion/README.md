@@ -1,7 +1,21 @@
-# Local Go ingestion utilities
+# Go ingestion
 
-This package belongs to the parallel Go implementation. It does not run the
-Python production ingestion worker or submit tasks to its queue.
+## Go ingestor
+
+Start the local JetStream profile with
+`docker compose -f docker/docker-compose-base.yml --profile multirag-go up -d nats`.
+The NATS client and monitoring ports default to 4222 and 8222 on loopback. Set
+`nats.host`, `nats.port` and `task_executor.message_queue_type: nats` in the private
+Go configuration along with the SQL connection. Build with
+`go build -o bin/ingestor ./cmd/ingestor.go` and run `bin/ingestor -f /path/to/service_conf.yaml`.
+
+The ingestor consumes durable JetStream messages on `tasks.MULTIRAG`. For a created
+ingestion task, it records the executor's unsupported status as a failed task and
+writes the failure log before acknowledging. SQL failures allow message redelivery.
+Local parsing and chunking use the CLI contracts below. The Python worker keeps its
+separate Redis queue.
+
+## Local parsing and chunking
 
 `NewChunkEngine().Compile(dsl)` compiles the declared JSON pipeline in its given
 order. Stages may repeat; no fixed order, stage count or required `split` stage

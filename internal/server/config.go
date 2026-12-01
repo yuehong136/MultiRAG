@@ -49,6 +49,8 @@ type Config struct {
 	Server           ServerConfig           `mapstructure:"server"`
 	Database         DatabaseConfig         `mapstructure:"database"`
 	Redis            RedisConfig            `mapstructure:"redis"`
+	Nats             NatsConfig             `mapstructure:"nats"`
+	TaskExecutor     TaskExecutorConfig     `mapstructure:"task_executor"`
 	Log              LogConfig              `mapstructure:"log"`
 	DocEngine        DocEngineConfig        `mapstructure:"doc_engine"`
 	StorageEngine    StorageConfig          `mapstructure:"storage_engine"`
@@ -84,6 +86,8 @@ type DefaultModelsConfig struct {
 	RerankModel     ModelConfig `mapstructure:"rerank_model"`
 	ASRModel        ModelConfig `mapstructure:"asr_model"`
 	Image2TextModel ModelConfig `mapstructure:"image2text_model"`
+	OCRModel        ModelConfig `mapstructure:"ocr_model"`
+	TTSModel        ModelConfig `mapstructure:"tts_model"`
 }
 
 // ModelConfig model configuration
@@ -236,6 +240,15 @@ type RedisConfig struct {
 	Port     int    `mapstructure:"port"`
 	Password string `mapstructure:"password"`
 	DB       int    `mapstructure:"db"`
+}
+
+type NatsConfig struct {
+	Host string `mapstructure:"host"`
+	Port int    `mapstructure:"port"`
+}
+
+type TaskExecutorConfig struct {
+	MessageQueueType string `mapstructure:"message_queue_type"`
 }
 
 var (
@@ -411,6 +424,13 @@ func Init(configPath string) error {
 			delete(configDict, "max_connections")
 			delete(configDict, "user")
 			delete(configDict, "password")
+		case "nats":
+			configDict["id"] = id
+			configDict["name"] = "nats"
+			configDict["host"] = globalConfig.Nats.Host
+			configDict["port"] = globalConfig.Nats.Port
+			configDict["service_type"] = "message_queue"
+			configDict["extra"] = map[string]any{"mq_type": "nats"}
 		case "task_executor":
 			mqType := getString(configDict, "message_queue_type")
 			configDict["id"] = id
@@ -603,9 +623,12 @@ func FromConfigFile(configPath string) error {
 
 	// Unmarshal configuration to globalConfig
 	// Note: This will only unmarshal fields that match the Config struct
-	if err := v.Unmarshal(&globalConfig); err != nil {
+	var cfg Config
+	if err := v.Unmarshal(&cfg); err != nil {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
+
+	globalConfig = &cfg
 
 	// Set default values for admin configuration if not configured
 	if globalConfig.Admin.Host == "" {

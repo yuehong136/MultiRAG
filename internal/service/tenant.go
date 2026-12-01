@@ -339,15 +339,9 @@ func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (
 	case entity.ModelTypeImage2Text:
 		return tenant.Img2TxtID, nil
 	case entity.ModelTypeOCR:
-		if tenant.OCRID != nil {
-			return *tenant.OCRID, nil
-		}
-		return "", nil
+		return tenant.OCRID, nil
 	case entity.ModelTypeTTS:
-		if tenant.TTSID != nil {
-			return *tenant.TTSID, nil
-		}
-		return "", nil
+		return tenant.TTSID, nil
 	default:
 		return "", fmt.Errorf("unsupported default model type: %s", modelType)
 	}

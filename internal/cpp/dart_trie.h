@@ -65,7 +65,7 @@ public:
 
     void Build();
 
-    void Load(const std::string& file_name);
+    int Load(const std::string& file_name);
 
     void Save(const std::string& file_name);
 

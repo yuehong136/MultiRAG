@@ -99,6 +99,21 @@ build_cpp() {
     echo -e "${GREEN}✓ C++ static library built successfully${NC}"
 }
 
+# Build C++ test executable
+build_cpp_test() {
+    print_section "Building C++ test executable"
+
+    cmake -S "$CPP_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR" --target rag_analyzer_c_test --parallel
+
+    if [ ! -x "$BUILD_DIR/rag_analyzer_c_test" ]; then
+        echo -e "${RED}Error: Failed to build rag_analyzer_c_test${NC}"
+        exit 1
+    fi
+
+    echo -e "${GREEN}✓ C++ test executable built successfully: $BUILD_DIR/rag_analyzer_c_test${NC}"
+}
+
 # Build Go services and CLI
 build_go() {
     print_section "Building Go services and CLI"
@@ -208,6 +223,7 @@ Build script for MultiRAG Go services and CLI with C++ bindings.
 OPTIONS:
     --all, -a       Build everything (C++ library + Go services + CLI) [default]
     --cpp, -c       Build only C++ static library
+    --cpp-test      Build the C++ analyzer test executable
     --go, -g        Build Go services and CLI (requires C++ library to be built)
     --clean, -C     Clean all build artifacts
     --run, -r       Build and run the server
@@ -216,6 +232,7 @@ OPTIONS:
 EXAMPLES:
     $0              # Build everything
     $0 --cpp        # Build only C++ library
+    $0 --cpp-test   # Build the C++ analyzer test executable
     $0 --go         # Build Go services and CLI
     $0 --run        # Build and run
     $0 --clean      # Clean build artifacts
@@ -235,6 +252,10 @@ main() {
         --cpp|-c)
             check_cpp_deps
             build_cpp
+            ;;
+        --cpp-test)
+            check_cpp_deps
+            build_cpp_test
             ;;
         --go|-g)
             check_go_deps

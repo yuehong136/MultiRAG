@@ -200,6 +200,8 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 		ASRID:     asrID,
 		Img2TxtID: img2txtID,
 		RerankID:  rerankID,
+		TTSID:     cfg.UserDefaultLLM.DefaultModels.TTSModel.Name,
+		OCRID:     cfg.UserDefaultLLM.DefaultModels.OCRModel.Name,
 		ParserIDs: "naive:General,Q&A:Q&A,manual:Manual,table:Table,paper:Research Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag",
 		Status:    &status,
 	}

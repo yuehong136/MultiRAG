@@ -25,7 +25,7 @@ static const std::string ADV = "r";
 static const std::string NOUN = "n";
 static const std::string VERB = "v";
 
-WordNetLemmatizer::WordNetLemmatizer(const std::string &wordnet_path) : wordnet_path_(wordnet_path) { Load(); }
+WordNetLemmatizer::WordNetLemmatizer(const std::string &wordnet_path) : wordnet_path_(wordnet_path) {}
 
 WordNetLemmatizer::~WordNetLemmatizer() = default;
 
@@ -93,8 +93,10 @@ int32_t WordNetLemmatizer::LoadLemmas() {
                 // return Status::InvalidAnalyzerFile("Failed to load WordNet lemmatizer lemmas");
             }
         }
+        if (file.bad()) {
+            return -1;
+        }
     }
-    // return Status::OK();
     return 0;
 }
 

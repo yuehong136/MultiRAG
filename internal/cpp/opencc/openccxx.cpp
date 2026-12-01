@@ -3,11 +3,15 @@
 #include "utils.h"
 
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 OpenCC::OpenCC(const std::string &home_dir) : od((opencc_t)-1) {
     config_file = mstrcpy(OPENCC_DEFAULT_CONFIG_TRAD_TO_SIMP);
-    open(config_file, home_dir.c_str());
+    if (open(config_file, home_dir.c_str()) != 0) {
+        free(config_file);
+        throw std::runtime_error("Unable to open OpenCC configuration or dictionaries");
+    }
 }
 
 OpenCC::~OpenCC() {

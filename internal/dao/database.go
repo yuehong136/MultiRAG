@@ -111,6 +111,8 @@ func InitDB() error {
 		&entity.Chat{},
 		&entity.ChatSession{},
 		&entity.Task{},
+		&entity.IngestionTask{},
+		&entity.IngestionTaskLog{},
 		&entity.APIToken{},
 		&entity.API4Conversation{},
 		&entity.Knowledgebase{},
