@@ -109,7 +109,7 @@ def test_a_switched_model_keeps_its_own_state_and_limits():
     ("model", "reason"),
     [
         (_registered(1, relayable=False, available=False), "provider_not_supported"),
-        (_registered(1, types=("rerank",), available=False), "endpoint_not_supported"),
+        (_registered(1, types=("tts",), available=False), "endpoint_not_supported"),
         (_registered(1, available=False), "model_disabled"),
     ],
 )
@@ -120,9 +120,9 @@ def test_models_the_gateway_cannot_serve_say_why_whatever_their_switch(model, re
 
 
 def test_servable_types_are_the_endpoints_that_serve_the_registered_capabilities():
-    entry = build_directory([_registered(1, types=("image2text", "chat", "embedding", "rerank"))], {}, new_models_enabled=True).models[0]
+    entry = build_directory([_registered(1, types=("image2text", "chat", "embedding", "rerank", "tts"))], {}, new_models_enabled=True).models[0]
 
-    assert entry.servable_types == ("chat", "embedding")
+    assert entry.servable_types == ("chat", "embedding", "rerank")
 
 
 def test_a_vision_only_registration_is_a_callable_chat_model():

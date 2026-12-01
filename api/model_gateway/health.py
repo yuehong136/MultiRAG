@@ -39,6 +39,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
+from api.model_gateway import rerank
 from api.model_gateway.catalog import UpstreamTarget
 from api.model_gateway.router import Router
 
@@ -120,6 +121,9 @@ class HealthStore(Protocol):
 def probe_body(target: HealthTarget, *, reasoning: bool = False) -> dict[str, Any]:
     if target.model_type == "embedding":
         return {"model": target.upstream.model_name, "input": HEALTH_CHECK_PROMPT}
+    if target.model_type == "rerank":
+        # One short document against a short query, in the upstream's own request shape.
+        return rerank.to_upstream(target.upstream.dialect, {"model": target.upstream.model_name, "query": HEALTH_CHECK_PROMPT, "documents": [HEALTH_CHECK_PROMPT], "top_n": 1})
     body: dict[str, Any] = {"model": target.upstream.model_name, "messages": [{"role": "user", "content": HEALTH_CHECK_PROMPT}]}
     if reasoning:
         body["max_completion_tokens"] = REASONING_PROBE_TOKENS

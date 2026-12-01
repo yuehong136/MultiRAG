@@ -34,11 +34,23 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _usage_from_meta(payload: Any) -> Usage:
+    """Cohere-shaped rerank answers report tokens under ``meta.tokens`` and have no ``usage``."""
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    tokens = meta.get("tokens") if isinstance(meta, dict) else None
+    if not isinstance(tokens, dict):
+        return UNAVAILABLE
+    prompt, completion = _count(tokens.get("input_tokens")), _count(tokens.get("output_tokens"))
+    if prompt is None and completion is None:
+        return UNAVAILABLE
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=(prompt or 0) + (completion or 0), source="reported")
+
+
 def usage_from_payload(payload: Any) -> Usage:
     """Read the ``usage`` object of an OpenAI-shaped response body or stream chunk."""
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
-        return UNAVAILABLE
+        return _usage_from_meta(payload)
     prompt, completion, total = _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens")), _count(usage.get("total_tokens"))
     if prompt is None and completion is None and total is None:
         return UNAVAILABLE

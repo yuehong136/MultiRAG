@@ -282,7 +282,7 @@ def test_vision_address_matches_the_vision_driver(factory, api_base):
 
 def test_vision_is_a_capability_of_the_chat_endpoint():
     assert endpoints_of(("image2text",)) == ("chat",)
-    assert endpoints_of(("image2text", "chat", "embedding", "rerank")) == ("chat", "embedding")
+    assert endpoints_of(("image2text", "chat", "embedding", "rerank", "speech2text")) == ("chat", "embedding", "rerank")
     assert endpoints_of(("tts",)) == ()
     with pytest.raises(ModelUnavailable) as raised:
         upstream_from_config(_config("DeepSeek", ""), MODEL_ID, "image2text")

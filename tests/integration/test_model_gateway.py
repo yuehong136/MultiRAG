@@ -89,6 +89,11 @@ class _Upstream:
         self.requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": body})
         if request.url.host in self.failing:
             return httpx.Response(503, json={"error": {"message": "overloaded", "code": "overloaded"}})
+        if request.url.path.endswith("/text-rerank"):
+            # DashScope's native rerank service has its own envelope.
+            return httpx.Response(200, json={"output": {"results": [{"index": 1, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.2}]}, "usage": {"total_tokens": 9}, "request_id": "ds-1"})
+        if request.url.path.endswith("/rerank"):
+            return httpx.Response(200, json={"id": "r1", "results": [{"index": 1, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.2}], "meta": {"tokens": {"input_tokens": 7}}})
         if request.url.path.endswith("/embeddings"):
             return httpx.Response(
                 200, json={"object": "list", "model": body["model"], "data": [{"object": "embedding", "index": 0, "embedding": _EMBEDDING_B64}], "usage": {"prompt_tokens": 4, "total_tokens": 4}}
@@ -792,6 +797,52 @@ def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engi
         ("chat.completions", 200, vision_id, None),
         ("messages", 200, vision_id, None),
         ("embeddings", 400, None, "model_endpoint_mismatch"),
+    ]
+
+
+def test_rerank_models_are_served_on_the_rerank_endpoint(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        plain_id = register_model(db, owner, "Xinference", "bge-reranker", "rerank", "http://rerank.internal:9997", "x")
+        native_id = register_model(db, owner, "Tongyi-Qianwen", "gte-rerank-v2", "rerank", "", "dashscope-secret")
+        chat_id = register_model(db, owner, "Xinference", "qwen-chat", "chat", "http://rerank.internal:9997", "x")
+        db.commit()
+    upstream = _Upstream()
+    request = {"query": "what is a gateway?", "documents": ["a fruit", "a relay"], "top_n": 2}
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert [(models[item]["servable_types"], models[item]["state"]) for item in (plain_id, native_id)] == [(["rerank"], "callable")] * 2
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "rerank", "allowed_model_ids": [plain_id, native_id, chat_id]}).json()["data"]["key"]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        auth = {"authorization": f"Bearer {key}"}
+        architectures = {model.id: model.to_dict()["architecture"]["modality"] for model in sdk(gateway, key).models.list().data}
+        assert architectures == {"bge-reranker": "text->scores", "gte-rerank-v2": "text->scores", "qwen-chat": "text->text"}
+
+        plain = gateway.post("/v1/rerank", headers=auth, json={"model": "bge-reranker", **request})
+        assert (plain.status_code, [item["index"] for item in plain.json()["results"]]) == (200, [1, 0])
+        assert upstream.requests[-1] == {"url": "http://rerank.internal:9997/v1/rerank", "authorization": None, "body": {"model": "bge-reranker", **request}}
+
+        # The same request reaches DashScope's native service in its own shape and comes back in the caller's.
+        native = gateway.post("/v1/rerank", headers=auth, json={"model": "gte-rerank-v2", **request})
+        assert (native.status_code, native.json()["results"][0], native.json()["usage"]) == (200, {"index": 1, "relevance_score": 0.8}, {"total_tokens": 9})
+        assert upstream.requests[-1] == {
+            "url": "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+            "authorization": "Bearer dashscope-secret",
+            "body": {"model": "gte-rerank-v2", "input": {"query": request["query"], "documents": request["documents"]}, "parameters": {"top_n": 2}},
+        }
+
+        forwarded = len(upstream.requests)
+        assert gateway.post("/v1/rerank", headers=auth, json={"model": "qwen-chat", **request}).json()["error"]["code"] == "model_endpoint_mismatch"
+        assert len(upstream.requests) == forwarded
+
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [(row.endpoint, row.status_code, row.upstream_model_id, row.prompt_tokens, row.total_tokens, row.usage_source) for row in rows] == [
+        ("rerank", 200, plain_id, 7, 7, "reported"),
+        ("rerank", 200, native_id, None, 9, "reported"),
+        ("rerank", 400, None, None, None, "unavailable"),
     ]
 
 

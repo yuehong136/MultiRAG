@@ -1,6 +1,6 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）已实现；rerank 与 P3 余项尚未实现**（见第 10 节）
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank` 已实现；P3 余项尚未实现**（见第 10 节）
 > 最后核验：2026-12-01
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
@@ -87,7 +87,7 @@ uv run python -m api.model_gateway.server
 
 | 属性 | 含义 |
 |---|---|
-| `servable_types` | 网关能在哪些端点上服务它，目前是 `chat`、`embedding` 的子集。登记能力到端点的对应：`chat` 和 `image2text` 都由 `chat` 端点服务，`embedding` 由 `embedding` 端点服务 |
+| `servable_types` | 网关能在哪些端点上服务它，目前是 `chat`、`embedding`、`rerank` 的子集。登记能力到端点的对应：`chat` 和 `image2text` 都由 `chat` 端点服务，`embedding`、`rerank` 各由同名端点服务 |
 | `supports_vision` | 是否读图：登记能力里有 `image2text`，或 LiteLLM 价格表里这个模型的 `supports_vision` 为真。只用于展示和 `/v1/models`，不参与授权和路由 |
 | `reason` | 当前不能服务的原因：`provider_not_supported`（厂商不在转发规则里）、`endpoint_not_supported`（没有可服务的能力）、`model_disabled`（模型、连接或厂商在模型管理里停用） |
 | `enabled` | 开放开关。没人设置过时取租户默认值（`enabled_by_default` 为真） |
@@ -246,8 +246,38 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `GET /v1/models` | 返回当前 Key 可调用的开放模型的调用名，OpenAI 列表形状，每项另带 `architecture`（见下面的视觉模型） |
 | `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
+| `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
 
-`/v1/rerank`、`/v1/responses` 等按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+`/v1/responses` 等按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
+
+### 重排序（`/v1/rerank`）
+
+重排序没有 OpenAI 的标准接口，事实标准是 Cohere 和 Jina 的形状，LiteLLM、Xinference、vLLM、SiliconFlow 都用它：
+请求 `{"model", "query", "documents", "top_n", "return_documents"}`，响应 `{"results": [{"index", "relevance_score"}]}`。网关接受的就是这个形状。
+
+- **地址规则与对话不同**（`catalog.py` 的 `_RerankRule`）：各厂商的重排序驱动各自从登记的地址推出请求地址，不共用对话的根地址，所以每条规则复刻一个驱动，
+  并由契约测试逐个比对（`tests/unit/test_model_gateway_rerank.py`）：
+
+  | 厂商 | 请求地址 |
+  |---|---|
+  | `OpenAI-API-Compatible`、`LocalAI`、`SILICONFLOW`、`FuturMix` | 登记的地址后补 `/rerank`（已以它结尾则不补）；后两家留空时用公开地址 |
+  | `Xinference` | 去掉末尾的 `/rerank`、补上版本段，再补 `/rerank` |
+  | `VLLM` | 登记的地址后加 `/rerank`：驱动把地址交给 Cohere 客户端，客户端把它当作带版本的根地址（契约测试用本地服务实测得到） |
+  | `NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI` | 登记的地址本身就是请求地址；留空时用该厂商的公开重排序地址 |
+  | `Tongyi-Qianwen` | DashScope 原生的 `…/api/v1/services/rerank/text-rerank/text-rerank`，主机的换算与驱动一致 |
+
+  `LM-Studio` 的重排序驱动是空实现，不收录。其余厂商没有重排序驱动。
+- **通义千问需要转换协议**（`api/model_gateway/rerank.py`）：DashScope 只有 `qwen3-rerank` 有兼容形状的接口，原生接口才覆盖全部重排序模型，
+  驱动用的也是原生接口。网关把请求改成 `{"model", "input": {"query", "documents"}, "parameters": {…}}`，把 `output.results` 和 `usage.total_tokens` 改回调用方的形状
+  （`usage.total_tokens` 和 `meta.tokens.input_tokens` 都给）；4xx 的 `{"code", "message"}` 放进网关的错误信封。`qwen3-rerank` 不接受 `return_documents`，与驱动一样不发。
+  其他厂商的请求和响应原样透传。
+- **用量**：先读 `usage`（Jina、DashScope），没有时读 `meta.tokens`（Cohere、SiliconFlow）。只报了 `meta.billed_units.search_units` 的按次计费记为未知，
+  这类价格也没有（第 6 节的未做项）。
+- 选部署、换部署重试、限额、调用记录与其他端点相同，调用记录的 `endpoint` 是 `rerank`；`/v1/models` 里重排序模型的 `architecture.modality` 是 `text->scores`。
+- **健康检查**：一条查询加一篇文档、`top_n: 1`，按上游自己的请求形状发。
+- 没有做：Cohere v2 的 `/v2/rerank` 路径；多模态重排序（`qwen3-vl-rerank` 的图片文档）；不在上表的厂商。
+- 真实上游：通义千问已跑过（2026-12-01，`gte-rerank-v2` 与 `qwen3-rerank`，登记的是兼容根地址）：都返回 200，把相关文档排在第一，用量来自上游。
+  其余厂商只有契约测试和受控的假上游。
 
 ### 视觉模型（image2text）
 
@@ -347,7 +377,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   向量驱动和原生地址上的聊天驱动走 DashScope 原生接口，契约测试钉住的是同一主机和同一模型名。
 - 网关不改写请求参数。驱动为某些模型做的参数裁剪（例如去掉不被支持的采样参数）不会发生在网关里；
   上游拒绝时，它的错误原样返回给调用方。
-- rerank 的上游路径各厂商不一致，逐个收录。
+- rerank 的上游地址各厂商不一致，按驱动逐个收录，见上面的重排序。
 - 目录里标出不在收录范围的厂商（`provider_not_supported`），派发前再校验一次。
 
 不走 OpenAI 协议的厂商以后直接调用已依赖的 `litellm` SDK 做协议转换，同样不经过 `core/llm`。
@@ -637,7 +667,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 多部署（**已实现**） | 同名或同别名的模型共同承接一个名字；顺序、权重、冷却、换部署重试；调用记录里的尝试记录 | 首选部署失败时由后备部署应答且记在后备名下；Key 的范围对每个部署生效；迁移后原首选模型仍排第一 |
 | 共享状态、健康检查、Key 轮换、`/v1/messages`、价格表拉取（**已实现**） | Redis 限额计数与冷却共享；后台健康检查；带宽限期的 Key 轮换；Anthropic 协议入口；定时拉取 LiteLLM 价格表 | 两个限流器共用一个 Redis 时合并计数，Redis 不可用时退回本进程；健康检查结果进目录且不写调用记录；宽限期内新旧密钥都可用；Anthropic SDK 完成普通和流式调用；拉取失败或内容异常时价格不变 |
 | 视觉模型（**已实现**） | `image2text` 登记由 `chat` 端点服务；目录和 `/v1/models` 标出读图能力；请求体上限 32 MiB | 只登记 `image2text` 的模型可被 OpenAI SDK 带图调用、被 Anthropic SDK 用 `image` 块调用，图片原样到达上游；视觉驱动与网关的地址一致 |
-| P2 余项（未实现） | rerank | 单独验收 |
+| 重排序（**已实现**） | `/v1/rerank`；按驱动收录的地址规则；DashScope 原生接口的协议转换；`meta.tokens` 用量 | 每个厂商的请求地址与驱动一致；通义的请求和响应双向转换后调用方看到的是同一形状；真实上游排序正确 |
 | P3 按需 | 非 OpenAI 协议厂商；`/v1/responses`；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
@@ -717,6 +747,7 @@ Bifrost `integrations/anthropic.go` 的 `checkAnthropicPassthrough`、LiteLLM �
 | 按日汇总表的列名和 upsert 累加；调用记录分批清理 | [LiteLLM `schema.prisma` 的 DailyUserSpend、`daily_spend_bulk_upsert.py`、`spend_log_cleanup.py`](https://github.com/BerriAI/litellm/tree/main/litellm/proxy/db)（`85ba26ff`） |
 | 视觉是对话模型的能力标记，不是单独的端点；模型列表用 `architecture.input_modalities` 说明能不能读图 | LiteLLM 价格表的 `supports_vision`（随依赖安装的版本）、[OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md)（2026-12-01 核对） |
 | 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
+| 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
 | 限流响应头和 `x-request-id` | [OpenAI 限流说明](https://developers.openai.com/api/docs/guides/rate-limits) |
 
 更细的第三方源码对照不在仓库文档里维护，分层规则见

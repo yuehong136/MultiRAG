@@ -24,7 +24,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, errors
+from api.model_gateway import anthropic, errors, rerank
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import Limiter, Subject
@@ -258,11 +258,11 @@ class Relay:
                     await response.aclose()
                     await self._release(entry.id, subject)
                     continue
-                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translation)
+                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translation, resolved.upstream.dialect)
             self._router.succeeded(resolved.model_id)
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
             # The Messages format reports usage in its last events, so the usage chunk is always needed.
-            return await self._deliver(response, caller_asked_for_usage or translation is not None, entry, started, deadline, translation)
+            return await self._deliver(response, caller_asked_for_usage or translation is not None, entry, started, deadline, translation, resolved.upstream.dialect)
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
@@ -293,6 +293,8 @@ class Relay:
             caller_asked_for_usage = options.get("include_usage") is True
             options["include_usage"] = True
             body["stream_options"] = options
+        if upstream.dialect:
+            body = rerank.to_upstream(upstream.dialect, body)
         # Compression would make the relayed bytes depend on content-encoding handling.
         headers = {"content-type": "application/json", "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
         authorization = upstream.authorization()
@@ -307,7 +309,9 @@ class Relay:
         except httpx.HTTPError:
             raise errors.upstream_unreachable() from None
 
-    async def _deliver(self, response: httpx.Response, caller_asked_for_usage: bool, entry: RequestLogEntry, started: float, deadline: float, translation: Translation | None = None) -> Response:
+    async def _deliver(
+        self, response: httpx.Response, caller_asked_for_usage: bool, entry: RequestLogEntry, started: float, deadline: float, translation: Translation | None = None, dialect: str = ""
+    ) -> Response:
         content_type = response.headers.get("content-type", "application/json")
         if "text/event-stream" in content_type:
             tap = SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
@@ -332,16 +336,18 @@ class Relay:
         except (ValueError, UnicodeDecodeError):
             pass
         body = bytes(raw)
-        if translation is not None:
-            try:
+        try:
+            if translation is not None:
                 body = translation.response(body)
-            except ValueError:
-                raise errors.upstream_error(response.status_code) from None
+            elif dialect:
+                body = rerank.from_upstream(dialect, body)
+        except (ValueError, KeyError, TypeError):
+            raise errors.upstream_error(response.status_code) from None
         entry.status_code = response.status_code
         await self._finish(entry, started)
         return Response(content=body, status_code=response.status_code, media_type=content_type, headers={REQUEST_ID_HEADER: entry.id})
 
-    async def _relay_failure(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, translation: Translation | None = None) -> Response:
+    async def _relay_failure(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, translation: Translation | None = None, dialect: str = "") -> Response:
         status = response.status_code
         try:
             raw = bytearray()
@@ -362,6 +368,8 @@ class Relay:
         if status >= 500 or len(raw) > _MAX_ERROR_BODY_BYTES:
             raise errors.upstream_error(status)
         # Other client errors are the upstream's verdict on the request itself.
+        if dialect:
+            raw = bytearray(rerank.error_from_upstream(dialect, bytes(raw)))
         entry.status_code, entry.error_type, entry.error_code = status, "upstream_rejected", _upstream_error_code(bytes(raw))
         await self._finish(entry, started)
         headers = {REQUEST_ID_HEADER: entry.id}

@@ -10,8 +10,10 @@ the upstream credential, is dropped at the end. No credential is printed.
 
 Optional: MODEL_GATEWAY_LIVE_FACTORY (default ``OpenAI``),
 MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default),
-MODEL_GATEWAY_LIVE_EMBEDDING_MODEL and MODEL_GATEWAY_LIVE_VISION_MODEL. The
-vision model is registered as ``image2text`` only and is asked about a picture.
+MODEL_GATEWAY_LIVE_EMBEDDING_MODEL, MODEL_GATEWAY_LIVE_VISION_MODEL and
+MODEL_GATEWAY_LIVE_RERANK_MODEL. The vision model is registered as
+``image2text`` only and is asked about a picture; the rerank model has to put
+the matching document first.
 """
 
 import base64
@@ -54,6 +56,7 @@ def main() -> int:
     base_url = os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", "")
     embedding_model = os.environ.get("MODEL_GATEWAY_LIVE_EMBEDDING_MODEL", "")
     vision_model = os.environ.get("MODEL_GATEWAY_LIVE_VISION_MODEL", "")
+    rerank_model = os.environ.get("MODEL_GATEWAY_LIVE_RERANK_MODEL", "")
     owner = uuid4().hex
     failures: list[str] = []
 
@@ -65,6 +68,8 @@ def main() -> int:
                 registered["live-embedding"] = (register_model(db, owner, factory, embedding_model, "embedding", base_url, api_key), "embedding")
             if vision_model:
                 registered["live-vision"] = (register_model(db, owner, factory, vision_model, "image2text", base_url, api_key), "image2text")
+            if rerank_model:
+                registered["live-rerank"] = (register_model(db, owner, factory, rerank_model, "rerank", base_url, api_key), "rerank")
             db.commit()
 
         with management(engine, owner) as admin:
@@ -99,6 +104,15 @@ def main() -> int:
                     print(f"vision: model={seen.model!r} content={answer[:80]!r} usage={seen.usage.model_dump() if seen.usage else None}")
                     if "red" not in answer.lower() and "红" not in answer:
                         failures.append("the vision model did not describe the picture it was sent")
+                if rerank_model:
+                    documents = ["Bananas are yellow fruit.", "A gateway relays requests to model services.", "The sea is salty."]
+                    ranked = gateway.post(
+                        "/v1/rerank", headers={"authorization": f"Bearer {gateway_key}"}, json={"model": "live-rerank", "query": "What does a gateway do?", "documents": documents, "top_n": 3}
+                    )
+                    answer = ranked.json()
+                    print(f"rerank: status={ranked.status_code} order={[item.get('index') for item in answer.get('results', [])]} usage={answer.get('usage')} meta={answer.get('meta')}")
+                    if ranked.status_code != 200 or answer["results"][0]["index"] != 1:
+                        failures.append(f"rerank did not put the matching document first: HTTP {ranked.status_code} {str(answer)[:200]}")
             except openai.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} code={error.code!r}: {error.message}")
 

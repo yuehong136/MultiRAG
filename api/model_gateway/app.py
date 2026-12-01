@@ -39,7 +39,7 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     tell which models read images; clients that know OpenRouter's field can.
     """
     inputs = ["text", "image"] if model.vision else ["text"]
-    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"]
+    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"] if "embedding" in model.endpoints else ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
 
@@ -167,6 +167,12 @@ def create_app(
     async def embeddings(request: Request) -> Response:
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="embeddings", model_type="embedding")
+
+    @app.post("/v1/rerank")
+    async def rerank(request: Request) -> Response:
+        """Cohere's and Jina's rerank request, relayed to the model's own rerank service."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="rerank", model_type="rerank")
 
     @app.post("/v1/messages")
     async def messages(request: Request) -> Response:
