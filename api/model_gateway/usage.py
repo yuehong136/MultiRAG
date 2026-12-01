@@ -25,6 +25,8 @@ class Usage:
     source: str = "unavailable"
     # Prompt tokens served from the upstream's cache; part of ``prompt_tokens``.
     cache_read_tokens: int | None = None
+    # Prompt tokens written to the upstream's cache, which Anthropic charges at another rate; part of ``prompt_tokens``.
+    cache_write_tokens: int | None = None
 
 
 UNAVAILABLE = Usage()
@@ -60,6 +62,37 @@ def usage_from_payload(payload: Any) -> Usage:
     if cached is None:
         cached = _count(usage.get("prompt_cache_hit_tokens"))
     return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
+
+
+_ANTHROPIC_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def anthropic_usage(usage: Any) -> Usage:
+    """Anthropic's ``usage`` object in the gateway's terms.
+
+    Anthropic counts cached input apart from ``input_tokens``; here, as in
+    OpenAI's usage, the prompt is everything that was sent.
+    """
+    if not isinstance(usage, dict):
+        return UNAVAILABLE
+    fresh, output, read, written = (_count(usage.get(name)) for name in _ANTHROPIC_COUNTS)
+    if fresh is None and output is None:
+        return UNAVAILABLE
+    prompt = (fresh or 0) + (read or 0) + (written or 0)
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=output,
+        total_tokens=prompt + (output or 0),
+        details={"cache_creation_input_tokens": written} if written else None,
+        source="reported",
+        cache_read_tokens=read,
+        cache_write_tokens=written,
+    )
+
+
+def anthropic_usage_from_payload(payload: Any) -> Usage:
+    """The usage of a complete Messages answer."""
+    return anthropic_usage(payload.get("usage")) if isinstance(payload, dict) else UNAVAILABLE
 
 
 def _event_payload(event: bytes) -> Any:
@@ -130,3 +163,33 @@ class SSEUsageTap:
         if usage.source == "reported":
             self.usage = usage
         return not (self._hide and payload.get("choices") == [])
+
+
+class AnthropicUsageTap(SSEUsageTap):
+    """Pass a Messages event stream through untouched while reading its usage.
+
+    ``message_start`` carries the input counts and ``message_delta`` the
+    running output count; later values replace earlier ones. The stream ends
+    with ``message_stop``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+        self._counts: dict[str, Any] = {}
+
+    def _keep(self, event: bytes) -> bool:
+        if b"message_" not in event:
+            return True
+        payload = _event_payload(event)
+        if not isinstance(payload, dict):
+            return True
+        kind = payload.get("type")
+        if kind == "message_stop":
+            self.finished = True
+            return True
+        message = payload.get("message")
+        usage = message.get("usage") if kind == "message_start" and isinstance(message, dict) else payload.get("usage") if kind == "message_delta" else None
+        if isinstance(usage, dict):
+            self._counts.update({name: usage[name] for name in _ANTHROPIC_COUNTS if _count(usage.get(name)) is not None})
+            self.usage = anthropic_usage(self._counts)
+        return True

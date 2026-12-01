@@ -43,8 +43,22 @@ def _dashscope_compatible_root(configured: str) -> str:
 
 _DASHSCOPE_NATIVE_ROOT = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_HOSTS = frozenset({"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"})
-# The rerank protocol an upstream speaks when it is not the Cohere/Jina shape the gateway takes.
+# What an upstream speaks on an endpoint when it is not what the gateway takes there:
+# DashScope's native rerank service, and Anthropic's Messages API for chat models.
 DASHSCOPE = "dashscope"
+ANTHROPIC = "anthropic"
+ANTHROPIC_VERSION = "2023-06-01"
+_ANTHROPIC_ROOT = "https://api.anthropic.com"
+
+
+def _anthropic_root(configured: str) -> str:
+    """The root the Anthropic driver hands to its client, which adds ``/v1/messages`` itself.
+
+    Registrations often carry the ``/v1`` of the OpenAI habit; the driver takes
+    it off, and so does this. Anthropic-compatible endpoints of other vendors
+    are registered under the same provider with their own root.
+    """
+    return strip_trailing_segment((configured or _ANTHROPIC_ROOT).rstrip("/"), "v1")
 
 
 def _dashscope_rerank_url(configured: str) -> str:
@@ -113,6 +127,8 @@ class _AddressRule:
     model_types: frozenset[str] = frozenset({"chat", "image2text", "embedding"})
     # Set when the provider's rerank driver posts the Cohere/Jina shape, or a dialect the gateway translates.
     rerank: _RerankRule | None = None
+    # What the provider speaks for chat; empty for the OpenAI protocol.
+    dialect: str = ""
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -126,8 +142,9 @@ def _hosted(default_base_url: str, *, embedding: bool = False, vision: bool = Fa
     return _AddressRule(default_base_url=default_base_url, ensure_version=False, model_types=frozenset(model_types), rerank=rerank)
 
 
-# Providers reachable over the OpenAI ``/v1/...`` protocol. Others are added one
-# by one together with their address rule and a contract test.
+# Providers the gateway relays to: over the OpenAI ``/v1/...`` protocol unless
+# the rule names another dialect. Others are added one by one together with
+# their address rule and a contract test.
 _RELAY_RULES: dict[str, _AddressRule] = {
     "VLLM": _AddressRule(rerank=_RerankRule(_rerank_cohere_client)),
     "OpenAI-API-Compatible": _AddressRule(rerank=_RerankRule(_rerank_appended)),
@@ -137,6 +154,9 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     # The driver uses the configured base URL verbatim and has a default.
     "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False),
     "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
+    # The Messages API, relayed as it is and only on ``/v1/messages``. The vision
+    # driver sends image blocks to the same API.
+    "Anthropic": _AddressRule(root=_anthropic_root, model_types=frozenset({"chat", "image2text"}), dialect=ANTHROPIC),
     # Hosted providers the chat drivers reach over the OpenAI protocol. The
     # defaults repeat ``core.llm.FACTORY_DEFAULT_BASE_URL`` and the constructor
     # defaults of the drivers; the contract test compares them one by one.
@@ -185,6 +205,12 @@ def relay_types(factory: str) -> frozenset[str]:
     return rule.capabilities & SUPPORTED_MODEL_TYPES if rule is not None else frozenset()
 
 
+def dialect_of(factory: str) -> str:
+    """What a provider speaks for chat: ``anthropic``, or empty for the OpenAI protocol."""
+    rule = _RELAY_RULES.get(factory)
+    return rule.dialect if rule is not None else ""
+
+
 def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
     """The endpoints that serve these capabilities, each once, in the order given."""
     return tuple(dict.fromkeys(_ENDPOINT_OF[kind] for kind in model_types if kind in _ENDPOINT_OF))
@@ -217,10 +243,22 @@ class UpstreamTarget:
     dialect: str = ""
 
     def endpoint_url(self, model_type: str) -> str:
-        return self.endpoint or f"{self.base_url}/{_ENDPOINT_PATHS[model_type]}"
+        if self.endpoint:
+            return self.endpoint
+        if self.dialect == ANTHROPIC:
+            return f"{self.base_url}/v1/messages"
+        return f"{self.base_url}/{_ENDPOINT_PATHS[model_type]}"
 
     def authorization(self) -> str | None:
         return None if self.api_key in _NO_CREDENTIAL else f"Bearer {self.api_key}"
+
+    def credential_headers(self) -> dict[str, str]:
+        """The headers that authenticate a call to this upstream."""
+        if self.api_key in _NO_CREDENTIAL:
+            return {}
+        if self.dialect == ANTHROPIC:
+            return {"x-api-key": self.api_key}
+        return {"authorization": f"Bearer {self.api_key}"}
 
 
 def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: str | None = None) -> UpstreamTarget:
@@ -248,7 +286,7 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
         base_url = ensure_api_version(configured) if rule.ensure_version else configured.rstrip("/")
     if not base_url:
         raise ModelUnavailable("missing_base_url")
-    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key)
+    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect)
 
 
 async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, endpoint: str) -> UpstreamTarget:

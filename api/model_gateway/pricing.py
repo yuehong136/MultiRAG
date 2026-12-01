@@ -72,6 +72,8 @@ class Rates:
     output: Decimal = Decimal(0)
     # ``None`` charges cached prompt tokens like any other prompt token.
     cache_read: Decimal | None = None
+    # Prompt tokens written to the cache (Anthropic); ``None`` charges them like any other prompt token.
+    cache_write: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +99,7 @@ class ModelPrice:
                 chosen = rates
         return chosen
 
-    def cost(self, prompt_tokens: int | None, completion_tokens: int | None, cache_read_tokens: int | None = None) -> Decimal | None:
+    def cost(self, prompt_tokens: int | None, completion_tokens: int | None, cache_read_tokens: int | None = None, cache_write_tokens: int | None = None) -> Decimal | None:
         """The price of one call, or ``None`` when its usage is unknown."""
         if prompt_tokens is None and completion_tokens is None:
             return None
@@ -105,8 +107,10 @@ class ModelPrice:
         rates = self.rates_for(prompt)
         # OpenAI-shaped usage counts cached tokens inside the prompt.
         cached = min(cache_read_tokens or 0, prompt)
+        written = min(cache_write_tokens or 0, prompt - cached)
         cache_rate = rates.cache_read if rates.cache_read is not None else rates.input
-        return (prompt - cached) * rates.input + cached * cache_rate + completion * rates.output
+        write_rate = rates.cache_write if rates.cache_write is not None else rates.input
+        return (prompt - cached - written) * rates.input + cached * cache_rate + written * write_rate + completion * rates.output
 
 
 def custom_price(input_cost_per_token: Decimal | None, output_cost_per_token: Decimal | None, cache_read_input_token_cost: Decimal | None) -> ModelPrice | None:
@@ -122,10 +126,12 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
         return None
     output = _decimal(entry.get(f"output_cost_per_token{suffix}"))
     cache_read = _decimal(entry.get(f"cache_read_input_token_cost{suffix}"))
+    cache_write = _decimal(entry.get(f"cache_creation_input_token_cost{suffix}"))
     return Rates(
         input=cost,
         output=output if output is not None else (fallback.output if fallback else Decimal(0)),
         cache_read=cache_read if cache_read is not None else (fallback.cache_read if fallback else None),
+        cache_write=cache_write if cache_write is not None else (fallback.cache_write if fallback else None),
     )
 
 

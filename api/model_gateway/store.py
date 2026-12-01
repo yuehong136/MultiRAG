@@ -139,7 +139,7 @@ class RequestLogEntry:
         """USD for this call; ``None`` without a price or without usage."""
         if self.price is None:
             return None
-        return self.price.cost(self.usage.prompt_tokens, self.usage.completion_tokens, self.usage.cache_read_tokens)
+        return self.price.cost(self.usage.prompt_tokens, self.usage.completion_tokens, self.usage.cache_read_tokens, self.usage.cache_write_tokens)
 
 
 def daily_usage_upsert(entry: RequestLogEntry) -> Any:

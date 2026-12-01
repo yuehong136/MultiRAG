@@ -59,7 +59,7 @@ def test_credential_is_not_printed():
 @pytest.mark.parametrize(
     ("config", "reason"),
     [
-        (_config("Anthropic", "https://api.anthropic.com"), "provider_not_supported"),
+        (_config("Ollama", "http://models.internal:11434"), "provider_not_supported"),
         (_config("Gemini", ""), "provider_not_supported"),
         # A native-only DashScope proxy has no OpenAI-compatible root to relay to.
         (_config("Tongyi-Qianwen", "https://dashscope-proxy.internal/api/v1"), "unsupported_base_url"),
@@ -270,14 +270,14 @@ def test_vision_address_matches_the_vision_driver(factory, api_base):
         # Self-hosted servers have no default address; their drivers refuse or cannot call one either.
         assert factory in _SELF_HOSTED and api_base == ""
         return
-    if factory == "ZHIPU-AI" and api_base:
-        # The driver ignores a stored address and always calls the public root; the gateway honours it, as for chat.
+    if factory in {"ZHIPU-AI", "Anthropic"} and api_base:
+        # These drivers ignore a stored address and always call the public root; the gateway honours it, as for chat.
         return
     driver = CvModel[factory](key="upstream-key", model_name="served-model", base_url=api_base)
 
-    # The driver calls chat.completions on this client, which is the path the gateway relays to.
     assert (target.base_url, target.model_name) == _driver_address(driver)
-    assert target.endpoint_url("chat") == f"{target.base_url}/chat/completions"
+    # The driver calls chat.completions on this client (Anthropic's: messages), which is the path the gateway relays to.
+    assert target.endpoint_url("chat") == f"{target.base_url}/{'v1/messages' if factory == 'Anthropic' else 'chat/completions'}"
 
 
 def test_vision_is_a_capability_of_the_chat_endpoint():
@@ -299,4 +299,4 @@ def test_chat_only_providers_do_not_relay_embeddings(factory):
 
 
 def test_providers_outside_the_rules_relay_nothing():
-    assert relay_types("Anthropic") == frozenset()
+    assert relay_types("Gemini") == frozenset()

@@ -62,6 +62,8 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
         "model_types": list(model.model_types),
         "servable_types": list(model.servable_types),
         "supports_vision": supports_vision(model),
+        # ``anthropic`` models are called on /v1/messages only; the rest speak the OpenAI protocol.
+        "protocol": catalog.dialect_of(model.provider) or "openai",
         "state": model.state,
         "reason": model.reason,
         "enabled": model.enabled,

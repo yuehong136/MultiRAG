@@ -24,14 +24,15 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, errors, rerank
+from api.model_gateway import anthropic, anthropic_stream, errors, rerank
 from api.model_gateway.anthropic import Translation
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import Limiter, Subject
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
-from api.model_gateway.usage import SSEUsageTap, usage_from_payload
+from api.model_gateway.usage import AnthropicUsageTap, SSEUsageTap, anthropic_usage_from_payload, usage_from_payload
 from common.app_config import ModelGatewayConfig
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,10 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def _sse_error(error: GatewayError) -> bytes:
+def _sse_error(error: GatewayError, *, native: bool = False) -> bytes:
+    """A failure after the status line went out, as the last event of the stream the caller is reading."""
+    if native:
+        return anthropic_stream.sse(anthropic.gateway_error_body(error))
     return b"data: " + json.dumps(error.body()).encode("utf-8") + b"\n\n"
 
 
@@ -84,7 +88,8 @@ def _upstream_error_code(raw: bytes) -> str | None:
         error = json.loads(raw).get("error")
     except (ValueError, UnicodeDecodeError, AttributeError):
         return None
-    code = error.get("code") if isinstance(error, dict) else None
+    # Anthropic's errors have a type and no code.
+    code = (error.get("code") or error.get("type")) if isinstance(error, dict) else None
     return str(code)[:64] if isinstance(code, (str, int)) and not isinstance(code, bool) else None
 
 
@@ -152,6 +157,11 @@ class Relay:
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
+            if not messages_api and model_type == "chat":
+                # An Anthropic-protocol model takes Messages requests only; nothing here turns a chat completion into one.
+                deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
+                if not deployments:
+                    raise errors.invalid_request(f"The model '{model_name}' speaks the Anthropic protocol. Call it on /v1/messages.", param="model", code="model_endpoint_mismatch")
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
@@ -161,14 +171,17 @@ class Relay:
                 self._admitted[request_id] = [key_subject]
             translation: Translation | None = None
             if messages_api:
-                try:
-                    translation = await anthropic.translate_request(payload)
-                except ValueError as error:
-                    raise errors.invalid_request(str(error), code="invalid_messages_request") from None
-                payload = translation.body
-                if entry.end_user is None and isinstance(payload.get("user"), str) and payload["user"]:
+                metadata = payload.get("metadata")
+                user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
+                if entry.end_user is None and isinstance(user_id, str) and user_id:
                     # Anthropic names the end user in ``metadata.user_id``.
-                    entry.end_user = payload["user"][:_MAX_END_USER_LENGTH]
+                    entry.end_user = user_id[:_MAX_END_USER_LENGTH]
+                if any(item.upstream.dialect != ANTHROPIC for item in deployments):
+                    # Only OpenAI-protocol deployments need the request as a chat completion.
+                    try:
+                        translation = await anthropic.translate_request(payload)
+                    except ValueError as error:
+                        raise errors.invalid_request(str(error), code="invalid_messages_request") from None
             return await self._route(request, payload, deployments, entry, started, translation)
         except GatewayError as error:
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
@@ -216,7 +229,12 @@ class Relay:
         return payload
 
     async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, translation: Translation | None = None) -> Response:
-        """Try the deployments in the router's order until one answers or none may be tried."""
+        """Try the deployments in the router's order until one answers or none may be tried.
+
+        ``payload`` is the request as the caller sent it. ``translation`` is its
+        chat-completion form for OpenAI-protocol deployments of a Messages
+        request; an Anthropic-protocol deployment is sent ``payload`` itself.
+        """
         if self._cooldowns is not None and len(deployments) > 1:
             for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
                 self._router.rest(model_id)
@@ -241,8 +259,11 @@ class Relay:
                 self._admitted.setdefault(entry.id, []).append(subject)
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
+            dialect = resolved.upstream.dialect
+            # What this deployment's answer has to be turned back from, if anything.
+            translating = translation if dialect != ANTHROPIC else None
             try:
-                response, caller_asked_for_usage = await self._send(request, payload, resolved, entry)
+                response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry)
             except GatewayError as error:
                 status = STATUS_TIMEOUT if error.code == "upstream_timeout" else STATUS_UNREACHABLE
                 await self._failed(resolved, status, len(plan))
@@ -258,11 +279,11 @@ class Relay:
                     await response.aclose()
                     await self._release(entry.id, subject)
                     continue
-                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translation, resolved.upstream.dialect)
+                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translating, dialect)
             self._router.succeeded(resolved.model_id)
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
             # The Messages format reports usage in its last events, so the usage chunk is always needed.
-            return await self._deliver(response, caller_asked_for_usage or translation is not None, entry, started, deadline, translation, resolved.upstream.dialect)
+            return await self._deliver(response, caller_asked_for_usage or translating is not None, entry, started, deadline, translating, dialect)
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
@@ -287,7 +308,8 @@ class Relay:
         body = dict(payload)
         body["model"] = upstream.model_name
         caller_asked_for_usage = True
-        if resolved.model_type == "chat" and entry.stream:
+        native = upstream.dialect == ANTHROPIC
+        if resolved.model_type == "chat" and entry.stream and not native:
             options = body.get("stream_options")
             options = dict(options) if isinstance(options, dict) else {}
             caller_asked_for_usage = options.get("include_usage") is True
@@ -297,9 +319,12 @@ class Relay:
             body = rerank.to_upstream(upstream.dialect, body)
         # Compression would make the relayed bytes depend on content-encoding handling.
         headers = {"content-type": "application/json", "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
-        authorization = upstream.authorization()
-        if authorization:
-            headers["authorization"] = authorization
+        headers.update(upstream.credential_headers())
+        if native:
+            # The caller's protocol version and beta features decide what the request body may contain.
+            headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
+            if "anthropic-beta" in request.headers:
+                headers["anthropic-beta"] = request.headers["anthropic-beta"]
         upstream_request = self._client.build_request("POST", upstream.endpoint_url(resolved.model_type), content=_encode_body(body), headers=headers)
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
@@ -314,8 +339,9 @@ class Relay:
     ) -> Response:
         content_type = response.headers.get("content-type", "application/json")
         if "text/event-stream" in content_type:
-            tap = SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
-            events = self._stream(response, tap, entry, started, deadline)
+            native = dialect == ANTHROPIC
+            tap = AnthropicUsageTap() if native else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
+            events = self._stream(response, tap, entry, started, deadline, native=native)
             return StreamingResponse(
                 translation.stream(events) if translation is not None else events,
                 status_code=response.status_code,
@@ -332,7 +358,7 @@ class Relay:
         finally:
             await response.aclose()
         try:
-            entry.usage = usage_from_payload(json.loads(raw))
+            entry.usage = anthropic_usage_from_payload(json.loads(raw)) if dialect == ANTHROPIC else usage_from_payload(json.loads(raw))
         except (ValueError, UnicodeDecodeError):
             pass
         body = bytes(raw)
@@ -379,7 +405,7 @@ class Relay:
             return Response(content=anthropic.upstream_error_body(status, bytes(raw), entry.id), status_code=status, media_type="application/json", headers=headers)
         return Response(content=bytes(raw), status_code=status, media_type=content_type, headers=headers)
 
-    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float) -> AsyncIterator[bytes]:
+    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, native: bool = False) -> AsyncIterator[bytes]:
         # The status line is already sent, so failures are reported as a final
         # SSE error event. "client_closed" stands until the stream ends itself.
         outcome = "client_closed"
@@ -387,7 +413,7 @@ class Relay:
             async for chunk in response.aiter_raw():
                 if time.monotonic() > deadline:
                     outcome = "upstream_timeout"
-                    yield _sse_error(errors.upstream_timeout())
+                    yield _sse_error(errors.upstream_timeout(), native=native)
                     break
                 forwarded = tap.feed(chunk)
                 if forwarded:
@@ -406,10 +432,10 @@ class Relay:
                 outcome = "completed"
         except httpx.TimeoutException:
             outcome = "upstream_timeout"
-            yield _sse_error(errors.upstream_timeout())
+            yield _sse_error(errors.upstream_timeout(), native=native)
         except httpx.HTTPError:
             outcome = "upstream_stream_error"
-            yield _sse_error(errors.upstream_unreachable())
+            yield _sse_error(errors.upstream_unreachable(), native=native)
         finally:
             # A caller that hangs up right after the terminator received everything.
             if outcome == "client_closed" and tap.finished:
