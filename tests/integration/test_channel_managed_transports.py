@@ -32,7 +32,7 @@ from api.channels.state_store import RedisChannelStateStore
 from api.channels.telegram.channel import TelegramChannel
 from api.channels.wecom.channel import WeComChannel
 from api.channels.worker import ChannelWorker
-from api.db.db_models import ChannelSecret, ChatChannel
+from api.db.db_models import ChannelBinding, ChannelSecret, ChatChannel
 from tests.support.channel_provider_http import channel_provider_http
 from tests.support.database import scratch_database
 
@@ -102,6 +102,76 @@ def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dic
                 assert value not in secret.ciphertext
 
 
+def test_channel_status_writes_and_active_runtime_are_scoped(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    base = "/chat-channels"
+    payload = {
+        "name": "status-test",
+        "channel": "line",
+        "config": {"credential": {"channel_id": "status-test"}},
+        "binding": {"target_type": "multirag.dialog", "target_id": env["dialogs"]["owner"], "enabled": False},
+        "status": 0,
+    }
+    headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    rejected_create = requests.post(env["base"] + "/api/v1" + base, headers=headers, json={**payload, "status": 1}, timeout=10)
+    assert rejected_create.status_code == 422
+    created = request(env, "POST", base, body=payload)["data"]
+    channel, binding = created["id"], created["binding"]["id"]
+    route = f"{base}/{channel}"
+    schema = requests.get(env["base"] + "/openapi.json", timeout=10).json()["components"]["schemas"]
+    assert "status" not in schema["ChannelUpdateRequest"]["properties"]
+
+    def stored() -> tuple[int, bool, int]:
+        with Session(env["engine"]) as db:
+            row = db.get(ChatChannel, channel)
+            target = db.get(ChannelBinding, binding)
+            assert row is not None and target is not None and type(row.status) is int
+            assert row.generation == target.generation
+            return row.status, target.enabled, row.generation
+
+    def active_ids() -> set[str]:
+        from api.channel_control.repository import SqlAlchemyChannelRepository
+
+        async def list_active() -> set[str]:
+            from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+            engine = create_async_engine(env["engine"].url)
+            try:
+                async with async_sessionmaker(engine)() as db:
+                    rows = await SqlAlchemyChannelRepository(db).list_runtime_bindings()
+                    return {row.id for row, _, _ in rows}
+            finally:
+                await engine.dispose()
+
+        return asyncio.run(list_active())
+
+    assert type(created["status"]) is int and stored() == (0, False, 1)
+    assert channel not in active_ids()
+    assert request(env, "POST", route + "/enable")["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+    assert stored() == (0, False, 1)
+
+    rejected_patch = requests.patch(env["base"] + "/api/v1" + route, headers=headers, json={"status": 1, "name": "must not persist"}, timeout=10)
+    assert rejected_patch.status_code == 422 and stored() == (0, False, 1)
+    assert request(env, "GET", route)["data"]["name"] == payload["name"]
+    assert channel not in {item["id"] for item in request(env, "GET", base, actor="other")["data"]["items"]}
+    for method, action in [("POST", "/enable"), ("POST", "/disable"), ("DELETE", "")]:
+        assert request(env, method, route + action, actor="other")["retcode"] != 0
+    assert stored() == (0, False, 1)
+
+    updated = request(env, "PATCH", route, body={"name": "ready", "config": {"credential": {"channel_secret": "fake-secret", "access_token": "fake-access"}}})["data"]
+    assert updated["name"] == "ready" and updated["status"] == 0
+    before_enable = stored()[2]
+    assert request(env, "POST", route + "/enable")["data"]["status"] == 1
+    assert stored() == (1, True, before_enable + 1) and channel in active_ids()
+    assert request(env, "GET", route)["data"]["status"] == 1
+    assert request(env, "POST", route + "/disable")["data"]["status"] == 0
+    assert stored() == (0, False, before_enable + 2) and channel not in active_ids()
+    assert request(env, "DELETE", route)["data"] is True
+    with Session(env["engine"]) as db:
+        assert db.get(ChatChannel, channel) is None and db.get(ChannelBinding, binding) is None
+        assert db.scalar(select(ChannelSecret.id).where(ChannelSecret.channel_id == channel)) is None
+
+
 def test_line_callback_auth_scope_generation_and_bounded_queue(channel_http: dict[str, Any]) -> None:
     env = channel_http
     created = create(env, "line", {"channel_id": "line-test", "channel_secret": "line-secret", "access_token": "line-access"}, enabled=True)
@@ -141,7 +211,7 @@ def test_line_callback_auth_scope_generation_and_bounded_queue(channel_http: dic
         assert requests.get(endpoint, headers=runtime_headers(env, binding, next_generation), timeout=10).json() == {"items": []}
         assert requests.post(public, data=body, headers={"x-line-signature": signature}, timeout=10).status_code == 200
         assert redis.llen(next_key) == 1
-        disabled = request(env, "PATCH", f"/chat-channels/{created['id']}", body={"status": 0})
+        disabled = request(env, "POST", f"/chat-channels/{created['id']}/disable")
         assert disabled["retcode"] == 0
         assert requests.post(public, data=body, headers={"x-line-signature": signature}, timeout=10).status_code == 404
 

@@ -234,6 +234,7 @@ import-linter 表达不了「不许第三方 SDK」，所以补一个子进程�
 | CHN-X22 | EIM-I8 已链接活跃身份兜底对账：复用同一 Feishu provider runtime 的低优先级 uncached probe，以 durable account checkpoint/keyset/target proof 收敛漏事件并提供管理员脱敏状态 | ✅ | EIM-I8、CHN-X21；default-disabled 本地代码已完成，不枚举通讯录全员、不刷新 `last_seen_at`、无公开 admin route/rollout；风险感知 local fast path deferred，因此 EIM-I8 仍为 `🔵` |
 | CHN-X23 | Channel event + Contact V3 + final I3 绑定通用 `VerifiedProviderIdentity`，P3 按 A4 format-3 resource policy 条件签发严格四字段 claim；of_mcp leave 以 Provider-neutral resolver 取得当前 OA actor | ✅ | EIM-P4/EIM-L3、CHN-X7、CHN-X18；`sub` 保持 platform user，prompt/form/tool args 不可注入；飞书 `user_id` 按已确认契约逐字作为 Ecology userid；write 工具仍硬关闭；A1 v2 双仓语料，默认 disabled、未 rollout |
 | CHN-X24 | 为 EIM-L4 的本地企业身份纵切渲染严格 v2 结构化终态卡：飞书原生表单提交后，以标题、说明和有界字段行整卡替换原消息 | ✅ | EIM-L4、CHN-X20、CHN-X23；仅 completed 可携带 1..8 个唯一 `label/value` 字段，无回调控件；v1 文本 envelope 只作向后兼容；fake Ecology 是显式 developer fixture，真实 P3/Provider identity 与 U14/U15 Host 不降级 |
+| CHN-X25 | 渠道配置写入收窄：创建兼容显式 `status: 0`，配置 PATCH 拒绝顶层状态写入；启停使用专用端点 | ✅ 本机验收 | 原表及运行时整数状态过滤，绑定和凭据就绪门禁；见 [CONTRACT §2](CONTRACT.md#2-写请求形状) |
 
 > **CHN-X24 / EIM-L4 完成边界（2026-08-25，代码/契约 `✅`，待本机飞书 live）**：
 > of_mcp 增加显式 `ofmcp-ecology-mock` developer executable，保留真实适配器使用的 RSA-encrypted
@@ -426,6 +427,7 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 
 | CHN ID（后端） | 状态 | CHN ID（前端） | 状态 | web 路线图 ID | 部署顺序 | 兼容窗口 / 备注 |
 |---|:---:|---|:---:|---|---|---|
+| CHN-X25 | ✅ 本机验收 | CHN-X25 | 现有载荷 | ARCH-6 | 无依赖 | 当前及固定消费者版本均以 `status: 0` 创建，PATCH 不发送顶层状态，独立端点启停。直接使用旧顶层写入的调用改用专用启停端点。 |
 | CHN-P15 | ✅ 本机验收 | CHN-P15 | ✅ W 本机验收 | ARCH-6 | 后端先 | manifest/form v1 加法，当前客户端通用渲染；先部署新 API，再重启认识新增 registry 的 supervisor/worker。无生产 rollout |
 | CHN-U1 | ✅ | CHN-U2 | ✅ | ARCH-6 | 后端先 | 前端可先落地（无 `error_code` 时回落到今天的通用文案），后端补齐后自动变准 |
 | — | — | CHN-U3 | ✅ | ARCH-6 | 无依赖 | 服务端从今天起就只发 6 个状态，前端删幽灵条目不需要等后端 |
@@ -932,6 +934,7 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 
 | 日期 | 变更 | 提交 | 记录人 |
 |---|---|---|---|
+| 2026-12-01 | **CHN-X25**。收窄顶层状态写入，并通过独立 PostgreSQL 读回复核创建默认停用、旧状态整数值、跨租户启停拒绝、缺凭据拒绝、专用启停和级联删除。校验 OpenAPI、拒绝写入的 SQL 零副作用与运行时过滤。 | 本次提交（未部署） | Codex |
 | 2026-08-30 | **CHN-O16 / EIM-O5 完成 `✅`。** 真实飞书 p2p 固定提示产生七字段原生表单，等待输入期间由受控 runner 重启 API/supervisor，提交后同一交互出现 strict terminal v2 预览卡；callback、resume、terminal delivery 各一次，无 `safe_error`，跨仓 trace/A6 ledger 对账且 create/draft/submit/`doCreateRequest` 全零。验收先发现 terminal delivery loop 在 Stage A→B 的瞬时 HTTP 503 后永久退出，`a5464413` 改为沿既有 0.5 秒 bounded poll 重试并以精确生产错误码回归。证据目录 `/Users/xldu/.local/share/multirag/secure-leave-e2e/evidence/eim-o5-20260830T060041Z-1847e961` 独立校验为 5 文件、16/16 checks；MR verify **2998 passed**、integration **227 passed**、smoke PASS、MCP compatibility **22/22**，of_mcp verify **1010 passed / 2 skipped**、contract 零漂移。同步回调当前只回 toast，终态卡到达前原表单仍短暂可点击；行锁消费 nonce/state 与 receipt/resume 唯一约束确保二次点击不产生第二个逻辑预览，立即 processing 卡及更新排序另立 UX 切片 | MultiRAG `a546441368ba08862441119cdb7fd5be3fe620ac`；of_mcp `d81c209431ed1054817bf605239481a36fbd44cb` | Codex |
 | 2026-08-25 | **CHN-U19 / EIM-U16 完成 native-form resume 的 live Provider 身份重建。** 首次真实表单提交 durable callback 已 `claimed`，但 resume 在第二次 MCP 调用前因 Principal 缺少 P4 `provider_identity` 以 `INTERACTION_REAUTHORIZATION_DENIED` 失败。现在只从 active ExternalIdentity、当前 revision presentation、generation-matched enabled binding、healthy exact Provider Account 与当前 Channel link 重建；任何缺失、歧义、停用或 tenant/provider/account 漂移仍 fail closed，卡片字段、旧 token/claim 和模型参数均不参与。**验证**：runtime/worker/presentation 定向 **61 passed**；真实数据库 authority query 唯一解析；`make verify` **2850 passed**；`REQUIRE_SERVICES=1 make integration` **227 passed**。修复后同一真实飞书测试：callback `claimed` attempt 1、resume `succeeded` attempt 1、interaction `completed` 且结果已持久化、terminal presentation `delivered`，全部 safe error 为空；结果卡显示模拟 OA 时长与余额，执行边界仍为 preview/prepare，未创建草稿、未提交审批 | 本次提交 | Codex |
 | 2026-08-25 | **CHN-U18 修复 native-form consumer 能力漂移。** 本机 EIM-L4 live 已证明模型选中 `leave_preview_leave_form`、P3/of_mcp/fake Ecology 均 200，interaction 为 `awaiting_input` 且 presentation 为 `form/pending`，但 supervisor worker 因不持有 API-only payload key 而把 producer gate 判为关闭，向用户显示通用失败且不轮询 delivery。现在 API preflight 加法广告无密钥 `interaction_delivery=true`，worker 只按 generation-scoped 握手装配 Feishu presenter；旧响应/失败 preflight false，advertised 但 transport 不完整则 fail closed。发布顺序恢复为新 API disabled → 新 worker consumer → producer enabled。**验证**：能力 API/runtime parser/managed composition 定向 **57 passed**；首次全门禁 **2847 passed**。重启新 API 与既有 supervisor 后，真实飞书 form 成功投递并收件，随后由 CHN-U19 完成提交恢复和终态卡投递 | 本次提交 | Codex |

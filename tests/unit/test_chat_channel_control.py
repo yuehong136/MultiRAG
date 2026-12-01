@@ -245,7 +245,7 @@ class FakeSecretStore:
         return {}
 
 
-def _create_request(*, chat_id: str | None = None, status: int = 0, app_id: str = "cli_unit") -> ChannelCreateRequest:
+def _create_request(*, chat_id: str | None = None, app_id: str = "cli_unit") -> ChannelCreateRequest:
     return ChannelCreateRequest.model_validate(
         {
             "name": "Leadership demo",
@@ -257,7 +257,7 @@ def _create_request(*, chat_id: str | None = None, status: int = 0, app_id: str 
                 }
             },
             "chat_id": chat_id,
-            "status": status,
+            "status": 0,
         }
     )
 

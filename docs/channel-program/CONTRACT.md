@@ -1,6 +1,6 @@
 # Channel 前后端契约
 
-> **契约版本**：`channel-api/v1` · **最后变更**：2026-11-09 · **变更提交**：见文末变更日志
+> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-01 · **变更提交**：见文末变更日志
 >
 > 本文件是 channel 前后端接口的**唯一真源**。前端仓不得保存第二份契约描述。
 > 契约变更 = 改本文件 + 在本文件末尾的变更日志追加一行
@@ -374,6 +374,10 @@ path、公开管理员面与 rollout deferred，所以 EIM-I8 继续 `🔵`。
 
 同形，但**不带 `channel`**（`:40` 断言 `'channel' in payload.connection === false`），
 且 `binding.enabled` 透传当前值。
+创建请求的顶层 `status` 可省略，显式提供时仅接受 `0`。PATCH 仅从绑定配置更新绑定，
+并拒绝顶层 `status`。单独开启或停用渠道时，调用 `POST /{id}/enable` 或 `POST /{id}/disable`。
+启用需要有效的执行目标与完整的凭据，连接自检继续由 `POST /{id}/verify` 单独提供。
+
 
 ### 2.3 凭据写入语义（**铁律，不可回退**）
 
@@ -601,6 +605,7 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 
 | 日期 | 版本 | 变更 | 提交 |
 |---|---|---|---|
+| 2026-12-01 | v1 | CHN-X25：公开配置 PATCH 拒绝顶层 `status`，创建兼容 Web 的显式 `0`。当前 Web 创建、编辑和启停载荷均符合这一形状。直接调用方从顶层状态写入切到专用启停端点。 | 本次提交（未部署） |
 | 2026-08-25 | v1（private interaction result opt-in 扩展，不 bump public wire） | EIM-L4 / CHN-X24：completed opt-in envelope producer 从严格四键 v1 升为严格六键 v2，新增有界 title 和最多 8 个唯一 label/value 字段；Host 保留精确 v1 只读兼容，畸形/额外/raw 结果仍 generic。飞书 v2 结果用无控件 Card JSON 2.0 绿色字段卡整卡替换。of_mcp 同批提供显式、write-disabled 的 Ecology contract simulator，仅供本地真实 P3/U14/U15 飞书纵切，不是 authority 或 rollout。源码门禁 of_mcp **607 passed / 2 skipped**；MR focused **109 passed**、verify **2846 passed**、MCP compatibility **22/22**；live 证据待重新发布后补记 | 本次双仓提交（未部署） |
 | 2026-08-24 | v1（仅进程内 composition，不 bump） | 完成 EIM-I8 / CHN-X22 default-disabled durable reconciliation slice，并以 `4a266c46` 收口恢复与节流：本地 linked/active/近期活跃候选、durable account checkpoint/target、锁后 DB clock、事务外 uncached probe；前台 credential 仍只接受 HEALTHY，reconciliation 专用 seam 仅允许 HEALTHY/DEGRADED；claim 在 provider I/O 前写入 DB-clock per-account probe reservation（默认 1s），跨副本不会只依赖进程内 limiter。二次 `NOT_FOUND`、退避、health/circuit 均只单调推进。admin snapshot 的 repr-hidden stable opaque `account_ref` 是 domain-separated SHA-256 对 tenant ID + 随机 provider account ID 取 128-bit 截断的诊断引用，不是 authority，且不返回 raw checkpoint/account ID、provider tenant/natural key/employee ID。无 Channel public/private wire 或 capability 变化，无 public admin route/rollout；CHN-X22 本地代码 `✅`，EIM-I8 因 fast path/admin/rollout deferred 仍 `🔵`。洁净树 `make verify` **2817 passed**；现有服务 integration **226 passed / 1 个既有 MinIO `SignatureDoesNotMatch`**，隔离匹配凭据 MinIO 全量 **227 passed**；MCP compatibility **22/22**；I8 初始安全 diff scan 覆盖 **15/15** production/migration surfaces、**0 findings**，恢复节流 follow-up 独立终审无 P0/P1；`uv lock --check`、diff-check 全绿 | MultiRAG `d02261a6` + `4a266c46`（未部署） |
 | 2026-08-24 | v1（private interaction 行为兼容，不 bump） | EIM-L2 / CHN-X20 modern correction：MCP `2026-07-28` 的首次 `end<=start` 从 initial request id/state 切换到独立 correction id/state；连续无效可重复返回该 correction form，Host 每个持久化 revision 使用 fresh one-time response nonce；legacy 仍 terminal failed。未改变 callback/ACK/delivery wire、七字段/p2p/preview-only 边界，invalid 路径 OA 零调用。of_mcp `f9bda8d` verify **584 passed / 2 skipped**、security scan **0 findings** | of_mcp `f9bda8d`（未部署） |
