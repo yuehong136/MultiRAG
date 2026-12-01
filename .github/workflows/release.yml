@@ -1,0 +1,45 @@
+name: Go CLI release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - nightly
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - name: Prepare release metadata
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF#refs/tags/}
+          case "$tag" in
+            nightly) prerelease=true ;;
+            *)
+              if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+                echo "::error::Unsupported release tag: $tag"
+                exit 1
+              fi
+              prerelease=false
+              if [[ "$tag" == *-* ]]; then
+                prerelease=true
+              fi
+              ;;
+          esac
+          {
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
