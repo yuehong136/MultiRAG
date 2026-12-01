@@ -48,7 +48,7 @@ func (f *FishAudioModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 			name = strings.TrimSpace(item.ID)
 		}
 		if name == "" {
-			return nil, fmt.Errorf("fishaudio: model has no title or ID")
+			continue
 		}
 		names = append(names, name)
 	}
