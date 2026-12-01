@@ -16,15 +16,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, text, update
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.joint_services.tenant_model_service import get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type
-from api.db.model_contract import ConnectionCandidate, ModelRegistration, parse_model_id
+from api.db.model_contract import MODEL_TYPE_BITS, ConnectionCandidate, ModelRegistration, parse_model_id
 from api.db.services import provider_verification
 from common import resources, settings
+from common.constants import ActiveStatusEnum
 from tests.support.provider_instances import REAL_VERIFY_MODEL, tenant
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
@@ -454,6 +455,19 @@ def test_batch_instance_model_types_drive_inventory_defaults_and_inference(http:
     declared = client.get(catalog).json()["data"]["items"]
     assert client.get(path + "?supported=true").json()["data"]["items"] == declared
     assert client.post(catalog + "/discovery", json={}).json()["data"]["items"][0]["model_types"] == ["chat", "image2text"]
+    with pytest.raises((DataError, IntegrityError)) as rejected, engine.begin() as conn:
+        conn.execute(text("UPDATE usr_ai.t_ai_tenant_models SET status = 'unsupported' WHERE id = :id"), {"id": catalog_id})
+    assert rejected.value.orig.sqlstate in {"22001", "23514"}
+    with engine.connect() as reader:
+        stored = reader.execute(
+            text("SELECT id, model_type, status FROM usr_ai.t_ai_tenant_models WHERE instance_id = :instance_id"),
+            {"instance_id": inventory["catalog-chat"]["instance_id"]},
+        ).all()
+        mask = MODEL_TYPE_BITS["chat"] | MODEL_TYPE_BITS["embedding"]
+        assert {model_id: (bits, status) for model_id, bits, status in stored} == {
+            catalog_id: (mask, ActiveStatusEnum.ACTIVE.value),
+            custom_id: (mask, ActiveStatusEnum.INACTIVE.value),
+        }
     with Session(engine) as db:
         row = db.get(TenantModel, custom_id)
         assert row.model_types == ["chat", "embedding"] and row.status == "inactive" and row.used_tokens == 13
