@@ -13,7 +13,7 @@ func (b *BaichuanModel) Embed(name *string, texts []string, api *APIConfig, conf
 	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (b *BaichuanModel) ListModels(api *APIConfig) ([]string, error) {
+func (b *BaichuanModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("baichuan: model discovery is unsupported")
 }
 

@@ -64,6 +64,7 @@ type TenantInfo struct {
 	TTSID     *string `gorm:"column:tts_id" json:"tts_id,omitempty"`
 	ParserIDs string  `gorm:"column:parser_ids" json:"parser_ids"`
 	Role      string  `gorm:"column:role" json:"role"`
+	OCRID     *string `json:"ocr_id,omitempty"`
 }
 
 // GetInfoByUserID get tenant information for the owner tenant of a user
@@ -71,7 +72,7 @@ func (dao *TenantDAO) GetInfoByUserID(userID string) ([]*TenantInfo, error) {
 	var results []*TenantInfo
 
 	err := DB.Model(&entity.Tenant{}).
-		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.rerank_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_tenants.tts_id, t_ai_tenants.parser_ids, t_ai_user_tenants.role").
+		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.rerank_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_tenants.tts_id, t_ai_tenants.ocr_id, t_ai_tenants.parser_ids, t_ai_user_tenants.role").
 		Joins("INNER JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_tenants.id").
 		Where("t_ai_user_tenants.user_id = ? AND t_ai_user_tenants.status = ? AND t_ai_user_tenants.role = ? AND t_ai_tenants.status = ?", userID, "1", "owner", "1").
 		Scan(&results).Error

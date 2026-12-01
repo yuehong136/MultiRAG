@@ -118,8 +118,8 @@ func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, confi
 	return embeddingData(vectors), nil
 }
 
-func (b *BuiltinModel) ListModels(_ *APIConfig) ([]string, error) {
-	return []string{b.model}, nil
+func (b *BuiltinModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+	return ParseListModel(api, b.Name(), []string{b.model}, nil)
 }
 
 func (b *BuiltinModel) CheckConnection(api *APIConfig) error {

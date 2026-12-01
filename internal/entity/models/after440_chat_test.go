@@ -103,7 +103,7 @@ func TestAfter440StrictDiscovery(t *testing.T) {
 				}))
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
-				names, err := d.ListModels(&APIConfig{APIKey: stringPtr("key")})
+				names, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key")}))
 				if valid != (err == nil) || valid && names == nil || err != nil && strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(names, err)
 				}
@@ -117,7 +117,7 @@ func TestAfter440StrictDiscovery(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
-				if _, err := d.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil {
+				if _, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil {
 					t.Fatal("invalid list accepted")
 				}
 			})

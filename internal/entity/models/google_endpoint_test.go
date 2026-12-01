@@ -74,7 +74,7 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(vectors, []EmbeddingData{{Index: 0, Embedding: []float64{0, 1}}, {Index: 1, Embedding: []float64{2, 0}}}) {
 				t.Fatal("custom embedding", vectors, err)
 			}
-			names, err := driver.ListModels(api)
+			names, err := discoveredModelNames(driver.ListModels(api))
 			if err != nil || !reflect.DeepEqual(names, []string{"models/gemini-test"}) {
 				t.Fatal("custom discovery", names, err)
 			}

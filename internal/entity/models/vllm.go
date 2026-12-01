@@ -182,7 +182,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 	}
 	return io.ErrUnexpectedEOF
 }
-func (v *VLLMModel) ListModels(config *APIConfig) ([]string, error) {
+func (v *VLLMModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	config, cancel := modelCallConfig(config)
 	defer cancel()
 	resp, err := v.request(http.MethodGet, v.URLSuffix.Models, config, nil)
@@ -212,7 +212,7 @@ func (v *VLLMModel) ListModels(config *APIConfig) ([]string, error) {
 		}
 		names = append(names, item.ID)
 	}
-	return names, nil
+	return ParseListModel(config, v.Name(), names, nil)
 }
 func (v *VLLMModel) CheckConnection(config *APIConfig) error {
 	names, err := v.ListModels(config)

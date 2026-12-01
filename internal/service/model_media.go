@@ -31,7 +31,12 @@ func (m *ModelProviderService) mediaModel(provider, instance, name, user string,
 		cancel()
 		return nil, nil, nil, common.CodeServerError, err
 	}
-	driver, resolved, code, err := m.userInferenceModel(provider, instance, name, user, typ, &models.APIConfig{Context: ctx, ModelID: modelIDFromConfig(api)})
+	selection := models.APIConfig{Context: ctx}
+	if api != nil {
+		selection.ModelID = api.ModelID
+		selection.RegisteredModelID = api.RegisteredModelID
+	}
+	driver, resolved, code, err := m.userInferenceModel(provider, instance, name, user, typ, &selection)
 	if err != nil {
 		cancel()
 		return nil, nil, nil, code, err

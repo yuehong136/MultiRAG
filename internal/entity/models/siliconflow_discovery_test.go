@@ -37,7 +37,7 @@ func TestSiliconFlowDiscoveryIdentityAndFailuresHTTP(t *testing.T) {
 			}))
 			driver := NewSiliconFlowModel(map[string]string{"default": server.URL + "/instance"}, URLSuffix{Models: "models"})
 			api := &APIConfig{APIKey: stringPtr("fixture")}
-			got, err := driver.ListModels(api)
+			got, err := discoveredModelNames(driver.ListModels(api))
 			if test.want == nil {
 				if err == nil || got != nil || strings.Contains(err.Error(), "private provider message") {
 					t.Fatalf("invalid discovery published %v, %v", got, err)
@@ -92,7 +92,7 @@ func TestSiliconFlowDiscoveryReadBoundAndClose(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: body}, nil
 			})
-			names, err := driver.ListModels(&APIConfig{APIKey: stringPtr("fixture"), Context: ctx})
+			names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("fixture"), Context: ctx}))
 			if !body.closed || body.read > int(MaxMediaBytes)+1 {
 				t.Fatalf("unclosed or unbounded discovery body: closed=%v, read=%d", body.closed, body.read)
 			}

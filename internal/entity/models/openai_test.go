@@ -138,7 +138,7 @@ func testHostedChatHTTP(t *testing.T, provider string, extra func(*testing.T, ma
 				t.Fatal(frames)
 			}
 			if strings.EqualFold(provider, "OpenAI") {
-				names, err := driver.ListModels(api)
+				names, err := discoveredModelNames(driver.ListModels(api))
 				if err != nil || !reflect.DeepEqual(names, []string{instance}) {
 					t.Fatal(names, err)
 				}
@@ -191,7 +191,7 @@ func testHostedChatFailures(t *testing.T, provider string, discovery bool) {
 			case "chat":
 				_, err = driver.ChatWithMessages("m", history, api, nil)
 			case "models":
-				_, err = driver.ListModels(api)
+				_, err = discoveredModelNames(driver.ListModels(api))
 			case "connection":
 				err = driver.CheckConnection(api)
 			case "stream":
@@ -262,7 +262,7 @@ func testHostedCancellation(t *testing.T, provider string, discovery bool) {
 				case "cancel chat":
 					_, err = driver.ChatWithMessages("m", history, api, nil)
 				case "cancel models":
-					_, err = driver.ListModels(api)
+					_, err = discoveredModelNames(driver.ListModels(api))
 				case "cancel connection":
 					err = driver.CheckConnection(api)
 				}

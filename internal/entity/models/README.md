@@ -129,21 +129,16 @@ API. Shared unsupported embedding, rerank and balance methods return
 interfaces continue to describe actual implemented capabilities.
 
 Instance inventory (`GET /api/v1/providers/:provider_name/instances/:instance_name/models?supported=true`)
-returns one object per discovered ID, in provider order. Each row has `name`; the
-injected catalog supplies optional `max_tokens`, `dimension`, `model_types` and
-`thinking` metadata. Unknown fields are omitted, while declared `0`, empty type
-arrays and false thinking defaults are retained. Names and aliases are lookup
-keys only: remote IDs, including namespaces, are never rewritten. An empty
-inventory is `[]`; discovery failures publish no partial inventory.
+returns one object per discovered ID, in provider order. Rows include `name`,
+`max_tokens`, `max_dimension`, `dimensions`, `model_types` and `thinking`.
+Unknown metadata is null. Declared zero values, empty arrays and false thinking
+defaults are retained. Metadata lookup preserves the remote ID. Empty inventory
+is `[]`. Provider errors prevent publishing a partial inventory.
 
-The service's `ListSupportedModelsWithContext` carries request cancellation through
-SQL ownership checks and the request-local driver. Catalog lookup performs no
-provider call or model registration. Drivers keep their name-only inventory
-contract; centralized enrichment also covers shared/embedded drivers without a
-global catalog singleton. Unsupported discovery remains an error. The catalog's
-integer token limits used by inference and registration remain unchanged; JSON
-presence is tracked separately for inventory metadata. Google/Ollama keep their
-nested-empty response and multimodal/optional-thinking safeguards.
+The service's `ListSupportedModels` carries request cancellation through SQL
+ownership checks and the request-local driver. Drivers return `[]ListModelResponse`
+and resolve metadata through the injected request catalog. Catalog lookup performs
+no provider call or model registration. Unsupported discovery returns an error.
 
 SiliconFlow retains its existing `id@owned_by` inventory names. After an exact
 catalog miss, only this provider may use the ID before the final owner suffix for

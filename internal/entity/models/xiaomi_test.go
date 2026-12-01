@@ -336,7 +336,7 @@ func TestXiaomiRejectsRedirectAndUnsupportedCapabilities(t *testing.T) {
 	for _, run := range []func() error{
 		func() error { _, err := model.Embed(&name, []string{"q"}, api, nil); return err },
 		func() error { _, err := model.Rerank(&name, "q", []string{"d"}, api, nil); return err },
-		func() error { _, err := model.ListModels(api); return err },
+		func() error { _, err := discoveredModelNames(model.ListModels(api)); return err },
 		func() error { _, err := model.Balance(api); return err },
 		func() error { return model.CheckConnection(api) },
 	} {

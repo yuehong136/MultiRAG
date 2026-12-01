@@ -69,7 +69,7 @@ func TestOllamaChatDiscoveryAndStreaming(t *testing.T) {
 	if !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 		t.Fatal(frames)
 	}
-	if names, err := driver.ListModels(nil); err != nil || !reflect.DeepEqual(names, []string{"qwen3:latest"}) {
+	if names, err := discoveredModelNames(driver.ListModels(nil)); err != nil || !reflect.DeepEqual(names, []string{"qwen3:latest"}) {
 		t.Fatal(names, err)
 	}
 	if err := driver.CheckConnection(nil); err != nil {
@@ -101,7 +101,7 @@ func TestOllamaFailureContracts(t *testing.T) {
 		if err == nil || done {
 			t.Error("bad stream succeeded", err)
 		}
-		if _, err := driver.ListModels(nil); err == nil {
+		if _, err := discoveredModelNames(driver.ListModels(nil)); err == nil {
 			t.Error("bad models accepted")
 		}
 		server.Close()

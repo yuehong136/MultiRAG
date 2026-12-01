@@ -13,10 +13,10 @@ import (
 )
 
 type mediaIdentity struct {
-	ModelID      *int64 `json:"model_id"`
-	ProviderName string `json:"provider_name"`
-	InstanceName string `json:"instance_name"`
-	ModelName    string `json:"model_name"`
+	ModelID      modelSelectionID `json:"model_id"`
+	ProviderName string           `json:"provider_name"`
+	InstanceName string           `json:"instance_name"`
+	ModelName    string           `json:"model_name"`
 }
 type TranscribeAudioRequest struct {
 	mediaIdentity
@@ -101,7 +101,7 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := validateModelSelection(req.ModelID, req.ProviderName, req.InstanceName, req.ModelName); err != nil {
+	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
 		jsonError(c, common.CodeBadRequest, err.Error())
 		return
 	}
@@ -110,7 +110,7 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 		jsonError(c, common.CodeBadRequest, err.Error())
 		return
 	}
-	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID}
+	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	config := &models.ASRConfig{}
 	if req.ASRConfig != nil {
 		*config = *req.ASRConfig
@@ -159,11 +159,11 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := validateModelSelection(req.ModelID, req.ProviderName, req.InstanceName, req.ModelName); err != nil {
+	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
 		jsonError(c, common.CodeBadRequest, err.Error())
 		return
 	}
-	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID}
+	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	config := &models.TTSConfig{}
 	if req.TTSConfig != nil {
 		*config = *req.TTSConfig
@@ -205,7 +205,7 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := validateModelSelection(req.ModelID, req.ProviderName, req.InstanceName, req.ModelName); err != nil {
+	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
 		jsonError(c, common.CodeBadRequest, err.Error())
 		return
 	}
@@ -216,7 +216,7 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 	var data *models.OCRResponse
 	var code common.ErrorCode
 	var err error
-	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID}
+	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	config := &models.OCRConfig{Language: req.Language}
 	if req.URL != nil {
 		data, code, err = h.modelProviderService.OCRURL(req.ProviderName, req.InstanceName, req.ModelName, user, *req.URL, api, config)

@@ -59,7 +59,7 @@ func TestXinferenceEndpointAuthAndChat(t *testing.T) {
 				if err != nil || resp.Answer == nil || *resp.Answer != "answer" || resp.ReasoningContent == nil || *resp.ReasoningContent != "steps" {
 					t.Fatal(resp, err)
 				}
-				if names, err := driver.ListModels(api); err != nil || strings.Join(names, ",") != "served-chat" {
+				if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || strings.Join(names, ",") != "served-chat" {
 					t.Fatal(names, err)
 				}
 				if err := driver.CheckConnection(api); err != nil || urls["default"] != " "+srv.URL+suffix+" " {

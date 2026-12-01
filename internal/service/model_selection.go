@@ -167,7 +167,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 		return nil, err
 	}
 	result := make([]ModelItem, 0, 6)
-	for _, kind := range []string{"chat", "embedding", "rerank", "asr", "image2text", "tts"} {
+	for _, kind := range []string{"chat", "embedding", "rerank", "asr", "image2text", "tts", "ocr"} {
 		id := tenantDefaultBindingID(&tenant, entity.ModelType(kind))
 		responseKind := kind
 		if kind == "chat" {

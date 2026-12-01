@@ -146,7 +146,7 @@ func TestAI302NormalizedRequests(t *testing.T) {
 	if _, err := m.ShowTask(" job-1 ", api); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := m.ListModels(api); err != nil || result == nil || len(result) != 0 {
+	if result, err := discoveredModelNames(m.ListModels(api)); err != nil || result == nil || len(result) != 0 {
 		t.Fatal(result, err)
 	}
 	if calls.Load() != 10 || name != " model " || key != " key " || cfg.Stream != &no {
@@ -247,7 +247,7 @@ func TestAI302DenialsHaveNoHTTP(t *testing.T) {
 		t.Fatal("no messages")
 	}
 	for _, bad := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}} {
-		if _, err := m.ListModels(bad); err == nil {
+		if _, err := discoveredModelNames(m.ListModels(bad)); err == nil {
 			t.Fatal("inventory without credential")
 		}
 	}
@@ -257,7 +257,7 @@ func TestAI302DenialsHaveNoHTTP(t *testing.T) {
 			t.Fatal("blank endpoint", label)
 		}
 	}
-	if _, err := blank.ListModels(api); err == nil {
+	if _, err := discoveredModelNames(blank.ListModels(api)); err == nil {
 		t.Fatal("blank inventory endpoint")
 	}
 	if result, err := m.Embed(nil, nil, nil, nil); err != nil || result == nil {
@@ -273,7 +273,10 @@ func TestAI302DenialsHaveNoHTTP(t *testing.T) {
 
 func TestAI302CancellationAndFailure(t *testing.T) {
 	calls := ai302ContractCalls()
-	calls["models"] = func(m *AI302Model, _ *string, a *APIConfig) error { _, e := m.ListModels(a); return e }
+	calls["models"] = func(m *AI302Model, _ *string, a *APIConfig) error {
+		_, e := discoveredModelNames(m.ListModels(a))
+		return e
+	}
 	calls["task"] = func(m *AI302Model, _ *string, a *APIConfig) error { _, e := m.ShowTask("job-1", a); return e }
 	for label, call := range calls {
 		t.Run(label, func(t *testing.T) {

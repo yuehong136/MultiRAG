@@ -25,7 +25,7 @@ func (v *VoyageModel) Embed(name *string, texts []string, api *APIConfig, config
 func (v *VoyageModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
 	return rerankHTTP(v.httpClient, v.BaseURL, v.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{topField: "top_k", resultField: "data"})
 }
-func (v *VoyageModel) ListModels(api *APIConfig) ([]string, error) {
+func (v *VoyageModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("%w: Voyage AI discovery", ErrUnsupportedCapability)
 }
 func (v *VoyageModel) CheckConnection(api *APIConfig) error {

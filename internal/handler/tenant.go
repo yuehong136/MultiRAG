@@ -18,7 +18,6 @@ package handler
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -70,11 +69,11 @@ func (h *TenantHandler) GetModels(c *gin.Context) {
 
 // SetModelRequest is the payload used to select a tenant default model.
 type SetModelRequest struct {
-	ModelID       *int64 `json:"model_id"`
-	ModelProvider string `json:"model_provider"`
-	ModelInstance string `json:"model_instance"`
-	ModelName     string `json:"model_name"`
-	ModelType     string `json:"model_type" binding:"required"`
+	ModelID       modelSelectionID `json:"model_id"`
+	ModelProvider string           `json:"model_provider"`
+	ModelInstance string           `json:"model_instance"`
+	ModelName     string           `json:"model_name"`
+	ModelType     string           `json:"model_type" binding:"required"`
 }
 
 // SetModels updates one of the current tenant's default models.
@@ -96,18 +95,14 @@ func (h *TenantHandler) SetModels(c *gin.Context) {
 	}
 
 	var err error
-	if req.ModelID != nil {
-		if e := validateModelSelection(req.ModelID, req.ModelProvider, req.ModelInstance, req.ModelName); e != nil {
+	if req.ModelID.binding != nil {
+		if e := validateModelSelection(req.ModelID.binding, req.ModelProvider, req.ModelInstance, req.ModelName); e != nil {
 			jsonError(c, common.CodeBadRequest, e.Error())
 			return
 		}
-		err = h.tenantService.SetTenantDefaultModelByID(c.Request.Context(), user.ID, req.ModelType, *req.ModelID)
+		err = h.tenantService.SetTenantDefaultModelByID(c.Request.Context(), user.ID, req.ModelType, *req.ModelID.binding)
 	} else {
-		if strings.TrimSpace(req.ModelProvider) == "" || strings.TrimSpace(req.ModelInstance) == "" || strings.TrimSpace(req.ModelName) == "" {
-			jsonError(c, common.CodeBadRequest, "model selection required")
-			return
-		}
-		err = h.tenantService.SetTenantDefaultModels(user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType)
+		err = h.tenantService.SetTenantDefaultModels(user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType, req.ModelID.registered)
 	}
 	if err != nil {
 		jsonError(c, common.CodeDataError, "default model unavailable")

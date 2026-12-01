@@ -378,7 +378,7 @@ func (g *GoogleModel) Balance(apiConfig *APIConfig) (map[string]interface{}, err
 	return nil, errors.New("Google balance lookup is unsupported")
 }
 
-func (g *GoogleModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (g *GoogleModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	ctx, cancel := googleContext(apiConfig)
 	defer cancel()
 	client, err := g.client(ctx, apiConfig)
@@ -400,7 +400,7 @@ func (g *GoogleModel) ListModels(apiConfig *APIConfig) ([]string, error) {
 			}
 		}
 		if page.NextPageToken == "" {
-			return names, nil
+			return ParseListModel(apiConfig, g.Name(), names, nil)
 		}
 		if seen[page.NextPageToken] {
 			return nil, errors.New("Google returned a repeated model page token")

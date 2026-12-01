@@ -88,7 +88,7 @@ func TestAfterB7JieKouAIWire(t *testing.T) {
 	if err != nil || answer != "answer[DONE]" || reason != "reason" {
 		t.Fatal(answer, reason, err)
 	}
-	if names, err := m.ListModels(api); err != nil || names == nil || len(names) != 0 {
+	if names, err := discoveredModelNames(m.ListModels(api)); err != nil || names == nil || len(names) != 0 {
 		t.Fatal(names, err)
 	}
 	name := " model "
@@ -127,7 +127,7 @@ func TestAfterB7JieKouAIDenial(t *testing.T) {
 			_, e := m.Rerank(stringPtr("model"), "q", []string{"q"}, api, &RerankConfig{TopN: -1})
 			return e
 		},
-		func() error { _, e := m.ListModels(nil); return e },
+		func() error { _, e := discoveredModelNames(m.ListModels(nil)); return e },
 	}
 	for i, call := range cases {
 		if err := call(); err == nil {
@@ -157,7 +157,7 @@ func TestAfterB7JieKouAIRawFailures(t *testing.T) {
 				var err error
 				switch kind {
 				case "models":
-					_, err = m.ListModels(api)
+					_, err = discoveredModelNames(m.ListModels(api))
 				case "embed":
 					_, err = m.Embed(&name, texts, api, nil)
 				case "rerank":
@@ -216,7 +216,7 @@ func TestAfterB7JieKouAICancellation(t *testing.T) {
 			case "rerank":
 				_, err = m.Rerank(&name, "q", []string{"q"}, api, nil)
 			case "models":
-				_, err = m.ListModels(api)
+				_, err = discoveredModelNames(m.ListModels(api))
 			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("deadline lost", err)
@@ -315,7 +315,7 @@ func TestAfterB7JieKouAIHTTPFailures(t *testing.T) {
 			case "rerank":
 				_, err = m.Rerank(&name, "q", []string{"q"}, api, nil)
 			case "models":
-				_, err = m.ListModels(api)
+				_, err = discoveredModelNames(m.ListModels(api))
 			}
 			if err == nil || strings.Contains(err.Error(), "secret-provider-response") {
 				t.Fatal("HTTP failure lost/leaked", err)

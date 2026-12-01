@@ -227,7 +227,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			}
 			if index == 0 {
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr", "maxTokens": 0})
-				request := &AddCustomModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr", ModelTypes: []string{"asr"}, MaxTokens: 0}
+				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr", ModelTypes: []string{"asr"}, MaxTokens: 0}
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}

@@ -50,7 +50,7 @@ func TestVLLMModelChatAndDiscovery(t *testing.T) {
 	if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 		t.Fatalf("response = %#v, %v", response, err)
 	}
-	names, err := driver.ListModels(config)
+	names, err := discoveredModelNames(driver.ListModels(config))
 	if err != nil || !reflect.DeepEqual(names, []string{"doubao"}) {
 		t.Fatalf("models = %v, %v", names, err)
 	}
@@ -186,7 +186,7 @@ func TestVLLMDiscoveryErrors(t *testing.T) {
 	for _, payload := range []string{`not-json`, `{"error":{"message":"failure"}}`, `{"data":"invalid"}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) }))
 		driver := NewVLLMModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-		if _, err := driver.ListModels(nil); err == nil {
+		if _, err := discoveredModelNames(driver.ListModels(nil)); err == nil {
 			t.Errorf("accepted malformed discovery: %s", payload)
 		}
 		server.Close()

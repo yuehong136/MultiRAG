@@ -176,7 +176,7 @@ func TestAliyunListModelsUsesConfiguredEndpoint(t *testing.T) {
 	defer server.Close()
 	model := aliyunTestModel(server.URL)
 	key := "test-key"
-	models, err := model.ListModels(&APIConfig{APIKey: &key})
+	models, err := discoveredModelNames(model.ListModels(&APIConfig{APIKey: &key}))
 	if err != nil || len(models) != 1 || models[0] != "qwen-flash" {
 		t.Fatalf("ListModels() = %#v, %v", models, err)
 	}
@@ -206,7 +206,7 @@ func TestAliyunListModelsRejectsBusinessError(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			// Inventory failures must not publish partial models or echo a
 			// supplier response that can contain credentials.
-			if listed, err := model.ListModels(config); listed != nil || err == nil || err.Error() != test.want {
+			if listed, err := discoveredModelNames(model.ListModels(config)); listed != nil || err == nil || err.Error() != test.want {
 				t.Fatalf("ListModels() = %#v, %v", listed, err)
 			}
 			if err := model.CheckConnection(config); err == nil || err.Error() != test.want {

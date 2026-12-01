@@ -230,13 +230,13 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "owner")
-	if err != nil || !reflect.DeepEqual(rows, expected) {
+	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
-	*rows[0].MaxTokens = 1
-	rows[0].Thinking.DefaultValue = false
-	(*rows[0].ModelTypes)[0] = "changed"
+	*rows[0]["max_tokens"].(*int) = 1
+	rows[0]["thinking"].(*modelModule.ModelThinking).DefaultValue = false
+	rows[0]["model_types"].([]string)[0] = "changed"
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(func(c *gin.Context) {
@@ -285,7 +285,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal("SHOW MODEL failed mixed-case catalog alias")
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	fail.Store(true)
@@ -295,5 +295,18 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("success or failure changed SQL inventory/bindings")
 	}
-	j.Event("deepseek-consumer-contract", map[string]any{"models": models, "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "caseInsensitive": true, "unknownOmitted": true, "rawIDsAndOrderPreserved": true, "ownedByIgnored": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "identityBoundary": "controlled route middleware"})
+	j.Event("deepseek-consumer-contract", map[string]any{"models": models, "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "caseInsensitive": true, "unknownMetadataNull": true, "rawIDsAndOrderPreserved": true, "ownedByIgnored": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "identityBoundary": "controlled route middleware"})
+}
+
+func sameDiscoveryRows(t *testing.T, got []map[string]interface{}, want []modelModule.SupportedModel) bool {
+	t.Helper()
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []modelModule.SupportedModel
+	if err := json.Unmarshal(encoded, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(rows, want)
 }

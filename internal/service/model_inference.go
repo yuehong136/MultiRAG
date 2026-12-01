@@ -11,6 +11,22 @@ import (
 )
 
 func (m *ModelProviderService) userInferenceModel(provider, instance, name, user string, typ entity.ModelType, api *models.APIConfig) (models.ModelDriver, *models.APIConfig, common.ErrorCode, error) {
+	if api != nil && api.RegisteredModelID != "" {
+		if provider != "" || instance != "" || name != "" || api.ModelID != nil || !models.IsRegisteredModelID(api.RegisteredModelID) {
+			return nil, nil, common.CodeBadRequest, fmt.Errorf("select one valid registered model_id")
+		}
+		ctx := mediaContext(api)
+		tenantID, err := activeOwnedModelTenant(ctx, user)
+		if err != nil {
+			return nil, nil, common.CodeNotFound, err
+		}
+		driver, selected, resolved, err := m.getRegisteredModelConfigByID(ctx, tenantID, api.RegisteredModelID, typ)
+		if err != nil {
+			return nil, nil, common.CodeNotFound, err
+		}
+		resolved.ModelName = selected
+		return driver, resolved, common.CodeSuccess, nil
+	}
 	if api != nil && api.ModelID != nil {
 		if provider != "" || instance != "" || name != "" || *api.ModelID <= 0 {
 			return nil, nil, common.CodeBadRequest, fmt.Errorf("select a positive model_id or provider, instance and name exclusively")
@@ -109,13 +125,6 @@ func activeOwnedModelTenant(ctx context.Context, userID string) (string, error) 
 		return "", err
 	}
 	return owner.TenantID, nil
-}
-
-func modelIDFromConfig(api *models.APIConfig) *int64 {
-	if api == nil {
-		return nil
-	}
-	return api.ModelID
 }
 
 // ValidateUserInferenceSelection checks authorization and driver binding before

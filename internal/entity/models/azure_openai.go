@@ -114,7 +114,7 @@ func (a *AzureOpenAIModel) Embed(name *string, texts []string, api *APIConfig, c
 	return embedHTTPWithConfig(a.httpClient, driver.BaseURL, driver.URLSuffix.Embedding, name, texts, local, config, embeddingHTTPOptions{authHeader: "api-key", omitModel: true})
 }
 
-func (a *AzureOpenAIModel) ListModels(api *APIConfig) ([]string, error) {
+func (a *AzureOpenAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	driver, local, err := a.adapter("", api)
 	if err != nil {
 		return nil, err

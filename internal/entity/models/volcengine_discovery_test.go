@@ -47,7 +47,7 @@ func TestVolcEngineDiscoveryInventory(t *testing.T) {
 			defer server.Close()
 			driver := NewVolcEngine(map[string]string{"default": server.URL + "/api/v3/"}, URLSuffix{Models: "models"})
 			key := `{"ark_api_key":"key","endpoint_id":"ep"}`
-			names, err := driver.ListModels(&APIConfig{APIKey: &key})
+			names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key}))
 			if (err != nil) != test.wantErr || !reflect.DeepEqual(names, test.want) {
 				t.Fatalf("ListModels() = %v, %v; want %v, error=%v", names, err, test.want, test.wantErr)
 			}
@@ -71,7 +71,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	key, empty, unknown := "key", "", "unknown"
 	for _, region := range []*string{nil, &empty} {
 		driver := NewVolcEngine(map[string]string{"default": server.URL + "/api/v3/"}, URLSuffix{Models: " /models/ "})
-		if _, err := driver.ListModels(&APIConfig{APIKey: &key, Region: region}); err != nil {
+		if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Region: region})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			driver := NewVolcEngine(test.urls, URLSuffix{Models: test.suffix})
-			if names, err := driver.ListModels(test.config); err == nil || names != nil {
+			if names, err := discoveredModelNames(driver.ListModels(test.config)); err == nil || names != nil {
 				t.Fatalf("ListModels() = %v, %v", names, err)
 			}
 		})
@@ -102,7 +102,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-	if _, err := driver.ListModels(&APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.Canceled) {
+	if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Context: ctx})); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation error = %v", err)
 	}
 }

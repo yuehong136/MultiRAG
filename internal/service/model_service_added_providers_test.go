@@ -114,7 +114,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 				}
 				if providerName == "FishAudio" {
 					names, err := driver.ListModels(api)
-					if err != nil || !reflect.DeepEqual(names, []string{"Voice"}) {
+					if err != nil || (len(names) != 1 || names[0].Name != "Voice") {
 						t.Fatal(names, err)
 					}
 					balance, err := driver.Balance(api)

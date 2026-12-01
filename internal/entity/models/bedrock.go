@@ -361,7 +361,7 @@ func (b *BedrockModel) ChatWithMessages(name string, messages []Message, api *AP
 	}
 	return result, nil
 }
-func (b *BedrockModel) ListModels(api *APIConfig) ([]string, error) {
+func (b *BedrockModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := b.request(local, "", bedrockSuffix(b.URLSuffix.Models, "foundation-models"), nil, false, true)
@@ -393,7 +393,7 @@ func (b *BedrockModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, b.Name(), names, nil)
 }
 func (b *BedrockModel) CheckConnection(api *APIConfig) error { _, err := b.ListModels(api); return err }
 

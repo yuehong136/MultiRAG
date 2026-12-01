@@ -526,7 +526,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		return
 	}
 	if strings.EqualFold(c.Query("supported"), "true") {
-		models, err := h.modelProviderService.ListSupportedModelsWithContext(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
+		models, err := h.modelProviderService.ListSupportedModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{"code": common.CodeServerError, "message": "Provider model listing failed"})
 			return
@@ -609,7 +609,7 @@ func (h *ProviderHandler) EnableOrDisableModel(c *gin.Context) {
 }
 
 type ChatToModelRequest struct {
-	ModelID      *int64           `json:"model_id"`
+	ModelID      modelSelectionID `json:"model_id"`
 	ProviderName string           `json:"provider_name"`
 	InstanceName string           `json:"instance_name"`
 	ModelName    string           `json:"model_name"`
@@ -623,7 +623,7 @@ type ChatToModelRequest struct {
 
 func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	var req ChatToModelRequest
-	if err := c.ShouldBindJSON(&req); err != nil || validateModelSelection(req.ModelID, req.ProviderName, req.InstanceName, req.ModelName) != nil {
+	if err := c.ShouldBindJSON(&req); err != nil || req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    common.CodeBadRequest,
 			"message": "Provider, instance, model and message are required",
@@ -647,7 +647,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		req.Verbosity = nil
 	}
 
-	apiConfig := models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID}
+	apiConfig := models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	chatConfig := models.ChatConfig{
 		Thinking:  req.Thinking,
 		Stream:    req.Stream,

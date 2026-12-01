@@ -99,7 +99,7 @@ func TestBaiduDiscoveryAndUnsupportedHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewBaiduModel(map[string]string{"default": server.URL + "/v2/"}, URLSuffix{Models: "/models"})
 	api := &APIConfig{APIKey: stringPtr("fixture")}
-	names, err := driver.ListModels(api)
+	names, err := discoveredModelNames(driver.ListModels(api))
 	if err != nil || !reflect.DeepEqual(names, []string{"ernie-5.0"}) {
 		t.Fatal(names, err)
 	}

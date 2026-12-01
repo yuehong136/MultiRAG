@@ -47,7 +47,7 @@ func TestAfter7ddGPUStackOptionalKey(t *testing.T) {
 			if err := d.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: "q"}}, api, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.ListModels(api); err != nil {
+			if _, err := discoveredModelNames(d.ListModels(api)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := d.Embed(&name, []string{"q"}, api, nil); err != nil {

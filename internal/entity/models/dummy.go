@@ -48,7 +48,7 @@ func (z *DummyModel) Embed(modelName *string, texts []string, apiConfig *APIConf
 	return nil, fmt.Errorf("not implemented")
 }
 
-func (z *DummyModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (z *DummyModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("not implemented")
 }
 

@@ -25,7 +25,7 @@ func futurMixChatBody(name string, messages []Message, config *ChatConfig, strea
 	}
 	return openAIChatBody(name, messages, config, stream)
 }
-func (f *FuturMixModel) ListModels(api *APIConfig) ([]string, error) {
+func (f *FuturMixModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("futurmix: dynamic model discovery is unsupported; use the catalog")
 }
 func (f *FuturMixModel) CheckConnection(api *APIConfig) error {

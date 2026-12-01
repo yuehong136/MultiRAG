@@ -82,7 +82,7 @@ func TestCometAPIDiscoveryHTTP(t *testing.T) {
 			}))
 			defer fixture.Close()
 			d := NewCometAPIModel(map[string]string{"default": fixture.URL}, URLSuffix{Models: "api/models"})
-			result, err := d.ListModels(&APIConfig{APIKey: stringPtr("private-key")})
+			result, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("private-key")}))
 			valid := body == `{"data":[]}` || body == `{"data":[{"id":"model"}]}`
 			if valid {
 				if err != nil || result == nil {

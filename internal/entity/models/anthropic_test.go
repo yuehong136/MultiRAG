@@ -155,7 +155,7 @@ func TestAnthropicDiscoveryHTTP(t *testing.T) {
 			defer fixture.Close()
 			d := NewAnthropicModel(map[string]string{"default": fixture.URL}, URLSuffix{Models: "v1/models"})
 			api := &APIConfig{APIKey: stringPtr("fixture")}
-			result, err := d.ListModels(api)
+			result, err := discoveredModelNames(d.ListModels(api))
 			valid := body == `{"data":[]}` || body == `{"data":[{"id":"claude"}]}`
 			if valid {
 				if err != nil || result == nil {

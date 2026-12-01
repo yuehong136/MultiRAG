@@ -150,7 +150,7 @@ func TestLocalAIEmbeddingRerankDiscovery(t *testing.T) {
 	if err != nil || len(scores.Data) != 2 || scores.Data[1].RelevanceScore != 0 {
 		t.Fatalf("rerank %v %v", scores, err)
 	}
-	if names, err := d.ListModels(api); err != nil || !reflect.DeepEqual(names, []string{"local"}) {
+	if names, err := discoveredModelNames(d.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{"local"}) {
 		t.Fatal(names, err)
 	}
 	if err := d.CheckConnection(api); err != nil {
@@ -175,13 +175,13 @@ func TestLocalAIEmbeddingRerankDiscovery(t *testing.T) {
 		t.Fatal("empty rerank", err)
 	}
 	missing := NewLocalAIModel(nil, URLSuffix{Models: "models"})
-	if _, err := missing.ListModels(nil); err == nil {
+	if _, err := discoveredModelNames(missing.ListModels(nil)); err == nil {
 		t.Fatal("missing tenant URL accepted")
 	}
 	for _, bad := range []string{"", "unknown"} {
 		region := bad
 		if bad != "" {
-			if _, err := d.ListModels(&APIConfig{Region: &region}); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(&APIConfig{Region: &region})); err == nil {
 				t.Fatal("unknown region")
 			}
 		}

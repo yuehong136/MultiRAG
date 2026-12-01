@@ -75,7 +75,7 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 				t.Fatal(frames, err)
 			}
 			names, err := driver.ListModels(api)
-			if err != nil || !reflect.DeepEqual(names, []string{"org/m"}) {
+			if err != nil || (len(names) != 1 || names[0].Name != "org/m") {
 				t.Fatal(names, err)
 			}
 			if err := driver.CheckConnection(api); err != nil {

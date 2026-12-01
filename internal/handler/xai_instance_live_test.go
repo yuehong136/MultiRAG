@@ -75,10 +75,10 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		if code, err := svc.CreateProviderInstance("xAI", instance, key, "xai-owner", "", fixture.URL+"/v1"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if names, err := svc.ListSupportedModelsWithContext(t.Context(), "xAI", instance, "xai-owner"); err != nil || (len(names) != 1 || names[0].Name != "grok-test") {
+		if names, err := svc.ListSupportedModels(t.Context(), "xAI", instance, "xai-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "grok-test") {
 			t.Fatal(names, err)
 		}
 		if _, err := svc.CheckProviderConnection("xAI", instance, "xai-owner"); err != nil {

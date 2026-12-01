@@ -231,7 +231,7 @@ func (l *LMStudioModel) ChatStreamlyWithSender(name string, messages []Message, 
 	}
 	return io.ErrUnexpectedEOF
 }
-func (l *LMStudioModel) ListModels(config *APIConfig) ([]string, error) {
+func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
 	resp, err := l.request(http.MethodGet, l.URLSuffix.Models, local, nil)
@@ -264,7 +264,7 @@ func (l *LMStudioModel) ListModels(config *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(config, l.Name(), names, nil)
 }
 
 func (l *LMStudioModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {

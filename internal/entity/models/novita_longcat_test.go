@@ -179,7 +179,7 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 				}
 			}
 			if provider == "LongCat" {
-				if _, e := d.ListModels(nil); e == nil {
+				if _, e := discoveredModelNames(d.ListModels(nil)); e == nil {
 					t.Fatal("discovery")
 				}
 				if e := d.CheckConnection(nil); e == nil {
@@ -232,17 +232,17 @@ func TestMistralNovitaDiscoveryHTTP(t *testing.T) {
 			defer fixture.Close()
 			d, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": fixture.URL + "/instance/"}, URLSuffix{Models: "models"})
 			api := &APIConfig{APIKey: stringPtr("key")}
-			names, e := d.ListModels(api)
+			names, e := discoveredModelNames(d.ListModels(api))
 			if e != nil || !reflect.DeepEqual(names, []string{"callable-model"}) {
 				t.Fatal(names, e)
 			}
 			if e := d.CheckConnection(api); e != nil {
 				t.Fatal(e)
 			}
-			if _, e := d.ListModels(nil); e == nil {
+			if _, e := discoveredModelNames(d.ListModels(nil)); e == nil {
 				t.Fatal("missing key accepted")
 			}
-			if _, e := d.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("unknown")}); e == nil {
+			if _, e := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("unknown")})); e == nil {
 				t.Fatal("unknown region accepted")
 			}
 			if calls != 2 {
