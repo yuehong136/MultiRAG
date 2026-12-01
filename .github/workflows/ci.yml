@@ -229,10 +229,30 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           version: '0.13.10'
       - uses: ./.github/actions/setup-go-native
+      - name: Check gofmt of changed Go files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed="$RUNNER_TEMP/gofmt-paths"
+          git diff --name-only --diff-filter=ACMRT -z "$BASE_SHA...$HEAD_SHA" -- '*.go' > "$changed"
+          failed=0
+          while IFS= read -r -d '' path; do
+            if [[ -n "$(gofmt -l "./$path")" ]]; then
+              printf 'Run gofmt on %s\n' "$path"
+              failed=1
+            fi
+          done < "$changed"
+          exit "$failed"
       - name: Private configuration for owned MinIO test buckets
         run: |
           set -euo pipefail

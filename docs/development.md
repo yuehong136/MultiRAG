@@ -72,7 +72,7 @@ worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支
 
 ### 工具链与 native 依赖
 
-从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.25；
+从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.26.2；
 CI 使用的 patch 版本和 native 准备步骤见
 [setup-go-native](../.github/actions/setup-go-native/action.yml)。
 
