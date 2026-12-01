@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-01 · 59aedad5 后二十项本地验收
+
+逐项来源、本地提交、组合验证与残项见 [59aedad5 后二十项本地验收](batch-after-59aedad5.md)。
+连续验收末项为 `2290bb0023f45d755d5475aa9380a2116e518733`，已派末项为
+`b3ac03b96cdfd13e5c8c8ff209d513661aaabd54`。#17 部分接收，远程 `ci-required` 待运行。
+
 ## 2026-12-01 · 0c92a380 后二十项本地验收
 
 逐项提交、受验组合、原始退出和适用边界见 [0c92a380 后二十项本地验收](batch-after-0c92a380.md)。
