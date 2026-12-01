@@ -137,5 +137,5 @@ def test_mineru_html_cleanup_preserves_math_and_cell_boundaries(text: str, expec
 
 
 def test_mineru_skips_empty_html_sections(parser: MinerUParser) -> None:
-    outputs = [{"type": "text", "text": "&lt;td&gt;&lt;/td&gt;", "page_idx": 0, "bbox": [0, 0, 1, 1]}]
-    assert parser._transfer_to_sections(outputs, "pipeline") == []
+    outputs = [{"type": "table", "table_body": "&lt;td&gt;&lt;/td&gt;", "page_idx": 0, "bbox": [0, 0, 1, 1]}]
+    assert parser._transfer_to_sections(outputs, "pipeline", table_enable=False) == []

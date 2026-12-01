@@ -148,6 +148,7 @@ class MinerUParser(RAGFlowPdfParser):
         self.mineru_api = mineru_api.rstrip("/")
         self.mineru_server_url = mineru_server_url.rstrip("/")
         self.outlines = []
+        self.page_from = 0
         self.logger = logging.getLogger(self.__class__.__name__)
 
     @staticmethod
@@ -251,10 +252,10 @@ class MinerUParser(RAGFlowPdfParser):
 
         return True, reason
 
-    def _run_mineru(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None) -> Path:
-        return self._run_mineru_api(input_path, output_dir, options, callback)
+    def _run_mineru(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None, *, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER) -> Path:
+        return self._run_mineru_api(input_path, output_dir, options, callback, page_from=page_from, page_to=page_to)
 
-    def _run_mineru_api(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None) -> Path:
+    def _run_mineru_api(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None, *, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER) -> Path:
         pdf_file_path = str(input_path)
 
         if not os.path.exists(pdf_file_path):
@@ -278,8 +279,9 @@ class MinerUParser(RAGFlowPdfParser):
             "return_content_list": True,
             "return_images": True,
             "response_format_zip": True,
-            "start_page_id": 0,
-            "end_page_id": 99999,
+            "start_page_id": page_from,
+            # MinerU uses a zero-based inclusive end.
+            "end_page_id": page_to - 1,
         }
 
         if options.server_url:
@@ -335,16 +337,19 @@ class MinerUParser(RAGFlowPdfParser):
         self.page_from = page_from
         self.page_to = page_to
         try:
-            with pdfplumber.open(fnm) if isinstance(fnm, (str, PathLike)) else pdfplumber.open(BytesIO(fnm)) as pdf:
-                self.pdf = pdf
-                self.page_images = [p.to_image(resolution=72 * zoomin, antialias=True).original for _, p in enumerate(self.pdf.pages[page_from:page_to])]
+            with sys.modules[LOCK_KEY_pdfplumber]:
+                with pdfplumber.open(fnm) if isinstance(fnm, (str, PathLike)) else pdfplumber.open(BytesIO(fnm)) as pdf:
+                    self.page_images = [page.to_image(resolution=72 * zoomin, antialias=True).original for page in pdf.pages[page_from:page_to]]
         except Exception as e:
             self.page_images = None
             self.total_page = 0
             self.logger.exception(e)
 
-    def _line_tag(self, bx):
-        pn = [bx["page_idx"] + 1]
+    def _line_tag(self, bx: dict[str, Any]) -> str:
+        page_idx = bx.get("page_idx")
+        if page_idx is None:
+            return ""
+        pn = [page_idx + 1]
         positions = bx.get("bbox", (0, 0, 0, 0))
         x0, top, x1, bott = positions
         # Normalize flipped coordinates (MinerU may report inverted bbox for flipped images)
@@ -596,10 +601,26 @@ class MinerUParser(RAGFlowPdfParser):
         section = re.sub(r"\n{3,}", "\n\n", section)
         return section.strip()
 
-    def _transfer_to_sections(self, outputs: list[dict[str, Any]], parse_method: str | None = None) -> list[tuple[str, str] | tuple[str, str, str]]:
-        sections = []
+    def _select_configured_pages(self, outputs: list[dict[str, Any]], page_ranges: list[tuple[int, int]] | None, page_from: int) -> list[dict[str, Any]]:
+        if not page_ranges:
+            return outputs
+        # The content-list numbers pages relative to the submitted API range.
+        spans = [(int(start) - 1, int(end) - 1) for start, end in page_ranges]
+        selected = []
         for output in outputs:
-            match output.get("type"):
+            page_idx = output.get("page_idx")
+            if page_idx is None or any(start <= page_from + page_idx < end for start, end in spans):
+                selected.append(output)
+        return selected
+
+    def _transfer_to_sections(self, outputs: list[dict[str, Any]], parse_method: str | None = None, table_enable: bool = False) -> list[tuple[str, str] | tuple[str, str, str]]:
+        sections = []
+        parse_method = (parse_method or "raw").lower()
+        for output in outputs:
+            output_type = output.get("type")
+            if output_type == MinerUContentType.TABLE and table_enable and parse_method in {"naive", "manual", "paper"}:
+                continue
+            match output_type:
                 case MinerUContentType.TEXT:
                     section = output.get("text", "")
                 case MinerUContentType.TABLE:
@@ -623,8 +644,9 @@ class MinerUParser(RAGFlowPdfParser):
                     self.logger.debug("[MinerU] Skip unsupported section type=%s", output.get("type"))
                     continue
 
-            section = self._sanitize_section_text(section)
-            if not section:
+            if output_type == MinerUContentType.TABLE and not table_enable:
+                section = self._sanitize_section_text(section)
+            if not section.strip():
                 self.logger.debug("[MinerU] Skip section after sanitization: type=%s", output.get("type"))
                 continue
 
@@ -636,8 +658,21 @@ class MinerUParser(RAGFlowPdfParser):
                 sections.append((section, self._line_tag(output)))
         return sections
 
-    def _transfer_to_tables(self, outputs: list[dict[str, Any]]):
-        return []
+    def _transfer_to_tables(self, outputs: list[dict[str, Any]], table_enable: bool = True) -> list[tuple[tuple[None, str], list[tuple[int, float, float, float, float]]]]:
+        tables = []
+        if not table_enable:
+            return tables
+        for output in outputs:
+            if output.get("type") != MinerUContentType.TABLE:
+                continue
+            text = output.get("table_body", "") + "\n".join(output.get("table_caption", [])) + "\n".join(output.get("table_footnote", []))
+            if not text.strip():
+                self.logger.warning("[MinerU] Empty table content at page_idx=%s; using fallback text.", output.get("page_idx"))
+                text = "FAILED TO PARSE TABLE"
+            tag = self._line_tag(output)
+            positions = [(page + self.page_from, left, right, top, bottom) for pages, left, right, top, bottom in self.extract_positions(tag) for page in pages]
+            tables.append(((None, text), positions))
+        return tables
 
     def _enhance_images_with_vlm(self, outputs: list[dict[str, Any]], vision_model: Any, callback: Callable[..., Any] | None = None, language: str = "English", output_dir: Path | None = None) -> None:
         """Add optional image descriptions with at most four jobs in flight."""
@@ -715,6 +750,8 @@ class MinerUParser(RAGFlowPdfParser):
         server_url: str | None = None,
         delete_output: bool = True,
         parse_method: str = "raw",
+        page_from: int = 0,
+        page_to: int = MAXIMUM_PAGE_NUMBER,
         **kwargs: Any,
     ) -> tuple[list[tuple[str, str] | tuple[str, str, str]], list[Any]]:
         import shutil
@@ -768,9 +805,8 @@ class MinerUParser(RAGFlowPdfParser):
         if callback:
             callback(0.15, f"[MinerU] Output directory: {out_dir}")
 
-        self.__images__(pdf, zoomin=1)
-
         try:
+            self.__images__(pdf, zoomin=1, page_from=page_from, page_to=page_to, callback=callback)
             options = MinerUParseOptions(
                 backend=MinerUBackend(backend),
                 lang=MinerULanguage(mineru_lang_code),
@@ -782,8 +818,9 @@ class MinerUParser(RAGFlowPdfParser):
                 table_enable=enable_table,
                 request_timeout=request_timeout,
             )
-            final_out_dir = self._run_mineru(pdf, out_dir, options, callback=callback)
+            final_out_dir = self._run_mineru(pdf, out_dir, options, callback=callback, page_from=page_from, page_to=page_to)
             outputs = self._read_output(final_out_dir, pdf.stem, method=mineru_method_raw_str, backend=backend)
+            outputs = self._select_configured_pages(outputs, parser_cfg.get("pages"), page_from)
             self.logger.info(f"[MinerU] Parsed {len(outputs)} blocks from PDF.")
             if callback:
                 callback(0.75, f"[MinerU] Parsed {len(outputs)} blocks from PDF.")
@@ -795,7 +832,9 @@ class MinerUParser(RAGFlowPdfParser):
                 except Exception as exc:
                     self.logger.warning("[MinerU] VLM image enhancement failed: %s. Continuing without descriptions.", exc)
 
-            return self._transfer_to_sections(outputs, parse_method), self._transfer_to_tables(outputs)
+            sections = self._transfer_to_sections(outputs, parse_method, enable_table)
+            tables = self._transfer_to_tables(outputs, enable_table) if (parse_method or "raw").lower() in {"naive", "manual", "paper"} else []
+            return sections, tables
         finally:
             if temp_pdf and temp_pdf.exists():
                 try:

@@ -145,6 +145,8 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             layout_recognizer = "DeepDOC" if layout_recognizer else "Plain Text"
 
         name = layout_recognizer.strip().lower()
+        if name == "opendataloader" and parser_model_name:
+            kwargs["opendataloader_llm_name"] = parser_model_name
         pdf_parser = PARSERS.get(name, by_plaintext)
         callback(0.1, "Start to parse.")
 

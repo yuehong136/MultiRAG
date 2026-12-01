@@ -25,7 +25,7 @@ except Exception:
         pass
 
 
-from deepdoc.parser.utils import extract_pdf_outlines
+from deepdoc.parser.utils import extract_pdf_outlines, slice_pdf_pages
 
 
 class OpenDataLoaderContentType(str, Enum):
@@ -237,7 +237,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
             crop0 = img0.crop((x0, y0, x1, y1))
             imgs.append(crop0)
             if 0 < ii < len(poss) - 1:
-                positions.append((pns[0] + self.page_from, x0, x1, y0, y1))
+                positions.append((pns[0] + self.page_from, float(x0), float(x1), float(y0), float(y1)))
             remain_bottom = bottom - img0.size[1]
             for pn in pns[1:]:
                 if remain_bottom <= 0:
@@ -247,7 +247,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
                 cimgp = page.crop((x0, y0, x1, y1))
                 imgs.append(cimgp)
                 if 0 < ii < len(poss) - 1:
-                    positions.append((pn + self.page_from, x0, x1, y0, y1))
+                    positions.append((pn + self.page_from, float(x0), float(x1), float(y0), float(y1)))
                 remain_bottom -= page.size[1]
         if not imgs:
             return (None, None) if need_position else None
@@ -268,7 +268,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
     def _cropout_region(self, bbox: _BBox, zoomin: int = 1) -> tuple[Image.Image | None, list[CropPosition] | str]:
         if not self.page_images:
             return None, ""
-        idx = (bbox.page_no - 1) - self.page_from
+        idx = bbox.page_no - 1
         if idx < 0 or idx >= len(self.page_images):
             return None, ""
         page_img = self.page_images[idx]
@@ -281,7 +281,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
             crop = page_img.crop((int(x0), int(y0), int(x1), int(y1))).convert("RGB")
         except Exception:
             return None, ""
-        pos = (bbox.page_no - 1 if bbox.page_no > 0 else 0, x0, x1, y0, y1)
+        pos = (self.page_from + idx, x0, x1, y0, y1)
         return crop, [pos]
 
     def _classify(self, el_type: str) -> str:
@@ -354,8 +354,15 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         hybrid: str | None = None,
         image_output: str | None = None,
         sanitize: bool | None = None,
+        page_from: int = 0,
+        page_to: int = MAXIMUM_PAGE_NUMBER,
     ) -> ParseResult:
-        self.outlines = extract_pdf_outlines(binary if binary is not None else filepath)
+        source = binary if binary is not None else filepath
+        self.outlines = extract_pdf_outlines(source)
+        if page_from or page_to != MAXIMUM_PAGE_NUMBER:
+            selected_pdf = slice_pdf_pages(source, page_from, page_to)
+            if selected_pdf is not None:
+                binary = selected_pdf
 
         if not self.api_url:
             raise RuntimeError("[OpenDataLoader] OPENDATALOADER_APISERVER is not configured. Please start the opendataloader service and set the env var.")
@@ -371,6 +378,8 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
                 self.__images__(str(filepath), zoomin=1)
         except Exception as e:
             self.logger.warning(f"[OpenDataLoader] render pages failed: {e}")
+
+        self.page_from = page_from
 
         # Read PDF bytes for the multipart upload
         if binary is not None:

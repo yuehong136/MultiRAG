@@ -2141,11 +2141,12 @@ class VisionParser(RAGFlowPdfParser):
         self.outlines = []
 
     def __images__(self, fnm: Any, zoomin: int | float = 3, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER, callback: Callable[..., Any] | None = None) -> None:
+        self.page_from = page_from
         try:
             with sys.modules[LOCK_KEY_pdfplumber]:
-                self.pdf = pdfplumber.open(fnm) if isinstance(fnm, str) else pdfplumber.open(BytesIO(fnm))
-                self.page_images = [p.to_image(resolution=72 * zoomin).annotated for i, p in enumerate(self.pdf.pages[page_from:page_to])]
-                self.total_page = len(self.pdf.pages)
+                with pdfplumber.open(fnm) if isinstance(fnm, str) else pdfplumber.open(BytesIO(fnm)) as pdf:
+                    self.page_images = [page.to_image(resolution=72 * zoomin).annotated for page in pdf.pages[page_from:page_to]]
+                    self.total_page = len(pdf.pages)
         except Exception:
             self.page_images = None
             self.total_page = 0
@@ -2182,7 +2183,7 @@ class VisionParser(RAGFlowPdfParser):
 
             if text:
                 width, height = self.page_images[idx].size
-                all_docs.append((text, f"@@{pdf_page_num + 1}\t{0.0:.1f}\t{width / zoomin:.1f}\t{0.0:.1f}\t{height / zoomin:.1f}##"))
+                all_docs.append((text, f"@@{idx + 1}\t{0.0:.1f}\t{width / zoomin:.1f}\t{0.0:.1f}\t{height / zoomin:.1f}##"))
         return all_docs, []
 
 
