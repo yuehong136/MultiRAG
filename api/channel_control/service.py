@@ -321,10 +321,7 @@ class ChannelControlService:
             binding_request = ChannelBindingUpsertRequest(
                 target_type="multirag.dialog",
                 target_id=request.chat_id,
-                enabled=request.status == 1,
             )
-        elif binding_request is not None and request.status == 1 and not binding_request.enabled:
-            binding_request = binding_request.model_copy(update={"enabled": True})
 
         encrypted: EncryptedSecret | None = None
         try:
@@ -481,17 +478,6 @@ class ChannelControlService:
                     channel.status = int(binding.enabled)
                     runtime_changed = True
                     binding_generation_advanced = True
-
-            desired_enabled = request.status == 1 if request.status is not None else None
-            if desired_enabled is not None:
-                if binding is None and desired_enabled:
-                    raise InvalidChannelConfiguration("A channel binding is required before enabling the channel.")
-                if binding is not None and binding.enabled != desired_enabled:
-                    binding.enabled = desired_enabled
-                    binding.generation += 1
-                    binding_generation_advanced = True
-                    runtime_changed = True
-                channel.status = int(desired_enabled)
 
             if runtime_changed:
                 channel.generation += 1

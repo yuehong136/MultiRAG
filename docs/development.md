@@ -43,11 +43,18 @@
 
 ```bash
 make install  # uv sync --group dev --frozen
+uv run --no-sync python scripts/provision_test_assets.py  # 首次准备 OCR 启动资产
 
 docker compose -f docker/docker-compose-base.yml up -d
-uv run python -m api.multirag_server
-uv run python -m core.svr.task_executor -i 1
+docker/launch_backend_service.sh
 ```
+
+开发启动器无参时运行 Python API 和一个 worker。用 `WS=2` 增加 worker，
+或用 `multirag`、`task_executor`、`admin`、`data_sync` 与 `all` 选择进程。
+选中 API 时先引导数据库 schema，再启动子进程。单独启动其他服务时需已完成 schema 引导。
+启动器读取 MultiRAG 的本地配置及当前环境。需要从文件加载 Channel API 密钥时，仍使用
+[`scripts/run_api.example.sh`](../scripts/run_api.example.sh)。容器启动见
+[`docker/entrypoint.sh`](../docker/entrypoint.sh)。
 
 worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支持共享队列的
 `-t common`，索引、consumer 名称与 metrics 的关系见 [worker 入口](../core/svr/README.md)。
