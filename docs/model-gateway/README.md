@@ -369,6 +369,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 流式时网关总是让上游返回用量，因为 Messages 格式在最后的 `message_delta` 里报告用量。
 - `litellm` 导入要几秒，所以按需加载，不在数据面导入时加载；`messages_api_warm_up` 为真时启动后在后台预先加载。
 - **输出上限的参数名**：Messages 协议必带 `max_tokens`，而 OpenAI 已改用 `max_completion_tokens`，它的新模型拒绝旧名字。转换后的请求发给 `OpenAI` 厂商时直接用新名字；其他上游（例如经中转站登记的 GPT 模型）以 400 / 422 指出这一点时，网关换成新名字对同一个部署重发一次，并在本进程内记住这个部署。调用方自己发到 `/v1/chat/completions` 的请求不改写。`temperature` 等调用方自己的参数被上游拒绝时，上游的错误原样返回。
+- **工具与推理不能同时用的模型**：OpenAI 的部分模型在 chat completions 上拒绝「函数工具 + `reasoning_effort`」，要求改走 Responses API 或把 `reasoning_effort` 设为 `none`。上游这样拒绝转换后的请求时，网关对带工具的请求把 `reasoning_effort` 设为 `none` 重发一次，并在本进程内记住这个部署：保住工具，放弃思考。不带工具的请求仍然带着调用方的思考设置。要让这类模型同时用上工具和推理，需要把 Messages 请求转换成 Responses 请求，还没有做（第 11 节）。
 - 上面的转换只用于 OpenAI 协议的上游。上游本身说 Anthropic 协议时原样透传，见下面的小节。
 - 还没有做的（都只涉及转换路径）：`tool_result.is_error` 不会传给上游；
   多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）。
@@ -748,6 +749,8 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 ## 11. 未决事项
 
 **待做：升级 LiteLLM。** 依赖锁在 `~=1.82.0`，升级后 `/v1/messages` 转换路径的请求清理和流式转换可以换回它的实现（Anthropic 协议上游的原生透传已于 2026-12-01 实现，不依赖 LiteLLM）。
+
+**待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；这同时也是「Responses 到 chat completion」那座桥的反方向。
 
 **待做：预算告警（2026-11-25 记录，有需求时再做）。** 现在只有 Token 配额：用完即拒绝，管理页面上配额条超过 80% 变成警告色，
 没有任何主动通知，也没有按花费（美元）设的预算。要补的内容和可以照搬的设计：
