@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -139,8 +140,10 @@ func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
 	}
 	var body struct {
 		service.AgentRunRequest
+		Query     *string `json:"query"`
 		UserInput *string `json:"user_input"`
 		Message   *string `json:"message"`
+		VersionID *string `json:"version_id"`
 	}
 	if c.Request.ContentLength != 0 || len(query) == 0 {
 		if err := bindAgentRequest(c, &body, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume", "user_input", "message"); err != nil {
@@ -148,23 +151,28 @@ func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
 		}
 	}
 	req := body.AgentRunRequest
-	if req.RunID != "" && (len(query) != 0 || body.UserInput != nil || body.Message != nil) {
-		return service.AgentRunRequest{}, errors.New("run aliases are available for new runs")
+	if req.RunID != "" && (len(query) != 0 || body.Query != nil || body.UserInput != nil || body.Message != nil || body.VersionID != nil) {
+		return service.AgentRunRequest{}, errors.New("text and version are available for new runs")
 	}
-	switch {
-	case body.UserInput != nil && *body.UserInput != "":
-		req.Query = *body.UserInput
-	case req.Query != "":
-	case body.Message != nil && *body.Message != "":
-		req.Query = *body.Message
-	default:
-		req.Query = query.Get("user_input")
-	}
-	if version := query.Get("version"); version != "" {
-		if req.VersionID != "" && req.VersionID != version {
-			return service.AgentRunRequest{}, errors.New("conflicting run versions")
+	req.Query = query.Get("user_input")
+	hasText := query.Has("user_input")
+	for _, text := range []*string{body.Query, body.UserInput, body.Message} {
+		if text == nil {
+			continue
 		}
-		req.VersionID = version
+		if hasText {
+			return service.AgentRunRequest{}, errors.New("multiple run text fields")
+		}
+		req.Query = *text
+		hasText = true
+	}
+	if query.Has("version") {
+		req.VersionID = query.Get("version")
+		if body.VersionID != nil || strings.TrimSpace(req.VersionID) == "" {
+			return service.AgentRunRequest{}, errors.New("invalid run version fields")
+		}
+	} else if body.VersionID != nil {
+		req.VersionID = *body.VersionID
 	}
 	return req, nil
 }
