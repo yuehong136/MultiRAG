@@ -368,6 +368,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   上游的 4xx 保留它的 `message`。流到一半失败时以一条 `error` 事件结束。
 - 流式时网关总是让上游返回用量，因为 Messages 格式在最后的 `message_delta` 里报告用量。
 - `litellm` 导入要几秒，所以按需加载，不在数据面导入时加载；`messages_api_warm_up` 为真时启动后在后台预先加载。
+- **输出上限的参数名**：Messages 协议必带 `max_tokens`，而 OpenAI 已改用 `max_completion_tokens`，它的新模型拒绝旧名字。转换后的请求发给 `OpenAI` 厂商时直接用新名字；其他上游（例如经中转站登记的 GPT 模型）以 400 / 422 指出这一点时，网关换成新名字对同一个部署重发一次，并在本进程内记住这个部署。调用方自己发到 `/v1/chat/completions` 的请求不改写。`temperature` 等调用方自己的参数被上游拒绝时，上游的错误原样返回。
 - 上面的转换只用于 OpenAI 协议的上游。上游本身说 Anthropic 协议时原样透传，见下面的小节。
 - 还没有做的（都只涉及转换路径）：`tool_result.is_error` 不会传给上游；
   多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）。

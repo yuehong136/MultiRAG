@@ -7,8 +7,11 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from api.model_gateway import anthropic, anthropic_stream
+from api.model_gateway.catalog import UpstreamTarget
+from api.model_gateway.store import ResolvedModel
 from tests.unit.test_model_gateway_relay import _SSE, AUTH, Chunks, Gateway, _completion
 
 MESSAGES = "/v1/messages"
@@ -286,3 +289,59 @@ def test_unknown_paths_under_messages_fail_in_anthropics_envelope():
 def test_a_timeout_is_reported_as_anthropics_timeout_error():
     assert anthropic.error_type(504) == "timeout_error"
     assert anthropic.error_body(429, "slow down", "req-1") == {"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}, "request_id": "req-1"}
+
+
+def _refusing_max_tokens(request: httpx.Request) -> httpx.Response:
+    """OpenAI's newer models: the old name of the output limit is an error."""
+    if "max_tokens" in json.loads(request.content):
+        message = "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
+        return httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}})
+    return _completion(request)
+
+
+def test_an_openai_upstream_is_sent_the_output_limit_under_its_current_name():
+    gateway = Gateway(_refusing_max_tokens)
+    model = gateway.store.models["chat-default"]
+    gateway.store.models["chat-default"] = ResolvedModel(model.model_id, model.name, "chat", UpstreamTarget(model.model_id, "OpenAI", "gpt-upstream", "https://api.openai.test/v1", "upstream-key"))
+
+    response = gateway.call("POST", "/v1/messages", headers=AUTH, json=_HELLO)
+
+    (sent,) = gateway.upstream_requests
+    body = json.loads(sent.content)
+    assert (response.status_code, body["max_completion_tokens"], "max_tokens" in body) == (200, 64, False)
+
+
+def test_another_upstream_that_refuses_max_tokens_is_asked_again_and_remembered():
+    """A GPT model behind a relay is registered as some other provider; its answer says which name it takes."""
+    gateway = Gateway(_refusing_max_tokens)
+
+    first = gateway.call("POST", "/v1/messages", headers=AUTH, json=_HELLO)
+
+    assert (first.status_code, first.json()["content"]) == (200, [{"type": "text", "text": "hi"}])
+    assert [("max_tokens" in json.loads(request.content), "max_completion_tokens" in json.loads(request.content)) for request in gateway.upstream_requests] == [(True, False), (False, True)]
+    assert (gateway.only_record().status_code, gateway.only_record().usage.total_tokens) == (200, 5)
+
+    # Within the same data plane the deployment is not asked the wrong way twice.
+    with TestClient(gateway.app) as client:
+        for _ in range(2):
+            assert client.post("/v1/messages", headers=AUTH, json=_HELLO).status_code == 200
+            assert client.post("/v1/messages", headers=AUTH, json=_HELLO).status_code == 200
+    assert sum("max_tokens" in json.loads(request.content) for request in gateway.upstream_requests[2:]) == 1
+
+
+def test_other_rejections_and_the_callers_own_chat_completions_are_not_reworded():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "Unsupported value: 'temperature' does not support 0.2 with this model.", "type": "invalid_request_error", "param": "temperature", "code": "unsupported_value"}},
+        )
+
+    rejecting = Gateway(handler)
+    refused = rejecting.call("POST", "/v1/messages", headers=AUTH, json={**_HELLO, "temperature": 0.2})
+    passing = Gateway(_refusing_max_tokens)
+    direct = passing.call("POST", "/v1/chat/completions", headers=AUTH, json={"model": "chat-default", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+
+    # The upstream's verdict on the caller's own parameter is relayed, in Anthropic's envelope.
+    assert (refused.status_code, refused.json()["type"], "temperature" in refused.json()["error"]["message"], len(rejecting.upstream_requests)) == (400, "error", True, 1)
+    # A chat completion is the caller's request as written; the gateway does not rewrite it.
+    assert (direct.status_code, direct.json()["error"]["code"], len(passing.upstream_requests)) == (400, "unsupported_parameter", 1)
