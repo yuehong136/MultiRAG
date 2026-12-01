@@ -22,13 +22,21 @@ import (
 	"strings"
 )
 
+type FileType string
+
 const (
-	FileTypePDF    = "pdf"
-	FileTypeDOC    = "doc"
-	FileTypeVISUAL = "visual"
-	FileTypeAURAL  = "aural"
-	FileTypeFOLDER = "folder"
-	FileTypeOTHER  = "other"
+	FileTypePDF      = "pdf"
+	FileTypeDOC      = "doc"
+	FileTypeDOCX     = "docx"
+	FileTypePPT      = "ppt"
+	FileTypePPTX     = "pptx"
+	FileTypeXLS      = "xls"
+	FileTypeXLSX     = "xlsx"
+	FileTypeMarkdown = "md"
+	FileTypeVISUAL   = "visual"
+	FileTypeAURAL    = "aural"
+	FileTypeFOLDER   = "folder"
+	FileTypeOTHER    = "other"
 )
 
 var (
@@ -45,6 +53,29 @@ func normalizeFilename(filename string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(base), true
+}
+
+func GetFileType(filename string) FileType {
+	switch GetFileExtension(filename) {
+	case "pdf":
+		return FileTypePDF
+	case "xls":
+		return FileTypeXLS
+	case "xlsx":
+		return FileTypeXLSX
+	case "doc":
+		return FileTypeDOC
+	case "docx":
+		return FileTypeDOCX
+	case "ppt":
+		return FileTypePPT
+	case "pptx":
+		return FileTypePPTX
+	case "md":
+		return FileTypeMarkdown
+	default:
+		return FileTypeOTHER
+	}
 }
 
 func FilenameType(filename string) string {

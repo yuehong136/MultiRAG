@@ -6,6 +6,7 @@ import (
 	"io"
 	"multirag/internal/ingestion"
 	"multirag/internal/ingestion/parser"
+	"multirag/internal/utility"
 	"os"
 )
 
@@ -86,19 +87,41 @@ func (c *MultiRAGClient) LocalParseCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("local parsing requires USER mode")
 	}
 	filename, _ := cmd.Params["file"].(string)
-	config := map[string]string{"lib_type": "builtin"}
+	fileType := utility.GetFileType(filename)
+	treeParser := fileType == utility.FileTypeMarkdown
+	var config map[string]string
+	if treeParser {
+		config = map[string]string{"lib_type": parser.OfficeOxide}
+	} else {
+		config = map[string]string{"lib_type": parser.Builtin}
+	}
 	if path, ok := cmd.Params["config"].(string); ok {
 		data, err := readLocalInput(path, 1<<20)
 		if err != nil {
 			return nil, err
 		}
+		if treeParser {
+			config = nil
+		}
 		if err := json.Unmarshal(data, &config); err != nil || config == nil {
 			return nil, fmt.Errorf("parser config must be a JSON string map")
 		}
 	}
-	data, err := readLocalInput(filename, 32<<20)
+	data, err := readLocalInput(filename, parser.MaxDocumentBytes)
 	if err != nil {
 		return nil, err
+	}
+	if treeParser {
+		fileParser, err := parser.GetParser(fileType, config)
+		if err != nil {
+			return nil, err
+		}
+		if err := fileParser.Parse(filename, data); err != nil {
+			return nil, err
+		}
+		result := &SimpleResponse{Message: fmt.Sprintf("Success to parse local file %q", filename)}
+		fmt.Println(result.Message)
+		return result, nil
 	}
 	result, err := parser.Parse(filename, data, config)
 	if err != nil {

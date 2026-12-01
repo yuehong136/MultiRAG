@@ -4,8 +4,7 @@ package parser
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
+	"multirag/internal/utility"
 )
 
 const MaxDocumentBytes = 32 << 20
@@ -14,12 +13,31 @@ const OfficeOxide = "office_oxide"
 
 var ErrUnsupported = errors.New("unsupported local parser")
 
-// Result carries actual extraction output. Parsers never print to stdout.
+// Result carries the extracted Office text and Markdown.
 type Result struct {
 	Format   string `json:"format"`
 	Text     string `json:"text"`
 	Markdown string `json:"markdown"`
 	Backend  string `json:"backend"`
+}
+
+// GetParser selects a local tree parser for the detected file type.
+func GetParser(fileType utility.FileType, config map[string]string) (FileParser, error) {
+	if _, ok := config["lib_type"]; !ok {
+		return nil, fmt.Errorf("missing lib_type config")
+	}
+	switch fileType {
+	case utility.FileTypeMarkdown:
+		return NewMarkdownParser(GoMarkdown)
+	default:
+		return nil, fmt.Errorf("%w: file type %s", ErrUnsupported, fileType)
+	}
+}
+
+// FileParser parses a document and prints its tree.
+type FileParser interface {
+	Parse(filename string, data []byte) error
+	String() string
 }
 
 // Parse selects a real backend from config. No fallback silently ignores options.
@@ -36,7 +54,7 @@ func Parse(filename string, data []byte, config map[string]string) (*Result, err
 	if backend == "" {
 		return nil, fmt.Errorf("missing lib_type config")
 	}
-	format := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	format := utility.GetFileExtension(filename)
 	switch backend {
 	case Builtin:
 		if format != "docx" && format != "pptx" && format != "xlsx" {
