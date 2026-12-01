@@ -230,13 +230,9 @@ func (p *SSHProvider) CreateInstance(ctx context.Context, template string) (*San
 	remoteBase := p.workDir
 	remoteWorkDir := path.Join(remoteBase, "multirag-ssh-"+uuid.NewString())
 	// Create the work_dir and an artifacts/ subdir on the remote.
-	if err := p.remoteMkdirAll(client, remoteWorkDir); err != nil {
+	if err := p.remoteMkdirAll(ctx, client, path.Join(remoteWorkDir, "artifacts")); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("ssh: mkdir remote work_dir: %w", err)
-	}
-	if err := p.remoteMkdirAll(client, path.Join(remoteWorkDir, "artifacts")); err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("ssh: mkdir remote artifacts: %w", err)
 	}
 
 	instanceID := uuid.NewString()
@@ -286,8 +282,10 @@ func (p *SSHProvider) ExecuteCode(
 	if err != nil {
 		return nil, err
 	}
-	if timeout == 0 {
-		timeout = p.timeout
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	p.mu.Lock()
@@ -297,7 +295,7 @@ func (p *SSHProvider) ExecuteCode(
 		return nil, fmt.Errorf("ssh: unknown instance id %q", inst.InstanceID)
 	}
 
-	// Wrap the code + write to remote via heredoc.
+	// Wrap the code and transfer it over stdin.
 	argsJSON, err := argsToJSON(args)
 	if err != nil {
 		return nil, err
@@ -317,7 +315,7 @@ func (p *SSHProvider) ExecuteCode(
 		bin = p.nodeBin
 	}
 	remoteScriptPath := path.Join(instance.remoteWorkDir, scriptName)
-	if err := p.remoteWriteFile(instance.client, remoteScriptPath, wrapped); err != nil {
+	if err := p.remoteWriteFile(ctx, instance.client, remoteScriptPath, wrapped); err != nil {
 		return nil, fmt.Errorf("ssh: upload script: %w", err)
 	}
 
@@ -329,22 +327,17 @@ func (p *SSHProvider) ExecuteCode(
 	)
 
 	start := time.Now()
-	stdout, stderr, exitCode, runErr := p.runRemoteCommand(ctx, instance.client, command, timeout)
+	stdout, stderr, exitCode, runErr := p.runRemoteCommand(ctx, instance.client, command, timeout, p.maxOutputBytes, nil)
 	if runErr != nil {
 		return nil, fmt.Errorf("ssh: exec: %w", runErr)
 	}
 	execTime := time.Since(start).Seconds()
 
-	// Validate output size.
-	if p.maxOutputBytes > 0 && len(stdout)+len(stderr) > p.maxOutputBytes {
-		return nil, fmt.Errorf("ssh: output exceeds %d bytes", p.maxOutputBytes)
-	}
-
 	// Extract the structured result from stdout.
 	cleanedStdout, structured := ExtractStructuredResult(stdout)
 
 	// Collect artifacts.
-	artifacts, err := p.collectArtifacts(instance.client, path.Join(instance.remoteWorkDir, "artifacts"))
+	artifacts, err := p.collectArtifacts(ctx, instance.client, path.Join(instance.remoteWorkDir, "artifacts"))
 	if err != nil {
 		return nil, fmt.Errorf("ssh: collect artifacts: %w", err)
 	}
@@ -384,15 +377,21 @@ func (p *SSHProvider) DestroyInstance(ctx context.Context, inst *SandboxInstance
 		p.mu.Unlock()
 		return nil // already gone — idempotent
 	}
-	delete(p.instances, inst.InstanceID)
 	p.mu.Unlock()
 
-	// Best-effort remote cleanup via SSH exec. The Python side
-	// uses `rm -rf` for the same purpose; we mirror that.
-	_, _, _, _ = p.runRemoteCommand(ctx, instance.client,
+	_, _, status, err := p.runRemoteCommand(ctx, instance.client,
 		fmt.Sprintf("rm -rf %s", shq(instance.remoteWorkDir)),
-		minTimeout(p.timeout, 10),
+		minTimeout(p.timeout, 10), p.maxOutputBytes, nil,
 	)
+	if err != nil {
+		return fmt.Errorf("ssh: remove instance directory: %w", err)
+	}
+	if status != 0 {
+		return fmt.Errorf("ssh: remove instance directory exited with status %d", status)
+	}
+	p.mu.Lock()
+	delete(p.instances, inst.InstanceID)
+	p.mu.Unlock()
 	_ = instance.client.Close()
 	return nil
 }
@@ -409,13 +408,12 @@ func (p *SSHProvider) HealthCheck(ctx context.Context) error {
 		return err
 	}
 	defer client.Close()
-	sess, err := client.NewSession()
+	_, _, status, err := p.runRemoteCommand(ctx, client, "true", p.timeout, p.maxOutputBytes, nil)
 	if err != nil {
-		return fmt.Errorf("ssh: open session: %w", err)
-	}
-	defer sess.Close()
-	if err := sess.Run("true"); err != nil {
 		return fmt.Errorf("ssh: run health probe: %w", err)
+	}
+	if status != 0 {
+		return fmt.Errorf("ssh: health probe exited with status %d", status)
 	}
 	return nil
 }
@@ -462,18 +460,32 @@ func (p *SSHProvider) dial(ctx context.Context) (*ssh.Client, error) {
 		Timeout:         time.Duration(p.timeout) * time.Second,
 	}
 	addr := net.JoinHostPort(p.host, strconv.Itoa(p.port))
-	client, err := ssh.Dial("tcp", addr, cfg)
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("ssh: dial %s: %w", addr, err)
 	}
-	return client, nil
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	handshake, channels, requests, err := ssh.NewClientConn(conn, addr, cfg)
+	if !stop() {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("ssh: handshake %s: %w", addr, err)
+	}
+	return ssh.NewClient(handshake, channels, requests), nil
 }
 
 // runRemoteCommand runs command over SSH and returns
 // (stdout, stderr, exit_code, error). The error is non-nil only
 // for transport-level failures; non-zero exit codes are reported
 // via exit_code, not error.
-func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, command string, timeoutSec int, input ...io.Reader) (string, string, int, error) {
+func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, command string, timeoutSec, outputLimit int, input io.Reader) (string, string, int, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", -1, err
+	}
 	sess, err := client.NewSession()
 	if err != nil {
 		return "", "", -1, fmt.Errorf("ssh: open session: %w", err)
@@ -481,13 +493,11 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 	defer sess.Close()
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	output := localOutputBudget{remaining: p.maxOutputBytes}
+	output := localOutputBudget{remaining: max(0, outputLimit)}
 	var stdoutBuf, stderrBuf bytes.Buffer
 	sess.Stdout = localOutputWriter{budget: &output, sink: &stdoutBuf}
 	sess.Stderr = localOutputWriter{budget: &output, sink: &stderrBuf}
-	if len(input) > 0 {
-		sess.Stdin = input[0]
-	}
+	sess.Stdin = input
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(command) }()
 	var runErr error
@@ -498,7 +508,7 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 		return "", "", -1, runCtx.Err()
 	}
 	if output.exceeded {
-		return "", "", -1, fmt.Errorf("ssh: output exceeds %d bytes", p.maxOutputBytes)
+		return "", "", -1, fmt.Errorf("ssh: output exceeds %d bytes", outputLimit)
 	}
 	if err := runErr; err != nil {
 		// ssh.ExitError carries the remote exit code; we surface
@@ -516,10 +526,10 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 // remoteMkdirAll runs `mkdir -p` on the remote. The Python
 // side uses paramiko's mkdir + walk-and-mkdir loop; SSH exec
 // with `mkdir -p` is simpler and equivalent.
-func (p *SSHProvider) remoteMkdirAll(client *ssh.Client, remotePath string) error {
-	_, stderr, exitCode, err := p.runRemoteCommand(context.Background(), client,
+func (p *SSHProvider) remoteMkdirAll(ctx context.Context, client *ssh.Client, remotePath string) error {
+	_, stderr, exitCode, err := p.runRemoteCommand(ctx, client,
 		fmt.Sprintf("mkdir -p %s", shq(remotePath)),
-		minTimeout(p.timeout, 10),
+		minTimeout(p.timeout, 10), p.maxOutputBytes, nil,
 	)
 	if err != nil {
 		return err
@@ -531,9 +541,9 @@ func (p *SSHProvider) remoteMkdirAll(client *ssh.Client, remotePath string) erro
 }
 
 // remoteWriteFile transfers script bytes over stdin.
-func (p *SSHProvider) remoteWriteFile(client *ssh.Client, remotePath, content string) error {
+func (p *SSHProvider) remoteWriteFile(ctx context.Context, client *ssh.Client, remotePath, content string) error {
 	cmd := fmt.Sprintf("umask 077; cat > %s", shq(remotePath))
-	_, stderr, exitCode, err := p.runRemoteCommand(context.Background(), client, cmd, p.timeout, strings.NewReader(content))
+	_, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes, strings.NewReader(content))
 	if err != nil {
 		return err
 	}
@@ -545,10 +555,10 @@ func (p *SSHProvider) remoteWriteFile(client *ssh.Client, remotePath, content st
 
 // remoteReadFile reads a remote file's content as a string.
 // Used by collectArtifacts.
-func (p *SSHProvider) remoteReadFile(client *ssh.Client, remotePath string) (string, error) {
-	stdout, stderr, exitCode, err := p.runRemoteCommand(context.Background(), client,
+func (p *SSHProvider) remoteReadFile(ctx context.Context, client *ssh.Client, remotePath string) (string, error) {
+	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client,
 		fmt.Sprintf("cat %s", shq(remotePath)),
-		p.timeout,
+		p.timeout, p.maxArtifactBytes, nil,
 	)
 	if err != nil {
 		return "", err
@@ -559,79 +569,75 @@ func (p *SSHProvider) remoteReadFile(client *ssh.Client, remotePath string) (str
 	return stdout, nil
 }
 
-// remoteListDir lists a remote directory's entries. The format
-// is `name<TAB>size<TAB>mode` per line, sorted lexically by the
-// remote `find` call. We use `find` rather than `ls -la` because
-// its output is unambiguous across distros (no header rows).
-func (p *SSHProvider) remoteListDir(client *ssh.Client, remotePath string) ([]remoteEntry, error) {
-	// -mindepth 1 / -maxdepth 1: only direct children, not
-	// the dir itself. -printf 'P\t%s\t%m\n' is the GNU find
-	// format; the leading P is a literal path placeholder
-	// filled in below. -print0 + IFS split is more robust
-	// but adds complexity; for the artifact collection use
-	// case filenames don't contain newlines, so the simpler
-	// format is fine.
-	cmd := fmt.Sprintf(
-		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%m\\n'",
-		shq(remotePath),
-	)
-	stdout, stderr, exitCode, err := p.runRemoteCommand(context.Background(), client, cmd, p.timeout)
+// remoteListDir returns explicit file types and sizes. GNU find's %m
+// reports permissions without the file-type bits; BSD find has no -printf.
+func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, remotePath string) ([]remoteEntry, error) {
+	const describe = `for file do
+    if [ -L "$file" ]; then kind=symlink; size=0
+    elif [ -d "$file" ]; then kind=dir; size=0
+    elif [ -f "$file" ]; then kind=file; size=$(wc -c < "$file") || exit 1
+    else kind=other; size=0
+    fi
+    printf '%s\000%s\000%s\000' "$file" "$size" "$kind"
+done`
+	cmd := fmt.Sprintf("find %s -mindepth 1 -maxdepth 1 -exec sh -c %s sh {} +", shq(remotePath), shq(describe))
+	stdout, stderr, status, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes, nil)
 	if err != nil {
 		return nil, err
 	}
-	if exitCode != 0 {
-		// `find` returns non-zero if the dir does not exist
-		// (e.g. no artifacts produced). That's expected.
+	if status != 0 {
 		if strings.Contains(stderr, "No such file or directory") {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("find %s: exit=%d stderr=%q", remotePath, exitCode, stderr)
+		return nil, fmt.Errorf("ssh: list artifact directory exited with status %d", status)
+	}
+	fields := strings.Split(stdout, "\x00")
+	if (len(fields)-1)%3 != 0 || fields[len(fields)-1] != "" {
+		return nil, errors.New("ssh: invalid artifact listing")
 	}
 	var out []remoteEntry
-	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
-		if line == "" {
-			continue
+	for i := 0; i+2 < len(fields)-1; i += 3 {
+		size, err := strconv.ParseInt(strings.TrimSpace(fields[i+1]), 10, 64)
+		if err != nil || size < 0 || path.Dir(fields[i]) != remotePath {
+			return nil, errors.New("ssh: invalid artifact entry")
 		}
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		size, _ := strconv.ParseInt(parts[1], 10, 64)
-		mode, _ := strconv.ParseInt(parts[2], 8, 32) // octal mode
-		name := strings.TrimPrefix(parts[0], remotePath+"/")
-		out = append(out, remoteEntry{Name: name, Size: size, Mode: mode})
+		out = append(out, remoteEntry{Name: path.Base(fields[i]), Size: size, Kind: fields[i+2]})
 	}
 	return out, nil
 }
 
-// remoteEntry is one row from remoteListDir.
 type remoteEntry struct {
 	Name string
 	Size int64
-	Mode int64
+	Kind string
 }
 
 // collectArtifacts walks the remote artifacts/ dir and returns
 // the list of files as {name, content_b64, mime_type, size}.
 // Enforces the same limits the local provider does.
-func (p *SSHProvider) collectArtifacts(client *ssh.Client, root string) ([]map[string]any, error) {
-	entries, err := p.remoteListDir(client, root)
+func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, root string) ([]map[string]any, error) {
+	entries, err := p.remoteListDir(ctx, client, root)
 	if err != nil {
 		return nil, err
 	}
 	var out []map[string]any
 	for _, e := range entries {
 		remote := path.Join(root, e.Name)
-		// Mode bits: S_ISDIR = 0o040000, S_ISREG = 0o100000.
-		if e.Mode&0o170000 == 0o040000 {
-			sub, err := p.collectArtifacts(client, remote)
+		if e.Kind == "dir" {
+			sub, err := p.collectArtifacts(ctx, client, remote)
 			if err != nil {
 				return nil, err
+			}
+			if len(out)+len(sub) > p.maxArtifacts {
+				return nil, fmt.Errorf("ssh execution produced more than %d artifacts", p.maxArtifacts)
+			}
+			for _, artifact := range sub {
+				artifact["name"] = path.Join(e.Name, artifact["name"].(string))
 			}
 			out = append(out, sub...)
 			continue
 		}
-		if e.Mode&0o170000 != 0o100000 {
+		if e.Kind != "file" {
 			return nil, fmt.Errorf("unsupported artifact entry: %s", e.Name)
 		}
 		if len(out) >= p.maxArtifacts {
@@ -644,9 +650,12 @@ func (p *SSHProvider) collectArtifacts(client *ssh.Client, root string) ([]map[s
 		if _, ok := allowedArtifactExts[ext]; !ok {
 			return nil, fmt.Errorf("unsupported artifact type: %s", e.Name)
 		}
-		body, err := p.remoteReadFile(client, remote)
+		body, err := p.remoteReadFile(ctx, client, remote)
 		if err != nil {
 			return nil, err
+		}
+		if int64(len(body)) != e.Size {
+			return nil, fmt.Errorf("artifact size changed: %s", e.Name)
 		}
 		out = append(out, map[string]any{
 			"name":        e.Name,
@@ -658,13 +667,9 @@ func (p *SSHProvider) collectArtifacts(client *ssh.Client, root string) ([]map[s
 	return out, nil
 }
 
-// shq single-quotes a string for shell-safe inclusion. Matches
-// the Python `shlex.quote` behavior the SSH provider uses for
-// building `cd <work_dir> && <bin> <script>` commands. The
-// escape sequence for an embedded single quote is `\'` (a
-// backslash followed by a single quote).
+// shq quotes a literal shell argument, including embedded apostrophes.
 func shq(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `\'`) + "'"
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // minTimeout returns the smaller of a and b, with a floor of 1.

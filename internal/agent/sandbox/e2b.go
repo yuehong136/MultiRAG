@@ -217,9 +217,8 @@ func (p *E2BProvider) ExecuteCode(
 	if err != nil {
 		return nil, err
 	}
-	if timeout == 0 {
-		timeout = int(p.sandboxTimeout.Seconds())
-	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
 
 	// Wrap the code in the result-protocol driver.
 	argsJSON, err := argsToJSON(args)
@@ -240,20 +239,20 @@ func (p *E2BProvider) ExecuteCode(
 	}
 
 	// Connect to the existing sandbox (created in CreateInstance).
-	sb, err := p.client.Connect(ctx, inst.InstanceID, e2bsdk.ConnectOptions{})
+	sb, err := p.client.Connect(ctx, inst.InstanceID, e2bsdk.ConnectOptions{Timeout: p.sandboxTimeout})
 	if err != nil {
 		return nil, fmt.Errorf("e2b: Connect(%s): %w", inst.InstanceID, err)
 	}
 
 	start := time.Now()
-	handle, err := sb.Commands.Run(ctx, cmd, e2bsdk.RunOptions{
-		Args:      runArgs,
-		TimeoutMs: timeout * 1000,
-	})
+	handle, err := sb.Commands.Start(ctx, cmd, e2bsdk.RunOptions{Args: runArgs})
 	if err != nil {
 		return nil, fmt.Errorf("e2b: run %s: %w", cmd, err)
 	}
 	result, err := handle.Wait(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		// CommandExitError is a typed error carrying the partial
 		// result; we still want to surface stdout/stderr even on

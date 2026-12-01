@@ -22,7 +22,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/alibabacloud-go/agentrun-20250910/client"
@@ -93,7 +96,7 @@ func newAliyunProviderFromConfig(cfg map[string]any) *AliyunCodeInterpreterProvi
 	}
 	p.timeout = configInt(cfg, "TIMEOUT", 30)
 	// Hard cap matches the Python side.
-	if p.timeout > 30 {
+	if p.timeout <= 0 || p.timeout > 30 {
 		p.timeout = 30
 	}
 	return p
@@ -115,17 +118,31 @@ func (p *AliyunCodeInterpreterProvider) Initialize(ctx context.Context) error {
 		return errors.New("aliyun: AGENTRUN_ACCOUNT_ID is required")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	milliseconds := p.timeout * 1000
 	cfg := &openapiutil.Config{
 		AccessKeyId:     &p.accessKeyID,
 		AccessKeySecret: &p.accessKeySecret,
 		Type:            stringPtr("access_key"),
 		RegionId:        &p.region,
-		Endpoint:        stringPtr(p.executeHost), // empty → SDK resolves via endpoint rules
-		// User-Agent, SDK metadata, etc. are filled in by the SDK.
+		ReadTimeout:     &milliseconds,
+		ConnectTimeout:  &milliseconds,
 	}
 	if p.executeHost != "" {
-		// explicit host override → pass through
-		cfg.Endpoint = &p.executeHost
+		endpoint := p.executeHost
+		if strings.Contains(endpoint, "://") {
+			u, err := url.Parse(endpoint)
+			if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+				return errors.New("aliyun: invalid control-plane endpoint")
+			}
+			if u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
+				return errors.New("aliyun: control-plane endpoint requires HTTPS")
+			}
+			endpoint, cfg.Protocol = u.Host, &u.Scheme
+		}
+		cfg.Endpoint = &endpoint
 	}
 	// The SDK wants the user agent to identify us; harmless if
 	// omitted but useful in agentrun access logs.
@@ -160,6 +177,9 @@ func (p *AliyunCodeInterpreterProvider) CreateInstance(ctx context.Context, temp
 	if !p.initialized {
 		return nil, fmt.Errorf("aliyun: provider not initialized")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	lang := normalizeLanguage(template)
 	if lang == "" {
 		return nil, fmt.Errorf("aliyun: unsupported language %q", template)
@@ -191,7 +211,7 @@ func (p *AliyunCodeInterpreterProvider) CreateInstance(ctx context.Context, temp
 		Body: input,
 	}
 
-	resp, err := p.sdk.CreateCodeInterpreterWithOptions(req, nil, nil)
+	resp, err := p.sdk.CreateCodeInterpreter(req)
 	if err != nil {
 		return nil, fmt.Errorf("aliyun: CreateCodeInterpreter: %w", err)
 	}
@@ -214,9 +234,7 @@ func (p *AliyunCodeInterpreterProvider) CreateInstance(ctx context.Context, temp
 	}, nil
 }
 
-// ExecuteCode hits the agentrun REST execute endpoint via raw HTTP
-// (SDK gap). The payload mirrors the Python SDK's
-// `SandboxContext.execute(code, language, timeout)` call shape.
+// ExecuteCode requires the separate authenticated sandbox data plane.
 func (p *AliyunCodeInterpreterProvider) ExecuteCode(ctx context.Context, _ *SandboxInstance, _, _ string, _ int, _ map[string]any) (*ExecutionResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -232,8 +250,11 @@ func (p *AliyunCodeInterpreterProvider) DestroyInstance(ctx context.Context, ins
 	if inst == nil || inst.InstanceID == "" {
 		return fmt.Errorf("aliyun: instance id required")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id := inst.InstanceID
-	if _, err := p.sdk.DeleteCodeInterpreterWithOptions(&id, nil, nil); err != nil {
+	if _, err := p.sdk.DeleteCodeInterpreter(&id); err != nil {
 		return fmt.Errorf("aliyun: DeleteCodeInterpreter(%s): %w", id, err)
 	}
 	return nil
@@ -245,6 +266,9 @@ func (p *AliyunCodeInterpreterProvider) DestroyInstance(ctx context.Context, ins
 func (p *AliyunCodeInterpreterProvider) HealthCheck(ctx context.Context) error {
 	if p.sdk == nil {
 		return errors.New("aliyun: provider not initialized")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_, err := p.sdk.ListCodeInterpreters(&client.ListCodeInterpretersRequest{})
 	if err != nil {
