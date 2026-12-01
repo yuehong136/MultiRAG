@@ -14,6 +14,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -92,6 +93,16 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 }
 
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
+	for _, name := range p.Tools {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "code_exec":
+			return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
+		case "retrieval", "search_my_dataset", "search_my_dateset":
+			if _, ok := agenttool.GetRetrievalService().(*agenttool.NLPRetrievalAdapter); !ok {
+				return nil, fmt.Errorf("%w: authorized retrieval is unavailable", agenttool.ErrToolUnavailable)
+			}
+		}
+	}
 	return agenttool.BuildAll(p.Tools, p.ToolParams)
 }
 

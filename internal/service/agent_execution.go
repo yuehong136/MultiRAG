@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -220,6 +219,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if err != nil {
 			return nil, common.CodeConnectionError, fmt.Errorf("Unable to read agent run.")
 		}
+		if record.TenantID != row.UserID {
+			return nil, common.CodeNotFound, fmt.Errorf("Agent run not found.")
+		}
 	}
 	graph, err := decodeExecutableCanvas(record.DSL)
 	if err != nil {
@@ -259,7 +261,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	if req.RunID != "" {
 		record, err = readAgentExecution(ctx, client, runID, actorID, canvasID)
-		if err != nil || record.Status != "waiting" || len(record.InterruptIDs) != 1 || record.InterruptIDs[0] != req.InterruptID {
+		if err != nil || record.TenantID != row.UserID || record.Status != "waiting" || len(record.InterruptIDs) != 1 || record.InterruptIDs[0] != req.InterruptID {
 			return fail(common.CodeConflict, "Agent run is not waiting for this interrupt.")
 		}
 		runCtx = compose.ResumeWithData(runCtx, req.InterruptID, req.Resume)
@@ -314,49 +316,10 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if req.RunID != "" {
 			input = nil
 		}
-		_, runErr := compiled.Workflow.Invoke(runCtx, input, compose.WithCheckPointID(runID))
-		data := map[string]any{}
-		event := "workflow_finished"
-		messages := []map[string]any{}
-		switch {
-		case canvas.IsInterruptError(runErr):
-			contexts := canvas.ExtractInterruptContexts(runErr)
-			if len(contexts) == 1 && contexts[0] != nil {
-				record.Status = "waiting"
-				record.InterruptIDs = []string{contexts[0].ID}
-				event = "waiting_for_user"
-				data["interrupt_id"] = contexts[0].ID
-				data["input_spec"] = contexts[0].Info
-			} else {
-				record.Status = "failed"
-				event = "error"
-				data["message"] = "Multiple interrupts are not supported by this execution API."
-			}
-		case runErr != nil:
-			record.Status = "failed"
-			event = "error"
-			data["message"] = "Agent execution failed."
-			if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-				record.Status = "cancelled"
-				event = "cancelled"
-			}
-		default:
-			record.Status = "succeeded"
-			terminals := []string{}
-			for id, node := range graph.Components {
-				if len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
-					terminals = append(terminals, id)
-				}
-			}
-			sort.Strings(terminals)
-			for _, id := range terminals {
-				if value, err := state.GetVar(id + "@content"); err == nil {
-					if content, ok := value.(string); ok {
-						messages = append(messages, map[string]any{"content": content, "component_id": id})
-					}
-				}
-			}
-		}
+		result := canvas.Run(runCtx, compiled, graph, state, runID, input)
+		record.Status = result.Status
+		record.InterruptIDs = result.InterruptIDs
+		event, data := result.Event, result.Data
 		persistCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 		status, err := finalizeAgentExecution(persistCtx, client, runID, token, record)
 		if err != nil {
@@ -366,7 +329,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			event = "cancelled"
 			data = nil
 		} else if status == "succeeded" {
-			for _, message := range messages {
+			for _, message := range result.Messages {
 				emit("message", message)
 			}
 		}
@@ -379,7 +342,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 }
 
 func (s *AgentService) CancelAgent(ctx context.Context, actorID, canvasID, runID string) (common.ErrorCode, error) {
-	if _, code, err := s.requireCanvasAccess(ctx, actorID, canvasID); err != nil {
+	row, code, err := s.requireCanvasAccess(ctx, actorID, canvasID)
+	if err != nil {
 		return code, err
 	}
 	if !agentRunIDPattern.MatchString(runID) {
@@ -393,7 +357,7 @@ func (s *AgentService) CancelAgent(ctx context.Context, actorID, canvasID, runID
 		return common.CodeConnectionError, fmt.Errorf("Agent execution requires Redis.")
 	}
 	record, err := readAgentExecution(ctx, client, runID, actorID, canvasID)
-	if errors.Is(err, redis.Nil) {
+	if errors.Is(err, redis.Nil) || (err == nil && record.TenantID != row.UserID) {
 		return common.CodeNotFound, fmt.Errorf("Agent run not found.")
 	}
 	if err != nil {

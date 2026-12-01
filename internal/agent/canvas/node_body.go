@@ -13,6 +13,10 @@ import (
 type nodeBodyFn = func(ctx context.Context, in map[string]any) (map[string]any, error)
 
 func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error) {
+	switch strings.ToLower(name) {
+	case "parallel", "loopitem", "iterationitem", "iteration":
+		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
+	}
 	if isLegacyNoOp(name) {
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
 	}
@@ -33,12 +37,17 @@ func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error
 	if comp == nil {
 		return nil, fmt.Errorf("canvas: component %q (%s): factory returned nil component", cpnID, name)
 	}
-	return realComponentBody(cpnID, comp), nil
+	return realComponentBody(cpnID, name, comp), nil
 }
 
-func realComponentBody(cpnID string, comp runtime.Component) nodeBodyFn {
+func realComponentBody(cpnID, componentClass string, comp runtime.Component) nodeBodyFn {
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
-		out, err := comp.Invoke(ctx, in)
+		callCtx, cancel := context.WithTimeout(ctx, resolveTimeout(componentClass))
+		defer cancel()
+		out, err := comp.Invoke(callCtx, in)
+		if err == nil {
+			err = callCtx.Err()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("canvas: component %q invoke: %w", cpnID, err)
 		}

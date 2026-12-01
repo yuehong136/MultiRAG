@@ -1,16 +1,11 @@
-// Package component — Categorize (Phase 2 P0, plan §2.11.3 row 6, §2.11.6 D3).
-//
-// LLM-based classifier. The component asks the model to pick exactly one
-// of the configured categories, returns the chosen category name plus a
-// uniform score map (1.0 for the chosen category, 0.0 for the rest), and
-// emits an empty `_next` list. The `_next` field is reserved for Phase 5
-// when the eino MultiBranch node replaces the Python
-// `set_output("_next", cpn_ids)` routing protocol.
+// Package component implements registered Go Canvas nodes.
 package component
 
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,6 +22,7 @@ type CategorizeParam struct {
 	ModelID         string
 	Items           []string
 	Categories      []string
+	CategoryRoutes  map[string][]string
 	SysPrompt       string
 	DefaultCategory string
 	Driver          string
@@ -99,10 +95,11 @@ func (c *CategorizeComponent) Invoke(ctx context.Context, inputs map[string]any)
 		return nil, fmt.Errorf("component: Categorize: model returned no response")
 	}
 	chosen, score := pickCategory(resp.Content, p.Categories, p.DefaultCategory)
-	return map[string]any{
-		"category": chosen,
-		"scores":   score,
-	}, nil
+	out := map[string]any{"category": chosen, "category_name": chosen, "scores": score}
+	if next := p.CategoryRoutes[chosen]; len(next) != 0 {
+		out["_next"] = next
+	}
+	return out, nil
 }
 
 // Stream mirrors Invoke as a single chunk.
@@ -136,9 +133,10 @@ func (c *CategorizeComponent) Inputs() map[string]string {
 // Outputs returns output metadata.
 func (c *CategorizeComponent) Outputs() map[string]string {
 	return map[string]string{
-		"category": "Chosen category name (one of the configured list, or the default)",
-		"scores":   "Score map (1.0 for the chosen category, 0.0 for the rest)",
-		"_next":    "Reserved for Phase 5 eino MultiBranch — empty in P0",
+		"category":      "Chosen category name (one of the configured list, or the default)",
+		"category_name": "Selected category",
+		"_next":         "Selected downstream component IDs",
+		"scores":        "Score map (1.0 for the chosen category, 0.0 for the rest)",
 	}
 }
 
@@ -214,6 +212,8 @@ func pickCategory(response string, categories []string, def string) (string, map
 // would have to run before the factory builds the component.
 func mergeCategorizeParam(base CategorizeParam, inputs map[string]any) CategorizeParam {
 	p := base
+	p.Categories = slices.Clone(p.Categories)
+	p.CategoryRoutes = maps.Clone(p.CategoryRoutes)
 	if v, ok := stringFrom(inputs, "model_id"); ok {
 		p.ModelID = v
 	} else if v, ok := stringFrom(inputs, "llm_id"); ok {
@@ -233,6 +233,28 @@ func mergeCategorizeParam(base CategorizeParam, inputs map[string]any) Categoriz
 		}
 		sort.Strings(keys)
 		p.Categories = keys
+	}
+	if raw, ok := inputs["category_description"].(map[string]any); ok {
+		routes := make(map[string][]string, len(raw))
+		for category, value := range raw {
+			entry, _ := value.(map[string]any)
+			routes[category] = switchGroupTargets(entry)
+		}
+		p.CategoryRoutes = routes
+	}
+	if raw, ok := inputs["items"].([]any); ok {
+		for _, value := range raw {
+			entry, _ := value.(map[string]any)
+			name, _ := entry["name"].(string)
+			if name == "" {
+				continue
+			}
+			if p.CategoryRoutes == nil {
+				p.CategoryRoutes = make(map[string][]string)
+			}
+			p.Categories = append(p.Categories, name)
+			p.CategoryRoutes[name] = switchGroupTargets(entry)
+		}
 	}
 	if v, ok := stringFrom(inputs, "sys_prompt"); ok {
 		p.SysPrompt = v
@@ -288,42 +310,7 @@ func stringMapFrom(inputs map[string]any, name string) (map[string]string, bool)
 // init registers CategorizeComponent with the orchestrator-owned registry.
 func init() {
 	Register("Categorize", func(params map[string]any) (Component, error) {
-		var p CategorizeParam
-		if v, ok := stringFrom(params, "model_id"); ok {
-			p.ModelID = v
-		} else if v, ok := stringFrom(params, "llm_id"); ok {
-			p.ModelID = v
-		}
-		if v, ok := sliceFrom(params, "items"); ok {
-			p.Items = v
-		}
-		if v, ok := sliceFrom(params, "categories"); ok {
-			p.Categories = v
-		} else if m, ok := params["category_description"].(map[string]any); ok && len(m) > 0 {
-			keys := make([]string, 0, len(m))
-			for k := range m {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			p.Categories = keys
-		}
-		if v, ok := stringFrom(params, "sys_prompt"); ok {
-			p.SysPrompt = v
-		} else if v, ok := stringFrom(params, "system_prompt"); ok {
-			p.SysPrompt = v
-		}
-		if v, ok := stringFrom(params, "default_category"); ok {
-			p.DefaultCategory = v
-		}
-		if v, ok := stringFrom(params, "driver"); ok {
-			p.Driver = v
-		}
-		if v, ok := stringFrom(params, "api_key"); ok {
-			p.APIKey = v
-		}
-		if v, ok := stringFrom(params, "base_url"); ok {
-			p.BaseURL = v
-		}
+		p := mergeCategorizeParam(CategorizeParam{}, params)
 		return NewCategorizeComponent(p), nil
 	})
 }

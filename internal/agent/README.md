@@ -31,14 +31,16 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 ```
 
 `version_id` 省略时执行当前 draft，提供时必须属于路径中的 Agent。
-执行接受有界的 v1 `components` DSL，保持节点 ID 和数值模型 ID；不做有损 v2 转换。空名称或首尾带空白的 `component_name` 会在工厂执行前拒绝。`upstream` 与 `downstream` 必须互认，未知、重复及不一致的边会拒绝。
+执行接受有界的 `components` DSL。保存和读取使用 `NormalizeForCanvas`，保留
+`obj.component_name`、用户布局、节点 ID 和精确数字，补齐缺失的编辑器图与普通手柄。
+`NormalizeForRun` 在独立副本上转换旧子节点和 Iteration 别名。空名称或首尾带空白的 `component_name` 会在工厂执行前拒绝。`upstream` 与 `downstream` 必须互认，未知、重复及不一致的边会拒绝。
 `user_id`、`state` 和内部字段不能通过 `inputs` 覆盖身份或引擎状态。
 会话 ID、`release`、OpenAI 兼容选项和 query-string 运行选项不属于此接口。
 
 执行返回 SSE，每帧为 `data: <JSON>\n\n`，包含 `event`、`run_id` 和可选 `data`：
 
 - `workflow_started`：实际运行开始。
-- `message`：终端 Message 节点的真实文本，含 `content`、`component_id`。
+- `message`：终端 Message 节点的真实文本，含 `content`、`component_id`，启用音频时带 `audio` 或 `audio_error`。
 - `waiting_for_user`：真实 Eino 中断，含 `interrupt_id`、`input_spec`。
 - `workflow_finished`、`error` 或 `cancelled`：本次执行的终态。
 
@@ -73,17 +75,19 @@ UserFillUp 通过 Eino 原生 interrupt/resume 恢复，已完成的前驱不会
 
 ## 明确的能力边界
 
-引擎支持确定性 DAG、显式 Loop 和顶层 UserFillUp。通用循环、Switch/Categorize 控制流节点、
-Loop 内 UserFillUp 以及多个同时中断当前会拒绝，防止漏执行或执行错误分支。
+引擎支持确定性 DAG、顶层 Switch/Categorize 分支、显式 Loop 和顶层 UserFillUp。
+无效拓扑、通用循环、Loop 内条件分支及 UserFillUp、多个同时中断会明确拒绝。
+Iteration 的编辑器形状可往返，按项执行仍缺少 Canvas 宏接线。Eino workflowx 的通用并行执行另有独立验证。
 
-未实现的 Answer、Retrieval、TavilySearch、ExeSQL 组件和 Iteration 组件不会注册成空成功。
-工具侧未实现的 AkShare、CodeExec、Jin10、Retrieval、Wencai 同样会明确报错。
-LLM、Generate、Agent 的调用还受模型 bridge 的实际能力限制。
+Retrieval、TavilySearch、ExeSQL 使用实际工具适配器。Retrieval 由 Go 服务接入经过
+鉴权的数据集关键词检索，混合检索和 GraphRAG 属于后续接线。CodeExec 工具可独立验证，
+Canvas Agent 需要获准配置隔离沙箱才能启用。AkShare、Jin10、Wencai 的未支持路径会报告错误。
+LLM 支持已授权模型、Top P、历史窗口、有限重试和 JSON 顶层字段校验。
+模型桥接的工具调用、多模态及额外模板参数按实际能力报告错误。
 
-DocsGenerator 的 DOCX/文本输出是实际字节，不返回伪下载 URI。PDF 缺少已配置字体时
-明确不可用；产物尚未自动上传到对象存储或加入现有下载接口。文件表单、会话创建和
-对话持久化、记忆保存、引用生成、Webhook/日志查询没有通过这个执行入口交付。
-已有会话读取、规范化及删除的独立合同保持不变。
+DocsGenerator 生成 DOCX 和文本格式的真实字节。PDF 需要可用字体和对应渲染支持。
+产物尚未接入对象存储和下载流程。Go 运行入口支持 SSE 文本和受控音频结果。
+文件表单、会话创建和持久化、记忆写入、Webhook 及日志查询仍由既有 Python 路径承载。
 
 HTTP 工具与 Invoke/Browser 使用有界响应、超时、公共地址校验和 DNS pinning，
 禁止代理与重定向。SQL 工具使用只读事务，保留字面量并拒绝非查询语句。

@@ -115,6 +115,7 @@ type OAuthConfig struct {
 
 // ServerConfig server configuration
 type ServerConfig struct {
+	Host      string `mapstructure:"host"`
 	SecretKey string `mapstructure:"secret_key"`
 	Mode      string `mapstructure:"mode"` // debug, release
 	Port      int    `mapstructure:"port"`
@@ -702,7 +703,10 @@ func FromConfigFile(configPath string) error {
 	}
 
 	// Map multirag section to ServerConfig
-	if globalConfig != nil && globalConfig.Server.Port == 0 {
+	if globalConfig.Server.Host == "" {
+		globalConfig.Server.Host = v.GetString("multirag.host")
+	}
+	if globalConfig.Server.Port == 0 {
 		// Try to map from multirag section
 		if v.IsSet("multirag") {
 			multiragConfig := v.Sub("multirag")

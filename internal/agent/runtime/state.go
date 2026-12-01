@@ -393,6 +393,69 @@ func step(cur any, key string) any {
 	}
 }
 
+// HistorySnapshot returns an independent copy for request assembly.
+func (s *CanvasState) HistorySnapshot() []map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneValue(s.History).([]map[string]any)
+}
+
+// GetRetrievalChunks returns a snapshot of the chunks recorded in
+// state.Retrieval["chunks"]. The Retrieval map is the canvas-level
+// aggregate that the Retrieval tool populates during the ReAct loop;
+// the post-stream citation-grounding call reads it back to
+// build the prompts.CitationSource list.
+//
+// The function returns nil when the state has no chunks recorded
+// (a non-retrieval canvas, or no tool call has populated the field
+// yet). The returned slice is a fresh copy so callers can range
+// over it without holding the lock.
+func (s *CanvasState) GetRetrievalChunks() []map[string]any {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw, ok := s.Retrieval["chunks"]
+	if !ok {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, cloneValue(m).(map[string]any))
+	}
+	return out
+}
+
+// SetRetrievalChunks records the supplied chunks into
+// state.Retrieval["chunks"]. Existing entries are replaced
+// (last-writer-wins) so a multi-tool canvas reflects the most
+// recent retrieval pass when the Agent's grounding call reads the
+// state.
+func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Retrieval == nil {
+		s.Retrieval = make(map[string]any)
+	}
+	asAny := make([]any, 0, len(chunks))
+	for _, c := range chunks {
+		asAny = append(asAny, cloneValue(c))
+	}
+	s.Retrieval["chunks"] = asAny
+}
+
 // SetSys writes a system variable without exposing the shared map.
 func (s *CanvasState) SetSys(key string, value any) {
 	s.mu.Lock()

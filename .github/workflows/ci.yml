@@ -287,7 +287,7 @@ jobs:
           git -C resource rev-parse HEAD >> .test-results/go/toolchain.txt
           go build ./internal/...
           go vet ./internal/...
-          for command in multirag_cli server_main admin_server; do
+          for command in multirag_cli server_main admin_server ingestor; do
             go build -o ".test-results/go/bin/$command" "./cmd/$command.go"
           done
       - name: Prepare owned Go SQL regression databases

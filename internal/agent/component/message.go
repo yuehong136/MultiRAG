@@ -26,9 +26,13 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 
+	"multirag/internal/agent/audio"
 	"multirag/internal/agent/runtime"
 )
 
@@ -39,9 +43,11 @@ const componentNameMessage = "Message"
 // it from the DSL params at build time, and Invoke falls back to it
 // when the input map does not carry a fresh "text" override.
 type MessageComponent struct {
-	name   string
-	text   string
-	stream bool
+	name        string
+	text        string
+	stream      bool
+	format      OutputFormat
+	audioConfig audio.SynthesizeRequest
 }
 
 // NewMessageComponent constructs a Message component. The params map
@@ -56,12 +62,13 @@ type MessageComponent struct {
 // emits an empty content (it is the canvas terminal, so a runtime
 // error would be louder than a missing template).
 func NewMessageComponent(params map[string]any) (Component, error) {
+	format, _ := params["output_format"].(string)
 	if save, _ := params["memory_save"].(bool); save {
 		return nil, fmt.Errorf("Message memory persistence: %w", ErrNotImplemented)
 	}
 	tpl := extractMessageText(params)
 	stream, _ := params["stream"].(bool)
-	return &MessageComponent{name: componentNameMessage, text: tpl, stream: stream}, nil
+	return &MessageComponent{format: OutputFormat(format), audioConfig: extractAudioConfig(params, audio.SynthesizeRequest{}), name: componentNameMessage, text: tpl, stream: stream}, nil
 }
 
 // extractMessageText reads text / content from params in the v1 / v2
@@ -91,6 +98,27 @@ func extractMessageText(params map[string]any) string {
 	return ""
 }
 
+func extractAudioConfig(params map[string]any, saved audio.SynthesizeRequest) audio.SynthesizeRequest {
+	switch value := params["auto_play"].(type) {
+	case bool:
+		saved.Engine = audio.EngineEmpty
+		if value {
+			saved.Engine = audio.EngineGTTS
+		}
+	case string:
+		saved.Engine = audio.Engine(value)
+	case json.Number:
+		saved.Engine = audio.Engine(value.String())
+	}
+	if value, ok := params["voice"].(string); ok {
+		saved.Voice = value
+	}
+	if value, ok := params["lang"].(string); ok {
+		saved.Lang = value
+	}
+	return saved
+}
+
 // Name returns the registered component name.
 func (m *MessageComponent) Name() string { return m.name }
 
@@ -117,7 +145,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if text == "" {
 		text = m.text
 	}
-	resolved, err := runtime.ResolveTemplate(text, state)
+	resolved, err := runtime.ResolveTemplateAuto(text, state)
 	if err != nil {
 		// ResolveTemplate surfaces unresolved references as errors, but
 		// the partial output (with empty-string substitutions) is still
@@ -130,7 +158,27 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		return nil, fmt.Errorf("Message memory persistence: %w", ErrNotImplemented)
 	}
 
-	out := map[string]any{"content": resolved}
+	format := m.format
+	if value, ok := inputs["output_format"].(string); ok {
+		format = OutputFormat(value)
+	}
+	var downloads []DownloadInfo
+	for _, key := range slices.Sorted(maps.Keys(inputs)) {
+		if key != "state" {
+			downloads = append(downloads, ExtractDownloads(inputs[key])...)
+		}
+	}
+	out := map[string]any{"content": Render(RenderRequest{Format: format, Text: resolved, Downloads: downloads})}
+	request := extractAudioConfig(inputs, m.audioConfig)
+	if request.Engine != audio.EngineEmpty && strings.TrimSpace(resolved) != "" {
+		request.Text = resolved
+		response, err := audio.GetSynthesizer().Synthesize(ctx, request)
+		if err != nil || response == nil || len(response.Audio) == 0 {
+			out["audio_error"] = "Speech synthesis unavailable."
+		} else {
+			out["audio"] = map[string]any{"media_type": response.MediaType, "data_b64": response.Audio}
+		}
+	}
 	streamOn := m.stream
 	if override, present := inputs["stream"].(bool); present {
 		streamOn = override

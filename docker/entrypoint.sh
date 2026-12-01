@@ -167,7 +167,7 @@ start_server() {
 
     while true; do
       echo "[entrypoint] 等待 Python server 就绪后启动 Go server_main..."
-      wait_for_server "http://127.0.0.1:8123/healthz" "multirag_server"
+      wait_for_server "http://127.0.0.1:8123/api/v1/system/healthz" "multirag_server"
       echo "[entrypoint] 启动 Go server_main (hybrid 模式)..."
       bin/server_main
       echo "[entrypoint] Go server_main 已退出，准备重启"
@@ -193,13 +193,6 @@ start_admin_server() {
     sleep 1
   done &
 
-  # TODO: 后续计划切换为 Python 和 Go admin_server 并行启动：
-  #   while true; do
-  #     "${PY}" admin/server/admin_server.py &
-  #     bin/admin_server &
-  #     wait
-  #     sleep 1
-  #   done &
   if [[ "${API_PROXY_SCHEME}" == "hybrid" || "${API_PROXY_SCHEME}" == "go" ]]; then
     while true; do
       echo "[entrypoint] 等待 Python Admin Server 就绪后启动 Go Admin Server..."
@@ -363,6 +356,17 @@ fi
 
 if [[ "${MULTIRAG_RENDER_CONFIG_ONLY:-0}" == "1" ]]; then
   exit 0
+fi
+
+if [[ "${API_PROXY_SCHEME}" == "go" || "${API_PROXY_SCHEME}" == "hybrid" ]]; then
+  if [[ "${ENABLE_SERVER}" -eq 1 && ! -x bin/server_main ]]; then
+    echo "[entrypoint] Go API binary missing: bin/server_main" >&2
+    exit 1
+  fi
+  if [[ "${ENABLE_ADMINSERVER}" -eq 1 && ! -x bin/admin_server ]]; then
+    echo "[entrypoint] Go admin binary missing: bin/admin_server" >&2
+    exit 1
+  fi
 fi
 
 ensure_docling

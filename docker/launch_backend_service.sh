@@ -11,6 +11,9 @@ Without arguments, starts multirag and task_executor.
   admin          Start the Python admin API
   data_sync      Start the data source sync service
   all            Start all four services
+
+API_PROXY_SCHEME=go starts the Go API from bin/server_main.
+API_PROXY_SCHEME=hybrid starts both APIs. Python is the default.
 USAGE
 }
 
@@ -42,8 +45,20 @@ done
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 export NLTK_DATA="${NLTK_DATA:-$PWD/nltk_data}"
-# Resolve the project interpreter once so signals reach Python directly.
-python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
+scheme="${API_PROXY_SCHEME:-python}"
+case "$scheme" in
+    python|go|hybrid) ;;
+    *) echo "Unknown API_PROXY_SCHEME: $scheme" >&2; exit 2 ;;
+esac
+if (( start_api )) && [[ "$scheme" != python && ! -x bin/server_main ]]; then
+    echo "Go API binary missing: bin/server_main" >&2
+    exit 1
+fi
+
+# Resolve the interpreter only when at least one Python process will start.
+if [[ "$scheme" != go ]] || (( start_workers || start_admin || start_sync )); then
+    python=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
+fi
 workers=${WS:-1}
 if [[ "$workers" =~ ^[0-9]+$ ]] && (( 10#$workers > 0 )); then
     workers=$((10#$workers))
@@ -67,12 +82,12 @@ trap 'exit 143' TERM
 run_service() {
     local label=$1 child= attempt exit_code
     shift
-    # Forward termination to the current Python process (or retry timer) and reap it.
+    # Forward termination to the current child or retry timer and reap it.
     trap 'if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi; exit 0' TERM INT
 
     for ((attempt = 1; attempt <= 5; attempt++)); do
         echo "Starting $label (attempt $attempt/5)"
-        "$python" "$@" &
+        "$@" &
         child=$!
         exit_code=0
         wait "$child" || exit_code=$?
@@ -92,30 +107,35 @@ run_service() {
     return "$exit_code"
 }
 
-if (( start_api )); then
+if (( start_api )) && [[ "$scheme" != go ]]; then
     # Other services may query the schema as soon as they start.
     "$python" -c 'from api.db.schema_bootstrap import bootstrap_database_schema; bootstrap_database_schema()' &
     pids=("$!")
     wait "${pids[0]}"
     pids=()
-    run_service "API" -m api.multirag_server &
+    run_service "API" "$python" -m api.multirag_server &
+    pids+=("$!")
+fi
+
+if (( start_api )) && [[ "$scheme" != python ]]; then
+    run_service "Go API" bin/server_main &
     pids+=("$!")
 fi
 
 if (( start_workers )); then
     for ((worker = 0; worker < workers; worker++)); do
-        run_service "worker $worker" -m core.svr.task_executor -i "$worker" &
+        run_service "worker $worker" "$python" -m core.svr.task_executor -i "$worker" &
         pids+=("$!")
     done
 fi
 
 if (( start_admin )); then
-    run_service "admin API" admin/server/admin_server.py &
+    run_service "admin API" "$python" admin/server/admin_server.py &
     pids+=("$!")
 fi
 
 if (( start_sync )); then
-    run_service "data sync" -m core.svr.sync_data_source &
+    run_service "data sync" "$python" -m core.svr.sync_data_source &
     pids+=("$!")
 fi
 

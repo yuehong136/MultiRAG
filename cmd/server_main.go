@@ -11,10 +11,12 @@ import (
 	"multirag/internal/skills"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +24,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"multirag/internal/agent/audio"
+	"multirag/internal/agent/tool"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
@@ -215,6 +219,10 @@ func startServer(config *server.Config) {
 	searchbotHandler := handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(modelProviderService), chunkService, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	store := engine.Get()
+	if store != nil {
+		tool.SetRetrievalService(tool.NewNLPRetrievalAdapterFromDeps(store))
+	}
+	configureTTSSynthesizer(modelProviderService, tenantService)
 	difyHandler := handler.NewDifyRetrievalHandler(handler.DifyRetrievalDependencies{
 		Datasets: dao.NewKnowledgebaseDAO(), Models: service.NewDifyModelBindings(modelProviderService),
 		Metadata: service.NewMetadataService(), Retrieval: nlp.NewRetrievalService(store), Documents: dao.NewDocumentDAO(),
@@ -262,7 +270,7 @@ func startServer(config *server.Config) {
 	defer stopSkills()
 
 	// Create HTTP server
-	addr := fmt.Sprintf(":%d", config.Server.Port)
+	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: ginEngine,
@@ -329,4 +337,26 @@ func startServer(config *server.Config) {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.Fatal("Server forced to shutdown", zap.Error(err))
 	}
+}
+
+// configureTTSSynthesizer uses the authenticated actor's enabled TTS binding.
+func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *service.TenantService) {
+	audio.SetModelProviderSynthesizer(audio.NewTTSDispatchFunc(provider, func(ctx context.Context, actorID string) (string, error) {
+		items, err := tenants.ListTenantDefaultModelsWithContext(ctx, actorID)
+		if err != nil {
+			return "", err
+		}
+		for _, item := range items {
+			if item.ModelType != "tts" || !item.Enable {
+				continue
+			}
+			if item.ModelID != nil && *item.ModelID > 0 {
+				return strconv.FormatInt(*item.ModelID, 10), nil
+			}
+			if item.ModelName != nil && item.ModelInstance != nil && item.ModelProvider != nil {
+				return strings.Join([]string{*item.ModelName, *item.ModelInstance, *item.ModelProvider}, "@"), nil
+			}
+		}
+		return "", audio.ErrTTSEngineNotConfigured
+	}))
 }

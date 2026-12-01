@@ -2,7 +2,6 @@ package canvas
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -31,36 +30,13 @@ func TestBuildWorkflowRejectsPaddedNamesBeforeFactories(t *testing.T) {
 	}
 }
 
-func TestBuildWorkflowRejectsConditionalSelectionWithoutBranchRuntime(t *testing.T) {
-	for _, name := range []string{"Switch", "Categorize"} {
-		t.Run(name, func(t *testing.T) {
-			original := runtime.DefaultFactory()
-			calls := 0
-			runtime.SetDefaultFactory(nil)
-			runtime.SetDefaultFactory(func(string, map[string]any) (runtime.Component, error) { calls++; return adjacencyComponent{}, nil })
-			t.Cleanup(func() { runtime.SetDefaultFactory(nil); runtime.SetDefaultFactory(original) })
-			graph := &Canvas{Components: map[string]CanvasComponent{
-				"condition":   {Obj: CanvasComponentObj{ComponentName: name, Params: map[string]any{"default": ""}}, Downstream: []string{"side_effect"}},
-				"side_effect": {Obj: CanvasComponentObj{ComponentName: "Invoke"}, Upstream: []string{"condition"}},
-			}}
-			if _, err := BuildWorkflow(context.Background(), graph); !errors.Is(err, runtime.ErrNotImplemented) {
-				t.Fatalf("conditional selection must be unavailable: %v", err)
-			}
-			if calls != 0 {
-				t.Fatalf("factories ran before routing rejection: %d", calls)
-			}
-		})
-	}
-}
-
 // These cases must be rejected before factories can resolve models, construct
 // external clients, or allocate resources, regardless of map iteration order.
 func TestBuildWorkflowRejectsAmbiguousAdjacencyBeforeFactories(t *testing.T) {
 	cases := []struct {
-		name        string
-		graph       map[string]CanvasComponent
-		message     string
-		unavailable bool
+		name    string
+		graph   map[string]CanvasComponent
+		message string
 	}{
 		{
 			name: "unknown downstream",
@@ -111,10 +87,9 @@ func TestBuildWorkflowRejectsAmbiguousAdjacencyBeforeFactories(t *testing.T) {
 	}
 	for _, name := range []string{"Switch", "Categorize"} {
 		cases = append(cases, struct {
-			name        string
-			graph       map[string]CanvasComponent
-			message     string
-			unavailable bool
+			name    string
+			graph   map[string]CanvasComponent
+			message string
 		}{
 			name: name + " inconsistent hidden second branch",
 			graph: map[string]CanvasComponent{
@@ -122,19 +97,6 @@ func TestBuildWorkflowRejectsAmbiguousAdjacencyBeforeFactories(t *testing.T) {
 				"left":   {Obj: CanvasComponentObj{ComponentName: "SideEffect"}, Upstream: []string{"branch"}},
 				"right":  {Obj: CanvasComponentObj{ComponentName: "SideEffect"}, Upstream: []string{"branch"}},
 			}, message: "not reciprocal",
-		})
-		cases = append(cases, struct {
-			name        string
-			graph       map[string]CanvasComponent
-			message     string
-			unavailable bool
-		}{
-			name: name + " reciprocal branching unsupported",
-			graph: map[string]CanvasComponent{
-				"branch": {Obj: CanvasComponentObj{ComponentName: name}, Downstream: []string{"left", "right"}},
-				"left":   {Obj: CanvasComponentObj{ComponentName: "SideEffect"}, Upstream: []string{"branch"}},
-				"right":  {Obj: CanvasComponentObj{ComponentName: "SideEffect"}, Upstream: []string{"branch"}},
-			}, message: "conditional routing", unavailable: true,
 		})
 	}
 	for _, tc := range cases {
@@ -147,9 +109,6 @@ func TestBuildWorkflowRejectsAmbiguousAdjacencyBeforeFactories(t *testing.T) {
 			_, err := BuildWorkflow(context.Background(), &Canvas{Version: 1, Components: tc.graph})
 			if err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("expected %q before factories, got %v", tc.message, err)
-			}
-			if tc.unavailable && !errors.Is(err, runtime.ErrNotImplemented) {
-				t.Fatalf("conditional graph must remain unavailable: %v", err)
 			}
 			if calls != 0 {
 				t.Fatalf("invalid adjacency invoked %d factories", calls)

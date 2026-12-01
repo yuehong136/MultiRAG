@@ -296,3 +296,7 @@ internal/cpp/cmake-build-debug/
 
 # Local test evidence (may include owned fixture payloads).
 .test-results/
+
+# Local agent tooling state.
+.omc/
+.marscode/

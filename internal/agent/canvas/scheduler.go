@@ -83,13 +83,6 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 	// Every consumer below, including cycle and Loop expansion, uses the
 	// same reciprocal graph. A missing side of an edge is not shorthand.
 	c = validated
-	for id, comp := range c.Components {
-		// Their next-node selection is not consumed by this workflow yet.
-		// Even a single child could execute when no branch was selected.
-		if strings.EqualFold(comp.Obj.ComponentName, "Switch") || strings.EqualFold(comp.Obj.ComponentName, "Categorize") {
-			return nil, fmt.Errorf("canvas: conditional routing at %q: %w", id, runtime.ErrNotImplemented)
-		}
-	}
 
 	genState := func(ctx context.Context) *CanvasState {
 		if state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx); state != nil {
@@ -146,6 +139,9 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			continue
 		}
 		if loopMembers[cpnID] {
+			if isBranchableControl(c.Components[cpnID].Obj.ComponentName) {
+				return nil, fmt.Errorf("canvas: conditional routing inside Loop at %q: %w", cpnID, runtime.ErrNotImplemented)
+			}
 			continue
 		}
 		name := c.Components[cpnID].Obj.ComponentName
@@ -189,13 +185,19 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if cpnNode == nil {
 			return nil, fmt.Errorf("canvas: pending edge references unknown cpn %q", e.cpn)
 		}
+		branch := isBranchableControl(c.Components[e.up].Obj.ComponentName)
 		if !first[e.cpn] {
-			cpnNode.AddInput(e.up)
+			if branch {
+				cpnNode.AddInputWithOptions(e.up, nil, compose.WithNoDirectDependency())
+			} else {
+				cpnNode.AddInput(e.up)
+			}
 			first[e.cpn] = true
-		} else {
+		} else if !branch {
 			cpnNode.AddDependency(e.up)
 		}
 	}
+	wireMultiBranches(wf, c, loopMembers)
 
 	for cpnID, comp := range c.Components {
 		if node, isLoop := loopNodes[cpnID]; isLoop {
@@ -316,4 +318,67 @@ func validateCanvasAdjacency(c *Canvas) (*Canvas, error) {
 		}
 	}
 	return &validated, nil
+}
+
+func hasCycle(c *Canvas) bool {
+	// Self-edge check — cheap, do it first.
+	for cpnID, comp := range c.Components {
+		for _, down := range comp.Downstream {
+			if down == cpnID {
+				return true
+			}
+		}
+	}
+
+	// Iterative DFS with three-colour marking: 0 = unvisited, 1 =
+	// in current DFS stack, 2 = fully visited. A back-edge (an edge
+	// to a node already in the current stack) means a cycle.
+	const (
+		unvisited = 0
+		onStack   = 1
+		done      = 2
+	)
+	state := make(map[string]int, len(c.Components))
+	for start := range c.Components {
+		if state[start] != unvisited {
+			continue
+		}
+		// Stack entries: (cpn_id, index into Downstream).
+		stack := []struct {
+			cpn string
+			i   int
+		}{{cpn: start, i: 0}}
+		state[start] = onStack
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			comp := c.Components[top.cpn]
+			if top.i >= len(comp.Downstream) {
+				state[top.cpn] = done
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			down := comp.Downstream[top.i]
+			top.i++
+			if down == top.cpn {
+				// Self-edge inside a Downstream list — already
+				// filtered out by the early check, but kept here
+				// as a defence-in-depth.
+				return true
+			}
+			switch state[down] {
+			case unvisited:
+				state[down] = onStack
+				stack = append(stack, struct {
+					cpn string
+					i   int
+				}{cpn: down, i: 0})
+			case onStack:
+				return true
+			case done:
+				// Cross / forward edge into a fully-visited
+				// component — cannot create a new cycle.
+			}
+		}
+	}
+	return false
 }
