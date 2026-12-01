@@ -96,7 +96,14 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 		}
 	}
 	var consumer jetstream.Consumer
-	await("consumer did not become available", func() bool {
+	await("consumer and ingestion schema did not become available", func() bool {
+		var schemaReady bool
+		if err := read.QueryRowContext(ctx, `
+			SELECT to_regclass('ingestion_task') IS NOT NULL AND
+			       to_regclass('ingestion_task_log') IS NOT NULL
+		`).Scan(&schemaReady); err != nil || !schemaReady {
+			return false
+		}
 		var lookupErr error
 		consumer, lookupErr = stream.Consumer(ctx, consumerName)
 		return lookupErr == nil
