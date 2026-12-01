@@ -142,14 +142,26 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pm.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
+	catalogPath := filepath.Join("..", "..", "configs", "all_models.json")
+	if err := pm.LoadAllModels(catalogPath); err != nil {
+		t.Fatal(err)
+	}
+	catalogJSON, err := os.ReadFile(catalogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog []struct {
+		modelModule.SupportedModel
+		Alias []string `json:"alias"`
+	}
+	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
 	var ids []string
 	var expected []modelModule.SupportedModel
 	seen := map[string]bool{}
 	models := 0
-	for _, model := range pm.ListAllModels() {
+	for _, model := range catalog {
 		if !strings.HasPrefix(model.Name, "deepseek-") {
 			continue
 		}
@@ -161,13 +173,14 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				}
 				seen[rawID] = true
 				ids = append(ids, rawID)
-				tokens, types := model.MaxTokens, append([]string{}, model.ModelTypes...)
-				expected = append(expected, modelModule.SupportedModel{Name: rawID, MaxTokens: &tokens, ModelTypes: &types, Thinking: model.Thinking})
+				row := model.SupportedModel
+				row.Name = rawID
+				expected = append(expected, row)
 			}
 		}
 	}
-	if models != 70 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 70", models)
+	if models != 89 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 89", models)
 	}
 	ids = append(ids, "unknown-provider-model")
 	expected = append(expected, modelModule.SupportedModel{Name: "unknown-provider-model"})

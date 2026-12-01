@@ -62,7 +62,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	const expectedCatalogSize = 2042
+	const expectedCatalogSize = 3266
 	if len(catalog) != expectedCatalogSize {
 		t.Fatalf("catalog entries = %d, want %d", len(catalog), expectedCatalogSize)
 	}
@@ -183,6 +183,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			{"z-ai/glm-4.5v", "zai-org/glm-4.5v", 128000},
 			{"embedding-3", "zai-org/embedding-3", 8192},
 			{"jina-embeddings-v3", "jinaai/jina-embeddings-v3", 8192},
+			{"BAAI-Bge-Base-1.5", "BAAI/bge-base-en-v1.5", 512},
 		} {
 			show, err := cli.NewParser("SHOW MODEL '" + tc.alias + "';").Parse(mode == "admin")
 			if err != nil {
