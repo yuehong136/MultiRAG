@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -62,7 +63,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	const expectedCatalogSize = 3869
+	const expectedCatalogSize = 3737
 	if len(catalog) != expectedCatalogSize {
 		t.Fatalf("catalog entries = %d, want %d", len(catalog), expectedCatalogSize)
 	}
@@ -200,7 +201,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			{"embedding-3", "zai-org/embedding-3", 8192},
 			{"jina-embeddings-v3", "jinaai/jina-embeddings-v3", 8192},
 			{"BAAI-Bge-Base-1.5", "BAAI/bge-base-en-v1.5", 512},
-			{"bge-m3", "bge-m3", 8192},
+			{"bge-m3", "BAAI/bge-m3", 8192},
 			{"ai21/jamba-large-1.7", "ai21/jamba-large-1.7", 256000},
 		} {
 			show, err := cli.NewParser("SHOW MODEL '" + tc.alias + "';").Parse(mode == "admin")
@@ -239,6 +240,21 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				t.Fatal("malformed provider inventory reported partial success")
 			}
 		}
+	}
+	if binary := os.Getenv("MULTIRAG_DISCOVERY_CLI"); binary != "" {
+		syntax := `SHOW MODEL 'bge-m3';`
+		j.Event("reserve-cli-process", map[string]any{"binary": binary, "syntax": syntax})
+		cmd := exec.CommandContext(t.Context(), binary, "-h", u.Host, "-t", "fixture-qwen-owner", "-o", "json", syntax)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "MULTIRAG_CLI_HISTORY="+filepath.Join(cmd.Dir, "history"))
+		output, err := cmd.CombinedOutput()
+		var shown []modelModule.Model
+		if err != nil || json.Unmarshal(output, &shown) != nil || len(shown) != 1 ||
+			shown[0].Name != "BAAI/bge-m3" || shown[0].MaxTokens != 8192 ||
+			shown[0].MaxDimension == nil || *shown[0].MaxDimension != 1024 {
+			t.Fatalf("compiled CLI did not follow the merged catalog alias: %v %s", err, output)
+		}
+		j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "resolvedModel": shown[0].Name})
 	}
 	remoteBefore := calls.Load()
 	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {

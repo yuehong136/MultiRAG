@@ -179,8 +179,8 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			}
 		}
 	}
-	if models != 169 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 169", models)
+	if models != 113 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 113", models)
 	}
 	ids = append(ids, "unknown-provider-model")
 	expected = append(expected, modelModule.SupportedModel{Name: "unknown-provider-model"})

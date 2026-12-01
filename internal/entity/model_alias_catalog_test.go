@@ -111,7 +111,7 @@ func TestDeepSeekCatalogMetadataAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if count != 169 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 169", count)
+	if count != 113 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 113", count)
 	}
 }
