@@ -107,7 +107,7 @@ func NewChatModel(driver ModelDriver, name *string, config *APIConfig) *ChatMode
 	return &ChatModel{ModelDriver: driver, ModelName: name, APIConfig: config}
 }
 
-func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, provider string) (*ChatConfig, error) {
+func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, driver ModelDriver) (*ChatConfig, error) {
 	// Map the established ChatSession keys to the driver's typed configuration.
 	data, err := json.Marshal(values)
 	if err != nil {
@@ -163,7 +163,7 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, pr
 		result.Verbosity = parsed.Verbosity
 	}
 	if result.Thinking != nil && !*result.Thinking {
-		if provider != "openrouter" {
+		if _, openRouter := driver.(*OpenRouterModel); !openRouter {
 			result.Effort = nil
 		}
 		result.Verbosity = nil
@@ -184,7 +184,7 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 	if err := ValidateMessages(messages); err != nil {
 		return nil, err
 	}
-	config, err := chatGenerationConfig(values, m.ModelConfig, m.ModelDriver.Name())
+	config, err := chatGenerationConfig(values, m.ModelConfig, m.ModelDriver)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	if err := ValidateMessages(messages); err != nil {
 		return err
 	}
-	config, err := chatGenerationConfig(values, m.ModelConfig, m.ModelDriver.Name())
+	config, err := chatGenerationConfig(values, m.ModelConfig, m.ModelDriver)
 	if err != nil {
 		return err
 	}
