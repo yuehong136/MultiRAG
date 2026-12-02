@@ -39,10 +39,10 @@ def _load(path: Path) -> list[dict[str, Any]]:
     return requests
 
 
-def _replay(requests: list[dict[str, Any]]) -> tuple[list[httpx.Response], list[Exchange]]:
+def _replay(requests: list[dict[str, Any]], *, output_limit: int | None = None) -> tuple[list[httpx.Response], list[Exchange]]:
     """Send the captured requests in order; returns the answers and what reached the upstream."""
     recorder = Recorder()
-    app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, Path("."))), listed=("qwen-plus",))
+    app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, Path("."), output_limit=output_limit)), listed=("qwen-plus",))
     answers = []
     with TestClient(app) as client:
         for request in requests:
@@ -207,15 +207,17 @@ def test_the_clients_device_identity_is_not_sent_upstream_as_user() -> None:
     assert "device_id" not in str(upstream[0].body.get("user", ""))
 
 
-@pytest.mark.xfail(strict=True, reason="the output limit Claude Code sends (32000, or 128000 under its own model names) is forwarded whatever the model allows")
-def test_the_output_limit_is_cut_to_what_the_model_allows() -> None:
-    sent, received = _upstream_bodies(_capture("default-text"))[0]
+def test_the_output_limit_claude_code_asks_for_is_cut_to_what_the_service_says_the_model_takes() -> None:
+    """Under its own model names Claude Code asks for 128000 output tokens; DashScope's models take 65536."""
+    request = _load(_capture("default-text"))[0]
 
-    assert sent["max_tokens"] == 128000
-    assert received["max_tokens"] <= 32768
+    answers, upstream = _replay([request, request], output_limit=65536)
+
+    assert request["body"]["max_tokens"] == 128000 and [answer.status_code for answer in answers] == [200, 200]
+    # Refused once, asked again within the limit, and never asked beyond it again.
+    assert [(exchange.status, exchange.body["max_tokens"]) for exchange in upstream] == [(400, 128000), (200, 65536), (200, 65536)]
 
 
-@pytest.mark.xfail(strict=True, reason="tool calls streamed without an index are merged into one block; Claude Code then reports unparseable tool input")
 def test_streamed_tool_calls_without_an_index_stay_separate() -> None:
     stream = MessageStream("qwen-plus", {})
     events = []
@@ -225,13 +227,38 @@ def test_streamed_tool_calls_without_an_index_stay_separate() -> None:
     events += stream.finish()
 
     assert [event["content_block"]["id"] for event in events if event["type"] == "content_block_start"] == ["call_1", "call_2"]
+    deltas = [(event["index"], event["delta"]["partial_json"]) for event in events if event["type"] == "content_block_delta"]
+    assert deltas == [(0, '{"file_path": "a"}'), (1, '{"file_path": "b"}')]
 
 
-@pytest.mark.xfail(strict=True, reason="a Responses stream that breaks ends with a top-level error event; Codex ignores it and reconnects five times")
+def test_a_turn_that_calls_tools_stops_for_them_whatever_the_service_called_its_end() -> None:
+    """Some services end a tool-calling turn with "stop"; a Messages client runs the tools only on "tool_use"."""
+    stream = MessageStream("qwen-plus", {})
+    events = list(stream.feed({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]}}]}))
+    events += stream.feed({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    events += stream.finish()
+
+    assert [event["delta"]["stop_reason"] for event in events if event["type"] == "message_delta"] == ["tool_use"]
+
+
 def test_a_broken_responses_stream_ends_with_response_failed() -> None:
+    """Codex ignores a bare error event, reports a closed stream and reconnects five times; this ends its turn with the reason."""
     request = _load(CODEX[0])[0]
     request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[[gw:cut]]"}]}]
 
     (answer,), _upstream = _replay([request])
 
-    assert "event: response.failed" in answer.text
+    (last,) = [json.loads(line[5:]) for line in answer.text.splitlines() if line.startswith("data:") and '"response.failed"' in line]
+    assert answer.text.rstrip().splitlines()[-2] == "event: response.failed"
+    assert last["response"]["status"] == "failed" and last["response"]["error"] == {"code": "server_error", "message": "The model service could not be reached."}
+
+
+def test_an_input_too_long_refusal_reaches_codex_under_the_code_it_acts_on() -> None:
+    request = _load(CODEX[0])[0]
+    for marker, code in (("[[gw:overflow-range]]", "context_length_exceeded"), ("[[gw:overflow]]", "context_length_exceeded")):
+        request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": marker}]}]
+
+        (answer,), _upstream = _replay([request])
+
+        assert answer.status_code == 400 and answer.json()["error"]["code"] == code
+        assert "input length" in answer.json()["error"]["message"] or "context length" in answer.json()["error"]["message"]

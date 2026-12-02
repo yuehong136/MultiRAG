@@ -248,8 +248,10 @@ class ScriptedUpstream:
     tool call that reads one of them for the client under test.
     """
 
-    def __init__(self, recorder: Recorder, workspace: Path) -> None:
+    def __init__(self, recorder: Recorder, workspace: Path, *, output_limit: int | None = None) -> None:
         self._recorder, self._workspace = recorder, workspace
+        # The largest ``max_tokens`` the model takes; a larger one is refused the way DashScope words it.
+        self._output_limit = output_limit
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = _json(request.content)
@@ -257,6 +259,9 @@ class ScriptedUpstream:
         self._recorder.add("upstream", exchange)
         if not isinstance(body, dict):
             response = httpx.Response(400, json={"error": {"message": "the scripted upstream takes JSON objects"}})
+        elif self._output_limit is not None and any(type(body.get(name)) is int and body[name] > self._output_limit for name in ("max_tokens", "max_completion_tokens", "max_output_tokens")):
+            message = f"<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, {self._output_limit}]"
+            response = httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error", "param": None, "code": "invalid_parameter_error"}})
         elif request.url.path.endswith("/chat/completions"):
             response = self._chat(body)
         elif request.url.path.endswith("/responses"):

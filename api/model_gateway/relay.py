@@ -14,9 +14,11 @@ answer of the request, relayed exactly as a single deployment's would be.
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Coroutine
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -76,8 +78,10 @@ def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
     if style == ANTHROPIC:
         return anthropic_stream.sse(anthropic.gateway_error_body(error))
     if style == RESPONSES:
-        # The Responses stream's own error event.
-        return b"event: error\ndata: " + json.dumps({"type": "error", "code": error.code, "message": error.message, "param": None}).encode("utf-8") + b"\n\n"
+        # A Responses stream ends with a response event. Codex ignores a bare ``error`` event it has no code for,
+        # then reports a closed stream and reconnects; ``response.failed`` ends the turn with this message.
+        failed: dict[str, Any] = {"id": f"resp_{uuid.uuid4().hex}", "object": "response", "status": "failed", "error": {"code": "server_error", "message": error.message}, "output": [], "usage": None}
+        return b"event: response.failed\ndata: " + json.dumps({"type": "response.failed", "response": failed}).encode("utf-8") + b"\n\n"
     return b"data: " + json.dumps(error.body()).encode("utf-8") + b"\n\n"
 
 
@@ -104,17 +108,57 @@ COMPLETION_TOKENS = "max_completion_tokens"
 NO_REASONING_WITH_TOOLS = "no_reasoning_with_tools"
 
 
-async def _rewording(response: httpx.Response) -> str | None:
-    """What an upstream's refusal asks to be worded differently, if it is something the translation chose.
+# How services name the largest output a model takes when they refuse a larger ``max_tokens``:
+# "Range of max_tokens should be [1, 65536]", "supports at most 16384 completion tokens",
+# "max_tokens: 128000 > 64000, which is the maximum allowed".
+_OUTPUT_LIMIT = re.compile(
+    r"max(?:_completion|_output)?_tokens.{0,80}?\[\s*\d+\s*,\s*(\d+)\s*\]"
+    r"|max(?:_completion|_output)?_tokens.{0,160}?(?:at most|less than or equal to|must not exceed|cannot exceed|no more than|<=)\s*(\d+)"
+    r"|max(?:_completion|_output)?_tokens:\s*\d+\s*>\s*(\d+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# How services word "the input does not fit the model" when they do not use OpenAI's code for it.
+_CONTEXT_OVERFLOW = re.compile(
+    r"context[ _]length|context window|range of input length|input length should be|prompt is too long|input is too long|too many (?:input )?tokens|exceeds? the maximum (?:context|input)",
+    re.IGNORECASE,
+)
+CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 
-    The body is read here and stays on the response for whoever relays it.
-    """
+
+async def _refusal(response: httpx.Response) -> dict[str, Any] | None:
+    """The error object of an upstream's refusal. The body is read here and stays on the response for whoever relays it."""
     try:
         error = json.loads(await response.aread()).get("error")
     except (ValueError, UnicodeDecodeError, AttributeError, httpx.HTTPError):
         return None
-    if not isinstance(error, dict):
+    return error if isinstance(error, dict) else None
+
+
+def _output_limit(error: dict[str, Any]) -> int | None:
+    """The largest output the refusing service says this model takes, when that is what it refused."""
+    found = _OUTPUT_LIMIT.search(str(error.get("message") or ""))
+    limit = next((int(group) for group in found.groups() if group), 0) if found else 0
+    return limit if limit > 0 else None
+
+
+def _as_context_overflow(raw: bytes) -> bytes | None:
+    """An "input too long" refusal under the code Responses clients act on; ``None`` when it is something else or already says so."""
+    try:
+        body = json.loads(raw)
+        error = body.get("error")
+    except (ValueError, UnicodeDecodeError, AttributeError):
         return None
+    if not isinstance(error, dict) or error.get("code") == CONTEXT_LENGTH_EXCEEDED or not _CONTEXT_OVERFLOW.search(str(error.get("message") or "")):
+        return None
+    if _OUTPUT_LIMIT.search(str(error.get("message") or "")):
+        # A refused output limit names tokens too, and is not about the input.
+        return None
+    error["code"] = CONTEXT_LENGTH_EXCEEDED
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+
+def _rewording(error: dict[str, Any]) -> str | None:
+    """What an upstream's refusal asks to be worded differently, if it is something the translation chose."""
     message = str(error.get("message") or "")
     if error.get("param") == "max_tokens" or ("max_tokens" in message and "max_completion_tokens" in message):
         # OpenAI's newer models take the output limit only under its new name.
@@ -174,6 +218,10 @@ class Relay:
         self._admitted: dict[str, list[Subject]] = {}
         # What each deployment's refusals have taught about wording translated requests for it.
         self._rewordings: dict[str, set[str]] = {}
+        # The largest output each deployment said its model takes; larger requests are cut to it.
+        self._output_limits: dict[str, int] = {}
+        # Deployments whose service turned out to have no Messages API for them; they are asked over chat completions.
+        self._without_messages: set[str] = set()
 
     async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format."""
@@ -220,20 +268,13 @@ class Relay:
             if key_subject is not None:
                 await self._limiter.admit(request_id, [key_subject])
                 self._admitted[request_id] = [key_subject]
-            translation: Translation | None = None
             if messages_api:
                 metadata = payload.get("metadata")
                 user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
                 if entry.end_user is None and isinstance(user_id, str) and user_id:
                     # Anthropic names the end user in ``metadata.user_id``.
                     entry.end_user = user_id[:_MAX_END_USER_LENGTH]
-                if any(item.upstream.dialect != ANTHROPIC for item in deployments):
-                    # Only OpenAI-protocol deployments need the request as a chat completion.
-                    try:
-                        translation = await anthropic.translate_request(payload)
-                    except ValueError as error:
-                        raise errors.invalid_request(str(error), code="invalid_messages_request") from None
-            return await self._route(request, payload, deployments, entry, started, translation)
+            return await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
         except GatewayError as error:
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
             await self._finish(entry, started)
@@ -279,13 +320,15 @@ class Relay:
             raise errors.invalid_request("The request body must be a JSON object.", code="invalid_json")
         return payload
 
-    async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, translation: Translation | None = None) -> Response:
+    async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> Response:
         """Try the deployments in the router's order until one answers or none may be tried.
 
-        ``payload`` is the request as the caller sent it. ``translation`` is its
-        chat-completion form for OpenAI-protocol deployments of a Messages
-        request; an Anthropic-protocol deployment is sent ``payload`` itself.
+        ``payload`` is the request as the caller sent it. A Messages request
+        goes to a deployment's own Messages API when its service has one, as
+        it is; only a deployment without one is sent the request's
+        chat-completion form, which is built when the first such deployment is tried.
         """
+        translation: Translation | None = None
         if self._cooldowns is not None and len(deployments) > 1:
             for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
                 self._router.rest(model_id)
@@ -310,26 +353,43 @@ class Relay:
                 self._admitted.setdefault(entry.id, []).append(subject)
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
-            dialect = resolved.upstream.dialect
-            # What this deployment's answer has to be turned back from, if anything.
-            translating = translation if dialect != ANTHROPIC else None
-            try:
-                response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry, translated=translating is not None)
-                while translating is not None and response.status_code in (400, 422):
-                    # The refused wording was the gateway's choice in translating, so the gateway chooses again; each rewording is tried once.
-                    rewording = await _rewording(response)
-                    known = self._rewordings.setdefault(resolved.model_id, set())
-                    if rewording is None or rewording in known:
-                        break
-                    known.add(rewording)
+            surface = resolved.upstream.messages_surface() if messages_api and resolved.model_id not in self._without_messages else None
+            failure: GatewayError | None = None
+            # At most twice: on the service's Messages API, then over chat completions when it has none for this model.
+            while True:
+                target = replace(resolved, upstream=surface) if surface is not None else resolved
+                dialect = target.upstream.dialect
+                # What this deployment's answer has to be turned back from, if anything.
+                translating: Translation | None = None
+                if messages_api and dialect != ANTHROPIC:
+                    if translation is None:
+                        try:
+                            translation = await anthropic.translate_request(payload)
+                        except ValueError as error:
+                            raise errors.invalid_request(str(error), code="invalid_messages_request") from None
+                    translating = translation
+                body = translating.body if translating is not None else payload
+                try:
+                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                    while response.status_code in (400, 422) and await self._learn(response, resolved.model_id, translated=translating is not None):
+                        # The refused wording or limit was the gateway's to choose, so the gateway chooses again; each lesson is tried once.
+                        await response.aclose()
+                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                except GatewayError as error:
+                    failure = error
+                    break
+                if surface is not None and response.status_code in (404, 405):
                     await response.aclose()
-                    response, caller_asked_for_usage = await self._send(request, translating.body, resolved, entry, translated=True)
-            except GatewayError as error:
-                status = STATUS_TIMEOUT if error.code == "upstream_timeout" else STATUS_UNREACHABLE
+                    self._without_messages.add(resolved.model_id)
+                    surface = None
+                    continue
+                break
+            if failure is not None:
+                status = STATUS_TIMEOUT if failure.code == "upstream_timeout" else STATUS_UNREACHABLE
                 await self._failed(resolved, status, len(plan))
-                entry.attempts.append(_attempt(resolved, error.status_code, error.code, attempt_started))
+                entry.attempts.append(_attempt(resolved, failure.status_code, failure.code, attempt_started))
                 if not may_retry:
-                    raise
+                    raise failure
                 await self._release(entry.id, subject)
                 continue
             if response.status_code >= 400:
@@ -349,6 +409,25 @@ class Relay:
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
+
+    async def _learn(self, response: httpx.Response, model_id: str, *, translated: bool) -> bool:
+        """Take from a refusal what the next attempt can do differently; ``False`` when it teaches nothing new."""
+        error = await _refusal(response)
+        if error is None:
+            return False
+        limit = _output_limit(error)
+        if limit is not None:
+            # Clients ask for their own default output size, whatever the model; the service says what it takes.
+            if self._output_limits.get(model_id) == limit:
+                return False
+            self._output_limits[model_id] = limit
+            return True
+        rewording = _rewording(error) if translated else None
+        known = self._rewordings.setdefault(model_id, set())
+        if rewording is None or rewording in known:
+            return False
+        known.add(rewording)
+        return True
 
     async def _failed(self, resolved: ResolvedModel, status_code: int, deployments: int) -> None:
         """Count a failed call and, when it rests the deployment, tell the other processes."""
@@ -374,6 +453,10 @@ class Relay:
         body["model"] = upstream.model_name
         if translated:
             _reword(body, self._rewordings.get(resolved.model_id, frozenset()), openai=upstream.factory == "OpenAI")
+        limit = self._output_limits.get(resolved.model_id)
+        for name in ("max_tokens", "max_completion_tokens", "max_output_tokens") if limit is not None else ():
+            if type(body.get(name)) is int and body[name] > limit:
+                body[name] = limit
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
         responses = entry.endpoint == RESPONSES
@@ -466,6 +549,9 @@ class Relay:
         # Other client errors are the upstream's verdict on the request itself.
         if dialect:
             raw = bytearray(rerank.error_from_upstream(dialect, bytes(raw)))
+        if entry.endpoint == RESPONSES and status in (400, 413, 422):
+            # Codex compacts and goes on only when the refusal carries OpenAI's code for it.
+            raw = bytearray(_as_context_overflow(bytes(raw)) or raw)
         entry.status_code, entry.error_type, entry.error_code = status, "upstream_rejected", _upstream_error_code(bytes(raw))
         await self._finish(entry, started)
         headers = {REQUEST_ID_HEADER: entry.id}

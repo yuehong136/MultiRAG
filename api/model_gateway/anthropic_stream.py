@@ -61,6 +61,9 @@ class MessageStream:
         self._open: tuple[str, int] | None = None
         # Tool calls by the upstream's index: the block that carries each, or None once it is closed.
         self._tools: dict[int, int | None] = {}
+        # The id each call was announced with, for services that send no index.
+        self._call_ids: dict[int, str] = {}
+        self._called = False
         self._stop_reason = "end_turn"
         self._usage: dict[str, int] = usage_fields({})
 
@@ -129,8 +132,8 @@ class MessageStream:
                 continue
             raw_function, raw_index, raw_id = call.get("function"), call.get("index"), call.get("id")
             function: dict[str, Any] = raw_function if isinstance(raw_function, dict) else {}
-            key: int = raw_index if isinstance(raw_index, int) else 0
             name, arguments = function.get("name"), function.get("arguments")
+            key = self._call_key(raw_index, raw_id)
             if key not in self._tools:
                 if not isinstance(name, str) or not name:
                     continue
@@ -138,6 +141,8 @@ class MessageStream:
                 yield from self._block("tool_use", {"type": "tool_use", "id": identifier, "name": self._tool_names.get(name, name), "input": {}})
                 assert self._open is not None
                 self._tools[key] = self._open[1]
+                self._call_ids[key] = identifier
+                self._called = True
             if isinstance(arguments, str) and arguments:
                 if self._open is None or self._tools[key] != self._open[1]:
                     # Arguments for a call whose block has already been closed cannot be delivered in order.
@@ -148,9 +153,26 @@ class MessageStream:
         if choice.get("finish_reason") is not None:
             self._stop_reason = stop_reason(choice["finish_reason"])
 
+    def _call_key(self, index: Any, identifier: Any) -> int:
+        """Which tool call a fragment belongs to.
+
+        The upstream's ``index`` says so. Services that leave it out start a
+        call with its id and send the rest of its arguments bare, so a new id
+        is a new call and a fragment without one continues the latest.
+        """
+        if isinstance(index, int) and not isinstance(index, bool):
+            return index
+        latest = max(self._tools, default=-1)
+        if isinstance(identifier, str) and identifier:
+            return next((key for key, known in self._call_ids.items() if known == identifier), latest + 1)
+        return max(latest, 0)
+
     def finish(self) -> Iterator[dict[str, Any]]:
         yield from self.start()
         yield from self._close()
+        if self._called and self._stop_reason == "end_turn":
+            # Some services end a turn that calls tools with "stop"; a Messages client runs the tools only on "tool_use".
+            self._stop_reason = "tool_use"
         yield {"type": "message_delta", "delta": {"stop_reason": self._stop_reason, "stop_sequence": None}, "usage": self._usage}
         yield {"type": "message_stop"}
 

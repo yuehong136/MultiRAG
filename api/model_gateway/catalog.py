@@ -10,7 +10,7 @@ driver change that moves the address shows up there.
 """
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -49,6 +49,18 @@ DASHSCOPE = "dashscope"
 ANTHROPIC = "anthropic"
 ANTHROPIC_VERSION = "2023-06-01"
 _ANTHROPIC_ROOT = "https://api.anthropic.com"
+
+
+def _dashscope_messages_root(compatible_root: str) -> str:
+    """DashScope's Anthropic-protocol root on the host of a compatible root.
+
+    Only Alibaba Cloud's own hosts are known to carry it; a private proxy in
+    front of the compatible API has no Messages surface the gateway knows of.
+    """
+    parsed = urlsplit(compatible_root)
+    if (parsed.hostname or "") not in _DASHSCOPE_HOSTS:
+        return ""
+    return urlunsplit(parsed._replace(path="/apps/anthropic", query="", fragment=""))
 
 
 def _anthropic_root(configured: str) -> str:
@@ -132,6 +144,10 @@ class _AddressRule:
     # The provider's service offers OpenAI's Responses API next to chat completions.
     # Self-hosted servers differ, so theirs is tried and the server's own answer relayed.
     responses: bool = False
+    # The provider's service also takes Anthropic Messages requests for its chat models: this maps the
+    # resolved root to the one that carries ``/v1/messages``. A caller that speaks Messages is then served
+    # there, without translation. Set only for providers checked against their live service.
+    messages: Callable[[str], str] | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -156,8 +172,9 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "LM-Studio": _AddressRule(responses=True),
     # The driver uses the configured base URL verbatim and has a default.
     "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True),
-    # DashScope serves the Responses API on its compatible root (checked against the live service).
-    "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, responses=True, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
+    # DashScope serves the Responses API on its compatible root and the Messages API under ``/apps/anthropic``
+    # of the same host (both checked against the live service).
+    "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, responses=True, messages=_dashscope_messages_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
     # The Messages API, relayed as it is and only on ``/v1/messages``. The vision
     # driver sends image blocks to the same API.
     "Anthropic": _AddressRule(root=_anthropic_root, model_types=frozenset({"chat", "image2text"}), dialect=ANTHROPIC),
@@ -257,6 +274,19 @@ class UpstreamTarget:
     dialect: str = ""
     # The service also takes OpenAI Responses requests, at ``responses`` under the same root.
     responses: bool = False
+    # The service also takes Anthropic Messages requests, at ``/v1/messages`` under this root; empty when it does not.
+    messages_root: str = ""
+
+    def messages_surface(self) -> "UpstreamTarget | None":
+        """This model on its service's own Messages API, or ``None`` when the service has none.
+
+        A caller that speaks Messages is served there as it is: thinking,
+        cache marks, images in tool results and server tools are then the
+        service's to honour, not the gateway's to translate.
+        """
+        if self.dialect or self.endpoint or not self.messages_root:
+            return None
+        return replace(self, base_url=self.messages_root, dialect=ANTHROPIC, messages_root="", responses=False)
 
     def endpoint_url(self, model_type: str) -> str:
         if self.endpoint:
@@ -303,7 +333,8 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
         base_url = ensure_api_version(configured) if rule.ensure_version else configured.rstrip("/")
     if not base_url:
         raise ModelUnavailable("missing_base_url")
-    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.responses)
+    messages_root = rule.messages(base_url) if rule.messages is not None and model_type in (None, "chat", VISION) else ""
+    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.responses, messages_root=messages_root)
 
 
 async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, endpoint: str) -> UpstreamTarget:
