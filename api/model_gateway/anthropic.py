@@ -312,20 +312,35 @@ def _use_platform_tokenizer() -> None:
         import common.token_utils  # noqa: F401 - imported for its effect: it loads the encoding
 
 
+def _has_image_by_url(messages: list[Any]) -> bool:
+    """Whether a chat message holds an image that is not inline: measuring it would mean fetching it."""
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content if isinstance(content, list) else []:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                image = part.get("image_url")
+                url = image.get("url") if isinstance(image, dict) else image
+                if not (isinstance(url, str) and url.startswith("data:")):
+                    return True
+    return False
+
+
 async def count_tokens(payload: dict[str, Any]) -> int:
     """Input tokens of a Messages request, counted on this host with cl100k_base.
 
     An estimate: the upstream's own tokenizer is not consulted. Neither is the
     model name, which is the operator's choice and says nothing about the
     upstream; LiteLLM would pick a tokenizer by it and download the ones it
-    does not package. Images count by a default size instead of being fetched.
+    does not package. Inline images count by their size; when an image is given
+    by URL, every image counts as one of default size and nothing is fetched.
     """
     translation = await translate_request({**payload, "stream": False})
     body = translation.body
+    messages = body.get("messages") or []
 
     def count() -> int:
         _use_platform_tokenizer()
-        return int(_litellm.token_counter(messages=body.get("messages") or [], tools=body.get("tools"), tool_choice=body.get("tool_choice"), use_default_image_token_count=True))
+        return int(_litellm.token_counter(messages=messages, tools=body.get("tools"), tool_choice=body.get("tool_choice"), use_default_image_token_count=_has_image_by_url(messages)))
 
     try:
         return await asyncio.to_thread(count)

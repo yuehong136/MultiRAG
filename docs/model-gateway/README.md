@@ -373,7 +373,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - **`POST /v1/messages/count_tokens`**：用 LiteLLM 的 `token_counter` 在本机估算，返回 `{"input_tokens": n}`；校验 Key 和模型权限，
   不调用上游，不写调用记录。这是估算值，不是上游分词器的结果。固定用 cl100k_base 计数，不看模型名：调用名是管理者起的，
   说明不了上游用什么分词器，而 LiteLLM 按名字选分词器时会去下载它没有随包带的那些（Llama、Cohere、OpenAI 的旧编码）。
-  图片按默认尺寸计，不去取图。编码表优先用平台自带的那份（项目目录下的 `9b5ad71b…`，镜像里已放好），没有时用 LiteLLM 随包的那份；
+  内联（base64）图片按它自己的尺寸计；请求里有按 URL 给的图片时，所有图片都按默认尺寸计，不去取图。编码表优先用平台自带的那份（项目目录下的 `9b5ad71b…`，镜像里已放好），没有时用 LiteLLM 随包的那份；
   整个过程不联网，由单测钉住。
 - **`GET /v1/models`** 在请求带 `anthropic-version` 头时返回 Anthropic 的分页形状（`data[].type=model`、`display_name`、`created_at`、
   `has_more`、`first_id`、`last_id`），new-api 用同样的判断。

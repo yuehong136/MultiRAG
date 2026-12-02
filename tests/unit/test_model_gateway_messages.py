@@ -1,8 +1,10 @@
 """``/v1/messages``: what real Anthropic clients send and what they must get back."""
 
 import asyncio
+import base64
 import json
 import socket
+import struct
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -316,8 +318,14 @@ async def test_counting_looks_nothing_up_on_the_network_whatever_the_model_is_ca
     # it would also fetch the image to measure it.
     counts = [await anthropic.count_tokens({**payload, "model": model}) for model in ("chat-default", "llama-3-70b", "command-r-plus", "davinci", "gpt-4o")]
 
+    # An inline image is measured from its own bytes (here the header of a 2048 x 2048 PNG), still without a lookup.
+    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 2048, 2048) + b"\x08\x02\x00\x00\x00"
+    inline = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(header).decode()}}
+    measured = await anthropic.count_tokens({"model": "chat-default", "messages": [{"role": "user", "content": [inline, {"type": "text", "text": "what is this"}]}], "tools": [_WEATHER]})
+
     assert lookups == []
     assert counts[0] > 0 and len(set(counts)) == 1
+    assert measured > counts[0]
 
 
 def test_models_are_listed_in_the_shape_the_caller_speaks():
