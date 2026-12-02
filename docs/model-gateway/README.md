@@ -331,7 +331,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。通义千问已跑过
   （2026-12-01，`qwen3.5-plus` 只登记为 `image2text`，默认地址，OpenAI SDK 经 `/v1/chat/completions` 发一张内联 PNG）：
   返回 200 并答对图片内容，用量来自上游，`prompt_tokens_details.image_tokens` 原样到达调用方。
-  `/v1/messages` 的 `image` 块只用受控的假上游和真实的 Anthropic SDK 验证过。
+  `/v1/messages` 的 `image` 块（转换成 `image_url`）也对它跑过（2026-12-02，真实 Anthropic SDK，答对图片内容）。
 
 ### `/v1/messages`：Anthropic 协议入口
 
@@ -347,6 +347,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 `tests/manual/litellm_live.py`（`core/llm` 的驱动经真实的 LiteLLM：对话、流式、工具、思考、图片；单测把 `litellm.acompletion` 换成了桩，
 证明不了发出去的请求没变）和带 `MODEL_GATEWAY_LIVE_MESSAGES=1` 的 `tests/manual/model_gateway_live.py`（本节的转换路径）。
 `test_model_gateway_messages.py` 钉住了转换结果的形状，适配器行为变了会在那里失败。
+升级到 1.111.1 时两个脚本都对通义千问跑过（2026-12-02，`qwen-flash` 与 `qwen3.5-plus`，均为 `result: OK`）；其余厂商的驱动没有对真实上游验证。
 
 2026-11-26 对照 Anthropic 官方文档、Claude Code 的网关兼容要求、LiteLLM 主干、new-api 和 Bifrost 复查了一遍，按它们的做法改了这些：
 
@@ -397,7 +398,10 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）；
   调用名里含 `claude` 或 `anthropic` 时，适配器把目标当成 Claude，不把 `thinking` 换算成 `reasoning_effort`（随后被清理掉，
   等于没开思考），并在工具和内容部件上保留 `cache_control`（1.82 和 1.111.1 都是这样，2026-12-02 实测）。
-- 转换路径只用受控的假上游和真实 Anthropic SDK 验证过，没有对真实 Claude Code 跑过。
+- 真实上游：升级到 LiteLLM 1.111.1 后对通义千问跑过转换路径（2026-12-02，`qwen-flash`，看图用 `qwen3.5-plus`，默认地址，真实 Anthropic SDK，
+  `MODEL_GATEWAY_LIVE_MESSAGES=1`）：整段、流式、工具调用与结果回传、流式工具调用、三种 `thinking` 设置、`count_tokens`、`image` 块都返回 200，
+  用量来自上游。DashScope 接受 `reasoning_effort`（包括 `none`），但不据此开启思考：`thinking: enabled` 和 `adaptive` 的请求都没有带回 thinking 块
+  （它的开关是 `enable_thinking`，转换路径不发）。其余上游只有受控的假上游；没有对真实 Claude Code 跑过。
 
 ### Anthropic 协议的上游：原样透传
 
