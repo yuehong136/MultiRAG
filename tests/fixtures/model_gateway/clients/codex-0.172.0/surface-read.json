@@ -1,0 +1,204 @@
+[
+ {
+  "method": "POST",
+  "path": "/codex/v1/responses",
+  "query": "",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "<credential>",
+   "content-type": "application/json",
+   "originator": "codex_exec",
+   "session-id": "<id>",
+   "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) xterm-256color (codex_exec; 0.172.0)",
+   "x-client-request-id": "<id>",
+   "x-codex-beta-features": "remote_compaction_v2",
+   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796211692756,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
+   "x-codex-window-id": "<uuid>:0"
+  },
+  "body": {
+   "model": "qwen-plus",
+   "stream": true,
+   "input": [
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<17174 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<2246 chars>"
+      },
+      {
+       "type": "input_text",
+       "text": "<342 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<651 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<64 chars>"
+      }
+     ]
+    }
+   ],
+   "tools": {
+    "$ref": "tools-8f6a6910e2.json"
+   },
+   "tool_choice": "auto",
+   "parallel_tool_calls": true,
+   "reasoning": {
+    "summary": "auto"
+   },
+   "store": false,
+   "include": [
+    "<27 chars>"
+   ],
+   "prompt_cache_key": "<36 chars>",
+   "client_metadata": {
+    "thread_id": "<36 chars>",
+    "x-codex-window-id": "<38 chars>",
+    "turn_id": "<36 chars>",
+    "root_turn_id": "<36 chars>",
+    "x-codex-turn-metadata": "<736 chars>",
+    "session_id": "<36 chars>",
+    "x-codex-installation-id": "<36 chars>"
+   }
+  },
+  "status": 200
+ },
+ {
+  "method": "POST",
+  "path": "/codex/v1/responses",
+  "query": "",
+  "headers": {
+   "accept": "text/event-stream",
+   "authorization": "<credential>",
+   "content-type": "application/json",
+   "originator": "codex_exec",
+   "session-id": "<id>",
+   "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) xterm-256color (codex_exec; 0.172.0)",
+   "x-client-request-id": "<id>",
+   "x-codex-beta-features": "remote_compaction_v2",
+   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796211692756,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
+   "x-codex-window-id": "<uuid>:0"
+  },
+  "body": {
+   "model": "qwen-plus",
+   "stream": true,
+   "input": [
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<17174 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<2246 chars>"
+      },
+      {
+       "type": "input_text",
+       "text": "<342 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<651 chars>"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "msg_<uuid>",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "<64 chars>"
+      }
+     ]
+    },
+    {
+     "type": "function_call",
+     "status": "completed",
+     "id": "fc_1",
+     "name": "exec_command",
+     "arguments": "<182 chars>",
+     "call_id": "call_1"
+    },
+    {
+     "type": "function_call_output",
+     "id": "fco_<uuid>",
+     "call_id": "call_1",
+     "output": "<488 chars>"
+    }
+   ],
+   "tools": {
+    "$ref": "tools-8f6a6910e2.json"
+   },
+   "tool_choice": "auto",
+   "parallel_tool_calls": true,
+   "reasoning": {
+    "summary": "auto"
+   },
+   "store": false,
+   "include": [
+    "<27 chars>"
+   ],
+   "prompt_cache_key": "<36 chars>",
+   "client_metadata": {
+    "session_id": "<36 chars>",
+    "thread_id": "<36 chars>",
+    "root_turn_id": "<36 chars>",
+    "x-codex-window-id": "<38 chars>",
+    "x-codex-turn-metadata": "<736 chars>",
+    "turn_id": "<36 chars>",
+    "x-codex-installation-id": "<36 chars>"
+   }
+  },
+  "status": 200
+ }
+]

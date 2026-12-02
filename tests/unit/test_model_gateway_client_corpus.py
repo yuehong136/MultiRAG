@@ -103,12 +103,33 @@ def test_codex_requests_are_passed_through_with_only_the_model_renamed(path: Pat
 
 
 def test_model_discovery_gets_anthropics_page() -> None:
-    (discovery,) = [request for path in CLAUDE_CODE for request in _load(path) if request["method"] == "GET"]
+    (discovery,) = [request for request in _load(_capture("discovery-text")) if request["method"] == "GET"]
 
     (answer,), upstream = _replay([discovery])
 
     assert (discovery["path"], discovery["query"]) == ("/v1/models", "limit=1000") and upstream == []
     assert answer.json()["data"][0]["type"] == "model" and answer.json()["has_more"] is False
+
+
+def test_on_its_own_base_url_claude_code_discovers_models_and_calls_them_as_listed() -> None:
+    requests = _load(_capture("surface-text"))
+
+    answers, upstream = _replay(requests)
+
+    assert [(request["method"], request["path"], request["query"]) for request in requests] == [("GET", "/claude-code/v1/models", "limit=1000"), ("POST", "/claude-code/v1/messages", "beta=true")]
+    assert answers[0].json()["data"][0]["id"] == "claude-code/qwen-plus"
+    # The picker's spelling is what Claude Code then sends; the upstream is asked for the model itself.
+    assert requests[1]["body"]["model"] == "claude-code/qwen-plus" and [exchange.body["model"] for exchange in upstream] == ["scripted-upstream"]
+
+
+def test_on_its_own_base_url_codex_is_served_the_responses_api() -> None:
+    (path,) = [path for path in CODEX if path.stem == "surface-text"]
+    requests = _load(path)
+
+    answers, upstream = _replay(requests)
+
+    assert [(request["method"], request["path"]) for request in requests] == [("POST", "/codex/v1/responses")]
+    assert [answer.status_code for answer in answers] == [200] and [exchange.path for exchange in upstream] == ["/v1/responses"]
 
 
 def test_captures_keep_structure_and_drop_text() -> None:
@@ -242,7 +263,7 @@ def test_a_turn_that_calls_tools_stops_for_them_whatever_the_service_called_its_
 
 
 def test_a_broken_responses_stream_ends_with_response_failed() -> None:
-    """Codex ignores a bare error event, reports a closed stream and reconnects five times; this ends its turn with the reason."""
+    """Codex ignores a bare error event and reports only a closed stream; from response.failed it shows the reason."""
     request = _load(CODEX[0])[0]
     request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[[gw:cut]]"}]}]
 

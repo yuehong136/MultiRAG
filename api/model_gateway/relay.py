@@ -17,7 +17,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -78,8 +78,9 @@ def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
     if style == ANTHROPIC:
         return anthropic_stream.sse(anthropic.gateway_error_body(error))
     if style == RESPONSES:
-        # A Responses stream ends with a response event. Codex ignores a bare ``error`` event it has no code for,
-        # then reports a closed stream and reconnects; ``response.failed`` ends the turn with this message.
+        # A Responses stream ends with a response event. Codex ignores a bare ``error`` event it has no code for
+        # and reports only "stream closed"; from ``response.failed`` it takes this message. It still reconnects,
+        # as it does for every failure whose code it does not know, which suits an upstream that broke off.
         failed: dict[str, Any] = {"id": f"resp_{uuid.uuid4().hex}", "object": "response", "status": "failed", "error": {"code": "server_error", "message": error.message}, "output": [], "usage": None}
         return b"event: response.failed\ndata: " + json.dumps({"type": "response.failed", "response": failed}).encode("utf-8") + b"\n\n"
     return b"data: " + json.dumps(error.body()).encode("utf-8") + b"\n\n"
@@ -125,13 +126,47 @@ _CONTEXT_OVERFLOW = re.compile(
 CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 
 
+def _refusal_object(raw: bytes) -> dict[str, Any] | None:
+    """The error a refusal carries, whatever it is wrapped in.
+
+    OpenAI and Anthropic put it under ``error``. DashScope's Messages API
+    answers a refused request with HTTP 400 and an SSE ``error`` event whose
+    data is a bare ``{"code", "message"}``.
+    """
+    text = raw.decode("utf-8", "replace").strip()
+    for candidate in [text, *(line[5:].strip() for line in text.splitlines() if line.startswith("data:"))]:
+        try:
+            body = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                return error
+            if isinstance(body.get("message"), str):
+                return body
+    return None
+
+
 async def _refusal(response: httpx.Response) -> dict[str, Any] | None:
     """The error object of an upstream's refusal. The body is read here and stays on the response for whoever relays it."""
     try:
-        error = json.loads(await response.aread()).get("error")
-    except (ValueError, UnicodeDecodeError, AttributeError, httpx.HTTPError):
+        return _refusal_object(await response.aread())
+    except httpx.HTTPError:
         return None
-    return error if isinstance(error, dict) else None
+
+
+def _as_anthropic_error(status: int, raw: bytes, request_id: str) -> bytes:
+    """A Messages upstream's refusal in Anthropic's envelope; one that already is, as it came."""
+    try:
+        body = json.loads(raw)
+        if isinstance(body, dict) and body.get("type") == "error" and isinstance(body.get("error"), dict):
+            return raw
+    except (ValueError, UnicodeDecodeError):
+        pass
+    error = _refusal_object(raw)
+    message = str(error.get("message") or "") if error is not None else ""
+    return json.dumps(anthropic.error_body(status, message or "The model service rejected the request.", request_id), ensure_ascii=False).encode("utf-8")
 
 
 def _output_limit(error: dict[str, Any]) -> int | None:
@@ -223,8 +258,11 @@ class Relay:
         # Deployments whose service turned out to have no Messages API for them; they are asked over chat completions.
         self._without_messages: set[str] = set()
 
-    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False) -> Response:
-        """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format."""
+    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None) -> Response:
+        """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format.
+
+        ``rename`` turns a client's own spelling of a model name, as its model list gave it, into the call name.
+        """
         request_id = request_id_of(request)
         started_at, started = datetime.now(UTC), time.monotonic()
         # Unauthenticated requests are rejected here and leave no request log.
@@ -244,6 +282,9 @@ class Relay:
             model_name = payload.get("model")
             if not isinstance(model_name, str) or not model_name.strip():
                 raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
+            if rename is not None:
+                model_name = rename(model_name)
+                payload["model"] = model_name
             entry.model = model_name[:_MAX_NAME_LENGTH]
             entry.stream = payload.get("stream") is True
             end_user = payload.get("user")
@@ -280,13 +321,16 @@ class Relay:
             await self._finish(entry, started)
             raise
 
-    async def count_tokens(self, request: Request) -> int:
+    async def count_tokens(self, request: Request, *, rename: Callable[[str], str] | None = None) -> int:
         """Input tokens of a Messages request the caller could send. Counted locally and not logged."""
         caller = await self._store.authenticate(caller_credential(request))
         payload = await self._read_json(request)
         model_name = payload.get("model")
         if not isinstance(model_name, str) or not model_name.strip():
             raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
+        if rename is not None:
+            model_name = rename(model_name)
+            payload["model"] = model_name
         await self._store.resolve_deployments(caller, model_name, "chat")
         try:
             return await anthropic.count_tokens(payload)
@@ -549,6 +593,9 @@ class Relay:
         # Other client errors are the upstream's verdict on the request itself.
         if dialect:
             raw = bytearray(rerank.error_from_upstream(dialect, bytes(raw)))
+        if dialect == ANTHROPIC and translation is None:
+            # Not every Messages service words its refusals the way Anthropic does; the caller's SDK reads only that shape.
+            raw, content_type = bytearray(_as_anthropic_error(status, bytes(raw), entry.id)), "application/json"
         if entry.endpoint == RESPONSES and status in (400, 413, 422):
             # Codex compacts and goes on only when the refusal carries OpenAI's code for it.
             raw = bytearray(_as_context_overflow(bytes(raw)) or raw)

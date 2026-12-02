@@ -44,6 +44,7 @@ if sys.platform == "win32":
 
 import httpx
 
+from api.model_gateway.store import PublicModel
 from tests.support.model_gateway_clients import (
     ClientRun,
     Exchange,
@@ -94,14 +95,21 @@ CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
     },
     "default": {},
     "discovery": {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"},
+    # The gateway's own base URL for Claude Code: the picker's list, and a model named as that list spells it.
+    "surface": {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "ANTHROPIC_MODEL": "claude-code/qwen-plus"},
 }
-_VARIANT_SCENARIOS = {"default": ("text", "read"), "discovery": ("text",)}
+# "surface" also names Codex's run against its own base URL.
+_VARIANT_SCENARIOS = {"default": ("text", "read"), "discovery": ("text",), "surface": ("text", "read")}
 # The other scenarios are quirks of chat-completions upstreams; Codex speaks Responses to a Responses upstream.
 _CODEX_SCENARIOS = ("text", "read", "think", "parallel", "overflow", "overflow-range", "cut")
 # Codex reads files through its shell tool, and its exec policy may refuse the command on this host.
 # The round trip is what is under test: the script's second answer shows the tool output came back.
 _CODEX_EXPECTED = ("The token",)
-LISTED = ("qwen-plus", "qwen-flash", "claude-code/qwen-plus")
+LISTED = (
+    PublicModel("qwen-plus", 1700000000, vision=True, provider="Tongyi-Qianwen", context_window=131072, max_output_tokens=16384, reasoning=True),
+    PublicModel("qwen-flash", 1700000000, provider="Tongyi-Qianwen", context_window=1000000, max_output_tokens=32768),
+    PublicModel("text-embedding-v4", 1700000000, endpoints=("embedding",), provider="Tongyi-Qianwen"),
+)
 
 
 def _red_square(side: int = 64) -> bytes:
@@ -154,9 +162,20 @@ def _messages_facts(body: Any) -> dict[str, Any]:
     }
 
 
-def _summary(client: str, variant: str, scenario: str, expected: tuple[str, ...], run: ClientRun, recorder: Recorder) -> dict[str, Any]:
-    model_calls = [exchange for exchange in recorder.inbound if exchange.path in ("/v1/messages", "/v1/responses")]
+def _discovered(home: Path) -> list[str] | None:
+    """The model ids Claude Code kept from the gateway's list, as its cache file records them."""
+    try:
+        cached = json.loads((home / "cache" / "gateway-models.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    models = cached.get("models", cached.get("data", cached)) if isinstance(cached, dict) else cached
+    return [str(model.get("id") if isinstance(model, dict) else model) for model in models] if isinstance(models, list) else [json.dumps(cached)[:300]]
+
+
+def _summary(client: str, variant: str, scenario: str, expected: tuple[str, ...], run: ClientRun, recorder: Recorder, home: Path) -> dict[str, Any]:
+    model_calls = [exchange for exchange in recorder.inbound if exchange.path.endswith(("/v1/messages", "/v1/responses"))]
     return {
+        "discovered": _discovered(home) if client == "claude-code" else None,
         "client": client,
         "variant": variant,
         "scenario": scenario,
@@ -209,26 +228,27 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     clients = arguments.client or ["claude-code", "codex"]
     wanted = set(arguments.scenario or [name for name, _prompt, _expected in scenarios])
-    versions = {"claude-code": client_version("claude"), "codex": client_version("codex")}
+    versions = {client: client_version({"claude-code": "claude", "codex": "codex"}[client]) for client in clients}
     missing = [client for client in clients if not versions[client]]
     if missing:
         print(f"Not installed: {', '.join(missing)}.", file=sys.stderr)
         return 2
 
+    print(f"clients: {versions}", flush=True)
     workspace = _workspace(out)
     recorder = Recorder()
     if arguments.live:
         factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "Tongyi-Qianwen")
         app = gateway_app(recorder, RecordingTransport(recorder), live_target(factory, live_model, os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", ""), live_key), listed=(live_model,))
         named = dict.fromkeys(CLAUDE_VARIANTS["named"], live_model)
-        claude_variants = {"named": named, "default": {}}
+        claude_variants = {"named": named, "default": {}, "surface": CLAUDE_VARIANTS["surface"] | {"ANTHROPIC_MODEL": f"claude-code/{live_model}"}}
     else:
         app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, workspace)), listed=LISTED)
         claude_variants = CLAUDE_VARIANTS
     report: list[dict[str, Any]] = []
     with serve(app, recorder) as origin:
         for client in clients:
-            variants = claude_variants if client == "claude-code" else {"named": {}}
+            variants = claude_variants if client == "claude-code" else {"named": {}, "surface": {}}
             for variant, settings in variants.items():
                 for scenario, prompt, expected in scenarios:
                     if scenario not in wanted or scenario not in _VARIANT_SCENARIOS.get(variant, tuple(wanted)):
@@ -240,10 +260,10 @@ def main() -> int:
                     recorder.clear()
                     home = out / "homes" / f"{client}-{variant}-{scenario}"
                     if client == "claude-code":
-                        run = run_claude_code(origin, home, workspace, prompt, model=None, extra=settings)
+                        run = run_claude_code(origin + ("/claude-code" if variant == "surface" else ""), home, workspace, prompt, model=None, extra=settings)
                     else:
-                        run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else "qwen-plus")
-                    summary = _summary(client, variant, scenario, expected, run, recorder)
+                        run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else "qwen-plus", own_base_url=variant == "surface")
+                    summary = _summary(client, variant, scenario, expected, run, recorder, home)
                     report.append(summary)
                     capture = {
                         "summary": summary,

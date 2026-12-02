@@ -50,9 +50,13 @@ class Service:
         if native and self._messages_status != 200:
             return httpx.Response(self._messages_status, json={"error": {"message": "No static resource apps/anthropic/v1/messages."}})
         if self._output_limit is not None and body["max_tokens"] > self._output_limit:
-            return httpx.Response(
-                400, json={"error": {"message": f"<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, {self._output_limit}]", "type": "invalid_request_error"}}
-            )
+            message = f"<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, {self._output_limit}]"
+            if native:
+                # DashScope's Messages API refuses with HTTP 400 and an SSE event, as recorded from the live service.
+                return httpx.Response(
+                    400, headers={"content-type": "text/event-stream"}, text="event:error\ndata:" + json.dumps({"code": "InvalidParameter", "message": message, "request_id": "r-1"}) + "\n\n"
+                )
+            return httpx.Response(400, json={"error": {"message": message, "type": "invalid_request_error"}})
         if native:
             return httpx.Response(200, json=_MESSAGE | {"usage": {"input_tokens": 9, "output_tokens": 2, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}})
         return httpx.Response(200, json=_COMPLETION)
@@ -139,6 +143,20 @@ def test_a_refusal_that_names_no_limit_is_relayed() -> None:
 
     assert answer.status_code == 400 and answer.json()["error"]["message"] == "messages: at least one message is required"
     assert [(entry.status_code, entry.error_code) for entry in recorder.records] == [(400, "invalid_request_error")]
+
+
+def test_a_messages_service_that_refuses_in_its_own_shape_is_answered_in_anthropics() -> None:
+    """DashScope's Messages API puts a bare code and message into an SSE event; Claude Code printed that text as it came."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, headers={"content-type": "text/event-stream"}, text='event:error\ndata:{"code":"InvalidParameter","message":"Model not exist.","request_id":"r-1"}\n\n')
+
+    recorder = Recorder()
+    with TestClient(gateway_app(recorder, httpx.MockTransport(refuse), _target)) as client:
+        answer = client.post("/v1/messages", headers=AUTH, json=_REQUEST)
+
+    assert answer.status_code == 400 and answer.headers["content-type"] == "application/json"
+    assert answer.json() == {"type": "error", "error": {"type": "invalid_request_error", "message": "Model not exist."}, "request_id": answer.headers["x-request-id"]}
 
 
 @pytest.mark.parametrize(

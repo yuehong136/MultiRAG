@@ -12,7 +12,7 @@
    "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) xterm-256color (codex_exec; 0.172.0)",
    "x-client-request-id": "<id>",
    "x-codex-beta-features": "remote_compaction_v2",
-   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796195354036,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
+   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796211663930,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
    "x-codex-window-id": "<uuid>:0"
   },
   "body": {
@@ -82,12 +82,12 @@
    ],
    "prompt_cache_key": "<36 chars>",
    "client_metadata": {
+    "root_turn_id": "<36 chars>",
+    "session_id": "<36 chars>",
+    "x-codex-window-id": "<38 chars>",
     "turn_id": "<36 chars>",
     "x-codex-turn-metadata": "<736 chars>",
     "thread_id": "<36 chars>",
-    "x-codex-window-id": "<38 chars>",
-    "root_turn_id": "<36 chars>",
-    "session_id": "<36 chars>",
     "x-codex-installation-id": "<36 chars>"
    }
   },
@@ -106,7 +106,7 @@
    "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) xterm-256color (codex_exec; 0.172.0)",
    "x-client-request-id": "<id>",
    "x-codex-beta-features": "remote_compaction_v2",
-   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796195354036,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
+   "x-codex-turn-metadata": "{\"installation_id\":\"<uuid>\",\"session_id\":\"<uuid>\",\"thread_id\":\"<uuid>\",\"agent_name\":\"/root\",\"turn_id\":\"<uuid>\",\"window_id\":\"<uuid>:0\",\"window_number\":0,\"context_window_id\":\"<uuid>\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"<uuid>\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1796211663930,\"analytics_enabled\":true,\"model\":\"qwen-plus\"}",
    "x-codex-window-id": "<uuid>:0"
   },
   "body": {
@@ -190,13 +190,13 @@
    ],
    "prompt_cache_key": "<36 chars>",
    "client_metadata": {
-    "thread_id": "<36 chars>",
-    "x-codex-window-id": "<38 chars>",
     "x-codex-installation-id": "<36 chars>",
+    "thread_id": "<36 chars>",
+    "session_id": "<36 chars>",
+    "x-codex-window-id": "<38 chars>",
     "turn_id": "<36 chars>",
     "root_turn_id": "<36 chars>",
-    "x-codex-turn-metadata": "<736 chars>",
-    "session_id": "<36 chars>"
+    "x-codex-turn-metadata": "<736 chars>"
    }
   },
   "status": 200

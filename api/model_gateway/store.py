@@ -24,7 +24,7 @@ from api.model_gateway.directory import CALLABLE, load_directory, supports_visio
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
 from api.model_gateway.limits import NO_LIMITS, Limits, Quota
-from api.model_gateway.pricing import ModelPrice, resolve_price
+from api.model_gateway.pricing import ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
 # last_used_at is a hint for operators, not an audit trail: refresh it rarely.
@@ -58,6 +58,12 @@ class PublicModel:
     # The endpoints it is served on, and whether it reads images.
     endpoints: tuple[str, ...] = ("chat",)
     vision: bool = False
+    # What a client's model picker shows and plans by; unknown stays empty rather than guessed.
+    provider: str = ""
+    description: str | None = None
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    reasoning: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,11 +271,26 @@ class SqlGatewayStore:
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
         async with self._sessions() as db:
             directory = await load_directory(db, caller.tenant_id)
-        return [
-            PublicModel(name=model.call_name, created=model.created // 1000, endpoints=model.servable_types, vision=supports_vision(model))
-            for model in directory.models
-            if model.state == CALLABLE and caller.may_use(model.model_id, model.instance_id)
-        ]
+        table = default_table()
+        listed = []
+        for model in directory.models:
+            if model.state != CALLABLE or not caller.may_use(model.model_id, model.instance_id):
+                continue
+            context_window, max_output_tokens = table.limits(model.provider, model.model_name)
+            listed.append(
+                PublicModel(
+                    name=model.call_name,
+                    created=model.created // 1000,
+                    endpoints=model.servable_types,
+                    vision=supports_vision(model, table),
+                    provider=model.provider,
+                    description=model.description,
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                    reasoning=table.supports_reasoning(model.provider, model.model_name),
+                )
+            )
+        return listed
 
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         async with self._sessions() as db:

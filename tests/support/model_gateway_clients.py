@@ -125,7 +125,7 @@ class Recording:
 class MemoryStore:
     """One key that may call any model name; every name is served by the same upstream."""
 
-    def __init__(self, recorder: Recorder, upstream: Callable[[str, str], UpstreamTarget], listed: tuple[str, ...] = ()) -> None:
+    def __init__(self, recorder: Recorder, upstream: Callable[[str, str], UpstreamTarget], listed: tuple[str | PublicModel, ...] = ()) -> None:
         self._recorder, self._upstream, self._listed = recorder, upstream, listed
         self.caller = Caller(key_id="k" * 32, tenant_id="tenant-conformance", key_name="client-conformance", allow_all_models=True)
 
@@ -136,7 +136,7 @@ class MemoryStore:
         return self.caller
 
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
-        return [PublicModel(name, 1700000000, endpoints=("chat",)) for name in self._listed]
+        return [PublicModel(model, 1700000000, endpoints=("chat",)) if isinstance(model, str) else model for model in self._listed]
 
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         self._recorder.names.append((model_type, name))
@@ -429,7 +429,7 @@ def _pieces(text: str) -> list[str]:
 
 
 def gateway_app(
-    recorder: Recorder, transport: httpx.AsyncBaseTransport | None, upstream: Callable[[str, str], UpstreamTarget] = scripted_target, *, listed: tuple[str, ...] = (), **settings: Any
+    recorder: Recorder, transport: httpx.AsyncBaseTransport | None, upstream: Callable[[str, str], UpstreamTarget] = scripted_target, *, listed: tuple[str | PublicModel, ...] = (), **settings: Any
 ) -> FastAPI:
     """The data plane with an in-memory store. ``transport=None`` reaches the real network."""
     return create_app(store=MemoryStore(recorder, upstream, listed), transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}))
@@ -491,9 +491,14 @@ def client_version(executable: str) -> str:
     path = shutil.which(executable)
     if path is None:
         return ""
-    done = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60, check=False)
+    try:
+        # Its own environment and no stdin: a client started with the developer's session variables, or left to
+        # read an inherited pipe, can wait instead of answering.
+        done = subprocess.run([path, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=clean_environment(), timeout=120, check=False)
+    except subprocess.TimeoutExpired:
+        return "unknown"
     found = re.search(r"\d+\.\d+\.\d+", done.stdout)
-    return found.group(0) if found else ""
+    return found.group(0) if found else "unknown"
 
 
 def run_claude_code(origin: str, home: Path, workspace: Path, prompt: str, *, model: str | None, extra: Mapping[str, str] | None = None, timeout: float = 240.0) -> ClientRun:
@@ -519,16 +524,17 @@ def run_claude_code(origin: str, home: Path, workspace: Path, prompt: str, *, mo
     return run
 
 
-def run_codex(origin: str, home: Path, workspace: Path, prompt: str, *, model: str, timeout: float = 240.0) -> ClientRun:
-    """Codex in exec mode with its own configuration directory, using ``origin`` as a custom Responses provider."""
+def run_codex(origin: str, home: Path, workspace: Path, prompt: str, *, model: str, own_base_url: bool = False, timeout: float = 240.0) -> ClientRun:
+    """Codex in exec mode with its own configuration directory, using ``origin`` as a custom Responses provider.
+
+    ``own_base_url`` points it at the gateway's base URL for Codex instead of the plain ``/v1``.
+    """
     executable = shutil.which("codex")
     if executable is None:
         raise RuntimeError("Codex is not installed (no `codex` on PATH)")
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.toml").write_text(
-        f'model = "{model}"\nmodel_provider = "gateway"\n\n[model_providers.gateway]\nname = "gateway"\nbase_url = "{origin}/v1"\nwire_api = "responses"\nenv_key = "GATEWAY_API_KEY"\n',
-        encoding="utf-8",
-    )
+    provider = ['name = "gateway"', f'base_url = "{origin}{"/codex" if own_base_url else ""}/v1"', 'wire_api = "responses"', 'env_key = "GATEWAY_API_KEY"']
+    (home / "config.toml").write_text("\n".join([f'model = "{model}"', 'model_provider = "gateway"', "", "[model_providers.gateway]", *provider, ""]), encoding="utf-8")
     answer = home / "last-message.txt"
     answer.unlink(missing_ok=True)
     environment = clean_environment(CODEX_HOME=str(home), GATEWAY_API_KEY=CALLER_KEY)

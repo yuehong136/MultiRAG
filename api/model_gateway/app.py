@@ -1,7 +1,9 @@
 """ASGI application of the model gateway data plane.
 
-It serves ``/v1`` only and does not import ``api.apps``. Errors use the
-OpenAI error envelope, and every response carries ``x-request-id``.
+It serves ``/v1``, and the same APIs under ``/claude-code`` (with the model
+list Claude Code's picker reads) and ``/codex/v1``; it does not import
+``api.apps``. Errors use the OpenAI error envelope, or Anthropic's for a
+caller that speaks Messages, and every response carries ``x-request-id``.
 """
 
 import asyncio
@@ -15,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, errors
+from api.model_gateway import anthropic, clients, errors
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
@@ -45,7 +47,7 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
 
 def _speaks_anthropic(request: Request) -> bool:
     """Whether the caller expects Anthropic's shapes: its paths, or the header every Anthropic SDK sends."""
-    return request.url.path.startswith("/v1/messages") or "anthropic-version" in request.headers
+    return request.url.path.startswith(("/v1/messages", "/claude-code/")) or "anthropic-version" in request.headers
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -193,5 +195,31 @@ def create_app(
         """Anthropic's token counting for a Messages request; nothing is sent upstream."""
         relay: Relay = request.app.state.relay
         return JSONResponse(content={"input_tokens": await relay.count_tokens(request)}, headers=_request_headers(request))
+
+    # Claude Code's own base URL: the same Messages API, with a model list its picker keeps (see ``clients``).
+
+    @app.get("/claude-code/v1/models")
+    async def claude_code_models(request: Request) -> JSONResponse:
+        caller = await gateway_store.authenticate(caller_credential(request))
+        return JSONResponse(content=clients.claude_code_page(await gateway_store.visible_models(caller)), headers=_request_headers(request))
+
+    @app.post("/claude-code/v1/messages")
+    async def claude_code_messages(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        response = await relay.handle(request, endpoint="messages", model_type="chat", messages_api=True, rename=clients.call_name)
+        response.headers["request-id"] = request_id_of(request)
+        return response
+
+    @app.post("/claude-code/v1/messages/count_tokens")
+    async def claude_code_count_tokens(request: Request) -> JSONResponse:
+        relay: Relay = request.app.state.relay
+        return JSONResponse(content={"input_tokens": await relay.count_tokens(request, rename=clients.call_name)}, headers=_request_headers(request))
+
+    # Codex's own base URL: the same Responses API. It has no model catalog yet (see ``clients``).
+
+    @app.post("/codex/v1/responses")
+    async def codex_responses(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat")
 
     return app
