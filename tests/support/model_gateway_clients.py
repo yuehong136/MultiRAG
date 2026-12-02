@@ -185,6 +185,14 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, recorder: Recorder) -> None:
         self._recorder, self._network = recorder, httpx.AsyncHTTPTransport()
+        # A deployed gateway's client follows the environment's proxy settings; a client given a transport does not.
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        self._proxied = httpx.AsyncHTTPTransport(proxy=proxy) if proxy else None
+        self._direct_hosts = [host.strip().lstrip(".") for host in (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").split(",") if host.strip()]
+
+    def _route(self, host: str) -> httpx.AsyncHTTPTransport:
+        direct = any(name == "*" or host == name or host.endswith("." + name) for name in self._direct_hosts)
+        return self._network if self._proxied is None or direct else self._proxied
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
@@ -193,7 +201,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
             body = None
         exchange = Exchange(request.method, request.url.path, request.url.query.decode("latin-1"), {name.lower(): value for name, value in request.headers.items()}, body)
         self._recorder.add("upstream", exchange)
-        response = await self._network.handle_async_request(request)
+        response = await self._route(request.url.host).handle_async_request(request)
         exchange.status = response.status_code
         if response.status_code < 400:
             return response
@@ -204,6 +212,8 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._network.aclose()
+        if self._proxied is not None:
+            await self._proxied.aclose()
 
 
 def scripted_target(name: str, model_type: str) -> UpstreamTarget:

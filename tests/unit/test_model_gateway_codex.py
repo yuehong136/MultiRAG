@@ -65,8 +65,9 @@ def test_codex_is_served_a_catalog_built_from_its_own_release() -> None:
     assert plus["base_instructions"] == STAND_IN_INSTRUCTIONS and plus["description"] == "Tongyi-Qianwen, 131K context"
     assert [level["effort"] for level in plus["supported_reasoning_levels"]] == ["low", "medium", "high"] and plus["default_reasoning_level"] == "medium"
     assert (plus["context_window"], plus["input_modalities"], plus["shell_type"], plus["apply_patch_tool_type"]) == (131072, ["text", "image"], "unified_exec", None)
-    # Nothing is claimed that is not known.
-    assert long["supported_reasoning_levels"] == [] and "default_reasoning_level" not in long and "context_window" not in long and long["supports_reasoning_summary_parameter"] is False
+    # Nothing is claimed that is not known, and what Codex does by default (asking for reasoning summaries) is left to it.
+    assert long["supported_reasoning_levels"] == [] and "default_reasoning_level" not in long and "context_window" not in long
+    assert "supports_reasoning_summary_parameter" not in long and "supports_reasoning_summary_parameter" not in plus
     assert long["description"] == "Long documents, cheap." and long["input_modalities"] == ["text"]
 
     # A model Codex knows keeps what the release says of it, under the name it is called by here.

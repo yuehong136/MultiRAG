@@ -167,7 +167,6 @@ def _entry(model: PublicModel, instructions: str, priority: int) -> dict[str, An
         "priority": priority,
         "availability_nux": None,
         "upgrade": None,
-        "supports_reasoning_summary_parameter": model.reasoning,
         "support_verbosity": False,
         "default_verbosity": None,
         "truncation_policy": {"mode": "tokens", "limit": 10000},
