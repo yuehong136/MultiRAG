@@ -36,6 +36,28 @@ UPSTREAM_ROOT = "http://upstream.test/v1"
 # A scenario is chosen by this marker in the prompt, so the scripted upstream needs no state of its own.
 _MARKER = re.compile(r"\[\[gw:([a-z-]+)\]\]")
 _TOKEN = re.compile(r"\b[A-Z]{4,}-\d{2,}\b")
+# Where the gateway reads a Codex release's model files by default, and what the scripted upstream serves in their place.
+CODEX_RELEASE_HOST = "raw.githubusercontent.com"
+STAND_IN_INSTRUCTIONS = "You are a coding agent under test. These lines stand in for the instructions a Codex release ships.\n"
+STAND_IN_STOCK_ENTRY: dict[str, Any] = {
+    "slug": "gpt-stock",
+    "display_name": "GPT Stock",
+    "description": "A model the release knows.",
+    "base_instructions": "Instructions the release wrote for gpt-stock.",
+    "default_reasoning_level": "medium",
+    "supported_reasoning_levels": [{"effort": "medium", "description": "Balanced"}, {"effort": "high", "description": "Deep"}],
+    "shell_type": "unified_exec",
+    "visibility": "hide",
+    "supported_in_api": False,
+    "priority": 7,
+    "upgrade": {"model": "gpt-next-stock", "migration_markdown": "Try the next one."},
+    "support_verbosity": True,
+    "default_verbosity": "low",
+    "apply_patch_tool_type": "freeform",
+    "truncation_policy": {"mode": "tokens", "limit": 10000},
+    "context_window": 272000,
+    "experimental_supported_tools": [],
+}
 # The wording of a service that names no context window, only the allowed input range.
 OVERFLOW_RANGE_MESSAGE = "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]"
 OVERFLOW_MESSAGE = "This model's maximum context length is 131072 tokens. However, you requested 140211 tokens (108211 in the messages, 32000 in the completion). Please reduce the length of the messages or completion."
@@ -254,6 +276,9 @@ class ScriptedUpstream:
         self._output_limit = output_limit
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == CODEX_RELEASE_HOST:
+            # The gateway reading a Codex release's model files; the stand-ins keep the real ones out of test runs.
+            return self._release_file(request.url.path)
         body = _json(request.content)
         exchange = Exchange(request.method, request.url.path, request.url.query.decode("latin-1"), {name.lower(): value for name, value in request.headers.items()}, body)
         self._recorder.add("upstream", exchange)
@@ -270,6 +295,15 @@ class ScriptedUpstream:
             response = httpx.Response(404, json={"error": {"message": f"the scripted upstream has no {request.url.path}"}})
         exchange.status = response.status_code
         return response
+
+    def _release_file(self, path: str) -> httpx.Response:
+        if "rust-v0.0.1" in path:
+            return httpx.Response(404, text="404: Not Found")
+        if path.endswith("/prompt.md"):
+            return httpx.Response(200, text=STAND_IN_INSTRUCTIONS)
+        if path.endswith("/models.json"):
+            return httpx.Response(200, json={"models": [STAND_IN_STOCK_ENTRY]})
+        return httpx.Response(404, text="404: Not Found")
 
     # -- the script -------------------------------------------------------------------------------------------------
 
@@ -491,14 +525,17 @@ def client_version(executable: str) -> str:
     path = shutil.which(executable)
     if path is None:
         return ""
-    try:
-        # Its own environment and no stdin: a client started with the developer's session variables, or left to
-        # read an inherited pipe, can wait instead of answering.
-        done = subprocess.run([path, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=clean_environment(), timeout=120, check=False)
-    except subprocess.TimeoutExpired:
-        return "unknown"
-    found = re.search(r"\d+\.\d+\.\d+", done.stdout)
-    return found.group(0) if found else "unknown"
+    for _attempt in range(3):
+        try:
+            # Its own environment and no stdin: a client started with the developer's session variables, or left to
+            # read an inherited pipe, can wait instead of answering.
+            done = subprocess.run([path, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=clean_environment(), timeout=120, check=False)
+        except subprocess.TimeoutExpired:
+            continue
+        found = re.search(r"\d+\.\d+\.\d+", done.stdout)
+        if found:
+            return found.group(0)
+    raise RuntimeError(f"`{executable} --version` did not answer with a version; the captures are filed under it")
 
 
 def run_claude_code(origin: str, home: Path, workspace: Path, prompt: str, *, model: str | None, extra: Mapping[str, str] | None = None, timeout: float = 240.0) -> ClientRun:
@@ -534,6 +571,9 @@ def run_codex(origin: str, home: Path, workspace: Path, prompt: str, *, model: s
         raise RuntimeError("Codex is not installed (no `codex` on PATH)")
     home.mkdir(parents=True, exist_ok=True)
     provider = ['name = "gateway"', f'base_url = "{origin}{"/codex" if own_base_url else ""}/v1"', 'wire_api = "responses"', 'env_key = "GATEWAY_API_KEY"']
+    if own_base_url:
+        # What makes Codex ask a provider for its models at startup.
+        provider.append(f'model_catalog_url = "{origin}/codex/v1/models"')
     (home / "config.toml").write_text("\n".join([f'model = "{model}"', 'model_provider = "gateway"', "", "[model_providers.gateway]", *provider, ""]), encoding="utf-8")
     answer = home / "last-message.txt"
     answer.unlink(missing_ok=True)

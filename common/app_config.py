@@ -966,6 +966,10 @@ class ModelGatewayConfig(_Section):
     price_map_refresh_hours: float = Field(default=24.0, ge=0)
     # 价格表的地址（http/https 或本机文件路径）；留空用 LiteLLM 仓库里的那份
     price_map_url: str = ""
+    # Codex 启动时向 /codex/v1/models 要模型目录，目录里每个模型都必须带该版本 Codex 自己的提示词，否则 Codex 整份拒收。
+    # 网关按客户端报上来的版本从这里读 prompt.md 和 models.json（{version}、{file} 会被替换），每个版本读一次，只放在内存里。
+    # 这是一个对外网络请求：访问不了 GitHub 的环境可以指向内部镜像或本机目录；留空则不提供目录，Codex 按"未知模型"的默认值运行
+    codex_release_files_url: str = "https://raw.githubusercontent.com/openai/codex/rust-v{version}/codex-rs/models-manager/{file}"
     # 后台健康检查的间隔秒数（300 是 LiteLLM 的默认间隔）；0 表示不检查。
     # 每轮对每个可调用的模型发一次最小的真实请求（max_tokens=1），会产生少量上游费用
     health_check_interval_seconds: float = Field(default=300.0, ge=0)

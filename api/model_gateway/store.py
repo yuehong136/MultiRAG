@@ -64,6 +64,8 @@ class PublicModel:
     context_window: int | None = None
     max_output_tokens: int | None = None
     reasoning: bool = False
+    # The name its service knows it by, for clients that carry facts about well-known models themselves.
+    upstream_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,6 +290,7 @@ class SqlGatewayStore:
                     context_window=context_window,
                     max_output_tokens=max_output_tokens,
                     reasoning=table.supports_reasoning(model.provider, model.model_name),
+                    upstream_name=model.model_name,
                 )
             )
         return listed

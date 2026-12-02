@@ -12,6 +12,7 @@ is the only place that imports it.
 """
 
 import asyncio
+import hashlib
 import importlib
 import json
 import logging
@@ -128,12 +129,29 @@ def _text_document(block: Any) -> Any:
     return block
 
 
+# What the adapter is told the model is called. It decides by the name whether the target is Claude, Bedrock or
+# Gemini and then leaves ``thinking`` and ``cache_control`` as they are; a caller's name for a model (Claude Code
+# calls models by Claude names unless told otherwise) says nothing about the service behind it.
+_ADAPTER_MODEL = "chat-model"
+_ATTRIBUTION = "x-anthropic-billing-header:"
+_ATTACHMENT_NOTE = "[Attached in the next message.]"
+# The longest ``user`` OpenAI-protocol services are known to take.
+_MAX_USER_LENGTH = 64
+
+
+def _is_attribution(block: Any) -> bool:
+    """Claude Code's first system block: its version and entry point for Anthropic's billing, of no use to another service."""
+    return isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"].startswith(_ATTRIBUTION)
+
+
 def _prepare(payload: dict[str, Any]) -> dict[str, Any]:
     """The request as the adapter can take it: what it would drop silently is moved to where it reads."""
     request = dict(payload)
+    request["model"] = _ADAPTER_MODEL
     declared = request.get("system")
     system: list[Any] = [{"type": "text", "text": declared}] if isinstance(declared, str) and declared else list(declared) if isinstance(declared, list) else []
-    folded = False
+    folded = any(_is_attribution(block) for block in system)
+    system = [block for block in system if not _is_attribution(block)]
     messages: list[Any] = []
     for message in request["messages"]:
         if isinstance(message, dict) and message.get("role") == "system":
@@ -187,7 +205,54 @@ def _finish(body: dict[str, Any]) -> dict[str, Any]:
         message.pop("thinking_blocks", None)
         if isinstance(message.get("content"), list):
             message["content"] = [_pdf_part(part) for part in message["content"]]
+    if isinstance(body.get("messages"), list):
+        body["messages"] = _attachments_after_tool_results(body["messages"])
+    user = body.get("user")
+    if isinstance(user, str) and (len(user) > _MAX_USER_LENGTH or user.lstrip().startswith(("{", "["))):
+        # Claude Code's ``metadata.user_id`` is a JSON text with the device and session ids. The upstream gets a
+        # stand-in that still tells its callers apart and identifies nobody; the request log keeps the original.
+        body["user"] = "u_" + hashlib.sha256(user.encode("utf-8")).hexdigest()[:30]
     return body
+
+
+def _is_attachment(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in ("image_url", "file")
+
+
+def _attachments_after_tool_results(messages: list[Any]) -> list[Any]:
+    """Images and files a tool returned, moved into a user message after the tool results.
+
+    Chat completions takes them in user messages only. Left in the tool
+    message, some services refuse the request and others read the picture as
+    text, and the model asks for it again and again.
+    """
+    result: list[Any] = []
+    waiting: list[Any] = []
+    for message in messages:
+        tool = isinstance(message, dict) and message.get("role") == "tool"
+        if waiting and not tool:
+            if isinstance(message, dict) and message.get("role") == "user":
+                # The rest of the same user turn: the attachments go in front of what the user wrote.
+                content = message.get("content")
+                written = content if isinstance(content, list) else [{"type": "text", "text": content}] if isinstance(content, str) and content else []
+                message = {**message, "content": [*waiting, *written]}
+            else:
+                result.append({"role": "user", "content": waiting})
+            waiting = []
+        if tool:
+            content = message.get("content")
+            parts: list[Any] = (
+                content if isinstance(content, list) else [{"type": "image_url", "image_url": {"url": content}}] if isinstance(content, str) and content.startswith("data:image/") else []
+            )
+            attached = [part for part in parts if _is_attachment(part)]
+            if attached:
+                waiting += [{"type": "text", "text": f"Returned by tool call {message.get('tool_call_id')}:"}, *attached]
+                texts: list[str] = [str(part["text"]) for part in parts if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)]
+                message = {**message, "content": "\n".join([*texts, _ATTACHMENT_NOTE])}
+        result.append(message)
+    if waiting:
+        result.append({"role": "user", "content": waiting})
+    return result
 
 
 def _chunk(line: bytes) -> dict[str, Any] | None:
@@ -292,6 +357,8 @@ async def translate_request(payload: dict[str, Any]) -> Translation:
     if body is None:
         raise ValueError("The request is not a valid Messages request.")
     translated = _finish(dict(body))
+    # The relay puts each deployment's own model name here.
+    translated["model"] = str(model)
     if payload.get("stream") is True:
         translated["stream"] = True
         # The final ``message_delta`` reports usage, so the upstream has to send it.

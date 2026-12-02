@@ -3,9 +3,8 @@
 The requests under ``tests/fixtures/model_gateway/clients`` were captured from
 the installed Claude Code and Codex by ``tests/manual/model_gateway_clients.py``
 and reduced to their shape: field names, block types and tool schemas, with
-every free text replaced by its length. The tests marked ``xfail`` are the
-defects those runs showed; each one is strict, so fixing a defect means
-removing its mark.
+every free text replaced by its length. The last section holds one test for
+each defect those runs showed.
 """
 
 import json
@@ -122,14 +121,17 @@ def test_on_its_own_base_url_claude_code_discovers_models_and_calls_them_as_list
     assert requests[1]["body"]["model"] == "claude-code/qwen-plus" and [exchange.body["model"] for exchange in upstream] == ["scripted-upstream"]
 
 
-def test_on_its_own_base_url_codex_is_served_the_responses_api() -> None:
+def test_on_its_own_base_url_codex_asks_for_the_catalog_and_then_talks_responses() -> None:
     (path,) = [path for path in CODEX if path.stem == "surface-text"]
     requests = _load(path)
 
     answers, upstream = _replay(requests)
 
-    assert [(request["method"], request["path"]) for request in requests] == [("POST", "/codex/v1/responses")]
-    assert [answer.status_code for answer in answers] == [200] and [exchange.path for exchange in upstream] == ["/v1/responses"]
+    # Codex names its release when it asks; with the catalog in hand it sends a reasoning effort of its own accord.
+    assert [(request["method"], request["path"]) for request in requests] == [("GET", "/codex/v1/models"), ("POST", "/codex/v1/responses")]
+    assert requests[0]["query"].startswith("client_version=") and requests[1]["body"]["reasoning"]["effort"] == "medium"
+    assert [answer.status_code for answer in answers] == [200, 200] and [model["slug"] for model in answers[0].json()["models"]] == ["qwen-plus"]
+    assert [exchange.path for exchange in upstream] == ["/v1/responses"]
 
 
 def test_captures_keep_structure_and_drop_text() -> None:
@@ -177,7 +179,6 @@ def _capture(name: str) -> Path:
     return path
 
 
-@pytest.mark.xfail(strict=True, reason="Claude Code asks unknown models for adaptive thinking with an effort; neither reaches the upstream")
 def test_the_thinking_setting_reaches_the_upstream() -> None:
     sent, received = _upstream_bodies(_capture("named-text"))[0]
 
@@ -185,7 +186,6 @@ def test_the_thinking_setting_reaches_the_upstream() -> None:
     assert received["reasoning_effort"] == "high"
 
 
-@pytest.mark.xfail(strict=True, reason="thinking the client sends back with a tool call is dropped; DeepSeek, Kimi and Qwen thinking models require it")
 def test_thinking_of_a_tool_turn_is_sent_back_to_the_upstream() -> None:
     sent, received = _upstream_bodies(_capture("named-think"))[1]
 
@@ -194,7 +194,6 @@ def test_thinking_of_a_tool_turn_is_sent_back_to_the_upstream() -> None:
     assert assistant["reasoning_content"]
 
 
-@pytest.mark.xfail(strict=True, reason="an image a tool returned is put into the tool message; chat completions takes images in user messages only")
 def test_an_image_a_tool_returned_is_not_put_into_the_tool_message() -> None:
     _sent, received = _upstream_bodies(_capture("named-image"))[1]
 
@@ -203,14 +202,12 @@ def test_an_image_a_tool_returned_is_not_put_into_the_tool_message() -> None:
     assert any(part.get("type") == "image_url" for message in received["messages"] if message["role"] == "user" and isinstance(message["content"], list) for part in message["content"])
 
 
-@pytest.mark.xfail(strict=True, reason="a call name that looks like a Claude model makes the adapter keep cache_control for an OpenAI upstream")
 def test_cache_marks_do_not_reach_an_openai_upstream_under_a_claude_like_name() -> None:
     sent, received = _upstream_bodies(_capture("default-text"))[0]
 
     assert sent["model"].startswith("claude-") and '"cache_control"' not in json.dumps(received)
 
 
-@pytest.mark.xfail(strict=True, reason="Claude Code's attribution block is forwarded as the first system text")
 def test_the_attribution_block_is_not_forwarded() -> None:
     sent, received = _upstream_bodies(_capture("named-text"))[0]
 
@@ -218,7 +215,6 @@ def test_the_attribution_block_is_not_forwarded() -> None:
     assert "x-anthropic-billing-header" not in json.dumps(received["messages"][0])
 
 
-@pytest.mark.xfail(strict=True, reason="metadata.user_id, a JSON text with the device id, becomes the upstream's `user`")
 def test_the_clients_device_identity_is_not_sent_upstream_as_user() -> None:
     request = _load(_capture("named-text"))[0]
     request["body"]["metadata"] = {"user_id": json.dumps({"device_id": "ab" * 32, "account_uuid": "", "session_id": "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"})}

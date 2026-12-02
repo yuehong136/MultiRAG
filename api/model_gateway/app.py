@@ -17,7 +17,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, errors
+from api.model_gateway import anthropic, clients, codex, errors
+from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
@@ -102,6 +103,7 @@ def create_app(
         async with httpx.AsyncClient(transport=transport, timeout=timeout, limits=limits, follow_redirects=False) as client:
             relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns)
             app.state.relay = relay
+            app.state.codex_releases = CodexReleases(client, settings.codex_release_files_url)
             cleanup: asyncio.Task[None] | None = None
             if settings.log_retention_days > 0 and isinstance(gateway_store, LogPruner):
                 cleaner = LogCleaner(gateway_store, retention_days=settings.log_retention_days, interval_seconds=settings.log_cleanup_interval_seconds)
@@ -215,7 +217,17 @@ def create_app(
         relay: Relay = request.app.state.relay
         return JSONResponse(content={"input_tokens": await relay.count_tokens(request, rename=clients.call_name)}, headers=_request_headers(request))
 
-    # Codex's own base URL: the same Responses API. It has no model catalog yet (see ``clients``).
+    # Codex's own base URL: the same Responses API, and the model catalog Codex asks for at startup (see ``codex``).
+
+    @app.get("/codex/v1/models")
+    async def codex_models(request: Request) -> JSONResponse:
+        caller = await gateway_store.authenticate(caller_credential(request))
+        releases: CodexReleases = request.app.state.codex_releases
+        release = await releases.release(request.query_params.get("client_version", ""))
+        if release is None:
+            # Without that release's own instructions no entry would be accepted; Codex then keeps its defaults.
+            raise errors.not_found()
+        return JSONResponse(content=codex.catalog(await gateway_store.visible_models(caller), release), headers={REQUEST_ID_HEADER: request_id_of(request)})
 
     @app.post("/codex/v1/responses")
     async def codex_responses(request: Request) -> Response:

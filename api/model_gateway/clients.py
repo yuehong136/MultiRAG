@@ -8,11 +8,8 @@ Claude Code is given (``ANTHROPIC_BASE_URL``), every chat model is listed as
 routed. ``[1m]`` is Claude Code's own mark for a model that takes a million
 tokens of input.
 
-Codex has a base URL of its own too, ``/codex/v1``, but no model catalog
-there yet. Codex 0.172 refuses a catalog entry that does not carry the
-model's whole base instructions (``deserialize_model_infos_with_legacy_base``
-in ``codex-rs/protocol/src/openai_models.rs``), so serving one means replacing
-Codex's own agent prompt for that model.
+Codex has a base URL of its own too, ``/codex/v1``; its catalog is built in
+``codex``.
 """
 
 from datetime import UTC, datetime

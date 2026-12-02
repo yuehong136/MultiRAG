@@ -75,15 +75,12 @@ def test_names_outside_the_pickers_spelling_are_left_alone() -> None:
     assert clients.call_name("claude-opus-5-5") == "claude-opus-5-5"
 
 
-def test_codex_is_served_the_responses_api_on_its_own_base_url_and_no_catalog() -> None:
-    """A catalog entry Codex accepts has to carry the model's whole base instructions; none is served until that is decided."""
+def test_codex_is_served_the_responses_api_on_its_own_base_url() -> None:
     client, recorder = _gateway()
 
     with client:
-        catalog = client.get("/codex/v1/models?client_version=0.172.0", headers=AUTH)
         answer = client.post("/codex/v1/responses", headers=AUTH, json={"model": "qwen-plus", "input": "hello"})
 
-    assert (catalog.status_code, catalog.json()["error"]["code"]) == (404, "not_found")
     assert answer.status_code == 200 and answer.json()["object"] == "response"
     assert [(entry.endpoint, entry.model) for entry in recorder.records] == [("responses", "qwen-plus")]
 
