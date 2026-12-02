@@ -26,13 +26,15 @@ uv run python -m api.model_gateway.server
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
 `health_check_interval_seconds` 开启后台健康检查，见第 4 节；`price_map_refresh_hours` 和 `price_map_url` 控制价格表的定时拉取，见第 6 节。
 这两项默认开启，分别是 300 秒和 24 小时，设为 0 关闭；不能访问外网的环境把 `price_map_refresh_hours` 设为 0 或改 `price_map_url`。
+`codex_release_files_url` 是给 Codex 组模型目录时读取其发布文件的地址，同样是对外请求，留空关闭，见第 4 节「编程客户端的入口」。
 注意本地覆盖文件按顶层配置段整体替换：`local.service_conf.yaml` 里只写 `enabled` 时，其余各项取的是这些代码默认值；`messages_api_warm_up`（默认开）让数据面启动时预先加载 `/v1/messages` 的转换器。未启用时管理路由返回 404，数据面进程拒绝启动。
 
 最小使用路径：
 
 1. 在模型管理里登记模型（已有功能）。它会自动出现在网关目录里，不需要发布。
 2. `POST /api/v1/model-gateway/keys` 创建 Key 并选择可调用范围，响应里的 `key` 只出现这一次。
-3. 调用方把 SDK 的 `base_url` 指向 `http://<网关地址>/v1`，用这把 Key 和模型名调用。
+3. 调用方把 SDK 的 `base_url` 指向 `http://<网关地址>/v1`，用这把 Key 和模型名调用。Claude Code 和 Codex 各有自己的地址
+   （`/claude-code`、`/codex/v1`），见第 4 节「编程客户端的入口」。
 4. `GET /api/v1/model-gateway/overview`、`/logs` 和 `/usage` 查看用量和调用记录。
 
 ## 1. 定位
@@ -263,7 +265,10 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做
 - **请求与响应**：上游地址是对话的根地址加 `/responses`。请求体只改 `model`，类型化的输入项（`input_text`、`input_image`、`input_file`）、
   `instructions`、`tools`、`reasoning` 都原样到达上游；整段和流式响应逐字节返回。不注入 `stream_options`。
 - **流的完成**：没有 `[DONE]`，以 `response.completed`、`response.incomplete` 或 `response.failed` 事件为完成标志；
-  流中失败以一条 `event: error` 结束。
+  流中失败（上游断流、超过总时限）由网关补一条 `response.failed`，`response.error` 是 `{"code": "server_error", "message": …}`。
+  早先发的是顶层 `error` 事件，Codex 不认它的错误码，只报「流已关闭」再重连；现在它能显示原因（对不认识的错误码它仍会重连，上游断流时这正合适）。
+- **输入过长**：上游以 400 / 413 / 422 拒绝、而措辞说的是输入超出上下文（例如 DashScope 的「Range of input length should be …」）时，
+  网关把错误体的 `error.code` 改成 `context_length_exceeded`，其余原样。Codex 只凭这个错误码判断上下文已满。
 - **用量**：读 `usage.input_tokens` / `output_tokens` / `total_tokens`，缓存命中取 `input_tokens_details.cached_tokens`（包含在输入里）；
   流式从结束事件的 `response.usage` 读。
 - **多部署**：选部署、换部署重试、限额与对话相同，但只在提供 Responses 的部署之间选。上游以 404 / 405 表示没有这个接口时换下一个部署，
@@ -336,7 +341,8 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 ### `/v1/messages`：Anthropic 协议入口
 
 `POST /v1/messages` 接受 Anthropic Messages 请求，由同一批对话模型应答，供只会说 Anthropic 协议的客户端
-（Anthropic SDK、Claude Code 等）使用。上游仍然是 OpenAI 协议：请求转成 chat completion 发出去，响应（整段或流式）
+（Anthropic SDK、Claude Code 等）使用。上游的服务自己提供 Messages 接口时，请求原样发到那里（见「同协议优先」小节）；
+本节讲的是其余情况：上游只说 OpenAI 协议，请求转成 chat completion 发出去，响应（整段或流式）
 转回 Messages 格式。请求和整段响应的转换用 LiteLLM 的适配器
 （1.111.1 里是 `litellm/llms/anthropic/messages/adapters`），`api/model_gateway/anthropic.py` 负责喂数据、清理和组帧。
 
@@ -366,11 +372,21 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   只保留前四个字符串（OpenAI 协议的上限）；`metadata.user_id` 记为调用记录的终端用户；纯文本 `document` 转成文本，
   PDF 转成 chat completions 的 `file` 部件；OpenAI 协议上游不认识的字段（`top_k`、`thinking`、`output_config`、`context_management`、
   `service_tier` 等）、工具上的 `eager_input_streaming` 和只能在 Anthropic 侧执行的托管工具（bash、web search 等）不发给上游。
+  Claude Code 放在 `system` 第一块的归因信息（`x-anthropic-billing-header: …`）只对 Anthropic 的计费有用，不转发。
+  `metadata.user_id` 是一段 JSON（Claude Code 在里面放设备和会话标识）或超过 64 个字符时，发给上游的 `user` 换成它的摘要
+  （`u_` 加 30 位十六进制）：仍能区分调用者，但不带设备标识；调用记录里保留原值。
+- **适配器不知道调用名**。适配器按模型名判断目标是不是 Claude、Bedrock 或 Gemini，是的话原样保留 `thinking` 和 `cache_control`。
+  调用名是调用方或管理者起的（Claude Code 不配置时用的就是 Claude 的名字），说明不了上游是谁，所以交给适配器的是一个固定的中性名字。
+- **工具返回的图片和文件**放进紧随工具结果之后的 user 消息（同一轮里用户还写了字时，放在那段文字前面），工具消息里留一句说明。
+  chat completions 只在 user 消息里接受图片；留在工具消息里，有的上游拒绝请求，有的把图片当文字读，模型看不到图就会反复再读
+  （2026-12-02 用 Claude Code 对通义实测，读图的一轮一直重复到轮数用完）。
 - **适配器自己做的换算**（1.111.1，`test_model_gateway_messages.py` 和 2026-12-02 的逐项对比为准）：`thinking` 换成 `reasoning_effort`，
   `enabled` 按预算分档、`adaptive` 取 `output_config.effort`（没有时为 `medium`）、`disabled` 为 `none`；`output_config.format` 换成
   `response_format`；历史消息里的 thinking 块作为 `reasoning_content` 发回上游；`tool_choice` 的 `none` 可用；工具的 `strict` 放进
-  `function.strict`；`tool_result` 里的图片和 PDF 成为工具消息的内容部件。相对 1.82，后五项是新增的，`enabled` 的分档阈值也变了
+  `function.strict`；`tool_result` 里的图片和 PDF 成为内容部件（随后由网关移到 user 消息，见上）。相对 1.82，后五项是新增的，`enabled` 的分档阈值也变了
   （预算 4000 从 `low` 变成 `medium`）。上游不接受 `reasoning_effort` 时会以 400 拒绝，网关不替调用方去掉它。
+- **流式工具调用**：上游不带 `index` 时（有的服务这样发），按调用的 `id` 区分：新的 `id` 是新的调用，不带 `id` 的片段接在最近一个调用后面。
+  一轮里发过工具调用而上游把结束原因写成 `stop` 时，`stop_reason` 仍是 `tool_use`，Messages 客户端据此才去执行工具。
 - **`POST /v1/messages/count_tokens`**：用 LiteLLM 的 `token_counter` 在本机估算，返回 `{"input_tokens": n}`；校验 Key 和模型权限，
   不调用上游，不写调用记录。这是估算值，不是上游分词器的结果。固定用 cl100k_base 计数，不看模型名：调用名是管理者起的，
   说明不了上游用什么分词器，而 LiteLLM 按名字选分词器时会去下载它没有随包带的那些（Llama、Cohere、OpenAI 的旧编码）。
@@ -396,12 +412,12 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 上面的转换只用于 OpenAI 协议的上游。上游本身说 Anthropic 协议时原样透传，见下面的小节。
 - 还没有做的（都只涉及转换路径）：`tool_result.is_error` 不会传给上游；
   多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）；
-  调用名里含 `claude` 或 `anthropic` 时，适配器把目标当成 Claude，不把 `thinking` 换算成 `reasoning_effort`（随后被清理掉，
-  等于没开思考），并在工具和内容部件上保留 `cache_control`（1.82 和 1.111.1 都是这样，2026-12-02 实测）。
+  `message_start` 里的输入用量是 0，真实用量在最后的 `message_delta`；会话中途的 `system` 条目并到最前面，会改动上游的缓存前缀。
 - 真实上游：升级到 LiteLLM 1.111.1 后对通义千问跑过转换路径（2026-12-02，`qwen-flash`，看图用 `qwen3.5-plus`，默认地址，真实 Anthropic SDK，
   `MODEL_GATEWAY_LIVE_MESSAGES=1`）：整段、流式、工具调用与结果回传、流式工具调用、三种 `thinking` 设置、`count_tokens`、`image` 块都返回 200，
   用量来自上游。DashScope 接受 `reasoning_effort`（包括 `none`），但不据此开启思考：`thinking: enabled` 和 `adaptive` 的请求都没有带回 thinking 块
-  （它的开关是 `enable_thinking`，转换路径不发）。其余上游只有受控的假上游；没有对真实 Claude Code 跑过。
+  （它的开关是 `enable_thinking`，转换路径不发）。通义现在走自己的 Messages 接口，不经过这条路径；其余上游只有受控的假上游。
+  真实的 Claude Code 对这条路径用脚本上游跑过全部场景，见「编程客户端的入口」小节。
 
 ### Anthropic 协议的上游：原样透传
 
@@ -425,6 +441,67 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 没有做：`/v1/messages/count_tokens` 仍是本地估算，不转给上游；`/v1/messages/batches` 和 Files API。
 - 真实上游：百炼的 Anthropic 兼容端点已跑过（2026-12-01，`qwen-flash` 登记在 `Anthropic` 厂商下，地址 `https://dashscope.aliyuncs.com/apps/anthropic`，
   真实 Anthropic SDK）：整段和流式都返回 200，用量来自上游。Anthropic 本家、缓存写入和带签名的思考块没有对真实上游跑过。
+
+### 同协议优先：上游自己的 Messages 接口
+
+上面两个小节是两个极端：只说 OpenAI 协议的上游（转换），和登记在 `Anthropic` 厂商下的上游（透传）。很多服务两种协议都提供。
+转发规则里给厂商写上 `messages`（由对话根地址推出 Messages 根地址的函数）后，这家的对话模型在 `/v1/messages` 上就走它自己的 Messages 接口，
+与 `Anthropic` 厂商的透传是同一条路径：请求体只改 `model`，凭据放 `x-api-key`，`anthropic-version` 和 `anthropic-beta` 照转。
+思考、缓存标记、工具结果里的图片、托管工具都由上游自己处理，不经过转换，也不加载 LiteLLM。同一个模型在 `/v1/chat/completions`
+和 `/v1/responses` 上不受影响。LiteLLM、new-api、Bifrost、Higress 都是这个取向：入站是什么协议就优先打上游的同协议接口，转换只做兜底。
+
+- **目前开放的厂商**：只有 `Tongyi-Qianwen`。地址是兼容根地址同一主机下的 `/apps/anthropic`，只认阿里云自己的两个主机
+  （`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`）；登记的是私有代理地址时不推导，仍走转换。
+  已对真实服务核对（2026-12-02）：`qwen3.5-flash`、`qwen3.5-plus`、`qwen-flash`、`qwen-plus`、`qwen-max`、`qwen3.5-122b-a10b` 都返回 200，
+  `/v1/messages/count_tokens` 可用，`/v1/models` 是 404。其余厂商（DeepSeek、Moonshot、智谱、MiniMax、火山等文档里都有 Anthropic 兼容地址）
+  和自部署引擎（vLLM、Ollama、LM Studio 新版都有 `/v1/messages`）在对它们的真实服务核对之前不开放，按惯例一家一家加。
+- **上游其实没有这个接口**：它以 404 / 405 回答时，网关对同一个部署改发转换后的请求，并在本进程内记住，之后不再试。
+  这次改道不算部署的故障，调用记录里也只有一次尝试。
+- **输出上限**。客户端按自己的默认值要输出长度，不看模型：Claude Code 对配置了名字的模型发 `max_tokens: 32000`，不配置时发 128000，
+  而通义的模型最多接受 65536。上游以 400 / 422 拒绝并说出上限时（「Range of max_tokens should be [1, 65536]」「supports at most 16384 completion tokens」
+  「max_tokens: 128000 > 64000」这几种措辞），网关把 `max_tokens`（以及 `max_completion_tokens`、`max_output_tokens`）裁到这个上限重发一次，
+  并在本进程内记住这个部署，之后直接按上限发。透传和转换两条路径都这样做；进程重启后每个部署会再被拒绝一次。
+- **上游的拒绝不是 Anthropic 的形状时**改写成 Anthropic 的错误信封，保留它的 `message`。DashScope 的 Messages 接口用 HTTP 400 加一段
+  SSE 文本（`event:error`，数据是 `{"code","message","request_id"}`）回答，Claude Code 会把这段文本原样显示出来。
+
+### 编程客户端的入口：Claude Code 与 Codex
+
+两个客户端各有一个专用的地址前缀，接口与 `/v1` 相同，多出来的是按这个客户端的规矩给的模型列表：
+
+| 客户端 | 配置 | 多出来的 |
+|---|---|---|
+| Claude Code | `ANTHROPIC_BASE_URL=http://<网关地址>/claude-code`，`ANTHROPIC_AUTH_TOKEN=<Key>`，要模型选择器时加 `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` | `GET /claude-code/v1/models` |
+| Codex | provider 的 `base_url = "http://<网关地址>/codex/v1"`，`wire_api = "responses"`，`env_key`，`model_catalog_url = "http://<网关地址>/codex/v1/models"` | `GET /codex/v1/models` |
+
+- **Claude Code 的模型发现**。它启动时请求 `GET /v1/models?limit=1000`，只保留 `id` 里含 `claude` 或 `anthropic` 的条目
+  （[官方说明](https://code.claude.com/docs/en/llm-gateway-protocol)）。所以 `/claude-code/v1/models` 把每个对话模型列成
+  `claude-code/<调用名>`，`display_name` 是调用名，`description` 是模型的描述或「厂商、上下文长度」；上下文达到一百万 token 的加后缀 `[1m]`
+  （Claude Code 自己的记号，没有它时按 20 万规划）。调用时 `/claude-code/v1/messages` 把前缀和后缀去掉再路由，直接写调用名也可以。
+  这是 Vercel AI Gateway 的做法。`/v1/models` 不变。
+- **不配置模型名也能用**：Claude Code 这时用它自己的 Claude 模型名来调用，网关把这个名字当普通调用名处理，
+  所以要先给某个模型起这样的别名。按名字自动映射到租户指定的模型还没有做（第 11 节）。
+- **Codex 的模型目录**。provider 配了 `model_catalog_url` 时，Codex 启动时请求 `GET <该地址>?client_version=<它的版本>`，
+  之后只认这份目录；其中任何一个条目不带模型的基础指令，整份目录就解码失败（`codex-rs/protocol/src/openai_models.rs`）。
+  没有目录时它对不认识的模型按兜底值运行，并提示找不到模型元数据。网关的目录（`api/model_gateway/codex.py`）用的是发起请求的那个
+  Codex 版本自己发布的东西，做法取自 LiteLLM 的代理：
+  - Codex 自己认识的模型（目前只对 `OpenAI` 厂商按上游模型名匹配）沿用它在 `models.json` 里的条目，只改名字、顺序和可见性；
+  - 其余模型用它的默认指令（`prompt.md`），加上网关知道的事实：上下文长度、是否读图、是否支持推理档位（来自价格表，不知道的不写）。
+  这两个文件按版本从 `openai/codex` 的发布标签读取（Apache-2.0），每个版本读一次，只放在内存里，仓库里不存它们的内容；
+  读取请求不带调用方的任何信息。地址由 `codex_release_files_url` 配置（`{version}`、`{file}` 会被替换），可以指向内部镜像或本机目录，留空关闭。
+  读不到时（没有外网、开发版没有标签）`/codex/v1/models` 返回 404，Codex 回到兜底值，照常工作；失败的版本一小时内不再读，
+  每分钟最多为 6 个新版本发起读取。目录不超过 1 MB（旧版本的 Codex 会悄悄丢弃更大的目录），模型太多时只列前面的。
+- **真实客户端的验收**。`tests/manual/model_gateway_clients.py` 在本进程起网关，启动本机安装的 Claude Code 和 Codex
+  （各用独立的空配置目录，不继承开发者会话的环境变量和标准输入），默认用按脚本应答的假上游，`--live` 换成真实上游。
+  客户端发出的请求只留形状（不含提示词、路径、凭据）存进 `tests/fixtures/model_gateway/clients`，由
+  `tests/unit/test_model_gateway_client_corpus.py` 回放；客户端升级后带 `--corpus` 重跑一次即可更新。
+  2026-12-02 用 Claude Code 2.1.334 和 Codex 0.172.0 跑过：
+  - 脚本上游：两个客户端的全部场景（文本、读文件、思考、并行工具调用、不带 `index` 的工具调用、读图、上下文超限的两种措辞、流中断、模型发现、目录）。
+  - 通义 `qwen3.5-flash`（Claude Code 走它的 Messages 接口）：文本、读文件、并行读两个文件、读图、不配置模型名（128000 被裁到 65536）、
+    专用入口加模型发现，八个场景全部通过。
+  - 通义 `qwen3.5-flash`（Codex 走它的 Responses 接口）：文本通过；目录用 0.172.0 的真实文件组出并被 Codex 解码，不再提示缺少元数据。
+    读文件的场景里模型发出了命令，但被本机 Codex 的执行策略拒绝，所以真实上游下的工具往返没有验证到；脚本上游下验证过。
+- 这些运行里观察到、与网关无关的客户端行为：Claude Code 把上游的两种「输入过长」措辞都识别成提示过长；流中断后它改用非流式重试一次；
+  上游把带工具调用的一轮写成 `stop` 时它照样执行工具；Codex 对不认识的错误码一律重连，最多 5 次。
 
 ### 为什么透传而不是经过模型驱动
 
@@ -786,6 +863,19 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
   （Linux x86_64 的 wheel 实测正常）。网关的 `count_tokens` 不受影响（第 4 节），但 Windows 开发机上 LiteLLM 自己内部的计数
   第一次会联网。没有向上游报告。
 - 1.111.1 安装后约 150 MB（1.82.5 约 52 MB），带一个按平台编译的原生模块，wheel 不再是纯 Python；镜像构建和 arm64 没有验证。
+
+**编程客户端直接接入还开着的（2026-12-02 记录）。** 已做的见第 4 节「同协议优先」和「编程客户端的入口」。
+
+- 其余厂商和自部署引擎的 Messages 接口、其余托管厂商的 Responses 接口：要对它们的真实服务核对后再开放，手头只有通义的 Key。
+- 模型名映射：Claude Code 不配置时用 Claude 的模型名调用，现在要靠别名承接。要做的是按规则（通配）把这些名字映射到租户指定的模型。
+- 管理页面上的接入指引（按用户的 Key 和模型生成两个客户端的配置、CC Switch 一键导入）、一条命令的安装器、Key 持有者自查用量的接口。
+- 调用记录不记客户端（User-Agent）和会话；多部署没有会话粘性，上游的前缀缓存会因此失效。
+  2026-12-02 的真实运行里两条路径上游报告的缓存命中都是 0，原因没有查。
+- Responses 到 chat completion 的桥没有做，Codex 只能用提供 Responses 的上游。
+- 转换路径上通义的思考开关是 `enable_thinking`，适配器发的是 `reasoning_effort`；通义走了自己的 Messages 接口后只影响登记了私有代理地址的情况。
+- Codex 的目录依赖数据面能读到 `openai/codex` 的发布文件；访问不了 GitHub 的部署要给 `codex_release_files_url` 配镜像或本机目录。
+- Open Responses 的验收测试没有跑。
+- 第一次 `/v1/messages` 转换要等 LiteLLM 导入；`messages_api_warm_up` 关着时，这次导入发生在请求路径上。
 
 **待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；这同时也是「Responses 到 chat completion」那座桥的反方向。
 
