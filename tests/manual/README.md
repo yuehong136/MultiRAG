@@ -16,5 +16,14 @@ uv run python -m pytest tests/manual/test_upload_concurrent_performance.py -q  #
 uv run python tests/manual/model_gateway_live.py   # 需要真实模型服务的地址与凭据
 ```
 
+模型网关对真实编程客户端的验收也是一个脚本：它在本进程起网关和一个按脚本应答的假上游，再启动本机安装的
+Claude Code 和 Codex（各用独立的空配置目录），不出网、不计费。`--corpus` 把客户端请求的形状（不含提示词、
+路径和凭据）写进 `tests/fixtures/model_gateway/clients`，供 `tests/unit/test_model_gateway_client_corpus.py` 回放；
+客户端升级后重跑一次即可更新语料：
+
+```bash
+PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_clients.py --out <目录> --corpus
+```
+
 - 常规单元测试请写到 `tests/unit/`（纯净、无网络、外部依赖全部 monkeypatch）
 - 需要真实服务的自动化测试写到 `tests/integration/` 并打 `@pytest.mark.integration`
