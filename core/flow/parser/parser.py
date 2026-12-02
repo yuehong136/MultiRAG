@@ -15,13 +15,13 @@
 import asyncio
 import io
 import json
+import logging
 import os
 import random
 import re
 from typing import Any
 
 import numpy as np
-from litellm import logging
 from PIL import Image
 
 from api.db.db_models import db_connection
