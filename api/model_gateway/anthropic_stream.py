@@ -1,13 +1,16 @@
 """Chat-completion chunks as Anthropic Messages stream events.
 
-LiteLLM 1.82's ``AnthropicStreamWrapper`` shares one event queue between all
-streams, drops the chunk that opens a block (and with it the first tool
-arguments) and files ``reasoning_content`` under a text block. Its rewrite
-upstream is not in the pinned release, so the event sequence is produced here
-after the same rules as LiteLLM's current adapter and new-api's
-``to_claude_messages_resp``: one open block at a time, a block opens on the
-first delta of its kind, a tool block opens once per call and always carries
-the arguments that came with it.
+LiteLLM 1.82's ``AnthropicStreamWrapper`` shared one event queue between all
+streams, dropped the chunk that opens a block (and with it the first tool
+arguments) and filed ``reasoning_content`` under a text block. The event
+sequence is therefore produced here, after the same rules as LiteLLM's rewrite
+of it and new-api's ``to_claude_messages_resp``: one open block at a time, a
+block opens on the first delta of its kind, a tool block opens once per call
+and always carries the arguments that came with it.
+
+The rewrite ships with the pinned LiteLLM 1.111.1. It takes LiteLLM's own
+stream objects, where the relay holds the upstream's bytes; going back to it
+has not been evaluated.
 """
 
 import asyncio

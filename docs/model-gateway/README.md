@@ -331,31 +331,51 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_VISION_MODEL` 手动跑。通义千问已跑过
   （2026-12-01，`qwen3.5-plus` 只登记为 `image2text`，默认地址，OpenAI SDK 经 `/v1/chat/completions` 发一张内联 PNG）：
   返回 200 并答对图片内容，用量来自上游，`prompt_tokens_details.image_tokens` 原样到达调用方。
-  `/v1/messages` 的 `image` 块只用受控的假上游和真实的 Anthropic SDK 验证过。
+  `/v1/messages` 的 `image` 块（转换成 `image_url`）也对它跑过（2026-12-02，真实 Anthropic SDK，答对图片内容）。
 
 ### `/v1/messages`：Anthropic 协议入口
 
 `POST /v1/messages` 接受 Anthropic Messages 请求，由同一批对话模型应答，供只会说 Anthropic 协议的客户端
 （Anthropic SDK、Claude Code 等）使用。上游仍然是 OpenAI 协议：请求转成 chat completion 发出去，响应（整段或流式）
 转回 Messages 格式。请求和整段响应的转换用 LiteLLM 的适配器
-（`litellm/llms/anthropic/experimental_pass_through/adapters`），`api/model_gateway/anthropic.py` 负责喂数据、清理和组帧。
+（1.111.1 里是 `litellm/llms/anthropic/messages/adapters`），`api/model_gateway/anthropic.py` 负责喂数据、清理和组帧。
+
+**LiteLLM 的版本。** 依赖精确固定在 `litellm==1.111.1`（2026-12-02 从 1.82.5 升上来），只人工升级：它的小版本有过回归，
+而且这个适配器不是公开接口，1.82 时在 `…/experimental_pass_through/adapters`，之后搬过家。网关里所有对 `litellm` 的导入都在
+`anthropic.py` 的 `_load()`，适配器的位置是 `_ADAPTER_MODULE` 一个常量，再搬家时只改这一处。升级步骤：改 `pyproject.toml` 的版本、
+`uv lock`、跑 `tests/unit/test_model_gateway_*.py` 和 `tests/unit/test_llm_*.py`，再对一个真实上游跑两个手动脚本：
+`tests/manual/litellm_live.py`（`core/llm` 的驱动经真实的 LiteLLM：对话、流式、工具、思考、图片；单测把 `litellm.acompletion` 换成了桩，
+证明不了发出去的请求没变）和带 `MODEL_GATEWAY_LIVE_MESSAGES=1` 的 `tests/manual/model_gateway_live.py`（本节的转换路径）。
+`test_model_gateway_messages.py` 钉住了转换结果的形状，适配器行为变了会在那里失败。
+升级到 1.111.1 时两个脚本都对通义千问跑过（2026-12-02，`qwen-flash` 与 `qwen3.5-plus`，均为 `result: OK`）；其余厂商的驱动没有对真实上游验证。
 
 2026-11-26 对照 Anthropic 官方文档、Claude Code 的网关兼容要求、LiteLLM 主干、new-api 和 Bifrost 复查了一遍，按它们的做法改了这些：
 
-- **流式事件由 `anthropic_stream.py` 生成，不再用已安装的 LiteLLM 1.82 的 `AnthropicStreamWrapper`。** 那一版的事件队列是类级共享的
+- **流式事件由 `anthropic_stream.py` 生成，不用 LiteLLM 的 `AnthropicStreamWrapper`。** 1.82 那一版的事件队列是类级共享的
   （并发的两条流会互相收到对方的事件），切换内容块时丢掉触发块（工具名和首段参数同块到达时参数丢失），
-  `reasoning_content` 被放进 text 块。LiteLLM 主干已重写这部分但不在锁定的版本里；这里的规则照主干和 new-api 的
+  `reasoning_content` 被放进 text 块。这里的规则照 LiteLLM 主干和 new-api 的
   `to_claude_messages_resp`：同一时刻只开一个块，某类内容第一次出现时开块，每个工具调用开一个 `tool_use` 块并带上同块到达的参数，
-  `reasoning_content` 进 `thinking` 块。升级 LiteLLM 后可以换回它的实现。
+  `reasoning_content` 进 `thinking` 块。1.111.1 带着重写后的实现（`adapters/streaming_iterator.py`），升级时没有换回，也没有评估：
+  它接收的是 LiteLLM 自己的流对象，网关手里是上游的字节流（第 11 节）。
 - **上游沉默时每 10 秒发一条 `ping`**（new-api 的 `StartStreamKeepAlive` 同样是 10 秒）。长思考时这可能是流上唯一的字节。
 - **用量按 Anthropic 的口径报告**：`input_tokens` 不含缓存命中，`cache_read_input_tokens`、`cache_creation_input_tokens` 单列，流式和整段一致。
 - **整段响应**：`id` 是 `msg_…`，`model` 是调用方用的名字，`content_filter` 映射为 `refusal`，不输出空的 text 块和 LiteLLM 的私有字段。
-- **请求清理**：`messages` 里的 `system` 条目并入 `system`（Claude Code 对不认识的模型名会这样发）；`stop_sequences` 转成 `stop`；
-  `metadata.user_id` 记为调用记录的终端用户；纯文本 `document` 转成文本，PDF 转成 chat completions 的 `file` 部件；
-  OpenAI 协议上游不认识的字段（`top_k`、`thinking`、`output_config`、`context_management`、`service_tier` 等）和
-  只能在 Anthropic 侧执行的托管工具（bash、web search 等）不发给上游。`thinking` 的预算已由适配器换算成 `reasoning_effort`。
-- **`POST /v1/messages/count_tokens`**：用 LiteLLM 的 `token_counter` 在本地估算，返回 `{"input_tokens": n}`；校验 Key 和模型权限，
-  不调用上游，不写调用记录。这是估算值，不是上游分词器的结果。
+  适配器给每个响应带上 `stop_details`（平时为 null）；上游消息带 `refusal` 字段时，拒答文字作为 text 块返回，
+  `stop_reason` 是 `refusal`，`stop_details` 里有 `type: refusal` 和这段文字。流式路径不处理 `refusal` 字段。
+- **请求清理**：`messages` 里的 `system` 条目并入 `system`（Claude Code 对不认识的模型名会这样发）；`stop_sequences` 转成 `stop`，
+  只保留前四个字符串（OpenAI 协议的上限）；`metadata.user_id` 记为调用记录的终端用户；纯文本 `document` 转成文本，
+  PDF 转成 chat completions 的 `file` 部件；OpenAI 协议上游不认识的字段（`top_k`、`thinking`、`output_config`、`context_management`、
+  `service_tier` 等）、工具上的 `eager_input_streaming` 和只能在 Anthropic 侧执行的托管工具（bash、web search 等）不发给上游。
+- **适配器自己做的换算**（1.111.1，`test_model_gateway_messages.py` 和 2026-12-02 的逐项对比为准）：`thinking` 换成 `reasoning_effort`，
+  `enabled` 按预算分档、`adaptive` 取 `output_config.effort`（没有时为 `medium`）、`disabled` 为 `none`；`output_config.format` 换成
+  `response_format`；历史消息里的 thinking 块作为 `reasoning_content` 发回上游；`tool_choice` 的 `none` 可用；工具的 `strict` 放进
+  `function.strict`；`tool_result` 里的图片和 PDF 成为工具消息的内容部件。相对 1.82，后五项是新增的，`enabled` 的分档阈值也变了
+  （预算 4000 从 `low` 变成 `medium`）。上游不接受 `reasoning_effort` 时会以 400 拒绝，网关不替调用方去掉它。
+- **`POST /v1/messages/count_tokens`**：用 LiteLLM 的 `token_counter` 在本机估算，返回 `{"input_tokens": n}`；校验 Key 和模型权限，
+  不调用上游，不写调用记录。这是估算值，不是上游分词器的结果。固定用 cl100k_base 计数，不看模型名：调用名是管理者起的，
+  说明不了上游用什么分词器，而 LiteLLM 按名字选分词器时会去下载它没有随包带的那些（Llama、Cohere、OpenAI 的旧编码）。
+  内联（base64）图片按它自己的尺寸计；请求里有按 URL 给的图片时，所有图片都按默认尺寸计，不去取图。编码表优先用平台自带的那份（项目目录下的 `9b5ad71b…`，镜像里已放好），没有时用 LiteLLM 随包的那份；
+  整个过程不联网，由单测钉住。
 - **`GET /v1/models`** 在请求带 `anthropic-version` 头时返回 Anthropic 的分页形状（`data[].type=model`、`display_name`、`created_at`、
   `has_more`、`first_id`、`last_id`），new-api 用同样的判断。
 - **错误**：错误体带 `request_id`，响应同时带 `request-id` 头（Anthropic SDK 读这个名字）；504 的类型是 `timeout_error`；
@@ -367,13 +387,21 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   （401 `authentication_error`、403 `permission_error`、404 `not_found_error`、429 `rate_limit_error`、5xx `api_error` 等）；
   上游的 4xx 保留它的 `message`。流到一半失败时以一条 `error` 事件结束。
 - 流式时网关总是让上游返回用量，因为 Messages 格式在最后的 `message_delta` 里报告用量。
-- `litellm` 导入要几秒，所以按需加载，不在数据面导入时加载；`messages_api_warm_up` 为真时启动后在后台预先加载。
+- `litellm` 导入要十几秒（1.111.1 在开发机上约 11–13 秒，1.82.5 约 7 秒；装好后第一次导入还要编译字节码，更久），
+  所以按需加载，不在数据面导入时加载；`messages_api_warm_up` 为真时启动后在后台预先加载。加载时设置
+  `litellm.suppress_debug_info`：适配器会拿调用名去查 LiteLLM 的厂商表，查不到就往标准输出打一行红色的「Provider List」，
+  而这里的调用名大多是管理者自己起的。
 - **输出上限的参数名**：Messages 协议必带 `max_tokens`，而 OpenAI 已改用 `max_completion_tokens`，它的新模型拒绝旧名字。转换后的请求发给 `OpenAI` 厂商时直接用新名字；其他上游（例如经中转站登记的 GPT 模型）以 400 / 422 指出这一点时，网关换成新名字对同一个部署重发一次，并在本进程内记住这个部署。调用方自己发到 `/v1/chat/completions` 的请求不改写。`temperature` 等调用方自己的参数被上游拒绝时，上游的错误原样返回。
 - **工具与推理不能同时用的模型**：OpenAI 的部分模型在 chat completions 上拒绝「函数工具 + `reasoning_effort`」，要求改走 Responses API 或把 `reasoning_effort` 设为 `none`。上游这样拒绝转换后的请求时，网关对带工具的请求把 `reasoning_effort` 设为 `none` 重发一次，并在本进程内记住这个部署：保住工具，放弃思考。不带工具的请求仍然带着调用方的思考设置。要让这类模型同时用上工具和推理，需要把 Messages 请求转换成 Responses 请求，还没有做（第 11 节）。
 - 上面的转换只用于 OpenAI 协议的上游。上游本身说 Anthropic 协议时原样透传，见下面的小节。
 - 还没有做的（都只涉及转换路径）：`tool_result.is_error` 不会传给上游；
-  多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）。
-- 转换路径只用受控的假上游和真实 Anthropic SDK 验证过，没有对真实 Claude Code 跑过。
+  多个工具调用的参数交错到达时，后到的那段会被丢弃并记一条警告（OpenAI 协议的上游实际按顺序发）；
+  调用名里含 `claude` 或 `anthropic` 时，适配器把目标当成 Claude，不把 `thinking` 换算成 `reasoning_effort`（随后被清理掉，
+  等于没开思考），并在工具和内容部件上保留 `cache_control`（1.82 和 1.111.1 都是这样，2026-12-02 实测）。
+- 真实上游：升级到 LiteLLM 1.111.1 后对通义千问跑过转换路径（2026-12-02，`qwen-flash`，看图用 `qwen3.5-plus`，默认地址，真实 Anthropic SDK，
+  `MODEL_GATEWAY_LIVE_MESSAGES=1`）：整段、流式、工具调用与结果回传、流式工具调用、三种 `thinking` 设置、`count_tokens`、`image` 块都返回 200，
+  用量来自上游。DashScope 接受 `reasoning_effort`（包括 `none`），但不据此开启思考：`thinking: enabled` 和 `adaptive` 的请求都没有带回 thinking 块
+  （它的开关是 `enable_thinking`，转换路径不发）。其余上游只有受控的假上游；没有对真实 Claude Code 跑过。
 
 ### Anthropic 协议的上游：原样透传
 
@@ -588,7 +616,7 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 - **定时拉取价格表**（`api/model_gateway/price_refresh.py`）：`price_map_refresh_hours` 大于 0 时（默认 24，设为 0 关闭），每隔这么久从
   `price_map_url` 拉一次 LiteLLM 的价格表（留空即 LiteLLM 仓库里的 `model_prices_and_context_window.json`，
   也可以是内部镜像地址或本机文件路径）。这是 LiteLLM 自己的做法：运行时拉远端，包里那份是兜底。这样新模型的价格
-  不必等 `litellm` 依赖升级，依赖版本可以一直跟着上游走。拉到的内容按 LiteLLM 的校验规则检查（至少 50 个模型、
+  不必等 `litellm` 依赖升级，依赖版本可以一直固定着。拉到的内容按 LiteLLM 的校验规则检查（至少 50 个模型、
   不少于当前在用条目数的一半），通过才替换；拉取失败或校验不过时继续用上一次成功的结果，从没成功过就用包里那份。
   数据面有定时循环；主 API 没有，改为在打开模型目录时按需在后台触发。两个进程各拉各的，可能短暂不一致。
   它是一个对外网络请求，访问不了时只会记一条警告、继续用现有价格。已经存进调用记录的费用不受影响。
@@ -737,6 +765,8 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
   已覆盖。
 - **真实上游**：`tests/manual/model_gateway_live.py` 在 scratch 库里登记环境变量给出的模型，经网关做一次
   普通调用和一次流式调用，并读回调用记录。它不随测试套件运行；每接入一类新的上游，手动跑一次。
+  `MODEL_GATEWAY_LIVE_MESSAGES=1` 时再用 Anthropic SDK 调同一个对话模型，覆盖 `/v1/messages` 的转换路径
+  （整段、流式、工具调用与结果、三种 `thinking` 设置、`count_tokens`，登记了视觉模型时加一张图）；升级 LiteLLM 后跑这一项。
   通义千问已跑过（2026-11-17，qwen-plus 与 text-embedding-v4，默认地址）：普通、流式和向量调用都返回 200，
   用量都来自上游，调用方没有收到多余的用量尾块；DashScope 兼容接口直接支持 base64 编码的向量。
 
@@ -748,7 +778,14 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 
 ## 11. 未决事项
 
-**待做：升级 LiteLLM。** 依赖锁在 `~=1.82.0`，升级后 `/v1/messages` 转换路径的请求清理和流式转换可以换回它的实现（Anthropic 协议上游的原生透传已于 2026-12-01 实现，不依赖 LiteLLM）。
+**LiteLLM 升级之后还开着的（2026-12-02 记录）。** 依赖已从 1.82.5 升到精确固定的 1.111.1（第 4 节），留下三件事：
+
+- 流式转换是否换回 LiteLLM 重写后的 `AnthropicStreamWrapper` 没有评估；现在仍用 `anthropic_stream.py`。请求清理仍然需要：
+  1.111.1 的适配器照样原样带过它不认识的 Anthropic 字段。
+- 1.111.1 的 Windows wheel 把随包的三份 tiktoken 编码表打成了 CRLF 换行，校验和对不上，tiktoken 会删掉它再去下载
+  （Linux x86_64 的 wheel 实测正常）。网关的 `count_tokens` 不受影响（第 4 节），但 Windows 开发机上 LiteLLM 自己内部的计数
+  第一次会联网。没有向上游报告。
+- 1.111.1 安装后约 150 MB（1.82.5 约 52 MB），带一个按平台编译的原生模块，wheel 不再是纯 Python；镜像构建和 arm64 没有验证。
 
 **待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；这同时也是「Responses 到 chat completion」那座桥的反方向。
 
@@ -783,7 +820,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 失败按限流、凭据、额度、模型不存在、瞬时错误、超时分类；健康可以只从真实流量得出 | [Bifrost `failureclass.go`](https://github.com/maximhq/bifrost/blob/main/core/failureclass.go)（2026-11-25 核对） |
 | 429 默认不计入熔断或离群 | [Portkey Circuit Breaker](https://portkey.ai/docs/product/ai-gateway/circuit-breaker)、[Envoy Outlier Detection](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/outlier) |
 | 轮换保留 Key 本身，旧密钥有宽限期 | LiteLLM `/key/{key}/regenerate` 的 `grace_period`（同上） |
-| Anthropic 协议入口的请求和整段响应用现成的转换器；流式事件、ping、模型列表形状照 LiteLLM 主干、new-api、Bifrost 和 [Claude Code 网关要求](https://code.claude.com/docs/en/llm-gateway-protocol) | [LiteLLM Anthropic adapter](https://github.com/BerriAI/litellm/tree/main/litellm/llms/anthropic/experimental_pass_through/adapters)（同上）；[new-api `relay-router.go`](https://github.com/QuantumNous/new-api/blob/main/router/relay-router.go) 同样在 OpenAI 协议渠道前提供 `/v1/messages` |
+| Anthropic 协议入口的请求和整段响应用现成的转换器；流式事件、ping、模型列表形状照 LiteLLM 主干、new-api、Bifrost 和 [Claude Code 网关要求](https://code.claude.com/docs/en/llm-gateway-protocol) | LiteLLM 的 Anthropic 适配器 `litellm/llms/anthropic/messages/adapters`（随依赖安装的 1.111.1，2026-12-02 核对；1.82 时在 `…/experimental_pass_through/adapters`）；[new-api `relay-router.go`](https://github.com/QuantumNous/new-api/blob/main/router/relay-router.go) 同样在 OpenAI 协议渠道前提供 `/v1/messages` |
 | 运行时拉取价格表，包里那份做兜底，校验后才替换 | [LiteLLM `get_model_cost_map.py`](https://github.com/BerriAI/litellm/blob/main/litellm/litellm_core_utils/get_model_cost_map.py)（同上） |
 | 同一个名字下的多个模型是它的部署；`order` 先低后高、`weight` 加权随机；失败后冷却 5 秒，条件按状态码和一分钟失败率 | [LiteLLM `cooldown_handlers.py`](https://github.com/BerriAI/litellm/blob/main/litellm/router_utils/cooldown_handlers.py)、[`simple_shuffle.py`](https://github.com/BerriAI/litellm/blob/main/litellm/router_strategy/simple_shuffle.py)（随依赖安装的版本，2026-11-25 核对）；[new-api 渠道优先级与权重](https://github.com/QuantumNous/new-api) |
 | 调用记录里保留每一次尝试 | [Bifrost 日志的 `attempt_trail`](https://github.com/maximhq/bifrost) |

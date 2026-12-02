@@ -19,6 +19,11 @@ Anthropic-protocol service under the ``Anthropic`` provider with the same key
 and calls it with the Anthropic SDK, complete and streamed.
 MODEL_GATEWAY_LIVE_RESPONSES=1 also calls the chat model through the Responses
 API, complete and streamed; the provider's service has to offer it.
+MODEL_GATEWAY_LIVE_MESSAGES=1 also calls the chat model with the Anthropic SDK.
+Those requests are translated to chat completions and back by LiteLLM's
+adapter, so run this after changing the pinned LiteLLM: a plain and a streamed
+answer, a tool call with its result (complete and streamed), the three
+``thinking`` settings, token counting, and a picture when a vision model is set.
 """
 
 import base64
@@ -28,6 +33,7 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import anthropic
@@ -50,6 +56,85 @@ def _red_square(side: int = 64) -> str:
     rows = (b"\x00" + b"\xff\x00\x00" * side) * side
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+_ROOM_TOOL = {
+    "name": "lookup_code",
+    "description": "Returns the access code of a room.",
+    "input_schema": {"type": "object", "properties": {"room": {"type": "string", "description": "The name of the room."}}, "required": ["room"]},
+}
+_ROOM_QUESTION = {"role": "user", "content": "What is the access code of the room 'atlas'? Look it up with the tool and answer with the code."}
+_ROOM_CODE = "7319"
+
+
+def _translated_messages(claude: anthropic.Anthropic, vision_model: str) -> list[str]:
+    """The chat model through ``/v1/messages``: each request becomes a chat completion and each answer a message."""
+    failures: list[str] = []
+
+    def text_of(message: Any) -> str:
+        return "".join(block.text for block in message.content if block.type == "text")
+
+    reply = claude.messages.create(model="live-chat", max_tokens=64, messages=_PROMPT)  # type: ignore[arg-type]
+    print(f"translated: content={text_of(reply)[:60]!r} stop={reply.stop_reason!r} usage={reply.usage.model_dump(exclude_none=True)}")
+    if "pong" not in text_of(reply).lower() or not reply.id.startswith("msg_"):
+        failures.append("the translated answer is not the model's answer")
+
+    with claude.messages.stream(model="live-chat", max_tokens=64, messages=_PROMPT) as events:  # type: ignore[arg-type]
+        streamed = "".join(events.text_stream)
+        final = events.get_final_message()
+    print(f"translated stream: content={streamed[:60]!r} stop={final.stop_reason!r} usage={final.usage.model_dump(exclude_none=True)}")
+    if "pong" not in streamed.lower() or final.usage.output_tokens <= 0:
+        failures.append("the translated stream did not carry the answer and its usage")
+
+    asked = claude.messages.create(model="live-chat", max_tokens=512, tools=[_ROOM_TOOL], messages=[_ROOM_QUESTION])  # type: ignore[list-item]
+    calls = [block for block in asked.content if block.type == "tool_use"]
+    print(f"translated tool call: stop={asked.stop_reason!r} calls={[(call.name, call.input) for call in calls]}")
+    if asked.stop_reason != "tool_use" or not calls or calls[0].input != {"room": "atlas"}:
+        failures.append("the model's tool call did not arrive as a tool_use block")
+    else:
+        history = [
+            _ROOM_QUESTION,
+            {"role": "assistant", "content": asked.content},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": calls[0].id, "content": f"The access code is {_ROOM_CODE}."}]},
+        ]
+        answered = claude.messages.create(model="live-chat", max_tokens=512, tools=[_ROOM_TOOL], messages=history)  # type: ignore[arg-type,list-item]
+        print(f"translated tool result: stop={answered.stop_reason!r} answer_has_code={_ROOM_CODE in text_of(answered)}")
+        if _ROOM_CODE not in text_of(answered):
+            failures.append("the tool result did not reach the model")
+
+    with claude.messages.stream(model="live-chat", max_tokens=512, tools=[_ROOM_TOOL], messages=[_ROOM_QUESTION]) as events:  # type: ignore[list-item]
+        final = events.get_final_message()
+    calls = [block for block in final.content if block.type == "tool_use"]
+    print(f"translated tool call stream: stop={final.stop_reason!r} calls={[(call.name, call.input) for call in calls]}")
+    if final.stop_reason != "tool_use" or not calls or calls[0].input != {"room": "atlas"}:
+        failures.append("the streamed tool call did not arrive with its arguments")
+
+    riddle = [{"role": "user", "content": "Which is larger, 9.11 or 9.9? Answer with the number only."}]
+    for label, thinking in (("enabled", {"type": "enabled", "budget_tokens": 2048}), ("adaptive", {"type": "adaptive"}), ("disabled", {"type": "disabled"})):
+        try:
+            thought = claude.messages.create(model="live-chat", max_tokens=4096, thinking=thinking, messages=riddle)  # type: ignore[arg-type,call-overload]
+        except anthropic.APIStatusError as error:
+            print(f"translated thinking {label}: HTTP {error.status_code} {error.message[:160]}")
+            failures.append(f"the upstream refused the request translated from thinking={label}")
+            continue
+        kinds = [block.type for block in thought.content]
+        print(f"translated thinking {label}: blocks={kinds} answer={text_of(thought).strip()[:40]!r} usage={thought.usage.model_dump(exclude_none=True)}")
+        if "9.9" not in text_of(thought):
+            failures.append(f"no answer came back with thinking={label}")
+
+    counted = claude.messages.count_tokens(model="live-chat", messages=[_ROOM_QUESTION], tools=[_ROOM_TOOL])  # type: ignore[list-item]
+    print(f"translated count_tokens: input_tokens={counted.input_tokens}")
+    if counted.input_tokens <= 0:
+        failures.append("count_tokens did not count")
+
+    if vision_model:
+        picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _red_square().split(",", 1)[1]}}
+        question = [{"role": "user", "content": [picture, {"type": "text", "text": "What colour is this image? Answer with one word."}]}]
+        seen = claude.messages.create(model="live-vision", max_tokens=64, messages=question)  # type: ignore[arg-type]
+        print(f"translated image: content={text_of(seen)[:40]!r} usage={seen.usage.model_dump(exclude_none=True)}")
+        if "red" not in text_of(seen).lower() and "红" not in text_of(seen):
+            failures.append("the model did not describe the picture sent as an image block")
+    return failures
 
 
 def main() -> int:
@@ -142,6 +227,8 @@ def main() -> int:
                     print(f"messages stream: content={streamed[:80]!r} usage={final.usage.model_dump(exclude_none=True)}")
                     if "pong" not in streamed.lower():
                         failures.append("the Anthropic-protocol stream did not carry the answer")
+                if os.environ.get("MODEL_GATEWAY_LIVE_MESSAGES") == "1":
+                    failures.extend(_translated_messages(anthropic_sdk(gateway, gateway_key), vision_model))
             except anthropic.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} to the Anthropic SDK: {error.message}")
             except openai.APIStatusError as error:
