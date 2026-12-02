@@ -104,6 +104,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-U17 | MR | 修复 Python 3.12 正常停机的双重取消竞态：execution task 与等待它的 worker consumer 同轮取消时，回复仍终态化，但 consumer 自身取消必须继续传播，不能回到下一轮队列等待并卡死 `ChannelWorker.close()` | ✅ | CHN-U16 | `api/channels/binding_bridge.py::BindingBridge._run_question`、`tests/unit/test_binding_bridge.py::test_cancelling_execution_and_its_caller_does_not_swallow_caller_cancellation` |
 | CHN-U18 | MR | 修复原生 MCP 表单 producer 已启用、独立 worker 却因无 API payload key 而关闭 delivery consumer，导致工具已暂停并持久化表单后仍向用户显示“生成失败”；改由 generation-scoped preflight 广告无密钥的 `interaction_delivery` 能力 | ✅ | CHN-X15、CHN-X20 | `api/channel_capabilities.py::ChannelRuntimeCapabilities`、`api/apps/restful_apis/channel_execution_api.py::get_channel_execution_capabilities`、`api/channels/worker.py::_run_managed_channel` |
 | CHN-U19 | MR | 修复 Provider 身份工具的原生表单提交后，U14 resume 因 Principal 重建遗漏 live `provider_identity` 而二次授权失败；从当前 presentation/binding/provider-account/link 权威图重建并继续按 P3 policy fail closed | ✅ | CHN-U18、CHN-X23 | `api/identity/mcp_interactions/runtime.py::ReauthorizingInteractionExecutor._load_live_provider_identity`、`tests/unit/test_mcp_interaction_runtime.py`、[EIM-U16](../enterprise-identity-mcp/ROADMAP.md) |
+| CHN-U21 | MR | 隔离同进程两个飞书 SDK Client 的 WebSocket 事件循环和停止回收 | ✅ | CHN-U17 | `FeishuChannel._run_ws`、`_LarkOapiSDK.bind_ws_loop`、`test_real_lark_clients_keep_separate_thread_loops_and_stop_independently` |
 
 > **CHN-U18 完成边界（2026-08-25）**：`interaction_delivery` 证明当前 API/worker 版本支持 U15 durable
 > outbox consumer，不是 producer enabled 状态，也不包含配置或 secret。新 API 即使 producer 关闭也广告
@@ -147,6 +148,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P12 | — | ⏸ 交互式配对（QR / OAuth）。**不做**，但 `FormField.kind` 保持开放联合、前端渲染未知 kind 为 disabled，就是它的全部留缝成本 | ⏸ | — | — |
 | CHN-P14 | MR | 对官方 `lark-channel-sdk` 1.2.x 做 transport PoC；完整 OpenAPI 仍保留 `lark-oapi`。身份字段、公开生命周期、Redis 去重、凭据日志和回滚门禁全过才切换，失败则保留现有实现；先 `audit` 后 `strict` | ⬜ | CHN-X8、EIM-F1 | [EIM-C5](../enterprise-identity-mcp/ROADMAP.md)、`api/channels/feishu/` |
 | CHN-P15 | MR | 新增 Discord/Telegram/LINE/WeCom managed 文本 transport，API 统一接收签名回调，tenant/binding/generation 隔离有界 inbox；复用凭据加密、独立 worker、Dialog/Canvas 授权与历史事务 | ✅ 本地实现及验收，未部署 | 既有 P1–P13 / X13 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_channel_managed_transports.py`；真实供应商待验收 |
+| CHN-P16 | MR+WEB | 注册 QQ Bot managed 文本渠道，复用 binding、凭据与 manifest | ✅ | CHN-P15 | `api/channels/qqbot/channel.py`、`api/channel_providers/qqbot.py`、[managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md) |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -429,6 +431,7 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 |---|:---:|---|:---:|---|---|---|
 | CHN-X25 | ✅ 本机验收 | CHN-X25 | 现有载荷 | ARCH-6 | 无依赖 | 当前及固定消费者版本均以 `status: 0` 创建，PATCH 不发送顶层状态，独立端点启停。直接使用旧顶层写入的调用改用专用启停端点。 |
 | CHN-P15 | ✅ 本机验收 | CHN-P15 | ✅ W 本机验收 | ARCH-6 | 后端先 | manifest/form v1 加法，当前客户端通用渲染；先部署新 API，再重启认识新增 registry 的 supervisor/worker。无生产 rollout |
+| CHN-P16 | ✅ 本机 | CHN-P16 | ✅ 本机 | ARCH-6 | 后端先 | API 发布 v1 manifest 后，重启认识注册项的 supervisor；现有 Web 可渲染，候选 Web 补中英文案。真实 QQ 联调与生产发布待验收。 |
 | CHN-U1 | ✅ | CHN-U2 | ✅ | ARCH-6 | 后端先 | 前端可先落地（无 `error_code` 时回落到今天的通用文案），后端补齐后自动变准 |
 | — | — | CHN-U3 | ✅ | ARCH-6 | 无依赖 | 服务端从今天起就只发 6 个状态，前端删幽灵条目不需要等后端 |
 | — | — | CHN-U6 | ✅ | SEC-4 | 无依赖 | 刻意做成纯前端，见阶段 U 的说明 |
@@ -1037,3 +1040,5 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-08-13 | **CHN-U17 完成：Python 3.12 优雅停机不再因双重取消卡死。** CI 的 `test_close_is_idempotent_and_leaves_no_bridge_owned_tasks` 在 `ChannelWorker.close()` 等待 monitor/consumer tasks 时超时；本机 3.12 在同一事件循环重复真实 worker → Bridge → SSE → ReplySession 链路可复现，挂起快照显示 consumer 已有 `cancelling() == 1` 却重新等待 `Queue.get()`。根因是 execution child 与等待它的 consumer 同轮取消时，`_run_question` 把 child 的 `CancelledError` 和 caller 自身取消一并按 `cancel_requested` 吞掉。现在先完成用户可见的 cancel 终态，再按当前 task 的 cancellation count 继续传播 caller cancel。**差分验证**：新增确定性测试同一 event-loop turn 依次取消 execution 与 caller；修复前 outer task 返回 `None` 且 `cancelling() == 1`，修复后必须抛 `CancelledError`，同时 ReplySession 为 CANCELLED、state 为 replied；原失败链路在同一 Python 3.12 event loop 连续 **1000 次通过**；隔离叠加本补丁的 `make verify` 格式/Ruff、8 import contracts、async DB gate、mypy 90 files 全绿，unit **2416 passed in 37.84s**；CI 原命令（含 branch coverage）同样 **2416 passed in 103.74s，coverage 27.93%** | 本次提交 | Codex |
 
 | 2026-11-09 | CHN-P15 补齐四种 managed 文本 transport；LINE/WeCom 回调归 API listener 所有，签名/解密通过后才分配租户/代次隔离的有界 Redis inbox。多 secret PATCH 采用解密合并，启用前检查所有必填 secret。11 文件定向单测 293 passed；8 项真实 HTTP/PostgreSQL/Redis 与 worker admission 压力回归通过，详见本批 C 交接；W `ced34dca` 已通过四 provider 的真实页面/JWT/SQL/AESGCM 创建编辑，LINE 单 secret 轮换保留 access_token；新增 admission 三态确保队满/停机不误确认消息，不生成终态 queue-busy 去重污染。代码与本机验收、部署分别记账，远程 ci-required 与真实供应商未执行 | 本次提交（未 push/部署） | Codex |
+| 2026-12-02 | CHN-U21 实际 SDK Client 在两个线程启动，第二实例启动与第一实例停机后仍各自在正确循环投递，两个线程退出且事件循环关闭。回放旧 SDK 模块变量覆盖行为时用例稳定发现投递串线。绑定目标、租户、generation 继续由当前执行入口校验。本次提交；真实飞书联调待验收。 | Codex |
+| 2026-12-02 | CHN-P16 受控网关验证 QQ 四类收发、Identify/Resume/重连与停机排空。隔离数据库验证七种 manifest、QQ 单独停用、旧代次拒绝与密钥封存。Web 接入和 SQL 独立读回见 ARCH-6。对应本次提交；真实厂商、生产与远程 CI 待验收。 | Codex |

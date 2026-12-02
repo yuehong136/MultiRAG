@@ -152,6 +152,13 @@ class _FeishuSDK(Protocol):
     def response_code(self, response: Any) -> Any: ...
 
 
+class _LarkWsThreadLoop:
+    """Resolve the SDK's module-level loop through the calling thread."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio.get_event_loop(), name)
+
+
 class _LarkOapiSDK:
     """Lazy lark-oapi adapter so importing channels keeps the SDK optional."""
 
@@ -216,9 +223,11 @@ class _LarkOapiSDK:
         return builder.build()
 
     def bind_ws_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        # lark-oapi 1.x stores this loop at module scope. MultiRAG's first MVP
-        # therefore intentionally supports one Feishu account per process.
-        self._ws_module.loop = loop
+        # lark-oapi calls this global from both Client.start() and the
+        # receive coroutine. Resolve it on each call so another instance
+        # starting or stopping in its own thread cannot retarget either one.
+        assert loop is asyncio.get_event_loop()
+        self._ws_module.loop = _LarkWsThreadLoop()
 
     def build_ws_client(
         self,
@@ -565,8 +574,8 @@ class FeishuChannel(Channel):
         asyncio.set_event_loop(loop)
         loop.set_exception_handler(self._handle_loop_exception)
         self._ws_loop = loop
-        self._sdk.bind_ws_loop(loop)
         try:
+            self._sdk.bind_ws_loop(loop)
             self._ws_client = self._sdk.build_ws_client(
                 self.account,
                 self._on_message_receive,
