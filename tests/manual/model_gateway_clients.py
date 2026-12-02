@@ -13,12 +13,23 @@ prompt text, no paths, no credentials) to ``tests/fixtures/model_gateway/clients
 for ``tests/unit/test_model_gateway_client_corpus.py``. The full captures in
 ``--out`` hold the clients' own prompts and this machine's paths; keep them out
 of the repository.
+
+``--live`` replaces the scripted upstream with a real model service, addressed
+by the production relay rules, and asks the model plain questions instead of
+scripted ones. It calls the provider and is billed there:
+
+    MODEL_GATEWAY_LIVE_API_KEY=... MODEL_GATEWAY_LIVE_CHAT_MODEL=<model> ... --live
+
+MODEL_GATEWAY_LIVE_FACTORY (default ``Tongyi-Qianwen``) and
+MODEL_GATEWAY_LIVE_BASE_URL are optional. No credential is printed or written
+to ``--out``.
 """
 
 import argparse
 import dataclasses
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -37,9 +48,11 @@ from tests.support.model_gateway_clients import (
     ClientRun,
     Exchange,
     Recorder,
+    RecordingTransport,
     ScriptedUpstream,
     client_version,
     gateway_app,
+    live_target,
     run_claude_code,
     run_codex,
     serve,
@@ -62,6 +75,13 @@ SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("overflow", "Reply with the single word pong. [[gw:overflow]]", ()),
     ("overflow-range", "Reply with the single word pong. [[gw:overflow-range]]", ()),
     ("cut", "Reply with the single word pong. [[gw:cut]]", ()),
+)
+# What a real model is asked with ``--live``; it has to decide on the tool calls itself.
+LIVE_SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("text", "Reply with the single word pong.", ("pong",)),
+    ("read", "Read the file notes.txt in the current directory and tell me the token in it.", (NOTES_TOKEN,)),
+    ("parallel", "Read notes.txt and other.txt in the current directory, both in one step, and tell me both tokens.", (NOTES_TOKEN, OTHER_TOKEN)),
+    ("image", "Open the picture pixel.png in the current directory and tell me its colour in one word.", ("red",)),
 )
 # How the user configured Claude Code: the model variables vendors document, nothing at all, or model discovery.
 CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
@@ -143,7 +163,7 @@ def _summary(client: str, variant: str, scenario: str, expected: tuple[str, ...]
         "exit_code": run.exit_code,
         "seconds": round(run.seconds, 1),
         "answer": run.answer[:300],
-        "as_scripted": bool(expected) and all(token in run.answer for token in expected) if expected else None,
+        "as_scripted": all(token.lower() in run.answer.lower() for token in expected) if expected else None,
         "inbound": [f"{exchange.method} {exchange.path}{'?' + exchange.query if exchange.query else ''} -> {exchange.status}" for exchange in recorder.inbound],
         "upstream": [f"{exchange.method} {exchange.path} -> {exchange.status}" for exchange in recorder.upstream],
         "names": sorted({name for _kind, name in recorder.names}),
@@ -173,13 +193,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=None, help="where the full captures and the report go (default: a new temporary directory)")
     parser.add_argument("--client", action="append", choices=("claude-code", "codex"), help="default: both")
-    parser.add_argument("--scenario", action="append", choices=[name for name, _prompt, _expected in SCENARIOS], help="default: all")
+    parser.add_argument("--scenario", action="append", choices=sorted({name for name, _prompt, _expected in SCENARIOS + LIVE_SCENARIOS}), help="default: all")
     parser.add_argument("--corpus", action="store_true", help="also write shape-only requests to the test fixtures")
+    parser.add_argument("--live", action="store_true", help="use the real model service named by MODEL_GATEWAY_LIVE_* instead of the scripted upstream")
     arguments = parser.parse_args()
+    live_model, live_key = os.environ.get("MODEL_GATEWAY_LIVE_CHAT_MODEL", ""), os.environ.get("MODEL_GATEWAY_LIVE_API_KEY", "")
+    if arguments.live and (not live_model or not live_key):
+        print("Set MODEL_GATEWAY_LIVE_API_KEY and MODEL_GATEWAY_LIVE_CHAT_MODEL.", file=sys.stderr)
+        return 2
+    if arguments.live and arguments.corpus:
+        print("The corpus is written from scripted runs only.", file=sys.stderr)
+        return 2
+    scenarios = LIVE_SCENARIOS if arguments.live else SCENARIOS
     out: Path = arguments.out or Path(tempfile.mkdtemp(prefix="gateway-clients-"))
     out.mkdir(parents=True, exist_ok=True)
     clients = arguments.client or ["claude-code", "codex"]
-    wanted = set(arguments.scenario or [name for name, _prompt, _expected in SCENARIOS])
+    wanted = set(arguments.scenario or [name for name, _prompt, _expected in scenarios])
     versions = {"claude-code": client_version("claude"), "codex": client_version("codex")}
     missing = [client for client in clients if not versions[client]]
     if missing:
@@ -188,16 +217,23 @@ def main() -> int:
 
     workspace = _workspace(out)
     recorder = Recorder()
-    app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, workspace)), listed=LISTED)
+    if arguments.live:
+        factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "Tongyi-Qianwen")
+        app = gateway_app(recorder, RecordingTransport(recorder), live_target(factory, live_model, os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", ""), live_key), listed=(live_model,))
+        named = dict.fromkeys(CLAUDE_VARIANTS["named"], live_model)
+        claude_variants = {"named": named, "default": {}}
+    else:
+        app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, workspace)), listed=LISTED)
+        claude_variants = CLAUDE_VARIANTS
     report: list[dict[str, Any]] = []
     with serve(app, recorder) as origin:
         for client in clients:
-            variants = CLAUDE_VARIANTS if client == "claude-code" else {"named": {}}
+            variants = claude_variants if client == "claude-code" else {"named": {}}
             for variant, settings in variants.items():
-                for scenario, prompt, expected in SCENARIOS:
+                for scenario, prompt, expected in scenarios:
                     if scenario not in wanted or scenario not in _VARIANT_SCENARIOS.get(variant, tuple(wanted)):
                         continue
-                    if client == "codex":
+                    if client == "codex" and not arguments.live:
                         if scenario not in _CODEX_SCENARIOS:
                             continue
                         expected = _CODEX_EXPECTED if scenario in ("read", "think", "parallel") else expected
@@ -206,7 +242,7 @@ def main() -> int:
                     if client == "claude-code":
                         run = run_claude_code(origin, home, workspace, prompt, model=None, extra=settings)
                     else:
-                        run = run_codex(origin, home, workspace, prompt, model="qwen-plus")
+                        run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else "qwen-plus")
                     summary = _summary(client, variant, scenario, expected, run, recorder)
                     report.append(summary)
                     capture = {

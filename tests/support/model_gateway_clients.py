@@ -26,7 +26,7 @@ from fastapi import FastAPI
 
 from api.model_gateway import errors
 from api.model_gateway.app import create_app
-from api.model_gateway.catalog import UpstreamTarget
+from api.model_gateway.catalog import UpstreamTarget, upstream_from_config
 from api.model_gateway.store import Caller, PublicModel, RequestLogEntry, ResolvedModel
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
@@ -147,6 +147,41 @@ class MemoryStore:
 
     async def tokens_used_since(self, key_id: str, since: datetime) -> int:
         return 0
+
+
+def live_target(factory: str, model: str, base_url: str, api_key: str) -> Callable[[str, str], UpstreamTarget]:
+    """One real model of ``factory``, addressed by the production relay rules, serving every call name."""
+
+    def target(name: str, model_type: str) -> UpstreamTarget:
+        return upstream_from_config({"llm_factory": factory, "llm_name": model, "api_base": base_url, "api_key": api_key}, "a" * 32, model_type)
+
+    return target
+
+
+class RecordingTransport(httpx.AsyncBaseTransport):
+    """The real network, keeping each request and the status that answered it; a refusal keeps its body too."""
+
+    def __init__(self, recorder: Recorder) -> None:
+        self._recorder, self._network = recorder, httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            body = _json(request.content)
+        except httpx.RequestNotRead:
+            body = None
+        exchange = Exchange(request.method, request.url.path, request.url.query.decode("latin-1"), {name.lower(): value for name, value in request.headers.items()}, body)
+        self._recorder.add("upstream", exchange)
+        response = await self._network.handle_async_request(request)
+        exchange.status = response.status_code
+        if response.status_code < 400:
+            return response
+        exchange.response = await response.aread()
+        await response.aclose()
+        headers = [(name, value) for name, value in response.headers.items() if name.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+        return httpx.Response(response.status_code, headers=headers, content=exchange.response, request=request)
+
+    async def aclose(self) -> None:
+        await self._network.aclose()
 
 
 def scripted_target(name: str, model_type: str) -> UpstreamTarget:
