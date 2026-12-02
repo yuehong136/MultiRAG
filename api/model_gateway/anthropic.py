@@ -1,18 +1,21 @@
 """``/v1/messages``: Anthropic's Messages API in front of OpenAI-protocol upstreams.
 
-LiteLLM's adapter (``litellm/llms/anthropic/experimental_pass_through/adapters``)
-turns the request into a chat completion and a complete answer back into a
-message. This module feeds it, removes what an OpenAI-protocol upstream would
-reject (the pinned adapter passes unknown Anthropic fields through), and
-frames the result; streamed answers go through ``anthropic_stream``.
+LiteLLM's Messages adapter turns the request into a chat completion and a
+complete answer back into a message. This module feeds it, removes what an
+OpenAI-protocol upstream would reject (the adapter passes unknown Anthropic
+fields through), and frames the result; streamed answers go through
+``anthropic_stream``.
 
 ``litellm`` takes seconds to import, so it is loaded on first use (or by
-``warm_up`` at start) and never at import time of the data plane.
+``warm_up`` at start) and never at import time of the data plane. ``_load``
+is the only place that imports it.
 """
 
 import asyncio
+import importlib
 import json
 import logging
+import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -20,6 +23,7 @@ from typing import Any
 
 from api.model_gateway.anthropic_stream import MessageStream, sse, stop_reason, usage_fields, with_pings
 from api.model_gateway.errors import GatewayError
+from common.file_utils import get_project_base_directory
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +39,8 @@ _ERROR_TYPES = {
     529: "overloaded_error",
 }
 _FALLBACK_MESSAGE = "The model service rejected the request."
-# Messages fields an OpenAI-protocol upstream does not know. LiteLLM 1.82 forwards them untouched.
+# Messages fields an OpenAI-protocol upstream does not know. The adapter forwards them untouched,
+# and keeps ``thinking`` and ``output_config`` as they are for a model whose name reads like Claude or Bedrock.
 _ANTHROPIC_ONLY = (
     "top_k",
     "output_config",
@@ -83,17 +88,27 @@ def upstream_error_body(status_code: int, raw: bytes, request_id: str | None = N
     return json.dumps(error_body(status_code, message, request_id), ensure_ascii=False).encode("utf-8")
 
 
+# The adapter is not part of LiteLLM's public API and has moved between releases
+# (1.82: ``llms.anthropic.experimental_pass_through.adapters``). When it moves again, this line changes.
+_ADAPTER_MODULE = "litellm.llms.anthropic.messages.adapters.transformation"
+
+# The name tiktoken caches cl100k_base under. The images put the platform's copy in the project directory (see Dockerfile).
+_CL100K_BASE_FILE = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+
 _litellm: Any = None
 _adapter: Any = None
 
 
 def _load() -> None:
+    """Import LiteLLM once. Nothing else in the gateway imports from it."""
     global _litellm, _adapter
     if _adapter is None:
         import litellm
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import AnthropicAdapter
 
-        _litellm, _adapter = litellm, AnthropicAdapter()
+        # The adapter looks every model name up among LiteLLM's providers and, for a name it
+        # does not know (most names here are the operator's own), prints a notice to stdout.
+        litellm.suppress_debug_info = True
+        _litellm, _adapter = litellm, importlib.import_module(_ADAPTER_MODULE).AnthropicAdapter()
 
 
 async def warm_up() -> None:
@@ -133,6 +148,10 @@ def _prepare(payload: dict[str, Any]) -> dict[str, Any]:
     request["messages"] = messages
     if folded:
         request["system"] = system
+    stops = request.pop("stop_sequences", None)
+    if isinstance(stops, list):
+        # The adapter hands every entry on as ``stop``; OpenAI-protocol upstreams take four strings at most.
+        request["stop_sequences"] = [stop for stop in stops if isinstance(stop, str)][:4]
     if isinstance(request.get("tools"), list):
         # Server-side tools (bash, web search, ...) run at Anthropic; other upstreams cannot honour them.
         request["tools"] = [tool for tool in request["tools"] if isinstance(tool, dict) and "input_schema" in tool]
@@ -154,13 +173,11 @@ def _pdf_part(part: Any) -> Any:
 
 def _finish(body: dict[str, Any]) -> dict[str, Any]:
     """The adapter's chat completion without the Anthropic-only parts it left in."""
-    stops = body.pop("stop_sequences", None)
-    if isinstance(stops, list) and stops and "stop" not in body:
-        body["stop"] = [stop for stop in stops if isinstance(stop, str)][:4]
     for key in _ANTHROPIC_ONLY:
         body.pop(key, None)
     if isinstance(body.get("tools"), list):
-        body["tools"] = [tool for tool in body["tools"] if isinstance(tool, dict) and tool.get("type") == "function"]
+        # ``eager_input_streaming`` is Anthropic's per-tool streaming hint; the adapter leaves it beside ``function``.
+        body["tools"] = [{key: value for key, value in tool.items() if key != "eager_input_streaming"} for tool in body["tools"] if isinstance(tool, dict) and tool.get("type") == "function"]
         if not body["tools"]:
             body.pop("tools")
             body.pop("tool_choice", None)
@@ -215,7 +232,9 @@ class Translation:
         # The caller asked for its own model name, and Anthropic's ids, block shapes and usage fields.
         result["id"] = f"msg_{uuid.uuid4().hex}"
         result["model"] = self._model
-        result["stop_reason"] = stop_reason(finish)
+        # The adapter reads a refusal out of the message as well and describes it in ``stop_details``;
+        # everything else follows the upstream's finish reason.
+        result["stop_reason"] = "refusal" if result.get("stop_reason") == "refusal" else stop_reason(finish)
         result["usage"] = usage_fields(usage)
         content = []
         for block in result.get("content") or []:
@@ -280,17 +299,33 @@ async def translate_request(payload: dict[str, Any]) -> Translation:
     return Translation(translated, dict(tool_names or {}), str(model))
 
 
-async def count_tokens(payload: dict[str, Any]) -> int:
-    """Input tokens of a Messages request, by LiteLLM's local tokenizer for the named model.
+def _use_platform_tokenizer() -> None:
+    """Have cl100k_base in memory, from the platform's own copy, before LiteLLM asks tiktoken for it.
 
-    An estimate: the upstream's own tokenizer is not consulted, as with the
-    providers LiteLLM itself has no counting endpoint for.
+    tiktoken keeps one instance of an encoding per process. Without this LiteLLM
+    reads the copy packaged with it, and tiktoken deletes a copy that fails its
+    checksum and downloads another: the Windows wheel of LiteLLM 1.111.1 ships
+    one with CRLF line endings. Where the platform has no copy (a host that only
+    runs the data plane), the packaged one is used.
+    """
+    if os.path.isfile(get_project_base_directory(_CL100K_BASE_FILE)):
+        import common.token_utils  # noqa: F401 - imported for its effect: it loads the encoding
+
+
+async def count_tokens(payload: dict[str, Any]) -> int:
+    """Input tokens of a Messages request, counted on this host with cl100k_base.
+
+    An estimate: the upstream's own tokenizer is not consulted. Neither is the
+    model name, which is the operator's choice and says nothing about the
+    upstream; LiteLLM would pick a tokenizer by it and download the ones it
+    does not package. Images count by a default size instead of being fetched.
     """
     translation = await translate_request({**payload, "stream": False})
     body = translation.body
 
     def count() -> int:
-        return int(_litellm.token_counter(model=str(payload.get("model") or ""), messages=body.get("messages") or [], tools=body.get("tools"), tool_choice=body.get("tool_choice")))
+        _use_platform_tokenizer()
+        return int(_litellm.token_counter(messages=body.get("messages") or [], tools=body.get("tools"), tool_choice=body.get("tool_choice"), use_default_image_token_count=True))
 
     try:
         return await asyncio.to_thread(count)
