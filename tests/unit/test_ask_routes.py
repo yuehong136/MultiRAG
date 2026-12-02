@@ -12,6 +12,7 @@ import json
 import sys
 import threading
 import types
+from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +46,8 @@ class _FakeBundle(dialog_service.LLMBundle):
         type(self).instances.append(self)
 
     def async_chat_streamly_delta(self, prompt, msg, conf):
+        self.generation_config = conf
+
         async def _gen():
             yield "你"
             yield "你好"
@@ -94,8 +97,13 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
 
     monkeypatch.setattr(settings, "retriever", types.SimpleNamespace(retrieval=_retrieval, insert_citations=_insert_citations))
 
+    search_config: dict[str, Any] = {"vector_similarity_weight": weight}
+    if weight == 0:
+        search_config["llm_setting"] = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "parameter": "custom"}
+    elif weight == 1:
+        search_config["llm_setting"] = {}
     frames = []
-    async for frame in async_ask(async_db, "q", ["kb1"], "t1", search_config={"vector_similarity_weight": weight}):
+    async for frame in async_ask(async_db, "q", ["kb1"], "t1", search_config=search_config):
         frames.append(frame)
 
     assert captured["retrieval"]["doc_ids"] is None
@@ -109,6 +117,7 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
     assert captured["thread"] is not threading.main_thread()
     # 全部 bundle 剥离 facade（AGENTS.md 规约）
     assert _FakeBundle.instances
+    assert _FakeBundle.instances[-1].generation_config == ({"temperature": 0, "top_p": 0, "presence_penalty": 0} if weight == 0 else {"temperature": 0.1})
     assert all(bundle.db is None for bundle in _FakeBundle.instances)
 
 

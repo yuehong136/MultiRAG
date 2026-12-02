@@ -2466,7 +2466,11 @@ async def async_ask(
         refs["chunks"] = chunks_format(refs)
         return {"answer": answer, "reference": refs}
 
-    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, {"temperature": 0.1})
+    llm_setting = search_config.get("llm_setting")
+    if llm_setting is not None and not isinstance(llm_setting, dict):
+        raise ValueError("Invalid search generation configuration.")
+    gen_conf = {key: value for key, value in (llm_setting or {}).items() if key in {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} and value is not None}
+    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf or {"temperature": 0.1})
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):
         last_state = state
