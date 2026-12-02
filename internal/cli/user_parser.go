@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -1731,6 +1732,8 @@ func (p *Parser) parseRemoveChunk() (*Command, error) {
 	return cmd, nil
 }
 
+var errDuplicateModelTokenLimit = errors.New("duplicate token limit")
+
 type customModelDeclaration struct {
 	Name         string   `json:"model_name"`
 	Types        []string `json:"model_types"`
@@ -1827,7 +1830,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 				selected = "doc_parse"
 			case TokenToken, TokenTokens:
 				if tokenLimitSet {
-					return nil, fmt.Errorf("duplicate token limit for model %s", currentModelName)
+					return nil, fmt.Errorf("%w for model %s", errDuplicateModelTokenLimit, currentModelName)
 				}
 				p.nextToken()
 				value, err := p.parseNumber()

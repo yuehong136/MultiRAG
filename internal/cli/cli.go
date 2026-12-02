@@ -556,7 +556,7 @@ func (c *CLI) saveHistory(path string) {
 func (c *CLI) execute(input string) (executeErr error) {
 	if credentialInput(input) {
 		defer func() {
-			if executeErr != nil {
+			if executeErr != nil && !errors.Is(executeErr, errDuplicateModelTokenLimit) {
 				var safeAuth *authError
 				if errors.As(executeErr, &safeAuth) {
 					executeErr = safeAuth

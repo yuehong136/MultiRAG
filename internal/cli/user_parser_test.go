@@ -72,3 +72,15 @@ func TestParseAddModelOptionErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIAddModelTokenLimitError(t *testing.T) {
+	cli := &CLI{client: &MultiRAGClient{ServerType: "user"}}
+	err := cli.execute("ADD MODEL 'first second' TO PROVIDER 'vllm' INSTANCE 'test' WITH CHAT, CHAT TOKEN 0 TOKEN 1;")
+	if err == nil || err.Error() != "duplicate token limit for model second" {
+		t.Fatalf("got %v, want model-specific token limit error", err)
+	}
+	err = cli.execute("ADD MODEL 'first' TO PROVIDER 'vllm' INSTANCE 'test' WITH CHAT TOKEN 'private-value';")
+	if err == nil || !strings.HasPrefix(err.Error(), "credential command failed") || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("potential credential was not redacted: %v", err)
+	}
+}
