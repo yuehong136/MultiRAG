@@ -21,6 +21,7 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	if err != nil {
 		return nil, err
 	}
+	delete(body, "reasoning_effort")
 	history := make([]map[string]any, len(messages))
 	for i, message := range messages {
 		history[i] = map[string]any{"role": message.Role, "content": message.Content}
@@ -33,7 +34,7 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 		if config.Thinking != nil {
 			body["reasoning"] = map[string]any{"enabled": *config.Thinking}
 		}
-		if config.Effort != nil && *config.Effort != "" && *config.Effort != "default" && (config.Thinking == nil || *config.Thinking) {
+		if config.Effort != nil && *config.Effort != "" && *config.Effort != "default" {
 			body["reasoning"] = map[string]any{"effort": *config.Effort}
 		}
 	}
