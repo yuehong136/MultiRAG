@@ -26,7 +26,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, errors, rerank
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, rerank
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
@@ -277,6 +277,7 @@ class Relay:
             started_at=started_at,
             client_ip=request.client.host if request.client else None,
         )
+        entry.client, entry.client_version, entry.session_id = clients.identify(request.headers)
         try:
             payload = await self._read_json(request)
             model_name = payload.get("model")

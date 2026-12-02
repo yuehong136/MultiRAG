@@ -15,6 +15,9 @@ _MAX_ALLOWED_MODELS = 500
 _MAX_ALLOWED_INSTANCES = 200
 
 ModelAlias = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")]
+# A model alias, or one with ``*`` in it; ``[`` and ``]`` are for Claude Code's "[1m]" mark.
+RoutePattern = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9*][A-Za-z0-9._:/@\[\]*-]{0,127}$")]
+_MAX_MODEL_ROUTES = 50
 KeyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 Description = Annotated[str, StringConstraints(max_length=2000)]
 
@@ -107,8 +110,25 @@ class CatalogInstancePatch(_Body):
     enabled: bool
 
 
+class ModelRoute(_Body):
+    """A name callers use that is no model here, with ``*`` for any run of characters, and the model it stands for."""
+
+    pattern: RoutePattern
+    model: ModelAlias
+
+
 class GatewaySettingsPatch(_Body):
-    new_models_enabled: bool
+    """What is left out stays as it is."""
+
+    new_models_enabled: bool | None = None
+    model_routes: Annotated[list[ModelRoute], Field(max_length=_MAX_MODEL_ROUTES)] | None = None
+
+    @model_validator(mode="after")
+    def _one_rule_per_pattern(self) -> Self:
+        patterns = [route.pattern.lower() for route in self.model_routes or []]
+        if len(set(patterns)) != len(patterns):
+            raise ValueError("each pattern may appear once")
+        return self
 
 
 class GatewayKeyPolicy(_KeyLimits):

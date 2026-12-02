@@ -150,6 +150,7 @@ async def _catalog_of(db: AsyncSession, tenant_id: str, directory: Directory) ->
     health = await _health_by_model(db, tenant_id)
     return {
         "new_models_enabled": directory.new_models_enabled,
+        "model_routes": [{"pattern": pattern, "model": model} for pattern, model in directory.routes],
         "connections": [{"instance_id": item.instance_id, "instance_name": item.instance_name, "provider": item.provider} for item in directory.connections],
         "models": [_catalog_model_view(model, requests, health) for model in directory.models],
     }
@@ -223,10 +224,19 @@ async def update_catalog_instance(db: AsyncSession, tenant_id: str, actor_id: st
 async def update_settings(db: AsyncSession, tenant_id: str, actor_id: str, body: GatewaySettingsPatch) -> dict[str, Any]:
     """Change the default for models nobody switched; models that exist now keep their state."""
     directory = await load_directory(db, tenant_id)
-    if body.new_models_enabled != directory.new_models_enabled:
+    enabled = directory.new_models_enabled if body.new_models_enabled is None else body.new_models_enabled
+    routes = [{"pattern": pattern, "model": model} for pattern, model in directory.routes]
+    if body.model_routes is not None:
+        for route in body.model_routes:
+            # A rule that leads nowhere would turn every name it matches into "model not found".
+            if not directory.deployments(route.model):
+                raise ValueError(f"No model is called '{route.model}'.")
+        routes = [{"pattern": route.pattern, "model": route.model} for route in body.model_routes]
+    if enabled != directory.new_models_enabled:
         await _settings_rows(db, tenant_id, actor_id, [model for model in directory.models if model.enabled_by_default])
-    statement = insert(GatewaySetting).values(id=uuid.uuid4().hex, tenant_id=tenant_id, new_models_enabled=body.new_models_enabled, updated_by=actor_id)
-    await db.execute(statement.on_conflict_do_update(index_elements=["tenant_id"], set_={"new_models_enabled": body.new_models_enabled, "updated_by": actor_id}))
+    values = {"new_models_enabled": enabled, "model_routes": routes or None, "updated_by": actor_id}
+    statement = insert(GatewaySetting).values(id=uuid.uuid4().hex, tenant_id=tenant_id, **values)
+    await db.execute(statement.on_conflict_do_update(index_elements=["tenant_id"], set_=values))
     await db.flush()
     return await catalog_view(db, tenant_id)
 
@@ -688,8 +698,14 @@ def _log_filters(
     start: datetime | None,
     end: datetime | None,
     status_code: int | None = None,
+    client: str | None = None,
+    session_id: str | None = None,
 ) -> list[Any]:
     filters: list[Any] = [GatewayRequestLog.tenant_id == tenant_id]
+    if client:
+        filters.append(GatewayRequestLog.client == client)
+    if session_id:
+        filters.append(GatewayRequestLog.session_id == session_id)
     if key_id:
         filters.append(GatewayRequestLog.key_id == key_id)
     if model:
@@ -737,6 +753,9 @@ def _log_view(row: GatewayRequestLog) -> dict[str, Any]:
         "end_user": row.end_user,
         "client_ip": row.client_ip,
         "tags": row.tags,
+        "client": row.client,
+        "client_version": row.client_version,
+        "session_id": row.session_id,
     }
 
 
@@ -753,8 +772,10 @@ async def query_logs(
     start: datetime | None = None,
     end: datetime | None = None,
     status_code: int | None = None,
+    client: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    filters = _log_filters(tenant_id, key_id=key_id, model=model, end_user=end_user, outcome=outcome, start=start, end=end, status_code=status_code)
+    filters = _log_filters(tenant_id, key_id=key_id, model=model, end_user=end_user, outcome=outcome, start=start, end=end, status_code=status_code, client=client, session_id=session_id)
     total = await db.scalar(select(func.count()).select_from(GatewayRequestLog).where(*filters))
     rows = (await db.scalars(select(GatewayRequestLog).where(*filters).order_by(GatewayRequestLog.started_at.desc(), GatewayRequestLog.id).limit(page_size).offset((page - 1) * page_size))).all()
     return {"items": [_log_view(row) for row in rows], "total": int(total or 0), "page": page, "page_size": page_size}

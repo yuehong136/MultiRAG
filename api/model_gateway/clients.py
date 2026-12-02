@@ -12,6 +12,8 @@ Codex has a base URL of its own too, ``/codex/v1``; its catalog is built in
 ``codex``.
 """
 
+import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +22,45 @@ from api.model_gateway.store import PublicModel
 CLAUDE_CODE_PREFIX = "claude-code/"
 LONG_CONTEXT = "[1m]"
 _LONG_CONTEXT_TOKENS = 1_000_000
+
+# The first product of a User-Agent, as the clients seen so far spell it, and the name shown for it.
+# Claude Code: "claude-cli/2.1.334 (external, sdk-cli)". Codex: "codex_exec/0.172.0 (Windows ...)", "codex_cli_rs/...".
+_PRODUCT = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._ -]{0,40}?)/([0-9A-Za-z][0-9A-Za-z.+_-]{0,30})")
+_VERSION_AFTER = re.compile(r"\s+([0-9][0-9A-Za-z.+_-]{0,30})")
+_KNOWN_CLIENTS: tuple[tuple[str, str], ...] = (
+    ("claude-cli", "Claude Code"),
+    ("claude-code", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("asyncopenai", "OpenAI SDK"),
+    ("openai", "OpenAI SDK"),
+    ("asyncanthropic", "Anthropic SDK"),
+    ("anthropic", "Anthropic SDK"),
+)
+# Where each client says which of its sessions a call belongs to; the first header present wins.
+_SESSION_HEADERS = ("x-claude-code-session-id", "session-id", "session_id", "x-session-id")
+_SESSION = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
+def identify(headers: Mapping[str, str]) -> tuple[str | None, str | None, str | None]:
+    """The client that made a call, its version and its session, as far as its headers say.
+
+    Only for the request log: nothing is decided by it, and a caller can claim any of them.
+    """
+    client = version = None
+    agent = headers.get("user-agent") or ""
+    found = _PRODUCT.match(agent)
+    if found:
+        product = found.group(1).strip()
+        spelled = product.lower().replace(" ", "")
+        client = next((name for prefix, name in _KNOWN_CLIENTS if spelled.startswith(prefix)), product)
+        version = found.group(2)
+        if not version[0].isdigit():
+            # The SDKs name their language there and the version after it: "OpenAI/Python 1.99.1".
+            following = _VERSION_AFTER.match(agent, found.end())
+            version = following.group(1) if following else None
+    session = next((value for value in (headers.get(name) for name in _SESSION_HEADERS) if value and _SESSION.fullmatch(value)), None)
+    return client, version, session
 
 
 def chat_models(models: list[PublicModel]) -> list[PublicModel]:

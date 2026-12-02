@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -197,6 +198,29 @@ def create_app(
         """Anthropic's token counting for a Messages request; nothing is sent upstream."""
         relay: Relay = request.app.state.relay
         return JSONResponse(content={"input_tokens": await relay.count_tokens(request)}, headers=_request_headers(request))
+
+    @app.get("/v1/usage")
+    async def own_usage(request: Request) -> JSONResponse:
+        """What the calling key has used and may still use: for the holder's own status line or balance display."""
+        caller = await gateway_store.authenticate(caller_credential(request))
+        now = datetime.now(UTC)
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        quota = None
+        if caller.quota is not None:
+            start = caller.quota.period_start(now)
+            used = await gateway_store.tokens_used_since(caller.key_id, start)
+            # A month's quota starts over on the first of the next month, a day's at the next UTC midnight.
+            resets = (start.replace(day=28) + timedelta(days=4)).replace(day=1) if caller.quota.period == "month" else start + timedelta(days=1)
+            quota = {"tokens": caller.quota.tokens, "period": caller.quota.period, "used": used, "remaining": max(caller.quota.tokens - used, 0), "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        content = {
+            "object": "usage",
+            "key": {"name": caller.key_name},
+            "limits": {"rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
+            "quota": quota,
+            "today": (await gateway_store.usage_since(caller.key_id, today)).view(),
+            "month": (await gateway_store.usage_since(caller.key_id, today.replace(day=1))).view(),
+        }
+        return JSONResponse(content=content, headers=_request_headers(request))
 
     # Claude Code's own base URL: the same Messages API, with a model list its picker keeps (see ``clients``).
 

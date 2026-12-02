@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from api.model_gateway import clients
@@ -96,3 +97,41 @@ def test_the_price_table_says_what_a_listed_model_takes() -> None:
     assert table.limits("Tongyi-Qianwen", "qwen-plus") == (129024, 16384) and table.supports_reasoning("Tongyi-Qianwen", "qwen-plus")
     assert table.limits("Tongyi-Qianwen", "qwen-old") == (8000, None) and not table.supports_reasoning("Tongyi-Qianwen", "qwen-old")
     assert table.limits("Tongyi-Qianwen", "qwen-unlisted") == (None, None) and not table.supports_reasoning("Tongyi-Qianwen", "qwen-unlisted")
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        # As recorded from the clients themselves on 2026-12-02.
+        (
+            {"user-agent": "claude-cli/2.1.334 (external, sdk-cli)", "x-claude-code-session-id": "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"},
+            ("Claude Code", "2.1.334", "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"),
+        ),
+        (
+            {"user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) xterm-256color (codex_exec; 0.172.0)", "session-id": "01a2358e-97b5-7431-8887-ab646c8ccac1"},
+            ("Codex", "0.172.0", "01a2358e-97b5-7431-8887-ab646c8ccac1"),
+        ),
+        ({"user-agent": "OpenAI/Python 1.99.1"}, ("OpenAI SDK", "1.99.1", None)),
+        ({"user-agent": "AsyncAnthropic/Python 0.76.0"}, ("Anthropic SDK", "0.76.0", None)),
+        ({"user-agent": "opencode/1.4.2 linux"}, ("OpenCode", "1.4.2", None)),
+        # A client nobody listed keeps the name it gives itself.
+        ({"user-agent": "curl/8.5.0"}, ("curl", "8.5.0", None)),
+        ({"user-agent": "Mozilla", "session-id": "has spaces; not an id"}, (None, None, None)),
+        ({}, (None, None, None)),
+    ],
+)
+def test_a_call_is_attributed_to_the_client_and_session_its_headers_name(headers: dict[str, str], expected: tuple[str | None, str | None, str | None]) -> None:
+    assert clients.identify(headers) == expected
+
+
+def test_the_request_log_says_which_client_called_and_in_which_session() -> None:
+    client, recorder = _gateway()
+    claude_code = AUTH | {"user-agent": "claude-cli/2.1.334 (external, sdk-cli)", "x-claude-code-session-id": "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"}
+
+    with client:
+        client.post("/claude-code/v1/messages", headers=claude_code, json={"model": "qwen-plus", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]})
+        client.post("/v1/chat/completions", headers=AUTH | {"user-agent": "python-httpx/0.28.1"}, json={"model": "nothing-by-that-name-is-refused-later", "messages": []})
+
+    first, second = recorder.records
+    assert (first.client, first.client_version, first.session_id) == ("Claude Code", "2.1.334", "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4")
+    assert (second.client, second.client_version, second.session_id) == ("python-httpx", "0.28.1", None)

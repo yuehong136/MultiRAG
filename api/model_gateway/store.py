@@ -133,6 +133,10 @@ class RequestLogEntry:
     duration_ms: int = 0
     end_user: str | None = None
     client_ip: str | None = None
+    # What made the call and the session it belongs to, as the caller's headers say.
+    client: str | None = None
+    client_version: str | None = None
+    session_id: str | None = None
     # The price in force for this call; not stored, only the resulting cost is.
     price: ModelPrice | None = None
     # Deployments tried before the one that answered, then that one.
@@ -190,6 +194,28 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class KeyUsage:
+    """The calls of one key over a period, as its holder may see them."""
+
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    total_tokens: int = 0
+    cost: Decimal = Decimal(0)
+
+    def view(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "cache_read_input_tokens": self.cache_read_input_tokens,
+            "total_tokens": self.total_tokens,
+            "cost": float(self.cost),
+        }
+
+
 @runtime_checkable
 class GatewayStore(Protocol):
     async def authenticate(self, authorization: str | None) -> Caller: ...
@@ -203,6 +229,10 @@ class GatewayStore(Protocol):
     async def record(self, entry: RequestLogEntry) -> None: ...
 
     async def tokens_used_since(self, key_id: str, since: datetime) -> int: ...
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        """What the key's calls have added up to since ``since``, a UTC midnight."""
+        ...
 
 
 def bearer_token(authorization: str | None) -> str | None:
@@ -298,7 +328,12 @@ class SqlGatewayStore:
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         async with self._sessions() as db:
             # A closed model is as invisible to callers as an unknown name.
-            models = [model for model in (await load_directory(db, caller.tenant_id)).deployments(name) if model.enabled]
+            directory = await load_directory(db, caller.tenant_id)
+            models = [model for model in directory.deployments(name) if model.enabled]
+            if not models:
+                # No model answers to this name; the owner may have said which one a name like it stands for.
+                routed = directory.route(name)
+                models = [model for model in directory.deployments(routed) if model.enabled] if routed is not None else []
             if not models:
                 raise errors.model_not_found(name)
             # A key's scope holds for every deployment: a call never leaves the connections it was given.
@@ -346,6 +381,14 @@ class SqlGatewayStore:
         async with self._sessions() as db:
             used = await db.scalar(query)
         return int(used or 0)
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        usage = GatewayDailyUsage
+        sums = [usage.api_requests, usage.prompt_tokens, usage.completion_tokens, usage.cache_read_input_tokens, usage.total_tokens, usage.spend]
+        query = select(*(func.coalesce(func.sum(column), 0) for column in sums)).where(usage.key_id == key_id, usage.date >= since.astimezone(UTC).date())
+        async with self._sessions() as db:
+            requests, prompt, completion, cached, total, spend = (await db.execute(query)).one()
+        return KeyUsage(int(requests), int(prompt), int(completion), int(cached), int(total), Decimal(spend))
 
     async def health_targets(self) -> list[HealthTarget]:
         """Every callable model of the owners that have a usable key, with the capability to probe."""
@@ -425,6 +468,9 @@ class SqlGatewayStore:
                     end_user=entry.end_user,
                     client_ip=entry.client_ip,
                     tags=entry.tags,
+                    client=entry.client,
+                    client_version=entry.client_version,
+                    session_id=entry.session_id,
                 )
             )
             # Same transaction: the daily sums never disagree with the logs.

@@ -243,13 +243,33 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     imports = ScriptDirectory.from_config(_alembic_config()).get_revision("4e60a8ca2f17")
     assert imports is not None and imports.down_revision == classes.revision
     import_revision = imports.module
+    clients = ScriptDirectory.from_config(_alembic_config()).get_revision("5f71b9db3028")
+    assert clients is not None and clients.down_revision == imports.revision
+    client_revision = clients.module
+    routes = ScriptDirectory.from_config(_alembic_config()).get_revision("6a82c0ec4139")
+    assert routes is not None and routes.down_revision == clients.revision
+    route_revision = routes.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
         journal.event("reserve-schema", schema=schema, database=owned_engine.url.database, model_first=model_first)
         with owned_engine.begin() as connection:
             connection.execute(sa.schema.CreateSchema(schema))
-            _point_at(monkeypatch, connection, schema, tables_revision, catalog_revision, identity_revision, cost_revision, deployments_revision, health_revision, classes_revision, import_revision)
+            _point_at(
+                monkeypatch,
+                connection,
+                schema,
+                tables_revision,
+                catalog_revision,
+                identity_revision,
+                cost_revision,
+                deployments_revision,
+                health_revision,
+                classes_revision,
+                import_revision,
+                client_revision,
+                route_revision,
+            )
             if model_first:
                 metadata = sa.MetaData()
                 for model in _GATEWAY_MODELS:
@@ -296,6 +316,10 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             classes_revision.upgrade()
             import_revision.upgrade()
             import_revision.upgrade()
+            client_revision.upgrade()
+            client_revision.upgrade()
+            route_revision.upgrade()
+            route_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
             health_table = sa.Table("t_ai_gateway_model_health", sa.MetaData(), autoload_with=connection, schema=schema)
             limited = {"id": "h-1", "tenant_id": "t", "model_id": "a" * 32, "status": "rate_limited", "failure_class": "rate_limit", "response_time_ms": 3, "checked_at": datetime.now(UTC)}
@@ -631,6 +655,15 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         assert "qwen-upstream" in [model.id for model in anthropic_sdk(gateway, full_key["key"]).models.list()]
 
     rows = logs(owned_engine)
+    # The holder of a key can read what it has added up to; the sums are the daily ones.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        own = gateway.get("/v1/usage", headers={"authorization": f"Bearer {full_key['key']}"}).json()
+    mine = [row for row in rows if row.key_id == full_key["id"]]
+    assert (own["key"], own["quota"]) == ({"name": "eval-runner"}, None)
+    assert (own["today"]["requests"], own["today"]["total_tokens"]) == (len(mine), sum(row.total_tokens or 0 for row in mine))
+    assert own["month"] == own["today"] and own["today"]["requests"] > 0
+    # Calls made through an SDK name it; these two came from the OpenAI and Anthropic SDKs.
+    assert {row.client for row in rows} >= {"OpenAI SDK", "Anthropic SDK"} and all(row.session_id is None for row in rows)
     assert [(row.endpoint, row.stream, row.status_code, row.error_code) for row in rows] == [
         ("chat.completions", False, 200, None),
         ("chat.completions", False, 200, None),
@@ -802,6 +835,48 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
     # Being open in the gateway, or named in a key, does not keep a model from being deleted.
     assert _run(blocking_references(embed_id)) == []
     assert _run(blocking_references(chat_id)) == []
+
+
+def test_a_name_that_is_no_model_is_served_by_the_model_the_owners_rule_names(owned_engine: Engine) -> None:
+    """Claude Code calls models by Claude names unless it is told others; a rule says which model each stands for."""
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        register_model(db, owner, "VLLM", "qwen-max", "chat", "http://models.internal:8000", "upstream-secret")
+        register_model(db, owner, "VLLM", "qwen-flash", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    hello = [{"role": "user", "content": "hello"}]
+    rules = [{"pattern": "claude-opus*", "model": "qwen-max"}, {"pattern": "claude-*", "model": "qwen-flash"}]
+
+    with management(owned_engine, owner) as admin:
+        assert admin.get(f"{_PREFIX}/catalog").json()["data"]["model_routes"] == []
+        # A rule has to lead to a model, and a pattern is a name with stars in it.
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": [{"pattern": "claude-*", "model": "no-such-model"}]}).status_code == 400
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": [{"pattern": "has space", "model": "qwen-max"}]}).status_code in (400, 422)
+        saved = admin.patch(f"{_PREFIX}/settings", json={"model_routes": rules}).json()["data"]
+        assert (saved["model_routes"], saved["new_models_enabled"]) == (rules, True)
+        # Each setting changes alone.
+        assert admin.patch(f"{_PREFIX}/settings", json={"new_models_enabled": True}).json()["data"]["model_routes"] == rules
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "claude-code", "allow_all_models": True}).json()["data"]
+
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway:
+        caller = sdk(gateway, key["key"])
+        for name in ("claude-opus-5-5", "claude-haiku-5-5", "qwen-flash"):
+            assert caller.chat.completions.create(model=name, messages=hello).choices[0].message.content == "hi"
+        with pytest.raises(openai.NotFoundError):
+            caller.chat.completions.create(model="gpt-5", messages=hello)
+
+    # The log keeps the name the caller used and says which model answered.
+    assert [(row.model, row.upstream_model_name, row.status_code) for row in logs(owned_engine) if row.key_id == key["id"]] == [
+        ("claude-opus-5-5", "qwen-max", 200),
+        ("claude-haiku-5-5", "qwen-flash", 200),
+        ("qwen-flash", "qwen-flash", 200),
+        ("gpt-5", None, 404),
+    ]
+    with management(owned_engine, owner) as admin:
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": []}).json()["data"]["model_routes"] == []
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway, pytest.raises(openai.NotFoundError):
+        sdk(gateway, key["key"]).chat.completions.create(model="claude-opus-5-5", messages=hello)
 
 
 def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engine) -> None:

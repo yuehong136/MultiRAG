@@ -27,7 +27,7 @@ from fastapi import FastAPI
 from api.model_gateway import errors
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget, upstream_from_config
-from api.model_gateway.store import Caller, PublicModel, RequestLogEntry, ResolvedModel
+from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
 
@@ -169,6 +169,9 @@ class MemoryStore:
 
     async def tokens_used_since(self, key_id: str, since: datetime) -> int:
         return 0
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        return KeyUsage(requests=len(self._recorder.records))
 
 
 def live_target(factory: str, model: str, base_url: str, api_key: str) -> Callable[[str, str], UpstreamTarget]:

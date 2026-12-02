@@ -5,7 +5,7 @@ import contextlib
 import dataclasses
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -16,7 +16,7 @@ from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget
 from api.model_gateway.limits import Limits, MemoryLimiter, Quota
 from api.model_gateway.relay import Relay
-from api.model_gateway.store import Caller, PublicModel, RequestLogEntry, ResolvedModel
+from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import UNAVAILABLE, SSEUsageTap
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
@@ -82,6 +82,9 @@ class FakeStore:
 
     async def tokens_used_since(self, key_id: str, since: datetime) -> int:
         return self.used_tokens
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        return KeyUsage(requests=len(self.records), total_tokens=self.used_tokens)
 
 
 class Chunks(httpx.AsyncByteStream):
@@ -914,3 +917,43 @@ def test_the_openai_endpoints_accept_the_key_in_x_api_key_too():
     gateway = Gateway(_completion)
 
     assert gateway.call("GET", "/v1/models", headers={"x-api-key": "caller-key"}).status_code == 200
+
+
+def test_a_key_holder_can_ask_what_the_key_has_used_and_may_still_use():
+    gateway = Gateway(_completion)
+    gateway.store.used_tokens = 250
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, limits=Limits(rpm=60, tpm=100000), quota=Quota(1000, "day"))
+
+    answer = gateway.call("GET", "/v1/usage", headers=AUTH)
+    with_api_key = gateway.call("GET", "/v1/usage", headers={"x-api-key": "caller-key", "anthropic-version": "2023-06-01"})
+    refused = gateway.call("GET", "/v1/usage")
+
+    usage = answer.json()
+    assert answer.status_code == 200 and with_api_key.json() == usage
+    assert (usage["object"], usage["key"], usage["limits"]) == ("usage", {"name": "eval-runner"}, {"rpm": 60, "tpm": 100000, "max_parallel": None})
+    assert (usage["quota"]["tokens"], usage["quota"]["period"], usage["quota"]["used"], usage["quota"]["remaining"]) == (1000, "day", 250, 750)
+    tomorrow = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    assert usage["quota"]["resets_at"] == tomorrow.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert usage["today"] == usage["month"] == {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_read_input_tokens": 0, "total_tokens": 250, "cost": 0.0}
+    assert (refused.status_code, _error_code(refused)) == (401, "invalid_api_key")
+    # Asking is not a call: nothing is sent upstream and nothing is logged.
+    assert gateway.upstream_requests == [] and gateway.store.records == []
+
+
+def test_a_monthly_quota_starts_over_on_the_first_and_an_overdrawn_one_has_nothing_left():
+    gateway = Gateway(_completion)
+    gateway.store.used_tokens = 1500
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(1000, "month"))
+
+    usage = gateway.call("GET", "/v1/usage", headers=AUTH).json()
+
+    now = datetime.now(UTC)
+    first_of_next = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=UTC)
+    assert (usage["quota"]["remaining"], usage["quota"]["resets_at"]) == (0, first_of_next.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert usage["limits"] == {"rpm": None, "tpm": None, "max_parallel": None}
+
+
+def test_a_key_without_a_quota_reports_none():
+    usage = Gateway(_completion).call("GET", "/v1/usage", headers=AUTH).json()
+
+    assert usage["quota"] is None and usage["today"]["requests"] == 0

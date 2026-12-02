@@ -284,3 +284,24 @@ def test_usage_defaults_to_the_last_seven_days_grouped_by_key(enabled, monkeypat
     assert response.status_code == 200 and data["group_by"] == "key" and data["items"] == [{"key_id": "k" * 32, "requests": 1}]
     assert seen["group_by"] == "key" and (seen["end"] - seen["start"]).days == 7
     assert enabled.get(f"{PREFIX}/usage", params={"group_by": "department"}).status_code == 422
+
+
+def test_route_rules_are_checked_before_anything_is_stored():
+    from pydantic import ValidationError
+
+    from api.model_gateway.schemas import GatewaySettingsPatch
+
+    accepted = GatewaySettingsPatch.model_validate({"model_routes": [{"pattern": "claude-opus*", "model": "qwen-max"}, {"pattern": "*[1m]", "model": "qwen-long"}]})
+    assert [(route.pattern, route.model) for route in accepted.model_routes or []] == [("claude-opus*", "qwen-max"), ("*[1m]", "qwen-long")]
+    # Either setting may be sent alone.
+    assert GatewaySettingsPatch.model_validate({"new_models_enabled": False}).model_routes is None
+    assert GatewaySettingsPatch.model_validate({"model_routes": []}).new_models_enabled is None
+    for refused in (
+        [{"pattern": "has space", "model": "qwen-max"}],
+        [{"pattern": "", "model": "qwen-max"}],
+        [{"pattern": "claude-*", "model": "wild*card"}],
+        [{"pattern": "claude-*", "model": "a"}, {"pattern": "CLAUDE-*", "model": "b"}],
+        [{"pattern": f"model-{number}", "model": "qwen-max"} for number in range(51)],
+    ):
+        with pytest.raises(ValidationError):
+            GatewaySettingsPatch.model_validate({"model_routes": refused})

@@ -136,6 +136,7 @@ uv run python -m api.model_gateway.server
 |---|---|
 | `tenant_id` | 唯一 |
 | `new_models_enabled` | 没有模型设置行的模型是否开放，默认开放。修改时，已经存在、还跟随默认值的模型写入当前状态，所以只有之后登记的模型跟随新默认值 |
+| `model_routes` | 模型名映射规则，可空：`[{"pattern": "claude-opus*", "model": "qwen-max"}]`。调用方用的名字不是这里的任何模型时，按顺序取第一条匹配的规则，改由 `model` 这个调用名应答。`*` 代表任意一段字符，不分大小写；不带 `*` 就是一个确切的名字，单独一个 `*` 匹配所有名字。真正的调用名永远优先于规则。最多 50 条，保存时每条的 `model` 必须是现有的调用名。Key 的可调用范围照常作用于最终的模型 |
 
 ### API Key `GatewayKey`（`t_ai_gateway_keys`）
 
@@ -217,9 +218,10 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `started_at`、`first_token_ms`、`duration_ms` | 时间和时延 |
 | `end_user` | 请求体里的 `user`，可空，仅用于归因 |
 | `client_ip`、`tags` | 来源地址；调用时的 Key 标签快照，可空 |
+| `client`、`client_version`、`session_id` | 发起调用的客户端和它所属的会话，都取自请求头、可空，只用于归因（调用方可以随意声明）。客户端取 `User-Agent` 的第一个产品名：`claude-cli/…` 记为 `Claude Code`，`codex_exec/…` 等记为 `Codex`，OpenAI、Anthropic 的 SDK 和 OpenCode 各有名字，其余保留它自称的名字。会话取 `x-claude-code-session-id`（Claude Code）或 `session-id`（Codex） |
 
 不保存请求和响应正文。索引围绕 `(tenant_id, started_at)`、`(key_id, started_at)`、
-`(gateway_model_id, started_at)`，另有 `(started_at)` 供清理使用。未通过 Key 认证的请求不写调用记录。
+`(gateway_model_id, started_at)`，另有 `(started_at)` 供清理使用、`(session_id, started_at)` 供按会话查看。未通过 Key 认证的请求不写调用记录。
 
 ### 按日汇总 `GatewayDailyUsage`（`t_ai_gateway_daily_usage`）
 
@@ -478,8 +480,10 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   `claude-code/<调用名>`，`display_name` 是调用名，`description` 是模型的描述或「厂商、上下文长度」；上下文达到一百万 token 的加后缀 `[1m]`
   （Claude Code 自己的记号，没有它时按 20 万规划）。调用时 `/claude-code/v1/messages` 把前缀和后缀去掉再路由，直接写调用名也可以。
   这是 Vercel AI Gateway 的做法。`/v1/models` 不变。
-- **不配置模型名也能用**：Claude Code 这时用它自己的 Claude 模型名来调用，网关把这个名字当普通调用名处理，
-  所以要先给某个模型起这样的别名。按名字自动映射到租户指定的模型还没有做（第 11 节）。
+- **不配置模型名也能用**：Claude Code 这时用它自己的 Claude 模型名来调用（2.1.334 是 `claude-opus-5-5`）。租户设置里的模型名映射规则
+  （第 3 节的 `model_routes`）说明这类名字由哪个模型应答，例如 `claude-opus*` → 最强的模型、`claude-*` → 便宜的模型；
+  DeepSeek 在它自己的服务端做的是同一件事。调用记录里 `model` 保留调用方用的名字，`upstream_model_name` 是实际应答的模型。
+  没有规则匹配时照旧返回「模型不存在」。Codex 不配置 `model` 时用的 GPT 名字同理。
 - **Codex 的模型目录**。provider 配了 `model_catalog_url` 时，Codex 启动时请求 `GET <该地址>?client_version=<它的版本>`，
   之后只认这份目录；其中任何一个条目不带模型的基础指令，整份目录就解码失败（`codex-rs/protocol/src/openai_models.rs`）。
   没有目录时它对不认识的模型按兜底值运行，并提示找不到模型元数据。网关的目录（`api/model_gateway/codex.py`）用的是发起请求的那个
@@ -671,8 +675,11 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 - 每个请求在结束后写一行。写入失败不影响已经返回的响应，但要记错误日志和指标。
 - 用量优先取上游返回值。取不到时标 `unavailable`，数值留空；失败或被取消的请求同样可能消耗了资源。
 - 网关不更新 `TenantModel.used_tokens`。该累计值仍只由 `LLMBundle` 写入，避免两处计数。
-- 查询按 Key、模型、时间范围、状态和 `end_user` 筛选。`/usage` 仍直接对调用记录分组；
+- 查询按 Key、模型、时间范围、状态、`end_user`、客户端和会话筛选。`/usage` 仍直接对调用记录分组；
   概览的 7 / 30 天窗口、Key 的配额已用量读按日汇总表，24 小时窗口按小时分桶，仍读调用记录。
+- **Key 持有者自查**：数据面的 `GET /v1/usage` 用调用方自己的 Key 认证，返回这把 Key 的名字、限额（`rpm`、`tpm`、`max_parallel`，没有的为 null）、
+  配额（`tokens`、`period`、`used`、`remaining`、`resets_at`；没有配额时为 null）以及今天和本月（UTC）的请求数、各类 token 和费用，
+  数字来自按日汇总表。它不是一次调用：不写调用记录，不计入限额。用途是客户端自己的状态栏和余额显示（例如 CC Switch 的用量查询脚本）。
 - **保留与清理**（`api/model_gateway/retention.py`）：`log_retention_days` 大于 0 时，数据面进程每隔
   `log_cleanup_interval_seconds`（默认一天）删除早于保留期的调用记录，每批 1000 行，单次最多运行 300 秒，
   连续 3 批失败就结束本次、等下一次；做法取自 LiteLLM 的 `SpendLogCleanup`。多个数据面进程同时清理互不影响。
@@ -752,12 +759,12 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 | `GET /api/v1/model-gateway/catalog` | 全部已登记模型的目录（第 3 节的属性，含 `supports_vision`、近 7 天请求数、生效价格 `pricing` 及其来源、管理者定的 `custom_pricing`、价格表里的上下文长度），以及全部连接和租户默认值 |
 | `PATCH /api/v1/model-gateway/catalog/models/{model_id}` | 开放或关闭模型，设置别名、首选、多部署的权重和顺序（`weight`、`order`）、说明、模型级限额和价格（三个价格字段，传 `null` 回到价格表；只填输出价或缓存价而没有输入价返回 422）；别名已被另一个模型使用时返回 409 |
 | `PATCH /api/v1/model-gateway/catalog/instances/{instance_id}` | 开放或关闭一个连接下的全部模型 |
-| `PATCH /api/v1/model-gateway/settings` | 设置新登记模型的默认开放状态 |
+| `PATCH /api/v1/model-gateway/settings` | 设置新登记模型的默认开放状态（`new_models_enabled`）和模型名映射规则（`model_routes`，整表替换，空数组清空）；两项各自可省略，省略的不变。规则指向不存在的调用名时返回 400 |
 | `GET` / `POST /api/v1/model-gateway/keys`，`PATCH .../keys/{id}`，`POST .../keys/{id}/revoke` | 创建、修改元数据和可调用范围、启停、撤销 Key |
 | `POST /api/v1/model-gateway/keys/import/preview`，`POST .../keys/import/apply` | 平台管理员预览或原子导入当前租户的摘要清单，见[迁移已有调用方 Key](#迁移已有调用方-key) |
 | `POST /api/v1/model-gateway/keys/{key_id}/rotate` | 轮换：换新密钥并只在本次响应返回；请求体可带 `grace_period_seconds`（0 到 30 天，默认 0），旧密钥在这段时间内仍可用 |
 | `GET /api/v1/model-gateway/overview` | 接入地址、数据面健康状态、计数，以及最近 1 / 7 / 30 天的请求、失败、token、首字时延中位数、时间序列（每个时间桶的请求数、失败数、`total_tokens`、`prompt_tokens`、`completion_tokens` 和 `spend`；`models` 按窗口内最忙的 5 个模型拆分请求数、token 和费用，其余合并在 `other` 下，键的顺序见 `series_models`；`latency` 是该桶内成功调用的耗时 P50、P95 和首字中位数，没有成功调用时为 `null`），`totals` 另有成功调用的 `duration_p50_ms` / `duration_p95_ms`（耗时分位只能从调用记录算，按日汇总表里没有，所以回看范围受调用记录保留期限制；失败的调用不计入，拒绝在几毫秒内返回会把慢的上游算快）、Top 模型与 Key（含 `spend`）、最近失败；`totals.spend` 是窗口内的美元费用 |
-| `GET /api/v1/model-gateway/logs` | 查询调用记录；`status_code` 按确切的状态码筛选，可与 `outcome` 同用 |
+| `GET /api/v1/model-gateway/logs` | 查询调用记录；`status_code` 按确切的状态码筛选，可与 `outcome` 同用；`client`、`session_id` 按客户端和会话筛选 |
 | `GET /api/v1/model-gateway/usage` | 按 Key、模型、日期或 `end_user` 汇总用量 |
 
 Key 的范围在创建和修改时校验：模型 ID 必须是本租户登记的模型，连接 ID 必须是本租户的连接。
@@ -867,9 +874,9 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 **编程客户端直接接入还开着的（2026-12-02 记录）。** 已做的见第 4 节「同协议优先」和「编程客户端的入口」。
 
 - 其余厂商和自部署引擎的 Messages 接口、其余托管厂商的 Responses 接口：要对它们的真实服务核对后再开放，手头只有通义的 Key。
-- 模型名映射：Claude Code 不配置时用 Claude 的模型名调用，现在要靠别名承接。要做的是按规则（通配）把这些名字映射到租户指定的模型。
-- 管理页面上的接入指引（按用户的 Key 和模型生成两个客户端的配置、CC Switch 一键导入）、一条命令的安装器、Key 持有者自查用量的接口。
-- 调用记录不记客户端（User-Agent）和会话；多部署没有会话粘性，上游的前缀缓存会因此失效。
+- 管理页面还没有跟上：接入指引（按用户的 Key 和模型生成两个客户端的配置、CC Switch 一键导入）、模型名映射规则的编辑、
+  调用记录里的客户端和会话列。后端都已具备（第 3、6、8 节）。一条命令的安装器没有做。
+- 多部署没有会话粘性，上游的前缀缓存会因此失效；调用记录已经记下会话，可以作为粘性的键。
   2026-12-02 的真实运行里两条路径上游报告的缓存命中都是 0，原因没有查。
 - Responses 到 chat completion 的桥没有做，Codex 只能用提供 Responses 的上游。
 - 转换路径上通义的思考开关是 `enable_thinking`，适配器发的是 `reasoning_effort`；通义走了自己的 Messages 接口后只影响登记了私有代理地址的情况。

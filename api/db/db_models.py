@@ -4433,6 +4433,9 @@ class GatewaySetting(BaseModel):
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
     # Whether models without their own switch are open to the gateway.
     new_models_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
+    # Names callers use that are no model here (a coding agent's own model names), and the model each stands for:
+    # ``[{"pattern": "claude-opus*", "model": "qwen-max"}]``; the first pattern that matches decides.
+    model_routes: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
@@ -4523,6 +4526,8 @@ class GatewayRequestLog(BaseModel):
         sa.Index("ix_gateway_request_logs_model_started", "gateway_model_id", "started_at"),
         # Retention deletes the oldest rows of every tenant.
         sa.Index("ix_gateway_request_logs_started", "started_at"),
+        # The calls of one client session, in order.
+        sa.Index("ix_gateway_request_logs_session_started", "session_id", "started_at", postgresql_where=sa.text("session_id IS NOT NULL")),
         {"schema": "usr_ai"},
     )
 
@@ -4564,6 +4569,10 @@ class GatewayRequestLog(BaseModel):
     end_user: Mapped[str | None] = mapped_column(String(255), nullable=True)
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tags: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # What made the call, as its User-Agent names it, and the session it says the call belongs to.
+    client: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class GatewayModelHealth(BaseModel):
