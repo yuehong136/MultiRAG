@@ -906,7 +906,7 @@ def test_another_process_finds_the_deployment_a_conversation_stays_with():
         @contextlib.asynccontextmanager
         async def with_board(app):
             async with original(app):
-                app.state.relay._affinity = Affinity(seconds=3600, shared=board)
+                app.state.relay._affinity = Affinity(seconds=3600.0, shared=board)
                 yield
 
         gateway.app.router.lifespan_context = with_board

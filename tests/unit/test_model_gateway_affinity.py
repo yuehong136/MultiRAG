@@ -76,7 +76,7 @@ async def test_the_same_session_under_another_key_or_model_is_another_conversati
 
 async def test_a_conversation_is_remembered_from_its_last_answer_and_then_forgotten():
     clock = Clock()
-    affinity = Affinity(seconds=600, clock=clock)
+    affinity = Affinity(seconds=600.0, clock=clock)
 
     assert await affinity.preferred("c1") is None
     await affinity.remember("c1", "deployment-a")
@@ -91,7 +91,7 @@ async def test_a_conversation_is_remembered_from_its_last_answer_and_then_forgot
 
 
 async def test_nothing_is_remembered_when_affinity_is_off():
-    affinity = Affinity(seconds=0)
+    affinity = Affinity(seconds=0.0)
 
     await affinity.remember("c1", "deployment-a")
 
@@ -100,7 +100,7 @@ async def test_nothing_is_remembered_when_affinity_is_off():
 
 
 async def test_the_conversations_answered_longest_ago_make_room():
-    affinity = Affinity(seconds=600, capacity=2)
+    affinity = Affinity(seconds=600.0, capacity=2)
 
     await affinity.remember("c1", "a")
     await affinity.remember("c2", "a")
@@ -128,7 +128,7 @@ class Board:
 
 async def test_processes_tell_each_other_without_writing_on_every_answer():
     board, clock = Board(), Clock()
-    here, there = Affinity(seconds=600, shared=board, clock=clock), Affinity(seconds=600, shared=board, clock=clock)
+    here, there = Affinity(seconds=600.0, shared=board, clock=clock), Affinity(seconds=600.0, shared=board, clock=clock)
 
     for _ in range(50):
         await here.remember("c1", "deployment-a")
@@ -184,7 +184,7 @@ async def test_the_shared_record_lives_in_redis_under_the_gateways_prefix_with_a
 
 
 async def test_a_redis_that_is_away_only_costs_the_memory_of_other_processes():
-    affinity = Affinity(seconds=600, shared=RedisAffinity(FakeRedis(down=True)))
+    affinity = Affinity(seconds=600.0, shared=RedisAffinity(FakeRedis(down=True)))
 
     await affinity.remember("c1", "deployment-a")
 

@@ -24,7 +24,7 @@ import json
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 # As long as the longest prompt cache lives (Anthropic's extended cache; OpenAI's and DashScope's are shorter).
 DEFAULT_AFFINITY_SECONDS = 3600.0
@@ -35,6 +35,7 @@ _SHARE_EVERY_SECONDS = 60.0
 _SYSTEM_ROLES = ("system", "developer")
 
 
+@runtime_checkable
 class SharedAffinity(Protocol):
     """Where the processes of one deployment of the gateway tell each other."""
 
