@@ -10,7 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -211,8 +211,7 @@ def create_app(
         if caller.quota is not None:
             start = caller.quota.period_start(now)
             used = await gateway_store.tokens_used_since(caller.key_id, start)
-            # A month's quota starts over on the first of the next month, a day's at the next UTC midnight.
-            resets = (start.replace(day=28) + timedelta(days=4)).replace(day=1) if caller.quota.period == "month" else start + timedelta(days=1)
+            resets = caller.quota.period_end(now)
             quota = {"tokens": caller.quota.tokens, "period": caller.quota.period, "used": used, "remaining": max(caller.quota.tokens - used, 0), "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ")}
         content = {
             "object": "usage",

@@ -15,7 +15,7 @@ Several gateway processes would each count on their own.
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 from api.model_gateway import errors
@@ -48,6 +48,11 @@ class Quota:
     def period_start(self, now: datetime) -> datetime:
         start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return start.replace(day=1) if self.period == "month" else start
+
+    def period_end(self, now: datetime) -> datetime:
+        """When the period that holds ``now`` is over and the quota starts again: the next UTC midnight, or the first of the next month."""
+        start = self.period_start(now)
+        return (start.replace(day=28) + timedelta(days=4)).replace(day=1) if self.period == "month" else start + timedelta(days=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +111,7 @@ class MemoryLimiter:
         for subject in subjects:
             key, limits = (subject.kind, subject.id), subject.limits
             if subject.quota is not None and self._quota_used[subject.id][1] >= subject.quota.tokens:
-                raise errors.insufficient_quota(subject.quota.tokens, subject.quota.period)
+                raise errors.insufficient_quota(subject.quota.tokens, subject.quota.period, subject.quota.period_end(now))
             if limits.tpm is not None and self._window(self._tokens, key, minute) >= limits.tpm:
                 raise errors.rate_limit_exceeded(subject.label, "tokens", limits.tpm, retry_after)
             if limits.rpm is not None and self._window(self._requests, key, minute) >= limits.rpm:

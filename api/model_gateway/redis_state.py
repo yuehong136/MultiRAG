@@ -210,7 +210,7 @@ class RedisLimiter:
         subject = subjects[index]
         if reason == "quota":
             assert subject.quota is not None
-            return errors.insufficient_quota(subject.quota.tokens, subject.quota.period)
+            return errors.insufficient_quota(subject.quota.tokens, subject.quota.period, subject.quota.period_end(now))
         if reason == "tokens":
             assert subject.limits.tpm is not None
             return errors.rate_limit_exceeded(subject.label, "tokens", subject.limits.tpm, retry_after)

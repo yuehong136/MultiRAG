@@ -658,8 +658,28 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 | 上游返回 401 / 403 | 502 | `upstream_auth_error`，避免调用方误以为是自己的 Key 有问题 |
 | 上游返回其他 4xx | 原样返回 | 上游的错误体，保留 `Retry-After` |
 | 上游 5xx；连接失败 | 502 | `upstream_error`；`upstream_unreachable` |
-| 开放的模型当前不能服务（在模型管理里停用、厂商不在收录范围） | 503 | `model_unavailable` |
+| 开放的模型当前不能服务（在模型管理里停用、厂商不在收录范围） | 404 | `model_unavailable`。这是设置上的状态，不是负载：用 503 的话客户端会当成过载一直重试 |
 | 上游超时 | 504 | `upstream_timeout` |
+
+**重试无益的拒绝带 `x-should-retry: false`。** 这是 OpenAI 和 Anthropic 的 SDK 自己认的响应头，优先于它们按状态码决定是否重试的规则。
+带它的是只有改请求、改 Key 或改网关设置才能解决的拒绝：三种 401、400、413、`model_not_allowed`、`model_not_found`、`model_unavailable`、
+`upstream_auth_error`、`insufficient_quota`，以及未知路径和方法。可能自己过去的不带：限流和并发上限（带 `retry-after`）、上游 5xx、连不上、超时。
+配额用尽的错误信息里写明配额哪天重新开始（UTC）；`model_not_found`、`model_not_allowed` 提示用 `GET /v1/models` 看这把 Key 能调用什么；
+`upstream_auth_error` 说明被拒的是网关自己在上游的凭据，调用方的 Key 没有问题。
+
+这样定是量出来的（2026-12-03，Claude Code 2.1.335、Codex 0.172.0，`tests/manual/model_gateway_clients.py` 的那套假上游）：
+
+| 拒绝 | Claude Code，改之前 | Claude Code，改之后 | Codex |
+|---|---|---|---|
+| 无效 Key（401） | 重试 10 次，两分半后仍没有结果 | 1 次请求，约 3 秒，显示网关的原话 | 重连 5 次约 25 秒，然后显示原话 |
+| 配额用尽（429 `insufficient_quota`） | 重试 10 次，两分半 | 1 次，显示原话（含重置时间） | 1 次，显示它自己的「Quota exceeded」 |
+| 上游拒绝网关的凭据（502） | 重试 10 次，两分半 | 1 次，显示原话 | 30 次请求约 25 秒，然后显示原话 |
+| 模型不能服务 | 503 时重试 10 次，带不带这个头都一样 | 改成 404 后 2 次请求约 3 秒，提示换模型 | 重连 5 次约 9 秒，然后显示原话 |
+| 模型不存在（404） | 2 次，提示换模型 | 同左 | 1 次，显示原话 |
+| Key 无权调用该模型（403） | 1 次，显示原话 | 同左 | 重连 5 次约 7 秒，然后显示原话 |
+
+Codex 不认这个响应头，它按错误码而不是状态码决定：认得 `model_not_found` 和 `insufficient_quota`，这两种立刻停下；
+其余的（401、403、502，以及错误码是 `model_unavailable` 的 404）都要重连 5 次才显示，这由客户端决定，网关改不了。
 
 ## 5. 认证与授权
 

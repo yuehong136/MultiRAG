@@ -615,9 +615,11 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
             with pytest.raises(openai.NotFoundError) as missing:
                 client.chat.completions.create(model=name, messages=[])
             assert missing.value.code == "model_not_found"
-        with pytest.raises(openai.InternalServerError) as unsupported:
+        # A model that is registered but cannot be served is a model the caller cannot have: final, like an unknown name.
+        with pytest.raises(openai.NotFoundError) as unsupported:
             client.chat.completions.create(model="gemini-hosted", messages=[])
-        assert (unsupported.value.status_code, unsupported.value.code) == (503, "model_unavailable")
+        assert (unsupported.value.status_code, unsupported.value.code) == (404, "model_unavailable")
+        assert unsupported.value.response.headers["x-should-retry"] == "false"
         with pytest.raises(openai.BadRequestError) as mismatch:
             client.embeddings.create(model="qwen-upstream", input="x")
         assert mismatch.value.code == "model_endpoint_mismatch"
@@ -673,7 +675,7 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         ("embeddings", False, 403, "model_not_allowed"),
         ("chat.completions", False, 404, "model_not_found"),
         ("chat.completions", False, 404, "model_not_found"),
-        ("chat.completions", False, 503, "model_unavailable"),
+        ("chat.completions", False, 404, "model_unavailable"),
         ("embeddings", False, 400, "model_endpoint_mismatch"),
         ("chat.completions", False, 200, None),
         ("chat.completions", False, 502, "upstream_error"),

@@ -116,8 +116,9 @@ async def test_quota_is_seeded_from_usage_once_per_period_and_then_counted_here(
     error = await refused(limiter, "r2", subjects)
 
     assert (error.code, error.error_type) == ("insufficient_quota", "insufficient_quota")
-    # Retrying cannot help before the reset, so no retry hint is given.
-    assert error.headers == {}
+    # Retrying cannot help before the reset: no wait is named, the caller's SDK is told not to ask again, and the message says when the day is over.
+    assert error.headers == {"x-should-retry": "false"}
+    assert error.message.endswith("The quota starts over at 2026-11-16 00:00 UTC.")
     assert usage.calls == [("key-1", datetime(2026, 11, 15, tzinfo=UTC))]
 
 

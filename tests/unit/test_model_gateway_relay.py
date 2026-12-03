@@ -611,6 +611,90 @@ async def test_stream_is_not_read_past_its_terminator():
     assert (entry.status_code, entry.error_type) == (200, None)
 
 
+# --- refusals that asking again cannot cure ----------------------------------
+
+_NOW = datetime(2026, 12, 3, 9, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        errors.invalid_api_key(),
+        errors.api_key_disabled(),
+        errors.api_key_expired(),
+        errors.invalid_request("The request body is not valid JSON.", code="invalid_json"),
+        errors.request_too_large(1024),
+        errors.model_not_allowed("qwen-max"),
+        errors.model_not_found("qwen-max"),
+        errors.model_unavailable("qwen-max"),
+        errors.upstream_auth_error(),
+        errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW)),
+        errors.not_found(),
+        errors.method_not_allowed(),
+    ],
+    ids=lambda refusal: refusal.code,
+)
+def test_a_refusal_only_a_change_can_cure_tells_the_sdks_not_to_ask_again(refusal: errors.GatewayError):
+    assert refusal.headers["x-should-retry"] == "false"
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        errors.rate_limit_exceeded("this API key", "requests", 60, 12),
+        errors.concurrency_limit_exceeded("this API key", 4),
+        errors.upstream_error(500),
+        errors.upstream_unreachable(),
+        errors.upstream_timeout(),
+        errors.internal_error(),
+    ],
+    ids=lambda refusal: refusal.code,
+)
+def test_what_may_pass_by_itself_is_left_to_the_callers_own_retries(refusal: errors.GatewayError):
+    assert "x-should-retry" not in refusal.headers
+    # A limit says how long to wait; the header is the same on every call of the minute.
+    assert ("retry-after" in refusal.headers) == (refusal.status_code == 429)
+
+
+def test_a_spent_quota_says_when_it_starts_over():
+    monthly = errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW))
+    daily = errors.insufficient_quota(1000, "day", Quota(1000, "day").period_end(_NOW))
+
+    assert monthly.message == "This API key has used its quota of 1000 tokens for the current month. The quota starts over at 2027-01-01 00:00 UTC."
+    assert daily.message.endswith("The quota starts over at 2026-12-04 00:00 UTC.")
+    assert Quota(1, "month").period_end(datetime(2027, 1, 31, 23, 59, tzinfo=UTC)) == datetime(2027, 2, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("path", "headers"), [(CHAT, AUTH), ("/v1/messages", {"x-api-key": "caller-key", "anthropic-version": "2023-06-01"}), ("/v1/responses", AUTH)])
+def test_the_no_retry_header_reaches_the_caller_on_every_api(path: str, headers: dict[str, str]):
+    gateway = Gateway(_completion)
+
+    unknown = gateway.call("POST", path, headers=headers, json={"model": "no-such-model", "max_tokens": 8, "messages": [], "input": "hi"})
+    anonymous = gateway.call("POST", path, json={"model": "chat-default", "max_tokens": 8, "messages": [], "input": "hi"})
+
+    assert (unknown.status_code, unknown.headers["x-should-retry"]) == (404, "false")
+    assert (anonymous.status_code, anonymous.headers["x-should-retry"]) == (401, "false")
+    # What to do next is in the message, in whichever envelope the API speaks.
+    assert "GET /v1/models lists the models this key can call." in unknown.json()["error"]["message"]
+
+
+def test_an_upstream_that_fails_is_still_worth_asking_again():
+    gateway = Gateway(lambda request: httpx.Response(500, json={"error": {"message": "boom"}}))
+
+    failed = gateway.call("POST", CHAT, headers=AUTH, json={"model": "chat-default", "messages": []})
+
+    assert failed.status_code == 502 and "x-should-retry" not in failed.headers
+
+
+def test_an_upstream_that_rejects_the_gateways_own_key_is_not():
+    gateway = Gateway(lambda request: httpx.Response(401, json={"error": {"message": "bad key"}}))
+
+    refused = gateway.call("POST", CHAT, headers=AUTH, json={"model": "chat-default", "messages": []})
+
+    assert (refused.status_code, refused.headers["x-should-retry"], refused.json()["error"]["code"]) == (502, "false", "upstream_auth_error")
+    assert "Your API key is fine" in refused.json()["error"]["message"]
+
+
 # --- several deployments of one name ----------------------------------------
 
 BACKUP_ID = "d" * 32
