@@ -85,7 +85,7 @@ def data_plane(engine: Engine, transport: httpx.AsyncBaseTransport | None, *, cl
     """
     async_engine = create_async_engine(engine.url)
     store = SqlGatewayStore(async_sessionmaker(async_engine, expire_on_commit=False))
-    limiter = MemoryLimiter(usage_since=store.tokens_used_since, window_start=store.open_quota_window, clock=clock) if clock is not None else None
+    limiter = MemoryLimiter(usage_since=store.quota_used_since, window_start=store.open_quota_window, clock=clock) if clock is not None else None
     app = create_app(store=store, transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}), limiter=limiter, searcher=searcher)
     with TestClient(app, backend_options=_BACKEND) as client:
         try:

@@ -101,6 +101,9 @@ LIVE_SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     # Nothing a model knows by itself: the codename is in the search result the gateway hands it.
     ("search", "Use your web search tool to find the codename of the Harbour gateway conformance suite, and tell me the codename.", (SEARCH_TOKEN,)),
 )
+# Codex declares the Responses API's own web search tool, which the gateway relays: a service that has the tool runs
+# the search itself. What is checked is that it did, by the searches the gateway counted in the call's usage.
+CODEX_LIVE_SEARCH = "Search the web for the latest stable release of the Python programming language and tell me its version number."
 # How the user configured Claude Code: the model variables vendors document, nothing at all, or model discovery.
 CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
     "named": {
@@ -116,7 +119,7 @@ CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
     "surface": {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "ANTHROPIC_MODEL": "claude-code/qwen-plus"},
 }
 # "surface" also names Codex's run against its own base URL.
-_VARIANT_SCENARIOS = {"default": ("text", "read"), "discovery": ("text",), "surface": ("text", "read", "full")}
+_VARIANT_SCENARIOS = {"default": ("text", "read"), "discovery": ("text",), "surface": ("text", "read", "full", "search")}
 # The other scenarios are quirks of chat-completions upstreams; Codex speaks Responses to a Responses upstream.
 _CODEX_SCENARIOS = ("text", "read", "think", "parallel", "full", "toolong", "overflow", "overflow-range", "cut")
 # Codex reads files through its shell tool, and its exec policy may refuse the command on this host.
@@ -204,6 +207,8 @@ def _summary(client: str, variant: str, scenario: str, expected: tuple[str, ...]
         "upstream": [f"{exchange.method} {exchange.path} -> {exchange.status}" for exchange in recorder.upstream],
         "names": sorted({name for _kind, name in recorder.names}),
         "logged": [f"{entry.endpoint} {entry.status_code} {entry.error_code or ''}".strip() for entry in recorder.records],
+        # Searches run for the model during the calls, by the gateway or by the service.
+        "web_searches": sum(int((entry.usage.details or {}).get("web_search_requests") or 0) for entry in recorder.records),
         "first_request": _messages_facts(model_calls[0].body) if model_calls and client == "claude-code" else {},
         "stderr_tail": run.stderr[-600:],
     }
@@ -275,6 +280,9 @@ def main() -> int:
                             continue
                         # Refused for length, Codex 0.172 does not shorten the conversation: it tells its user the context is full.
                         expected = _CODEX_EXPECTED if scenario in ("read", "think", "parallel") else () if scenario == "toolong" else expected
+                    service_search = client == "codex" and arguments.live and scenario == "search"
+                    if service_search:
+                        prompt, expected = CODEX_LIVE_SEARCH, ()
                     recorder.clear()
                     home = out / "homes" / f"{client}-{variant}-{scenario}"
                     if client == "claude-code":
@@ -282,6 +290,8 @@ def main() -> int:
                     else:
                         run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else "qwen-plus", own_base_url=variant == "surface")
                     summary = _summary(client, variant, scenario, expected, run, recorder, home)
+                    if service_search:
+                        summary["as_scripted"] = summary["web_searches"] > 0
                     report.append(summary)
                     capture = {
                         "summary": summary,

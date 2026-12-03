@@ -118,15 +118,17 @@ def _wait(delta: timedelta) -> str:
     return " ".join(parts[:2])
 
 
-def insufficient_quota(limit: int, window: str, resets_at: datetime | None = None, now: datetime | None = None) -> GatewayError:
-    """The key's token quota for the window is spent; asking again before it starts over cannot help.
+def insufficient_quota(allowance: str, window: str, resets_at: datetime | None = None, now: datetime | None = None) -> GatewayError:
+    """The key's quota for the window is spent; asking again before it starts over cannot help.
+
+    ``allowance`` is what the quota allows, in words: "20000 tokens", or "$50.00" for a budget.
 
     The message is what Claude Code shows as it is, so it says when to come back, as a wait and as a time.
     Codex shows none of it: from the type ``usage_limit_reached`` and ``resets_at`` it words the same thing
     itself, where OpenAI's own type for a spent quota gets "check your plan and billing details". The code
     is OpenAI's, which is what callers of its SDKs look at.
     """
-    message = f"This API key has used its quota of {limit} tokens {'every 5 hours' if window == '5h' else f'for the current {window}'}."
+    message = f"This API key has used its quota of {allowance} {'every 5 hours' if window == '5h' else f'for the current {window}'}."
     extra: dict[str, Any] = {}
     if resets_at is not None:
         wait = f"in {_wait(resets_at - now)}, " if now is not None and resets_at > now else ""

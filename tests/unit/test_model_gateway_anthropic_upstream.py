@@ -252,3 +252,15 @@ async def test_an_anthropic_model_is_probed_with_a_messages_request():
     assert json.loads(probe.content) == {"model": "claude-upstream", "messages": [{"role": "user", "content": "test"}], "max_tokens": 1}
     # A rejected probe is not retried in OpenAI's reasoning-model shape, which Anthropic does not know.
     assert len(calls) == 1 and store.recorded[0].status == HEALTHY
+
+
+def test_searches_anthropic_ran_itself_are_counted_in_the_usage_details():
+    whole = anthropic_usage({"input_tokens": 10, "output_tokens": 5, "server_tool_use": {"web_search_requests": 2}})
+    tap = AnthropicUsageTap()
+    tap.feed(b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}\n\n')
+    tap.feed(b'event: message_delta\ndata: {"type":"message_delta","delta":{},"usage":{"output_tokens":5,"server_tool_use":{"web_search_requests":1}}}\n\n')
+
+    assert (whole.total_tokens, whole.details) == (15, {"web_search_requests": 2})
+    assert (tap.usage.total_tokens, tap.usage.details) == (15, {"web_search_requests": 1})
+    # A call without searches has nothing to tell.
+    assert anthropic_usage({"input_tokens": 10, "output_tokens": 5, "server_tool_use": {"web_search_requests": 0}}).details is None

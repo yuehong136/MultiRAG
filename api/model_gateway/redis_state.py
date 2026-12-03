@@ -24,7 +24,7 @@ from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import RedisError
 
 from api.model_gateway import errors
-from api.model_gateway.limits import MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, UsageSince, Windows, WindowStart
+from api.model_gateway.limits import TOKENS, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, UsageSince, Windows, WindowStart
 from common.app_config import RedisConfig
 
 logger = logging.getLogger(__name__)
@@ -124,20 +124,20 @@ return answer(-1, '')
 """
 
 # KEYS: three per row — tokens, running, quota.
-# ARGV: request id, tokens, window ttl; then two per row — counts tokens per minute (1/0), has a quota (1/0).
+# ARGV: request id, tokens, window ttl; then two per row — counts tokens per minute (1/0), and what the call adds to
+# the row's quota in that quota's unit (0: nothing). The amount is handed on as the text it came as: a budget is
+# counted in billionths of a dollar, and a number that size would not survive Lua's own formatting.
 _SETTLE = """
 local tokens = tonumber(ARGV[2])
 for i = 0, #KEYS / 3 - 1 do
     redis.call('ZREM', KEYS[i * 3 + 2], ARGV[1])
-    if tokens > 0 then
-        if ARGV[4 + i * 2] == '1' then
-            redis.call('INCRBY', KEYS[i * 3 + 1], tokens)
-            redis.call('EXPIRE', KEYS[i * 3 + 1], tonumber(ARGV[3]))
-        end
-        -- A window nobody seeded picks this call up from the logs later.
-        if ARGV[5 + i * 2] == '1' and redis.call('EXISTS', KEYS[i * 3 + 3]) == 1 then
-            redis.call('INCRBY', KEYS[i * 3 + 3], tokens)
-        end
+    if tokens > 0 and ARGV[4 + i * 2] == '1' then
+        redis.call('INCRBY', KEYS[i * 3 + 1], ARGV[2])
+        redis.call('EXPIRE', KEYS[i * 3 + 1], tonumber(ARGV[3]))
+    end
+    -- A window nobody seeded picks this call up from the logs later.
+    if tonumber(ARGV[5 + i * 2]) > 0 and redis.call('EXISTS', KEYS[i * 3 + 3]) == 1 then
+        redis.call('INCRBY', KEYS[i * 3 + 3], ARGV[5 + i * 2])
     end
 end
 return 1
@@ -213,23 +213,24 @@ class RedisLimiter:
             raise refusal
         return uses
 
-    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None) -> None:
+    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None, cost: int | None = None) -> None:
         if request_id in self._local:
             self._local.discard(request_id)
-            await self._fallback.settle(request_id, subjects, tokens)
+            await self._fallback.settle(request_id, subjects, tokens, cost)
             return
         now = self._clock()
         minute = int(now.timestamp()) // _WINDOW_SECONDS
         keys: list[str] = []
-        flags: list[str] = []
+        counted: list[int] = []
         for subject in subjects:
             for position, quota in enumerate(subject.quotas or (None,)):
-                # Nothing is opened here: a window that closed while the call ran gets these tokens from the logs.
+                # Nothing is opened here: a window that closed while the call ran gets this call from the logs.
                 window = self._windows.current(subject.id, quota, now) if quota is not None else None
                 keys += [self._key(subject, "tokens", minute), self._key(subject, "running"), self._quota_key(subject, quota, window[0] if window is not None else None)]
-                flags += ["1" if position == 0 and subject.limits.tpm is not None else "0", "1" if window is not None else "0"]
+                added = (tokens if quota.unit == TOKENS else cost) if quota is not None and window is not None else None
+                counted += [1 if position == 0 and subject.limits.tpm is not None else 0, added or 0]
         try:
-            await self._settle(keys=keys, args=[request_id, tokens or 0, _WINDOW_TTL_SECONDS, *flags])
+            await self._settle(keys=keys, args=[request_id, tokens or 0, _WINDOW_TTL_SECONDS, *counted])
         except _UNAVAILABLE:
             # The slot expires on its own; the tokens of this call are lost to the minute window only.
             self._note_unavailable()
@@ -256,7 +257,7 @@ class RedisLimiter:
                 _limit(subject.limits.rpm) if leads else _UNSET,
                 _limit(subject.limits.tpm) if leads else _UNSET,
                 _limit(subject.limits.max_parallel) if leads else _UNSET,
-                quota.tokens if quota is not None else _UNSET,
+                quota.limit if quota is not None else _UNSET,
             ]
         index, reason, *counts = await self._admit(keys=keys, args=[request_id, seconds, seconds + self._slot_ttl, _WINDOW_TTL_SECONDS, self._slot_ttl, *limits])
         index, reason = int(index), reason.decode() if isinstance(reason, bytes) else str(reason)
@@ -280,7 +281,7 @@ class RedisLimiter:
         key = self._quota_key(subject, quota, start)
         if await self._client.get(key) is not None:
             return
-        used = await self._usage_since(subject.id, start) if self._usage_since is not None else 0
+        used = await self._usage_since(subject.id, quota.unit, start) if self._usage_since is not None else 0
         # Another process may have seeded it meanwhile; its count already includes later calls.
         await self._client.set(key, used, ex=_QUOTA_TTL_SECONDS, nx=True)
 
@@ -290,8 +291,8 @@ class RedisLimiter:
 
     def _quota_key(self, subject: Subject, quota: Quota | None, start: datetime | None) -> str:
         """The counter of one window of one quota; a row without a quota names a key nothing touches."""
-        window, opened = (quota.window, int(start.timestamp())) if quota is not None and start is not None else ("none", 0)
-        return f"{self._prefix}:{subject.kind}:{subject.id}:quota:{window}:{opened}"
+        unit, window, opened = (quota.unit, quota.window, int(start.timestamp())) if quota is not None and start is not None else ("none", "none", 0)
+        return f"{self._prefix}:{subject.kind}:{subject.id}:quota:{unit}:{window}:{opened}"
 
     def _note_unavailable(self) -> None:
         if not self._degraded:

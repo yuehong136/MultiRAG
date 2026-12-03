@@ -1,17 +1,21 @@
 """Admission limits of the data plane.
 
 Four limits exist: requests per minute, tokens per minute, concurrent
-requests, and token quotas. The first three can be set on a key and on a
+requests, and quotas. The first three can be set on a key and on a
 published model (shared by all its keys); quotas belong to keys.
 
-A key may hold several quotas, one per window. ``5h`` is the window coding
+A quota allows a number of tokens, or an amount of money for what the
+calls cost, in one window; a key may hold one of each per window. Money is
+US dollars, the currency of the prices, counted in billionths of a dollar
+so that it is a whole number as tokens are. ``5h`` is the window coding
 plans use: it opens with the first call made after the last one closed and
 closes five hours later, so its holder is told one time at which the whole
 allowance is back. ``day``, ``week`` and ``month`` are UTC calendar periods.
 
-Token usage is only known when a call ends, so token limits are settled
-afterwards: the call that crosses a limit completes, and the next one is
-refused. Calls whose usage is unknown do not count towards token limits.
+Token usage, and with it the cost, is only known when a call ends, so these
+limits are settled afterwards: the call that crosses a limit completes, and
+the next one is refused. Calls whose usage is unknown do not count towards
+them, nor does a call of a model nobody priced count towards a budget.
 
 Counters live in this process. Quotas survive restarts because they are
 seeded from what the calls of the window added up to; the per-minute windows
@@ -21,6 +25,7 @@ simply start empty. Several gateway processes would each count on their own.
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol, runtime_checkable
 
 from api.model_gateway import errors
@@ -32,6 +37,18 @@ QUOTA_WINDOWS = ("5h", "day", "week", "month")
 ROLLING_WINDOWS = {"5h": timedelta(hours=5)}
 # How long a window lasts at most, for those who order and label them.
 WINDOW_MINUTES = {"5h": 300, "day": 1440, "week": 10080, "month": 44640}
+# What a quota is counted in. Tokens first: the order quotas of one window are shown and checked in.
+TOKENS, USD = "tokens", "usd"
+QUOTA_UNITS = (TOKENS, USD)
+# Money is counted in billionths of a dollar: the cheapest call still counts, and a counter stays a whole number.
+NANO_USD = 1_000_000_000
+
+
+def nano_usd(dollars: Decimal | float | int | None) -> int | None:
+    """An amount of dollars as the whole number budgets are counted in; ``None`` stays unknown."""
+    if dollars is None:
+        return None
+    return int((Decimal(str(dollars)) * NANO_USD).to_integral_value(ROUND_HALF_UP))
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +68,23 @@ NO_LIMITS = Limits()
 
 @dataclass(frozen=True, slots=True)
 class Quota:
-    """A token budget for one window: ``5h``, or the UTC ``day``, ``week`` (from Monday) or ``month``."""
+    """An allowance for one window: ``5h``, or the UTC ``day``, ``week`` (from Monday) or ``month``.
 
-    tokens: int
+    ``limit`` is tokens, or for a budget (``unit`` ``usd``) billionths of a dollar.
+    """
+
+    limit: int
     window: str
+    unit: str = TOKENS
+
+    def amount(self, counted: int) -> int | float:
+        """A count of this quota as it is told to people and programs: tokens whole, money in dollars."""
+        return counted if self.unit == TOKENS else round(counted / NANO_USD, 6)
+
+    @property
+    def worded(self) -> str:
+        """The allowance in words: "20000 tokens", "$50.00"."""
+        return f"{self.limit} tokens" if self.unit == TOKENS else f"${self.limit / NANO_USD:,.2f}"
 
     @property
     def span(self) -> timedelta | None:
@@ -78,7 +108,7 @@ class Quota:
 
 @dataclass(frozen=True, slots=True)
 class QuotaUse:
-    """Where one quota stands: the tokens used in its current window and when that window ends."""
+    """Where one quota stands: what was used of it in its current window and when that window ends."""
 
     quota: Quota
     used: int
@@ -87,11 +117,19 @@ class QuotaUse:
 
     @property
     def spent(self) -> bool:
-        return self.used >= self.quota.tokens
+        return self.used >= self.quota.limit
 
     def view(self) -> dict[str, object]:
         resets = self.resets_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if self.resets_at is not None else None
-        return {"window": self.quota.window, "tokens": self.quota.tokens, "used": self.used, "remaining": max(self.quota.tokens - self.used, 0), "resets_at": resets}
+        quota = self.quota
+        return {
+            "window": quota.window,
+            "unit": quota.unit,
+            "limit": quota.amount(quota.limit),
+            "used": quota.amount(self.used),
+            "remaining": quota.amount(max(quota.limit - self.used, 0)),
+            "resets_at": resets,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +147,7 @@ class QuotaSpent(GatewayError):
     """The refusal of a key whose quota is used up, with where each of its quotas stands."""
 
     def __init__(self, spent: QuotaUse, uses: Sequence[QuotaUse], now: datetime) -> None:
-        refusal = errors.insufficient_quota(spent.quota.tokens, spent.quota.window, spent.resets_at, now)
+        refusal = errors.insufficient_quota(spent.quota.worded, spent.quota.window, spent.resets_at, now)
         super().__init__(refusal.status_code, refusal.message, error_type=refusal.error_type, code=refusal.code, headers=refusal.headers, extra=refusal.extra)
         self.uses = tuple(uses)
 
@@ -123,13 +161,13 @@ class Limiter(Protocol):
         """
         ...
 
-    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None) -> None:
-        """Release the request's concurrency slots and account for its tokens."""
+    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None, cost: int | None = None) -> None:
+        """Release the request's concurrency slots and account for its tokens and its cost (billionths of a dollar)."""
         ...
 
 
-# (key id, instant) -> tokens used since that instant.
-UsageSince = Callable[[str, datetime], Awaitable[int]]
+# (key id, unit, instant) -> what the key's calls added up to in that unit since that instant.
+UsageSince = Callable[[str, str, datetime], Awaitable[int]]
 # (key id, window, its length, now) -> when the window that holds ``now`` opened. One that has closed, or never
 # opened, opens now, for every process alike.
 WindowStart = Callable[[str, str, timedelta, datetime], Awaitable[datetime]]
@@ -156,6 +194,7 @@ class Windows:
         span = quota.span
         if span is None:
             return quota.period_start(now), quota.period_end(now)
+        # A window is the key's: its token quota and its budget open and close together.
         known = self._open.get((key_id, quota.window))
         if known is not None and known[0] <= now < known[1]:
             return known
@@ -182,8 +221,8 @@ class MemoryLimiter:
         self._requests: dict[_SubjectKey, tuple[int, int]] = {}
         self._tokens: dict[_SubjectKey, tuple[int, int]] = {}
         self._running: dict[_SubjectKey, set[str]] = {}
-        # Per key id and window: (window start, window end, tokens used in it).
-        self._quota_used: dict[tuple[str, str], tuple[datetime, datetime, int]] = {}
+        # Per key id, window and unit: (window start, window end, what was used in it).
+        self._quota_used: dict[tuple[str, str, str], tuple[datetime, datetime, int]] = {}
 
     async def admit(self, request_id: str, subjects: Sequence[Subject]) -> Sequence[QuotaUse]:
         now = self._clock()
@@ -214,7 +253,7 @@ class MemoryLimiter:
                 self._running.setdefault(key, set()).add(request_id)
         return uses
 
-    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None) -> None:
+    async def settle(self, request_id: str, subjects: Sequence[Subject], tokens: int | None, cost: int | None = None) -> None:
         now = self._clock()
         minute = int(now.timestamp()) // 60
         for subject in subjects:
@@ -224,26 +263,25 @@ class MemoryLimiter:
                 running.discard(request_id)
                 if not running:
                     del self._running[key]
-            if not tokens:
-                continue
-            if subject.limits.tpm is not None:
+            if tokens and subject.limits.tpm is not None:
                 self._tokens[key] = (minute, self._window(self._tokens, key, minute) + tokens)
             for quota in subject.quotas:
+                counted = tokens if quota.unit == TOKENS else cost
                 # A window nobody seeded picks this call up from the logs later.
-                seeded = self._quota_used.get((subject.id, quota.window))
-                if seeded is not None and seeded[0] <= now < seeded[1]:
-                    self._quota_used[(subject.id, quota.window)] = (seeded[0], seeded[1], seeded[2] + tokens)
+                seeded = self._quota_used.get((subject.id, quota.window, quota.unit))
+                if counted and seeded is not None and seeded[0] <= now < seeded[1]:
+                    self._quota_used[(subject.id, quota.window, quota.unit)] = (seeded[0], seeded[1], seeded[2] + counted)
 
     async def _seed_quota(self, key_id: str, quota: Quota, now: datetime) -> None:
         start, end = await self._windows.of(key_id, quota, now)
-        seeded = self._quota_used.get((key_id, quota.window))
+        seeded = self._quota_used.get((key_id, quota.window, quota.unit))
         if seeded is not None and seeded[0] == start:
             return
-        used = await self._usage_since(key_id, start) if self._usage_since is not None else 0
-        self._quota_used[(key_id, quota.window)] = (start, end, used)
+        used = await self._usage_since(key_id, quota.unit, start) if self._usage_since is not None else 0
+        self._quota_used[(key_id, quota.window, quota.unit)] = (start, end, used)
 
     def _use(self, key_id: str, quota: Quota) -> QuotaUse:
-        _start, end, used = self._quota_used[(key_id, quota.window)]
+        _start, end, used = self._quota_used[(key_id, quota.window, quota.unit)]
         return QuotaUse(quota, used, end)
 
     @staticmethod

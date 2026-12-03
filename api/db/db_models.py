@@ -4487,7 +4487,8 @@ class GatewayKey(BaseModel):
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_parallel_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Token budgets, at most one per window: [{"window": "5h" | "day" | "week" | "month", "tokens": n}].
+    # What the key may use per window, in tokens or in dollars of what its calls cost; at most one of each per window:
+    # [{"window": "5h" | "day" | "week" | "month", "unit": "tokens" | "usd", "limit": n}].
     quotas: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     # When the rolling window of each kind last opened ({"5h": ISO instant}); written by the data plane.
     quota_windows: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")

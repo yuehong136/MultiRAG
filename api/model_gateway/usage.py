@@ -66,6 +66,9 @@ def usage_from_payload(payload: Any) -> Usage:
 
 
 _ANTHROPIC_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+# Under this name in a call's usage details: the web searches run for the model during the call, whoever ran them
+# (the gateway, or a service that has the tool itself).
+WEB_SEARCHES = "web_search_requests"
 
 
 def anthropic_usage(usage: Any) -> Usage:
@@ -80,11 +83,17 @@ def anthropic_usage(usage: Any) -> Usage:
     if fresh is None and output is None:
         return UNAVAILABLE
     prompt = (fresh or 0) + (read or 0) + (written or 0)
+    details: dict[str, Any] = {"cache_creation_input_tokens": written} if written else {}
+    # Anthropic runs its web search tool itself and says how often it did.
+    server_tools = usage.get("server_tool_use")
+    searches = _count(server_tools.get(WEB_SEARCHES)) if isinstance(server_tools, dict) else None
+    if searches:
+        details[WEB_SEARCHES] = searches
     return Usage(
         prompt_tokens=prompt,
         completion_tokens=output,
         total_tokens=prompt + (output or 0),
-        details={"cache_creation_input_tokens": written} if written else None,
+        details=details or None,
         source="reported",
         cache_read_tokens=read,
         cache_write_tokens=written,
@@ -94,6 +103,11 @@ def anthropic_usage(usage: Any) -> Usage:
 def anthropic_usage_from_payload(payload: Any) -> Usage:
     """The usage of a complete Messages answer."""
     return anthropic_usage(payload.get("usage")) if isinstance(payload, dict) else UNAVAILABLE
+
+
+def event_payload(event: bytes) -> Any:
+    """The JSON an SSE event carries as its data; ``None`` when it carries none."""
+    return _event_payload(event)
 
 
 def _event_payload(event: bytes) -> Any:
@@ -170,15 +184,22 @@ class SSEUsageTap:
 
 
 def responses_usage_from_payload(payload: Any) -> Usage:
-    """The usage of an OpenAI Responses answer: ``input_tokens`` and ``output_tokens``, cached input counted inside the input."""
+    """The usage of an OpenAI Responses answer: ``input_tokens`` and ``output_tokens``, cached input counted inside the input.
+
+    A service that has the web search tool runs it for the model; each search is a ``web_search_call`` item of the answer.
+    """
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
         return UNAVAILABLE
     prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
     if prompt is None and completion is None and total is None:
         return UNAVAILABLE
-    details = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
     cached = _count(details.get("input_tokens_details", {}).get("cached_tokens"))
+    output = payload.get("output")
+    searches = sum(1 for item in output if isinstance(item, dict) and item.get("type") == "web_search_call") if isinstance(output, list) else 0
+    if searches:
+        details[WEB_SEARCHES] = searches
     return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
 
 
@@ -250,5 +271,7 @@ class AnthropicUsageTap(SSEUsageTap):
         usage = message.get("usage") if kind == "message_start" and isinstance(message, dict) else payload.get("usage") if kind == "message_delta" else None
         if isinstance(usage, dict):
             self._counts.update({name: usage[name] for name in _ANTHROPIC_COUNTS if _count(usage.get(name)) is not None})
+            if isinstance(usage.get("server_tool_use"), dict):
+                self._counts["server_tool_use"] = usage["server_tool_use"]
             self.usage = anthropic_usage(self._counts)
         return True

@@ -178,7 +178,7 @@ class MemoryStore:
     async def record(self, entry: RequestLogEntry) -> None:
         self._recorder.records.append(entry)
 
-    async def tokens_used_since(self, key_id: str, since: datetime) -> int:
+    async def quota_used_since(self, key_id: str, unit: str, since: datetime) -> int:
         return 0
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:

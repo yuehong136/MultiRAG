@@ -90,9 +90,9 @@ def create_app(
         gateway_limiter = limiter
     elif redis is not None:
         # A slot nobody gave back is free again once no call could still be running.
-        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
+        gateway_limiter = RedisLimiter(redis, gateway_store.quota_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
     else:
-        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since, window_start=gateway_store.open_quota_window)
+        gateway_limiter = MemoryLimiter(usage_since=gateway_store.quota_used_since, window_start=gateway_store.open_quota_window)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

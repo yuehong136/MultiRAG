@@ -257,6 +257,9 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     search = ScriptDirectory.from_config(_alembic_config()).get_revision("8d5f2a0b3c7e")
     assert search is not None and search.down_revision == quotas.revision
     search_revision = search.module
+    units = ScriptDirectory.from_config(_alembic_config()).get_revision("9f6a3c1d7e2b")
+    assert units is not None and units.down_revision == search.revision
+    unit_revision = units.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
@@ -279,6 +282,7 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
                 route_revision,
                 quota_revision,
                 search_revision,
+                unit_revision,
             )
             if model_first:
                 metadata = sa.MetaData()
@@ -339,13 +343,23 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             quota_revision.upgrade()
             search_revision.upgrade()
             search_revision.upgrade()
+            unit_revision.upgrade()
+            unit_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
             if not model_first:
                 after_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
-                kept = {row.id: (row.quotas, row.quota_windows) for row in connection.execute(sa.select(after_quotas)).all()}
-                assert kept == {"q-month": ([{"window": "month", "tokens": 5000}], {}), "q-none": ([], {})}
-                # Going back keeps what the older shape has room for: one quota, for a day or a month.
-                connection.execute(after_quotas.update().where(after_quotas.c.id == "q-none").values(quotas=[{"window": "5h", "tokens": 100}, {"window": "day", "tokens": 700}]))
+
+                def held() -> dict[str, Any]:
+                    return {row.id: row.quotas for row in connection.execute(sa.select(after_quotas.c.id, after_quotas.c.quotas)).all()}
+
+                # The quota a key had is one of tokens.
+                assert held() == {"q-month": [{"window": "month", "unit": "tokens", "limit": 5000}], "q-none": []}
+                # Going back, a quota loses its unit and a budget is lost; then what the older shape has room for is kept:
+                # one quota, for a day or a month.
+                both = [{"window": "5h", "unit": "tokens", "limit": 100}, {"window": "day", "unit": "tokens", "limit": 700}, {"window": "day", "unit": "usd", "limit": 2.5}]
+                connection.execute(after_quotas.update().where(after_quotas.c.id == "q-none").values(quotas=both))
+                unit_revision.downgrade()
+                assert held() == {"q-month": [{"window": "month", "tokens": 5000}], "q-none": [{"window": "5h", "tokens": 100}, {"window": "day", "tokens": 700}]}
                 search_revision.downgrade()
                 quota_revision.downgrade()
                 older = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
@@ -353,6 +367,8 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
                 assert "ck_gateway_keys_quota" in {item["name"] for item in sa.inspect(connection).get_check_constraints("t_ai_gateway_keys", schema=schema)}
                 quota_revision.upgrade()
                 search_revision.upgrade()
+                unit_revision.upgrade()
+                assert held() == {"q-month": [{"window": "month", "unit": "tokens", "limit": 5000}], "q-none": [{"window": "day", "unit": "tokens", "limit": 700}]}
                 _assert_schema_matches_models(connection, schema)
                 connection.execute(sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema).delete())
             health_table = sa.Table("t_ai_gateway_model_health", sa.MetaData(), autoload_with=connection, schema=schema)
@@ -1459,7 +1475,7 @@ def test_a_five_hour_quota_opens_with_the_first_call_and_every_process_agrees_on
         db.commit()
     upstream = _Upstream()
     prompt = [{"role": "user", "content": "hello"}]
-    quotas = [{"window": "5h", "tokens": 8}, {"window": "week", "tokens": 1000}]
+    quotas = [{"window": "5h", "unit": "tokens", "limit": 8}, {"window": "week", "unit": "tokens", "limit": 1000}]
 
     with management(owned_engine, owner) as admin:
         key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": quotas, "allowed_model_ids": [chat_id]}).json()["data"]
@@ -1507,11 +1523,11 @@ def test_a_five_hour_quota_opens_with_the_first_call_and_every_process_agrees_on
         assert [(quota["window"], quota["used"], quota["remaining"]) for quota in shown] == [("5h", 10, 0), ("week", 10, 990)]
         assert shown[0]["resets_at"] == (opened + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         # Taking the five-hour quota away forgets its window with it.
-        weekly = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"quotas": [{"window": "week", "tokens": 1000}]}).json()["data"]
+        weekly = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"quotas": [{"window": "week", "limit": 1000}]}).json()["data"]
         assert [quota["window"] for quota in weekly["quotas"]] == ["week"]
     with Session(owned_engine) as reader:
         stored = reader.get(GatewayKey, key["id"])
-        assert stored is not None and (stored.quotas, stored.quota_windows) == ([{"window": "week", "tokens": 1000}], {})
+        assert stored is not None and (stored.quotas, stored.quota_windows) == ([{"window": "week", "unit": "tokens", "limit": 1000}], {})
 
 
 def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_are_read_back(owned_engine: Engine) -> None:
@@ -1524,7 +1540,7 @@ def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_a
     upstream = _Upstream()
     prompt = [{"role": "user", "content": "hello"}]
     with management(owned_engine, owner) as admin:
-        key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": [{"window": "5h", "tokens": 8}], "allowed_model_ids": [chat_id]}).json()["data"]
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": [{"window": "5h", "limit": 8}], "allowed_model_ids": [chat_id]}).json()["data"]
     authorization = {"authorization": f"Bearer {key['key']}"}
 
     # Each call uses 5 tokens: the second crosses the quota of 8 and the third is refused.
@@ -1546,6 +1562,63 @@ def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_a
         assert [(quota["window"], quota["used"]) for quota in admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]] == [("5h", 10)]
 
 
+def test_a_budget_is_spent_by_what_the_calls_cost_and_every_process_reads_the_same_spend(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat_id = register_model(db, owner, "VLLM", "qwen-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        free_id = register_model(db, owner, "VLLM", "free-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    upstream = _Upstream()
+    prompt = [{"role": "user", "content": "hello"}]
+    # A budget for the day, read back from the daily sums, and one for five hours, read back from the logs.
+    budgets = [{"window": "5h", "unit": "usd", "limit": 0.01}, {"window": "day", "unit": "tokens", "limit": 1000}, {"window": "day", "unit": "usd", "limit": 0.01}]
+
+    with management(owned_engine, owner) as admin:
+        # Three prompt tokens at $0.001 and two completion tokens at $0.002: $0.007 a call. The other model has no price.
+        admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"input_cost_per_token": "0.001", "output_cost_per_token": "0.002"})
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "budgeted", "quotas": budgets, "allowed_model_ids": [chat_id, free_id]}).json()["data"]
+        assert [(quota["window"], quota["unit"], quota["limit"], quota["used"]) for quota in key["quotas"]] == [("5h", "usd", 0.01, 0.0), ("day", "tokens", 1000, 0), ("day", "usd", 0.01, 0.0)]
+    with Session(owned_engine) as reader:
+        stored = reader.get(GatewayKey, key["id"])
+        assert stored is not None and stored.quotas == budgets
+    authorization = {"authorization": f"Bearer {key['key']}"}
+
+    def standing(client: Any) -> list[tuple[str, str, Any, Any]]:
+        return [(quota["window"], quota["unit"], quota["used"], quota["remaining"]) for quota in client.get("/v1/usage", headers=authorization).json()["quotas"]]
+
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        caller = sdk(gateway, key["key"])
+        # A call of the model nobody priced uses tokens and costs nothing.
+        caller.chat.completions.create(model="free-upstream", messages=prompt)
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert standing(gateway) == [("5h", "usd", 0.007, 0.003), ("day", "tokens", 10, 990), ("day", "usd", 0.007, 0.003)]
+        # $0.007 of $0.01: this call crosses both budgets and completes, the next one is refused.
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        with pytest.raises(openai.RateLimitError) as spent:
+            caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert (spent.value.code, spent.value.type) == ("insufficient_quota", "usage_limit_reached")
+        assert "its quota of $0.01 every 5 hours" in spent.value.message
+        assert len(upstream.requests) == 3
+
+    # A new process has the daily sums and the logs to go by: both budgets are still spent.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as restarted:
+        with pytest.raises(openai.RateLimitError):
+            sdk(restarted, key["key"]).chat.completions.create(model="free-upstream", messages=prompt)
+        assert standing(restarted) == [("5h", "usd", 0.014, 0.0), ("day", "tokens", 15, 985), ("day", "usd", 0.014, 0.0)]
+    assert len(upstream.requests) == 3
+
+    with management(owned_engine, owner) as admin:
+        shown = admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]
+        assert [(quota["window"], quota["unit"], quota["used"], quota["remaining"]) for quota in shown] == [("5h", "usd", 0.014, 0.0), ("day", "tokens", 15, 985), ("day", "usd", 0.014, 0.0)]
+        # Taking the day's budget away leaves its token quota, and the five-hour window stays open for the budget it still has.
+        fewer = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"quotas": budgets[:2]}).json()["data"]
+        assert [(quota["window"], quota["unit"]) for quota in fewer["quotas"]] == [("5h", "usd"), ("day", "tokens")]
+    with Session(owned_engine) as reader:
+        stored = reader.get(GatewayKey, key["id"])
+        assert stored is not None and stored.quotas == budgets[:2] and list(stored.quota_windows) == ["5h"]
+
+
 def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:
@@ -1561,14 +1634,14 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
         scope = {"allowed_model_ids": [chat_id]}
         rate_key = admin.post(f"{_PREFIX}/keys", json={"name": "rate-limited", "rpm_limit": 2, **scope}).json()["data"]
         token_key = admin.post(f"{_PREFIX}/keys", json={"name": "token-limited", "tpm_limit": 4, **scope}).json()["data"]
-        quota_key = admin.post(f"{_PREFIX}/keys", json={"name": "quota-limited", "quotas": [{"window": "day", "tokens": 8}], **scope}).json()["data"]
+        quota_key = admin.post(f"{_PREFIX}/keys", json={"name": "quota-limited", "quotas": [{"window": "day", "limit": 8}], **scope}).json()["data"]
         tomorrow = (datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         assert (rate_key["rpm_limit"], token_key["tpm_limit"], rate_key["quotas"]) == (2, 4, [])
-        assert quota_key["quotas"] == [{"window": "day", "tokens": 8, "used": 0, "remaining": 8, "resets_at": tomorrow}]
+        assert quota_key["quotas"] == [{"window": "day", "unit": "tokens", "limit": 8, "used": 0, "remaining": 8, "resets_at": tomorrow}]
         assert admin.post(f"{_PREFIX}/keys", json={"name": "half-quota", "quotas": [{"window": "day"}]}).status_code == 422
     with Session(owned_engine) as reader:
         stored = reader.get(GatewayKey, quota_key["id"])
-        assert stored is not None and (stored.quotas, stored.quota_windows, stored.rpm_limit) == ([{"window": "day", "tokens": 8}], {}, None)
+        assert stored is not None and (stored.quotas, stored.quota_windows, stored.rpm_limit) == ([{"window": "day", "unit": "tokens", "limit": 8}], {}, None)
 
     # Each call uses 5 tokens. A fixed clock keeps every call inside one minute of today.
     fixed = datetime.now(UTC).replace(second=5, microsecond=0)
@@ -1611,8 +1684,8 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
         assert [(quota["used"], quota["remaining"]) for quota in by_name["quota-limited"]["quotas"]] == [(10, 0)]
         assert by_name["rate-limited"]["quotas"] == []
         # Raising the quota takes effect on the next request; clearing a limit uses explicit nulls.
-        raised = admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"quotas": [{"window": "day", "tokens": 100}]}).json()["data"]
-        assert [(quota["tokens"], quota["used"]) for quota in raised["quotas"]] == [(100, 10)]
+        raised = admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"quotas": [{"window": "day", "limit": 100}]}).json()["data"]
+        assert [(quota["limit"], quota["used"]) for quota in raised["quotas"]] == [(100, 10)]
         assert admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"quotas": [{"window": "day"}]}).status_code == 422
         cleared = admin.patch(f"{_PREFIX}/keys/{rate_key['id']}", json={"rpm_limit": None}).json()["data"]
         assert cleared["rpm_limit"] is None
