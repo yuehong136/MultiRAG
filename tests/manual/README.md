@@ -28,6 +28,8 @@ PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_clients.py --out
 `--scenario search` 走 Claude Code 的联网搜索：脚本里的模型先经 ToolSearch 取出 WebSearch 再调用它，Claude Code 随即发出带
 `web_search` 服务端工具的请求，由网关代为执行搜索。搜索服务是脚本里的替身，它的结果里有一个代号，最终回答里出现这个代号才算通过；
 加 `--live`（需要 `MODEL_GATEWAY_LIVE_*`）换成真实模型，由模型自己决定去搜。
+Codex 的搜索是 Responses API 的托管工具，由上游执行：`--live --scenario search --client codex` 问一个要上网才知道的问题，
+以调用记录里记到的搜索次数判断上游确实搜了（通义要用 qwen3.5 系列的模型）。
 
 `--scenario full` 和 `--scenario toolong` 是对话过长的两种情形：前者让脚本里的模型报告上下文快满了，看客户端是否提前压缩；
 后者让上游在第一个工具结果之后以「输入过长」拒绝，看客户端能否压缩后答完。实测的客户端行为记在 `docs/model-gateway/README.md` 第 4 节。
