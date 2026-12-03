@@ -267,6 +267,22 @@ def window_opened(stored: Any, window: str, span: timedelta, now: datetime) -> d
     return start if start is not None and start.tzinfo is not None and start <= now < start + span else None
 
 
+# No call lasts as long as this; it bounds how far back a call that ended in a window may have started.
+_LONGEST_CALL = timedelta(hours=6)
+
+
+def ended_since(since: datetime) -> tuple[Any, Any]:
+    """What picks the request logs of the calls that ended at or after ``since``.
+
+    This is how a rolling window is read back from the logs. Tokens are counted
+    when a call ends, and the call that opens a window arrived a moment before
+    the window did: read by when calls started, it would be left out of the
+    window it opened.
+    """
+    ended = GatewayRequestLog.started_at + func.make_interval(0, 0, 0, 0, 0, 0, GatewayRequestLog.duration_ms / 1000.0)
+    return GatewayRequestLog.started_at >= since - _LONGEST_CALL, ended >= since
+
+
 def bearer_token(authorization: str | None) -> str | None:
     if not authorization:
         return None
@@ -436,14 +452,14 @@ class SqlGatewayStore:
         """Tokens the key has used since ``since``.
 
         Calendar periods start at a UTC midnight, where the daily sums answer
-        without reading the logs; any other instant, such as the start of a
-        rolling window, falls back to the logs.
+        without reading the logs. Any other instant is the start of a rolling
+        window, which is read from the logs: the calls that ended in it.
         """
         since = since.astimezone(UTC)
         if since.timetz() == time(0, tzinfo=UTC):
             query: Any = select(func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:
-            query = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, GatewayRequestLog.started_at >= since)
+            query = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(since))
         async with self._sessions() as db:
             used = await db.scalar(query)
         return int(used or 0)

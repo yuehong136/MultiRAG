@@ -559,6 +559,9 @@ class Relay:
             self._router.succeeded(resolved.model_id)
             if conversation is not None:
                 await self._affinity.remember(conversation, resolved.model_id)
+            # A turn with web searches asks its deployment several times. Its earlier answers are not deployments
+            # the request moved on from, which is what the attempts tell: the failures stay, and the last answer.
+            entry.attempts[:] = [attempt for attempt in entry.attempts if attempt.status_code >= 400]
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
             return _Opened(response, caller_asked_for_usage, translating, dialect)
         # Only deployments at their limit were left.

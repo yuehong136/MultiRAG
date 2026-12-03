@@ -1514,6 +1514,38 @@ def test_a_five_hour_quota_opens_with_the_first_call_and_every_process_agrees_on
         assert stored is not None and (stored.quotas, stored.quota_windows) == ([{"window": "week", "tokens": 1000}], {})
 
 
+def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_are_read_back(owned_engine: Engine) -> None:
+    """With the real clock, as in service: a call arrives a moment before the window it opens."""
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat_id = register_model(db, owner, "VLLM", "qwen-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    upstream = _Upstream()
+    prompt = [{"role": "user", "content": "hello"}]
+    with management(owned_engine, owner) as admin:
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": [{"window": "5h", "tokens": 8}], "allowed_model_ids": [chat_id]}).json()["data"]
+    authorization = {"authorization": f"Bearer {key['key']}"}
+
+    # Each call uses 5 tokens: the second crosses the quota of 8 and the third is refused.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        caller = sdk(gateway, key["key"])
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert [(quota["window"], quota["used"]) for quota in gateway.get("/v1/usage", headers=authorization).json()["quotas"]] == [("5h", 5)]
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        with pytest.raises(openai.RateLimitError):
+            caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+
+    # A new process has only the logs to go by, and finds both calls in the window: it is still spent.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as restarted:
+        with pytest.raises(openai.RateLimitError):
+            sdk(restarted, key["key"]).chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert [(quota["used"], quota["remaining"]) for quota in restarted.get("/v1/usage", headers=authorization).json()["quotas"]] == [(10, 0)]
+    assert len(upstream.requests) == 2
+    with management(owned_engine, owner) as admin:
+        assert [(quota["window"], quota["used"]) for quota in admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]] == [("5h", 10)]
+
+
 def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:

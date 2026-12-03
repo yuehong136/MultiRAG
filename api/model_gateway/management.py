@@ -34,7 +34,7 @@ from api.model_gateway.schemas import (
     WebSearchSettings,
     WebSearchTrial,
 )
-from api.model_gateway.store import quotas_of, window_opened
+from api.model_gateway.store import ended_since, quotas_of, window_opened
 from common.app_config import ModelGatewayConfig, get_app_config
 
 USAGE_GROUPS = ("key", "model", "day", "end_user")
@@ -360,7 +360,7 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
             .group_by(GatewayDailyUsage.key_id)
         )
         used.update({(key_id, window): int(tokens) for key_id, tokens in (await db.execute(query)).all()})
-    # Rolling windows open with a call at any instant, so their use is read from the logs since each one's start.
+    # Rolling windows open with a call at any instant, so their use is read from the logs: the calls that ended in each.
     opened: dict[tuple[str, str], datetime] = {}
     for row in rows:
         for quota in held[row.id]:
@@ -368,7 +368,7 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
             if start is not None:
                 opened[(row.id, quota.window)] = start
     for (key_id, window), start in opened.items():
-        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, GatewayRequestLog.started_at >= start)
+        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(start))
         used[(key_id, window)] = int(await db.scalar(since_start) or 0)
     usage: dict[str, list[dict[str, Any]]] = {}
     for key_id, quotas in held.items():

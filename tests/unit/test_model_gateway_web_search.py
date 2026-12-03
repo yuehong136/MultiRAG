@@ -257,6 +257,8 @@ def test_a_search_the_model_asks_for_is_run_here_and_the_caller_gets_one_message
     record = gateway.only_record()
     assert (record.status_code, record.stream, record.usage.prompt_tokens, record.usage.completion_tokens, record.usage.cache_read_tokens) == (200, True, 280, 32, 90)
     assert record.usage.details == {"web_search_requests": 1} and record.first_token_ms is not None
+    # Two answers of the one deployment are not a deployment tried and another one answering.
+    assert [attempt.status_code for attempt in record.attempts] == [200]
 
 
 def test_a_caller_that_does_not_stream_gets_the_same_message_whole():
