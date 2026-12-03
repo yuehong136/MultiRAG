@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.model_gateway import errors
+from api.model_gateway.affinity import Affinity
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget
 from api.model_gateway.limits import Limits, MemoryLimiter, Quota
@@ -790,6 +791,132 @@ def test_a_deployment_one_process_rested_is_skipped_by_another():
     # The second process never met the failing deployment.
     assert _hosts(second) == ["backup.test"]
     assert [len(record.attempts) for record in second.store.records] == [1]
+
+
+# --- a conversation stays with the deployment that answered it ---------------
+
+_SESSION = {**AUTH, "session-id": "0193f2aa-session-one"}
+
+
+def _balanced(answers: dict[str, object] | None = None, **settings) -> Gateway:
+    """``chat-default`` on two deployments of equal standing: chance decides between them, or the conversation."""
+    gateway = _pooled(answers or {"primary.test": _completion, "backup.test": _completion}, **settings)
+    gateway.store.models["chat-default"] = [_deployment(CHAT_ID, "primary.test"), _deployment(BACKUP_ID, "backup.test")]
+    return gateway
+
+
+def _calls(gateway: Gateway, count: int, headers: dict[str, str] = AUTH, **body) -> list[str]:
+    """The hosts ``count`` calls of one process reached, in order."""
+    with TestClient(gateway.app) as client:
+        for _ in range(count):
+            assert client.post(CHAT, headers=headers, json={"model": "chat-default", "messages": [], **body}).status_code == 200
+    return _hosts(gateway)
+
+
+def test_single_requests_are_spread_over_the_deployments():
+    assert set(_calls(_balanced(), 40)) == {"primary.test", "backup.test"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        # The client's own session.
+        (_SESSION, {}),
+        ({**AUTH, "x-claude-code-session-id": "5f0c7c1e-claude"}, {}),
+        # OpenAI's name for requests that share a prefix.
+        (AUTH, {"prompt_cache_key": "thread-42"}),
+        # Neither: a request that continues a conversation is known by how the conversation began.
+        (AUTH, {"messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}, {"role": "user", "content": "more"}]}),
+    ],
+)
+def test_a_conversation_stays_with_the_deployment_that_answered_it(headers: dict[str, str], body: dict):
+    hosts = _calls(_balanced(), 20, headers, **body)
+
+    assert len(set(hosts)) == 1
+
+
+def test_conversations_are_told_apart():
+    gateway = _balanced()
+    with TestClient(gateway.app) as client:
+        for index in range(40):
+            for _ in range(2):
+                client.post(CHAT, headers={**AUTH, "session-id": f"session-{index}"}, json={"model": "chat-default", "messages": []})
+    hosts = _hosts(gateway)
+
+    # Each conversation kept its deployment, and between them they used both.
+    assert all(hosts[index] == hosts[index + 1] for index in range(0, 80, 2))
+    assert set(hosts) == {"primary.test", "backup.test"}
+
+
+def test_a_conversation_whose_deployment_fails_moves_and_stays_where_it_was_answered():
+    answers: dict[str, object] = {"primary.test": _completion, "backup.test": _completion}
+    gateway = _balanced(answers, cooldown_time_seconds=0)
+    with TestClient(gateway.app) as client:
+        call = lambda: client.post(CHAT, headers=_SESSION, json={"model": "chat-default", "messages": []})
+        assert call().status_code == 200
+        first = _hosts(gateway)[0]
+        other = "backup.test" if first == "primary.test" else "primary.test"
+        answers[first] = 503
+        assert call().status_code == 200
+        answers[first] = _completion
+        for _ in range(10):
+            assert call().status_code == 200
+
+    # It asked its own deployment first, was answered by the other, and did not go back.
+    assert _hosts(gateway) == [first, first, other] + [other] * 10
+
+
+def test_order_outranks_the_conversation():
+    answers: dict[str, object] = {"primary.test": 503, "backup.test": _completion}
+    gateway = _pooled(answers, cooldown_time_seconds=0)
+    with TestClient(gateway.app) as client:
+        call = lambda: client.post(CHAT, headers=_SESSION, json={"model": "chat-default", "messages": []})
+        assert call().status_code == 200
+        answers["primary.test"] = _completion
+        assert call().status_code == 200
+
+    # The fallback answered the first call; with the preferred tier healthy again, the conversation returns to it.
+    assert _hosts(gateway) == ["primary.test", "backup.test", "primary.test"]
+
+
+def test_affinity_can_be_switched_off():
+    assert set(_calls(_balanced(session_affinity_seconds=0), 40, _SESSION)) == {"primary.test", "backup.test"}
+
+
+class SharedConversations:
+    """Stands in for the Redis record two gateway processes read and write."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.kept.get(key)
+
+    async def put(self, key: str, model_id: str, seconds: float) -> None:
+        self.kept[key] = model_id
+
+
+def test_another_process_finds_the_deployment_a_conversation_stays_with():
+    board = SharedConversations()
+
+    def process() -> Gateway:
+        gateway = _balanced()
+        original = gateway.app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def with_board(app):
+            async with original(app):
+                app.state.relay._affinity = Affinity(seconds=3600, shared=board)
+                yield
+
+        gateway.app.router.lifespan_context = with_board
+        return gateway
+
+    first = _calls(process(), 1, _SESSION)[0]
+    assert len(board.kept) == 1
+
+    for _ in range(8):
+        assert _calls(process(), 1, _SESSION) == [first]
 
 
 # --- /v1/messages: Anthropic's Messages API over the same chat models ---------

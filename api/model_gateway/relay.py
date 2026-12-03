@@ -27,6 +27,7 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
 from api.model_gateway import anthropic, anthropic_stream, clients, errors, rerank
+from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
@@ -261,10 +262,21 @@ def _attempt(resolved: ResolvedModel, status_code: int, error_code: str | None, 
 
 
 class Relay:
-    def __init__(self, client: httpx.AsyncClient, store: GatewayStore, settings: ModelGatewayConfig, limiter: Limiter, router: Router | None = None, cooldowns: RedisCooldowns | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        store: GatewayStore,
+        settings: ModelGatewayConfig,
+        limiter: Limiter,
+        router: Router | None = None,
+        cooldowns: RedisCooldowns | None = None,
+        affinity: Affinity | None = None,
+    ) -> None:
         self._router = router or Router(cooldown_seconds=settings.cooldown_time_seconds)
         # Cooldowns seen by other data plane processes; ``None`` keeps them to this one.
         self._cooldowns = cooldowns
+        # Which deployment each conversation stays with, for the sake of the upstream's prompt cache.
+        self._affinity = affinity or Affinity(seconds=settings.session_affinity_seconds)
         self._client = client
         self._store = store
         self._settings = settings
@@ -398,7 +410,13 @@ class Relay:
         if self._cooldowns is not None and len(deployments) > 1:
             for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
                 self._router.rest(model_id)
-        plan = self._router.plan(deployments)
+        # Only a name with a choice of deployments has a conversation to keep in one place.
+        conversation = (
+            conversation_key(tenant_id=entry.tenant_id, key_id=entry.key_id, model=entry.model or "", session_id=entry.session_id, payload=payload)
+            if len(deployments) > 1 and self._affinity.enabled
+            else None
+        )
+        plan = self._router.plan(deployments, preferred=await self._affinity.preferred(conversation) if conversation is not None else None)
         deadline = started + self._settings.total_timeout_seconds
         calls_left = 1 + self._settings.num_retries
         refusal: GatewayError | None = None
@@ -469,6 +487,8 @@ class Relay:
                     continue
                 return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translating, dialect)
             self._router.succeeded(resolved.model_id)
+            if conversation is not None:
+                await self._affinity.remember(conversation, resolved.model_id)
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
             # The Messages format reports usage in its last events, so the usage chunk is always needed.
             return await self._deliver(response, caller_asked_for_usage or translating is not None, entry, started, deadline, translating, dialect)

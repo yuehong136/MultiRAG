@@ -276,3 +276,32 @@ class RedisCooldowns:
         except _UNAVAILABLE:
             return set()
         return {model_id for model_id, value in zip(model_ids, values, strict=True) if value is not None}
+
+
+class RedisAffinity:
+    """Tells every data plane process which deployment a conversation stays with (``affinity.SharedAffinity``).
+
+    Losing it costs a cold prompt cache at worst, so a Redis that does not
+    answer is passed over without a word to the caller.
+    """
+
+    def __init__(self, client: RedisClient, *, prefix: str = KEY_PREFIX) -> None:
+        self._client = client
+        self._prefix = f"{prefix}:affinity"
+
+    async def get(self, key: str) -> str | None:
+        try:
+            value = await self._client.get(f"{self._prefix}:{key}")
+        except _UNAVAILABLE:
+            return None
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "replace")
+        return value if isinstance(value, str) and value else None
+
+    async def put(self, key: str, model_id: str, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        try:
+            await self._client.set(f"{self._prefix}:{key}", model_id, ex=max(math.ceil(seconds), 1))
+        except _UNAVAILABLE:
+            logger.debug("model gateway: could not share a conversation's deployment", exc_info=True)

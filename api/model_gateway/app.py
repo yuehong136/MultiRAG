@@ -19,12 +19,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.model_gateway import anthropic, clients, codex, errors
+from api.model_gateway.affinity import Affinity
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
 from api.model_gateway.price_refresh import refresher_of
-from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
+from api.model_gateway.redis_state import RedisAffinity, RedisCooldowns, RedisLimiter, shared_redis
 from api.model_gateway.relay import REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
 from api.model_gateway.retention import LogCleaner, LogPruner
 from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
@@ -102,7 +103,8 @@ def create_app(
         )
         limits = httpx.Limits(max_connections=_MAX_UPSTREAM_CONNECTIONS, max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS)
         async with httpx.AsyncClient(transport=transport, timeout=timeout, limits=limits, follow_redirects=False) as client:
-            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns)
+            affinity = Affinity(seconds=settings.session_affinity_seconds, shared=RedisAffinity(redis) if redis is not None else None)
+            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns, affinity=affinity)
             app.state.relay = relay
             app.state.codex_releases = CodexReleases(client, settings.codex_release_files_url)
             cleanup: asyncio.Task[None] | None = None

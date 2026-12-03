@@ -76,6 +76,11 @@ def _should_retry_same(status_code: int) -> bool:
     return status_code in (408, 409, 429) or status_code >= 500
 
 
+def _tier(deployment: Deployment) -> float:
+    """Where a deployment stands in the order of trying; one without an order comes after all that have one."""
+    return float(deployment.order) if deployment.order is not None else float("inf")
+
+
 @dataclass(slots=True)
 class _Minute:
     minute: int = -1
@@ -102,13 +107,28 @@ class Router:
         self._unhealthy: frozenset[str] = frozenset()
         self._last_success: dict[str, float] = {}
 
-    def plan(self, deployments: Sequence[D]) -> list[D]:
-        """Every deployment once, in the order a request should try them."""
+    def plan(self, deployments: Sequence[D], *, preferred: str | None = None) -> list[D]:
+        """Every deployment once, in the order a request should try them.
+
+        ``preferred`` is the deployment that last answered the conversation
+        this request belongs to (see ``affinity``). It leads when it would
+        have been a candidate for the first pick anyway: healthy, and of the
+        lowest order among the healthy ones. So it replaces the weighted draw
+        within a tier and nothing else; a conversation left on a fallback
+        returns to the preferred tier once that tier is healthy again.
+        """
         if len(deployments) < 2:
             return list(deployments)
         resting = [item for item in deployments if self.cooling(item.model_id) or item.model_id in self._unhealthy]
         healthy = [item for item in deployments if item not in resting]
-        return self._ordered(healthy) + self._ordered(resting)
+        ordered = self._ordered(healthy)
+        if preferred is not None and ordered:
+            first = _tier(ordered[0])
+            kept = next((item for item in ordered if item.model_id == preferred and _tier(item) == first), None)
+            if kept is not None:
+                ordered.remove(kept)
+                ordered.insert(0, kept)
+        return ordered + self._ordered(resting)
 
     def set_unhealthy(self, model_ids: Iterable[str]) -> None:
         """Replace the set of deployments a health check found failing; they are tried last."""
@@ -171,7 +191,7 @@ class Router:
     def _ordered(self, deployments: Sequence[D]) -> list[D]:
         tiers: dict[float, list[D]] = {}
         for item in deployments:
-            tiers.setdefault(item.order if item.order is not None else float("inf"), []).append(item)
+            tiers.setdefault(_tier(item), []).append(item)
         plan: list[D] = []
         for order in sorted(tiers):
             plan.extend(self._shuffled(tiers[order]))

@@ -21,7 +21,7 @@ uv run python -m api.model_gateway.server
 使用自定义配置文件时，主 API 和数据面进程均需启用 `model_gateway.enabled`。配置段是 `model_gateway`
 （`common/app_config.py` 的 `ModelGatewayConfig`）：监听地址默认 `127.0.0.1:9390`，
 `public_base_url` 是调用方使用的地址（显示在管理页面上，留空时由监听地址推导），
-另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数和冷却时间（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5，见第 4 节）
+另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数、冷却时间和会话粘性（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5、`session_affinity_seconds` 默认 3600，见第 4 节）
 和调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）。
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
 `health_check_interval_seconds` 开启后台健康检查，见第 4 节；`price_map_refresh_hours` 和 `price_map_url` 控制价格表的定时拉取，见第 6 节。
@@ -562,6 +562,15 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   名字只有一个部署时，429 和失败率都不触发冷却，除非一分钟内 1000 次以上调用全部失败。
 - **部署自己的限额**：达到模型级限额（第 7 节）的部署直接跳过，不调用上游，也不占重试次数；
   所有部署都在限额上时返回 429。Key 的限额在选部署之前检查一次。
+- **会话粘性**（`api/model_gateway/affinity.py`）：上游的提示缓存建在应答过这段对话的那个部署上，换一个部署就是冷启动。
+  所以同一个会话的请求优先交给上次应答它的部署，在最后一次应答之后记 `session_affinity_seconds` 秒（默认 3600，设 0 关闭）。
+  会话按下面的顺序识别，取请求里有的第一个：客户端自己的会话标识（Claude Code、Codex 的请求头，同调用记录的 `session_id`）；
+  请求体里的 `prompt_cache_key`（OpenAI 给「共享前缀的请求」起的名字，Codex 每个会话一个）；都没有时，对已经有来有回的对话，
+  按它的开头（指令加第一轮）识别，这是 OpenRouter 让一段对话留在同一个提供方的做法。只有一条消息、又没有会话标识的请求
+  不属于任何会话，所以单次请求的流量仍按权重分配。粘性只代替同一级里的那次随机选择：部署在冷却、被健康检查判为异常，
+  或者有更靠前的一级可用时，照常规则走，对话留在后备部署上时，前一级恢复后会回去。部署失败换到别处应答后，会话就留在新的部署上。
+  会话到部署的对应关系在进程内存里（最多十万个），`state_store: redis` 时同时写进 Redis，其他数据面进程读得到；
+  Redis 不可用只是让别的进程不知道，不影响请求。
 
 与 LiteLLM 不同的三处：一次请求不会两次调用同一个部署，所以只有一个部署的名字不重试（LiteLLM 会对同一个部署
 重试，而调用方的 SDK 通常也重试，叠加起来放大上游压力）；所有部署都在冷却时照常依次尝试，而不是直接拒绝请求
@@ -889,8 +898,13 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - 其余厂商和自部署引擎的 Messages 接口、其余托管厂商的 Responses 接口：要对它们的真实服务核对后再开放，手头只有通义的 Key。
 - 管理页面的接入指引、模型名映射和调用记录里的客户端、会话见第 8 节。一条命令的安装器没有做；
   CC Switch 的导入链接没有在装了 CC Switch 的机器上点过，只核对了它的协议文档。
-- 多部署没有会话粘性，上游的前缀缓存会因此失效；调用记录已经记下会话，可以作为粘性的键。
-  2026-12-02 的真实运行里两条路径上游报告的缓存命中都是 0，原因没有查。
+- 提示缓存的实测（2026-12-03，通义 `qwen3.5-flash`）：Claude Code 同一会话的第二个请求经通义的 Messages 接口命中了全部
+  一万四千多个前缀 token，调用记录里的缓存读写数字与上游一致；此前记的「命中都是 0」是因为那几次每个会话只有一个请求。
+  通义对这个模型只做显式缓存：带 `cache_control` 的 Messages 和 chat completions 请求命中，不带标记的不缓存，
+  Responses 接口不缓存，所以 Codex 走通义时没有缓存可用，这是上游的行为。还开着的三处：
+  转换路径（Messages 转 chat completions）会丢掉 `cache_control`，对认这个标记的 OpenAI 协议上游（通义的 chat completions 实测认）就没有缓存；
+  Responses 的 `previous_response_id` 指向的应答只存在于生成它的那个账号上，现在的粘性不按应答 ID 找部署；
+  转给 OpenAI 的请求没有替调用方补 `prompt_cache_key`。
 - Responses 到 chat completion 的桥没有做，Codex 只能用提供 Responses 的上游。
 - 转换路径上通义的思考开关是 `enable_thinking`，适配器发的是 `reasoning_effort`；通义走了自己的 Messages 接口后只影响登记了私有代理地址的情况。
 - Codex 的目录依赖数据面能读到 `openai/codex` 的发布文件；访问不了 GitHub 的部署要给 `codex_release_files_url` 配镜像或本机目录。

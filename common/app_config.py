@@ -959,6 +959,9 @@ class ModelGatewayConfig(_Section):
     num_retries: int = Field(default=2, ge=0, le=10)
     # 部署失败后暂停接收流量的秒数（LiteLLM 的 cooldown_time）；0 表示不冷却
     cooldown_time_seconds: float = Field(default=5.0, ge=0)
+    # 一个名字有多个部署时，同一个会话的请求优先交给上次应答它的那个部署，上游的提示缓存才接得上；
+    # 这是会话在最后一次应答之后被记住的秒数（3600 覆盖各家最长的缓存有效期），0 表示关闭
+    session_affinity_seconds: float = Field(default=3600.0, ge=0)
     # 启动时预先加载 /v1/messages（Anthropic 协议）用的 LiteLLM 转换器；关掉后第一次调用会多等几秒
     messages_api_warm_up: bool = True
     # 每隔多少小时从 price_map_url 拉取一次 LiteLLM 价格表；0 表示不拉取，只用随 litellm 依赖安装的那份。
