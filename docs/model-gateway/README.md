@@ -371,7 +371,8 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   适配器给每个响应带上 `stop_details`（平时为 null）；上游消息带 `refusal` 字段时，拒答文字作为 text 块返回，
   `stop_reason` 是 `refusal`，`stop_details` 里有 `type: refusal` 和这段文字。流式路径不处理 `refusal` 字段。
 - **请求清理**：`messages` 里的 `system` 条目并入 `system`（Claude Code 对不认识的模型名会这样发）；`stop_sequences` 转成 `stop`，
-  只保留前四个字符串（OpenAI 协议的上限）；`metadata.user_id` 记为调用记录的终端用户；纯文本 `document` 转成文本，
+  只保留前四个字符串（OpenAI 协议的上限）；`metadata.user_id` 记为调用记录的终端用户（Claude Code 发的是一段 JSON，
+  里面有安装标识、账号和每次运行都变的会话号：取账号，没有账号时取安装标识，否则每次运行都会成为一个新的终端用户）；纯文本 `document` 转成文本，
   PDF 转成 chat completions 的 `file` 部件；OpenAI 协议上游不认识的字段（`top_k`、`thinking`、`output_config`、`context_management`、
   `service_tier` 等）、工具上的 `eager_input_streaming` 和只能在 Anthropic 侧执行的托管工具（bash、web search 等）不发给上游。
   Claude Code 放在 `system` 第一块的归因信息（`x-anthropic-billing-header: …`）只对 Anthropic 的计费有用，不转发。

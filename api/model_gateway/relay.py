@@ -214,6 +214,27 @@ def _reword(body: dict[str, Any], rewordings: frozenset[str] | set[str], *, open
         body["reasoning_effort"] = "none"
 
 
+def _end_user_of(user_id: str) -> str:
+    """Who a Messages call is made for, from its ``metadata.user_id``.
+
+    Claude Code packs its installation, the account and the session into one JSON string. The session
+    changes with every run, so taken whole it would make each run a user of its own: the account names
+    the user, or the installation when there is no account, as there is none behind a gateway.
+    """
+    if not user_id.lstrip().startswith("{"):
+        return user_id
+    try:
+        packed = json.loads(user_id)
+    except ValueError:
+        return user_id
+    if isinstance(packed, dict):
+        for name in ("account_uuid", "device_id"):
+            value = packed.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return user_id
+
+
 def _key_subject(caller: Caller) -> Subject | None:
     if caller.limits or caller.quota is not None:
         return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quota=caller.quota)
@@ -315,7 +336,7 @@ class Relay:
                 user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
                 if entry.end_user is None and isinstance(user_id, str) and user_id:
                     # Anthropic names the end user in ``metadata.user_id``.
-                    entry.end_user = user_id[:_MAX_END_USER_LENGTH]
+                    entry.end_user = _end_user_of(user_id)[:_MAX_END_USER_LENGTH]
             return await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
         except GatewayError as error:
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code

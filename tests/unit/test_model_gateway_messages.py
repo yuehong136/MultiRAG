@@ -261,6 +261,26 @@ def test_a_complete_answer_uses_anthropics_ids_names_and_block_shapes():
     assert gateway.only_record().end_user == "u1"
 
 
+@pytest.mark.parametrize(
+    ("user_id", "expected"),
+    [
+        # Claude Code behind a gateway has no account: its installation is the user, whatever the session.
+        (json.dumps({"device_id": "ab" * 32, "account_uuid": "", "session_id": "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"}), "ab" * 32),
+        (json.dumps({"device_id": "ab" * 32, "account_uuid": "0c6f2f0e-acct", "session_id": "fa2dc8e7"}), "0c6f2f0e-acct"),
+        # Anything else is the caller's own name for the user and is kept as it is.
+        ('{"team": "search"}', '{"team": "search"}'),
+        ("{not json", "{not json"),
+        ("u1", "u1"),
+    ],
+)
+def test_the_end_user_of_a_claude_code_call_is_its_account_or_installation_not_its_session(user_id: str, expected: str):
+    gateway = Gateway(_completion)
+
+    gateway.call("POST", MESSAGES, headers=ANTHROPIC, json={**_HELLO, "metadata": {"user_id": user_id}})
+
+    assert gateway.only_record().end_user == expected
+
+
 def test_a_refusal_in_the_upstream_message_is_reported_as_a_refusal():
     def answer(request: httpx.Request) -> httpx.Response:
         message = {"role": "assistant", "content": None, "refusal": "I cannot help with that."}
