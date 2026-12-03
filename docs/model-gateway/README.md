@@ -775,6 +775,7 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 | `POST /api/v1/model-gateway/keys/{key_id}/rotate` | 轮换：换新密钥并只在本次响应返回；请求体可带 `grace_period_seconds`（0 到 30 天，默认 0），旧密钥在这段时间内仍可用 |
 | `GET /api/v1/model-gateway/overview` | 接入地址、数据面健康状态、计数，以及最近 1 / 7 / 30 天的请求、失败、token、首字时延中位数、时间序列（每个时间桶的请求数、失败数、`total_tokens`、`prompt_tokens`、`completion_tokens` 和 `spend`；`models` 按窗口内最忙的 5 个模型拆分请求数、token 和费用，其余合并在 `other` 下，键的顺序见 `series_models`；`latency` 是该桶内成功调用的耗时 P50、P95 和首字中位数，没有成功调用时为 `null`），`totals` 另有成功调用的 `duration_p50_ms` / `duration_p95_ms`（耗时分位只能从调用记录算，按日汇总表里没有，所以回看范围受调用记录保留期限制；失败的调用不计入，拒绝在几毫秒内返回会把慢的上游算快）、Top 模型与 Key（含 `spend`）、最近失败；`totals.spend` 是窗口内的美元费用 |
 | `GET /api/v1/model-gateway/logs` | 查询调用记录；`status_code` 按确切的状态码筛选，可与 `outcome` 同用；`client`、`session_id` 按客户端和会话筛选 |
+| `GET /api/v1/model-gateway/sessions` | 按客户端会话汇总调用记录，最近活动的在前：每个会话的客户端和版本、Key、首末次调用时间、调用和失败次数、各类 token（含缓存命中）、费用、调用耗时之和、应答过的模型。只统计带会话标识的调用；可按 `key_id`、`client`、时间范围筛选并分页。一个会话是一个客户端用一把 Key 的一次运行，窗口内有调用就算在窗口里，数字只含窗口内的调用 |
 | `GET /api/v1/model-gateway/usage` | 按 Key、模型、日期或 `end_user` 汇总用量 |
 
 Key 的范围在创建和修改时校验：模型 ID 必须是本租户登记的模型，连接 ID 必须是本租户的连接。

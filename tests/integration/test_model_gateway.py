@@ -879,6 +879,55 @@ def test_a_name_that_is_no_model_is_served_by_the_model_the_owners_rule_names(ow
         sdk(gateway, key["key"]).chat.completions.create(model="claude-opus-5-5", messages=hello)
 
 
+def test_the_calls_of_a_client_session_are_summed_up_for_the_owner(owned_engine: Engine) -> None:
+    """A coding agent names its session on every call; the owner sees each session as one row."""
+    owner, stranger = uuid.uuid4().hex, uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add_all([tenant(owner), tenant(stranger)])
+        register_model(db, owner, "VLLM", "qwen-max", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    with management(owned_engine, owner) as admin:
+        laptop = admin.post(f"{_PREFIX}/keys", json={"name": "laptop", "allow_all_models": True}).json()["data"]
+        runner = admin.post(f"{_PREFIX}/keys", json={"name": "ci", "allow_all_models": True}).json()["data"]
+    claude = {"user-agent": "claude-cli/2.1.335 (external, sdk-cli)", "x-claude-code-session-id": "session-a"}
+    codex = {"user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64)", "session-id": "session-b"}
+
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway:
+
+        def call(key: dict[str, Any], model: str = "qwen-max", **headers: str) -> int:
+            body = {"model": model, "messages": [{"role": "user", "content": "hello"}]}
+            return gateway.post("/v1/chat/completions", headers={"authorization": f"Bearer {key['key']}", **headers}, json=body).status_code
+
+        assert [call(laptop, **claude) for _ in range(3)] == [200, 200, 200]
+        # A call that fails is part of its session too.
+        assert call(laptop, "no-such-model", **claude) == 404
+        # A call that names no session belongs to none.
+        assert call(laptop) == 200
+        assert [call(runner, **codex) for _ in range(2)] == [200, 200]
+
+    with management(owned_engine, owner) as admin:
+        page = admin.get(f"{_PREFIX}/sessions").json()["data"]
+        assert (page["total"], page["page"], [item["session_id"] for item in page["items"]]) == (2, 1, ["session-b", "session-a"])
+        newest, older = page["items"]
+        assert (newest["client"], newest["client_version"], newest["key_id"], newest["key_name"], newest["requests"], newest["errors"]) == ("Codex", "0.172.0", runner["id"], "ci", 2, 0)
+        assert (older["client"], older["client_version"], older["key_name"], older["requests"], older["errors"], older["models"]) == ("Claude Code", "2.1.335", "laptop", 4, 1, ["qwen-max"])
+        # Three answered calls of 3 + 2 tokens each; the refused one has no usage and adds nothing.
+        assert (older["prompt_tokens"], older["completion_tokens"], older["total_tokens"], older["cache_read_input_tokens"]) == (9, 6, 15, 0)
+        assert older["started_at"] <= older["last_at"] <= newest["last_at"] and older["duration_ms"] >= 0
+        by_session = {row.session_id for row in logs(owned_engine) if row.tenant_id == owner}
+        assert by_session == {"session-a", "session-b", None}
+
+        assert [item["session_id"] for item in admin.get(f"{_PREFIX}/sessions", params={"client": "Codex"}).json()["data"]["items"]] == ["session-b"]
+        assert [item["session_id"] for item in admin.get(f"{_PREFIX}/sessions", params={"key_id": laptop["id"]}).json()["data"]["items"]] == ["session-a"]
+        second = admin.get(f"{_PREFIX}/sessions", params={"page_size": 1, "page": 2}).json()["data"]
+        assert (second["total"], [item["session_id"] for item in second["items"]]) == (2, ["session-a"])
+        assert admin.get(f"{_PREFIX}/sessions", params={"end": "2020-01-01T00:00:00Z"}).json()["data"] == {"items": [], "total": 0, "page": 1, "page_size": 50}
+        # The session's own calls are one filter away.
+        assert admin.get(f"{_PREFIX}/logs", params={"session_id": "session-a"}).json()["data"]["total"] == 4
+    with management(owned_engine, stranger) as admin:
+        assert admin.get(f"{_PREFIX}/sessions").json()["data"]["total"] == 0
+
+
 def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:

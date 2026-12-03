@@ -38,7 +38,7 @@ def _sdk_token_principal():
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("GET", "/catalog"), ("PATCH", f"/catalog/models/{MODEL_ID}"), ("PATCH", "/settings"), ("GET", "/overview"), ("POST", "/keys"), ("GET", "/logs"), ("GET", "/usage")],
+    [("GET", "/catalog"), ("PATCH", f"/catalog/models/{MODEL_ID}"), ("PATCH", "/settings"), ("GET", "/overview"), ("POST", "/keys"), ("GET", "/logs"), ("GET", "/sessions"), ("GET", "/usage")],
 )
 def test_routes_do_not_exist_while_the_gateway_is_disabled(client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str) -> None:
     monkeypatch.setattr(_routes().get_app_config().model_gateway, "enabled", False)
@@ -267,6 +267,39 @@ def test_log_query_rejects_invalid_parameters(enabled, monkeypatch, params):
     monkeypatch.setattr(management, "query_logs", pytest.fail)
 
     assert enabled.get(f"{PREFIX}/logs", params=params).status_code == 422
+
+
+def test_session_query_passes_validated_filters_and_utc_bounds(enabled, monkeypatch):
+    seen = {}
+
+    async def query_sessions(db, tenant_id, **filters):
+        seen.update(tenant_id=tenant_id, **filters)
+        return {"items": [{"session_id": "s-1", "requests": 3}], "total": 1, "page": filters["page"], "page_size": filters["page_size"]}
+
+    monkeypatch.setattr(management, "query_sessions", query_sessions)
+
+    response = enabled.get(f"{PREFIX}/sessions", params={"page": 2, "page_size": 20, "key_id": "k" * 32, "client": "Claude Code", "start": "2026-12-01T00:00:00", "end": "2026-12-02T08:00:00+08:00"})
+
+    assert response.status_code == 200 and response.json()["data"]["items"] == [{"session_id": "s-1", "requests": 3}]
+    assert seen == {
+        "tenant_id": "user-unit",
+        "page": 2,
+        "page_size": 20,
+        "key_id": "k" * 32,
+        "client": "Claude Code",
+        "start": datetime(2026, 12, 1, tzinfo=UTC),
+        "end": datetime(2026, 12, 2, tzinfo=UTC),
+    }
+    # Without bounds every session the logs still hold is in reach.
+    enabled.get(f"{PREFIX}/sessions")
+    assert (seen["page"], seen["page_size"], seen["start"], seen["end"], seen["client"]) == (1, 50, None, None, None)
+
+
+@pytest.mark.parametrize("params", [{"page": 0}, {"page_size": 101}, {"key_id": "k" * 33}, {"client": "c" * 65}, {"start": "yesterday"}])
+def test_session_query_rejects_invalid_parameters(enabled, monkeypatch, params):
+    monkeypatch.setattr(management, "query_sessions", pytest.fail)
+
+    assert enabled.get(f"{PREFIX}/sessions", params=params).status_code == 422
 
 
 def test_usage_defaults_to_the_last_seven_days_grouped_by_key(enabled, monkeypatch):

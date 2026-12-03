@@ -196,6 +196,31 @@ async def query_logs(
     )
 
 
+@router.get("/sessions", summary="按客户端会话汇总调用记录，最近活动的在前")
+async def query_sessions(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    key_id: str | None = Query(None, max_length=32),
+    client: str | None = Query(None, max_length=64),
+    start: datetime | None = None,
+    end: datetime | None = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: Principal = Depends(require_manager),
+) -> dict[str, Any]:
+    return result(
+        await management.query_sessions(
+            db,
+            user.id,
+            page=page,
+            page_size=page_size,
+            key_id=key_id,
+            client=client,
+            start=_utc(start) if start else None,
+            end=_utc(end) if end else None,
+        )
+    )
+
+
 @router.get("/usage", summary="按 Key、模型、日期或 end_user 汇总用量")
 async def usage_summary(
     group_by: Literal["key", "model", "day", "end_user"] = "key",

@@ -781,6 +781,63 @@ async def query_logs(
     return {"items": [_log_view(row) for row in rows], "total": int(total or 0), "page": page, "page_size": page_size}
 
 
+async def query_sessions(
+    db: AsyncSession,
+    tenant_id: str,
+    *,
+    page: int,
+    page_size: int,
+    key_id: str | None = None,
+    client: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    """The sessions of coding agents: one row for each session a client named, the latest active first.
+
+    A session is in the window when one of its calls is, and its numbers
+    cover its calls in the window. Token sums count the calls whose usage is
+    known, as everywhere else. A session is one client's run with one key.
+    """
+    log = GatewayRequestLog
+    filters = [*_log_filters(tenant_id, key_id=key_id, model=None, end_user=None, outcome=None, start=start, end=end, client=client), log.session_id.is_not(None)]
+    last = func.max(log.started_at)
+    sessions = (
+        select(
+            log.session_id.label("session_id"),
+            log.key_id.label("key_id"),
+            func.max(log.key_name).label("key_name"),
+            func.max(log.client).label("client"),
+            func.max(log.client_version).label("client_version"),
+            func.min(log.started_at).label("started_at"),
+            last.label("last_at"),
+            func.count().label("requests"),
+            func.coalesce(func.sum(cast(case((_failed(), 1), else_=0), Integer)), 0).label("errors"),
+            func.coalesce(func.sum(log.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(log.completion_tokens), 0).label("completion_tokens"),
+            func.coalesce(func.sum(log.total_tokens), 0).label("total_tokens"),
+            func.coalesce(func.sum(log.cache_read_input_tokens), 0).label("cache_read_input_tokens"),
+            func.sum(log.cost).label("cost"),
+            func.coalesce(func.sum(log.duration_ms), 0).label("duration_ms"),
+            # The models that answered; a call refused before any was chosen names none.
+            func.array_remove(func.array_agg(func.distinct(log.upstream_model_name)), None).label("models"),
+        )
+        .where(*filters)
+        .group_by(log.session_id, log.key_id)
+    )
+    total = await db.scalar(select(func.count()).select_from(sessions.subquery()))
+    rows = (await db.execute(sessions.order_by(last.desc(), log.session_id, log.key_id).limit(page_size).offset((page - 1) * page_size))).mappings().all()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["started_at"], item["last_at"] = _iso(item["started_at"]), _iso(item["last_at"])
+        item["cost"] = float(item["cost"]) if item["cost"] is not None else None
+        item["models"] = sorted(item["models"] or [])
+        for name in ("requests", "errors", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_input_tokens", "duration_ms"):
+            item[name] = int(item[name])
+        items.append(item)
+    return {"items": items, "total": int(total or 0), "page": page, "page_size": page_size}
+
+
 async def usage_summary(
     db: AsyncSession,
     tenant_id: str,
