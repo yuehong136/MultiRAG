@@ -1,0 +1,91 @@
+[
+ {
+  "method": "POST",
+  "path": "/v1/messages",
+  "query": "beta=true",
+  "headers": {
+   "accept": "application/json",
+   "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24",
+   "anthropic-dangerous-direct-browser-access": "true",
+   "anthropic-version": "2023-06-01",
+   "authorization": "<credential>",
+   "content-type": "application/json",
+   "user-agent": "claude-cli/2.1.334 (external, sdk-cli)",
+   "x-app": "cli",
+   "x-claude-code-session-id": "<uuid>",
+   "x-stainless-arch": "x64",
+   "x-stainless-lang": "js",
+   "x-stainless-os": "Windows",
+   "x-stainless-package-version": "0.128.0",
+   "x-stainless-retry-count": "0",
+   "x-stainless-runtime": "node",
+   "x-stainless-runtime-version": "v26.12.1",
+   "x-stainless-timeout": "900"
+  },
+  "body": {
+   "model": "qwen-plus",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<54 chars>"
+    },
+    {
+     "role": "system",
+     "content": [
+      {
+       "type": "text",
+       "text": "<9233 chars>",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    }
+   ],
+   "system": [
+    {
+     "type": "text",
+     "text": "x-anthropic-billing-header: cc_version=<value>; cc_entrypoint=<value>;"
+    },
+    {
+     "type": "text",
+     "text": "<62 chars>",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    },
+    {
+     "type": "text",
+     "text": "<7002 chars>",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ],
+   "tools": {
+    "$ref": "tools-33205a0e9f.json"
+   },
+   "metadata": {
+    "user_id": "<150 chars>"
+   },
+   "max_tokens": 32000,
+   "thinking": {
+    "type": "adaptive",
+    "display": "omitted"
+   },
+   "context_management": {
+    "edits": [
+     {
+      "type": "clear_thinking_20251015",
+      "keep": "all"
+     }
+    ]
+   },
+   "output_config": {
+    "effort": "high"
+   },
+   "stream": true
+  },
+  "status": 400
+ }
+]

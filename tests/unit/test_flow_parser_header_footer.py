@@ -1,4 +1,5 @@
 import json
+import logging
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
@@ -123,6 +124,20 @@ def test_doc_tika_structural_filter(monkeypatch: pytest.MonkeyPatch, method: str
     result = str(parser.output(output))
     assert "repeated" in result and "Body" in result
     assert ("footer-only" not in result) is enabled
+
+
+@pytest.mark.parametrize("method", ["_doc", "_docx"])
+def test_doc_without_tika_content_is_reported_not_raised(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str) -> None:
+    from tika import parser as tika_parser
+
+    monkeypatch.setattr(tika_parser, "from_buffer", lambda _stream, **_kwargs: {"content": None})
+    reported: list[str] = []
+    parser = make_parser(method[1:], False)
+    parser.callback = lambda _progress, message="": reported.append(message)
+    with caplog.at_level(logging.WARNING):
+        getattr(parser, method)("empty.doc", b"doc")
+    assert reported[-1] == "tika.parser got empty content from empty.doc."
+    assert reported[-1] in caplog.text
 
 
 @pytest.mark.parametrize("enabled", [True, False, "false"])

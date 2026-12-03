@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from redis.asyncio import BlockingConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from api.model_gateway.errors import GatewayError
@@ -21,7 +22,8 @@ class DownRedis:
 
     def register_script(self, script: str) -> Any:
         async def run(keys: Any, args: Any) -> Any:
-            return await self._answer([-1, ""])
+            # Admitted, and each row's quota count: the admission script has four keys to a row.
+            return await self._answer([-1, "", *([0] * (len(keys) // 4))])
 
         return run
 
@@ -100,3 +102,13 @@ def test_the_redis_section_address_is_read_as_host_and_port(host, expected):
 
     kwargs = client.connection_pool.connection_kwargs
     assert (kwargs["host"], kwargs["port"], kwargs["db"]) == (*expected, 3)
+
+
+def test_a_bounded_client_waits_for_one_of_its_connections_instead_of_opening_more():
+    pool = shared_redis(RedisConfig(host="redis:6380", db=3), max_connections=16).connection_pool
+
+    assert isinstance(pool, BlockingConnectionPool)
+    # A command waits for a connection no longer than it may take itself; after that Redis counts as unavailable.
+    assert (pool.max_connections, pool.timeout) == (16, 1.0)
+    assert (pool.connection_kwargs["host"], pool.connection_kwargs["port"], pool.connection_kwargs["db"]) == ("redis", 6380, 3)
+    assert not isinstance(shared_redis(RedisConfig(host="redis")).connection_pool, BlockingConnectionPool)

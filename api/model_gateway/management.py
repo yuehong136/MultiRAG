@@ -17,13 +17,24 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
-from api.model_gateway import catalog
+from api.model_gateway import catalog, web_search
 from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
-from api.model_gateway.limits import Quota
+from api.model_gateway.limits import QUOTA_WINDOWS, Quota, QuotaUse
 from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.pricing import resolve_price
-from api.model_gateway.schemas import CatalogInstancePatch, CatalogModelPatch, GatewayKeyCreate, GatewayKeyImport, GatewayKeyPatch, GatewayKeyRotate, GatewaySettingsPatch
+from api.model_gateway.schemas import (
+    CatalogInstancePatch,
+    CatalogModelPatch,
+    GatewayKeyCreate,
+    GatewayKeyImport,
+    GatewayKeyPatch,
+    GatewayKeyRotate,
+    GatewaySettingsPatch,
+    WebSearchSettings,
+    WebSearchTrial,
+)
+from api.model_gateway.store import ended_since, quotas_of, window_opened
 from common.app_config import ModelGatewayConfig, get_app_config
 
 USAGE_GROUPS = ("key", "model", "day", "end_user")
@@ -150,9 +161,45 @@ async def _catalog_of(db: AsyncSession, tenant_id: str, directory: Directory) ->
     health = await _health_by_model(db, tenant_id)
     return {
         "new_models_enabled": directory.new_models_enabled,
+        "model_routes": [{"pattern": pattern, "model": model} for pattern, model in directory.routes],
+        "web_search": _search_view(await db.scalar(select(GatewaySetting.web_search).where(GatewaySetting.tenant_id == tenant_id))),
         "connections": [{"instance_id": item.instance_id, "instance_name": item.instance_name, "provider": item.provider} for item in directory.connections],
         "models": [_catalog_model_view(model, requests, health) for model in directory.models],
     }
+
+
+def _search_view(stored: Any) -> dict[str, Any] | None:
+    """The search service as its owner may see it: everything but the key."""
+    settings = web_search.settings_of(stored)
+    if settings is None:
+        return None
+    return {"provider": settings.provider, "api_base": settings.api_base or None, "max_results": settings.max_results, "has_api_key": bool(settings.api_key)}
+
+
+def _search_settings(wanted: WebSearchSettings, stored: Any) -> dict[str, Any]:
+    """A search service as it is stored, complete: with the key it already had when none is given for it again."""
+    known = web_search.settings_of(stored)
+    needs_key, needs_address = web_search.PROVIDERS[wanted.provider]
+    api_key = wanted.api_key or (known.api_key if known is not None and known.provider == wanted.provider else "")
+    if needs_key and not api_key:
+        raise ValueError("This search service needs an API key.")
+    if needs_address and not wanted.api_base:
+        raise ValueError("This search service needs its address.")
+    return {"provider": wanted.provider, "api_key": api_key, "api_base": wanted.api_base or "", "max_results": wanted.max_results}
+
+
+async def try_web_search(db: AsyncSession, tenant_id: str, body: WebSearchTrial) -> dict[str, Any]:
+    """Run one search at a service, saved or not, so its owner sees what callers' models would get."""
+    stored = await db.scalar(select(GatewaySetting.web_search).where(GatewaySetting.tenant_id == tenant_id))
+    settings = web_search.settings_of(_search_settings(body, stored))
+    assert settings is not None
+    started = datetime.now(UTC)
+    try:
+        hits = await web_search.search(settings, body.query, web_search.SearchTool(name="web_search"))
+    except web_search.SearchFailed as error:
+        return {"ok": False, "error_code": error.code, "detail": error.detail, "results": [], "duration_ms": int((datetime.now(UTC) - started).total_seconds() * 1000)}
+    results = [{"title": hit.title, "url": hit.url, "snippet": hit.snippet[:300], "date": hit.date} for hit in hits]
+    return {"ok": True, "error_code": None, "detail": "", "results": results, "duration_ms": int((datetime.now(UTC) - started).total_seconds() * 1000)}
 
 
 async def catalog_view(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
@@ -223,10 +270,22 @@ async def update_catalog_instance(db: AsyncSession, tenant_id: str, actor_id: st
 async def update_settings(db: AsyncSession, tenant_id: str, actor_id: str, body: GatewaySettingsPatch) -> dict[str, Any]:
     """Change the default for models nobody switched; models that exist now keep their state."""
     directory = await load_directory(db, tenant_id)
-    if body.new_models_enabled != directory.new_models_enabled:
+    enabled = directory.new_models_enabled if body.new_models_enabled is None else body.new_models_enabled
+    routes = [{"pattern": pattern, "model": model} for pattern, model in directory.routes]
+    if body.model_routes is not None:
+        for route in body.model_routes:
+            # A rule that leads nowhere would turn every name it matches into "model not found".
+            if not directory.deployments(route.model):
+                raise ValueError(f"No model is called '{route.model}'.")
+        routes = [{"pattern": route.pattern, "model": route.model} for route in body.model_routes]
+    if enabled != directory.new_models_enabled:
         await _settings_rows(db, tenant_id, actor_id, [model for model in directory.models if model.enabled_by_default])
-    statement = insert(GatewaySetting).values(id=uuid.uuid4().hex, tenant_id=tenant_id, new_models_enabled=body.new_models_enabled, updated_by=actor_id)
-    await db.execute(statement.on_conflict_do_update(index_elements=["tenant_id"], set_={"new_models_enabled": body.new_models_enabled, "updated_by": actor_id}))
+    search = await db.scalar(select(GatewaySetting.web_search).where(GatewaySetting.tenant_id == tenant_id))
+    if "web_search" in body.model_fields_set:
+        search = _search_settings(body.web_search, search) if body.web_search is not None else None
+    values = {"new_models_enabled": enabled, "model_routes": routes or None, "web_search": search, "updated_by": actor_id}
+    statement = insert(GatewaySetting).values(id=uuid.uuid4().hex, tenant_id=tenant_id, **values)
+    await db.execute(statement.on_conflict_do_update(index_elements=["tenant_id"], set_=values))
     await db.flush()
     return await catalog_view(db, tenant_id)
 
@@ -234,7 +293,7 @@ async def update_settings(db: AsyncSession, tenant_id: str, actor_id: str, body:
 # --- keys --------------------------------------------------------------------
 
 
-def _key_view(row: GatewayKey, quota_used: int | None = None) -> dict[str, Any]:
+def _key_view(row: GatewayKey, quotas: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "id": row.id,
         "name": row.name,
@@ -249,10 +308,9 @@ def _key_view(row: GatewayKey, quota_used: int | None = None) -> dict[str, Any]:
         "rpm_limit": row.rpm_limit,
         "tpm_limit": row.tpm_limit,
         "max_parallel_requests": row.max_parallel_requests,
-        "token_quota": row.token_quota,
-        "quota_period": row.quota_period,
-        # Tokens used in the current period; None for keys without a quota.
-        "quota_used": quota_used,
+        # Each quota with the tokens used in its current window and when that window ends
+        # (null for a rolling window that is not open: it opens with the key's next call).
+        "quotas": quotas,
         "last_used_at": _iso(row.last_used_at),
         "rotated_at": _iso(row.rotated_at),
         # Until when the secret replaced by the last rotation still works; None once it does not.
@@ -285,34 +343,54 @@ async def _checked_instance_ids(db: AsyncSession, tenant_id: str, instance_ids: 
     return unique
 
 
-async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, int]:
-    """Tokens each quota-bearing key has used in its current period, from the daily sums."""
+async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, list[dict[str, Any]]]:
+    """Where the quotas of each key stand: the tokens used in each one's current window and when it ends."""
     now = datetime.now(UTC)
-    usage: dict[str, int] = {}
-    for period in ("day", "month"):
-        key_ids = [row.id for row in rows if row.token_quota is not None and row.quota_period == period]
+    held = {row.id: quotas_of(row.quotas) for row in rows}
+    used: dict[tuple[str, str], int] = {}
+    for window in QUOTA_WINDOWS:
+        key_ids = [key_id for key_id, quotas in held.items() if any(quota.window == window and quota.span is None for quota in quotas)]
         if not key_ids:
             continue
-        since = Quota(tokens=1, period=period).period_start(now)
-        # Periods start at a UTC midnight, so whole days are exact.
+        since = Quota(tokens=1, window=window).period_start(now)
+        # Calendar periods start at a UTC midnight, so whole days are exact.
         query = (
             select(GatewayDailyUsage.key_id, func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0))
             .where(GatewayDailyUsage.key_id.in_(key_ids), GatewayDailyUsage.date >= since.date())
             .group_by(GatewayDailyUsage.key_id)
         )
-        usage.update(dict.fromkeys(key_ids, 0))
-        usage.update({key_id: int(used) for key_id, used in (await db.execute(query)).all()})
+        used.update({(key_id, window): int(tokens) for key_id, tokens in (await db.execute(query)).all()})
+    # Rolling windows open with a call at any instant, so their use is read from the logs: the calls that ended in each.
+    opened: dict[tuple[str, str], datetime] = {}
+    for row in rows:
+        for quota in held[row.id]:
+            start = window_opened(row.quota_windows, quota.window, quota.span, now) if quota.span is not None else None
+            if start is not None:
+                opened[(row.id, quota.window)] = start
+    for (key_id, window), start in opened.items():
+        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(start))
+        used[(key_id, window)] = int(await db.scalar(since_start) or 0)
+    usage: dict[str, list[dict[str, Any]]] = {}
+    for key_id, quotas in held.items():
+        usage[key_id] = []
+        for quota in quotas:
+            span = quota.span
+            if span is None:
+                resets: datetime | None = quota.period_end(now)
+            else:
+                resets = opened[(key_id, quota.window)] + span if (key_id, quota.window) in opened else None
+            usage[key_id].append(QuotaUse(quota, used.get((key_id, quota.window), 0), resets).view())
     return usage
 
 
 async def _key_with_usage(db: AsyncSession, row: GatewayKey) -> dict[str, Any]:
-    return _key_view(row, (await _quota_usage(db, [row])).get(row.id))
+    return _key_view(row, (await _quota_usage(db, [row]))[row.id])
 
 
 async def list_keys(db: AsyncSession, tenant_id: str) -> list[dict[str, Any]]:
     rows = list((await db.scalars(select(GatewayKey).where(GatewayKey.tenant_id == tenant_id).order_by(GatewayKey.create_time.desc(), GatewayKey.id))).all())
     usage = await _quota_usage(db, rows)
-    return [_key_view(row, usage.get(row.id)) for row in rows]
+    return [_key_view(row, usage[row.id]) for row in rows]
 
 
 async def build_key(db: AsyncSession, tenant_id: str, actor_id: str, body: GatewayKeyCreate | GatewayKeyImport, key_id: str, secret_hash: str) -> GatewayKey:
@@ -332,8 +410,8 @@ async def build_key(db: AsyncSession, tenant_id: str, actor_id: str, body: Gatew
         rpm_limit=body.rpm_limit,
         tpm_limit=body.tpm_limit,
         max_parallel_requests=body.max_parallel_requests,
-        token_quota=body.token_quota,
-        quota_period=body.quota_period,
+        quotas=[quota.model_dump() for quota in body.quotas or []],
+        quota_windows={},
         created_by=actor_id,
     )
 
@@ -344,7 +422,7 @@ async def create_key(db: AsyncSession, tenant_id: str, actor_id: str, body: Gate
     db.add(row)
     await db.flush()
     # The only place the plaintext ever leaves the process.
-    return {**_key_view(row, 0 if row.token_quota is not None else None), "key": issued.plaintext}
+    return {**await _key_with_usage(db, row), "key": issued.plaintext}
 
 
 async def update_key(db: AsyncSession, tenant_id: str, actor_id: str, key_id: str, body: GatewayKeyPatch) -> dict[str, Any]:
@@ -359,10 +437,13 @@ async def update_key(db: AsyncSession, tenant_id: str, actor_id: str, key_id: st
         changes["allowed_model_ids"] = await _checked_model_ids(db, tenant_id, changes["allowed_model_ids"])
     if "allowed_instance_ids" in changes:
         changes["allowed_instance_ids"] = await _checked_instance_ids(db, tenant_id, changes["allowed_instance_ids"])
+    if "quotas" in changes:
+        # Null clears them like an empty list. A window whose quota goes away is forgotten with it.
+        changes["quotas"] = list(changes["quotas"] or [])
+        kept = {quota["window"] for quota in changes["quotas"]}
+        row.quota_windows = {window: start for window, start in (row.quota_windows or {}).items() if window in kept}
     for name, value in changes.items():
         setattr(row, name, value)
-    if (row.token_quota is None) != (row.quota_period is None):
-        raise ValueError("token_quota and quota_period must be set together")
     row.updated_by = actor_id
     await db.flush()
     return await _key_with_usage(db, row)
@@ -688,8 +769,14 @@ def _log_filters(
     start: datetime | None,
     end: datetime | None,
     status_code: int | None = None,
+    client: str | None = None,
+    session_id: str | None = None,
 ) -> list[Any]:
     filters: list[Any] = [GatewayRequestLog.tenant_id == tenant_id]
+    if client:
+        filters.append(GatewayRequestLog.client == client)
+    if session_id:
+        filters.append(GatewayRequestLog.session_id == session_id)
     if key_id:
         filters.append(GatewayRequestLog.key_id == key_id)
     if model:
@@ -737,6 +824,9 @@ def _log_view(row: GatewayRequestLog) -> dict[str, Any]:
         "end_user": row.end_user,
         "client_ip": row.client_ip,
         "tags": row.tags,
+        "client": row.client,
+        "client_version": row.client_version,
+        "session_id": row.session_id,
     }
 
 
@@ -753,11 +843,70 @@ async def query_logs(
     start: datetime | None = None,
     end: datetime | None = None,
     status_code: int | None = None,
+    client: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    filters = _log_filters(tenant_id, key_id=key_id, model=model, end_user=end_user, outcome=outcome, start=start, end=end, status_code=status_code)
+    filters = _log_filters(tenant_id, key_id=key_id, model=model, end_user=end_user, outcome=outcome, start=start, end=end, status_code=status_code, client=client, session_id=session_id)
     total = await db.scalar(select(func.count()).select_from(GatewayRequestLog).where(*filters))
     rows = (await db.scalars(select(GatewayRequestLog).where(*filters).order_by(GatewayRequestLog.started_at.desc(), GatewayRequestLog.id).limit(page_size).offset((page - 1) * page_size))).all()
     return {"items": [_log_view(row) for row in rows], "total": int(total or 0), "page": page, "page_size": page_size}
+
+
+async def query_sessions(
+    db: AsyncSession,
+    tenant_id: str,
+    *,
+    page: int,
+    page_size: int,
+    key_id: str | None = None,
+    client: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    """The sessions of coding agents: one row for each session a client named, the latest active first.
+
+    A session is in the window when one of its calls is, and its numbers
+    cover its calls in the window. Token sums count the calls whose usage is
+    known, as everywhere else. A session is one client's run with one key.
+    """
+    log = GatewayRequestLog
+    filters = [*_log_filters(tenant_id, key_id=key_id, model=None, end_user=None, outcome=None, start=start, end=end, client=client), log.session_id.is_not(None)]
+    last = func.max(log.started_at)
+    sessions = (
+        select(
+            log.session_id.label("session_id"),
+            log.key_id.label("key_id"),
+            func.max(log.key_name).label("key_name"),
+            func.max(log.client).label("client"),
+            func.max(log.client_version).label("client_version"),
+            func.min(log.started_at).label("started_at"),
+            last.label("last_at"),
+            func.count().label("requests"),
+            func.coalesce(func.sum(cast(case((_failed(), 1), else_=0), Integer)), 0).label("errors"),
+            func.coalesce(func.sum(log.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(log.completion_tokens), 0).label("completion_tokens"),
+            func.coalesce(func.sum(log.total_tokens), 0).label("total_tokens"),
+            func.coalesce(func.sum(log.cache_read_input_tokens), 0).label("cache_read_input_tokens"),
+            func.sum(log.cost).label("cost"),
+            func.coalesce(func.sum(log.duration_ms), 0).label("duration_ms"),
+            # The models that answered; a call refused before any was chosen names none.
+            func.array_remove(func.array_agg(func.distinct(log.upstream_model_name)), None).label("models"),
+        )
+        .where(*filters)
+        .group_by(log.session_id, log.key_id)
+    )
+    total = await db.scalar(select(func.count()).select_from(sessions.subquery()))
+    rows = (await db.execute(sessions.order_by(last.desc(), log.session_id, log.key_id).limit(page_size).offset((page - 1) * page_size))).mappings().all()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["started_at"], item["last_at"] = _iso(item["started_at"]), _iso(item["last_at"])
+        item["cost"] = float(item["cost"]) if item["cost"] is not None else None
+        item["models"] = sorted(item["models"] or [])
+        for name in ("requests", "errors", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_input_tokens", "duration_ms"):
+            item[name] = int(item[name])
+        items.append(item)
+    return {"items": items, "total": int(total or 0), "page": page, "page_size": page_size}
 
 
 async def usage_summary(

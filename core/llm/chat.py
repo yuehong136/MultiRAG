@@ -1423,7 +1423,8 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
     async def _completion(self, completion_args: dict[str, Any]) -> AsyncIterator[Any]:
         """Own the MiniMax SDK client through response/stream consumption.
 
-        LiteLLM 1.82 drops extra_query or moves it into the JSON body.
+        LiteLLM does not put extra_query on the URL: 1.82.5 and 1.111.1 both
+        send it inside the JSON body (measured against a local upstream).
         A request hook adds encoded query values after SDK endpoint construction;
         SDK default_query would rename repeated keys and drop empty values.
         """

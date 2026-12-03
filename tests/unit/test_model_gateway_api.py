@@ -38,7 +38,7 @@ def _sdk_token_principal():
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("GET", "/catalog"), ("PATCH", f"/catalog/models/{MODEL_ID}"), ("PATCH", "/settings"), ("GET", "/overview"), ("POST", "/keys"), ("GET", "/logs"), ("GET", "/usage")],
+    [("GET", "/catalog"), ("PATCH", f"/catalog/models/{MODEL_ID}"), ("PATCH", "/settings"), ("GET", "/overview"), ("POST", "/keys"), ("GET", "/logs"), ("GET", "/sessions"), ("GET", "/usage")],
 )
 def test_routes_do_not_exist_while_the_gateway_is_disabled(client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str) -> None:
     monkeypatch.setattr(_routes().get_app_config().model_gateway, "enabled", False)
@@ -148,7 +148,7 @@ def test_key_creation_is_scoped_to_the_owner_and_returns_the_plaintext_once(enab
     # Only a name is required: everything else is optional metadata or scope.
     body = seen["body"]
     assert (body.description, body.tags, body.expires_at, body.allow_all_models, body.allowed_model_ids, body.allowed_instance_ids) == (None, None, None, False, [], [])
-    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.token_quota, body.quota_period) == (None, None, None, None, None)
+    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.quotas) == (None, None, None, None)
 
 
 def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
@@ -165,14 +165,15 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
     monkeypatch.setattr(management, "create_key", create_key)
     monkeypatch.setattr(management, "update_key", update_key)
 
-    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "token_quota": 5000000, "quota_period": "month"})
-    cleared = enabled.patch(f"{PREFIX}/keys/{'k' * 32}", json={"rpm_limit": None, "token_quota": None, "quota_period": None})
+    quotas = [{"window": "5h", "tokens": 2000000}, {"window": "week", "tokens": 30000000}]
+    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "quotas": quotas})
+    cleared = enabled.patch(f"{PREFIX}/keys/{'k' * 32}", json={"rpm_limit": None, "quotas": []})
 
     assert created.status_code == 200 and cleared.status_code == 200
     body = seen["body"]
-    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.token_quota, body.quota_period) == (60, 100000, 4, 5000000, "month")
-    # Explicit nulls reach the operation, so a limit can be removed again.
-    assert seen["patch"] == {"rpm_limit": None, "token_quota": None, "quota_period": None}
+    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, [quota.model_dump() for quota in body.quotas]) == (60, 100000, 4, quotas)
+    # An explicit null reaches the operation, so a limit can be removed again; an empty list removes the quotas.
+    assert seen["patch"] == {"rpm_limit": None, "quotas": []}
 
 
 @pytest.mark.parametrize(
@@ -190,9 +191,12 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
         ("/keys", {"name": "runner", "allowed_instance_ids": [""]}),
         ("/keys", {"name": "runner", "rpm_limit": 0}),
         ("/keys", {"name": "runner", "max_parallel_requests": 1.5}),
-        ("/keys", {"name": "runner", "token_quota": 100}),
-        ("/keys", {"name": "runner", "quota_period": "month"}),
-        ("/keys", {"name": "runner", "token_quota": 100, "quota_period": "week"}),
+        # The older single quota is gone; a quota names a known window, a positive budget, and its window once.
+        ("/keys", {"name": "runner", "token_quota": 100, "quota_period": "month"}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "hour", "tokens": 100}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "5h", "tokens": 0}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "5h"}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "tokens": 100}, {"window": "day", "tokens": 200}]}),
     ],
 )
 def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, path, body):
@@ -206,7 +210,7 @@ def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, 
     [
         (f"/catalog/models/{MODEL_ID}", {"alias": "chat default"}),
         (f"/catalog/models/{MODEL_ID}", {"tpm_limit": -5}),
-        (f"/catalog/models/{MODEL_ID}", {"token_quota": 100, "quota_period": "day"}),
+        (f"/catalog/models/{MODEL_ID}", {"quotas": [{"window": "day", "tokens": 100}]}),
         (f"/catalog/models/{MODEL_ID}", {"base_url": "http://elsewhere"}),
         ("/catalog/models/seven", {"enabled": True}),
         ("/catalog/instances/inst-1", {}),
@@ -269,6 +273,39 @@ def test_log_query_rejects_invalid_parameters(enabled, monkeypatch, params):
     assert enabled.get(f"{PREFIX}/logs", params=params).status_code == 422
 
 
+def test_session_query_passes_validated_filters_and_utc_bounds(enabled, monkeypatch):
+    seen = {}
+
+    async def query_sessions(db, tenant_id, **filters):
+        seen.update(tenant_id=tenant_id, **filters)
+        return {"items": [{"session_id": "s-1", "requests": 3}], "total": 1, "page": filters["page"], "page_size": filters["page_size"]}
+
+    monkeypatch.setattr(management, "query_sessions", query_sessions)
+
+    response = enabled.get(f"{PREFIX}/sessions", params={"page": 2, "page_size": 20, "key_id": "k" * 32, "client": "Claude Code", "start": "2026-12-01T00:00:00", "end": "2026-12-02T08:00:00+08:00"})
+
+    assert response.status_code == 200 and response.json()["data"]["items"] == [{"session_id": "s-1", "requests": 3}]
+    assert seen == {
+        "tenant_id": "user-unit",
+        "page": 2,
+        "page_size": 20,
+        "key_id": "k" * 32,
+        "client": "Claude Code",
+        "start": datetime(2026, 12, 1, tzinfo=UTC),
+        "end": datetime(2026, 12, 2, tzinfo=UTC),
+    }
+    # Without bounds every session the logs still hold is in reach.
+    enabled.get(f"{PREFIX}/sessions")
+    assert (seen["page"], seen["page_size"], seen["start"], seen["end"], seen["client"]) == (1, 50, None, None, None)
+
+
+@pytest.mark.parametrize("params", [{"page": 0}, {"page_size": 101}, {"key_id": "k" * 33}, {"client": "c" * 65}, {"start": "yesterday"}])
+def test_session_query_rejects_invalid_parameters(enabled, monkeypatch, params):
+    monkeypatch.setattr(management, "query_sessions", pytest.fail)
+
+    assert enabled.get(f"{PREFIX}/sessions", params=params).status_code == 422
+
+
 def test_usage_defaults_to_the_last_seven_days_grouped_by_key(enabled, monkeypatch):
     seen = {}
 
@@ -284,3 +321,24 @@ def test_usage_defaults_to_the_last_seven_days_grouped_by_key(enabled, monkeypat
     assert response.status_code == 200 and data["group_by"] == "key" and data["items"] == [{"key_id": "k" * 32, "requests": 1}]
     assert seen["group_by"] == "key" and (seen["end"] - seen["start"]).days == 7
     assert enabled.get(f"{PREFIX}/usage", params={"group_by": "department"}).status_code == 422
+
+
+def test_route_rules_are_checked_before_anything_is_stored():
+    from pydantic import ValidationError
+
+    from api.model_gateway.schemas import GatewaySettingsPatch
+
+    accepted = GatewaySettingsPatch.model_validate({"model_routes": [{"pattern": "claude-opus*", "model": "qwen-max"}, {"pattern": "*[1m]", "model": "qwen-long"}]})
+    assert [(route.pattern, route.model) for route in accepted.model_routes or []] == [("claude-opus*", "qwen-max"), ("*[1m]", "qwen-long")]
+    # Either setting may be sent alone.
+    assert GatewaySettingsPatch.model_validate({"new_models_enabled": False}).model_routes is None
+    assert GatewaySettingsPatch.model_validate({"model_routes": []}).new_models_enabled is None
+    for refused in (
+        [{"pattern": "has space", "model": "qwen-max"}],
+        [{"pattern": "", "model": "qwen-max"}],
+        [{"pattern": "claude-*", "model": "wild*card"}],
+        [{"pattern": "claude-*", "model": "a"}, {"pattern": "CLAUDE-*", "model": "b"}],
+        [{"pattern": f"model-{number}", "model": "qwen-max"} for number in range(51)],
+    ):
+        with pytest.raises(ValidationError):
+            GatewaySettingsPatch.model_validate({"model_routes": refused})

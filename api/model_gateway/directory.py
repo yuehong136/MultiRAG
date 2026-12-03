@@ -23,8 +23,10 @@ models are the name's deployments (LiteLLM's model group) and the router picks
 among them. ``Provider/instance/model`` always means exactly one model.
 """
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -153,6 +155,8 @@ class Directory:
     _by_id: dict[str, DirectoryModel] = field(init=False, repr=False, compare=False)
     # Every model behind each name, the owner first.
     groups: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
+    # Patterns for names that are no model here, each with the name it stands for; in the owner's order.
+    routes: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_by_name", {name: model for model in self.models for name in model.names})
@@ -167,6 +171,16 @@ class Directory:
     def deployments(self, name: str) -> tuple[DirectoryModel, ...]:
         """The models a call to ``name`` may be served by, open or not; the owner first."""
         return tuple(self._by_id[model_id] for model_id in self.groups.get(name, ()))
+
+    def route(self, name: str) -> str | None:
+        """The name a call to ``name`` is served under when ``name`` itself is no model: the first rule that matches."""
+        return next((model for pattern, model in self.routes if _route_pattern(pattern).fullmatch(name)), None)
+
+
+@lru_cache(maxsize=512)
+def _route_pattern(pattern: str) -> re.Pattern[str]:
+    """``*`` stands for any run of characters; letters match in either case."""
+    return re.compile(".*".join(re.escape(part) for part in pattern.split("*")), re.IGNORECASE)
 
 
 def _reason(model: RegisteredModel, servable: Sequence[str]) -> str | None:
@@ -184,6 +198,7 @@ def build_directory(
     settings: Mapping[str, GatewayModelSetting],
     new_models_enabled: bool,
     connections: Sequence[Connection] = (),
+    routes: Sequence[tuple[str, str]] = (),
 ) -> Directory:
     """Combine registrations, per-model settings and the owner default. Pure."""
     names, groups = _name_table(
@@ -237,7 +252,7 @@ def build_directory(
             for model_id in serving:
                 pools.setdefault(model_id, []).append((name, len(serving)))
     models = [replace(model, pools=tuple(pools[model.model_id])) if model.model_id in pools else model for model in models]
-    return Directory(new_models_enabled=new_models_enabled, connections=tuple(connections), models=tuple(models), groups=groups)
+    return Directory(new_models_enabled=new_models_enabled, connections=tuple(connections), models=tuple(models), groups=groups, routes=tuple(routes))
 
 
 # Settings change through bulk statements in the same transaction; always read the rows back.
@@ -261,4 +276,11 @@ async def load_directory(db: AsyncSession, tenant_id: str, *, with_connections: 
         await model_settings(db, tenant_id),
         setting.new_models_enabled if setting is not None else True,
         await catalog.connections(db, tenant_id) if with_connections else (),
+        stored_routes(setting),
     )
+
+
+def stored_routes(setting: GatewaySetting | None) -> list[tuple[str, str]]:
+    """The owner's routes as (pattern, model) pairs; rows written by hand that are not such pairs are passed over."""
+    rules = setting.model_routes if setting is not None and isinstance(setting.model_routes, list) else []
+    return [(rule["pattern"], rule["model"]) for rule in rules if isinstance(rule, dict) and isinstance(rule.get("pattern"), str) and isinstance(rule.get("model"), str)]

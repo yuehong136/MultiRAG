@@ -15,6 +15,9 @@ _MAX_ALLOWED_MODELS = 500
 _MAX_ALLOWED_INSTANCES = 200
 
 ModelAlias = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")]
+# A model alias, or one with ``*`` in it; ``[`` and ``]`` are for Claude Code's "[1m]" mark.
+RoutePattern = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9*][A-Za-z0-9._:/@\[\]*-]{0,127}$")]
+_MAX_MODEL_ROUTES = 50
 KeyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 Description = Annotated[str, StringConstraints(max_length=2000)]
 
@@ -48,7 +51,8 @@ AllowedInstanceIds = Annotated[list[Annotated[str, StringConstraints(min_length=
 # Limits are positive; leaving one out (or sending null) means unlimited.
 RateLimit = Annotated[int, Field(gt=0, le=2_000_000_000)]
 TokenQuota = Annotated[int, Field(gt=0, le=9_000_000_000_000_000)]
-QuotaPeriod = Literal["day", "month"]
+# ``5h`` opens with a call and closes five hours later; the others are UTC calendar periods (the week from Monday).
+QuotaWindow = Literal["5h", "day", "week", "month"]
 # LiteLLM's ``weight`` and ``order`` of a deployment; null returns to the default.
 Weight = Annotated[int, Field(ge=1, le=1000)]
 DeploymentOrder = Annotated[int, Field(ge=1, le=100)]
@@ -67,14 +71,22 @@ class _Limits(_Body):
     max_parallel_requests: RateLimit | None = None
 
 
+class KeyQuota(_Body):
+    """A token budget for one window."""
+
+    window: QuotaWindow
+    tokens: TokenQuota
+
+
 class _KeyLimits(_Limits):
-    token_quota: TokenQuota | None = None
-    quota_period: QuotaPeriod | None = None
+    # At most one per window. Left out, a key's quotas stay as they are; an empty list removes them.
+    quotas: Annotated[list[KeyQuota], Field(max_length=4)] | None = None
 
     @model_validator(mode="after")
-    def _quota_and_period_go_together(self) -> Self:
-        if (self.token_quota is None) != (self.quota_period is None):
-            raise ValueError("token_quota and quota_period must be set together")
+    def _one_quota_per_window(self) -> Self:
+        windows = [quota.window for quota in self.quotas or []]
+        if len(set(windows)) != len(windows):
+            raise ValueError("each window may hold one quota")
         return self
 
 
@@ -107,8 +119,48 @@ class CatalogInstancePatch(_Body):
     enabled: bool
 
 
+class ModelRoute(_Body):
+    """A name callers use that is no model here, with ``*`` for any run of characters, and the model it stands for."""
+
+    pattern: RoutePattern
+    model: ModelAlias
+
+
+# The search services ``web_search.PROVIDERS`` offers, by LiteLLM's names.
+SearchProvider = Literal["tavily", "brave", "exa_ai", "serper", "perplexity", "firecrawl", "linkup", "searxng"]
+
+
+class WebSearchSettings(_Body):
+    """The search service behind the web searches the gateway runs for callers' models."""
+
+    provider: SearchProvider
+    # Left out, the key stored for the same service stays; it is never sent back.
+    api_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)] | None = None
+    # The service's address, for one the owner runs (SearXNG) or reaches through a proxy.
+    api_base: Annotated[str, StringConstraints(strip_whitespace=True, max_length=512, pattern=r"^https?://\S+$")] | None = None
+    max_results: Annotated[int, Field(ge=1, le=20)] = 5
+
+
+class WebSearchTrial(WebSearchSettings):
+    """A search service to try, saved or not, and what to search for."""
+
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] = "model gateway"
+
+
 class GatewaySettingsPatch(_Body):
-    new_models_enabled: bool
+    """What is left out stays as it is."""
+
+    new_models_enabled: bool | None = None
+    model_routes: Annotated[list[ModelRoute], Field(max_length=_MAX_MODEL_ROUTES)] | None = None
+    # Null switches the gateway's web search off: a model that asks for a search is then told there is none.
+    web_search: WebSearchSettings | None = None
+
+    @model_validator(mode="after")
+    def _one_rule_per_pattern(self) -> Self:
+        patterns = [route.pattern.lower() for route in self.model_routes or []]
+        if len(set(patterns)) != len(patterns):
+            raise ValueError("each pattern may appear once")
+        return self
 
 
 class GatewayKeyPolicy(_KeyLimits):

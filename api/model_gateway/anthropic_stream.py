@@ -1,13 +1,16 @@
 """Chat-completion chunks as Anthropic Messages stream events.
 
-LiteLLM 1.82's ``AnthropicStreamWrapper`` shares one event queue between all
-streams, drops the chunk that opens a block (and with it the first tool
-arguments) and files ``reasoning_content`` under a text block. Its rewrite
-upstream is not in the pinned release, so the event sequence is produced here
-after the same rules as LiteLLM's current adapter and new-api's
-``to_claude_messages_resp``: one open block at a time, a block opens on the
-first delta of its kind, a tool block opens once per call and always carries
-the arguments that came with it.
+LiteLLM 1.82's ``AnthropicStreamWrapper`` shared one event queue between all
+streams, dropped the chunk that opens a block (and with it the first tool
+arguments) and filed ``reasoning_content`` under a text block. The event
+sequence is therefore produced here, after the same rules as LiteLLM's rewrite
+of it and new-api's ``to_claude_messages_resp``: one open block at a time, a
+block opens on the first delta of its kind, a tool block opens once per call
+and always carries the arguments that came with it.
+
+The rewrite ships with the pinned LiteLLM 1.111.1. It takes LiteLLM's own
+stream objects, where the relay holds the upstream's bytes; going back to it
+has not been evaluated.
 """
 
 import asyncio
@@ -61,6 +64,9 @@ class MessageStream:
         self._open: tuple[str, int] | None = None
         # Tool calls by the upstream's index: the block that carries each, or None once it is closed.
         self._tools: dict[int, int | None] = {}
+        # The id each call was announced with, for services that send no index.
+        self._call_ids: dict[int, str] = {}
+        self._called = False
         self._stop_reason = "end_turn"
         self._usage: dict[str, int] = usage_fields({})
 
@@ -129,8 +135,8 @@ class MessageStream:
                 continue
             raw_function, raw_index, raw_id = call.get("function"), call.get("index"), call.get("id")
             function: dict[str, Any] = raw_function if isinstance(raw_function, dict) else {}
-            key: int = raw_index if isinstance(raw_index, int) else 0
             name, arguments = function.get("name"), function.get("arguments")
+            key = self._call_key(raw_index, raw_id)
             if key not in self._tools:
                 if not isinstance(name, str) or not name:
                     continue
@@ -138,6 +144,8 @@ class MessageStream:
                 yield from self._block("tool_use", {"type": "tool_use", "id": identifier, "name": self._tool_names.get(name, name), "input": {}})
                 assert self._open is not None
                 self._tools[key] = self._open[1]
+                self._call_ids[key] = identifier
+                self._called = True
             if isinstance(arguments, str) and arguments:
                 if self._open is None or self._tools[key] != self._open[1]:
                     # Arguments for a call whose block has already been closed cannot be delivered in order.
@@ -148,9 +156,26 @@ class MessageStream:
         if choice.get("finish_reason") is not None:
             self._stop_reason = stop_reason(choice["finish_reason"])
 
+    def _call_key(self, index: Any, identifier: Any) -> int:
+        """Which tool call a fragment belongs to.
+
+        The upstream's ``index`` says so. Services that leave it out start a
+        call with its id and send the rest of its arguments bare, so a new id
+        is a new call and a fragment without one continues the latest.
+        """
+        if isinstance(index, int) and not isinstance(index, bool):
+            return index
+        latest = max(self._tools, default=-1)
+        if isinstance(identifier, str) and identifier:
+            return next((key for key, known in self._call_ids.items() if known == identifier), latest + 1)
+        return max(latest, 0)
+
     def finish(self) -> Iterator[dict[str, Any]]:
         yield from self.start()
         yield from self._close()
+        if self._called and self._stop_reason == "end_turn":
+            # Some services end a turn that calls tools with "stop"; a Messages client runs the tools only on "tool_use".
+            self._stop_reason = "tool_use"
         yield {"type": "message_delta", "delta": {"stop_reason": self._stop_reason, "stop_sequence": None}, "usage": self._usage}
         yield {"type": "message_stop"}
 

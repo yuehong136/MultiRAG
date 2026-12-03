@@ -31,10 +31,12 @@ from sqlalchemy.orm import Session
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.db.services import model_provider_service
 from api.db.services.model_deletion_policy import collect_blocking_model_references
+from api.model_gateway import web_search
 from api.model_gateway.health import HealthChecker, HealthResult
 from api.model_gateway.keys import hash_key
 from api.model_gateway.router import Router
 from api.model_gateway.store import SqlGatewayStore
+from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
 from common.app_config import get_app_config
 from tests.support.database import _alembic_config
 from tests.support.model_gateway import MANAGEMENT_PREFIX as _PREFIX
@@ -243,13 +245,41 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     imports = ScriptDirectory.from_config(_alembic_config()).get_revision("4e60a8ca2f17")
     assert imports is not None and imports.down_revision == classes.revision
     import_revision = imports.module
+    clients = ScriptDirectory.from_config(_alembic_config()).get_revision("5f71b9db3028")
+    assert clients is not None and clients.down_revision == imports.revision
+    client_revision = clients.module
+    routes = ScriptDirectory.from_config(_alembic_config()).get_revision("6a82c0ec4139")
+    assert routes is not None and routes.down_revision == clients.revision
+    route_revision = routes.module
+    quotas = ScriptDirectory.from_config(_alembic_config()).get_revision("7c4e1f9a2b6d")
+    assert quotas is not None and quotas.down_revision == routes.revision
+    quota_revision = quotas.module
+    search = ScriptDirectory.from_config(_alembic_config()).get_revision("8d5f2a0b3c7e")
+    assert search is not None and search.down_revision == quotas.revision
+    search_revision = search.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
         journal.event("reserve-schema", schema=schema, database=owned_engine.url.database, model_first=model_first)
         with owned_engine.begin() as connection:
             connection.execute(sa.schema.CreateSchema(schema))
-            _point_at(monkeypatch, connection, schema, tables_revision, catalog_revision, identity_revision, cost_revision, deployments_revision, health_revision, classes_revision, import_revision)
+            _point_at(
+                monkeypatch,
+                connection,
+                schema,
+                tables_revision,
+                catalog_revision,
+                identity_revision,
+                cost_revision,
+                deployments_revision,
+                health_revision,
+                classes_revision,
+                import_revision,
+                client_revision,
+                route_revision,
+                quota_revision,
+                search_revision,
+            )
             if model_first:
                 metadata = sa.MetaData()
                 for model in _GATEWAY_MODELS:
@@ -296,7 +326,35 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             classes_revision.upgrade()
             import_revision.upgrade()
             import_revision.upgrade()
+            client_revision.upgrade()
+            client_revision.upgrade()
+            route_revision.upgrade()
+            route_revision.upgrade()
+            if not model_first:
+                # A key used to have one quota, for a day or a month, in two columns of its own.
+                before_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
+                connection.execute(before_quotas.insert().values(id="q-month", tenant_id="t", name="monthly", secret_hash="1" * 64, created_by="u", token_quota=5000, quota_period="month"))
+                connection.execute(before_quotas.insert().values(id="q-none", tenant_id="t", name="free", secret_hash="2" * 64, created_by="u"))
+            quota_revision.upgrade()
+            quota_revision.upgrade()
+            search_revision.upgrade()
+            search_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
+            if not model_first:
+                after_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
+                kept = {row.id: (row.quotas, row.quota_windows) for row in connection.execute(sa.select(after_quotas)).all()}
+                assert kept == {"q-month": ([{"window": "month", "tokens": 5000}], {}), "q-none": ([], {})}
+                # Going back keeps what the older shape has room for: one quota, for a day or a month.
+                connection.execute(after_quotas.update().where(after_quotas.c.id == "q-none").values(quotas=[{"window": "5h", "tokens": 100}, {"window": "day", "tokens": 700}]))
+                search_revision.downgrade()
+                quota_revision.downgrade()
+                older = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
+                assert {row.id: (row.token_quota, row.quota_period) for row in connection.execute(sa.select(older)).all()} == {"q-month": (5000, "month"), "q-none": (700, "day")}
+                assert "ck_gateway_keys_quota" in {item["name"] for item in sa.inspect(connection).get_check_constraints("t_ai_gateway_keys", schema=schema)}
+                quota_revision.upgrade()
+                search_revision.upgrade()
+                _assert_schema_matches_models(connection, schema)
+                connection.execute(sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema).delete())
             health_table = sa.Table("t_ai_gateway_model_health", sa.MetaData(), autoload_with=connection, schema=schema)
             limited = {"id": "h-1", "tenant_id": "t", "model_id": "a" * 32, "status": "rate_limited", "failure_class": "rate_limit", "response_time_ms": 3, "checked_at": datetime.now(UTC)}
             connection.execute(health_table.insert().values(**limited))
@@ -591,9 +649,11 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
             with pytest.raises(openai.NotFoundError) as missing:
                 client.chat.completions.create(model=name, messages=[])
             assert missing.value.code == "model_not_found"
-        with pytest.raises(openai.InternalServerError) as unsupported:
+        # A model that is registered but cannot be served is a model the caller cannot have: final, like an unknown name.
+        with pytest.raises(openai.NotFoundError) as unsupported:
             client.chat.completions.create(model="gemini-hosted", messages=[])
-        assert (unsupported.value.status_code, unsupported.value.code) == (503, "model_unavailable")
+        assert (unsupported.value.status_code, unsupported.value.code) == (404, "model_unavailable")
+        assert unsupported.value.response.headers["x-should-retry"] == "false"
         with pytest.raises(openai.BadRequestError) as mismatch:
             client.embeddings.create(model="qwen-upstream", input="x")
         assert mismatch.value.code == "model_endpoint_mismatch"
@@ -631,6 +691,15 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         assert "qwen-upstream" in [model.id for model in anthropic_sdk(gateway, full_key["key"]).models.list()]
 
     rows = logs(owned_engine)
+    # The holder of a key can read what it has added up to; the sums are the daily ones.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        own = gateway.get("/v1/usage", headers={"authorization": f"Bearer {full_key['key']}"}).json()
+    mine = [row for row in rows if row.key_id == full_key["id"]]
+    assert (own["key"], own["quota"]) == ({"name": "eval-runner"}, None)
+    assert (own["today"]["requests"], own["today"]["total_tokens"]) == (len(mine), sum(row.total_tokens or 0 for row in mine))
+    assert own["month"] == own["today"] and own["today"]["requests"] > 0
+    # Calls made through an SDK name it; these two came from the OpenAI and Anthropic SDKs.
+    assert {row.client for row in rows} >= {"OpenAI SDK", "Anthropic SDK"} and all(row.session_id is None for row in rows)
     assert [(row.endpoint, row.stream, row.status_code, row.error_code) for row in rows] == [
         ("chat.completions", False, 200, None),
         ("chat.completions", False, 200, None),
@@ -640,7 +709,7 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         ("embeddings", False, 403, "model_not_allowed"),
         ("chat.completions", False, 404, "model_not_found"),
         ("chat.completions", False, 404, "model_not_found"),
-        ("chat.completions", False, 503, "model_unavailable"),
+        ("chat.completions", False, 404, "model_unavailable"),
         ("embeddings", False, 400, "model_endpoint_mismatch"),
         ("chat.completions", False, 200, None),
         ("chat.completions", False, 502, "upstream_error"),
@@ -802,6 +871,97 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
     # Being open in the gateway, or named in a key, does not keep a model from being deleted.
     assert _run(blocking_references(embed_id)) == []
     assert _run(blocking_references(chat_id)) == []
+
+
+def test_a_name_that_is_no_model_is_served_by_the_model_the_owners_rule_names(owned_engine: Engine) -> None:
+    """Claude Code calls models by Claude names unless it is told others; a rule says which model each stands for."""
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        register_model(db, owner, "VLLM", "qwen-max", "chat", "http://models.internal:8000", "upstream-secret")
+        register_model(db, owner, "VLLM", "qwen-flash", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    hello = [{"role": "user", "content": "hello"}]
+    rules = [{"pattern": "claude-opus*", "model": "qwen-max"}, {"pattern": "claude-*", "model": "qwen-flash"}]
+
+    with management(owned_engine, owner) as admin:
+        assert admin.get(f"{_PREFIX}/catalog").json()["data"]["model_routes"] == []
+        # A rule has to lead to a model, and a pattern is a name with stars in it.
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": [{"pattern": "claude-*", "model": "no-such-model"}]}).status_code == 400
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": [{"pattern": "has space", "model": "qwen-max"}]}).status_code in (400, 422)
+        saved = admin.patch(f"{_PREFIX}/settings", json={"model_routes": rules}).json()["data"]
+        assert (saved["model_routes"], saved["new_models_enabled"]) == (rules, True)
+        # Each setting changes alone.
+        assert admin.patch(f"{_PREFIX}/settings", json={"new_models_enabled": True}).json()["data"]["model_routes"] == rules
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "claude-code", "allow_all_models": True}).json()["data"]
+
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway:
+        caller = sdk(gateway, key["key"])
+        for name in ("claude-opus-5-5", "claude-haiku-5-5", "qwen-flash"):
+            assert caller.chat.completions.create(model=name, messages=hello).choices[0].message.content == "hi"
+        with pytest.raises(openai.NotFoundError):
+            caller.chat.completions.create(model="gpt-5", messages=hello)
+
+    # The log keeps the name the caller used and says which model answered.
+    assert [(row.model, row.upstream_model_name, row.status_code) for row in logs(owned_engine) if row.key_id == key["id"]] == [
+        ("claude-opus-5-5", "qwen-max", 200),
+        ("claude-haiku-5-5", "qwen-flash", 200),
+        ("qwen-flash", "qwen-flash", 200),
+        ("gpt-5", None, 404),
+    ]
+    with management(owned_engine, owner) as admin:
+        assert admin.patch(f"{_PREFIX}/settings", json={"model_routes": []}).json()["data"]["model_routes"] == []
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway, pytest.raises(openai.NotFoundError):
+        sdk(gateway, key["key"]).chat.completions.create(model="claude-opus-5-5", messages=hello)
+
+
+def test_the_calls_of_a_client_session_are_summed_up_for_the_owner(owned_engine: Engine) -> None:
+    """A coding agent names its session on every call; the owner sees each session as one row."""
+    owner, stranger = uuid.uuid4().hex, uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add_all([tenant(owner), tenant(stranger)])
+        register_model(db, owner, "VLLM", "qwen-max", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    with management(owned_engine, owner) as admin:
+        laptop = admin.post(f"{_PREFIX}/keys", json={"name": "laptop", "allow_all_models": True}).json()["data"]
+        runner = admin.post(f"{_PREFIX}/keys", json={"name": "ci", "allow_all_models": True}).json()["data"]
+    claude = {"user-agent": "claude-cli/2.1.335 (external, sdk-cli)", "x-claude-code-session-id": "session-a"}
+    codex = {"user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64)", "session-id": "session-b"}
+
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway:
+
+        def call(key: dict[str, Any], model: str = "qwen-max", **headers: str) -> int:
+            body = {"model": model, "messages": [{"role": "user", "content": "hello"}]}
+            return gateway.post("/v1/chat/completions", headers={"authorization": f"Bearer {key['key']}", **headers}, json=body).status_code
+
+        assert [call(laptop, **claude) for _ in range(3)] == [200, 200, 200]
+        # A call that fails is part of its session too.
+        assert call(laptop, "no-such-model", **claude) == 404
+        # A call that names no session belongs to none.
+        assert call(laptop) == 200
+        assert [call(runner, **codex) for _ in range(2)] == [200, 200]
+
+    with management(owned_engine, owner) as admin:
+        page = admin.get(f"{_PREFIX}/sessions").json()["data"]
+        assert (page["total"], page["page"], [item["session_id"] for item in page["items"]]) == (2, 1, ["session-b", "session-a"])
+        newest, older = page["items"]
+        assert (newest["client"], newest["client_version"], newest["key_id"], newest["key_name"], newest["requests"], newest["errors"]) == ("Codex", "0.172.0", runner["id"], "ci", 2, 0)
+        assert (older["client"], older["client_version"], older["key_name"], older["requests"], older["errors"], older["models"]) == ("Claude Code", "2.1.335", "laptop", 4, 1, ["qwen-max"])
+        # Three answered calls of 3 + 2 tokens each; the refused one has no usage and adds nothing.
+        assert (older["prompt_tokens"], older["completion_tokens"], older["total_tokens"], older["cache_read_input_tokens"]) == (9, 6, 15, 0)
+        assert older["started_at"] <= older["last_at"] <= newest["last_at"] and older["duration_ms"] >= 0
+        by_session = {row.session_id for row in logs(owned_engine) if row.tenant_id == owner}
+        assert by_session == {"session-a", "session-b", None}
+
+        assert [item["session_id"] for item in admin.get(f"{_PREFIX}/sessions", params={"client": "Codex"}).json()["data"]["items"]] == ["session-b"]
+        assert [item["session_id"] for item in admin.get(f"{_PREFIX}/sessions", params={"key_id": laptop["id"]}).json()["data"]["items"]] == ["session-a"]
+        second = admin.get(f"{_PREFIX}/sessions", params={"page_size": 1, "page": 2}).json()["data"]
+        assert (second["total"], [item["session_id"] for item in second["items"]]) == (2, ["session-a"])
+        assert admin.get(f"{_PREFIX}/sessions", params={"end": "2020-01-01T00:00:00Z"}).json()["data"] == {"items": [], "total": 0, "page": 1, "page_size": 50}
+        # The session's own calls are one filter away.
+        assert admin.get(f"{_PREFIX}/logs", params={"session_id": "session-a"}).json()["data"]["total"] == 4
+    with management(owned_engine, stranger) as admin:
+        assert admin.get(f"{_PREFIX}/sessions").json()["data"]["total"] == 0
 
 
 def test_a_vision_only_registration_is_served_as_a_chat_model(owned_engine: Engine) -> None:
@@ -1202,6 +1362,190 @@ def test_concurrent_import_cannot_assign_one_spelling_to_two_tenants(owned_engin
         assert reader.scalar(sa.select(sa.func.count()).select_from(GatewayImportedCredential)) == 3
 
 
+def _search_turn(request: httpx.Request) -> httpx.Response:
+    """A model that searches once and then answers from what the search found."""
+    body = json.loads(request.content)
+
+    def chunk(delta: dict[str, Any], finish: str | None = None) -> bytes:
+        return b"data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}).encode() + b"\n\n"
+
+    def usage(prompt: int, completion: int) -> bytes:
+        return b"data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}}).encode() + b"\n\n"
+
+    if not any(message.get("role") == "tool" for message in body["messages"]):
+        call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": json.dumps({"query": "gateway conformance"})}}
+        chunks = [chunk({"role": "assistant", "content": ""}), chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), usage(40, 10), b"data: [DONE]\n\n"]
+    else:
+        chunks = [chunk({"role": "assistant", "content": ""}), chunk({"content": "A suite exists."}), chunk({}, "stop"), usage(90, 6), b"data: [DONE]\n\n"]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks(chunks))
+
+
+def test_a_models_web_search_is_run_at_the_search_service_its_owner_set_up(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat_id = register_model(db, owner, "VLLM", "qwen-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    asked: list[tuple[SearchSettings, str]] = []
+
+    async def found(settings: SearchSettings, query: str, tool: SearchTool) -> list[Hit]:
+        asked.append((settings, query))
+        return [Hit("Conformance suite", "https://example.org/suite", "The suite checks a gateway.", "2026-11-30")]
+
+    # The owner's page tries a service out through the same search function the data plane uses.
+    monkeypatch.setattr(web_search, "search", found)
+    settings_url = f"{_PREFIX}/settings"
+    with management(owned_engine, owner) as admin:
+        assert admin.get(f"{_PREFIX}/catalog").json()["data"]["web_search"] is None
+        # A service is saved complete or not at all.
+        assert admin.patch(settings_url, json={"web_search": {"provider": "tavily"}}).status_code == 400
+        assert admin.patch(settings_url, json={"web_search": {"provider": "searxng"}}).status_code == 400
+        assert admin.patch(settings_url, json={"web_search": {"provider": "bing", "api_key": "k"}}).status_code == 422
+        saved = admin.patch(settings_url, json={"web_search": {"provider": "tavily", "api_key": "tvly-secret", "max_results": 3}}).json()["data"]
+        # The key is kept and never shown again.
+        assert saved["web_search"] == {"provider": "tavily", "api_base": None, "max_results": 3, "has_api_key": True}
+        assert "tvly-secret" not in admin.get(f"{_PREFIX}/catalog").text
+        # Changing the service without its key keeps the key; changing other settings keeps the service.
+        assert admin.patch(settings_url, json={"web_search": {"provider": "tavily", "max_results": 4}}).json()["data"]["web_search"]["has_api_key"] is True
+        assert admin.patch(settings_url, json={"new_models_enabled": True}).json()["data"]["web_search"]["max_results"] == 4
+        # Another service does not inherit it.
+        assert admin.patch(settings_url, json={"web_search": {"provider": "brave"}}).status_code == 400
+        # A trial searches with what the form holds, and with the key already stored for that service.
+        trial = admin.post(f"{settings_url}/web-search/test", json={"provider": "tavily", "max_results": 4, "query": "gateway"}).json()["data"]
+        assert (trial["ok"], trial["error_code"], [(hit["title"], hit["url"]) for hit in trial["results"]]) == (True, None, [("Conformance suite", "https://example.org/suite")])
+        unsaved = admin.post(f"{settings_url}/web-search/test", json={"provider": "searxng", "api_base": "http://searx.internal:8080"}).json()["data"]
+        assert unsaved["ok"] is True
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "searcher", "allowed_model_ids": [chat_id]}).json()["data"]
+    stored = SearchSettings(provider="tavily", api_key="tvly-secret", max_results=4)
+    assert asked == [(stored, "gateway"), (SearchSettings(provider="searxng", api_base="http://searx.internal:8080"), "model gateway")]
+    with Session(owned_engine) as reader:
+        row = reader.scalars(sa.select(GatewaySetting).where(GatewaySetting.tenant_id == owner)).one()
+        assert row.web_search == {"provider": "tavily", "api_key": "tvly-secret", "api_base": "", "max_results": 4}
+
+    asked.clear()
+    tools: list[Any] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
+    prompt: list[Any] = [{"role": "user", "content": "Perform a web search for the query: gateway conformance"}]
+    with data_plane(owned_engine, httpx.MockTransport(_search_turn), searcher=found) as gateway:
+        message = anthropic_sdk(gateway, key["key"]).messages.create(model="qwen-upstream", max_tokens=256, messages=prompt, tools=tools)
+    # Anthropic's own SDK reads the gateway's turn as it reads Anthropic's.
+    assert [block.type for block in message.content] == ["server_tool_use", "web_search_tool_result", "text"]
+    result = message.content[1]
+    assert isinstance(result, anthropic.types.WebSearchToolResultBlock) and isinstance(result.content, list)
+    assert [(item.title, item.url, item.page_age) for item in result.content] == [("Conformance suite", "https://example.org/suite", "2026-11-30")]
+    assert message.usage.server_tool_use is not None and message.usage.server_tool_use.web_search_requests == 1
+    assert (message.usage.input_tokens, message.usage.output_tokens, message.stop_reason) == (130, 16, "end_turn")
+    assert asked == [(stored, "gateway conformance")]
+    row = logs(owned_engine)[-1]
+    assert (row.endpoint, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_details) == ("messages", 200, 130, 16, 146, {"web_search_requests": 1})
+
+    with management(owned_engine, owner) as admin:
+        shown = admin.get(f"{_PREFIX}/logs").json()["data"]["items"][0]
+        assert shown["usage_details"] == {"web_search_requests": 1}
+        # Switched off, a model that asks for a search is told there is none.
+        assert admin.patch(settings_url, json={"web_search": None}).json()["data"]["web_search"] is None
+    asked.clear()
+    with data_plane(owned_engine, httpx.MockTransport(_search_turn), searcher=found) as gateway:
+        refused = anthropic_sdk(gateway, key["key"]).messages.create(model="qwen-upstream", max_tokens=256, messages=prompt, tools=tools)
+    error = refused.content[1]
+    assert isinstance(error, anthropic.types.WebSearchToolResultBlock) and isinstance(error.content, anthropic.types.WebSearchToolResultError)
+    assert error.content.error_code == "unavailable" and asked == []
+
+
+def test_a_five_hour_quota_opens_with_the_first_call_and_every_process_agrees_on_it(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat_id = register_model(db, owner, "VLLM", "qwen-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    upstream = _Upstream()
+    prompt = [{"role": "user", "content": "hello"}]
+    quotas = [{"window": "5h", "tokens": 8}, {"window": "week", "tokens": 1000}]
+
+    with management(owned_engine, owner) as admin:
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": quotas, "allowed_model_ids": [chat_id]}).json()["data"]
+        # No call has opened the five-hour window yet: it has no end to tell.
+        assert [(quota["window"], quota["used"], quota["resets_at"] is None) for quota in key["quotas"]] == [("5h", 0, True), ("week", 0, False)]
+
+    # Each call uses 5 tokens. The limiter's clock stands a minute back, so every call is logged inside the window it opens.
+    opened = (datetime.now(UTC) - timedelta(minutes=1)).replace(microsecond=0)
+    resets = int((opened + timedelta(hours=5)).timestamp())
+    with data_plane(owned_engine, httpx.MockTransport(upstream), clock=lambda: opened) as gateway:
+        caller, authorization = sdk(gateway, key["key"]), {"authorization": f"Bearer {key['key']}"}
+        as_codex = {**authorization, "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) unknown"}
+        first = gateway.post("/v1/chat/completions", headers=as_codex, json={"model": "qwen-upstream", "messages": prompt})
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        with pytest.raises(openai.RateLimitError) as spent:
+            caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        usage = gateway.get("/v1/usage", headers=authorization).json()
+    # Codex is told both windows in the headers it shows its user's limits from: nothing was used before its call.
+    assert (first.status_code, first.headers["x-codex-primary-window-minutes"], first.headers["x-codex-primary-used-percent"], first.headers["x-codex-primary-reset-at"]) == (
+        200,
+        "300",
+        "0.0",
+        str(resets),
+    )
+    assert (first.headers["x-codex-secondary-window-minutes"], first.headers["x-codex-secondary-used-percent"]) == ("10080", "0.0")
+    # The refusal names the end of the window, as a time for Codex and in words for whoever reads the message.
+    assert (spent.value.code, spent.value.type, spent.value.body["resets_at"]) == ("insufficient_quota", "usage_limit_reached", resets)
+    assert "every 5 hours" in spent.value.message and "The quota starts over in 5 h, at " in spent.value.message
+    assert [(quota["window"], quota["used"], quota["remaining"]) for quota in usage["quotas"]] == [("5h", 10, 0), ("week", 10, 990)]
+    assert usage["quotas"][0]["resets_at"] == (opened + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with Session(owned_engine) as reader:
+        stored = reader.get(GatewayKey, key["id"])
+        assert stored is not None and stored.quota_windows == {"5h": opened.isoformat()}
+
+    # Another process, with the real clock: it finds the window on the key's row and what was used in it in the logs.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as restarted:
+        with pytest.raises(openai.RateLimitError) as still_spent:
+            sdk(restarted, key["key"]).chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert still_spent.value.body["resets_at"] == resets
+    assert len(upstream.requests) == 2
+
+    with management(owned_engine, owner) as admin:
+        shown = admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]
+        assert [(quota["window"], quota["used"], quota["remaining"]) for quota in shown] == [("5h", 10, 0), ("week", 10, 990)]
+        assert shown[0]["resets_at"] == (opened + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Taking the five-hour quota away forgets its window with it.
+        weekly = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"quotas": [{"window": "week", "tokens": 1000}]}).json()["data"]
+        assert [quota["window"] for quota in weekly["quotas"]] == ["week"]
+    with Session(owned_engine) as reader:
+        stored = reader.get(GatewayKey, key["id"])
+        assert stored is not None and (stored.quotas, stored.quota_windows) == ([{"window": "week", "tokens": 1000}], {})
+
+
+def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_are_read_back(owned_engine: Engine) -> None:
+    """With the real clock, as in service: a call arrives a moment before the window it opens."""
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat_id = register_model(db, owner, "VLLM", "qwen-upstream", "chat", "http://models.internal:8000", "upstream-secret")
+        db.commit()
+    upstream = _Upstream()
+    prompt = [{"role": "user", "content": "hello"}]
+    with management(owned_engine, owner) as admin:
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "five-hours", "quotas": [{"window": "5h", "tokens": 8}], "allowed_model_ids": [chat_id]}).json()["data"]
+    authorization = {"authorization": f"Bearer {key['key']}"}
+
+    # Each call uses 5 tokens: the second crosses the quota of 8 and the third is refused.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        caller = sdk(gateway, key["key"])
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert [(quota["window"], quota["used"]) for quota in gateway.get("/v1/usage", headers=authorization).json()["quotas"]] == [("5h", 5)]
+        caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+        with pytest.raises(openai.RateLimitError):
+            caller.chat.completions.create(model="qwen-upstream", messages=prompt)
+
+    # A new process has only the logs to go by, and finds both calls in the window: it is still spent.
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as restarted:
+        with pytest.raises(openai.RateLimitError):
+            sdk(restarted, key["key"]).chat.completions.create(model="qwen-upstream", messages=prompt)
+        assert [(quota["used"], quota["remaining"]) for quota in restarted.get("/v1/usage", headers=authorization).json()["quotas"]] == [(10, 0)]
+    assert len(upstream.requests) == 2
+    with management(owned_engine, owner) as admin:
+        assert [(quota["window"], quota["used"]) for quota in admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]] == [("5h", 10)]
+
+
 def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:
@@ -1217,12 +1561,14 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
         scope = {"allowed_model_ids": [chat_id]}
         rate_key = admin.post(f"{_PREFIX}/keys", json={"name": "rate-limited", "rpm_limit": 2, **scope}).json()["data"]
         token_key = admin.post(f"{_PREFIX}/keys", json={"name": "token-limited", "tpm_limit": 4, **scope}).json()["data"]
-        quota_key = admin.post(f"{_PREFIX}/keys", json={"name": "quota-limited", "token_quota": 8, "quota_period": "day", **scope}).json()["data"]
-        assert (rate_key["rpm_limit"], token_key["tpm_limit"], quota_key["token_quota"], quota_key["quota_period"], quota_key["quota_used"]) == (2, 4, 8, "day", 0)
-        assert admin.post(f"{_PREFIX}/keys", json={"name": "half-quota", "token_quota": 8}).status_code == 422
+        quota_key = admin.post(f"{_PREFIX}/keys", json={"name": "quota-limited", "quotas": [{"window": "day", "tokens": 8}], **scope}).json()["data"]
+        tomorrow = (datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert (rate_key["rpm_limit"], token_key["tpm_limit"], rate_key["quotas"]) == (2, 4, [])
+        assert quota_key["quotas"] == [{"window": "day", "tokens": 8, "used": 0, "remaining": 8, "resets_at": tomorrow}]
+        assert admin.post(f"{_PREFIX}/keys", json={"name": "half-quota", "quotas": [{"window": "day"}]}).status_code == 422
     with Session(owned_engine) as reader:
         stored = reader.get(GatewayKey, quota_key["id"])
-        assert stored is not None and (stored.token_quota, stored.quota_period, stored.rpm_limit) == (8, "day", None)
+        assert stored is not None and (stored.quotas, stored.quota_windows, stored.rpm_limit) == ([{"window": "day", "tokens": 8}], {}, None)
 
     # Each call uses 5 tokens. A fixed clock keeps every call inside one minute of today.
     fixed = datetime.now(UTC).replace(second=5, microsecond=0)
@@ -1246,7 +1592,7 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
         forwarded = len(upstream.requests)
         with pytest.raises(openai.RateLimitError) as spent:
             quota.chat.completions.create(model="qwen-upstream", messages=prompt)
-        assert (spent.value.code, spent.value.type) == ("insufficient_quota", "insufficient_quota")
+        assert (spent.value.code, spent.value.type) == ("insufficient_quota", "usage_limit_reached")
         assert len(upstream.requests) == forwarded == 5
 
     refused = [(row.key_name, row.status_code, row.error_code, row.total_tokens) for row in logs(owned_engine) if row.status_code == 429]
@@ -1262,12 +1608,12 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
 
     with management(owned_engine, owner) as admin:
         by_name = {item["name"]: item for item in admin.get(f"{_PREFIX}/keys").json()["data"]}
-        assert by_name["quota-limited"]["quota_used"] == 10
-        assert by_name["rate-limited"]["quota_used"] is None
+        assert [(quota["used"], quota["remaining"]) for quota in by_name["quota-limited"]["quotas"]] == [(10, 0)]
+        assert by_name["rate-limited"]["quotas"] == []
         # Raising the quota takes effect on the next request; clearing a limit uses explicit nulls.
-        raised = admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"token_quota": 100, "quota_period": "day"}).json()["data"]
-        assert (raised["token_quota"], raised["quota_used"]) == (100, 10)
-        assert admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"token_quota": 100}).status_code == 422
+        raised = admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"quotas": [{"window": "day", "tokens": 100}]}).json()["data"]
+        assert [(quota["tokens"], quota["used"]) for quota in raised["quotas"]] == [(100, 10)]
+        assert admin.patch(f"{_PREFIX}/keys/{quota_key['id']}", json={"quotas": [{"window": "day"}]}).status_code == 422
         cleared = admin.patch(f"{_PREFIX}/keys/{rate_key['id']}", json={"rpm_limit": None}).json()["data"]
         assert cleared["rpm_limit"] is None
         assert admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"max_parallel_requests": None, "rpm_limit": 600}).json()["data"]["rpm_limit"] == 600

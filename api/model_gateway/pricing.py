@@ -191,6 +191,18 @@ class PriceTable:
         entry = self._entry(provider, model_name)
         return price_from_entry(entry) if entry is not None else None
 
+    def limits(self, provider: str, model_name: str) -> tuple[int | None, int | None]:
+        """The model's input window and largest output in tokens; ``None`` for what is not listed."""
+        entry = self._entry(provider, model_name)
+        if entry is None:
+            return None, None
+        return _limit(entry.get("max_input_tokens")) or _limit(entry.get("max_tokens")), _limit(entry.get("max_output_tokens"))
+
+    def supports_reasoning(self, provider: str, model_name: str) -> bool:
+        """LiteLLM's ``supports_reasoning`` for the model; false when it is not listed."""
+        entry = self._entry(provider, model_name)
+        return entry is not None and entry.get("supports_reasoning") is True
+
     def supports_vision(self, provider: str, model_name: str) -> bool:
         """LiteLLM's ``supports_vision`` for the model; false when it is not listed."""
         entry = self._entry(provider, model_name)

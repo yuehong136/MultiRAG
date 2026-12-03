@@ -237,3 +237,25 @@ def test_pools_count_only_the_models_that_can_serve():
     assert first.pools == (("Tongyi-Qianwen/qwen-plus", 2), ("qwen-plus", 2))
     assert second.pools == first.pools
     assert third.pools == () and alone.pools == ()
+
+
+def test_a_name_that_is_no_model_stands_for_the_model_of_the_first_rule_that_matches():
+    """Claude Code calls models by Claude names unless it is told others."""
+    rules = [("claude-opus*", "qwen-max"), ("claude-*", "qwen-flash"), ("claude-haiku*", "qwen-max")]
+    directory = build_directory([_registered(1, "qwen-max"), _registered(2, "qwen-flash")], {}, new_models_enabled=True, routes=rules)
+
+    assert directory.routes == tuple(rules)
+    assert directory.route("claude-opus-5-5") == "qwen-max"
+    assert directory.route("Claude-Sonnet-5-5[1m]") == "qwen-flash"
+    # The broader rule comes first, so the later one never decides.
+    assert directory.route("claude-haiku-5-5") == "qwen-flash"
+    assert directory.route("gpt-5") is None and directory.route("claude") is None
+    assert build_directory([_registered(1)], {}, new_models_enabled=True).route("claude-opus-5-5") is None
+
+
+def test_a_pattern_without_a_star_is_one_name_and_a_lone_star_is_every_name():
+    directory = build_directory([_registered(1, "qwen-max")], {}, new_models_enabled=True, routes=[("gpt-5.5", "qwen-max"), ("*", "qwen-max")])
+    exact = build_directory([_registered(1, "qwen-max")], {}, new_models_enabled=True, routes=[("gpt-5.5", "qwen-max")])
+
+    assert exact.route("gpt-5.5") == "qwen-max" and exact.route("gpt-5x5") is None and exact.route("gpt-5.5-codex") is None
+    assert directory.route("anything at all") == "qwen-max"

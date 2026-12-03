@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import NO_LIMITS, Limits, MemoryLimiter, Quota, Subject
+from api.model_gateway.limits import NO_LIMITS, Limits, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject
 
 
 class Clock:
@@ -32,8 +32,23 @@ class Usage:
         return self.used
 
 
-def key(limits: Limits = NO_LIMITS, quota: Quota | None = None, key_id: str = "key-1") -> Subject:
-    return Subject("key", key_id, "this API key", limits, quota)
+class Opened:
+    """Stands in for the store that keeps where each key's rolling window began."""
+
+    def __init__(self) -> None:
+        self.starts: dict[tuple[str, str], datetime] = {}
+        self.calls: list[tuple[str, str, datetime]] = []
+
+    async def __call__(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        self.calls.append((key_id, window, now))
+        start = self.starts.get((key_id, window))
+        if start is None or not start <= now < start + span:
+            start = self.starts[(key_id, window)] = now
+        return start
+
+
+def key(limits: Limits = NO_LIMITS, *quotas: Quota, key_id: str = "key-1") -> Subject:
+    return Subject("key", key_id, "this API key", limits, quotas)
 
 
 def model(limits: Limits, model_id: str = "model-1") -> Subject:
@@ -109,22 +124,26 @@ async def test_concurrency_slots_are_held_until_settled():
 async def test_quota_is_seeded_from_usage_once_per_period_and_then_counted_here():
     clock, usage = Clock(), Usage(used=90)
     limiter = MemoryLimiter(usage, clock=clock)
-    subjects = [key(quota=Quota(100, "day"))]
+    subjects = [key(NO_LIMITS, Quota(100, "day"))]
     await limiter.admit("r1", subjects)
     await limiter.settle("r1", subjects, 20)
 
     error = await refused(limiter, "r2", subjects)
 
-    assert (error.code, error.error_type) == ("insufficient_quota", "insufficient_quota")
-    # Retrying cannot help before the reset, so no retry hint is given.
-    assert error.headers == {}
+    # OpenAI's code for a spent quota, under the type Codex reads together with ``resets_at`` to say when to come back.
+    assert (error.code, error.error_type) == ("insufficient_quota", "usage_limit_reached")
+    assert error.body()["error"]["resets_at"] == int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
+    # Retrying cannot help before the reset: no wait is named in a header, the caller's SDK is told not to ask again,
+    # and the message, which Claude Code shows as it is, says when the day is over.
+    assert error.headers == {"x-should-retry": "false"}
+    assert error.message == "This API key has used its quota of 100 tokens for the current day. The quota starts over in 14 h, at 2026-11-16 00:00 UTC."
     assert usage.calls == [("key-1", datetime(2026, 11, 15, tzinfo=UTC))]
 
 
 async def test_quota_resets_at_the_next_period_and_is_seeded_again():
     clock, usage = Clock(), Usage(used=100)
     limiter = MemoryLimiter(usage, clock=clock)
-    subjects = [key(quota=Quota(100, "day"))]
+    subjects = [key(NO_LIMITS, Quota(100, "day"))]
     await refused(limiter, "r1", subjects)
 
     clock.advance(days=1)
@@ -137,7 +156,7 @@ async def test_quota_resets_at_the_next_period_and_is_seeded_again():
 async def test_tokens_settled_before_the_period_was_seeded_are_left_to_the_logs():
     usage = Usage(used=0)
     limiter = MemoryLimiter(usage, clock=Clock())
-    subjects = [key(quota=Quota(10, "month"))]
+    subjects = [key(NO_LIMITS, Quota(10, "month"))]
     # A call admitted by a previous process ends here: nothing is seeded yet.
     await limiter.settle("old-request", subjects, 500)
     assert usage.calls == []
@@ -150,11 +169,85 @@ async def test_tokens_settled_before_the_period_was_seeded_are_left_to_the_logs(
 
 async def test_quota_without_a_usage_source_starts_from_zero():
     limiter = MemoryLimiter(clock=Clock())
-    subjects = [key(quota=Quota(5, "day"))]
+    subjects = [key(NO_LIMITS, Quota(5, "day"))]
     await limiter.admit("r1", subjects)
     await limiter.settle("r1", subjects, 5)
 
     await refused(limiter, "r2", subjects)
+
+
+async def test_the_five_hour_window_opens_with_a_call_and_closes_five_hours_later():
+    clock = Clock()
+    limiter = MemoryLimiter(clock=clock)
+    subjects = [key(NO_LIMITS, Quota(100, "5h"))]
+    # Nothing was used before 10:00:05, so that is when the window opens.
+    assert await limiter.admit("r1", subjects) == [QuotaUse(Quota(100, "5h"), 0, datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC))]
+    await limiter.settle("r1", subjects, 100)
+
+    clock.advance(hours=2, minutes=43)
+    error = await refused(limiter, "r2", subjects)
+
+    assert error.message == "This API key has used its quota of 100 tokens every 5 hours. The quota starts over in 2 h 17 min, at 2026-11-15 15:00 UTC."
+    assert error.body()["error"]["resets_at"] == int(datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC).timestamp())
+    clock.advance(hours=2, minutes=16)
+    await refused(limiter, "r3", subjects)
+    # The next window does not follow the last one on the clock: it opens with the first call after it, here an hour later.
+    clock.advance(hours=1)
+    assert [use.resets_at for use in await limiter.admit("r4", subjects)] == [datetime(2026, 11, 15, 20, 59, 5, tzinfo=UTC)]
+
+
+async def test_a_rolling_window_is_opened_by_the_store_and_remembered_until_it_closes():
+    clock, usage, opened = Clock(), Usage(used=40), Opened()
+    # Another process opened the window an hour ago and 40 tokens were used in it since.
+    opened.starts[("key-1", "5h")] = clock.now - timedelta(hours=1)
+    limiter = MemoryLimiter(usage, window_start=opened, clock=clock)
+    subjects = [key(NO_LIMITS, Quota(100, "5h"))]
+
+    uses = await limiter.admit("r1", subjects)
+    await limiter.admit("r2", subjects)
+
+    assert uses == [QuotaUse(Quota(100, "5h"), 40, datetime(2026, 11, 15, 14, 0, 5, tzinfo=UTC))]
+    assert usage.calls == [("key-1", datetime(2026, 11, 15, 9, 0, 5, tzinfo=UTC))]
+    assert len(opened.calls) == 1
+    # Once it has closed the store is asked again, and opens the next one.
+    clock.advance(hours=4)
+    usage.used = 0
+    assert [use.used for use in await limiter.admit("r3", subjects)] == [0]
+    assert [now for _key, _window, now in opened.calls] == [datetime(2026, 11, 15, 10, 0, 5, tzinfo=UTC), datetime(2026, 11, 15, 14, 0, 5, tzinfo=UTC)]
+
+
+async def test_tokens_of_a_call_that_outlives_its_window_do_not_open_the_next_one():
+    clock = Clock()
+    limiter = MemoryLimiter(clock=clock)
+    subjects = [key(NO_LIMITS, Quota(100, "5h"))]
+    await limiter.admit("slow", subjects)
+
+    clock.advance(hours=5, minutes=1)
+    await limiter.settle("slow", subjects, 100)
+
+    assert [use.used for use in await limiter.admit("r2", subjects)] == [0]
+
+
+async def test_a_key_holds_a_quota_per_window_and_the_spent_one_refuses():
+    clock = Clock()
+    limiter = MemoryLimiter(clock=clock)
+    five_hours, week = Quota(100, "5h"), Quota(150, "week")
+    subjects = [key(NO_LIMITS, five_hours, week)]
+    await limiter.admit("r1", subjects)
+    await limiter.settle("r1", subjects, 100)
+
+    with pytest.raises(QuotaSpent) as raised:
+        await limiter.admit("r2", subjects)
+
+    assert "every 5 hours" in raised.value.message
+    # The refusal says where every quota stands; 2026-11-15 is a Sunday, so the week is over at midnight.
+    assert raised.value.uses == (QuotaUse(five_hours, 100, datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC)), QuotaUse(week, 100, datetime(2026, 11, 16, tzinfo=UTC)))
+    # A fresh five-hour window opens, and now the week is what runs out.
+    clock.advance(hours=6)
+    await limiter.admit("r3", subjects)
+    await limiter.settle("r3", subjects, 60)
+    error = await refused(limiter, "r4", subjects)
+    assert error.message == "This API key has used its quota of 150 tokens for the current week. The quota starts over in 8 h, at 2026-11-16 00:00 UTC."
 
 
 @pytest.mark.parametrize(
@@ -162,6 +255,9 @@ async def test_quota_without_a_usage_source_starts_from_zero():
     [
         ("day", datetime(2026, 11, 15, 23, 59, 59, tzinfo=UTC), datetime(2026, 11, 15, tzinfo=UTC)),
         ("month", datetime(2026, 11, 15, 23, 59, 59, tzinfo=UTC), datetime(2026, 11, 1, tzinfo=UTC)),
+        # Weeks begin on Monday: Sunday the 15th belongs to the week of the 9th.
+        ("week", datetime(2026, 11, 15, 23, 59, 59, tzinfo=UTC), datetime(2026, 11, 9, tzinfo=UTC)),
+        ("week", datetime(2026, 11, 16, 0, 0, tzinfo=UTC), datetime(2026, 11, 16, tzinfo=UTC)),
         # 07:30 at UTC+8 is still the previous UTC day, and here the previous month.
         ("day", datetime(2026, 12, 1, 7, 30, tzinfo=timezone(timedelta(hours=8))), datetime(2026, 11, 30, tzinfo=UTC)),
         ("month", datetime(2026, 12, 1, 7, 30, tzinfo=timezone(timedelta(hours=8))), datetime(2026, 11, 1, tzinfo=UTC)),
@@ -169,6 +265,11 @@ async def test_quota_without_a_usage_source_starts_from_zero():
 )
 def test_quota_periods_are_utc_calendar_periods(period, now, start):
     assert Quota(1, period).period_start(now) == start
+
+
+def test_a_period_ends_where_the_next_one_starts():
+    now = datetime(2026, 12, 31, 12, tzinfo=UTC)
+    assert [Quota(1, window).period_end(now) for window in ("day", "week", "month")] == [datetime(2027, 1, 1, tzinfo=UTC), datetime(2027, 1, 4, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)]
 
 
 async def test_a_refusal_consumes_nothing_from_the_other_subjects():

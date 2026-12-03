@@ -12,7 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import NO_LIMITS, Limits, Quota, Subject
+from api.model_gateway.limits import NO_LIMITS, Limits, Quota, QuotaSpent, QuotaUse, Subject
 from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
 from common.app_config import get_app_config
 
@@ -68,7 +68,7 @@ async def processes() -> AsyncIterator[Processes]:
 
 
 def key(limits: Limits = NO_LIMITS, quota: Quota | None = None, key_id: str = "key-1") -> Subject:
-    return Subject("key", key_id, "this API key", limits, quota)
+    return Subject("key", key_id, "this API key", limits, (quota,) if quota is not None else ())
 
 
 def model(limits: Limits, model_id: str = "model-1") -> Subject:
@@ -147,6 +147,19 @@ async def test_a_concurrency_slot_taken_in_one_process_is_given_back_in_another(
     await refused(first, "r3", subjects)
 
 
+async def test_an_admission_sent_twice_does_not_find_its_own_slot_taken(processes: Processes) -> None:
+    # What a client does when the answer to its first command did not arrive in time: the request holds one slot.
+    limiter = processes.limiter()
+    subjects = [key(Limits(max_parallel=1))]
+    await limiter.admit("r1", subjects)
+
+    await limiter.admit("r1", subjects)
+
+    await refused(limiter, "r2", subjects)
+    await limiter.settle("r1", subjects, None)
+    await limiter.admit("r2", subjects)
+
+
 async def test_a_slot_whose_process_died_is_free_again_after_its_time(processes: Processes) -> None:
     limiter = processes.limiter(slot_ttl_seconds=120.0)
     subjects = [key(Limits(max_parallel=1))]
@@ -163,14 +176,48 @@ async def test_a_quota_is_seeded_once_and_counted_by_every_process(processes: Pr
     usage = Usage(used=90)
     first, second = processes.limiter(usage), processes.limiter(usage)
     subjects = [key(quota=Quota(100, "day"))]
-    await first.admit("r1", subjects)
+    # Each process is told where the quota stood before its call.
+    assert [(use.used, use.resets_at) for use in await first.admit("r1", subjects)] == [(90, datetime(2026, 11, 16, tzinfo=UTC))]
     await first.settle("r1", subjects, 20)
 
     error = await refused(second, "r2", subjects)
 
-    assert (error.code, error.error_type, error.headers) == ("insufficient_quota", "insufficient_quota", {})
+    assert (error.code, error.error_type, error.headers) == ("insufficient_quota", "usage_limit_reached", {"x-should-retry": "false"})
+    assert error.body()["error"]["resets_at"] == int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
     # The second process found the count in Redis and did not read the logs again.
     assert usage.calls == [("key-1", datetime(2026, 11, 15, tzinfo=UTC))]
+
+
+async def test_processes_share_a_five_hour_window_and_the_other_quotas_of_a_key(processes: Processes) -> None:
+    opened: dict[str, datetime] = {}
+
+    async def window_start(key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        # What the store does: the first process to ask opens the window, the others are told when.
+        start = opened.get(window)
+        if start is None or not start <= now < start + span:
+            start = opened[window] = now
+        return start
+
+    first, second = (RedisLimiter(processes.redis, None, slot_ttl_seconds=3660.0, window_start=window_start, clock=processes.clock, prefix=processes.prefix) for _ in range(2))
+    five_hours, week = Quota(100, "5h"), Quota(150, "week")
+    subjects = [Subject("key", "key-1", "this API key", Limits(rpm=10), (five_hours, week))]
+    await first.admit("r1", subjects)
+    await first.settle("r1", subjects, 100)
+    processes.clock.advance(hours=1)
+
+    with pytest.raises(QuotaSpent) as spent:
+        await second.admit("r2", subjects)
+
+    # The window opened with the first process's call at 10:00:05; 2026-11-15 is a Sunday.
+    assert "every 5 hours" in spent.value.message
+    assert spent.value.uses == (QuotaUse(five_hours, 100, datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC)), QuotaUse(week, 100, datetime(2026, 11, 16, tzinfo=UTC)))
+    # The refused call took none of the key's requests per minute: nine more are admitted in this minute.
+    # Five hours on a new window opens with the next call, and the week's count goes on.
+    processes.clock.advance(hours=4, minutes=1)
+    assert [(use.quota.window, use.used) for use in await second.admit("r3", subjects)] == [("5h", 0), ("week", 100)]
+    await second.settle("r3", subjects, 60)
+    error = await refused(first, "r4", subjects)
+    assert "for the current week" in error.message
 
 
 async def test_a_quota_starts_again_in_the_next_period(processes: Processes) -> None:

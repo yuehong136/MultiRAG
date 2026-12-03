@@ -5,19 +5,21 @@ import contextlib
 import dataclasses
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from api.model_gateway import errors
+from api.model_gateway import errors, loops
+from api.model_gateway.affinity import Affinity
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget
-from api.model_gateway.limits import Limits, MemoryLimiter, Quota
+from api.model_gateway.limits import Limits, MemoryLimiter, Quota, QuotaUse
 from api.model_gateway.relay import Relay
-from api.model_gateway.store import Caller, PublicModel, RequestLogEntry, ResolvedModel
+from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import UNAVAILABLE, SSEUsageTap
+from api.model_gateway.web_search import SearchSettings
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
 
@@ -31,6 +33,8 @@ _SSE = {"content-type": "text/event-stream"}
 _TEXT = {"modality": "text->text", "input_modalities": ["text"], "output_modalities": ["text"]}
 
 
+# Five seconds into a minute, on a Sunday in the middle of a month.
+_FROZEN = datetime(2026, 11, 15, 10, 0, 5, tzinfo=UTC)
 CHAT_ID = "a" * 32
 EMBEDDING_ID = "b" * 32
 RESTRICTED_ID = "c" * 32
@@ -49,6 +53,10 @@ class FakeStore:
         self.vision: set[str] = set()
         self.fail_record = False
         self.used_tokens = 0
+        # When the key's five-hour window opened, as the store remembers it; ``None`` while none is open.
+        self.window_opened: datetime | None = None
+        # The owner's search service; ``None`` while none is set up.
+        self.search: SearchSettings | None = None
 
     async def authenticate(self, authorization: str | None) -> Caller:
         if authorization != CALLER_KEY:
@@ -83,6 +91,26 @@ class FakeStore:
     async def tokens_used_since(self, key_id: str, since: datetime) -> int:
         return self.used_tokens
 
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        return KeyUsage(requests=len(self.records), total_tokens=self.used_tokens)
+
+    async def search_settings(self, caller: Caller) -> SearchSettings | None:
+        return self.search
+
+    async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        if self.window_opened is None or not self.window_opened <= now < self.window_opened + span:
+            self.window_opened = now
+        return self.window_opened
+
+    async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+        uses = []
+        for quota in caller.quotas:
+            if quota.span is None:
+                uses.append(QuotaUse(quota, self.used_tokens, quota.period_end(now)))
+            else:
+                uses.append(QuotaUse(quota, self.used_tokens, self.window_opened + quota.span) if self.window_opened is not None else QuotaUse(quota, 0, None))
+        return uses
+
 
 class Chunks(httpx.AsyncByteStream):
     def __init__(self, chunks: list[bytes], delay: float = 0.0) -> None:
@@ -98,16 +126,19 @@ class Chunks(httpx.AsyncByteStream):
 class Gateway:
     """The data plane wired to one upstream handler; logs are read after shutdown."""
 
-    def __init__(self, handler, *, limiter=None, **settings) -> None:
+    def __init__(self, handler, *, limiter=None, frozen: bool = False, searcher=None, **settings) -> None:
         self.store = FakeStore()
         self.upstream_requests: list[httpx.Request] = []
+        if frozen:
+            # A limiter that reads the store's usage and windows, with its clock standing at ``_FROZEN``.
+            limiter = MemoryLimiter(self.store.tokens_used_since, window_start=self.store.open_quota_window, clock=lambda: _FROZEN)
 
         async def recording(request: httpx.Request) -> httpx.Response:
             self.upstream_requests.append(request)
             result = handler(request)
             return await result if asyncio.iscoroutine(result) else result
 
-        self.app = create_app(store=self.store, transport=httpx.MockTransport(recording), config=ModelGatewayConfig(**{**QUIET, **settings}), limiter=limiter)
+        self.app = create_app(store=self.store, transport=httpx.MockTransport(recording), config=ModelGatewayConfig(**{**QUIET, **settings}), limiter=limiter, searcher=searcher)
 
     def call(self, method: str, url: str, **kwargs) -> httpx.Response:
         # Leaving the context runs shutdown, which waits for stream log writes.
@@ -507,21 +538,51 @@ def test_model_limit_applies_to_every_key_of_that_model():
 
 
 def test_spent_quota_refuses_with_no_retry_hint():
-    gateway = Gateway(_completion)
+    gateway = Gateway(_completion, frozen=True)
     gateway.store.used_tokens = 100
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(100, "day"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(100, "day"),))
 
     response = gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY)
 
-    assert (response.status_code, response.json()["error"]["type"], _error_code(response)) == (429, "insufficient_quota", "insufficient_quota")
-    assert "retry-after" not in response.headers
+    assert (response.status_code, response.json()["error"]["type"], _error_code(response)) == (429, "usage_limit_reached", "insufficient_quota")
+    # The limiter's clock stands at 2026-11-15 10:00:05; the day is over at midnight.
+    assert response.json()["error"]["resets_at"] == int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
+    assert "retry-after" not in response.headers and not [name for name in response.headers if name.startswith("x-codex")]
     assert gateway.upstream_requests == []
     assert gateway.only_record().error_code == "insufficient_quota"
 
 
+_CODEX = {**AUTH, "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) unknown"}
+
+
+def test_codex_is_told_where_the_keys_quotas_stand_in_the_headers_it_shows_limits_from():
+    gateway = Gateway(_completion, frozen=True)
+    gateway.store.used_tokens = 30
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(40, "5h"), Quota(120, "week")))
+
+    answered = gateway.call("POST", CHAT, headers=_CODEX, json=_CHAT_BODY)
+    another = gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY)
+    refused = gateway.call("POST", CHAT, headers=_CODEX, json=_CHAT_BODY)
+
+    # The five-hour window opened with the first call, at the limiter's 10:00:05; 2026-11-15 is a Sunday.
+    assert {name: value for name, value in answered.headers.items() if name.startswith("x-codex")} == {
+        "x-codex-primary-used-percent": "75.0",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-primary-reset-at": str(int(datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC).timestamp())),
+        "x-codex-secondary-used-percent": "25.0",
+        "x-codex-secondary-window-minutes": "10080",
+        "x-codex-secondary-reset-at": str(int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())),
+    }
+    # Nobody else reads them.
+    assert another.status_code == 200 and not [name for name in another.headers if name.startswith("x-codex")]
+    # Two calls of 5 tokens later the five hours' 40 are used: the refusal names the reset Codex words its message from.
+    assert (refused.status_code, refused.json()["error"]["type"], refused.json()["error"]["resets_at"]) == (429, "usage_limit_reached", int(datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC).timestamp()))
+    assert (refused.headers["x-codex-primary-used-percent"], refused.headers["x-codex-secondary-used-percent"]) == ("100.0", "33.3")
+
+
 def test_quota_counts_tokens_of_calls_made_through_this_process():
     gateway = Gateway(_completion)
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(8, "day"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(8, "day"),))
 
     statuses = [gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY).status_code for _ in range(3)]
 
@@ -605,6 +666,95 @@ async def test_stream_is_not_read_past_its_terminator():
     assert forwarded == [_DELTA, _DONE]
     assert served == [_DELTA, _DONE]
     assert (entry.status_code, entry.error_type) == (200, None)
+
+
+# --- refusals that asking again cannot cure ----------------------------------
+
+_NOW = datetime(2026, 12, 3, 9, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        errors.invalid_api_key(),
+        errors.api_key_disabled(),
+        errors.api_key_expired(),
+        errors.invalid_request("The request body is not valid JSON.", code="invalid_json"),
+        errors.request_too_large(1024),
+        errors.model_not_allowed("qwen-max"),
+        errors.model_not_found("qwen-max"),
+        errors.model_unavailable("qwen-max"),
+        errors.upstream_auth_error(),
+        errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW), _NOW),
+        errors.not_found(),
+        errors.method_not_allowed(),
+    ],
+    ids=lambda refusal: refusal.code,
+)
+def test_a_refusal_only_a_change_can_cure_tells_the_sdks_not_to_ask_again(refusal: errors.GatewayError):
+    assert refusal.headers["x-should-retry"] == "false"
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        errors.rate_limit_exceeded("this API key", "requests", 60, 12),
+        errors.concurrency_limit_exceeded("this API key", 4),
+        errors.upstream_error(500),
+        errors.upstream_unreachable(),
+        errors.upstream_timeout(),
+        errors.internal_error(),
+    ],
+    ids=lambda refusal: refusal.code,
+)
+def test_what_may_pass_by_itself_is_left_to_the_callers_own_retries(refusal: errors.GatewayError):
+    assert "x-should-retry" not in refusal.headers
+    # A limit says how long to wait; the header is the same on every call of the minute.
+    assert ("retry-after" in refusal.headers) == (refusal.status_code == 429)
+
+
+def test_a_spent_quota_says_when_it_starts_over():
+    monthly = errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW), _NOW)
+    daily = errors.insufficient_quota(1000, "day", Quota(1000, "day").period_end(_NOW))
+    rolling = errors.insufficient_quota(1000, "5h", _NOW + timedelta(minutes=40, seconds=1), _NOW)
+
+    # The wait comes first, in its two largest units: a time in UTC alone leaves the reader to do the sum.
+    assert monthly.message.startswith("This API key has used its quota of 1000 tokens for the current month. The quota starts over in 28 d ")
+    assert monthly.message.endswith(", at 2027-01-01 00:00 UTC.")
+    assert daily.message.endswith("The quota starts over at 2026-12-04 00:00 UTC.")
+    assert rolling.message.startswith("This API key has used its quota of 1000 tokens every 5 hours. The quota starts over in 41 min, at ")
+    assert [error.body()["error"]["resets_at"] for error in (monthly, rolling)] == [int(datetime(2027, 1, 1, tzinfo=UTC).timestamp()), int((_NOW + timedelta(minutes=40, seconds=1)).timestamp())]
+    assert Quota(1, "month").period_end(datetime(2027, 1, 31, 23, 59, tzinfo=UTC)) == datetime(2027, 2, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("path", "headers"), [(CHAT, AUTH), ("/v1/messages", {"x-api-key": "caller-key", "anthropic-version": "2023-06-01"}), ("/v1/responses", AUTH)])
+def test_the_no_retry_header_reaches_the_caller_on_every_api(path: str, headers: dict[str, str]):
+    gateway = Gateway(_completion)
+
+    unknown = gateway.call("POST", path, headers=headers, json={"model": "no-such-model", "max_tokens": 8, "messages": [], "input": "hi"})
+    anonymous = gateway.call("POST", path, json={"model": "chat-default", "max_tokens": 8, "messages": [], "input": "hi"})
+
+    assert (unknown.status_code, unknown.headers["x-should-retry"]) == (404, "false")
+    assert (anonymous.status_code, anonymous.headers["x-should-retry"]) == (401, "false")
+    # What to do next is in the message, in whichever envelope the API speaks.
+    assert "GET /v1/models lists the models this key can call." in unknown.json()["error"]["message"]
+
+
+def test_an_upstream_that_fails_is_still_worth_asking_again():
+    gateway = Gateway(lambda request: httpx.Response(500, json={"error": {"message": "boom"}}))
+
+    failed = gateway.call("POST", CHAT, headers=AUTH, json={"model": "chat-default", "messages": []})
+
+    assert failed.status_code == 502 and "x-should-retry" not in failed.headers
+
+
+def test_an_upstream_that_rejects_the_gateways_own_key_is_not():
+    gateway = Gateway(lambda request: httpx.Response(401, json={"error": {"message": "bad key"}}))
+
+    refused = gateway.call("POST", CHAT, headers=AUTH, json={"model": "chat-default", "messages": []})
+
+    assert (refused.status_code, refused.headers["x-should-retry"], refused.json()["error"]["code"]) == (502, "false", "upstream_auth_error")
+    assert "Your API key is fine" in refused.json()["error"]["message"]
 
 
 # --- several deployments of one name ----------------------------------------
@@ -748,6 +898,77 @@ def test_a_failed_deployment_gives_its_concurrency_slot_back():
     assert _hosts(gateway) == ["primary.test", "backup.test"] * 3
 
 
+# --- a connection that points back at the gateway ---------------------------
+
+SELF_HOST = "gateway.test"
+
+
+def _looping() -> Gateway:
+    """A gateway whose first ``chat-default`` deployment has the gateway itself as its upstream, with a key of its own."""
+    holder: list[Gateway] = []
+
+    async def reenter(request: httpx.Request) -> httpx.Response:
+        if len(holder[0].upstream_requests) > 10:
+            # Without loop detection this would go on until the process is out of sockets; end it so the test can fail.
+            return httpx.Response(500, json={"error": {"message": "the call keeps re-entering the gateway"}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holder[0].app), base_url=f"http://{SELF_HOST}") as inner:
+            answer = await inner.post(request.url.path, content=request.content, headers=dict(request.headers))
+        return httpx.Response(answer.status_code, headers={"content-type": answer.headers["content-type"]}, content=answer.content)
+
+    gateway = _pooled({SELF_HOST: reenter, "backup.test": _completion}, hosts=(SELF_HOST, "backup.test"))
+    holder.append(gateway)
+    itself = UpstreamTarget(CHAT_ID, "OpenAI-API-Compatible", "chat-default", f"http://{SELF_HOST}/v1", "caller-key")
+    gateway.store.models["chat-default"][0] = ResolvedModel(CHAT_ID, "chat-default", "chat", itself, order=1)
+    return gateway
+
+
+def test_a_call_that_comes_back_in_is_not_routed_to_the_same_deployment_again():
+    gateway = _looping()
+
+    response = _chat(gateway)
+
+    assert response.status_code == 200 and response.json()["id"] == "c1"
+    # Once into the gateway itself, and from there to the deployment that is a model service.
+    assert _hosts(gateway) == [SELF_HOST, "backup.test"]
+    first, second = (request.headers[loops.VISITED_HEADER].split(",") for request in gateway.upstream_requests)
+    assert first == [loops.mark(CHAT_ID)] and set(second) == {loops.mark(CHAT_ID), loops.mark(BACKUP_ID)}
+    inner, outer = gateway.store.records
+    assert (inner.upstream_model_id, inner.status_code, outer.upstream_model_id, outer.status_code) == (BACKUP_ID, 200, CHAT_ID, 200)
+
+
+def test_a_name_only_the_gateway_itself_serves_is_refused_when_the_call_comes_back_in():
+    gateway = _looping()
+    del gateway.store.models["chat-default"][1]
+
+    response = _chat(gateway)
+
+    # To the caller it is a model service that failed; the log of the second pass says why.
+    assert response.status_code == 502 and _error_code(response) == "upstream_error"
+    assert _hosts(gateway) == [SELF_HOST]
+    inner, outer = gateway.store.records
+    assert (inner.status_code, inner.error_code, outer.status_code) == (508, "loop_detected", 502)
+
+
+def test_a_call_that_passed_more_deployments_than_a_chain_can_have_is_refused():
+    gateway = Gateway(_completion)
+    marks = ",".join(f"{index:016x}" for index in range(33))
+
+    response = gateway.call("POST", CHAT, headers={**AUTH, loops.VISITED_HEADER: marks}, json={"model": "chat-default", "messages": []})
+
+    assert response.status_code == 508 and _error_code(response) == "loop_detected"
+    assert gateway.upstream_requests == []
+
+
+def test_a_call_that_passed_other_deployments_is_served_and_keeps_their_marks():
+    gateway = Gateway(_completion)
+    elsewhere = loops.mark("a model of another gateway")
+
+    response = gateway.call("POST", CHAT, headers={**AUTH, loops.VISITED_HEADER: f"not a mark, {elsewhere}"}, json={"model": "chat-default", "messages": []})
+
+    assert response.status_code == 200
+    assert set(gateway.upstream_requests[0].headers[loops.VISITED_HEADER].split(",")) == {elsewhere, loops.mark(CHAT_ID)}
+
+
 class SharedCooldowns:
     """Stands in for the Redis board two gateway processes read and write."""
 
@@ -787,6 +1008,132 @@ def test_a_deployment_one_process_rested_is_skipped_by_another():
     # The second process never met the failing deployment.
     assert _hosts(second) == ["backup.test"]
     assert [len(record.attempts) for record in second.store.records] == [1]
+
+
+# --- a conversation stays with the deployment that answered it ---------------
+
+_SESSION = {**AUTH, "session-id": "0193f2aa-session-one"}
+
+
+def _balanced(answers: dict[str, object] | None = None, **settings) -> Gateway:
+    """``chat-default`` on two deployments of equal standing: chance decides between them, or the conversation."""
+    gateway = _pooled(answers or {"primary.test": _completion, "backup.test": _completion}, **settings)
+    gateway.store.models["chat-default"] = [_deployment(CHAT_ID, "primary.test"), _deployment(BACKUP_ID, "backup.test")]
+    return gateway
+
+
+def _calls(gateway: Gateway, count: int, headers: dict[str, str] = AUTH, **body) -> list[str]:
+    """The hosts ``count`` calls of one process reached, in order."""
+    with TestClient(gateway.app) as client:
+        for _ in range(count):
+            assert client.post(CHAT, headers=headers, json={"model": "chat-default", "messages": [], **body}).status_code == 200
+    return _hosts(gateway)
+
+
+def test_single_requests_are_spread_over_the_deployments():
+    assert set(_calls(_balanced(), 40)) == {"primary.test", "backup.test"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        # The client's own session.
+        (_SESSION, {}),
+        ({**AUTH, "x-claude-code-session-id": "5f0c7c1e-claude"}, {}),
+        # OpenAI's name for requests that share a prefix.
+        (AUTH, {"prompt_cache_key": "thread-42"}),
+        # Neither: a request that continues a conversation is known by how the conversation began.
+        (AUTH, {"messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}, {"role": "user", "content": "more"}]}),
+    ],
+)
+def test_a_conversation_stays_with_the_deployment_that_answered_it(headers: dict[str, str], body: dict):
+    hosts = _calls(_balanced(), 20, headers, **body)
+
+    assert len(set(hosts)) == 1
+
+
+def test_conversations_are_told_apart():
+    gateway = _balanced()
+    with TestClient(gateway.app) as client:
+        for index in range(40):
+            for _ in range(2):
+                client.post(CHAT, headers={**AUTH, "session-id": f"session-{index}"}, json={"model": "chat-default", "messages": []})
+    hosts = _hosts(gateway)
+
+    # Each conversation kept its deployment, and between them they used both.
+    assert all(hosts[index] == hosts[index + 1] for index in range(0, 80, 2))
+    assert set(hosts) == {"primary.test", "backup.test"}
+
+
+def test_a_conversation_whose_deployment_fails_moves_and_stays_where_it_was_answered():
+    answers: dict[str, object] = {"primary.test": _completion, "backup.test": _completion}
+    gateway = _balanced(answers, cooldown_time_seconds=0)
+    with TestClient(gateway.app) as client:
+        call = lambda: client.post(CHAT, headers=_SESSION, json={"model": "chat-default", "messages": []})
+        assert call().status_code == 200
+        first = _hosts(gateway)[0]
+        other = "backup.test" if first == "primary.test" else "primary.test"
+        answers[first] = 503
+        assert call().status_code == 200
+        answers[first] = _completion
+        for _ in range(10):
+            assert call().status_code == 200
+
+    # It asked its own deployment first, was answered by the other, and did not go back.
+    assert _hosts(gateway) == [first, first, other] + [other] * 10
+
+
+def test_order_outranks_the_conversation():
+    answers: dict[str, object] = {"primary.test": 503, "backup.test": _completion}
+    gateway = _pooled(answers, cooldown_time_seconds=0)
+    with TestClient(gateway.app) as client:
+        call = lambda: client.post(CHAT, headers=_SESSION, json={"model": "chat-default", "messages": []})
+        assert call().status_code == 200
+        answers["primary.test"] = _completion
+        assert call().status_code == 200
+
+    # The fallback answered the first call; with the preferred tier healthy again, the conversation returns to it.
+    assert _hosts(gateway) == ["primary.test", "backup.test", "primary.test"]
+
+
+def test_affinity_can_be_switched_off():
+    assert set(_calls(_balanced(session_affinity_seconds=0), 40, _SESSION)) == {"primary.test", "backup.test"}
+
+
+class SharedConversations:
+    """Stands in for the Redis record two gateway processes read and write."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.kept.get(key)
+
+    async def put(self, key: str, model_id: str, seconds: float) -> None:
+        self.kept[key] = model_id
+
+
+def test_another_process_finds_the_deployment_a_conversation_stays_with():
+    board = SharedConversations()
+
+    def process() -> Gateway:
+        gateway = _balanced()
+        original = gateway.app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def with_board(app):
+            async with original(app):
+                app.state.relay._affinity = Affinity(seconds=3600.0, shared=board)
+                yield
+
+        gateway.app.router.lifespan_context = with_board
+        return gateway
+
+    first = _calls(process(), 1, _SESSION)[0]
+    assert len(board.kept) == 1
+
+    for _ in range(8):
+        assert _calls(process(), 1, _SESSION) == [first]
 
 
 # --- /v1/messages: Anthropic's Messages API over the same chat models ---------
@@ -914,3 +1261,46 @@ def test_the_openai_endpoints_accept_the_key_in_x_api_key_too():
     gateway = Gateway(_completion)
 
     assert gateway.call("GET", "/v1/models", headers={"x-api-key": "caller-key"}).status_code == 200
+
+
+def test_a_key_holder_can_ask_what_the_key_has_used_and_may_still_use():
+    gateway = Gateway(_completion)
+    gateway.store.used_tokens = 250
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, limits=Limits(rpm=60, tpm=100000), quotas=(Quota(600, "5h"), Quota(1000, "day")))
+
+    answer = gateway.call("GET", "/v1/usage", headers=AUTH)
+    with_api_key = gateway.call("GET", "/v1/usage", headers={"x-api-key": "caller-key", "anthropic-version": "2023-06-01"})
+    refused = gateway.call("GET", "/v1/usage")
+
+    usage = answer.json()
+    assert answer.status_code == 200 and with_api_key.json() == usage
+    assert (usage["object"], usage["key"], usage["limits"]) == ("usage", {"name": "eval-runner"}, {"rpm": 60, "tpm": 100000, "max_parallel": None})
+    tomorrow = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    # No call has opened the five-hour window: nothing of it is used and it has no end yet.
+    assert usage["quotas"] == [
+        {"window": "5h", "tokens": 600, "used": 0, "remaining": 600, "resets_at": None},
+        {"window": "day", "tokens": 1000, "used": 250, "remaining": 750, "resets_at": tomorrow.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    ]
+    assert usage["today"] == usage["month"] == {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_read_input_tokens": 0, "total_tokens": 250, "cost": 0.0}
+    assert (refused.status_code, _error_code(refused)) == (401, "invalid_api_key")
+    # Asking is not a call: nothing is sent upstream and nothing is logged.
+    assert gateway.upstream_requests == [] and gateway.store.records == []
+
+
+def test_a_monthly_quota_starts_over_on_the_first_and_an_overdrawn_one_has_nothing_left():
+    gateway = Gateway(_completion)
+    gateway.store.used_tokens = 1500
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(1000, "month"),))
+
+    usage = gateway.call("GET", "/v1/usage", headers=AUTH).json()
+
+    now = datetime.now(UTC)
+    first_of_next = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=UTC)
+    assert [(quota["remaining"], quota["resets_at"]) for quota in usage["quotas"]] == [(0, first_of_next.strftime("%Y-%m-%dT%H:%M:%SZ"))]
+    assert usage["limits"] == {"rpm": None, "tpm": None, "max_parallel": None}
+
+
+def test_a_key_without_a_quota_reports_none():
+    usage = Gateway(_completion).call("GET", "/v1/usage", headers=AUTH).json()
+
+    assert usage["quotas"] == [] and usage["today"]["requests"] == 0

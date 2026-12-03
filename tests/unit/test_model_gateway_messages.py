@@ -1,7 +1,10 @@
 """``/v1/messages``: what real Anthropic clients send and what they must get back."""
 
 import asyncio
+import base64
 import json
+import socket
+import struct
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -214,6 +217,30 @@ async def test_image_blocks_become_image_parts_of_the_chat_request():
     assert content[1]["image_url"]["url"] == "https://images.test/cat.png"
 
 
+async def test_stop_sequences_reach_the_upstream_as_at_most_four_strings():
+    capped = (await anthropic.translate_request({**_HELLO, "stop_sequences": ["a", "b", 3, "c", "d", "e"]})).body
+    malformed = (await anthropic.translate_request({**_HELLO, "stop_sequences": "END"})).body
+
+    assert capped["stop"] == ["a", "b", "c", "d"] and "stop_sequences" not in capped
+    assert not malformed.keys() & {"stop", "stop_sequences"}
+
+
+async def test_a_tool_is_sent_as_a_function_without_anthropics_own_fields():
+    tool = {**_WEATHER, "type": "custom", "strict": True, "eager_input_streaming": True}
+
+    body = (await anthropic.translate_request({**_HELLO, "tools": [tool], "tool_choice": {"type": "none"}})).body
+
+    function = {"name": "get_weather", "description": "weather", "parameters": _WEATHER["input_schema"], "strict": True}
+    assert (body["tools"], body["tool_choice"]) == ([{"type": "function", "function": function}], "none")
+
+
+async def test_translating_prints_nothing_for_a_model_name_litellm_does_not_know(capsys: pytest.CaptureFixture[str]):
+    await anthropic.translate_request({**_HELLO, "model": "the-operators-own-name", "thinking": {"type": "enabled", "budget_tokens": 2048}})
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
 def test_a_complete_answer_uses_anthropics_ids_names_and_block_shapes():
     def answer(request: httpx.Request) -> httpx.Response:
         call = {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'}}
@@ -232,6 +259,39 @@ def test_a_complete_answer_uses_anthropics_ids_names_and_block_shapes():
     assert response.headers["request-id"] == response.headers["x-request-id"]
     # Anthropic names the end user in metadata; the call log keeps it.
     assert gateway.only_record().end_user == "u1"
+
+
+@pytest.mark.parametrize(
+    ("user_id", "expected"),
+    [
+        # Claude Code behind a gateway has no account: its installation is the user, whatever the session.
+        (json.dumps({"device_id": "ab" * 32, "account_uuid": "", "session_id": "fa2dc8e7-cc0a-4795-9faa-103cc878f3c4"}), "ab" * 32),
+        (json.dumps({"device_id": "ab" * 32, "account_uuid": "0c6f2f0e-acct", "session_id": "fa2dc8e7"}), "0c6f2f0e-acct"),
+        # Anything else is the caller's own name for the user and is kept as it is.
+        ('{"team": "search"}', '{"team": "search"}'),
+        ("{not json", "{not json"),
+        ("u1", "u1"),
+    ],
+)
+def test_the_end_user_of_a_claude_code_call_is_its_account_or_installation_not_its_session(user_id: str, expected: str):
+    gateway = Gateway(_completion)
+
+    gateway.call("POST", MESSAGES, headers=ANTHROPIC, json={**_HELLO, "metadata": {"user_id": user_id}})
+
+    assert gateway.only_record().end_user == expected
+
+
+def test_a_refusal_in_the_upstream_message_is_reported_as_a_refusal():
+    def answer(request: httpx.Request) -> httpx.Response:
+        message = {"role": "assistant", "content": None, "refusal": "I cannot help with that."}
+        usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        return httpx.Response(200, json={"id": "chatcmpl-1", "model": "qwen-upstream", "choices": [{"index": 0, "finish_reason": "stop", "message": message}], "usage": usage})
+
+    refused = Gateway(answer).call("POST", MESSAGES, headers=ANTHROPIC, json=_HELLO).json()
+    answered = Gateway(_completion).call("POST", MESSAGES, headers=ANTHROPIC, json=_HELLO).json()
+
+    assert (refused["stop_reason"], refused["stop_details"]["type"], refused["content"]) == ("refusal", "refusal", [{"type": "text", "text": "I cannot help with that."}])
+    assert (answered["stop_reason"], answered["stop_details"]) == ("end_turn", None)
 
 
 def test_a_streamed_call_through_the_gateway_carries_tools_and_usage():
@@ -261,6 +321,31 @@ def test_count_tokens_answers_locally_and_checks_access():
     assert (anonymous.status_code, anonymous.json()["type"]) == (401, "error")
     # Nothing is sent upstream and nothing is logged as a call.
     assert gateway.upstream_requests == [] and gateway.store.records == []
+
+
+async def test_counting_looks_nothing_up_on_the_network_whatever_the_model_is_called(monkeypatch: pytest.MonkeyPatch):
+    lookups: list[object] = []
+
+    def lookup(host: object, *args: object, **kwargs: object) -> None:
+        lookups.append(host)
+        raise OSError("this test has no network")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    image = {"type": "image", "source": {"type": "url", "url": "https://images.test/cat.png"}}
+    payload = {"messages": [{"role": "user", "content": [image, {"type": "text", "text": "what is this"}]}], "tools": [_WEATHER]}
+
+    # By these names LiteLLM would choose tokenizers it has to download (Llama, Cohere, OpenAI's older encodings);
+    # it would also fetch the image to measure it.
+    counts = [await anthropic.count_tokens({**payload, "model": model}) for model in ("chat-default", "llama-3-70b", "command-r-plus", "davinci", "gpt-4o")]
+
+    # An inline image is measured from its own bytes (here the header of a 2048 x 2048 PNG), still without a lookup.
+    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 2048, 2048) + b"\x08\x02\x00\x00\x00"
+    inline = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(header).decode()}}
+    measured = await anthropic.count_tokens({"model": "chat-default", "messages": [{"role": "user", "content": [inline, {"type": "text", "text": "what is this"}]}], "tools": [_WEATHER]})
+
+    assert lookups == []
+    assert counts[0] > 0 and len(set(counts)) == 1
+    assert measured > counts[0]
 
 
 def test_models_are_listed_in_the_shape_the_caller_speaks():

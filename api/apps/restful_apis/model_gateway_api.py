@@ -21,7 +21,7 @@ from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.model_gateway import management
 from api.model_gateway.import_keys import import_keys
-from api.model_gateway.schemas import CatalogInstancePatch, CatalogModelPatch, GatewayKeyCreate, GatewayKeyImportBatch, GatewayKeyPatch, GatewayKeyRotate, GatewaySettingsPatch
+from api.model_gateway.schemas import CatalogInstancePatch, CatalogModelPatch, GatewayKeyCreate, GatewayKeyImportBatch, GatewayKeyPatch, GatewayKeyRotate, GatewaySettingsPatch, WebSearchTrial
 from api.utils.api_utils import Principal, async_current_user
 from common.app_config import get_app_config
 
@@ -91,9 +91,14 @@ async def update_catalog_instance(instance_id: str, body: CatalogInstancePatch, 
     return await write(db, lambda: management.update_catalog_instance(db, user.id, user.id, instance_id, body))
 
 
-@router.patch("/settings", summary="设置新接入模型的默认开放状态", response_model=None)
+@router.patch("/settings", summary="设置新接入模型的默认开放状态、模型名映射和联网搜索服务", response_model=None)
 async def update_settings(body: GatewaySettingsPatch, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(require_manager)) -> dict[str, Any] | JSONResponse:
     return await write(db, lambda: management.update_settings(db, user.id, user.id, body))
+
+
+@router.post("/settings/web-search/test", summary="用一个搜索服务（已保存或尚未保存）搜一次，返回它给出的结果或失败原因", response_model=None)
+async def try_web_search(body: WebSearchTrial, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(require_manager)) -> dict[str, Any] | JSONResponse:
+    return await write(db, lambda: management.try_web_search(db, user.id, body))
 
 
 @router.get("/overview", summary="接入地址、数据面状态与近期用量概览")
@@ -168,6 +173,8 @@ async def query_logs(
     key_id: str | None = Query(None, max_length=32),
     model: str | None = Query(None, max_length=128),
     end_user: str | None = Query(None, max_length=255),
+    client: str | None = Query(None, max_length=64),
+    session_id: str | None = Query(None, max_length=64),
     outcome: Literal["success", "error"] | None = None,
     status_code: int | None = Query(None, ge=100, le=599),
     start: datetime | None = None,
@@ -184,8 +191,35 @@ async def query_logs(
             key_id=key_id,
             model=model,
             end_user=end_user,
+            client=client,
+            session_id=session_id,
             outcome=outcome,
             status_code=status_code,
+            start=_utc(start) if start else None,
+            end=_utc(end) if end else None,
+        )
+    )
+
+
+@router.get("/sessions", summary="按客户端会话汇总调用记录，最近活动的在前")
+async def query_sessions(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    key_id: str | None = Query(None, max_length=32),
+    client: str | None = Query(None, max_length=64),
+    start: datetime | None = None,
+    end: datetime | None = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: Principal = Depends(require_manager),
+) -> dict[str, Any]:
+    return result(
+        await management.query_sessions(
+            db,
+            user.id,
+            page=page,
+            page_size=page_size,
+            key_id=key_id,
+            client=client,
             start=_utc(start) if start else None,
             end=_utc(end) if end else None,
         )

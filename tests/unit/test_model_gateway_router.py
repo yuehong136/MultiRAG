@@ -144,3 +144,42 @@ def test_cooldown_can_be_switched_off():
 
     assert router.failed("a", 429, deployments=2) is False
     assert not router.cooling("a")
+
+
+def test_the_deployment_of_a_conversation_leads_instead_of_the_weighted_draw():
+    router = _router()
+    deployments = [Deployment("heavy", weight=9), Deployment("light", weight=1)]
+
+    for _ in range(50):
+        assert _ids(router.plan(deployments, preferred="light")) == ["light", "heavy"]
+    # A deployment that is no longer one of the name's changes nothing.
+    first = Counter(router.plan(deployments, preferred="gone")[0].model_id for _ in range(500))
+    assert first["heavy"] > first["light"] > 0
+
+
+def test_a_conversation_does_not_keep_a_resting_deployment_in_front():
+    clock = Clock()
+    router = _router(clock)
+    deployments = [Deployment("a"), Deployment("b")]
+
+    router.failed("a", 429, deployments=2)
+    assert _ids(router.plan(deployments, preferred="a")) == ["b", "a"]
+    router.set_unhealthy(["a"])
+    clock.now += 60
+    assert _ids(router.plan(deployments, preferred="a")) == ["b", "a"]
+    router.set_unhealthy([])
+    assert _ids(router.plan(deployments, preferred="a")) == ["a", "b"]
+
+
+def test_a_conversation_on_a_fallback_returns_once_the_preferred_tier_is_healthy():
+    clock = Clock()
+    router = _router(clock)
+    deployments = [Deployment("primary", order=1), Deployment("fallback", order=2), Deployment("spare", order=2)]
+
+    # While the primary rests, the fallback that answered the conversation leads its own tier.
+    router.failed("primary", 429, deployments=3)
+    for _ in range(20):
+        assert _ids(router.plan(deployments, preferred="fallback"))[0] == "fallback"
+    clock.now += 60
+    for _ in range(20):
+        assert _ids(router.plan(deployments, preferred="fallback"))[0] == "primary"

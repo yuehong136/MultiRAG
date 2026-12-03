@@ -17,14 +17,14 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, Tenant
-from api.model_gateway import errors
+from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, GatewaySetting, Tenant
+from api.model_gateway import errors, web_search
 from api.model_gateway.catalog import ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
-from api.model_gateway.limits import NO_LIMITS, Limits, Quota
-from api.model_gateway.pricing import ModelPrice, resolve_price
+from api.model_gateway.limits import NO_LIMITS, QUOTA_WINDOWS, Limits, Quota, QuotaUse
+from api.model_gateway.pricing import ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
 # last_used_at is a hint for operators, not an audit trail: refresh it rarely.
@@ -45,7 +45,7 @@ class Caller:
     allowed_instance_ids: frozenset[str] = frozenset()
     tags: dict[str, Any] | None = None
     limits: Limits = NO_LIMITS
-    quota: Quota | None = None
+    quotas: tuple[Quota, ...] = ()
 
     def may_use(self, model_id: str, instance_id: str) -> bool:
         return self.allow_all_models or model_id in self.allowed_model_ids or instance_id in self.allowed_instance_ids
@@ -58,6 +58,14 @@ class PublicModel:
     # The endpoints it is served on, and whether it reads images.
     endpoints: tuple[str, ...] = ("chat",)
     vision: bool = False
+    # What a client's model picker shows and plans by; unknown stays empty rather than guessed.
+    provider: str = ""
+    description: str | None = None
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    reasoning: bool = False
+    # The name its service knows it by, for clients that carry facts about well-known models themselves.
+    upstream_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +133,10 @@ class RequestLogEntry:
     duration_ms: int = 0
     end_user: str | None = None
     client_ip: str | None = None
+    # What made the call and the session it belongs to, as the caller's headers say.
+    client: str | None = None
+    client_version: str | None = None
+    session_id: str | None = None
     # The price in force for this call; not stored, only the resulting cost is.
     price: ModelPrice | None = None
     # Deployments tried before the one that answered, then that one.
@@ -182,6 +194,28 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class KeyUsage:
+    """The calls of one key over a period, as its holder may see them."""
+
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    total_tokens: int = 0
+    cost: Decimal = Decimal(0)
+
+    def view(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "cache_read_input_tokens": self.cache_read_input_tokens,
+            "total_tokens": self.total_tokens,
+            "cost": float(self.cost),
+        }
+
+
 @runtime_checkable
 class GatewayStore(Protocol):
     async def authenticate(self, authorization: str | None) -> Caller: ...
@@ -195,6 +229,58 @@ class GatewayStore(Protocol):
     async def record(self, entry: RequestLogEntry) -> None: ...
 
     async def tokens_used_since(self, key_id: str, since: datetime) -> int: ...
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        """What the key's calls have added up to since ``since``, a UTC midnight."""
+        ...
+
+    async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        """When the key's rolling window that holds ``now`` opened; one that has closed, or never opened, opens now."""
+        ...
+
+    async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+        """Where each of the key's quotas stands. Nothing is opened: a rolling window that is not open counts as unused."""
+        ...
+
+    async def search_settings(self, caller: Caller) -> web_search.SearchSettings | None:
+        """The search service the key's owner set up for web searches the gateway runs; ``None`` when there is none."""
+        ...
+
+
+def quotas_of(stored: Any) -> tuple[Quota, ...]:
+    """A key's stored quotas, shortest window first; what is not a quota is left out."""
+    found = {
+        item["window"]: Quota(tokens=item["tokens"], window=item["window"])
+        for item in stored or []
+        if isinstance(item, dict) and item.get("window") in QUOTA_WINDOWS and type(item.get("tokens")) is int and item["tokens"] > 0
+    }
+    return tuple(found[window] for window in QUOTA_WINDOWS if window in found)
+
+
+def window_opened(stored: Any, window: str, span: timedelta, now: datetime) -> datetime | None:
+    """When the rolling window that holds ``now`` opened, from a key's stored window starts; ``None`` when none is open."""
+    text = stored.get(window) if isinstance(stored, dict) else None
+    try:
+        start = datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    return start if start is not None and start.tzinfo is not None and start <= now < start + span else None
+
+
+# No call lasts as long as this; it bounds how far back a call that ended in a window may have started.
+_LONGEST_CALL = timedelta(hours=6)
+
+
+def ended_since(since: datetime) -> tuple[Any, Any]:
+    """What picks the request logs of the calls that ended at or after ``since``.
+
+    This is how a rolling window is read back from the logs. Tokens are counted
+    when a call ends, and the call that opens a window arrived a moment before
+    the window did: read by when calls started, it would be left out of the
+    window it opened.
+    """
+    ended = GatewayRequestLog.started_at + func.make_interval(0, 0, 0, 0, 0, 0, GatewayRequestLog.duration_ms / 1000.0)
+    return GatewayRequestLog.started_at >= since - _LONGEST_CALL, ended >= since
 
 
 def bearer_token(authorization: str | None) -> str | None:
@@ -259,22 +345,43 @@ class SqlGatewayStore:
                 allowed_instance_ids=frozenset(str(item) for item in key.allowed_instance_ids or []),
                 tags=dict(key.tags) if key.tags else None,
                 limits=Limits(rpm=key.rpm_limit, tpm=key.tpm_limit, max_parallel=key.max_parallel_requests),
-                quota=Quota(tokens=key.token_quota, period=key.quota_period) if key.token_quota is not None and key.quota_period is not None else None,
+                quotas=quotas_of(key.quotas),
             )
 
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
         async with self._sessions() as db:
             directory = await load_directory(db, caller.tenant_id)
-        return [
-            PublicModel(name=model.call_name, created=model.created // 1000, endpoints=model.servable_types, vision=supports_vision(model))
-            for model in directory.models
-            if model.state == CALLABLE and caller.may_use(model.model_id, model.instance_id)
-        ]
+        table = default_table()
+        listed = []
+        for model in directory.models:
+            if model.state != CALLABLE or not caller.may_use(model.model_id, model.instance_id):
+                continue
+            context_window, max_output_tokens = table.limits(model.provider, model.model_name)
+            listed.append(
+                PublicModel(
+                    name=model.call_name,
+                    created=model.created // 1000,
+                    endpoints=model.servable_types,
+                    vision=supports_vision(model, table),
+                    provider=model.provider,
+                    description=model.description,
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                    reasoning=table.supports_reasoning(model.provider, model.model_name),
+                    upstream_name=model.model_name,
+                )
+            )
+        return listed
 
     async def resolve_deployments(self, caller: Caller, name: str, model_type: str) -> list[ResolvedModel]:
         async with self._sessions() as db:
             # A closed model is as invisible to callers as an unknown name.
-            models = [model for model in (await load_directory(db, caller.tenant_id)).deployments(name) if model.enabled]
+            directory = await load_directory(db, caller.tenant_id)
+            models = [model for model in directory.deployments(name) if model.enabled]
+            if not models:
+                # No model answers to this name; the owner may have said which one a name like it stands for.
+                routed = directory.route(name)
+                models = [model for model in directory.deployments(routed) if model.enabled] if routed is not None else []
             if not models:
                 raise errors.model_not_found(name)
             # A key's scope holds for every deployment: a call never leaves the connections it was given.
@@ -308,20 +415,62 @@ class SqlGatewayStore:
                 raise errors.model_unavailable(name)
             return deployments
 
+    async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        """The start of the key's rolling window, kept on its row so that every process and a restarted one agree.
+
+        The row is locked from the check to the write: of two processes that find the window closed, one opens it.
+        """
+        async with self._sessions() as db:
+            stored = await db.scalar(select(GatewayKey.quota_windows).where(GatewayKey.id == key_id).with_for_update())
+            opened = window_opened(stored, window, span, now)
+            if opened is not None:
+                return opened
+            await db.execute(update(GatewayKey).where(GatewayKey.id == key_id).values(quota_windows={**(stored or {}), window: now.isoformat()}))
+            await db.commit()
+            return now
+
+    async def search_settings(self, caller: Caller) -> web_search.SearchSettings | None:
+        async with self._sessions() as db:
+            return web_search.settings_of(await db.scalar(select(GatewaySetting.web_search).where(GatewaySetting.tenant_id == caller.tenant_id)))
+
+    async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+        stored: Any = None
+        if any(quota.span is not None for quota in caller.quotas):
+            async with self._sessions() as db:
+                stored = await db.scalar(select(GatewayKey.quota_windows).where(GatewayKey.id == caller.key_id))
+        uses = []
+        for quota in caller.quotas:
+            span = quota.span
+            if span is None:
+                uses.append(QuotaUse(quota, await self.tokens_used_since(caller.key_id, quota.period_start(now)), quota.period_end(now)))
+                continue
+            opened = window_opened(stored, quota.window, span, now)
+            uses.append(QuotaUse(quota, await self.tokens_used_since(caller.key_id, opened), opened + span) if opened is not None else QuotaUse(quota, 0, None))
+        return uses
+
     async def tokens_used_since(self, key_id: str, since: datetime) -> int:
         """Tokens the key has used since ``since``.
 
-        Quota periods start at a UTC midnight, where the daily sums answer
-        without reading the logs; any other instant falls back to the logs.
+        Calendar periods start at a UTC midnight, where the daily sums answer
+        without reading the logs. Any other instant is the start of a rolling
+        window, which is read from the logs: the calls that ended in it.
         """
         since = since.astimezone(UTC)
         if since.timetz() == time(0, tzinfo=UTC):
             query: Any = select(func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:
-            query = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, GatewayRequestLog.started_at >= since)
+            query = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(since))
         async with self._sessions() as db:
             used = await db.scalar(query)
         return int(used or 0)
+
+    async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
+        usage = GatewayDailyUsage
+        sums = [usage.api_requests, usage.prompt_tokens, usage.completion_tokens, usage.cache_read_input_tokens, usage.total_tokens, usage.spend]
+        query = select(*(func.coalesce(func.sum(column), 0) for column in sums)).where(usage.key_id == key_id, usage.date >= since.astimezone(UTC).date())
+        async with self._sessions() as db:
+            requests, prompt, completion, cached, total, spend = (await db.execute(query)).one()
+        return KeyUsage(int(requests), int(prompt), int(completion), int(cached), int(total), Decimal(spend))
 
     async def health_targets(self) -> list[HealthTarget]:
         """Every callable model of the owners that have a usable key, with the capability to probe."""
@@ -401,6 +550,9 @@ class SqlGatewayStore:
                     end_user=entry.end_user,
                     client_ip=entry.client_ip,
                     tags=entry.tags,
+                    client=entry.client,
+                    client_version=entry.client_version,
+                    session_id=entry.session_id,
                 )
             )
             # Same transaction: the daily sums never disagree with the logs.

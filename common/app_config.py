@@ -948,6 +948,9 @@ class ModelGatewayConfig(_Section):
     # 请求体上限（字节）；超过返回 413，不转发。带图片的请求把图片以 base64 放在请求体里，
     # 默认值取 Anthropic Messages API 文档记载的 32 MB；请求体整段读入内存，调大前按并发估算占用
     max_request_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
+    # 数据面进程同时保持的调用方连接数上限；超出的连接收到 503（gateway_overloaded）后被关闭。0 表示不限制。
+    # Windows 例外：事件循环用 select()，一次最多 512 个套接字，超出进程会退出，所以 0 或更大的值都按 200 执行
+    max_connections: int = Field(default=0, ge=0)
     connect_timeout_seconds: float = Field(default=10.0, gt=0)
     # 等待上游返回响应头的上限；非流式请求的响应头在生成结束后才到，所以要给足
     first_response_timeout_seconds: float = Field(default=600.0, gt=0)
@@ -959,6 +962,9 @@ class ModelGatewayConfig(_Section):
     num_retries: int = Field(default=2, ge=0, le=10)
     # 部署失败后暂停接收流量的秒数（LiteLLM 的 cooldown_time）；0 表示不冷却
     cooldown_time_seconds: float = Field(default=5.0, ge=0)
+    # 一个名字有多个部署时，同一个会话的请求优先交给上次应答它的那个部署，上游的提示缓存才接得上；
+    # 这是会话在最后一次应答之后被记住的秒数（3600 覆盖各家最长的缓存有效期），0 表示关闭
+    session_affinity_seconds: float = Field(default=3600.0, ge=0)
     # 启动时预先加载 /v1/messages（Anthropic 协议）用的 LiteLLM 转换器；关掉后第一次调用会多等几秒
     messages_api_warm_up: bool = True
     # 每隔多少小时从 price_map_url 拉取一次 LiteLLM 价格表；0 表示不拉取，只用随 litellm 依赖安装的那份。
@@ -966,6 +972,10 @@ class ModelGatewayConfig(_Section):
     price_map_refresh_hours: float = Field(default=24.0, ge=0)
     # 价格表的地址（http/https 或本机文件路径）；留空用 LiteLLM 仓库里的那份
     price_map_url: str = ""
+    # Codex 启动时向 /codex/v1/models 要模型目录，目录里每个模型都必须带该版本 Codex 自己的提示词，否则 Codex 整份拒收。
+    # 网关按客户端报上来的版本从这里读 prompt.md 和 models.json（{version}、{file} 会被替换），每个版本读一次，只放在内存里。
+    # 这是一个对外网络请求：访问不了 GitHub 的环境可以指向内部镜像或本机目录；留空则不提供目录，Codex 按"未知模型"的默认值运行
+    codex_release_files_url: str = "https://raw.githubusercontent.com/openai/codex/rust-v{version}/codex-rs/models-manager/{file}"
     # 后台健康检查的间隔秒数（300 是 LiteLLM 的默认间隔）；0 表示不检查。
     # 每轮对每个可调用的模型发一次最小的真实请求（max_tokens=1），会产生少量上游费用
     health_check_interval_seconds: float = Field(default=300.0, ge=0)

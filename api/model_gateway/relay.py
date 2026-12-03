@@ -12,11 +12,15 @@ answer of the request, relayed exactly as a single deployment's would be.
 """
 
 import asyncio
+import contextlib
+import dataclasses
 import json
 import logging
+import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,15 +28,26 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, errors, rerank
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, rerank, web_search
+from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import Limiter, Subject
+from api.model_gateway.limits import Limiter, QuotaSpent, Subject
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
-from api.model_gateway.usage import AnthropicUsageTap, ResponsesUsageTap, SSEUsageTap, anthropic_usage_from_payload, responses_usage_from_payload, usage_from_payload
+from api.model_gateway.usage import (
+    UNAVAILABLE,
+    AnthropicUsageTap,
+    ResponsesUsageTap,
+    SSEUsageTap,
+    Usage,
+    anthropic_usage,
+    anthropic_usage_from_payload,
+    responses_usage_from_payload,
+    usage_from_payload,
+)
 from common.app_config import ModelGatewayConfig
 
 logger = logging.getLogger(__name__)
@@ -76,8 +91,11 @@ def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
     if style == ANTHROPIC:
         return anthropic_stream.sse(anthropic.gateway_error_body(error))
     if style == RESPONSES:
-        # The Responses stream's own error event.
-        return b"event: error\ndata: " + json.dumps({"type": "error", "code": error.code, "message": error.message, "param": None}).encode("utf-8") + b"\n\n"
+        # A Responses stream ends with a response event. Codex ignores a bare ``error`` event it has no code for
+        # and reports only "stream closed"; from ``response.failed`` it takes this message. It still reconnects,
+        # as it does for every failure whose code it does not know, which suits an upstream that broke off.
+        failed: dict[str, Any] = {"id": f"resp_{uuid.uuid4().hex}", "object": "response", "status": "failed", "error": {"code": "server_error", "message": error.message}, "output": [], "usage": None}
+        return b"event: response.failed\ndata: " + json.dumps({"type": "response.failed", "response": failed}).encode("utf-8") + b"\n\n"
     return b"data: " + json.dumps(error.body()).encode("utf-8") + b"\n\n"
 
 
@@ -104,17 +122,91 @@ COMPLETION_TOKENS = "max_completion_tokens"
 NO_REASONING_WITH_TOOLS = "no_reasoning_with_tools"
 
 
-async def _rewording(response: httpx.Response) -> str | None:
-    """What an upstream's refusal asks to be worded differently, if it is something the translation chose.
+# How services name the largest output a model takes when they refuse a larger ``max_tokens``:
+# "Range of max_tokens should be [1, 65536]", "supports at most 16384 completion tokens",
+# "max_tokens: 128000 > 64000, which is the maximum allowed".
+_OUTPUT_LIMIT = re.compile(
+    r"max(?:_completion|_output)?_tokens.{0,80}?\[\s*\d+\s*,\s*(\d+)\s*\]"
+    r"|max(?:_completion|_output)?_tokens.{0,160}?(?:at most|less than or equal to|must not exceed|cannot exceed|no more than|<=)\s*(\d+)"
+    r"|max(?:_completion|_output)?_tokens:\s*\d+\s*>\s*(\d+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# How services word "the input does not fit the model" when they do not use OpenAI's code for it.
+_CONTEXT_OVERFLOW = re.compile(
+    r"context[ _]length|context window|range of input length|input length should be|prompt is too long|input is too long|too many (?:input )?tokens|exceeds? the maximum (?:context|input)",
+    re.IGNORECASE,
+)
+CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 
-    The body is read here and stays on the response for whoever relays it.
+
+def _refusal_object(raw: bytes) -> dict[str, Any] | None:
+    """The error a refusal carries, whatever it is wrapped in.
+
+    OpenAI and Anthropic put it under ``error``. DashScope's Messages API
+    answers a refused request with HTTP 400 and an SSE ``error`` event whose
+    data is a bare ``{"code", "message"}``.
     """
+    text = raw.decode("utf-8", "replace").strip()
+    for candidate in [text, *(line[5:].strip() for line in text.splitlines() if line.startswith("data:"))]:
+        try:
+            body = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                return error
+            if isinstance(body.get("message"), str):
+                return body
+    return None
+
+
+async def _refusal(response: httpx.Response) -> dict[str, Any] | None:
+    """The error object of an upstream's refusal. The body is read here and stays on the response for whoever relays it."""
     try:
-        error = json.loads(await response.aread()).get("error")
-    except (ValueError, UnicodeDecodeError, AttributeError, httpx.HTTPError):
+        return _refusal_object(await response.aread())
+    except httpx.HTTPError:
         return None
-    if not isinstance(error, dict):
+
+
+def _as_anthropic_error(status: int, raw: bytes, request_id: str) -> bytes:
+    """A Messages upstream's refusal in Anthropic's envelope; one that already is, as it came."""
+    try:
+        body = json.loads(raw)
+        if isinstance(body, dict) and body.get("type") == "error" and isinstance(body.get("error"), dict):
+            return raw
+    except (ValueError, UnicodeDecodeError):
+        pass
+    error = _refusal_object(raw)
+    message = str(error.get("message") or "") if error is not None else ""
+    return json.dumps(anthropic.error_body(status, message or "The model service rejected the request.", request_id), ensure_ascii=False).encode("utf-8")
+
+
+def _output_limit(error: dict[str, Any]) -> int | None:
+    """The largest output the refusing service says this model takes, when that is what it refused."""
+    found = _OUTPUT_LIMIT.search(str(error.get("message") or ""))
+    limit = next((int(group) for group in found.groups() if group), 0) if found else 0
+    return limit if limit > 0 else None
+
+
+def _as_context_overflow(raw: bytes) -> bytes | None:
+    """An "input too long" refusal under the code Responses clients act on; ``None`` when it is something else or already says so."""
+    try:
+        body = json.loads(raw)
+        error = body.get("error")
+    except (ValueError, UnicodeDecodeError, AttributeError):
         return None
+    if not isinstance(error, dict) or error.get("code") == CONTEXT_LENGTH_EXCEEDED or not _CONTEXT_OVERFLOW.search(str(error.get("message") or "")):
+        return None
+    if _OUTPUT_LIMIT.search(str(error.get("message") or "")):
+        # A refused output limit names tokens too, and is not about the input.
+        return None
+    error["code"] = CONTEXT_LENGTH_EXCEEDED
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+
+def _rewording(error: dict[str, Any]) -> str | None:
+    """What an upstream's refusal asks to be worded differently, if it is something the translation chose."""
     message = str(error.get("message") or "")
     if error.get("param") == "max_tokens" or ("max_tokens" in message and "max_completion_tokens" in message):
         # OpenAI's newer models take the output limit only under its new name.
@@ -135,9 +227,30 @@ def _reword(body: dict[str, Any], rewordings: frozenset[str] | set[str], *, open
         body["reasoning_effort"] = "none"
 
 
+def _end_user_of(user_id: str) -> str:
+    """Who a Messages call is made for, from its ``metadata.user_id``.
+
+    Claude Code packs its installation, the account and the session into one JSON string. The session
+    changes with every run, so taken whole it would make each run a user of its own: the account names
+    the user, or the installation when there is no account, as there is none behind a gateway.
+    """
+    if not user_id.lstrip().startswith("{"):
+        return user_id
+    try:
+        packed = json.loads(user_id)
+    except ValueError:
+        return user_id
+    if isinstance(packed, dict):
+        for name in ("account_uuid", "device_id"):
+            value = packed.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return user_id
+
+
 def _key_subject(caller: Caller) -> Subject | None:
-    if caller.limits or caller.quota is not None:
-        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quota=caller.quota)
+    if caller.limits or caller.quotas:
+        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quotas=caller.quotas)
     return None
 
 
@@ -160,11 +273,48 @@ def _attempt(resolved: ResolvedModel, status_code: int, error_code: str | None, 
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Opened:
+    """A deployment's answer once its status line is in, and how it has to be read back."""
+
+    response: httpx.Response
+    caller_asked_for_usage: bool
+    # What the answer has to be turned back from, when the request was a Messages request sent as a chat completion.
+    translation: Translation | None
+    dialect: str
+
+    @property
+    def refused(self) -> bool:
+        return self.response.status_code >= 400
+
+
+def _search_usage(turn: web_search.Turn) -> Usage:
+    """What a turn with searches used: the tokens of all its upstream answers, and how many searches were run."""
+    if not any(turn.counts.values()):
+        return UNAVAILABLE
+    usage = anthropic_usage(turn.counts)
+    return dataclasses.replace(usage, details={**(usage.details or {}), "web_search_requests": turn.searches}) if turn.searches else usage
+
+
 class Relay:
-    def __init__(self, client: httpx.AsyncClient, store: GatewayStore, settings: ModelGatewayConfig, limiter: Limiter, router: Router | None = None, cooldowns: RedisCooldowns | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        store: GatewayStore,
+        settings: ModelGatewayConfig,
+        limiter: Limiter,
+        router: Router | None = None,
+        cooldowns: RedisCooldowns | None = None,
+        affinity: Affinity | None = None,
+        searcher: web_search.Searcher | None = None,
+    ) -> None:
+        # Runs a web search for a caller's tool at the owner's search service.
+        self._searcher = searcher or web_search.search
         self._router = router or Router(cooldown_seconds=settings.cooldown_time_seconds)
         # Cooldowns seen by other data plane processes; ``None`` keeps them to this one.
         self._cooldowns = cooldowns
+        # Which deployment each conversation stays with, for the sake of the upstream's prompt cache.
+        self._affinity = affinity or Affinity(seconds=settings.session_affinity_seconds)
         self._client = client
         self._store = store
         self._settings = settings
@@ -174,9 +324,16 @@ class Relay:
         self._admitted: dict[str, list[Subject]] = {}
         # What each deployment's refusals have taught about wording translated requests for it.
         self._rewordings: dict[str, set[str]] = {}
+        # The largest output each deployment said its model takes; larger requests are cut to it.
+        self._output_limits: dict[str, int] = {}
+        # Deployments whose service turned out to have no Messages API for them; they are asked over chat completions.
+        self._without_messages: set[str] = set()
 
-    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False) -> Response:
-        """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format."""
+    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None) -> Response:
+        """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format.
+
+        ``rename`` turns a client's own spelling of a model name, as its model list gave it, into the call name.
+        """
         request_id = request_id_of(request)
         started_at, started = datetime.now(UTC), time.monotonic()
         # Unauthenticated requests are rejected here and leave no request log.
@@ -191,11 +348,17 @@ class Relay:
             started_at=started_at,
             client_ip=request.client.host if request.client else None,
         )
+        entry.client, entry.client_version, entry.session_id = clients.identify(request.headers)
+        # Where the key's quotas stand, for a client that shows its user their limits.
+        usage_headers: dict[str, str] = {}
         try:
             payload = await self._read_json(request)
             model_name = payload.get("model")
             if not isinstance(model_name, str) or not model_name.strip():
                 raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
+            if rename is not None:
+                model_name = rename(model_name)
+                payload["model"] = model_name
             entry.model = model_name[:_MAX_NAME_LENGTH]
             entry.stream = payload.get("stream") is True
             end_user = payload.get("user")
@@ -213,39 +376,50 @@ class Relay:
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
                 if not deployments:
                     raise errors.invalid_request(f"The model '{model_name}' speaks the Anthropic protocol. Call it on /v1/messages.", param="model", code="model_endpoint_mismatch")
+            seen = loops.visited(request.headers)
+            if seen:
+                # The call already left this gateway through these deployments; entering one again would nest it without end.
+                deployments = [item for item in deployments if loops.mark(item.model_id) not in seen]
+            if seen is None or not deployments:
+                raise errors.loop_detected(model_name)
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
             key_subject = _key_subject(caller)
             if key_subject is not None:
-                await self._limiter.admit(request_id, [key_subject])
+                usage_headers = clients.usage_headers(entry.client, await self._limiter.admit(request_id, [key_subject]) or ())
                 self._admitted[request_id] = [key_subject]
-            translation: Translation | None = None
             if messages_api:
                 metadata = payload.get("metadata")
                 user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
                 if entry.end_user is None and isinstance(user_id, str) and user_id:
                     # Anthropic names the end user in ``metadata.user_id``.
-                    entry.end_user = user_id[:_MAX_END_USER_LENGTH]
-                if any(item.upstream.dialect != ANTHROPIC for item in deployments):
-                    # Only OpenAI-protocol deployments need the request as a chat completion.
-                    try:
-                        translation = await anthropic.translate_request(payload)
-                    except ValueError as error:
-                        raise errors.invalid_request(str(error), code="invalid_messages_request") from None
-            return await self._route(request, payload, deployments, entry, started, translation)
+                    entry.end_user = _end_user_of(user_id)[:_MAX_END_USER_LENGTH]
+            tool = web_search.declared(payload) if messages_api else None
+            if tool is not None and any(item.upstream.dialect != ANTHROPIC for item in deployments):
+                # Anthropic runs its web search tool itself; for any other service the gateway does.
+                response = await self._search_turn(request, payload, tool, caller, deployments, entry, started)
+            else:
+                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
+            response.headers.update(usage_headers)
+            return response
         except GatewayError as error:
+            if isinstance(error, QuotaSpent):
+                error.headers.update(clients.usage_headers(entry.client, error.uses))
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
             await self._finish(entry, started)
             raise
 
-    async def count_tokens(self, request: Request) -> int:
+    async def count_tokens(self, request: Request, *, rename: Callable[[str], str] | None = None) -> int:
         """Input tokens of a Messages request the caller could send. Counted locally and not logged."""
         caller = await self._store.authenticate(caller_credential(request))
         payload = await self._read_json(request)
         model_name = payload.get("model")
         if not isinstance(model_name, str) or not model_name.strip():
             raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
+        if rename is not None:
+            model_name = rename(model_name)
+            payload["model"] = model_name
         await self._store.resolve_deployments(caller, model_name, "chat")
         try:
             return await anthropic.count_tokens(payload)
@@ -279,17 +453,37 @@ class Relay:
             raise errors.invalid_request("The request body must be a JSON object.", code="invalid_json")
         return payload
 
-    async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, translation: Translation | None = None) -> Response:
+    async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> Response:
+        """Relay one request: the answer of the deployment that took it, or its refusal."""
+        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api)
+        if opened.refused:
+            return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
+        # The Messages format reports usage in its last events, so the usage chunk is always needed.
+        asked_for_usage = opened.caller_asked_for_usage or opened.translation is not None
+        return await self._deliver(opened.response, asked_for_usage, entry, started, started + self._settings.total_timeout_seconds, opened.translation, opened.dialect)
+
+    async def _open(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> _Opened:
         """Try the deployments in the router's order until one answers or none may be tried.
 
-        ``payload`` is the request as the caller sent it. ``translation`` is its
-        chat-completion form for OpenAI-protocol deployments of a Messages
-        request; an Anthropic-protocol deployment is sent ``payload`` itself.
+        ``payload`` is the request as the caller sent it. A Messages request
+        goes to a deployment's own Messages API when its service has one, as
+        it is; only a deployment without one is sent the request's
+        chat-completion form, which is built when the first such deployment is tried.
+
+        The answer comes back with its status line in and its body unread; a
+        refusal no other deployment may be tried after comes back the same way.
         """
+        translation: Translation | None = None
         if self._cooldowns is not None and len(deployments) > 1:
             for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
                 self._router.rest(model_id)
-        plan = self._router.plan(deployments)
+        # Only a name with a choice of deployments has a conversation to keep in one place.
+        conversation = (
+            conversation_key(tenant_id=entry.tenant_id, key_id=entry.key_id, model=entry.model or "", session_id=entry.session_id, payload=payload)
+            if len(deployments) > 1 and self._affinity.enabled
+            else None
+        )
+        plan = self._router.plan(deployments, preferred=await self._affinity.preferred(conversation) if conversation is not None else None)
         deadline = started + self._settings.total_timeout_seconds
         calls_left = 1 + self._settings.num_retries
         refusal: GatewayError | None = None
@@ -307,29 +501,49 @@ class Relay:
                     entry.attempts.append(_attempt(resolved, error.status_code, error.code, attempt_started))
                     refusal = error
                     continue
-                self._admitted.setdefault(entry.id, []).append(subject)
+                admitted = self._admitted.setdefault(entry.id, [])
+                if subject not in admitted:
+                    # A request that calls its deployment more than once is settled against it once.
+                    admitted.append(subject)
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
-            dialect = resolved.upstream.dialect
-            # What this deployment's answer has to be turned back from, if anything.
-            translating = translation if dialect != ANTHROPIC else None
-            try:
-                response, caller_asked_for_usage = await self._send(request, translating.body if translating is not None else payload, resolved, entry, translated=translating is not None)
-                while translating is not None and response.status_code in (400, 422):
-                    # The refused wording was the gateway's choice in translating, so the gateway chooses again; each rewording is tried once.
-                    rewording = await _rewording(response)
-                    known = self._rewordings.setdefault(resolved.model_id, set())
-                    if rewording is None or rewording in known:
-                        break
-                    known.add(rewording)
+            surface = resolved.upstream.messages_surface() if messages_api and resolved.model_id not in self._without_messages else None
+            failure: GatewayError | None = None
+            # At most twice: on the service's Messages API, then over chat completions when it has none for this model.
+            while True:
+                target = replace(resolved, upstream=surface) if surface is not None else resolved
+                dialect = target.upstream.dialect
+                # What this deployment's answer has to be turned back from, if anything.
+                translating: Translation | None = None
+                if messages_api and dialect != ANTHROPIC:
+                    if translation is None:
+                        try:
+                            translation = await anthropic.translate_request(payload)
+                        except ValueError as error:
+                            raise errors.invalid_request(str(error), code="invalid_messages_request") from None
+                    translating = translation
+                body = translating.body if translating is not None else payload
+                try:
+                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                    while response.status_code in (400, 422) and await self._learn(response, resolved.model_id, translated=translating is not None):
+                        # The refused wording or limit was the gateway's to choose, so the gateway chooses again; each lesson is tried once.
+                        await response.aclose()
+                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                except GatewayError as error:
+                    failure = error
+                    break
+                if surface is not None and response.status_code in (404, 405):
                     await response.aclose()
-                    response, caller_asked_for_usage = await self._send(request, translating.body, resolved, entry, translated=True)
-            except GatewayError as error:
-                status = STATUS_TIMEOUT if error.code == "upstream_timeout" else STATUS_UNREACHABLE
+                    self._without_messages.add(resolved.model_id)
+                    surface = None
+                    continue
+                break
+            if failure is not None:
+                status = STATUS_TIMEOUT if failure.code == "upstream_timeout" else STATUS_UNREACHABLE
                 await self._failed(resolved, status, len(plan))
-                entry.attempts.append(_attempt(resolved, error.status_code, error.code, attempt_started))
+                entry.attempts.append(_attempt(resolved, failure.status_code, failure.code, attempt_started))
                 if not may_retry:
-                    raise
+                    raise failure
                 await self._release(entry.id, subject)
                 continue
             if response.status_code >= 400:
@@ -341,14 +555,146 @@ class Relay:
                     await response.aclose()
                     await self._release(entry.id, subject)
                     continue
-                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translating, dialect)
+                return _Opened(response, caller_asked_for_usage, translating, dialect)
             self._router.succeeded(resolved.model_id)
+            if conversation is not None:
+                await self._affinity.remember(conversation, resolved.model_id)
+            # A turn with web searches asks its deployment several times. Its earlier answers are not deployments
+            # the request moved on from, which is what the attempts tell: the failures stay, and the last answer.
+            entry.attempts[:] = [attempt for attempt in entry.attempts if attempt.status_code >= 400]
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
-            # The Messages format reports usage in its last events, so the usage chunk is always needed.
-            return await self._deliver(response, caller_asked_for_usage or translating is not None, entry, started, deadline, translating, dialect)
+            return _Opened(response, caller_asked_for_usage, translating, dialect)
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
+
+    # -- a turn with web searches run here ---------------------------------------------------------------------------
+
+    async def _search_turn(
+        self, request: Request, payload: dict[str, Any], tool: web_search.SearchTool, caller: Caller, deployments: list[ResolvedModel], entry: RequestLogEntry, started: float
+    ) -> Response:
+        """Answer a Messages request that declares web search, running the model's searches here (see ``web_search``).
+
+        The caller gets one message. It is built from as many upstream answers
+        as the model's searches take; the request is logged and settled once,
+        with the tokens of all of them.
+        """
+        settings = await self._store.search_settings(caller)
+        deadline = started + self._settings.total_timeout_seconds
+
+        async def search(query: str) -> list[web_search.Hit]:
+            if settings is None:
+                # Nobody set a search service up: the model is told so, and says so instead of making results up.
+                raise web_search.SearchFailed(web_search.UNAVAILABLE)
+            return await self._searcher(settings, query, tool)
+
+        turn = web_search.Turn(payload, tool, search)
+        opened = await self._open(request, turn.request, deployments, entry, started, messages_api=True)
+        if opened.refused:
+            return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
+
+        async def following(leg: dict[str, Any]) -> AsyncIterator[bytes]:
+            if time.monotonic() > deadline:
+                raise web_search.LegFailed(errors.upstream_timeout().message)
+            try:
+                answer = await self._open(request, leg, deployments, entry, started, messages_api=True)
+            except GatewayError as error:
+                raise web_search.LegFailed(error.message) from None
+            if answer.refused:
+                # The caller's status line went out with the first answer; this one's refusal can only be reported in the stream.
+                status = answer.response.status_code
+                await answer.response.aclose()
+                raise web_search.LegFailed(errors.upstream_error(status).message)
+            return self._leg(answer, entry, started, deadline)
+
+        first = self._leg(opened, entry, started, deadline)
+        if entry.stream:
+            headers = {REQUEST_ID_HEADER: entry.id, "cache-control": "no-cache", "x-accel-buffering": "no"}
+            return StreamingResponse(self._search_stream(turn, first, following, entry, started), status_code=200, media_type="text/event-stream", headers=headers)
+        async with contextlib.aclosing(turn.run(first, following)) as running:
+            events = [event async for event in running]
+        entry.usage = _search_usage(turn)
+        if turn.failed:
+            # Nothing was sent yet, so the failure of a later answer is still this request's own.
+            reported: dict[str, Any] = next((event["error"] for event in events if event.get("type") == "error" and isinstance(event.get("error"), dict)), {})
+            raise GatewayError(502, str(reported.get("message") or errors.upstream_error(502).message), error_type="upstream_error", code="upstream_error")
+        entry.status_code = 200
+        await self._finish(entry, started)
+        return Response(content=json.dumps(web_search.assemble(events), ensure_ascii=False).encode("utf-8"), status_code=200, media_type="application/json", headers={REQUEST_ID_HEADER: entry.id})
+
+    def _leg(self, opened: _Opened, entry: RequestLogEntry, started: float, deadline: float) -> AsyncIterator[bytes]:
+        """One upstream answer of a turn built here, as Messages events. The turn ends the request; this only reads."""
+        response = opened.response
+        if "text/event-stream" not in response.headers.get("content-type", ""):
+            return self._whole_leg(opened, deadline)
+        native = opened.dialect == ANTHROPIC
+        tap = AnthropicUsageTap() if native else SSEUsageTap(hide_usage_only_chunk=False)
+        events = self._stream(response, tap, entry, started, deadline, style=ANTHROPIC if native else "", leg=True)
+        return opened.translation.stream(events) if opened.translation is not None else events
+
+    async def _whole_leg(self, opened: _Opened, deadline: float) -> AsyncIterator[bytes]:
+        """An upstream that answered a streamed request in one piece: the events its message stands for."""
+        response = opened.response
+        try:
+            async with asyncio.timeout(max(deadline - time.monotonic(), 0.001)):
+                raw = await response.aread()
+            message = json.loads(opened.translation.response(bytes(raw)) if opened.translation is not None else raw)
+            if not isinstance(message, dict):
+                raise ValueError("not a message")
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            yield anthropic_stream.sse(anthropic.gateway_error_body(errors.upstream_error(response.status_code)))
+            return
+        finally:
+            await response.aclose()
+        for event in web_search.message_events(message):
+            yield anthropic_stream.sse(event)
+
+    async def _search_stream(
+        self, turn: web_search.Turn, first: AsyncIterator[bytes], following: Callable[[dict[str, Any]], Coroutine[Any, Any, AsyncIterator[bytes]]], entry: RequestLogEntry, started: float
+    ) -> AsyncIterator[bytes]:
+        outcome = "client_closed"
+        try:
+            async with contextlib.aclosing(turn.run(first, following)) as events:
+                async for event in events:
+                    yield anthropic_stream.sse(event)
+            outcome = "upstream_stream_error" if turn.failed else "completed"
+        finally:
+            # As in ``_stream``: a caller that hangs up cancels this generator, so the log is written in a task of its own.
+            self._spawn(self._finish_search(turn, entry, started, outcome))
+
+    async def _finish_search(self, turn: web_search.Turn, entry: RequestLogEntry, started: float, outcome: str) -> None:
+        entry.usage = _search_usage(turn)
+        entry.status_code = 200
+        if outcome == "client_closed":
+            entry.status_code, entry.error_type, entry.error_code = CLIENT_CLOSED_STATUS, "client_closed", None
+        elif outcome != "completed":
+            entry.error_type, entry.error_code = "upstream_error", outcome
+        await self._finish(entry, started)
+
+    async def _close(self, response: httpx.Response) -> None:
+        try:
+            await response.aclose()
+        except httpx.HTTPError:
+            logger.debug("model gateway: closing the upstream stream failed", exc_info=True)
+
+    async def _learn(self, response: httpx.Response, model_id: str, *, translated: bool) -> bool:
+        """Take from a refusal what the next attempt can do differently; ``False`` when it teaches nothing new."""
+        error = await _refusal(response)
+        if error is None:
+            return False
+        limit = _output_limit(error)
+        if limit is not None:
+            # Clients ask for their own default output size, whatever the model; the service says what it takes.
+            if self._output_limits.get(model_id) == limit:
+                return False
+            self._output_limits[model_id] = limit
+            return True
+        rewording = _rewording(error) if translated else None
+        known = self._rewordings.setdefault(model_id, set())
+        if rewording is None or rewording in known:
+            return False
+        known.add(rewording)
+        return True
 
     async def _failed(self, resolved: ResolvedModel, status_code: int, deployments: int) -> None:
         """Count a failed call and, when it rests the deployment, tell the other processes."""
@@ -374,6 +720,10 @@ class Relay:
         body["model"] = upstream.model_name
         if translated:
             _reword(body, self._rewordings.get(resolved.model_id, frozenset()), openai=upstream.factory == "OpenAI")
+        limit = self._output_limits.get(resolved.model_id)
+        for name in ("max_tokens", "max_completion_tokens", "max_output_tokens") if limit is not None else ():
+            if type(body.get(name)) is int and body[name] > limit:
+                body[name] = limit
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
         responses = entry.endpoint == RESPONSES
@@ -389,6 +739,8 @@ class Relay:
         # Compression would make the relayed bytes depend on content-encoding handling.
         headers = {"content-type": "application/json", "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
         headers.update(upstream.credential_headers())
+        # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
+        headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
         if native:
             # The caller's protocol version and beta features decide what the request body may contain.
             headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
@@ -466,6 +818,12 @@ class Relay:
         # Other client errors are the upstream's verdict on the request itself.
         if dialect:
             raw = bytearray(rerank.error_from_upstream(dialect, bytes(raw)))
+        if dialect == ANTHROPIC and translation is None:
+            # Not every Messages service words its refusals the way Anthropic does; the caller's SDK reads only that shape.
+            raw, content_type = bytearray(_as_anthropic_error(status, bytes(raw), entry.id)), "application/json"
+        if entry.endpoint == RESPONSES and status in (400, 413, 422):
+            # Codex compacts and goes on only when the refusal carries OpenAI's code for it.
+            raw = bytearray(_as_context_overflow(bytes(raw)) or raw)
         entry.status_code, entry.error_type, entry.error_code = status, "upstream_rejected", _upstream_error_code(bytes(raw))
         await self._finish(entry, started)
         headers = {REQUEST_ID_HEADER: entry.id}
@@ -475,9 +833,10 @@ class Relay:
             return Response(content=anthropic.upstream_error_body(status, bytes(raw), entry.id), status_code=status, media_type="application/json", headers=headers)
         return Response(content=bytes(raw), status_code=status, media_type=content_type, headers=headers)
 
-    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, style: str = "") -> AsyncIterator[bytes]:
+    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, style: str = "", leg: bool = False) -> AsyncIterator[bytes]:
         # The status line is already sent, so failures are reported as a final
         # SSE error event. "client_closed" stands until the stream ends itself.
+        # ``leg`` marks one of several upstream answers of a turn built here: its end is not the request's.
         outcome = "client_closed"
         try:
             async for chunk in response.aiter_raw():
@@ -512,7 +871,7 @@ class Relay:
                 outcome = "completed"
             # A disconnecting client cancels this generator; awaits here would be
             # cancelled with it, so cleanup and the log write run in their own task.
-            self._spawn(self._finish_stream(response, tap, entry, started, outcome))
+            self._spawn(self._close(response) if leg else self._finish_stream(response, tap, entry, started, outcome))
 
     async def _finish_stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, outcome: str) -> None:
         try:

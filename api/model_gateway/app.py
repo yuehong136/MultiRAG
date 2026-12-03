@@ -1,26 +1,31 @@
 """ASGI application of the model gateway data plane.
 
-It serves ``/v1`` only and does not import ``api.apps``. Errors use the
-OpenAI error envelope, and every response carries ``x-request-id``.
+It serves ``/v1``, and the same APIs under ``/claude-code`` (with the model
+list Claude Code's picker reads) and ``/codex/v1``; it does not import
+``api.apps``. Errors use the OpenAI error envelope, or Anthropic's for a
+caller that speaks Messages, and every response carries ``x-request-id``.
 """
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, errors
+from api.model_gateway import anthropic, clients, codex, errors, installers, overload, web_search
+from api.model_gateway.affinity import Affinity
+from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
 from api.model_gateway.price_refresh import refresher_of
-from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
+from api.model_gateway.redis_state import RedisAffinity, RedisCooldowns, RedisLimiter, shared_redis
 from api.model_gateway.relay import REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
 from api.model_gateway.retention import LogCleaner, LogPruner
 from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
@@ -45,7 +50,7 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
 
 def _speaks_anthropic(request: Request) -> bool:
     """Whether the caller expects Anthropic's shapes: its paths, or the header every Anthropic SDK sends."""
-    return request.url.path.startswith("/v1/messages") or "anthropic-version" in request.headers
+    return request.url.path.startswith(("/v1/messages", "/claude-code/")) or "anthropic-version" in request.headers
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -65,8 +70,9 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     config: ModelGatewayConfig | None = None,
     limiter: Limiter | None = None,
+    searcher: web_search.Searcher | None = None,
 ) -> FastAPI:
-    """Build the data plane. ``store``, ``transport`` and ``limiter`` are injectable for tests."""
+    """Build the data plane. ``store``, ``transport``, ``limiter`` and ``searcher`` are injectable for tests."""
     settings = config or get_app_config().model_gateway
     if store is None:
         from api.db.db_models import async_session_factory
@@ -75,16 +81,18 @@ def create_app(
             raise RuntimeError("The model gateway requires the PostgreSQL async engine")
         store = SqlGatewayStore(async_session_factory)
     gateway_store: GatewayStore = store
-    redis = shared_redis(get_app_config().redis) if settings.state_store == "redis" else None
+    # Where the event loop takes only so many sockets, the pools keep to their share (see ``overload``).
+    room = overload.capacity(settings.max_connections)
+    redis = shared_redis(get_app_config().redis, max_connections=room.redis_connections if room is not None else None) if settings.state_store == "redis" else None
     cooldowns = RedisCooldowns(redis) if redis is not None else None
     gateway_limiter: Limiter
     if limiter is not None:
         gateway_limiter = limiter
     elif redis is not None:
         # A slot nobody gave back is free again once no call could still be running.
-        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60)
+        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
     else:
-        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since)
+        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since, window_start=gateway_store.open_quota_window)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -96,10 +104,15 @@ def create_app(
             write=settings.stream_idle_timeout_seconds,
             pool=settings.connect_timeout_seconds,
         )
-        limits = httpx.Limits(max_connections=_MAX_UPSTREAM_CONNECTIONS, max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS)
+        limits = httpx.Limits(
+            max_connections=(room.upstream_connections if room is not None else None) or _MAX_UPSTREAM_CONNECTIONS,
+            max_keepalive_connections=(room.upstream_keepalive if room is not None else None) or _MAX_KEEPALIVE_CONNECTIONS,
+        )
         async with httpx.AsyncClient(transport=transport, timeout=timeout, limits=limits, follow_redirects=False) as client:
-            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns)
+            affinity = Affinity(seconds=settings.session_affinity_seconds, shared=RedisAffinity(redis) if redis is not None else None)
+            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns, affinity=affinity, searcher=searcher)
             app.state.relay = relay
+            app.state.codex_releases = CodexReleases(client, settings.codex_release_files_url)
             cleanup: asyncio.Task[None] | None = None
             if settings.log_retention_days > 0 and isinstance(gateway_store, LogPruner):
                 cleaner = LogCleaner(gateway_store, retention_days=settings.log_retention_days, interval_seconds=settings.log_cleanup_interval_seconds)
@@ -148,6 +161,26 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    # One command that sets a coding agent up: scripts for each client and shell (see ``installers``). They hold no
+    # secret, so they are served to anyone who can reach the gateway; the key is given to the script, not to the URL.
+
+    def setup_script(client: str, shell: str) -> Callable[..., Awaitable[PlainTextResponse]]:
+        async def script(request: Request, model: str = "", fast_model: str = "", name: str = "") -> PlainTextResponse:
+            # The address callers are told to use, or else the one this request came in on.
+            configured = settings.public_base_url.strip().rstrip("/")
+            address = configured.removesuffix("/v1") if configured else str(request.base_url).rstrip("/")
+            try:
+                text = installers.render(client, shell, gateway_url=address, model=model, fast_model=fast_model, name=name)
+            except ValueError as error:
+                raise errors.invalid_request(str(error), code="invalid_setup_option") from None
+            return PlainTextResponse(text, media_type=installers.SHELLS[shell], headers={"cache-control": "no-store", **_request_headers(request)})
+
+        return script
+
+    for client_name in installers.CLIENTS:
+        for shell_name in installers.SHELLS:
+            app.get(f"/{client_name}/install.{shell_name}")(setup_script(client_name, shell_name))
+
     @app.get("/v1/models")
     async def list_models(request: Request) -> JSONResponse:
         caller = await gateway_store.authenticate(caller_credential(request))
@@ -193,5 +226,58 @@ def create_app(
         """Anthropic's token counting for a Messages request; nothing is sent upstream."""
         relay: Relay = request.app.state.relay
         return JSONResponse(content={"input_tokens": await relay.count_tokens(request)}, headers=_request_headers(request))
+
+    @app.get("/v1/usage")
+    async def own_usage(request: Request) -> JSONResponse:
+        """What the calling key has used and may still use: for the holder's own status line or balance display."""
+        caller = await gateway_store.authenticate(caller_credential(request))
+        now = datetime.now(UTC)
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        content = {
+            "object": "usage",
+            "key": {"name": caller.key_name},
+            "limits": {"rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
+            # Shortest window first. ``resets_at`` is null for a 5-hour window that is not open: it opens with the next call.
+            "quotas": [use.view() for use in await gateway_store.quota_uses(caller, now)],
+            "today": (await gateway_store.usage_since(caller.key_id, today)).view(),
+            "month": (await gateway_store.usage_since(caller.key_id, today.replace(day=1))).view(),
+        }
+        return JSONResponse(content=content, headers=_request_headers(request))
+
+    # Claude Code's own base URL: the same Messages API, with a model list its picker keeps (see ``clients``).
+
+    @app.get("/claude-code/v1/models")
+    async def claude_code_models(request: Request) -> JSONResponse:
+        caller = await gateway_store.authenticate(caller_credential(request))
+        return JSONResponse(content=clients.claude_code_page(await gateway_store.visible_models(caller)), headers=_request_headers(request))
+
+    @app.post("/claude-code/v1/messages")
+    async def claude_code_messages(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        response = await relay.handle(request, endpoint="messages", model_type="chat", messages_api=True, rename=clients.call_name)
+        response.headers["request-id"] = request_id_of(request)
+        return response
+
+    @app.post("/claude-code/v1/messages/count_tokens")
+    async def claude_code_count_tokens(request: Request) -> JSONResponse:
+        relay: Relay = request.app.state.relay
+        return JSONResponse(content={"input_tokens": await relay.count_tokens(request, rename=clients.call_name)}, headers=_request_headers(request))
+
+    # Codex's own base URL: the same Responses API, and the model catalog Codex asks for at startup (see ``codex``).
+
+    @app.get("/codex/v1/models")
+    async def codex_models(request: Request) -> JSONResponse:
+        caller = await gateway_store.authenticate(caller_credential(request))
+        releases: CodexReleases = request.app.state.codex_releases
+        release = await releases.release(request.query_params.get("client_version", ""))
+        if release is None:
+            # Without that release's own instructions no entry would be accepted; Codex then keeps its defaults.
+            raise errors.not_found()
+        return JSONResponse(content=codex.catalog(await gateway_store.visible_models(caller), release), headers={REQUEST_ID_HEADER: request_id_of(request)})
+
+    @app.post("/codex/v1/responses")
+    async def codex_responses(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat")
 
     return app
