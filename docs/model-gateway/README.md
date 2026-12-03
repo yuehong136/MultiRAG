@@ -830,14 +830,18 @@ Web 管理页面在独立 Web 仓库的 `src/pages/settings/model-gateway/`，�
 编程客户端在页面上的入口（Web 仓库的 `client-setup.ts`、`model-routes.ts` 及其组件）：
 
 - **接入指引**：概览里的「编程工具」列出 Claude Code 和 Codex 各自最近一次调用，「接入」按步骤给出配置：
-  选模型、写配置（Claude Code 是 `settings.json` 的 `env` 或终端变量，三档模型别名都写成选中的模型；Codex 是
-  `config.toml` 里的 provider 加环境变量里的 Key）、运行后等第一次调用出现（每 10 秒按 `client` 查一次调用记录）。
+  选模型、写配置、运行后等第一次调用出现（每 10 秒按 `client` 查一次调用记录）。写配置这一步先给一条安装命令
+  （macOS / Linux 和 Windows 各一条，取的是第 4 节的安装脚本，模型写在脚本地址里，Key 在命令的环境变量里），
+  手动的写法放在第三个页签：Claude Code 是 `settings.json` 的 `env`，三档模型别名都写成选中的模型；Codex 是
+  `config.toml` 里的 provider，这种写法 Key 走环境变量 `GATEWAY_API_KEY`。
   创建 Key 后的弹窗里是同一份指引，配置里带着这把 Key，并且只把这把 Key 的调用算作接通。
 - **CC Switch 一键导入**：只在手里有明文 Key 时出现，点击时才按 CC Switch 的 `ccswitch://v1/import` 协议拼出链接。
   网关地址是 HTTPS 时附带一段用量查询脚本，读的是 `GET /v1/usage`；CC Switch 不对明文 HTTP 地址运行脚本，所以本机地址不带。
 - **模型名映射**：模型分区里编辑 `model_routes`，可以调整顺序，并用一个名字试出它会由哪个模型应答；
   判断规则与服务端一致（`*`、不分大小写、开放的模型的名字优先），以服务端为准。
 - **调用记录**：每行在 Key 下面显示客户端和版本，可以按客户端筛选；详情里有会话标识，可以一键看这个会话的全部调用。
+  另有「会话」视图（`GET /sessions`）：带会话标识的调用按会话汇总成一行，显示客户端、Key、应答的模型、调用和失败次数、
+  token 和其中缓存命中的比例、费用、持续时间；点开一个会话就是它的全部调用。两个视图共用时间范围、Key 和客户端筛选。
 
 ## 9. 与 RAGFlow 跟进的隔离
 
