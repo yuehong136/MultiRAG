@@ -39,7 +39,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
-from api.model_gateway import rerank
+from api.model_gateway import loops, rerank
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, UpstreamTarget
 from api.model_gateway.router import Router
 
@@ -233,7 +233,8 @@ class HealthChecker:
 
     async def _probe(self, target: HealthTarget) -> tuple[HealthResult, float | None]:
         upstream = target.upstream
-        headers = {"content-type": "application/json", "accept": "application/json", **upstream.credential_headers()}
+        # A connection that points at this gateway brings the probe back in; it must not be routed to the probed model again.
+        headers = {"content-type": "application/json", "accept": "application/json", **upstream.credential_headers(), loops.VISITED_HEADER: loops.visiting({}, target.model_id)}
         if upstream.dialect == ANTHROPIC:
             headers["anthropic-version"] = ANTHROPIC_VERSION
         started, checked_at = time.monotonic(), datetime.now(UTC)

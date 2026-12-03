@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, codex, errors
+from api.model_gateway import anthropic, clients, codex, errors, overload
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
@@ -79,7 +79,9 @@ def create_app(
             raise RuntimeError("The model gateway requires the PostgreSQL async engine")
         store = SqlGatewayStore(async_session_factory)
     gateway_store: GatewayStore = store
-    redis = shared_redis(get_app_config().redis) if settings.state_store == "redis" else None
+    # Where the event loop takes only so many sockets, the pools keep to their share (see ``overload``).
+    room = overload.capacity(settings.max_connections)
+    redis = shared_redis(get_app_config().redis, max_connections=room.redis_connections if room is not None else None) if settings.state_store == "redis" else None
     cooldowns = RedisCooldowns(redis) if redis is not None else None
     gateway_limiter: Limiter
     if limiter is not None:
@@ -100,7 +102,10 @@ def create_app(
             write=settings.stream_idle_timeout_seconds,
             pool=settings.connect_timeout_seconds,
         )
-        limits = httpx.Limits(max_connections=_MAX_UPSTREAM_CONNECTIONS, max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS)
+        limits = httpx.Limits(
+            max_connections=(room.upstream_connections if room is not None else None) or _MAX_UPSTREAM_CONNECTIONS,
+            max_keepalive_connections=(room.upstream_keepalive if room is not None else None) or _MAX_KEEPALIVE_CONNECTIONS,
+        )
         async with httpx.AsyncClient(transport=transport, timeout=timeout, limits=limits, follow_redirects=False) as client:
             relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns)
             app.state.relay = relay

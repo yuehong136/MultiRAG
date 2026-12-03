@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from api.model_gateway import errors
+from api.model_gateway import errors, loops
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget
 from api.model_gateway.limits import Limits, MemoryLimiter, Quota
@@ -749,6 +749,77 @@ def test_a_failed_deployment_gives_its_concurrency_slot_back():
 
     # The slot was free again each time, so the first deployment was tried on every call.
     assert _hosts(gateway) == ["primary.test", "backup.test"] * 3
+
+
+# --- a connection that points back at the gateway ---------------------------
+
+SELF_HOST = "gateway.test"
+
+
+def _looping() -> Gateway:
+    """A gateway whose first ``chat-default`` deployment has the gateway itself as its upstream, with a key of its own."""
+    holder: list[Gateway] = []
+
+    async def reenter(request: httpx.Request) -> httpx.Response:
+        if len(holder[0].upstream_requests) > 10:
+            # Without loop detection this would go on until the process is out of sockets; end it so the test can fail.
+            return httpx.Response(500, json={"error": {"message": "the call keeps re-entering the gateway"}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holder[0].app), base_url=f"http://{SELF_HOST}") as inner:
+            answer = await inner.post(request.url.path, content=request.content, headers=dict(request.headers))
+        return httpx.Response(answer.status_code, headers={"content-type": answer.headers["content-type"]}, content=answer.content)
+
+    gateway = _pooled({SELF_HOST: reenter, "backup.test": _completion}, hosts=(SELF_HOST, "backup.test"))
+    holder.append(gateway)
+    itself = UpstreamTarget(CHAT_ID, "OpenAI-API-Compatible", "chat-default", f"http://{SELF_HOST}/v1", "caller-key")
+    gateway.store.models["chat-default"][0] = ResolvedModel(CHAT_ID, "chat-default", "chat", itself, order=1)
+    return gateway
+
+
+def test_a_call_that_comes_back_in_is_not_routed_to_the_same_deployment_again():
+    gateway = _looping()
+
+    response = _chat(gateway)
+
+    assert response.status_code == 200 and response.json()["id"] == "c1"
+    # Once into the gateway itself, and from there to the deployment that is a model service.
+    assert _hosts(gateway) == [SELF_HOST, "backup.test"]
+    first, second = (request.headers[loops.VISITED_HEADER].split(",") for request in gateway.upstream_requests)
+    assert first == [loops.mark(CHAT_ID)] and set(second) == {loops.mark(CHAT_ID), loops.mark(BACKUP_ID)}
+    inner, outer = gateway.store.records
+    assert (inner.upstream_model_id, inner.status_code, outer.upstream_model_id, outer.status_code) == (BACKUP_ID, 200, CHAT_ID, 200)
+
+
+def test_a_name_only_the_gateway_itself_serves_is_refused_when_the_call_comes_back_in():
+    gateway = _looping()
+    del gateway.store.models["chat-default"][1]
+
+    response = _chat(gateway)
+
+    # To the caller it is a model service that failed; the log of the second pass says why.
+    assert response.status_code == 502 and _error_code(response) == "upstream_error"
+    assert _hosts(gateway) == [SELF_HOST]
+    inner, outer = gateway.store.records
+    assert (inner.status_code, inner.error_code, outer.status_code) == (508, "loop_detected", 502)
+
+
+def test_a_call_that_passed_more_deployments_than_a_chain_can_have_is_refused():
+    gateway = Gateway(_completion)
+    marks = ",".join(f"{index:016x}" for index in range(33))
+
+    response = gateway.call("POST", CHAT, headers={**AUTH, loops.VISITED_HEADER: marks}, json={"model": "chat-default", "messages": []})
+
+    assert response.status_code == 508 and _error_code(response) == "loop_detected"
+    assert gateway.upstream_requests == []
+
+
+def test_a_call_that_passed_other_deployments_is_served_and_keeps_their_marks():
+    gateway = Gateway(_completion)
+    elsewhere = loops.mark("a model of another gateway")
+
+    response = gateway.call("POST", CHAT, headers={**AUTH, loops.VISITED_HEADER: f"not a mark, {elsewhere}"}, json={"model": "chat-default", "messages": []})
+
+    assert response.status_code == 200
+    assert set(gateway.upstream_requests[0].headers[loops.VISITED_HEADER].split(",")) == {elsewhere, loops.mark(CHAT_ID)}
 
 
 class SharedCooldowns:

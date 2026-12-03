@@ -26,7 +26,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, rerank
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, rerank
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
@@ -303,6 +303,12 @@ class Relay:
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
                 if not deployments:
                     raise errors.invalid_request(f"The model '{model_name}' speaks the Anthropic protocol. Call it on /v1/messages.", param="model", code="model_endpoint_mismatch")
+            seen = loops.visited(request.headers)
+            if seen:
+                # The call already left this gateway through these deployments; entering one again would nest it without end.
+                deployments = [item for item in deployments if loops.mark(item.model_id) not in seen]
+            if seen is None or not deployments:
+                raise errors.loop_detected(model_name)
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
@@ -517,6 +523,8 @@ class Relay:
         # Compression would make the relayed bytes depend on content-encoding handling.
         headers = {"content-type": "application/json", "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
         headers.update(upstream.credential_headers())
+        # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
+        headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
         if native:
             # The caller's protocol version and beta features decide what the request body may contain.
             headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
