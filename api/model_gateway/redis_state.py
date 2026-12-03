@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import RedisError
 
 from api.model_gateway import errors
@@ -38,19 +38,27 @@ _CONNECT_TIMEOUT_SECONDS = 1.0
 _OPERATION_TIMEOUT_SECONDS = 1.0
 
 
-def shared_redis(config: RedisConfig) -> Redis:
-    """A client for the instance of the ``redis`` section; it connects on first use."""
+def shared_redis(config: RedisConfig, *, max_connections: int | None = None) -> Redis:
+    """A client for the instance of the ``redis`` section; it connects on first use.
+
+    By default it opens a connection for every command under way. With
+    ``max_connections`` it keeps to that many and a command waits for a free
+    one, for as long as a command may take; after that Redis counts as unavailable.
+    """
     host, separator, port = config.host.rpartition(":")
-    return Redis(
-        host=(host if separator else config.host).removeprefix("[").removesuffix("]"),
-        port=int(port) if separator and port.isdigit() else 6379,
-        db=config.db,
-        username=config.username or None,
-        password=config.password or None,
-        decode_responses=True,
-        socket_connect_timeout=_CONNECT_TIMEOUT_SECONDS,
-        socket_timeout=_OPERATION_TIMEOUT_SECONDS,
-    )
+    options: dict[str, Any] = {
+        "host": (host if separator else config.host).removeprefix("[").removesuffix("]"),
+        "port": int(port) if separator and port.isdigit() else 6379,
+        "db": config.db,
+        "username": config.username or None,
+        "password": config.password or None,
+        "decode_responses": True,
+        "socket_connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+        "socket_timeout": _OPERATION_TIMEOUT_SECONDS,
+    }
+    if max_connections is None:
+        return Redis(**options)
+    return Redis.from_pool(BlockingConnectionPool(max_connections=max_connections, timeout=_OPERATION_TIMEOUT_SECONDS, **options))
 
 
 # KEYS: four per subject — requests, tokens, running, quota.

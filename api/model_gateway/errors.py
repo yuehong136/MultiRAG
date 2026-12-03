@@ -108,6 +108,22 @@ def insufficient_quota(limit: int, period: str, resets_at: datetime | None = Non
     return GatewayError(429, message, error_type="insufficient_quota", code="insufficient_quota", headers=FINAL)
 
 
+def loop_detected(model: str) -> GatewayError:
+    """Every deployment of the name already carried this call; the gateway is its own upstream."""
+    return GatewayError(
+        508,
+        f"The model '{model}' is served by a connection that points back at this gateway, and no other deployment is left to answer.",
+        error_type="server_error",
+        code="loop_detected",
+        param="model",
+    )
+
+
+def gateway_overloaded(limit: int) -> GatewayError:
+    """The process holds as many caller connections as it may; the caller should come back shortly."""
+    return GatewayError(503, f"The gateway is at its limit of {limit} connections. Try again shortly.", error_type="server_error", code="gateway_overloaded", headers={"retry-after": "1"})
+
+
 def not_found() -> GatewayError:
     return GatewayError(404, "Unknown request URL.", error_type="invalid_request_error", code="not_found", headers=FINAL)
 

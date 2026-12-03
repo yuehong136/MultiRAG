@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import httpx
 import pytest
 
+from api.model_gateway import loops
 from api.model_gateway.catalog import UpstreamTarget
 from api.model_gateway.health import HEALTHY, RATE_LIMITED, UNHEALTHY, HealthChecker, HealthResult, HealthTarget, classify
 from api.model_gateway.router import Router
@@ -67,6 +68,12 @@ async def test_a_chat_model_is_probed_with_one_token_and_an_embedding_model_with
     assert json.loads(by_path["/v1/embeddings"].content) == {"model": "b-upstream", "input": "test"}
     assert by_path["/v1/chat/completions"].headers["authorization"] == "Bearer upstream-key"
     assert [(result.model_id, result.status, result.status_code, result.error_message) for result in store.recorded] == [("a", HEALTHY, 200, None), ("b", HEALTHY, 200, None)]
+
+
+async def test_a_probe_names_the_model_it_probes_so_a_gateway_behind_that_address_does_not_route_it_back():
+    _store, seen = await _round(_by_host({"chat.test": 200}), [_target("a", "chat.test")])
+
+    assert seen[0].headers[loops.VISITED_HEADER] == loops.mark("a")
 
 
 async def test_an_upstream_error_an_unreachable_host_and_a_slow_one_are_all_unhealthy():

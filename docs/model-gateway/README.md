@@ -21,8 +21,9 @@ uv run python -m api.model_gateway.server
 使用自定义配置文件时，主 API 和数据面进程均需启用 `model_gateway.enabled`。配置段是 `model_gateway`
 （`common/app_config.py` 的 `ModelGatewayConfig`）：监听地址默认 `127.0.0.1:9390`，
 `public_base_url` 是调用方使用的地址（显示在管理页面上，留空时由监听地址推导），
-另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数、冷却时间和会话粘性（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5、`session_affinity_seconds` 默认 3600，见第 4 节）
-和调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）。
+另有请求体上限（`max_request_bytes`，默认 32 MiB，见第 4 节的视觉模型）、四个超时、多部署的重试次数、冷却时间和会话粘性（`num_retries` 默认 2、`cooldown_time_seconds` 默认 5、`session_affinity_seconds` 默认 3600，见第 4 节）、
+调用记录保留天数（`log_retention_days`，默认 0 即不清理，见第 6 节）
+和调用方连接数上限（`max_connections`，默认 0 即不限制，Windows 上总是不超过 200，见本节末）。
 `state_store` 决定限额计数和冷却状态放在 Redis（`redis`，默认）还是本进程（`memory`），见第 7 节；
 `health_check_interval_seconds` 开启后台健康检查，见第 4 节；`price_map_refresh_hours` 和 `price_map_url` 控制价格表的定时拉取，见第 6 节。
 这两项默认开启，分别是 300 秒和 24 小时，设为 0 关闭；不能访问外网的环境把 `price_map_refresh_hours` 设为 0 或改 `price_map_url`。
@@ -36,6 +37,38 @@ uv run python -m api.model_gateway.server
 3. 调用方把 SDK 的 `base_url` 指向 `http://<网关地址>/v1`，用这把 Key 和模型名调用。Claude Code 和 Codex 各有自己的地址
    （`/claude-code`、`/codex/v1`），见第 4 节「编程客户端的入口」。
 4. `GET /api/v1/model-gateway/overview`、`/logs` 和 `/usage` 查看用量和调用记录。
+
+### 连接数上限，以及指回网关自身的连接
+
+**现象**（2026-11-26 和 2026-12-02 在 Windows 上各出现一次）：数据面进程整个退出，stderr 末尾是
+`ValueError: too many file descriptors in select()`，当时几乎没有调用，退出的时间正是下一轮后台健康检查开始的时候。
+
+**原因**有两层：
+
+- 触发点是一个地址指回网关自己的连接：模型管理里登记了 `http://127.0.0.1:9390/v1` 加一把网关 Key（用来让系统的其他部分
+  经网关调用模型）。它名下的模型和别的登记模型一样是网关的部署，调用被路由到它就原样回到网关。同名的真实部署排在它后面时
+  （上一轮健康检查判真实部署不健康，或它正在冷却），路由每次都先选指回自己的那个，调用一层套一层，每层占一个调用方连接和
+  一个上游连接。健康检查探测这个模型时同样会进来。这一层与平台无关。
+- 进程退出是 Windows 特有的：数据面在 Windows 上跑 asyncio 的选择器事件循环（psycopg 的异步驱动需要 `add_reader`，
+  Proactor 循环没有），它用 `select()` 等待，而 CPython 在 Windows 上一次最多给 512 个套接字，多一个就在事件循环里抛错，
+  进程结束。套到约 250 层就到这个数；同时保持 500 多个调用方连接也一样。Linux 上没有这个上限。
+
+**现在的行为**：
+
+- **不再成环**（`api/model_gateway/loops.py`，所有平台）：发给上游的每个请求都带 `x-multirag-gateway-visited`，
+  列出这次调用已经经过的部署（部署 id 的摘要，不是 id 本身）；带着它进来的请求不会再被路由到其中任何一个。
+  所以调用第二次进来时由同名的其他部署应答；没有其他部署时，第二次进来的请求得到 508 `loop_detected`，
+  最初的调用方看到 502 `upstream_error`。健康检查的探测带同一个头。不是网关的模型服务会忽略它。
+  调用每经过网关一次就写一行调用记录，所以经过这种连接的调用有两行、用量算两次。
+- **连接数上限**（`api/model_gateway/overload.py`）：`max_connections` 是数据面进程同时保持的调用方连接数，默认 0 即不限制。
+  到上限后，新连接立即收到 503 `gateway_overloaded`（OpenAI 的错误体，带 `Retry-After: 1`）并被关闭，已有连接上的调用
+  不受影响，进程不退出，日志每 10 秒最多记一行告警。Windows 上这个上限总是生效：0 或大于 200 的值都按 200 执行，
+  上游连接池同时收紧到 216 个（空闲保留 16 个），Redis 连接池收紧到 16 个且用完时等待而不是新开，
+  所有套接字加起来留在 512 以内。其他平台不设这一项时，行为与没有这个上限时完全相同。
+  两点要知道：空闲的保持连接也占名额（uvicorn 5 秒后关闭它）；拒绝在读取请求之前发出，正在上传大请求体的调用方
+  可能看到连接被重置而不是 503，一次涌入的拒绝超过 512 个时多出的连接直接被断开。
+
+两种情况都可以用 `tests/manual/model_gateway_socket_limit.py` 重现和验证，用法见 [tests/manual/README.md](../../tests/manual/README.md)。
 
 ## 1. 定位
 
@@ -644,6 +677,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 3. 在租户目录里按名字找到它的部署，依次去掉已关闭的（一个不剩返回 404）、不在 Key 范围内的（403）、
    能力与端点不符的（400），再用 `resolve_config()` 取每个部署的上游地址、凭据和模型名，都不能服务时返回 503。
    Key 的范围对每个部署都生效，所以换部署不会把调用带到 Key 没被授权的连接上。
+   请求带着 `x-multirag-gateway-visited` 进来时，再去掉这次调用已经经过的部署（一个不剩返回 508，见第 0 节）。
 4. 按上面的多部署规则选一个部署，改写请求并转发；失败且还没有向调用方发出任何内容时换下一个。认证和解析用的数据库会话在此之前关闭，流式期间不持有会话或事务。
 5. 把上游响应原样返回，同时读取用量。
 6. 请求结束后写一行调用记录，包括失败和客户端中途断开的情况。
@@ -678,7 +712,9 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 | 上游返回其他 4xx | 原样返回 | 上游的错误体，保留 `Retry-After` |
 | 上游 5xx；连接失败 | 502 | `upstream_error`；`upstream_unreachable` |
 | 开放的模型当前不能服务（在模型管理里停用、厂商不在收录范围） | 404 | `model_unavailable`。这是设置上的状态，不是负载：用 503 的话客户端会当成过载一直重试 |
+| 数据面进程的调用方连接数到了上限（第 0 节） | 503 | `gateway_overloaded`，带 `Retry-After: 1`；在读取请求之前发出，没有 `x-request-id`，也不写调用记录 |
 | 上游超时 | 504 | `upstream_timeout` |
+| 调用经指回网关自身的连接又进来，且这个名字没有别的部署（第 0 节） | 508 | `loop_detected` |
 
 **重试无益的拒绝带 `x-should-retry: false`。** 这是 OpenAI 和 Anthropic 的 SDK 自己认的响应头，优先于它们按状态码决定是否重试的规则。
 带它的是只有改请求、改 Key 或改网关设置才能解决的拒绝：三种 401、400、413、`model_not_allowed`、`model_not_found`、`model_unavailable`、

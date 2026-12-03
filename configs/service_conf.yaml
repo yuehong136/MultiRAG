@@ -23,6 +23,7 @@ model_gateway:
   #   health_check_interval_seconds: 300 后台健康检查，每轮给每个可调用模型发一次 max_tokens=1 的真实请求；0 关闭
   #   price_map_refresh_hours: 24        定时拉取 LiteLLM 价格表（需要访问 GitHub 或 price_map_url）；0 关闭
   #   messages_api_warm_up: true         启动时预先加载 /v1/messages 的转换器
+  #   max_connections: 0                 数据面同时保持的调用方连接数上限，超出的连接收到 503；0 不限制（Windows 上总是不超过 200）
 
 multimodal_upload_storage:
   # 指定用于多模态文件上传的存储类型: minio, oss, s3, azure_spn, azure_sas
