@@ -495,6 +495,25 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   读取请求不带调用方的任何信息。地址由 `codex_release_files_url` 配置（`{version}`、`{file}` 会被替换），可以指向内部镜像或本机目录，留空关闭。
   读不到时（没有外网、开发版没有标签）`/codex/v1/models` 返回 404，Codex 回到兜底值，照常工作；失败的版本一小时内不再读，
   每分钟最多为 6 个新版本发起读取。目录不超过 1 MB（旧版本的 Codex 会悄悄丢弃更大的目录），模型太多时只列前面的。
+- **一条命令安装**（`api/model_gateway/installers/`）。数据面给两个客户端各提供 sh 和 PowerShell 两个脚本：`GET /claude-code/install.sh`、`/claude-code/install.ps1`、`/codex/install.sh`、`/codex/install.ps1`。
+  脚本里没有任何密钥，取脚本不需要认证；Key 通过环境变量交给脚本，不进网址（网址会留在访问日志里）：
+
+  ```
+  curl -fsSL <网关地址>/claude-code/install.sh | GATEWAY_API_KEY=sk-... sh
+  $env:GATEWAY_API_KEY = 'sk-...'; irm <网关地址>/claude-code/install.ps1 | iex
+  ```
+
+  - 查询参数 `model`、`fast_model`（Claude Code 的后台模型）、`name`（Codex 里显示的提供方名字）会写进脚本，
+    只接受不可能截断引号的字符，否则返回 400。脚本里的网关地址取 `public_base_url`，没配时取请求进来的地址。
+  - 脚本先用 `/v1/usage` 核对 Key，被拒（401）就停下，什么都不写；然后照接入指引的写法改客户端自己的配置文件，并留一份原样的备份。
+  - Claude Code：合并进 `settings.json` 的 `env`，其他设置不动；原有的 `ANTHROPIC_API_KEY` 会被拿掉（留着它会代替令牌被发出去）。
+    sh 版用 python3 或 node 合并，两者都没有时只在文件不存在的情况下直接写，否则打印要加的内容并退出。
+  - Codex：`config.toml` 顶部写 `model_provider` 和 `model`（原来的这两行和 `profile` 去掉），末尾加 `[model_providers.gateway]` 表，
+    Key 写在表里的 `experimental_bearer_token`，不用在每个终端导出环境变量。其余内容逐行保留，重复运行得到同一份文件。
+  - PowerShell 版用 `irm | iex` 在调用者的会话里执行，出错时自己返回，不关闭会话。
+  - 2026-12-03 实际跑过：sh（Git 自带的 sh，分别走 python3、node、两者都没有三条路）、PowerShell 7.6、Windows PowerShell 5.1；
+    真实的 Claude Code 2.1.335 和 Codex 0.172.0 只凭脚本写出的配置完成了调用（Codex 没有设任何环境变量）。
+    macOS 和 Linux 的机器上没有实际跑过；`tests/unit/test_model_gateway_installers.py` 会在有 sh 的机器上真实执行脚本。
 - **真实客户端的验收**。`tests/manual/model_gateway_clients.py` 在本进程起网关，启动本机安装的 Claude Code 和 Codex
   （各用独立的空配置目录，不继承开发者会话的环境变量和标准输入），默认用按脚本应答的假上游，`--live` 换成真实上游。
   客户端发出的请求只留形状（不含提示词、路径、凭据）存进 `tests/fixtures/model_gateway/clients`，由
@@ -917,7 +936,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 **编程客户端直接接入还开着的（2026-12-02 记录）。** 已做的见第 4 节「同协议优先」和「编程客户端的入口」。
 
 - 其余厂商和自部署引擎的 Messages 接口、其余托管厂商的 Responses 接口：要对它们的真实服务核对后再开放，手头只有通义的 Key。
-- 管理页面的接入指引、模型名映射和调用记录里的客户端、会话见第 8 节。一条命令的安装器没有做；
+- 管理页面的接入指引、模型名映射和调用记录里的客户端、会话见第 8 节。一条命令的安装脚本见第 4 节，还没有在 macOS 和 Linux 的机器上实际跑过；
   CC Switch 的导入链接没有在装了 CC Switch 的机器上点过，只核对了它的协议文档。
 - 提示缓存的实测（2026-12-03，通义 `qwen3.5-flash`）：Claude Code 同一会话的第二个请求经通义的 Messages 接口命中了全部
   一万四千多个前缀 token，调用记录里的缓存读写数字与上游一致；此前记的「命中都是 0」是因为那几次每个会话只有一个请求。

@@ -8,17 +8,17 @@ caller that speaks Messages, and every response carries ``x-request-id``.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, codex, errors
+from api.model_gateway import anthropic, clients, codex, errors, installers
 from api.model_gateway.affinity import Affinity
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
@@ -154,6 +154,26 @@ def create_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    # One command that sets a coding agent up: scripts for each client and shell (see ``installers``). They hold no
+    # secret, so they are served to anyone who can reach the gateway; the key is given to the script, not to the URL.
+
+    def setup_script(client: str, shell: str) -> Callable[..., Awaitable[PlainTextResponse]]:
+        async def script(request: Request, model: str = "", fast_model: str = "", name: str = "") -> PlainTextResponse:
+            # The address callers are told to use, or else the one this request came in on.
+            configured = settings.public_base_url.strip().rstrip("/")
+            address = configured.removesuffix("/v1") if configured else str(request.base_url).rstrip("/")
+            try:
+                text = installers.render(client, shell, gateway_url=address, model=model, fast_model=fast_model, name=name)
+            except ValueError as error:
+                raise errors.invalid_request(str(error), code="invalid_setup_option") from None
+            return PlainTextResponse(text, media_type=installers.SHELLS[shell], headers={"cache-control": "no-store", **_request_headers(request)})
+
+        return script
+
+    for client_name in installers.CLIENTS:
+        for shell_name in installers.SHELLS:
+            app.get(f"/{client_name}/install.{shell_name}")(setup_script(client_name, shell_name))
 
     @app.get("/v1/models")
     async def list_models(request: Request) -> JSONResponse:
