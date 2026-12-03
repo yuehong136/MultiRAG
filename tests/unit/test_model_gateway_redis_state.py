@@ -22,7 +22,8 @@ class DownRedis:
 
     def register_script(self, script: str) -> Any:
         async def run(keys: Any, args: Any) -> Any:
-            return await self._answer([-1, ""])
+            # Admitted, and each row's quota count: the admission script has four keys to a row.
+            return await self._answer([-1, "", *([0] * (len(keys) // 4))])
 
         return run
 

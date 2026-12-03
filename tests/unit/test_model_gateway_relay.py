@@ -15,10 +15,11 @@ from api.model_gateway import errors, loops
 from api.model_gateway.affinity import Affinity
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget
-from api.model_gateway.limits import Limits, MemoryLimiter, Quota
+from api.model_gateway.limits import Limits, MemoryLimiter, Quota, QuotaUse
 from api.model_gateway.relay import Relay
 from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import UNAVAILABLE, SSEUsageTap
+from api.model_gateway.web_search import SearchSettings
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
 
@@ -32,6 +33,8 @@ _SSE = {"content-type": "text/event-stream"}
 _TEXT = {"modality": "text->text", "input_modalities": ["text"], "output_modalities": ["text"]}
 
 
+# Five seconds into a minute, on a Sunday in the middle of a month.
+_FROZEN = datetime(2026, 11, 15, 10, 0, 5, tzinfo=UTC)
 CHAT_ID = "a" * 32
 EMBEDDING_ID = "b" * 32
 RESTRICTED_ID = "c" * 32
@@ -50,6 +53,10 @@ class FakeStore:
         self.vision: set[str] = set()
         self.fail_record = False
         self.used_tokens = 0
+        # When the key's five-hour window opened, as the store remembers it; ``None`` while none is open.
+        self.window_opened: datetime | None = None
+        # The owner's search service; ``None`` while none is set up.
+        self.search: SearchSettings | None = None
 
     async def authenticate(self, authorization: str | None) -> Caller:
         if authorization != CALLER_KEY:
@@ -87,6 +94,23 @@ class FakeStore:
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         return KeyUsage(requests=len(self.records), total_tokens=self.used_tokens)
 
+    async def search_settings(self, caller: Caller) -> SearchSettings | None:
+        return self.search
+
+    async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        if self.window_opened is None or not self.window_opened <= now < self.window_opened + span:
+            self.window_opened = now
+        return self.window_opened
+
+    async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+        uses = []
+        for quota in caller.quotas:
+            if quota.span is None:
+                uses.append(QuotaUse(quota, self.used_tokens, quota.period_end(now)))
+            else:
+                uses.append(QuotaUse(quota, self.used_tokens, self.window_opened + quota.span) if self.window_opened is not None else QuotaUse(quota, 0, None))
+        return uses
+
 
 class Chunks(httpx.AsyncByteStream):
     def __init__(self, chunks: list[bytes], delay: float = 0.0) -> None:
@@ -102,16 +126,19 @@ class Chunks(httpx.AsyncByteStream):
 class Gateway:
     """The data plane wired to one upstream handler; logs are read after shutdown."""
 
-    def __init__(self, handler, *, limiter=None, **settings) -> None:
+    def __init__(self, handler, *, limiter=None, frozen: bool = False, searcher=None, **settings) -> None:
         self.store = FakeStore()
         self.upstream_requests: list[httpx.Request] = []
+        if frozen:
+            # A limiter that reads the store's usage and windows, with its clock standing at ``_FROZEN``.
+            limiter = MemoryLimiter(self.store.tokens_used_since, window_start=self.store.open_quota_window, clock=lambda: _FROZEN)
 
         async def recording(request: httpx.Request) -> httpx.Response:
             self.upstream_requests.append(request)
             result = handler(request)
             return await result if asyncio.iscoroutine(result) else result
 
-        self.app = create_app(store=self.store, transport=httpx.MockTransport(recording), config=ModelGatewayConfig(**{**QUIET, **settings}), limiter=limiter)
+        self.app = create_app(store=self.store, transport=httpx.MockTransport(recording), config=ModelGatewayConfig(**{**QUIET, **settings}), limiter=limiter, searcher=searcher)
 
     def call(self, method: str, url: str, **kwargs) -> httpx.Response:
         # Leaving the context runs shutdown, which waits for stream log writes.
@@ -511,21 +538,51 @@ def test_model_limit_applies_to_every_key_of_that_model():
 
 
 def test_spent_quota_refuses_with_no_retry_hint():
-    gateway = Gateway(_completion)
+    gateway = Gateway(_completion, frozen=True)
     gateway.store.used_tokens = 100
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(100, "day"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(100, "day"),))
 
     response = gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY)
 
-    assert (response.status_code, response.json()["error"]["type"], _error_code(response)) == (429, "insufficient_quota", "insufficient_quota")
-    assert "retry-after" not in response.headers
+    assert (response.status_code, response.json()["error"]["type"], _error_code(response)) == (429, "usage_limit_reached", "insufficient_quota")
+    # The limiter's clock stands at 2026-11-15 10:00:05; the day is over at midnight.
+    assert response.json()["error"]["resets_at"] == int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
+    assert "retry-after" not in response.headers and not [name for name in response.headers if name.startswith("x-codex")]
     assert gateway.upstream_requests == []
     assert gateway.only_record().error_code == "insufficient_quota"
 
 
+_CODEX = {**AUTH, "user-agent": "codex_exec/0.172.0 (Windows 10.0.22631; x86_64) unknown"}
+
+
+def test_codex_is_told_where_the_keys_quotas_stand_in_the_headers_it_shows_limits_from():
+    gateway = Gateway(_completion, frozen=True)
+    gateway.store.used_tokens = 30
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(40, "5h"), Quota(120, "week")))
+
+    answered = gateway.call("POST", CHAT, headers=_CODEX, json=_CHAT_BODY)
+    another = gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY)
+    refused = gateway.call("POST", CHAT, headers=_CODEX, json=_CHAT_BODY)
+
+    # The five-hour window opened with the first call, at the limiter's 10:00:05; 2026-11-15 is a Sunday.
+    assert {name: value for name, value in answered.headers.items() if name.startswith("x-codex")} == {
+        "x-codex-primary-used-percent": "75.0",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-primary-reset-at": str(int(datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC).timestamp())),
+        "x-codex-secondary-used-percent": "25.0",
+        "x-codex-secondary-window-minutes": "10080",
+        "x-codex-secondary-reset-at": str(int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())),
+    }
+    # Nobody else reads them.
+    assert another.status_code == 200 and not [name for name in another.headers if name.startswith("x-codex")]
+    # Two calls of 5 tokens later the five hours' 40 are used: the refusal names the reset Codex words its message from.
+    assert (refused.status_code, refused.json()["error"]["type"], refused.json()["error"]["resets_at"]) == (429, "usage_limit_reached", int(datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC).timestamp()))
+    assert (refused.headers["x-codex-primary-used-percent"], refused.headers["x-codex-secondary-used-percent"]) == ("100.0", "33.3")
+
+
 def test_quota_counts_tokens_of_calls_made_through_this_process():
     gateway = Gateway(_completion)
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(8, "day"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(8, "day"),))
 
     statuses = [gateway.call("POST", CHAT, headers=AUTH, json=_CHAT_BODY).status_code for _ in range(3)]
 
@@ -628,7 +685,7 @@ _NOW = datetime(2026, 12, 3, 9, 30, tzinfo=UTC)
         errors.model_not_found("qwen-max"),
         errors.model_unavailable("qwen-max"),
         errors.upstream_auth_error(),
-        errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW)),
+        errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW), _NOW),
         errors.not_found(),
         errors.method_not_allowed(),
     ],
@@ -657,11 +714,16 @@ def test_what_may_pass_by_itself_is_left_to_the_callers_own_retries(refusal: err
 
 
 def test_a_spent_quota_says_when_it_starts_over():
-    monthly = errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW))
+    monthly = errors.insufficient_quota(1000, "month", Quota(1000, "month").period_end(_NOW), _NOW)
     daily = errors.insufficient_quota(1000, "day", Quota(1000, "day").period_end(_NOW))
+    rolling = errors.insufficient_quota(1000, "5h", _NOW + timedelta(minutes=40, seconds=1), _NOW)
 
-    assert monthly.message == "This API key has used its quota of 1000 tokens for the current month. The quota starts over at 2027-01-01 00:00 UTC."
+    # The wait comes first, in its two largest units: a time in UTC alone leaves the reader to do the sum.
+    assert monthly.message.startswith("This API key has used its quota of 1000 tokens for the current month. The quota starts over in 28 d ")
+    assert monthly.message.endswith(", at 2027-01-01 00:00 UTC.")
     assert daily.message.endswith("The quota starts over at 2026-12-04 00:00 UTC.")
+    assert rolling.message.startswith("This API key has used its quota of 1000 tokens every 5 hours. The quota starts over in 41 min, at ")
+    assert [error.body()["error"]["resets_at"] for error in (monthly, rolling)] == [int(datetime(2027, 1, 1, tzinfo=UTC).timestamp()), int((_NOW + timedelta(minutes=40, seconds=1)).timestamp())]
     assert Quota(1, "month").period_end(datetime(2027, 1, 31, 23, 59, tzinfo=UTC)) == datetime(2027, 2, 1, tzinfo=UTC)
 
 
@@ -1204,7 +1266,7 @@ def test_the_openai_endpoints_accept_the_key_in_x_api_key_too():
 def test_a_key_holder_can_ask_what_the_key_has_used_and_may_still_use():
     gateway = Gateway(_completion)
     gateway.store.used_tokens = 250
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, limits=Limits(rpm=60, tpm=100000), quota=Quota(1000, "day"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, limits=Limits(rpm=60, tpm=100000), quotas=(Quota(600, "5h"), Quota(1000, "day")))
 
     answer = gateway.call("GET", "/v1/usage", headers=AUTH)
     with_api_key = gateway.call("GET", "/v1/usage", headers={"x-api-key": "caller-key", "anthropic-version": "2023-06-01"})
@@ -1213,9 +1275,12 @@ def test_a_key_holder_can_ask_what_the_key_has_used_and_may_still_use():
     usage = answer.json()
     assert answer.status_code == 200 and with_api_key.json() == usage
     assert (usage["object"], usage["key"], usage["limits"]) == ("usage", {"name": "eval-runner"}, {"rpm": 60, "tpm": 100000, "max_parallel": None})
-    assert (usage["quota"]["tokens"], usage["quota"]["period"], usage["quota"]["used"], usage["quota"]["remaining"]) == (1000, "day", 250, 750)
     tomorrow = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    assert usage["quota"]["resets_at"] == tomorrow.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # No call has opened the five-hour window: nothing of it is used and it has no end yet.
+    assert usage["quotas"] == [
+        {"window": "5h", "tokens": 600, "used": 0, "remaining": 600, "resets_at": None},
+        {"window": "day", "tokens": 1000, "used": 250, "remaining": 750, "resets_at": tomorrow.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    ]
     assert usage["today"] == usage["month"] == {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_read_input_tokens": 0, "total_tokens": 250, "cost": 0.0}
     assert (refused.status_code, _error_code(refused)) == (401, "invalid_api_key")
     # Asking is not a call: nothing is sent upstream and nothing is logged.
@@ -1225,17 +1290,17 @@ def test_a_key_holder_can_ask_what_the_key_has_used_and_may_still_use():
 def test_a_monthly_quota_starts_over_on_the_first_and_an_overdrawn_one_has_nothing_left():
     gateway = Gateway(_completion)
     gateway.store.used_tokens = 1500
-    gateway.store.caller = dataclasses.replace(gateway.store.caller, quota=Quota(1000, "month"))
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, quotas=(Quota(1000, "month"),))
 
     usage = gateway.call("GET", "/v1/usage", headers=AUTH).json()
 
     now = datetime.now(UTC)
     first_of_next = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=UTC)
-    assert (usage["quota"]["remaining"], usage["quota"]["resets_at"]) == (0, first_of_next.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert [(quota["remaining"], quota["resets_at"]) for quota in usage["quotas"]] == [(0, first_of_next.strftime("%Y-%m-%dT%H:%M:%SZ"))]
     assert usage["limits"] == {"rpm": None, "tpm": None, "max_parallel": None}
 
 
 def test_a_key_without_a_quota_reports_none():
     usage = Gateway(_completion).call("GET", "/v1/usage", headers=AUTH).json()
 
-    assert usage["quota"] is None and usage["today"]["requests"] == 0
+    assert usage["quotas"] == [] and usage["today"]["requests"] == 0

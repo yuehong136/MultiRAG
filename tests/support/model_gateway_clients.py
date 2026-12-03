@@ -16,7 +16,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +27,15 @@ from fastapi import FastAPI
 from api.model_gateway import errors
 from api.model_gateway.app import create_app
 from api.model_gateway.catalog import UpstreamTarget, upstream_from_config
+from api.model_gateway.limits import QuotaUse
 from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
+from api.model_gateway.web_search import Searcher, SearchSettings
 from common.app_config import ModelGatewayConfig
 from tests.support.model_gateway import QUIET
 
 CALLER_KEY = "gw-conformance-key"
+# The name Claude Code gives Anthropic's web search tool in the request its own WebSearch makes.
+SEARCH_FUNCTION = "web_search"
 UPSTREAM_ROOT = "http://upstream.test/v1"
 # A scenario is chosen by this marker in the prompt, so the scripted upstream needs no state of its own.
 _MARKER = re.compile(r"\[\[gw:([a-z-]+)\]\]")
@@ -149,6 +153,8 @@ class MemoryStore:
 
     def __init__(self, recorder: Recorder, upstream: Callable[[str, str], UpstreamTarget], listed: tuple[str | PublicModel, ...] = ()) -> None:
         self._recorder, self._upstream, self._listed = recorder, upstream, listed
+        # The owner's search service; ``None`` while none is set up.
+        self.search: SearchSettings | None = None
         self.caller = Caller(key_id="k" * 32, tenant_id="tenant-conformance", key_name="client-conformance", allow_all_models=True)
 
     async def authenticate(self, authorization: str | None) -> Caller:
@@ -172,6 +178,15 @@ class MemoryStore:
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         return KeyUsage(requests=len(self._recorder.records))
+
+    async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+        return now
+
+    async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+        return []
+
+    async def search_settings(self, caller: Caller) -> SearchSettings | None:
+        return self.search
 
 
 def live_target(factory: str, model: str, base_url: str, api_key: str) -> Callable[[str, str], UpstreamTarget]:
@@ -323,6 +338,12 @@ class ScriptedUpstream:
     def _turn(self, scenario: str, results: list[str], tools: dict[str, dict[str, Any]], responses_api: bool) -> _Turn:
         tokens = sorted({token for result in results for token in _TOKEN.findall(result)})
         read = lambda name: self._read_call(name, tools, responses_api)
+        if SEARCH_FUNCTION in tools:
+            # The request a client's search tool makes for itself, with the search offered as a function by the gateway:
+            # a model searches, then sums up what came back.
+            if not results:
+                return _Turn(calls=(_Call(SEARCH_FUNCTION, {"query": "gateway conformance"}),))
+            return _Turn(text="The search found " + (" and ".join(tokens) if tokens else "nothing to name") + ".")
         if scenario == "text":
             return _Turn(text="pong")
         if scenario in ("read", "think", "stop-reason", "image"):
@@ -339,9 +360,12 @@ class ScriptedUpstream:
                 return _Turn(calls=calls, indexed=scenario == "parallel") if len(calls) == 2 else _Turn(text="NO-READ-TOOL")
             return _Turn(text="The tokens are " + (" and ".join(tokens) if tokens else "MISSING"))
         if scenario == "search":
-            if not results and "WebSearch" in tools:
+            if "WebSearch" in tools and len(results) < 2:
                 return _Turn(calls=(_Call("WebSearch", {"query": "gateway conformance"}),))
-            return _Turn(text="SEARCH-DONE" if results else "NO-SEARCH-TOOL")
+            if "ToolSearch" in tools and not results:
+                # Claude Code keeps WebSearch back until the model asks its tool search for it.
+                return _Turn(calls=(_Call("ToolSearch", {"query": "select:WebSearch", "max_results": 5}),))
+            return _Turn(text="SEARCH-DONE " + " ".join(tokens) if results else "NO-SEARCH-TOOL")
         if scenario == "overflow":
             return _Turn(status=400, error={"message": OVERFLOW_MESSAGE, "type": "invalid_request_error", "param": "messages", "code": "context_length_exceeded"})
         if scenario == "overflow-range":
@@ -385,7 +409,8 @@ class ScriptedUpstream:
             return httpx.Response(turn.status, json={"error": turn.error})
         finish = turn.finish or ("tool_calls" if turn.calls else "stop")
         usage = {"prompt_tokens": 1200, "completion_tokens": 30, "total_tokens": 1230, "prompt_tokens_details": {"cached_tokens": 1000}}
-        calls = [{"id": f"call_{index + 1}", "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for index, call in enumerate(turn.calls)]
+        # Numbered on from the calls already answered: a client drops a call whose id it has seen in the conversation.
+        calls = [{"id": f"call_{len(results) + index + 1}", "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for index, call in enumerate(turn.calls)]
         if not body.get("stream"):
             message: dict[str, Any] = {"role": "assistant", "content": turn.text or None}
             if turn.reasoning:
@@ -434,7 +459,8 @@ class ScriptedUpstream:
         if turn.reasoning:
             output.append({"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": turn.reasoning}]})
         for index, call in enumerate(turn.calls):
-            output.append({"type": "function_call", "id": f"fc_{index + 1}", "call_id": f"call_{index + 1}", "name": call.name, "arguments": json.dumps(call.arguments), "status": "completed"})
+            number = len(results) + index + 1
+            output.append({"type": "function_call", "id": f"fc_{number}", "call_id": f"call_{number}", "name": call.name, "arguments": json.dumps(call.arguments), "status": "completed"})
         if turn.text:
             output.append({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": turn.text, "annotations": []}]})
         usage = {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 1000}, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1230}
@@ -476,10 +502,23 @@ def _pieces(text: str) -> list[str]:
 
 
 def gateway_app(
-    recorder: Recorder, transport: httpx.AsyncBaseTransport | None, upstream: Callable[[str, str], UpstreamTarget] = scripted_target, *, listed: tuple[str | PublicModel, ...] = (), **settings: Any
+    recorder: Recorder,
+    transport: httpx.AsyncBaseTransport | None,
+    upstream: Callable[[str, str], UpstreamTarget] = scripted_target,
+    *,
+    listed: tuple[str | PublicModel, ...] = (),
+    search: SearchSettings | None = None,
+    searcher: Searcher | None = None,
+    **settings: Any,
 ) -> FastAPI:
-    """The data plane with an in-memory store. ``transport=None`` reaches the real network."""
-    return create_app(store=MemoryStore(recorder, upstream, listed), transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}))
+    """The data plane with an in-memory store. ``transport=None`` reaches the real network.
+
+    ``search`` is the owner's search service and ``searcher`` what runs a search at it; without them a model that
+    asks for a web search is told there is none.
+    """
+    store = MemoryStore(recorder, upstream, listed)
+    store.search = search
+    return create_app(store=store, transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}), searcher=searcher)
 
 
 @contextmanager

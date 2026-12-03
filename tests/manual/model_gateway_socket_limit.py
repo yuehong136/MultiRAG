@@ -51,11 +51,12 @@ _FATAL = "too many file descriptors in select()"
 
 
 def serve(port: int, upstream_port: int, max_connections: int) -> None:
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from api.model_gateway import errors, server
     from api.model_gateway.app import create_app
     from api.model_gateway.catalog import UpstreamTarget
+    from api.model_gateway.limits import QuotaUse
     from api.model_gateway.store import Caller, KeyUsage, PublicModel, RequestLogEntry, ResolvedModel
     from common.app_config import ModelGatewayConfig
 
@@ -87,6 +88,15 @@ def serve(port: int, upstream_port: int, max_connections: int) -> None:
 
         async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
             return KeyUsage()
+
+        async def open_quota_window(self, key_id: str, window: str, span: timedelta, now: datetime) -> datetime:
+            return now
+
+        async def quota_uses(self, caller: Caller, now: datetime) -> list[QuotaUse]:
+            return []
+
+        async def search_settings(self, caller: Caller) -> None:
+            return None
 
     settings = ModelGatewayConfig(
         enabled=True,

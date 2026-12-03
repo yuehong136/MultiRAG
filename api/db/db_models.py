@@ -4436,6 +4436,9 @@ class GatewaySetting(BaseModel):
     # Names callers use that are no model here (a coding agent's own model names), and the model each stands for:
     # ``[{"pattern": "claude-opus*", "model": "qwen-max"}]``; the first pattern that matches decides.
     model_routes: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB, nullable=True)
+    # The search service behind web searches the gateway runs for callers' models:
+    # ``{"provider": "tavily", "api_key": "...", "api_base": "...", "max_results": 5}``; NULL when none is set up.
+    web_search: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
@@ -4459,10 +4462,6 @@ class GatewayKey(BaseModel):
         sa.CheckConstraint(
             "(rpm_limit IS NULL OR rpm_limit > 0) AND (tpm_limit IS NULL OR tpm_limit > 0) AND (max_parallel_requests IS NULL OR max_parallel_requests > 0)", name="ck_gateway_keys_limits"
         ),
-        sa.CheckConstraint(
-            "(token_quota IS NULL AND quota_period IS NULL) OR (token_quota IS NOT NULL AND quota_period IS NOT NULL AND token_quota > 0 AND quota_period IN ('day', 'month'))",
-            name="ck_gateway_keys_quota",
-        ),
         sa.Index("uq_gateway_keys_tenant_name_live", "tenant_id", "name", unique=True, postgresql_where=text("status <> 'revoked'")),
         sa.Index("uq_gateway_keys_import_source", "import_source", "import_id", unique=True, postgresql_where=text("import_source IS NOT NULL")),
         {"schema": "usr_ai"},
@@ -4484,12 +4483,14 @@ class GatewayKey(BaseModel):
     allow_all_models: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     allowed_model_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     allowed_instance_ids: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
-    # NULL means unlimited. The quota is a token budget per UTC day or month.
+    # NULL means unlimited.
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_parallel_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    token_quota: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    quota_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # Token budgets, at most one per window: [{"window": "5h" | "day" | "week" | "month", "tokens": n}].
+    quotas: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # When the rolling window of each kind last opened ({"5h": ISO instant}); written by the data plane.
+    quota_windows: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # After a rotation the secret it replaced keeps working until the grace period ends.
     previous_secret_hash: Mapped[str | None] = mapped_column(sa.CHAR(64), nullable=True)

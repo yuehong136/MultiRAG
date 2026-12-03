@@ -27,6 +27,7 @@ from api.identity.principal import AuthenticatedActor, AuthenticationContext, Au
 from api.model_gateway.app import create_app
 from api.model_gateway.limits import MemoryLimiter
 from api.model_gateway.store import SqlGatewayStore
+from api.model_gateway.web_search import Searcher
 from common.app_config import ModelGatewayConfig
 from tests.support.registered_model import register_model as register_tenant_model
 
@@ -76,15 +77,16 @@ def management(engine: Engine, owner: str) -> Iterator[TestClient]:
 
 
 @contextmanager
-def data_plane(engine: Engine, transport: httpx.AsyncBaseTransport | None, *, clock: Callable[[], datetime] | None = None, **settings: Any) -> Iterator[TestClient]:
+def data_plane(engine: Engine, transport: httpx.AsyncBaseTransport | None, *, clock: Callable[[], datetime] | None = None, searcher: Searcher | None = None, **settings: Any) -> Iterator[TestClient]:
     """The data plane with SQL persistence. ``transport=None`` reaches real upstreams.
 
     ``clock`` pins the limiter's time, so limit windows do not roll during a test.
+    ``searcher`` stands in for the search service behind web searches the gateway runs.
     """
     async_engine = create_async_engine(engine.url)
     store = SqlGatewayStore(async_sessionmaker(async_engine, expire_on_commit=False))
-    limiter = MemoryLimiter(usage_since=store.tokens_used_since, clock=clock) if clock is not None else None
-    app = create_app(store=store, transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}), limiter=limiter)
+    limiter = MemoryLimiter(usage_since=store.tokens_used_since, window_start=store.open_quota_window, clock=clock) if clock is not None else None
+    app = create_app(store=store, transport=transport, config=ModelGatewayConfig(**{"enabled": True, **QUIET, **settings}), limiter=limiter, searcher=searcher)
     with TestClient(app, backend_options=_BACKEND) as client:
         try:
             yield client

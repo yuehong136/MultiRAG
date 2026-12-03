@@ -25,6 +25,10 @@ Claude Code 和 Codex（各用独立的空配置目录），不出网、不计�
 PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_clients.py --out <目录> --corpus
 ```
 
+`--scenario search` 走 Claude Code 的联网搜索：脚本里的模型先经 ToolSearch 取出 WebSearch 再调用它，Claude Code 随即发出带
+`web_search` 服务端工具的请求，由网关代为执行搜索。搜索服务是脚本里的替身，它的结果里有一个代号，最终回答里出现这个代号才算通过；
+加 `--live`（需要 `MODEL_GATEWAY_LIVE_*`）换成真实模型，由模型自己决定去搜。
+
 模型网关数据面的套接字上限也是一个脚本。Windows 上数据面的事件循环用 `select()`，一次最多 512 个套接字，
 超过进程就退出（原因和现在的行为见 `docs/model-gateway/README.md` 第 0 节）。脚本通过生产入口
 `api.model_gateway.server.serve` 在子进程里起网关（内存存储，空闲端口），本进程扮演调用方和模型服务，

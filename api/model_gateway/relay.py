@@ -12,13 +12,15 @@ answer of the request, relayed exactly as a single deployment's would be.
 """
 
 import asyncio
+import contextlib
+import dataclasses
 import json
 import logging
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,16 +28,26 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, rerank
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, rerank, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import Limiter, Subject
+from api.model_gateway.limits import Limiter, QuotaSpent, Subject
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
-from api.model_gateway.usage import AnthropicUsageTap, ResponsesUsageTap, SSEUsageTap, anthropic_usage_from_payload, responses_usage_from_payload, usage_from_payload
+from api.model_gateway.usage import (
+    UNAVAILABLE,
+    AnthropicUsageTap,
+    ResponsesUsageTap,
+    SSEUsageTap,
+    Usage,
+    anthropic_usage,
+    anthropic_usage_from_payload,
+    responses_usage_from_payload,
+    usage_from_payload,
+)
 from common.app_config import ModelGatewayConfig
 
 logger = logging.getLogger(__name__)
@@ -237,8 +249,8 @@ def _end_user_of(user_id: str) -> str:
 
 
 def _key_subject(caller: Caller) -> Subject | None:
-    if caller.limits or caller.quota is not None:
-        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quota=caller.quota)
+    if caller.limits or caller.quotas:
+        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quotas=caller.quotas)
     return None
 
 
@@ -261,6 +273,29 @@ def _attempt(resolved: ResolvedModel, status_code: int, error_code: str | None, 
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Opened:
+    """A deployment's answer once its status line is in, and how it has to be read back."""
+
+    response: httpx.Response
+    caller_asked_for_usage: bool
+    # What the answer has to be turned back from, when the request was a Messages request sent as a chat completion.
+    translation: Translation | None
+    dialect: str
+
+    @property
+    def refused(self) -> bool:
+        return self.response.status_code >= 400
+
+
+def _search_usage(turn: web_search.Turn) -> Usage:
+    """What a turn with searches used: the tokens of all its upstream answers, and how many searches were run."""
+    if not any(turn.counts.values()):
+        return UNAVAILABLE
+    usage = anthropic_usage(turn.counts)
+    return dataclasses.replace(usage, details={**(usage.details or {}), "web_search_requests": turn.searches}) if turn.searches else usage
+
+
 class Relay:
     def __init__(
         self,
@@ -271,7 +306,10 @@ class Relay:
         router: Router | None = None,
         cooldowns: RedisCooldowns | None = None,
         affinity: Affinity | None = None,
+        searcher: web_search.Searcher | None = None,
     ) -> None:
+        # Runs a web search for a caller's tool at the owner's search service.
+        self._searcher = searcher or web_search.search
         self._router = router or Router(cooldown_seconds=settings.cooldown_time_seconds)
         # Cooldowns seen by other data plane processes; ``None`` keeps them to this one.
         self._cooldowns = cooldowns
@@ -311,6 +349,8 @@ class Relay:
             client_ip=request.client.host if request.client else None,
         )
         entry.client, entry.client_version, entry.session_id = clients.identify(request.headers)
+        # Where the key's quotas stand, for a client that shows its user their limits.
+        usage_headers: dict[str, str] = {}
         try:
             payload = await self._read_json(request)
             model_name = payload.get("model")
@@ -347,7 +387,7 @@ class Relay:
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
             key_subject = _key_subject(caller)
             if key_subject is not None:
-                await self._limiter.admit(request_id, [key_subject])
+                usage_headers = clients.usage_headers(entry.client, await self._limiter.admit(request_id, [key_subject]) or ())
                 self._admitted[request_id] = [key_subject]
             if messages_api:
                 metadata = payload.get("metadata")
@@ -355,8 +395,17 @@ class Relay:
                 if entry.end_user is None and isinstance(user_id, str) and user_id:
                     # Anthropic names the end user in ``metadata.user_id``.
                     entry.end_user = _end_user_of(user_id)[:_MAX_END_USER_LENGTH]
-            return await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
+            tool = web_search.declared(payload) if messages_api else None
+            if tool is not None and any(item.upstream.dialect != ANTHROPIC for item in deployments):
+                # Anthropic runs its web search tool itself; for any other service the gateway does.
+                response = await self._search_turn(request, payload, tool, caller, deployments, entry, started)
+            else:
+                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
+            response.headers.update(usage_headers)
+            return response
         except GatewayError as error:
+            if isinstance(error, QuotaSpent):
+                error.headers.update(clients.usage_headers(entry.client, error.uses))
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
             await self._finish(entry, started)
             raise
@@ -405,12 +454,24 @@ class Relay:
         return payload
 
     async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> Response:
+        """Relay one request: the answer of the deployment that took it, or its refusal."""
+        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api)
+        if opened.refused:
+            return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
+        # The Messages format reports usage in its last events, so the usage chunk is always needed.
+        asked_for_usage = opened.caller_asked_for_usage or opened.translation is not None
+        return await self._deliver(opened.response, asked_for_usage, entry, started, started + self._settings.total_timeout_seconds, opened.translation, opened.dialect)
+
+    async def _open(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> _Opened:
         """Try the deployments in the router's order until one answers or none may be tried.
 
         ``payload`` is the request as the caller sent it. A Messages request
         goes to a deployment's own Messages API when its service has one, as
         it is; only a deployment without one is sent the request's
         chat-completion form, which is built when the first such deployment is tried.
+
+        The answer comes back with its status line in and its body unread; a
+        refusal no other deployment may be tried after comes back the same way.
         """
         translation: Translation | None = None
         if self._cooldowns is not None and len(deployments) > 1:
@@ -440,7 +501,10 @@ class Relay:
                     entry.attempts.append(_attempt(resolved, error.status_code, error.code, attempt_started))
                     refusal = error
                     continue
-                self._admitted.setdefault(entry.id, []).append(subject)
+                admitted = self._admitted.setdefault(entry.id, [])
+                if subject not in admitted:
+                    # A request that calls its deployment more than once is settled against it once.
+                    admitted.append(subject)
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
             surface = resolved.upstream.messages_surface() if messages_api and resolved.model_id not in self._without_messages else None
@@ -491,16 +555,124 @@ class Relay:
                     await response.aclose()
                     await self._release(entry.id, subject)
                     continue
-                return await self._relay_failure(response, response.headers.get("content-type", "application/json"), entry, started, translating, dialect)
+                return _Opened(response, caller_asked_for_usage, translating, dialect)
             self._router.succeeded(resolved.model_id)
             if conversation is not None:
                 await self._affinity.remember(conversation, resolved.model_id)
             entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
-            # The Messages format reports usage in its last events, so the usage chunk is always needed.
-            return await self._deliver(response, caller_asked_for_usage or translating is not None, entry, started, deadline, translating, dialect)
+            return _Opened(response, caller_asked_for_usage, translating, dialect)
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
+
+    # -- a turn with web searches run here ---------------------------------------------------------------------------
+
+    async def _search_turn(
+        self, request: Request, payload: dict[str, Any], tool: web_search.SearchTool, caller: Caller, deployments: list[ResolvedModel], entry: RequestLogEntry, started: float
+    ) -> Response:
+        """Answer a Messages request that declares web search, running the model's searches here (see ``web_search``).
+
+        The caller gets one message. It is built from as many upstream answers
+        as the model's searches take; the request is logged and settled once,
+        with the tokens of all of them.
+        """
+        settings = await self._store.search_settings(caller)
+        deadline = started + self._settings.total_timeout_seconds
+
+        async def search(query: str) -> list[web_search.Hit]:
+            if settings is None:
+                # Nobody set a search service up: the model is told so, and says so instead of making results up.
+                raise web_search.SearchFailed(web_search.UNAVAILABLE)
+            return await self._searcher(settings, query, tool)
+
+        turn = web_search.Turn(payload, tool, search)
+        opened = await self._open(request, turn.request, deployments, entry, started, messages_api=True)
+        if opened.refused:
+            return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
+
+        async def following(leg: dict[str, Any]) -> AsyncIterator[bytes]:
+            if time.monotonic() > deadline:
+                raise web_search.LegFailed(errors.upstream_timeout().message)
+            try:
+                answer = await self._open(request, leg, deployments, entry, started, messages_api=True)
+            except GatewayError as error:
+                raise web_search.LegFailed(error.message) from None
+            if answer.refused:
+                # The caller's status line went out with the first answer; this one's refusal can only be reported in the stream.
+                status = answer.response.status_code
+                await answer.response.aclose()
+                raise web_search.LegFailed(errors.upstream_error(status).message)
+            return self._leg(answer, entry, started, deadline)
+
+        first = self._leg(opened, entry, started, deadline)
+        if entry.stream:
+            headers = {REQUEST_ID_HEADER: entry.id, "cache-control": "no-cache", "x-accel-buffering": "no"}
+            return StreamingResponse(self._search_stream(turn, first, following, entry, started), status_code=200, media_type="text/event-stream", headers=headers)
+        async with contextlib.aclosing(turn.run(first, following)) as running:
+            events = [event async for event in running]
+        entry.usage = _search_usage(turn)
+        if turn.failed:
+            # Nothing was sent yet, so the failure of a later answer is still this request's own.
+            reported: dict[str, Any] = next((event["error"] for event in events if event.get("type") == "error" and isinstance(event.get("error"), dict)), {})
+            raise GatewayError(502, str(reported.get("message") or errors.upstream_error(502).message), error_type="upstream_error", code="upstream_error")
+        entry.status_code = 200
+        await self._finish(entry, started)
+        return Response(content=json.dumps(web_search.assemble(events), ensure_ascii=False).encode("utf-8"), status_code=200, media_type="application/json", headers={REQUEST_ID_HEADER: entry.id})
+
+    def _leg(self, opened: _Opened, entry: RequestLogEntry, started: float, deadline: float) -> AsyncIterator[bytes]:
+        """One upstream answer of a turn built here, as Messages events. The turn ends the request; this only reads."""
+        response = opened.response
+        if "text/event-stream" not in response.headers.get("content-type", ""):
+            return self._whole_leg(opened, deadline)
+        native = opened.dialect == ANTHROPIC
+        tap = AnthropicUsageTap() if native else SSEUsageTap(hide_usage_only_chunk=False)
+        events = self._stream(response, tap, entry, started, deadline, style=ANTHROPIC if native else "", leg=True)
+        return opened.translation.stream(events) if opened.translation is not None else events
+
+    async def _whole_leg(self, opened: _Opened, deadline: float) -> AsyncIterator[bytes]:
+        """An upstream that answered a streamed request in one piece: the events its message stands for."""
+        response = opened.response
+        try:
+            async with asyncio.timeout(max(deadline - time.monotonic(), 0.001)):
+                raw = await response.aread()
+            message = json.loads(opened.translation.response(bytes(raw)) if opened.translation is not None else raw)
+            if not isinstance(message, dict):
+                raise ValueError("not a message")
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            yield anthropic_stream.sse(anthropic.gateway_error_body(errors.upstream_error(response.status_code)))
+            return
+        finally:
+            await response.aclose()
+        for event in web_search.message_events(message):
+            yield anthropic_stream.sse(event)
+
+    async def _search_stream(
+        self, turn: web_search.Turn, first: AsyncIterator[bytes], following: Callable[[dict[str, Any]], Coroutine[Any, Any, AsyncIterator[bytes]]], entry: RequestLogEntry, started: float
+    ) -> AsyncIterator[bytes]:
+        outcome = "client_closed"
+        try:
+            async with contextlib.aclosing(turn.run(first, following)) as events:
+                async for event in events:
+                    yield anthropic_stream.sse(event)
+            outcome = "upstream_stream_error" if turn.failed else "completed"
+        finally:
+            # As in ``_stream``: a caller that hangs up cancels this generator, so the log is written in a task of its own.
+            self._spawn(self._finish_search(turn, entry, started, outcome))
+
+    async def _finish_search(self, turn: web_search.Turn, entry: RequestLogEntry, started: float, outcome: str) -> None:
+        entry.usage = _search_usage(turn)
+        entry.status_code = 200
+        if outcome == "client_closed":
+            entry.status_code, entry.error_type, entry.error_code = CLIENT_CLOSED_STATUS, "client_closed", None
+        elif outcome != "completed":
+            entry.error_type, entry.error_code = "upstream_error", outcome
+        await self._finish(entry, started)
+
+    async def _close(self, response: httpx.Response) -> None:
+        try:
+            await response.aclose()
+        except httpx.HTTPError:
+            logger.debug("model gateway: closing the upstream stream failed", exc_info=True)
 
     async def _learn(self, response: httpx.Response, model_id: str, *, translated: bool) -> bool:
         """Take from a refusal what the next attempt can do differently; ``False`` when it teaches nothing new."""
@@ -658,9 +830,10 @@ class Relay:
             return Response(content=anthropic.upstream_error_body(status, bytes(raw), entry.id), status_code=status, media_type="application/json", headers=headers)
         return Response(content=bytes(raw), status_code=status, media_type=content_type, headers=headers)
 
-    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, style: str = "") -> AsyncIterator[bytes]:
+    async def _stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, deadline: float, *, style: str = "", leg: bool = False) -> AsyncIterator[bytes]:
         # The status line is already sent, so failures are reported as a final
         # SSE error event. "client_closed" stands until the stream ends itself.
+        # ``leg`` marks one of several upstream answers of a turn built here: its end is not the request's.
         outcome = "client_closed"
         try:
             async for chunk in response.aiter_raw():
@@ -695,7 +868,7 @@ class Relay:
                 outcome = "completed"
             # A disconnecting client cancels this generator; awaits here would be
             # cancelled with it, so cleanup and the log write run in their own task.
-            self._spawn(self._finish_stream(response, tap, entry, started, outcome))
+            self._spawn(self._close(response) if leg else self._finish_stream(response, tap, entry, started, outcome))
 
     async def _finish_stream(self, response: httpx.Response, tap: SSEUsageTap, entry: RequestLogEntry, started: float, outcome: str) -> None:
         try:

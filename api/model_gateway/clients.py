@@ -13,10 +13,11 @@ Codex has a base URL of its own too, ``/codex/v1``; its catalog is built in
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from api.model_gateway.limits import WINDOW_MINUTES, QuotaUse
 from api.model_gateway.store import PublicModel
 
 CLAUDE_CODE_PREFIX = "claude-code/"
@@ -61,6 +62,30 @@ def identify(headers: Mapping[str, str]) -> tuple[str | None, str | None, str | 
             version = following.group(1) if following else None
     session = next((value for value in (headers.get(name) for name in _SESSION_HEADERS) if value and _SESSION.fullmatch(value)), None)
     return client, version, session
+
+
+CODEX = "Codex"
+
+
+def usage_headers(client: str | None, uses: Sequence[QuotaUse]) -> dict[str, str]:
+    """Where a key's quotas stand, in the response headers Codex shows its user's limits from.
+
+    Codex keeps two windows, a shorter ``primary`` and a longer ``secondary``, and names them by their length
+    (300 minutes is its "5h limit", 10080 its "weekly limit"). It reads them from any provider's Responses
+    answers. Of more than two quotas, the two nearest their end are told. Claude Code has no such display
+    behind a gateway: it ignores Anthropic's subscription headers unless it is signed in to a subscription.
+    """
+    known = [use for use in uses if use.resets_at is not None]
+    if client != CODEX or not known:
+        return {}
+    nearest = sorted(known, key=lambda use: use.used / use.quota.tokens, reverse=True)[:2]
+    headers: dict[str, str] = {}
+    for slot, use in zip(("primary", "secondary"), sorted(nearest, key=lambda use: WINDOW_MINUTES[use.quota.window]), strict=False):
+        assert use.resets_at is not None
+        headers[f"x-codex-{slot}-used-percent"] = f"{min(use.used * 100 / use.quota.tokens, 100):.1f}"
+        headers[f"x-codex-{slot}-window-minutes"] = str(WINDOW_MINUTES[use.quota.window])
+        headers[f"x-codex-{slot}-reset-at"] = str(int(use.resets_at.timestamp()))
+    return headers
 
 
 def chat_models(models: list[PublicModel]) -> list[PublicModel]:

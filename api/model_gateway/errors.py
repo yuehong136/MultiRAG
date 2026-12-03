@@ -7,7 +7,7 @@ the key or the gateway's settings can cure carries it. What may pass by itself (
 that failed or could not be reached) does not, and names its wait in ``retry-after`` where it knows one.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 # Read by the OpenAI and Anthropic SDKs before their own rules about which statuses to retry.
@@ -15,9 +15,12 @@ FINAL = {"x-should-retry": "false"}
 
 
 class GatewayError(Exception):
-    """A request outcome that maps to one HTTP status and one error body."""
+    """A request outcome that maps to one HTTP status and one error body.
 
-    def __init__(self, status_code: int, message: str, *, error_type: str, code: str, param: str | None = None, headers: dict[str, str] | None = None) -> None:
+    ``extra`` holds what a client reads from the error object beyond OpenAI's four fields.
+    """
+
+    def __init__(self, status_code: int, message: str, *, error_type: str, code: str, param: str | None = None, headers: dict[str, str] | None = None, extra: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
@@ -25,9 +28,10 @@ class GatewayError(Exception):
         self.code = code
         self.param = param
         self.headers = dict(headers or {})
+        self.extra = dict(extra or {})
 
     def body(self) -> dict[str, Any]:
-        return {"error": {"message": self.message, "type": self.error_type, "param": self.param, "code": self.code}}
+        return {"error": {"message": self.message, "type": self.error_type, "param": self.param, "code": self.code, **self.extra}}
 
 
 def invalid_api_key() -> GatewayError:
@@ -100,12 +104,29 @@ def concurrency_limit_exceeded(subject: str, limit: int) -> GatewayError:
     return GatewayError(429, f"Too many concurrent requests for {subject}: the limit is {limit}.", error_type="requests", code="concurrency_limit_exceeded", headers={"retry-after": "1"})
 
 
-def insufficient_quota(limit: int, period: str, resets_at: datetime | None = None) -> GatewayError:
-    """The key's token budget for the period is spent; retrying before the reset cannot help."""
-    message = f"This API key has used its quota of {limit} tokens for the current {period}."
+def _wait(delta: timedelta) -> str:
+    """A wait as its two largest units: "2 h 17 min", "3 d 4 h", "40 min"."""
+    minutes = max(int(delta.total_seconds() + 59) // 60, 1)
+    days, hours, minutes = minutes // 1440, minutes % 1440 // 60, minutes % 60
+    parts = [f"{value} {unit}" for value, unit in ((days, "d"), (hours, "h"), (minutes, "min")) if value]
+    return " ".join(parts[:2])
+
+
+def insufficient_quota(limit: int, window: str, resets_at: datetime | None = None, now: datetime | None = None) -> GatewayError:
+    """The key's token quota for the window is spent; asking again before it starts over cannot help.
+
+    The message is what Claude Code shows as it is, so it says when to come back, as a wait and as a time.
+    Codex shows none of it: from the type ``usage_limit_reached`` and ``resets_at`` it words the same thing
+    itself, where OpenAI's own type for a spent quota gets "check your plan and billing details". The code
+    is OpenAI's, which is what callers of its SDKs look at.
+    """
+    message = f"This API key has used its quota of {limit} tokens {'every 5 hours' if window == '5h' else f'for the current {window}'}."
+    extra: dict[str, Any] = {}
     if resets_at is not None:
-        message += f" The quota starts over at {resets_at:%Y-%m-%d %H:%M} UTC."
-    return GatewayError(429, message, error_type="insufficient_quota", code="insufficient_quota", headers=FINAL)
+        wait = f"in {_wait(resets_at - now)}, " if now is not None and resets_at > now else ""
+        message += f" The quota starts over {wait}at {resets_at:%Y-%m-%d %H:%M} UTC."
+        extra["resets_at"] = int(resets_at.timestamp())
+    return GatewayError(429, message, error_type="usage_limit_reached", code="insufficient_quota", headers=FINAL, extra=extra)
 
 
 def loop_detected(model: str) -> GatewayError:

@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, codex, errors, installers, overload
+from api.model_gateway import anthropic, clients, codex, errors, installers, overload, web_search
 from api.model_gateway.affinity import Affinity
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
@@ -70,8 +70,9 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     config: ModelGatewayConfig | None = None,
     limiter: Limiter | None = None,
+    searcher: web_search.Searcher | None = None,
 ) -> FastAPI:
-    """Build the data plane. ``store``, ``transport`` and ``limiter`` are injectable for tests."""
+    """Build the data plane. ``store``, ``transport``, ``limiter`` and ``searcher`` are injectable for tests."""
     settings = config or get_app_config().model_gateway
     if store is None:
         from api.db.db_models import async_session_factory
@@ -89,9 +90,9 @@ def create_app(
         gateway_limiter = limiter
     elif redis is not None:
         # A slot nobody gave back is free again once no call could still be running.
-        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60)
+        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
     else:
-        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since)
+        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since, window_start=gateway_store.open_quota_window)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -109,7 +110,7 @@ def create_app(
         )
         async with httpx.AsyncClient(transport=transport, timeout=timeout, limits=limits, follow_redirects=False) as client:
             affinity = Affinity(seconds=settings.session_affinity_seconds, shared=RedisAffinity(redis) if redis is not None else None)
-            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns, affinity=affinity)
+            relay = Relay(client, gateway_store, settings, gateway_limiter, cooldowns=cooldowns, affinity=affinity, searcher=searcher)
             app.state.relay = relay
             app.state.codex_releases = CodexReleases(client, settings.codex_release_files_url)
             cleanup: asyncio.Task[None] | None = None
@@ -232,17 +233,12 @@ def create_app(
         caller = await gateway_store.authenticate(caller_credential(request))
         now = datetime.now(UTC)
         today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        quota = None
-        if caller.quota is not None:
-            start = caller.quota.period_start(now)
-            used = await gateway_store.tokens_used_since(caller.key_id, start)
-            resets = caller.quota.period_end(now)
-            quota = {"tokens": caller.quota.tokens, "period": caller.quota.period, "used": used, "remaining": max(caller.quota.tokens - used, 0), "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ")}
         content = {
             "object": "usage",
             "key": {"name": caller.key_name},
             "limits": {"rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
-            "quota": quota,
+            # Shortest window first. ``resets_at`` is null for a 5-hour window that is not open: it opens with the next call.
+            "quotas": [use.view() for use in await gateway_store.quota_uses(caller, now)],
             "today": (await gateway_store.usage_since(caller.key_id, today)).view(),
             "month": (await gateway_store.usage_since(caller.key_id, today.replace(day=1))).view(),
         }

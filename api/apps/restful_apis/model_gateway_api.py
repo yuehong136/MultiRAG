@@ -21,7 +21,7 @@ from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.model_gateway import management
 from api.model_gateway.import_keys import import_keys
-from api.model_gateway.schemas import CatalogInstancePatch, CatalogModelPatch, GatewayKeyCreate, GatewayKeyImportBatch, GatewayKeyPatch, GatewayKeyRotate, GatewaySettingsPatch
+from api.model_gateway.schemas import CatalogInstancePatch, CatalogModelPatch, GatewayKeyCreate, GatewayKeyImportBatch, GatewayKeyPatch, GatewayKeyRotate, GatewaySettingsPatch, WebSearchTrial
 from api.utils.api_utils import Principal, async_current_user
 from common.app_config import get_app_config
 
@@ -91,9 +91,14 @@ async def update_catalog_instance(instance_id: str, body: CatalogInstancePatch, 
     return await write(db, lambda: management.update_catalog_instance(db, user.id, user.id, instance_id, body))
 
 
-@router.patch("/settings", summary="设置新接入模型的默认开放状态", response_model=None)
+@router.patch("/settings", summary="设置新接入模型的默认开放状态、模型名映射和联网搜索服务", response_model=None)
 async def update_settings(body: GatewaySettingsPatch, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(require_manager)) -> dict[str, Any] | JSONResponse:
     return await write(db, lambda: management.update_settings(db, user.id, user.id, body))
+
+
+@router.post("/settings/web-search/test", summary="用一个搜索服务（已保存或尚未保存）搜一次，返回它给出的结果或失败原因", response_model=None)
+async def try_web_search(body: WebSearchTrial, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(require_manager)) -> dict[str, Any] | JSONResponse:
+    return await write(db, lambda: management.try_web_search(db, user.id, body))
 
 
 @router.get("/overview", summary="接入地址、数据面状态与近期用量概览")

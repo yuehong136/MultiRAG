@@ -45,6 +45,7 @@ if sys.platform == "win32":
 import httpx
 
 from api.model_gateway.store import PublicModel
+from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
 from tests.support.model_gateway_clients import (
     ClientRun,
     Exchange,
@@ -62,6 +63,15 @@ from tests.support.model_gateway_clients import (
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "model_gateway" / "clients"
 NOTES_TOKEN, OTHER_TOKEN = "ZEBRA-4821", "TIGER-7733"
+SEARCH_TOKEN = "OSPREY-5512"
+
+
+async def _found(settings: SearchSettings, query: str, tool: SearchTool) -> list[Hit]:
+    """Stands in for the search service, so a run needs none and its result is known."""
+    return [Hit("Harbour gateway conformance suite", "https://harbour.example/conformance", f"The conformance suite of the Harbour gateway goes by the codename {SEARCH_TOKEN}.", "2026-11-30")]
+
+
+_SEARCH = {"search": SearchSettings(provider="searxng", api_base="http://search.test"), "searcher": _found}
 
 # name, prompt, what the final answer has to contain when the gateway relays the script faithfully.
 SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -72,7 +82,8 @@ SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("parallel-noindex", "Read notes.txt and other.txt and tell me both tokens. [[gw:parallel-noindex]]", (NOTES_TOKEN, OTHER_TOKEN)),
     ("stop-reason", "Read the file notes.txt and tell me the token in it. [[gw:stop-reason]]", (NOTES_TOKEN,)),
     ("image", "Look at the picture pixel.png and describe it. [[gw:image]]", ("IMAGE-SEEN",)),
-    ("search", "Search the web for gateway conformance. [[gw:search]]", ("SEARCH-DONE",)),
+    # The search is run by the gateway; its result has to reach the client's final answer.
+    ("search", "Search the web for gateway conformance. [[gw:search]]", ("SEARCH-DONE", SEARCH_TOKEN)),
     ("overflow", "Reply with the single word pong. [[gw:overflow]]", ()),
     ("overflow-range", "Reply with the single word pong. [[gw:overflow-range]]", ()),
     ("cut", "Reply with the single word pong. [[gw:cut]]", ()),
@@ -83,6 +94,8 @@ LIVE_SCENARIOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("read", "Read the file notes.txt in the current directory and tell me the token in it.", (NOTES_TOKEN,)),
     ("parallel", "Read notes.txt and other.txt in the current directory, both in one step, and tell me both tokens.", (NOTES_TOKEN, OTHER_TOKEN)),
     ("image", "Open the picture pixel.png in the current directory and tell me its colour in one word.", ("red",)),
+    # Nothing a model knows by itself: the codename is in the search result the gateway hands it.
+    ("search", "Use your web search tool to find the codename of the Harbour gateway conformance suite, and tell me the codename.", (SEARCH_TOKEN,)),
 )
 # How the user configured Claude Code: the model variables vendors document, nothing at all, or model discovery.
 CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
@@ -239,11 +252,11 @@ def main() -> int:
     recorder = Recorder()
     if arguments.live:
         factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "Tongyi-Qianwen")
-        app = gateway_app(recorder, RecordingTransport(recorder), live_target(factory, live_model, os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", ""), live_key), listed=(live_model,))
+        app = gateway_app(recorder, RecordingTransport(recorder), live_target(factory, live_model, os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", ""), live_key), listed=(live_model,), **_SEARCH)
         named = dict.fromkeys(CLAUDE_VARIANTS["named"], live_model)
         claude_variants = {"named": named, "default": {}, "surface": CLAUDE_VARIANTS["surface"] | {"ANTHROPIC_MODEL": f"claude-code/{live_model}"}}
     else:
-        app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, workspace)), listed=LISTED)
+        app = gateway_app(recorder, httpx.MockTransport(ScriptedUpstream(recorder, workspace)), listed=LISTED, **_SEARCH)
         claude_variants = CLAUDE_VARIANTS
     report: list[dict[str, Any]] = []
     with serve(app, recorder) as origin:

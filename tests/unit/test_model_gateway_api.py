@@ -148,7 +148,7 @@ def test_key_creation_is_scoped_to_the_owner_and_returns_the_plaintext_once(enab
     # Only a name is required: everything else is optional metadata or scope.
     body = seen["body"]
     assert (body.description, body.tags, body.expires_at, body.allow_all_models, body.allowed_model_ids, body.allowed_instance_ids) == (None, None, None, False, [], [])
-    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.token_quota, body.quota_period) == (None, None, None, None, None)
+    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.quotas) == (None, None, None, None)
 
 
 def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
@@ -165,14 +165,15 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
     monkeypatch.setattr(management, "create_key", create_key)
     monkeypatch.setattr(management, "update_key", update_key)
 
-    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "token_quota": 5000000, "quota_period": "month"})
-    cleared = enabled.patch(f"{PREFIX}/keys/{'k' * 32}", json={"rpm_limit": None, "token_quota": None, "quota_period": None})
+    quotas = [{"window": "5h", "tokens": 2000000}, {"window": "week", "tokens": 30000000}]
+    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "quotas": quotas})
+    cleared = enabled.patch(f"{PREFIX}/keys/{'k' * 32}", json={"rpm_limit": None, "quotas": []})
 
     assert created.status_code == 200 and cleared.status_code == 200
     body = seen["body"]
-    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, body.token_quota, body.quota_period) == (60, 100000, 4, 5000000, "month")
-    # Explicit nulls reach the operation, so a limit can be removed again.
-    assert seen["patch"] == {"rpm_limit": None, "token_quota": None, "quota_period": None}
+    assert (body.rpm_limit, body.tpm_limit, body.max_parallel_requests, [quota.model_dump() for quota in body.quotas]) == (60, 100000, 4, quotas)
+    # An explicit null reaches the operation, so a limit can be removed again; an empty list removes the quotas.
+    assert seen["patch"] == {"rpm_limit": None, "quotas": []}
 
 
 @pytest.mark.parametrize(
@@ -190,9 +191,12 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
         ("/keys", {"name": "runner", "allowed_instance_ids": [""]}),
         ("/keys", {"name": "runner", "rpm_limit": 0}),
         ("/keys", {"name": "runner", "max_parallel_requests": 1.5}),
-        ("/keys", {"name": "runner", "token_quota": 100}),
-        ("/keys", {"name": "runner", "quota_period": "month"}),
-        ("/keys", {"name": "runner", "token_quota": 100, "quota_period": "week"}),
+        # The older single quota is gone; a quota names a known window, a positive budget, and its window once.
+        ("/keys", {"name": "runner", "token_quota": 100, "quota_period": "month"}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "hour", "tokens": 100}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "5h", "tokens": 0}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "5h"}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "tokens": 100}, {"window": "day", "tokens": 200}]}),
     ],
 )
 def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, path, body):
@@ -206,7 +210,7 @@ def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, 
     [
         (f"/catalog/models/{MODEL_ID}", {"alias": "chat default"}),
         (f"/catalog/models/{MODEL_ID}", {"tpm_limit": -5}),
-        (f"/catalog/models/{MODEL_ID}", {"token_quota": 100, "quota_period": "day"}),
+        (f"/catalog/models/{MODEL_ID}", {"quotas": [{"window": "day", "tokens": 100}]}),
         (f"/catalog/models/{MODEL_ID}", {"base_url": "http://elsewhere"}),
         ("/catalog/models/seven", {"enabled": True}),
         ("/catalog/instances/inst-1", {}),
