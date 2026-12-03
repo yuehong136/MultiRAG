@@ -4,6 +4,9 @@ The request body is forwarded with three changes: the public model name
 becomes the upstream model name, the caller's credential is replaced by the
 upstream credential, and streaming chat requests ask the upstream to report
 usage. The response is passed through as received; it is never re-serialised.
+The one exception is the Responses API's response object, which is given the
+fields its specification requires where a service left them out (see
+``open_responses``).
 
 A public name may have several deployments. The router orders them; a failed
 call moves on to the next one while nothing has been sent to the caller, up
@@ -28,7 +31,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, rerank, web_search
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, open_responses, rerank, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
@@ -131,9 +134,11 @@ _OUTPUT_LIMIT = re.compile(
     r"|max(?:_completion|_output)?_tokens:\s*\d+\s*>\s*(\d+)",
     re.IGNORECASE | re.DOTALL,
 )
-# How services word "the input does not fit the model" when they do not use OpenAI's code for it.
+# How services word "the input does not fit the model" when they do not use OpenAI's code for it: OpenAI-style
+# servers, DashScope and llama.cpp's server among them. Codex needs the code; Claude Code 2.1.335 was measured to
+# know these wordings itself, so a Messages refusal keeps its words.
 _CONTEXT_OVERFLOW = re.compile(
-    r"context[ _]length|context window|range of input length|input length should be|prompt is too long|input is too long|too many (?:input )?tokens|exceeds? the maximum (?:context|input)",
+    r"context[ _]length|context window|range of input length|input length should be|prompt is too long|input is too long|too many (?:input )?tokens|exceeds? the (?:maximum|available) (?:context|input)",
     re.IGNORECASE,
 )
 CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
@@ -329,10 +334,11 @@ class Relay:
         # Deployments whose service turned out to have no Messages API for them; they are asked over chat completions.
         self._without_messages: set[str] = set()
 
-    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None) -> Response:
+    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None, compact: bool = False) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format.
 
         ``rename`` turns a client's own spelling of a model name, as its model list gave it, into the call name.
+        ``compact`` marks the Responses API's request to shorten a conversation, ``POST /responses/compact``.
         """
         request_id = request_id_of(request)
         started_at, started = datetime.now(UTC), time.monotonic()
@@ -360,7 +366,7 @@ class Relay:
                 model_name = rename(model_name)
                 payload["model"] = model_name
             entry.model = model_name[:_MAX_NAME_LENGTH]
-            entry.stream = payload.get("stream") is True
+            entry.stream = payload.get("stream") is True and not compact
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
@@ -400,7 +406,7 @@ class Relay:
                 # Anthropic runs its web search tool itself; for any other service the gateway does.
                 response = await self._search_turn(request, payload, tool, caller, deployments, entry, started)
             else:
-                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api)
+                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact)
             response.headers.update(usage_headers)
             return response
         except GatewayError as error:
@@ -453,16 +459,31 @@ class Relay:
             raise errors.invalid_request("The request body must be a JSON object.", code="invalid_json")
         return payload
 
-    async def _route(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> Response:
+    async def _route(
+        self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False, compact: bool = False
+    ) -> Response:
         """Relay one request: the answer of the deployment that took it, or its refusal."""
-        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api)
+        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact)
+        if compact and opened.refused and opened.response.status_code in (404, 405):
+            # The service has the Responses API without this part of it, and says so in words of its own.
+            await opened.response.aclose()
+            raise errors.compaction_unavailable(entry.model or "")
         if opened.refused:
             return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
         # The Messages format reports usage in its last events, so the usage chunk is always needed.
         asked_for_usage = opened.caller_asked_for_usage or opened.translation is not None
-        return await self._deliver(opened.response, asked_for_usage, entry, started, started + self._settings.total_timeout_seconds, opened.translation, opened.dialect)
+        # A response object is completed from the request it answers; a compacted conversation is not one.
+        complete: Callable[[dict[str, Any]], bool] | None = None
+        if entry.endpoint == RESPONSES and not compact:
 
-    async def _open(self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False) -> _Opened:
+            def complete(response: dict[str, Any]) -> bool:
+                return open_responses.complete(response, payload)
+
+        return await self._deliver(opened.response, asked_for_usage, entry, started, started + self._settings.total_timeout_seconds, opened.translation, opened.dialect, complete)
+
+    async def _open(
+        self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False, compact: bool = False
+    ) -> _Opened:
         """Try the deployments in the router's order until one answers or none may be tried.
 
         ``payload`` is the request as the caller sent it. A Messages request
@@ -524,11 +545,11 @@ class Relay:
                     translating = translation
                 body = translating.body if translating is not None else payload
                 try:
-                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
                     while response.status_code in (400, 422) and await self._learn(response, resolved.model_id, translated=translating is not None):
                         # The refused wording or limit was the gateway's to choose, so the gateway chooses again; each lesson is tried once.
                         await response.aclose()
-                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None)
+                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
                 except GatewayError as error:
                     failure = error
                     break
@@ -710,10 +731,13 @@ class Relay:
             admitted.remove(subject)
         await self._limiter.settle(request_id, [subject], None)
 
-    async def _send(self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False) -> tuple[httpx.Response, bool]:
+    async def _send(
+        self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False, compact: bool = False
+    ) -> tuple[httpx.Response, bool]:
         """Call one deployment and return its response once the status line is in.
 
-        ``translated`` marks a chat completion the gateway built from a Messages request.
+        ``translated`` marks a chat completion the gateway built from a Messages request, ``compact`` a request
+        for the Responses API's ``/compact``.
         """
         upstream = resolved.upstream
         body = dict(payload)
@@ -746,7 +770,8 @@ class Relay:
             headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
             if "anthropic-beta" in request.headers:
                 headers["anthropic-beta"] = request.headers["anthropic-beta"]
-        upstream_request = self._client.build_request("POST", upstream.endpoint_url(RESPONSES if responses else resolved.model_type), content=_encode_body(body), headers=headers)
+        url = upstream.endpoint_url(RESPONSES if responses else resolved.model_type) + ("/compact" if compact else "")
+        upstream_request = self._client.build_request("POST", url, content=_encode_body(body), headers=headers)
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
                 return await self._client.send(upstream_request, stream=True), caller_asked_for_usage
@@ -756,12 +781,21 @@ class Relay:
             raise errors.upstream_unreachable() from None
 
     async def _deliver(
-        self, response: httpx.Response, caller_asked_for_usage: bool, entry: RequestLogEntry, started: float, deadline: float, translation: Translation | None = None, dialect: str = ""
+        self,
+        response: httpx.Response,
+        caller_asked_for_usage: bool,
+        entry: RequestLogEntry,
+        started: float,
+        deadline: float,
+        translation: Translation | None = None,
+        dialect: str = "",
+        complete: Callable[[dict[str, Any]], bool] | None = None,
     ) -> Response:
+        """Hand the caller a deployment's answer. ``complete`` fills in a Responses API response object (see ``open_responses``)."""
         content_type = response.headers.get("content-type", "application/json")
         if "text/event-stream" in content_type:
             style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if entry.endpoint == RESPONSES else ""
-            tap = AnthropicUsageTap() if style == ANTHROPIC else ResponsesUsageTap() if style == RESPONSES else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
+            tap = AnthropicUsageTap() if style == ANTHROPIC else ResponsesUsageTap(complete) if style == RESPONSES else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
             events = self._stream(response, tap, entry, started, deadline, style=style)
             return StreamingResponse(
                 translation.stream(events) if translation is not None else events,
@@ -778,12 +812,14 @@ class Relay:
             raise errors.upstream_unreachable() from None
         finally:
             await response.aclose()
+        body = bytes(raw)
         try:
             answer = json.loads(raw)
             entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if entry.endpoint == RESPONSES else usage_from_payload(answer)
+            if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):
+                body = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeDecodeError):
             pass
-        body = bytes(raw)
         try:
             if translation is not None:
                 body = translation.response(body)

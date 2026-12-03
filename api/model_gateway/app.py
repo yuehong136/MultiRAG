@@ -207,6 +207,12 @@ def create_app(
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="responses", model_type="chat")
 
+    @app.post("/v1/responses/compact")
+    async def compact_responses(request: Request) -> Response:
+        """The Responses API's request to shorten a conversation, relayed to services that offer it."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat", compact=True)
+
     @app.post("/v1/rerank")
     async def rerank(request: Request) -> Response:
         """Cohere's and Jina's rerank request, relayed to the model's own rerank service."""
@@ -279,5 +285,10 @@ def create_app(
     async def codex_responses(request: Request) -> Response:
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="responses", model_type="chat")
+
+    @app.post("/codex/v1/responses/compact")
+    async def codex_compact_responses(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat", compact=True)
 
     return app

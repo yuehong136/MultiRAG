@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -130,8 +131,7 @@ class SSEUsageTap:
                 break
             event = bytes(self._buffer[:end])
             del self._buffer[:end]
-            if self._keep(event):
-                forwarded += event
+            forwarded += self._forward(event)
         if len(self._buffer) > _MAX_EVENT_BYTES:
             forwarded += self._buffer
             self._buffer.clear()
@@ -140,7 +140,11 @@ class SSEUsageTap:
     def flush(self) -> bytes:
         rest = bytes(self._buffer)
         self._buffer.clear()
-        return rest if rest and self._keep(rest) else b""
+        return self._forward(rest) if rest else b""
+
+    def _forward(self, event: bytes) -> bytes:
+        """What of one event goes on to the caller: the event as it came, or nothing."""
+        return event if self._keep(event) else b""
 
     def _next_event_end(self) -> int:
         start, end = -1, -1
@@ -182,26 +186,42 @@ def responses_usage_from_payload(payload: Any) -> Usage:
 _RESPONSES_FINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
 
 
+def _with_payload(event: bytes, payload: dict[str, Any]) -> bytes:
+    """``event`` carrying ``payload`` as its data; its other fields (``event:``, ``id:``) stay as they came."""
+    kept = [line for line in event.splitlines() if line and not line.startswith(b"data:")]
+    return b"\n".join([*kept, b"data: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")]) + b"\n\n"
+
+
 class ResponsesUsageTap(SSEUsageTap):
-    """Pass a Responses event stream through untouched; usage is on the event that ends it.
+    """Pass a Responses event stream through while reading its usage, which is on the event that ends it.
 
     There is no ``[DONE]`` sentinel: the stream ends with ``response.completed``,
     ``response.incomplete`` or ``response.failed``.
+
+    ``complete`` fills in the response object that the events about the response as a whole carry (see
+    ``open_responses``). An event it adds nothing to, and every other event, goes on byte for byte.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, complete: Callable[[dict[str, Any]], bool] | None = None) -> None:
         super().__init__(hide_usage_only_chunk=False)
+        self._complete = complete
 
-    def _keep(self, event: bytes) -> bool:
+    def _forward(self, event: bytes) -> bytes:
         if b"response." not in event:
-            return True
+            return event
         payload = _event_payload(event)
-        if isinstance(payload, dict) and payload.get("type") in _RESPONSES_FINAL:
+        if not isinstance(payload, dict):
+            return event
+        response = payload.get("response")
+        if payload.get("type") in _RESPONSES_FINAL:
+            # The stream is over with this event, whatever it carries.
             self.finished = True
-            usage = responses_usage_from_payload(payload.get("response"))
+            usage = responses_usage_from_payload(response)
             if usage.source == "reported":
                 self.usage = usage
-        return True
+        if self._complete is not None and isinstance(response, dict) and self._complete(response):
+            return _with_payload(event, payload)
+        return event
 
 
 class AnthropicUsageTap(SSEUsageTap):

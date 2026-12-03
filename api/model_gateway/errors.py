@@ -76,6 +76,12 @@ def model_unavailable(model: str) -> GatewayError:
     return GatewayError(404, message, error_type="invalid_request_error", code="model_unavailable", param="model", headers=FINAL)
 
 
+def compaction_unavailable(model: str) -> GatewayError:
+    """The model's service offers the Responses API without ``/responses/compact``."""
+    message = f"The model '{model}' cannot compact a conversation: its service does not offer POST /responses/compact. Shorten the input yourself, or use a model whose service does."
+    return GatewayError(400, message, error_type="invalid_request_error", code="compaction_unavailable", param="model", headers=FINAL)
+
+
 def upstream_auth_error() -> GatewayError:
     """The gateway's own credential was rejected upstream; the caller's key is fine."""
     message = "The model service rejected the gateway's own credentials for it. Your API key is fine; the gateway's administrator has to renew the provider's key."
