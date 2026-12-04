@@ -165,8 +165,10 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
     monkeypatch.setattr(management, "create_key", create_key)
     monkeypatch.setattr(management, "update_key", update_key)
 
-    quotas = [{"window": "5h", "tokens": 2000000}, {"window": "week", "tokens": 30000000}]
-    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "quotas": quotas})
+    # A window may hold tokens and dollars; a quota that names no unit is of tokens.
+    quotas = [{"window": "5h", "unit": "tokens", "limit": 2000000}, {"window": "week", "unit": "tokens", "limit": 30000000}, {"window": "week", "unit": "usd", "limit": 12.5}]
+    sent = [{"window": "5h", "limit": 2000000}, *quotas[1:]]
+    created = enabled.post(f"{PREFIX}/keys", json={"name": "runner", "rpm_limit": 60, "tpm_limit": 100000, "max_parallel_requests": 4, "quotas": sent})
     cleared = enabled.patch(f"{PREFIX}/keys/{'k' * 32}", json={"rpm_limit": None, "quotas": []})
 
     assert created.status_code == 200 and cleared.status_code == 200
@@ -193,10 +195,20 @@ def test_limits_and_quota_are_passed_to_the_operation(enabled, monkeypatch):
         ("/keys", {"name": "runner", "max_parallel_requests": 1.5}),
         # The older single quota is gone; a quota names a known window, a positive budget, and its window once.
         ("/keys", {"name": "runner", "token_quota": 100, "quota_period": "month"}),
-        ("/keys", {"name": "runner", "quotas": [{"window": "hour", "tokens": 100}]}),
-        ("/keys", {"name": "runner", "quotas": [{"window": "5h", "tokens": 0}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "hour", "limit": 100}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "5h", "limit": 0}]}),
         ("/keys", {"name": "runner", "quotas": [{"window": "5h"}]}),
-        ("/keys", {"name": "runner", "quotas": [{"window": "day", "tokens": 100}, {"window": "day", "tokens": 200}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "limit": 100}, {"window": "day", "unit": "tokens", "limit": 200}]}),
+        # The shape of before, a unit nobody counts in, tokens that are not whole, and amounts no JSON number holds.
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "tokens": 100}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "requests", "limit": 100}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "tokens", "limit": 1.5}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "usd", "limit": "50"}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "usd", "limit": True}]}),
+        # A budget is at least a millionth of a dollar and at most a million dollars, once per window.
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "usd", "limit": 0.0000001}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "usd", "limit": 1000000.5}]}),
+        ("/keys", {"name": "runner", "quotas": [{"window": "day", "unit": "usd", "limit": 1}, {"window": "day", "unit": "usd", "limit": 2}]}),
     ],
 )
 def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, path, body):
@@ -210,7 +222,7 @@ def test_invalid_bodies_are_rejected_before_any_operation(enabled, monkeypatch, 
     [
         (f"/catalog/models/{MODEL_ID}", {"alias": "chat default"}),
         (f"/catalog/models/{MODEL_ID}", {"tpm_limit": -5}),
-        (f"/catalog/models/{MODEL_ID}", {"quotas": [{"window": "day", "tokens": 100}]}),
+        (f"/catalog/models/{MODEL_ID}", {"quotas": [{"window": "day", "limit": 100}]}),
         (f"/catalog/models/{MODEL_ID}", {"base_url": "http://elsewhere"}),
         ("/catalog/models/seven", {"enabled": True}),
         ("/catalog/instances/inst-1", {}),

@@ -67,22 +67,31 @@ def identify(headers: Mapping[str, str]) -> tuple[str | None, str | None, str | 
 CODEX = "Codex"
 
 
+def _share(use: QuotaUse) -> float:
+    """How much of a quota is used, as a fraction."""
+    return use.used / use.quota.limit
+
+
 def usage_headers(client: str | None, uses: Sequence[QuotaUse]) -> dict[str, str]:
     """Where a key's quotas stand, in the response headers Codex shows its user's limits from.
 
     Codex keeps two windows, a shorter ``primary`` and a longer ``secondary``, and names them by their length
     (300 minutes is its "5h limit", 10080 its "weekly limit"). It reads them from any provider's Responses
-    answers. Of more than two quotas, the two nearest their end are told. Claude Code has no such display
+    answers. A window with a token quota and a budget is told once, by the one nearer its end; of more than two
+    windows, the two nearest their end are told. Claude Code has no such display
     behind a gateway: it ignores Anthropic's subscription headers unless it is signed in to a subscription.
     """
-    known = [use for use in uses if use.resets_at is not None]
-    if client != CODEX or not known:
+    if client != CODEX:
         return {}
-    nearest = sorted(known, key=lambda use: use.used / use.quota.tokens, reverse=True)[:2]
+    fullest: dict[str, QuotaUse] = {}
+    for use in uses:
+        if use.resets_at is not None and (use.quota.window not in fullest or _share(use) > _share(fullest[use.quota.window])):
+            fullest[use.quota.window] = use
+    nearest = sorted(fullest.values(), key=_share, reverse=True)[:2]
     headers: dict[str, str] = {}
     for slot, use in zip(("primary", "secondary"), sorted(nearest, key=lambda use: WINDOW_MINUTES[use.quota.window]), strict=False):
         assert use.resets_at is not None
-        headers[f"x-codex-{slot}-used-percent"] = f"{min(use.used * 100 / use.quota.tokens, 100):.1f}"
+        headers[f"x-codex-{slot}-used-percent"] = f"{min(_share(use) * 100, 100):.1f}"
         headers[f"x-codex-{slot}-window-minutes"] = str(WINDOW_MINUTES[use.quota.window])
         headers[f"x-codex-{slot}-reset-at"] = str(int(use.resets_at.timestamp()))
     return headers

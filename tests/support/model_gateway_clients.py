@@ -64,6 +64,11 @@ STAND_IN_STOCK_ENTRY: dict[str, Any] = {
 }
 # The wording of a service that names no context window, only the allowed input range.
 OVERFLOW_RANGE_MESSAGE = "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]"
+# What the scripted model reports as used when a conversation has nearly filled its context, and how its summary of
+# such a conversation begins. A client that shortens the conversation asks for a summary; what it goes on with holds it.
+FULL_CONTEXT_TOKENS = 260_000
+SUMMARY_MARK = "CONVERSATION-SUMMARY"
+_SUMMARISING = re.compile(r"summar", re.IGNORECASE)
 OVERFLOW_MESSAGE = "This model's maximum context length is 131072 tokens. However, you requested 140211 tokens (108211 in the messages, 32000 in the completion). Please reduce the length of the messages or completion."
 
 
@@ -173,7 +178,7 @@ class MemoryStore:
     async def record(self, entry: RequestLogEntry) -> None:
         self._recorder.records.append(entry)
 
-    async def tokens_used_since(self, key_id: str, since: datetime) -> int:
+    async def quota_used_since(self, key_id: str, unit: str, since: datetime) -> int:
         return 0
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
@@ -289,6 +294,8 @@ class _Turn:
     status: int = 200
     error: dict[str, Any] | None = None
     cut: bool = False
+    # Input tokens the answer reports; 0 leaves the script's usual small number.
+    used: int = 0
 
 
 class ScriptedUpstream:
@@ -335,7 +342,7 @@ class ScriptedUpstream:
 
     # -- the script -------------------------------------------------------------------------------------------------
 
-    def _turn(self, scenario: str, results: list[str], tools: dict[str, dict[str, Any]], responses_api: bool) -> _Turn:
+    def _turn(self, scenario: str, prompts: list[str], results: list[str], tools: dict[str, dict[str, Any]], responses_api: bool) -> _Turn:
         tokens = sorted({token for result in results for token in _TOKEN.findall(result)})
         read = lambda name: self._read_call(name, tools, responses_api)
         if SEARCH_FUNCTION in tools:
@@ -366,6 +373,32 @@ class ScriptedUpstream:
                 # Claude Code keeps WebSearch back until the model asks its tool search for it.
                 return _Turn(calls=(_Call("ToolSearch", {"query": "select:WebSearch", "max_results": 5}),))
             return _Turn(text="SEARCH-DONE " + " ".join(tokens) if results else "NO-SEARCH-TOOL")
+        if scenario == "toolong":
+            # The conversation outgrows the model after the first tool result: the service refuses it until it is
+            # shortened. A client that knows the refusal for what it is sums the conversation up and goes on.
+            summaries = [prompt for prompt in prompts if SUMMARY_MARK in prompt]
+            if summaries:
+                kept = sorted({token for summary in summaries for token in _TOKEN.findall(summary)})
+                return _Turn(text="The token is " + (kept[0] if kept else "MISSING"))
+            if results and prompts and _SUMMARISING.search(prompts[-1]):
+                return _Turn(text=f"{SUMMARY_MARK} [[gw:toolong]] The file notes.txt was read; its token is {tokens[0] if tokens else 'MISSING'}.")
+            if results:
+                return _Turn(status=400, error={"message": OVERFLOW_RANGE_MESSAGE, "type": "invalid_request_error", "param": None, "code": "invalid_parameter_error"})
+            call = read("notes.txt")
+            return _Turn(calls=(call,)) if call is not None else _Turn(text="NO-READ-TOOL")
+        if scenario == "full":
+            summaries = [prompt for prompt in prompts if SUMMARY_MARK in prompt]
+            if summaries:
+                # The conversation goes on from its summary: what that kept is all the model has.
+                kept = sorted({token for summary in summaries for token in _TOKEN.findall(summary)})
+                return _Turn(text="The token is " + (kept[0] if kept else "MISSING"))
+            if results and prompts and _SUMMARISING.search(prompts[-1]):
+                # Asked to sum the conversation up. The marker keeps what follows in this scenario.
+                return _Turn(text=f"{SUMMARY_MARK} [[gw:full]] The file notes.txt was read; its token is {tokens[0] if tokens else 'MISSING'}.")
+            if results:
+                return _Turn(text="NOT-COMPACTED The token is " + (tokens[0] if tokens else "MISSING"))
+            call = read("notes.txt")
+            return _Turn(calls=(call,), used=FULL_CONTEXT_TOKENS) if call is not None else _Turn(text="NO-READ-TOOL")
         if scenario == "overflow":
             return _Turn(status=400, error={"message": OVERFLOW_MESSAGE, "type": "invalid_request_error", "param": "messages", "code": "context_length_exceeded"})
         if scenario == "overflow-range":
@@ -404,11 +437,12 @@ class ScriptedUpstream:
             for text in [message.get("content")]
         ]
         tools = {tool["function"]["name"]: tool["function"].get("parameters") or {} for tool in body.get("tools") or [] if isinstance(tool, dict) and isinstance(tool.get("function"), dict)}
-        turn = self._turn(_scenario(prompts), results, tools, responses_api=False)
+        turn = self._turn(_scenario(prompts), prompts, results, tools, responses_api=False)
         if turn.error is not None:
             return httpx.Response(turn.status, json={"error": turn.error})
         finish = turn.finish or ("tool_calls" if turn.calls else "stop")
-        usage = {"prompt_tokens": 1200, "completion_tokens": 30, "total_tokens": 1230, "prompt_tokens_details": {"cached_tokens": 1000}}
+        sent = turn.used or 1200
+        usage = {"prompt_tokens": sent, "completion_tokens": 30, "total_tokens": sent + 30, "prompt_tokens_details": {"cached_tokens": 1000}}
         # Numbered on from the calls already answered: a client drops a call whose id it has seen in the conversation.
         calls = [{"id": f"call_{len(results) + index + 1}", "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}} for index, call in enumerate(turn.calls)]
         if not body.get("stream"):
@@ -452,7 +486,7 @@ class ScriptedUpstream:
             if item.get("type") in ("function_call_output", "custom_tool_call_output")
         ]
         tools = {tool["name"]: tool.get("parameters") or {} for tool in body.get("tools") or [] if isinstance(tool, dict) and tool.get("type") == "function" and isinstance(tool.get("name"), str)}
-        turn = self._turn(_scenario(prompts), results, tools, responses_api=True)
+        turn = self._turn(_scenario(prompts), prompts, results, tools, responses_api=True)
         if turn.error is not None:
             return httpx.Response(turn.status, json={"error": turn.error})
         output: list[dict[str, Any]] = []
@@ -463,7 +497,8 @@ class ScriptedUpstream:
             output.append({"type": "function_call", "id": f"fc_{number}", "call_id": f"call_{number}", "name": call.name, "arguments": json.dumps(call.arguments), "status": "completed"})
         if turn.text:
             output.append({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": turn.text, "annotations": []}]})
-        usage = {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 1000}, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1230}
+        sent = turn.used or 1200
+        usage = {"input_tokens": sent, "input_tokens_details": {"cached_tokens": 1000}, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": sent + 30}
         response = {"id": "resp_scripted", "object": "response", "created_at": 1700000000, "model": body.get("model"), "status": "completed", "output": output, "usage": usage}
         if not body.get("stream"):
             return httpx.Response(200, json=response)

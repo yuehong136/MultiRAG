@@ -12,7 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import NO_LIMITS, Limits, Quota, QuotaSpent, QuotaUse, Subject
+from api.model_gateway.limits import NO_LIMITS, TOKENS, USD, Limits, Quota, QuotaSpent, QuotaUse, Subject
 from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
 from common.app_config import get_app_config
 
@@ -30,13 +30,16 @@ class Clock:
 
 
 class Usage:
-    def __init__(self, used: int = 0) -> None:
-        self.used = used
+    def __init__(self, used: int = 0, cost: int = 0) -> None:
+        # Tokens, and what the calls cost in billionths of a dollar.
+        self.used, self.cost = used, cost
         self.calls: list[tuple[str, datetime]] = []
+        self.units: list[str] = []
 
-    async def __call__(self, key_id: str, since: datetime) -> int:
+    async def __call__(self, key_id: str, unit: str, since: datetime) -> int:
         self.calls.append((key_id, since))
-        return self.used
+        self.units.append(unit)
+        return self.used if unit == TOKENS else self.cost
 
 
 class Processes:
@@ -186,6 +189,40 @@ async def test_a_quota_is_seeded_once_and_counted_by_every_process(processes: Pr
     assert error.body()["error"]["resets_at"] == int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
     # The second process found the count in Redis and did not read the logs again.
     assert usage.calls == [("key-1", datetime(2026, 11, 15, tzinfo=UTC))]
+
+
+async def test_a_budget_is_counted_in_money_by_every_process_apart_from_the_tokens_of_its_window(processes: Processes) -> None:
+    # $2.50 of a budget of $3 is spent, and 90 of 1000 tokens.
+    usage = Usage(used=90, cost=2_500_000_000)
+    first, second = processes.limiter(usage), processes.limiter(usage)
+    tokens, budget = Quota(1000, "day"), Quota(3_000_000_000, "day", USD)
+    subjects = [Subject("key", "key-1", "this API key", NO_LIMITS, (tokens, budget))]
+    assert [(use.quota.unit, use.used) for use in await first.admit("r1", subjects)] == [(TOKENS, 90), (USD, 2_500_000_000)]
+    # A call nobody priced adds its tokens and no money; the next one costs $0.75.
+    await first.settle("r1", subjects, 20, None)
+    await second.admit("r2", subjects)
+    await second.settle("r2", subjects, 20, 750_000_000)
+
+    with pytest.raises(QuotaSpent) as spent:
+        await first.admit("r3", subjects)
+
+    assert "its quota of $3.00 for the current day" in spent.value.message
+    assert [(use.quota.unit, use.used) for use in spent.value.uses] == [(TOKENS, 130), (USD, 3_250_000_000)]
+    # Each count was read from the logs once, in its own unit.
+    assert usage.units == [TOKENS, USD]
+
+
+async def test_a_large_spend_is_counted_to_the_last_billionth(processes: Processes) -> None:
+    limiter = processes.limiter()
+    # $900,000, of which one call costs $123,456.789012345: numbers Lua would round if it formatted them itself.
+    budget = Quota(900_000_000_000_000, "month", USD)
+    subjects = [key(quota=budget)]
+    await limiter.admit("r1", subjects)
+    await limiter.settle("r1", subjects, 5, 123_456_789_012_345)
+    await limiter.admit("r2", subjects)
+    await limiter.settle("r2", subjects, 5, 1)
+
+    assert [use.used for use in await limiter.admit("r3", subjects)] == [123_456_789_012_346]
 
 
 async def test_processes_share_a_five_hour_window_and_the_other_quotas_of_a_key(processes: Processes) -> None:

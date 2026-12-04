@@ -20,7 +20,7 @@ from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, 
 from api.model_gateway import catalog, web_search
 from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
-from api.model_gateway.limits import QUOTA_WINDOWS, Quota, QuotaUse
+from api.model_gateway.limits import QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
 from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.pricing import resolve_price
 from api.model_gateway.schemas import (
@@ -308,7 +308,7 @@ def _key_view(row: GatewayKey, quotas: list[dict[str, Any]]) -> dict[str, Any]:
         "rpm_limit": row.rpm_limit,
         "tpm_limit": row.tpm_limit,
         "max_parallel_requests": row.max_parallel_requests,
-        # Each quota with the tokens used in its current window and when that window ends
+        # Each quota with what was used of it in its current window and when that window ends
         # (null for a rolling window that is not open: it opens with the key's next call).
         "quotas": quotas,
         "last_used_at": _iso(row.last_used_at),
@@ -344,22 +344,24 @@ async def _checked_instance_ids(db: AsyncSession, tenant_id: str, instance_ids: 
 
 
 async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, list[dict[str, Any]]]:
-    """Where the quotas of each key stand: the tokens used in each one's current window and when it ends."""
+    """Where the quotas of each key stand: what was used of each in its current window and when that ends."""
     now = datetime.now(UTC)
     held = {row.id: quotas_of(row.quotas) for row in rows}
-    used: dict[tuple[str, str], int] = {}
+    # By key, window and unit: tokens, and money in billionths of a dollar.
+    used: dict[tuple[str, str, str], int] = {}
     for window in QUOTA_WINDOWS:
         key_ids = [key_id for key_id, quotas in held.items() if any(quota.window == window and quota.span is None for quota in quotas)]
         if not key_ids:
             continue
-        since = Quota(tokens=1, window=window).period_start(now)
+        since = Quota(limit=1, window=window).period_start(now)
         # Calendar periods start at a UTC midnight, so whole days are exact.
         query = (
-            select(GatewayDailyUsage.key_id, func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0))
+            select(GatewayDailyUsage.key_id, func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0), func.coalesce(func.sum(GatewayDailyUsage.spend), 0))
             .where(GatewayDailyUsage.key_id.in_(key_ids), GatewayDailyUsage.date >= since.date())
             .group_by(GatewayDailyUsage.key_id)
         )
-        used.update({(key_id, window): int(tokens) for key_id, tokens in (await db.execute(query)).all()})
+        for key_id, tokens, spend in (await db.execute(query)).all():
+            used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens), nano_usd(spend) or 0
     # Rolling windows open with a call at any instant, so their use is read from the logs: the calls that ended in each.
     opened: dict[tuple[str, str], datetime] = {}
     for row in rows:
@@ -368,8 +370,11 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
             if start is not None:
                 opened[(row.id, quota.window)] = start
     for (key_id, window), start in opened.items():
-        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(start))
-        used[(key_id, window)] = int(await db.scalar(since_start) or 0)
+        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0), func.coalesce(func.sum(GatewayRequestLog.cost), 0)).where(
+            GatewayRequestLog.key_id == key_id, *ended_since(start)
+        )
+        tokens, cost = (await db.execute(since_start)).one()
+        used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens or 0), nano_usd(cost or 0) or 0
     usage: dict[str, list[dict[str, Any]]] = {}
     for key_id, quotas in held.items():
         usage[key_id] = []
@@ -379,7 +384,7 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
                 resets: datetime | None = quota.period_end(now)
             else:
                 resets = opened[(key_id, quota.window)] + span if (key_id, quota.window) in opened else None
-            usage[key_id].append(QuotaUse(quota, used.get((key_id, quota.window), 0), resets).view())
+            usage[key_id].append(QuotaUse(quota, used.get((key_id, quota.window, quota.unit), 0), resets).view())
     return usage
 
 
@@ -438,8 +443,9 @@ async def update_key(db: AsyncSession, tenant_id: str, actor_id: str, key_id: st
     if "allowed_instance_ids" in changes:
         changes["allowed_instance_ids"] = await _checked_instance_ids(db, tenant_id, changes["allowed_instance_ids"])
     if "quotas" in changes:
-        # Null clears them like an empty list. A window whose quota goes away is forgotten with it.
-        changes["quotas"] = list(changes["quotas"] or [])
+        # Null clears them like an empty list. A window whose quotas all go away is forgotten with them. Each quota is
+        # stored whole: one that named no unit is of tokens, and says so.
+        changes["quotas"] = [quota.model_dump() for quota in body.quotas or []]
         kept = {quota["window"] for quota in changes["quotas"]}
         row.quota_windows = {window: start for window, start in (row.quota_windows or {}).items() if window in kept}
     for name, value in changes.items():

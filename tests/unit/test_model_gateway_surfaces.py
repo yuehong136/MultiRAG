@@ -183,6 +183,8 @@ def test_only_input_too_long_refusals_get_the_context_code() -> None:
 
     assert relabelled("<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]") == "context_length_exceeded"
     assert relabelled("This model's maximum context length is 131072 tokens.", "invalid_request_error") == "context_length_exceeded"
+    # llama.cpp's server, which LM Studio and others are built on.
+    assert relabelled("the request exceeds the available context size, try increasing it", "exceed_context_size_error") == "context_length_exceeded"
     assert relabelled("Range of max_tokens should be [1, 65536]") is None
     assert relabelled("The model `qwen-none` does not exist.") is None
     assert relabelled("This model's maximum context length is 131072 tokens.", "context_length_exceeded") is None

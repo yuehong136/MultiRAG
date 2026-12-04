@@ -1,11 +1,13 @@
 """In-process admission limits: request rate, token rate, concurrency and quota."""
 
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import NO_LIMITS, Limits, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject
+from api.model_gateway.limits import NO_LIMITS, TOKENS, USD, Limits, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, nano_usd
+from api.model_gateway.store import quotas_of
 
 
 class Clock:
@@ -23,13 +25,16 @@ class Clock:
 class Usage:
     """Stands in for the request-log query that seeds a quota."""
 
-    def __init__(self, used: int = 0) -> None:
-        self.used = used
+    def __init__(self, used: int = 0, cost: int = 0) -> None:
+        # Tokens, and what the calls cost in billionths of a dollar.
+        self.used, self.cost = used, cost
         self.calls: list[tuple[str, datetime]] = []
+        self.units: list[str] = []
 
-    async def __call__(self, key_id: str, since: datetime) -> int:
+    async def __call__(self, key_id: str, unit: str, since: datetime) -> int:
         self.calls.append((key_id, since))
-        return self.used
+        self.units.append(unit)
+        return self.used if unit == TOKENS else self.cost
 
 
 class Opened:
@@ -303,3 +308,99 @@ async def test_model_limit_is_shared_by_keys_while_key_limits_are_separate():
 def test_limits_are_falsy_only_when_nothing_is_set():
     assert not NO_LIMITS
     assert Limits(rpm=1) and Limits(tpm=1) and Limits(max_parallel=1)
+
+
+# -- budgets: quotas counted in what the calls cost -------------------------------------------------------------------
+
+
+def dollars(amount: str) -> int:
+    counted = nano_usd(Decimal(amount))
+    assert counted is not None
+    return counted
+
+
+async def test_a_budget_counts_what_the_calls_cost_and_is_settled_after_the_call_that_crosses_it():
+    clock = Clock()
+    limiter = MemoryLimiter(clock=clock)
+    budget = Quota(dollars("1"), "day", USD)
+    subjects = [key(NO_LIMITS, budget)]
+    await limiter.admit("r1", subjects)
+    await limiter.settle("r1", subjects, 100, dollars("0.6"))
+    # $0.60 of $1: still admitted; this call takes the spend past the budget and completes.
+    assert await limiter.admit("r2", subjects) == [QuotaUse(budget, dollars("0.6"), datetime(2026, 11, 16, tzinfo=UTC))]
+    await limiter.settle("r2", subjects, 100, dollars("0.6"))
+
+    error = await refused(limiter, "r3", subjects)
+
+    assert (error.code, error.error_type, error.headers) == ("insufficient_quota", "usage_limit_reached", {"x-should-retry": "false"})
+    assert error.message == "This API key has used its quota of $1.00 for the current day. The quota starts over in 14 h, at 2026-11-16 00:00 UTC."
+    assert [use.view() for use in error.uses] == [{"window": "day", "unit": "usd", "limit": 1.0, "used": 1.2, "remaining": 0.0, "resets_at": "2026-11-16T00:00:00Z"}]
+
+
+async def test_tokens_and_money_of_one_window_are_counted_apart_and_a_call_nobody_priced_costs_nothing():
+    limiter = MemoryLimiter(clock=Clock())
+    tokens, budget = Quota(1000, "week"), Quota(dollars("0.01"), "week", USD)
+    subjects = [key(NO_LIMITS, tokens, budget)]
+    await limiter.admit("r1", subjects)
+    # A model without a price: the tokens are known, the cost is not.
+    await limiter.settle("r1", subjects, 400, None)
+    uses = await limiter.admit("r2", subjects)
+    assert [(use.quota.unit, use.used) for use in uses] == [(TOKENS, 400), (USD, 0)]
+    await limiter.settle("r2", subjects, 10, dollars("0.02"))
+
+    error = await refused(limiter, "r3", subjects)
+
+    # The budget is spent although the token quota is not.
+    assert "$0.01 for the current week" in error.message
+    assert [(use.quota.unit, use.spent) for use in error.uses] == [(TOKENS, False), (USD, True)]
+
+
+async def test_each_quota_is_seeded_with_what_was_used_in_its_own_unit():
+    usage = Usage(used=90, cost=dollars("2.5"))
+    limiter = MemoryLimiter(usage, clock=Clock())
+    subjects = [key(NO_LIMITS, Quota(100, "day"), Quota(dollars("5"), "day", USD))]
+
+    uses = await limiter.admit("r1", subjects)
+
+    assert [(use.quota.unit, use.used) for use in uses] == [(TOKENS, 90), (USD, dollars("2.5"))]
+    assert usage.units == [TOKENS, USD]
+
+
+async def test_a_rolling_window_is_one_window_for_its_tokens_and_its_budget():
+    clock, opened = Clock(), Opened()
+    limiter = MemoryLimiter(window_start=opened, clock=clock)
+    subjects = [key(NO_LIMITS, Quota(100, "5h"), Quota(dollars("1"), "5h", USD))]
+
+    uses = await limiter.admit("r1", subjects)
+
+    # Opened once, and both quotas end with it.
+    assert len(opened.calls) == 1
+    assert {use.resets_at for use in uses} == {datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC)}
+
+
+def test_money_is_counted_in_whole_billionths_of_a_dollar():
+    assert nano_usd(Decimal("0.0000001234")) == 123
+    assert nano_usd(Decimal("0.0000000005")) == 1 and nano_usd(Decimal("0.0000000004")) == 0
+    assert (nano_usd(12.5), nano_usd(0.1), nano_usd(3), nano_usd(None)) == (12_500_000_000, 100_000_000, 3_000_000_000, None)
+    budget = Quota(dollars("1234.5"), "month", USD)
+    # Told in dollars, to a millionth; tokens are told as they are counted.
+    assert (budget.worded, budget.amount(1_234_567), Quota(20000, "5h").worded, Quota(20000, "5h").amount(7)) == ("$1,234.50", 0.001235, "20000 tokens", 7)
+
+
+def test_stored_quotas_are_read_shortest_window_first_and_tokens_before_money_and_what_is_no_quota_is_left_out():
+    stored = [
+        {"window": "month", "unit": "usd", "limit": 50},
+        {"window": "5h", "unit": "usd", "limit": 2.5},
+        {"window": "5h", "unit": "tokens", "limit": 2000},
+        # The shape of before quotas named their unit, tokens that are not whole, a limit that is no number,
+        # a unit nobody counts in and a window nobody keeps.
+        {"window": "day", "tokens": 100},
+        {"window": "day", "unit": "tokens", "limit": 1.5},
+        {"window": "week", "unit": "usd", "limit": True},
+        {"window": "week", "unit": "requests", "limit": 5},
+        {"window": "hour", "unit": "tokens", "limit": 5},
+        "nonsense",
+    ]
+
+    assert quotas_of(stored) == (Quota(2000, "5h"), Quota(dollars("2.5"), "5h", USD), Quota(dollars("50"), "month", USD))
+    assert quotas_of(None) == ()

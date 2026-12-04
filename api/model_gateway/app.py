@@ -90,9 +90,9 @@ def create_app(
         gateway_limiter = limiter
     elif redis is not None:
         # A slot nobody gave back is free again once no call could still be running.
-        gateway_limiter = RedisLimiter(redis, gateway_store.tokens_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
+        gateway_limiter = RedisLimiter(redis, gateway_store.quota_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
     else:
-        gateway_limiter = MemoryLimiter(usage_since=gateway_store.tokens_used_since, window_start=gateway_store.open_quota_window)
+        gateway_limiter = MemoryLimiter(usage_since=gateway_store.quota_used_since, window_start=gateway_store.open_quota_window)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -207,6 +207,12 @@ def create_app(
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="responses", model_type="chat")
 
+    @app.post("/v1/responses/compact")
+    async def compact_responses(request: Request) -> Response:
+        """The Responses API's request to shorten a conversation, relayed to services that offer it."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat", compact=True)
+
     @app.post("/v1/rerank")
     async def rerank(request: Request) -> Response:
         """Cohere's and Jina's rerank request, relayed to the model's own rerank service."""
@@ -279,5 +285,10 @@ def create_app(
     async def codex_responses(request: Request) -> Response:
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="responses", model_type="chat")
+
+    @app.post("/codex/v1/responses/compact")
+    async def codex_compact_responses(request: Request) -> Response:
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint="responses", model_type="chat", compact=True)
 
     return app

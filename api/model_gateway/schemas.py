@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StringConstraints, model_validator
 
 from api.db.model_contract import ModelID
 
@@ -50,9 +50,15 @@ AllowedModelIds = Annotated[list[ModelID], Field(max_length=_MAX_ALLOWED_MODELS)
 AllowedInstanceIds = Annotated[list[Annotated[str, StringConstraints(min_length=1, max_length=64)]], Field(max_length=_MAX_ALLOWED_INSTANCES)]
 # Limits are positive; leaving one out (or sending null) means unlimited.
 RateLimit = Annotated[int, Field(gt=0, le=2_000_000_000)]
-TokenQuota = Annotated[int, Field(gt=0, le=9_000_000_000_000_000)]
 # ``5h`` opens with a call and closes five hours later; the others are UTC calendar periods (the week from Monday).
 QuotaWindow = Literal["5h", "day", "week", "month"]
+# What a quota allows: a number of tokens, or US dollars of what the calls cost.
+QuotaUnit = Literal["tokens", "usd"]
+# The largest of each. Counted in billionths, a budget this large is still a whole number a counter holds exactly.
+_MAX_TOKEN_QUOTA = 9_000_000_000_000_000
+_MAX_BUDGET_USD = 1_000_000
+# A millionth of a dollar: what a budget is told and stored to.
+_BUDGET_DECIMALS = 6
 # LiteLLM's ``weight`` and ``order`` of a deployment; null returns to the default.
 Weight = Annotated[int, Field(ge=1, le=1000)]
 DeploymentOrder = Annotated[int, Field(ge=1, le=100)]
@@ -72,21 +78,36 @@ class _Limits(_Body):
 
 
 class KeyQuota(_Body):
-    """A token budget for one window."""
+    """What a key may use in one window: ``limit`` tokens, or with ``unit`` ``usd`` that many dollars of what its calls cost."""
 
     window: QuotaWindow
-    tokens: TokenQuota
+    unit: QuotaUnit = "tokens"
+    # A number as JSON has it: neither a string nor ``true``.
+    limit: Annotated[StrictInt | StrictFloat, Field(gt=0)]
+
+    @model_validator(mode="after")
+    def _a_limit_its_unit_counts(self) -> Self:
+        if self.unit == "tokens":
+            if self.limit != int(self.limit) or self.limit > _MAX_TOKEN_QUOTA:
+                raise ValueError(f"a token quota is a whole number of tokens, at most {_MAX_TOKEN_QUOTA}")
+            self.limit = int(self.limit)
+        else:
+            rounded = round(float(self.limit), _BUDGET_DECIMALS)
+            if not 0 < rounded <= _MAX_BUDGET_USD:
+                raise ValueError(f"a budget is between a millionth of a dollar and {_MAX_BUDGET_USD} dollars")
+            self.limit = rounded
+        return self
 
 
 class _KeyLimits(_Limits):
-    # At most one per window. Left out, a key's quotas stay as they are; an empty list removes them.
-    quotas: Annotated[list[KeyQuota], Field(max_length=4)] | None = None
+    # At most one of each unit per window. Left out, a key's quotas stay as they are; an empty list removes them.
+    quotas: Annotated[list[KeyQuota], Field(max_length=8)] | None = None
 
     @model_validator(mode="after")
-    def _one_quota_per_window(self) -> Self:
-        windows = [quota.window for quota in self.quotas or []]
-        if len(set(windows)) != len(windows):
-            raise ValueError("each window may hold one quota")
+    def _one_quota_of_a_unit_per_window(self) -> Self:
+        held = [(quota.window, quota.unit) for quota in self.quotas or []]
+        if len(set(held)) != len(held):
+            raise ValueError("each window may hold one quota of tokens and one of dollars")
         return self
 
 

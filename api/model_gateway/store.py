@@ -23,7 +23,7 @@ from api.model_gateway.catalog import ModelUnavailable, UpstreamTarget, endpoint
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
-from api.model_gateway.limits import NO_LIMITS, QUOTA_WINDOWS, Limits, Quota, QuotaUse
+from api.model_gateway.limits import NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
 from api.model_gateway.pricing import ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
@@ -228,7 +228,9 @@ class GatewayStore(Protocol):
 
     async def record(self, entry: RequestLogEntry) -> None: ...
 
-    async def tokens_used_since(self, key_id: str, since: datetime) -> int: ...
+    async def quota_used_since(self, key_id: str, unit: str, since: datetime) -> int:
+        """What the key's calls added up to since ``since``: tokens, or for ``usd`` their cost in billionths of a dollar."""
+        ...
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         """What the key's calls have added up to since ``since``, a UTC midnight."""
@@ -248,13 +250,23 @@ class GatewayStore(Protocol):
 
 
 def quotas_of(stored: Any) -> tuple[Quota, ...]:
-    """A key's stored quotas, shortest window first; what is not a quota is left out."""
-    found = {
-        item["window"]: Quota(tokens=item["tokens"], window=item["window"])
-        for item in stored or []
-        if isinstance(item, dict) and item.get("window") in QUOTA_WINDOWS and type(item.get("tokens")) is int and item["tokens"] > 0
-    }
-    return tuple(found[window] for window in QUOTA_WINDOWS if window in found)
+    """A key's stored quotas, shortest window first and tokens before money; what is not a quota is left out.
+
+    Stored, a budget is in dollars (``{"window", "unit": "usd", "limit": 50}``); here it is counted in billionths.
+    """
+    found: dict[tuple[str, str], Quota] = {}
+    for item in stored or []:
+        if not isinstance(item, dict) or item.get("window") not in QUOTA_WINDOWS or item.get("unit") not in QUOTA_UNITS:
+            continue
+        stated, unit = item.get("limit"), item["unit"]
+        limit = 0
+        if isinstance(stated, int) and not isinstance(stated, bool):
+            limit = stated if unit == TOKENS else nano_usd(stated) or 0
+        elif isinstance(stated, float) and unit != TOKENS:
+            limit = nano_usd(stated) or 0
+        if limit > 0:
+            found[(item["window"], unit)] = Quota(limit=limit, window=item["window"], unit=unit)
+    return tuple(found[(window, unit)] for window in QUOTA_WINDOWS for unit in QUOTA_UNITS if (window, unit) in found)
 
 
 def window_opened(stored: Any, window: str, span: timedelta, now: datetime) -> datetime | None:
@@ -442,27 +454,28 @@ class SqlGatewayStore:
         for quota in caller.quotas:
             span = quota.span
             if span is None:
-                uses.append(QuotaUse(quota, await self.tokens_used_since(caller.key_id, quota.period_start(now)), quota.period_end(now)))
+                uses.append(QuotaUse(quota, await self.quota_used_since(caller.key_id, quota.unit, quota.period_start(now)), quota.period_end(now)))
                 continue
             opened = window_opened(stored, quota.window, span, now)
-            uses.append(QuotaUse(quota, await self.tokens_used_since(caller.key_id, opened), opened + span) if opened is not None else QuotaUse(quota, 0, None))
+            uses.append(QuotaUse(quota, await self.quota_used_since(caller.key_id, quota.unit, opened), opened + span) if opened is not None else QuotaUse(quota, 0, None))
         return uses
 
-    async def tokens_used_since(self, key_id: str, since: datetime) -> int:
-        """Tokens the key has used since ``since``.
+    async def quota_used_since(self, key_id: str, unit: str, since: datetime) -> int:
+        """What the key has used since ``since``: tokens, or for ``usd`` what its calls cost, in billionths of a dollar.
 
         Calendar periods start at a UTC midnight, where the daily sums answer
         without reading the logs. Any other instant is the start of a rolling
         window, which is read from the logs: the calls that ended in it.
         """
         since = since.astimezone(UTC)
+        daily, logged = (GatewayDailyUsage.total_tokens, GatewayRequestLog.total_tokens) if unit == TOKENS else (GatewayDailyUsage.spend, GatewayRequestLog.cost)
         if since.timetz() == time(0, tzinfo=UTC):
-            query: Any = select(func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
+            query: Any = select(func.coalesce(func.sum(daily), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:
-            query = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(since))
+            query = select(func.coalesce(func.sum(logged), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(since))
         async with self._sessions() as db:
             used = await db.scalar(query)
-        return int(used or 0)
+        return int(used or 0) if unit == TOKENS else nano_usd(used or 0) or 0
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         usage = GatewayDailyUsage
