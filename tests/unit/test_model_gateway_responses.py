@@ -383,7 +383,13 @@ def test_searches_a_service_ran_for_the_model_are_counted_from_the_answers_items
     # The tool goes to the service as the caller declared it, and the answer comes back as it is.
     assert gateway.upstream_json()["tools"] == [{"type": "web_search", "external_web_access": False}]
     assert response.json()["output"] == searched["output"]
-    assert gateway.only_record().usage.details == {"input_tokens_details": {"cached_tokens": 40}, "output_tokens_details": {"reasoning_tokens": 0}, "web_search_requests": 2}
+    assert gateway.only_record().usage.details == {
+        "input_tokens_details": {"cached_tokens": 40},
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "web_search_requests": 2,
+        # Run by the service, not by the gateway.
+        "web_search_by": "service",
+    }
     assert responses_usage_from_payload(_ANSWER).details == {"input_tokens_details": {"cached_tokens": 40}, "output_tokens_details": {"reasoning_tokens": 0}}
 
 

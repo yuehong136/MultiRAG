@@ -47,8 +47,10 @@ from api.model_gateway.responses_bridge import Bridge
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import (
+    BY_GATEWAY,
     UNAVAILABLE,
     WEB_SEARCHES,
+    WEB_SEARCHES_BY,
     AnthropicUsageTap,
     ResponsesUsageTap,
     SSEUsageTap,
@@ -360,7 +362,7 @@ def _search_usage(turn: web_search.Turn) -> Usage:
     if not any(turn.counts.values()):
         return UNAVAILABLE
     usage = anthropic_usage(turn.counts)
-    return dataclasses.replace(usage, details={**(usage.details or {}), WEB_SEARCHES: turn.searches}) if turn.searches else usage
+    return dataclasses.replace(usage, details={**(usage.details or {}), WEB_SEARCHES: turn.searches, WEB_SEARCHES_BY: BY_GATEWAY}) if turn.searches else usage
 
 
 class Relay:

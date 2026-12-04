@@ -325,7 +325,8 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   网关把错误体的 `error.code` 改成 `context_length_exceeded`，其余原样。Codex 只凭这个错误码判断上下文已满。
 - **用量**：读 `usage.input_tokens` / `output_tokens` / `total_tokens`，缓存命中取 `input_tokens_details.cached_tokens`（包含在输入里）；
   流式从结束事件的 `response.usage` 读。应答里的 `web_search_call` 项数记进 `usage_details.web_search_requests`，
-  和网关代搜的次数用同一个名字（Anthropic 自己执行的搜索取它的 `usage.server_tool_use.web_search_requests`），调用详情里显示为联网搜索次数。
+  和网关代搜的次数用同一个名字（Anthropic 自己执行的搜索取它的 `usage.server_tool_use.web_search_requests`）；
+  旁边的 `usage_details.web_search_by` 记是谁执行的，`service`（上游）或 `gateway`（网关代搜），调用详情据此写「上游执行 N 次」或「网关代搜 N 次」。
 - **联网搜索由上游执行**：Responses API 自带的 `web_search` 工具是托管工具，谁提供接口谁执行。Codex 在每个请求里都声明它
   （`{"type": "web_search", "external_web_access": false}`），网关原样转发。实测（2026-12-03，真实的 Codex 0.172.0 经网关接通义 `qwen3.5-flash`）：
   通义自己搜索，流里有 `response.web_search_call.*` 事件，Codex 用搜索结果作答，调用记录记到 1 次搜索。搜索的费用由通义另计，不在网关按 token 算的费用里。
@@ -339,7 +340,11 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   三种请求都通过（带搜索工具、不带、带工具结果的后续请求）。`qwen-plus`、`qwen-flash` 去掉搜索工具后首个请求通过，
   但带工具结果的后续请求被通义自己的 Agent 层拒绝（`tool must be one of user,assistant,system,function`），所以它们撑不起 Codex 这样的编程客户端；
   `qwen-max` 答「Unsupported model」，经通义转售的 `deepseek-v3.2`、`Moonshot-Kimi-K2-Instruct` 答「Model not found」。
+  经 `/codex/v1` 入口时还有一层：目录按价格表说 `qwen-plus` 支持推理，Codex 于是发 `reasoning.effort`，
+  通义以「The result_format parameter must be "message" when enable_thinking is true」拒绝，真实的 Codex 重连 5 次后报错。
   这些是上游的行为。网关据此按模型分流：qwen3.5 系列透传，其余通义模型走桥，chat completions 对它们都可用。
+  走桥后 `reasoning.effort` 以 `reasoning_effort` 发到 chat completions，通义在那里接受并忽略它（2026-12-02 对 `qwen-flash` 实测）；
+  `qwen-plus` 走桥还没有对真实服务跑过，上面这条拒绝是否就此消失没有验证。
 - **多部署**：选部署、换部署重试、限额与对话相同。同一个名字下，有 Responses 接口的部署排在前面原样透传，没有的排在后面走桥，
   同一类里仍是路由给的顺序；所以透传的部署失败时，由走桥的部署接着应答。上游以 404 / 405 表示没有这个接口时，同一个部署改走桥（见上），
   这不算它的故障（不触发冷却，尝试记录里也只有一次），因为它的对话接口并没有问题。
@@ -359,6 +364,7 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
     `response.reasoning_text.delta` / `.done`（与 OpenAI 的 API 一致），规范里叫 `response.reasoning.delta` / `.done`，
     网关不改名，Codex 和 OpenAI 的 SDK 读的是前一种；另有 2 项因模型思考超过套件给每个请求的 30 秒而超时，与网关无关。
   - 套件里另外 7 项走 WebSocket，网关没有 Responses 的 WebSocket 传输，没有跑。
+  - 2026-12-04 对真实运行的数据面（9390，库里的 Key）再跑一遍，`qwen-plus` 同样 10 项过 9 项；那个数据面运行的代码还没有桥，走的是透传。
   - 桥的结果见下一小节末尾。`--scripted` 不需要 Key：上游换成只会说 chat completions 的替身，验的是网关拼出来的形状。
     运行器除了 bun 和 `npx tsx`，也可以直接用 `--runner node`（Node 24 起自己剥离类型，脚本补上解析无扩展名导入的钩子，不用装任何东西）。
 
@@ -465,7 +471,6 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   10 项 HTTP 测试过 9 项，其中 `streaming-response` 把每个事件按规范的 schema 校验，`tool-calling` 要求输出里有 `function_call` 项；
   不过的 1 项是 `compact-response`，原因是桥没有压缩接口。
 - **没有对真实上游跑过**：通义的 `qwen-plus`、`qwen-flash`、`qwen-max` 现在都走桥，对它们的真实调用（Codex、OpenAI SDK、验收套件）还没有做（第 11 节）。
-
 
 ### 重排序（`/v1/rerank`）
 
@@ -1035,6 +1040,12 @@ OpenAI 兼容端点继续接收目录中的调用名称。
   没有定价的模型算不出费用，它的调用不计入花费预算，只计入 token 配额；要用预算管住这样的模型，先给它定价。
   计数用十亿分之一美元的整数（`limits.NANO_USD`），最便宜的一次调用也记得上，计数器和 token 一样是整数；
   接口上的金额是美元，精确到百万分之一，上限一百万美元。同一个窗口的 token 配额和花费预算各记各的，5 小时窗口是同一个窗口，一起打开一起关闭。
+- **花费预算的真实后端验收**（2026-12-04，本地库迁到 `9f6a3c1d7e2b`，原有的一把带配额的 Key 两项配额都改成了带单位的形状）：
+  在管理页面建一把 Key，5 小时 $0.01、每周 500 万 token、每月 $1。真实的 Claude Code 2.1.335 用 `qwen3.5-plus` 调两次共花 $0.011575，
+  越线的那次完成，第三次 1.3 秒内被拒，显示「This API key has used its quota of $0.01 every 5 hours. The quota starts over in 5 h, at …」；
+  真实的 Codex 0.172.0 显示「You've hit your usage limit. Try again at …」，应答头里 5 小时窗口 100%、月窗口 1.2%。
+  页面详情显示「5 小时 $0.0116 / $0.01」「本月 $0.0116 / $1.00」，在页面把 5 小时预算改成 $1 后立刻放行；数据面重启后已花金额和窗口终点不变。
+  `qwen3.5-flash` 在价格表里没有价格，它的调用显示「未计费」、不计入预算。
 - **速率窗口**：固定的一分钟窗口。
 - **配额**：每个窗口第一次用到时读出已用量作为起点（自然周期读按日汇总，5 小时窗口从它的起点读调用记录），之后在计数器上累加，
   所以重启后配额依然有效。这是软配额：并发请求和落库时机可能带来一两次调用的偏差。一把 Key 有几项配额时，任何一项用完都拒绝。

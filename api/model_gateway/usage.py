@@ -69,6 +69,9 @@ _ANTHROPIC_COUNTS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
 # Under this name in a call's usage details: the web searches run for the model during the call, whoever ran them
 # (the gateway, or a service that has the tool itself).
 WEB_SEARCHES = "web_search_requests"
+# Next to it, who ran them: the gateway at the owner's search service, or the model's service with a tool of its own.
+WEB_SEARCHES_BY = "web_search_by"
+BY_GATEWAY, BY_SERVICE = "gateway", "service"
 
 
 def anthropic_usage(usage: Any) -> Usage:
@@ -88,7 +91,7 @@ def anthropic_usage(usage: Any) -> Usage:
     server_tools = usage.get("server_tool_use")
     searches = _count(server_tools.get(WEB_SEARCHES)) if isinstance(server_tools, dict) else None
     if searches:
-        details[WEB_SEARCHES] = searches
+        details[WEB_SEARCHES], details[WEB_SEARCHES_BY] = searches, BY_SERVICE
     return Usage(
         prompt_tokens=prompt,
         completion_tokens=output,
@@ -199,7 +202,7 @@ def responses_usage_from_payload(payload: Any) -> Usage:
     output = payload.get("output")
     searches = sum(1 for item in output if isinstance(item, dict) and item.get("type") == "web_search_call") if isinstance(output, list) else 0
     if searches:
-        details[WEB_SEARCHES] = searches
+        details[WEB_SEARCHES], details[WEB_SEARCHES_BY] = searches, BY_SERVICE
     return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
 
 

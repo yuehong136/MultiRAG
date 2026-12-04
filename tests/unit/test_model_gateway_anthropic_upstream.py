@@ -260,7 +260,7 @@ def test_searches_anthropic_ran_itself_are_counted_in_the_usage_details():
     tap.feed(b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}\n\n')
     tap.feed(b'event: message_delta\ndata: {"type":"message_delta","delta":{},"usage":{"output_tokens":5,"server_tool_use":{"web_search_requests":1}}}\n\n')
 
-    assert (whole.total_tokens, whole.details) == (15, {"web_search_requests": 2})
-    assert (tap.usage.total_tokens, tap.usage.details) == (15, {"web_search_requests": 1})
+    assert (whole.total_tokens, whole.details) == (15, {"web_search_requests": 2, "web_search_by": "service"})
+    assert (tap.usage.total_tokens, tap.usage.details) == (15, {"web_search_requests": 1, "web_search_by": "service"})
     # A call without searches has nothing to tell.
     assert anthropic_usage({"input_tokens": 10, "output_tokens": 5, "server_tool_use": {"web_search_requests": 0}}).details is None
