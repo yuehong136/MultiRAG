@@ -1,7 +1,7 @@
 # MultiRAG 模型网关（Model Gateway）
 
-> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传）已实现；P3 余项尚未实现**（见第 10 节）
-> 最后核验：2026-12-01
+> 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传，以及给没有这个接口的模型用的 chat completion 桥）已实现；P3 余项尚未实现**（见第 10 节）
+> 最后核验：2026-12-04
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
@@ -287,21 +287,24 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
 | `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
-| `POST /v1/responses` | OpenAI 的 Responses API，透传给提供这个接口的上游，见下面的 Responses |
+| `POST /v1/responses` | OpenAI 的 Responses API：上游有这个接口的模型原样透传，没有的转成 chat completion 再转回来，见下面的 Responses 和它后面的桥 |
 | `POST /v1/responses/compact` | Responses API 的压缩对话请求，透传给提供它的上游，见下面的 Responses |
 
 其余端点按需求逐个加入：每加一个端点，是一条转发规则加一个用量解析器。
 
 ### Responses（`/v1/responses`）
 
-OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做透传，不做转换；对错以
-[Open Responses 规范](https://www.openresponses.org) 和它的验收测试为准（结果见本节末尾）：
+OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个协议。每个 OpenAI 协议的对话模型（含只登记了 `image2text` 的）
+都能在这个端点上调用：上游自己有这个接口的模型，网关只做透传，不做转换；没有的，网关把请求转成 chat completion、把应答转回来
+（下一小节「Responses 到 chat completion 的桥」）。对错以 [Open Responses 规范](https://www.openresponses.org) 和它的验收测试为准（结果见本节末尾）。
+本小节其余各条讲透传：
 
-- **哪些模型可用**：对话模型（含只登记了 `image2text` 的）所在的上游要提供这个接口，由转发规则的 `responses` 标记决定：
-  `OpenAI`、`Tongyi-Qianwen`（DashScope 的兼容根地址提供 `/responses`，已对真实服务核对），以及五个自部署厂商。
-  自部署服务各不相同，所以一律尝试，服务没有这个接口时它自己的 404 / 405 原样返回。
-  其余托管厂商在核对其服务确实提供之前不开放；这些模型和 Anthropic 协议的模型在这个端点上返回 400 `model_endpoint_mismatch`，不调用上游。
-  管理目录每个模型的 `endpoints` 列出它能被调用的端点（`chat.completions`、`messages`、`responses`、`embeddings`、`rerank`）。
+- **哪些模型走透传**：由转发规则的 `responses` 标记决定，它按模型回答，不按厂商（`catalog.py` 的 `_AddressRule.serves_responses`）：
+  一家服务有这个接口，不等于它的每个模型都能用（通义就是这样，见下面逐模型的实测）。
+  `OpenAI` 的全部模型；`Tongyi-Qianwen` 只有名字以 `qwen3.5-` 开头的模型，名单之外的通义模型、包括以后出的新模型，在实测之前都走桥；
+  五个自部署厂商各不相同，所以一律先试，服务以 404 / 405 表示没有这个接口时，网关对同一个部署改走桥，它的 chat completion 答上来之后在本进程内记住，之后不再试。
+  其余托管厂商在核对其服务确实提供之前不透传，走桥。Anthropic 协议的模型在这个端点上返回 400 `model_endpoint_mismatch`（提示改用 `/v1/messages`），不调用上游。
+  管理目录每个模型的 `endpoints` 列出它能被调用的端点（`chat.completions`、`messages`、`responses`、`embeddings`、`rerank`），OpenAI 协议的对话模型都带 `responses`。
 - **请求与响应**：上游地址是对话的根地址加 `/responses`。请求体只改 `model`，类型化的输入项（`input_text`、`input_image`、`input_file`）、
   `instructions`、`tools`、`reasoning` 都原样到达上游；整段和流式响应逐字节返回，只有下一条是例外。不注入 `stream_options`。
 - **补齐响应对象**（`open_responses.py`）：规范要求响应对象的每个字段都在，没有值时写 `null`。提供这个接口的上游并不都写全：
@@ -312,7 +315,8 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做
   流式只改带整个响应对象的事件（`response.created`、`response.in_progress`、`response.completed` 等），其余事件原样。
 - **压缩对话**（`POST /v1/responses/compact`，Codex 入口下是 `/codex/v1/responses/compact`）：透传到上游的 `/responses/compact`，
   应答（`object: response.compaction`）原样返回，调用记录记在 `responses` 端点下。上游没有这个接口（以 404 / 405 作答，DashScope 实测是 405）时，
-  网关返回 400 `compaction_unavailable`，不算这个部署的故障。网关自己不做压缩：实测 Codex 0.172.0 对自定义服务在本地压缩
+  网关返回 400 `compaction_unavailable`，不算这个部署的故障；走桥的模型没有可以转发的压缩接口，直接返回同一个 400，不调用上游。
+  网关自己不做压缩：实测 Codex 0.172.0 对自定义服务在本地压缩
   （发一个普通的 `/responses` 请求让模型写摘要），Claude Code 也在本地压缩，两个客户端都不调用这个接口。
 - **流的完成**：没有 `[DONE]`，以 `response.completed`、`response.incomplete` 或 `response.failed` 事件为完成标志；
   流中失败（上游断流、超过总时限）由网关补一条 `response.failed`，`response.error` 是 `{"code": "server_error", "message": …}`。
@@ -330,28 +334,138 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API。网关对它只做
   网关对声明了这个工具、上游又不是 OpenAI 的请求，在第一次时先读到流里第一个不是「已开始」的事件再往下发：
   如果是点名这个工具的失败（或者上游直接以 400 / 422 拒绝并点名它），就去掉这个工具重发，调用方只看到重发的应答；
   这个部署此后的请求直接不带它，能执行的部署此后不再预读。模型于是不搜索、照常作答。结论记在进程内，重启后重新学一次。
+  实测触发它的 `qwen-plus`、`qwen-flash` 现在走桥，桥不向模型提供这个工具；这段预读只对走透传的部署生效。
 - **通义的 Responses 接口对哪些模型可用**（2026-12-03，用 Codex 的真实请求逐个重放）：`qwen3.5-flash`、`qwen3.5-plus`、`qwen3.5-122b-a10b`
   三种请求都通过（带搜索工具、不带、带工具结果的后续请求）。`qwen-plus`、`qwen-flash` 去掉搜索工具后首个请求通过，
   但带工具结果的后续请求被通义自己的 Agent 层拒绝（`tool must be one of user,assistant,system,function`），所以它们撑不起 Codex 这样的编程客户端；
   `qwen-max` 答「Unsupported model」，经通义转售的 `deepseek-v3.2`、`Moonshot-Kimi-K2-Instruct` 答「Model not found」。
-  这些是上游的行为，网关没有补救：给 Codex 用通义时选 qwen3.5 系列；让其余模型也能用，要靠下面「没有做」的那座桥。
-- **多部署**：选部署、换部署重试、限额与对话相同，但只在提供 Responses 的部署之间选。上游以 404 / 405 表示没有这个接口时换下一个部署，
-  并且不把它算作这个部署的故障（不触发冷却），因为它的对话接口并没有问题。
+  这些是上游的行为。网关据此按模型分流：qwen3.5 系列透传，其余通义模型走桥，chat completions 对它们都可用。
+- **多部署**：选部署、换部署重试、限额与对话相同。同一个名字下，有 Responses 接口的部署排在前面原样透传，没有的排在后面走桥，
+  同一类里仍是路由给的顺序；所以透传的部署失败时，由走桥的部署接着应答。上游以 404 / 405 表示没有这个接口时，同一个部署改走桥（见上），
+  这不算它的故障（不触发冷却，尝试记录里也只有一次），因为它的对话接口并没有问题。
 - **有状态的用法受限**：响应对象存在上游。网关只转发 `POST /v1/responses`，不提供按 ID 取回、删除、取消和 `input_items`。
   `previous_response_id` 只有在后续请求落到同一个上游账号时才有效，名字有多个部署时不能保证；需要多轮时让调用方每次带上完整输入（Agents SDK 的默认做法）。
-- **没有做**：把 Responses 请求转换成 chat completion 发给不提供这个接口的上游。已安装的 LiteLLM 里有这套转换
-  （`litellm/responses/litellm_completion_transformation`），但它的流式部分依赖 LiteLLM 自己的流对象，接到网关的字节流上需要单独立项和验证。
-- 真实上游：通义千问已跑过（2026-12-01，`qwen-flash`，真实 OpenAI SDK 的 `responses.create`）：整段和流式都返回 200，流以 `response.completed` 结束，用量来自上游。
+  走桥的部署什么都不保存：请求带 `previous_response_id`、`conversation`、存储的 `prompt`、`background: true`，或输入里有 `item_reference`、`compaction` 项时，
+  只发给有接口的部署；这个名字没有这样的部署时返回 400 `stored_responses_unavailable`，而不是丢掉历史去回答。
+- 上游没有这个接口的模型由桥应答，见下一小节。
+- 真实上游：通义千问已跑过（2026-12-01，`qwen-flash`，真实 OpenAI SDK 的 `responses.create`，当时这个模型走透传）：整段和流式都返回 200，流以 `response.completed` 结束，用量来自上游。
   `OpenAI` 本家和自部署服务只有受控的假上游。
 - **Open Responses 验收**：`tests/manual/model_gateway_open_responses.py` 在本进程起网关（真实上游），对它运行规范自己的验收套件
   （[openresponses/openresponses](https://github.com/openresponses/openresponses)，不入库，按脚本开头的说明取得）。只跑其中的 10 项 HTTP 测试。
   2026-12-03 的结果（套件提交 `dce9ddb`，上游是通义）：
   - 补齐响应对象和压缩路由之前（`qwen3.5-flash`）：10 项里只有 1 项通过（那一项不发请求）；5 项因缺字段不过，2 项因没有压缩路由不过，2 项超时。
-  - 之后，`qwen-plus`：9 项通过；不过的 1 项是 `compact-response`，原因是通义没有 `/responses/compact`。
+  - 之后，`qwen-plus`（当时走透传，2026-12-04 起这个模型走桥）：9 项通过；不过的 1 项是 `compact-response`，原因是通义没有 `/responses/compact`。
   - 之后，`qwen3.5-flash`（默认开启思考）：6 项通过；`compact-response` 同上；`streaming-response` 不过，因为通义把流式的思考文本叫
     `response.reasoning_text.delta` / `.done`（与 OpenAI 的 API 一致），规范里叫 `response.reasoning.delta` / `.done`，
     网关不改名，Codex 和 OpenAI 的 SDK 读的是前一种；另有 2 项因模型思考超过套件给每个请求的 30 秒而超时，与网关无关。
   - 套件里另外 7 项走 WebSocket，网关没有 Responses 的 WebSocket 传输，没有跑。
+  - 桥的结果见下一小节末尾。`--scripted` 不需要 Key：上游换成只会说 chat completions 的替身，验的是网关拼出来的形状。
+    运行器除了 bun 和 `npx tsx`，也可以直接用 `--runner node`（Node 24 起自己剥离类型，脚本补上解析无扩展名导入的钩子，不用装任何东西）。
+
+### Responses 到 chat completion 的桥
+
+被选中的部署没有可用的 Responses 接口时，`POST /v1/responses`（和 `/codex/v1/responses`）的请求转成 chat completion 发给上游，
+上游的整段应答和流式应答转回 Responses 的响应对象和事件流（`api/model_gateway/responses_bridge.py`、`responses_stream.py`）。
+任何 OpenAI 协议的对话模型因此都能给 Codex 和默认用 Responses 的 OpenAI SDK 用。分工与 `/v1/messages` 的转换路径相同：
+请求方向用 LiteLLM 现成的转换，应答由网关在上游的字节流上自己生成。
+
+**LiteLLM 里用了什么、没用什么**（1.111.1 的 `litellm/responses/litellm_completion_transformation`，2026-12-04 逐项试过）：
+
+- **请求方向直接用**它的 `transform_responses_api_request_to_chat_completion_request`。这是一个静态函数，脱离 LiteLLM 自己的调用链也能用：
+  输入项到消息的合并、命名空间和自定义工具的展开、`text.format` 到 `response_format` 都由它做。它不是公开接口，位置只写在
+  `responses_bridge.py` 的 `_TRANSFORM_MODULE` 一处；交给它的是固定的中性模型名和 `openai` 厂商，原因同 `/v1/messages`
+  （它按名字判断目标是不是 Claude、Bedrock 或 Gemini）。它返回的是给 `litellm.completion` 的参数而不是给上游的请求，所以网关在它之后再清理一遍（见下表）。
+- **应答方向没有用**，三个原因。它的流式实现（`streaming_iterator.py`）读的是 LiteLLM 自己的流对象，并靠 `stream_chunk_builder` 重建整段应答，
+  而网关手里是上游的字节流。它的整段应答把思考写成 reasoning 项里的 `output_text` 内容，规范和 Codex 都不这样读（Codex 要求 reasoning 项带 `summary`）。
+  它还把每个工具调用按 `call_id` 存进一个进程级的缓存（`TOOL_CALLS_CACHE`），下一个请求缺调用时从里面补，而 `call_1` 这样的 id 在不同租户之间会重复。
+  所以整段和流式应答由网关的同一个状态机生成（整段应答当作一个块喂进去），两种应答的形状不会不同；单元测试钉住那个缓存始终是空的。
+
+**请求怎样对应。**
+
+| Responses 请求 | chat completion |
+|---|---|
+| `instructions`，以及对话开头的 `system` / `developer` 消息 | 合并成一条 system 消息放在最前。Codex 把自己的指令写成 `developer` 消息，除 OpenAI 外的服务不认这个角色 |
+| 对话中途的 `system` / `developer` 消息 | 原位的 system 消息 |
+| `message` 项（`input_text`、`input_image`、`input_file`） | user / assistant 消息。全是文本的内容合成一个字符串（有的服务只收字符串），带图片或文件时是内容部件（`image_url`、`file`） |
+| `reasoning` 项 | 它的 `summary`（没有时取 `content`）作为同一轮 assistant 消息的 `reasoning_content`。只有 `encrypted_content` 的项是别的服务加密的思考，读不出来，丢弃 |
+| `function_call` | assistant 消息的 `tool_calls`。同一轮的思考、文本和多个调用合并成一条 assistant 消息 |
+| `function_call_output` | tool 消息。结果里的图片和文件移到紧随其后的 user 消息，原因同 `/v1/messages` |
+| `custom_tool_call` / `custom_tool_call_output` | 同上两行，自由格式的输入包成 `{"content": …}` |
+| 函数工具 | `{"type": "function", "function": {name, description, parameters}}`；`strict` 只在为真时发 |
+| `tool_choice` | `auto` / `none` / `required` 原样；指定函数时改成 chat 的写法；`allowed_tools` 只保留它的 `mode`；指定的是没有提供的工具时改成 `auto` |
+| `max_output_tokens` | `max_tokens`；发给 `OpenAI` 厂商或上游要求时换成 `max_completion_tokens`，上游说出上限时裁到上限，机制同 `/v1/messages` |
+| `reasoning.effort` | `reasoning_effort`。`reasoning.summary` 没有对应，不发 |
+| `text.format` | `response_format` |
+| `temperature`、`top_p`、`presence_penalty`、`frequency_penalty`、`parallel_tool_calls`、`user` | 同名 |
+| `stream` | `stream`，并要求上游在流的末尾返回用量（`stream_options.include_usage`） |
+| `store`、`include`、`prompt_cache_key`、`metadata`、`service_tier`、`truncation`、`context_management`、`client_metadata` 等 | 不发：chat completion 没有对应，或者只有 OpenAI 认 |
+
+**非函数工具。** 实测 Codex 0.172.0 的每个请求声明 8 个函数工具、一个 `namespace`（`multi_agent_v1`，5 个成员）和 `web_search`：
+
+- `namespace`：成员展开成名为 `<命名空间>__<成员名>` 的函数工具，描述是命名空间的描述加成员自己的描述；模型调用时拆回 `name` 和 `namespace` 两个字段，历史里的调用再按同样的规则合上。
+- `custom`（自由格式输入的工具，Codex 对它认识的 GPT 模型这样声明 `apply_patch`）：作为只有一个 `content` 字符串参数的函数提供给模型，
+  模型的调用以 `custom_tool_call` 项返回，`input` 是那个字符串。
+- 托管工具（`web_search`、`file_search`、`code_interpreter`、`computer_use`、`image_generation`、`mcp`、shell 与 patch 类、`tool_search`）：
+  它们由提供 Responses 接口的服务执行，chat completion 带不了，这里也没有服务可以代为执行，所以不提供给模型，模型不搜索、照常作答。
+  响应对象的 `tools` 列的是实际提供给模型的工具。历史里这类工具留下的记录项（`web_search_call` 等）同样不发：LiteLLM 会把它写成一行 assistant 文本，模型会把它当成一种搜索的办法来模仿。
+  Codex 走桥时因此没有联网搜索（第 11 节）。
+
+**应答怎样对应。** 事件和顺序按 Open Responses 规范和 OpenAI 自己的流：`response.created`、`response.in_progress`，然后每个输出项依次是
+`response.output_item.added`、它的增量、它的 done 事件、`response.output_item.done`，最后是 `response.completed`（或 `response.incomplete`、`response.failed`）。
+`sequence_number` 从 0 连续编号，`output_index` 按输出项出现的顺序从 0 连续编号。
+
+- **文本**（`delta.content`）：`message` 项，一个 `output_text` 部件；事件是 `response.content_part.added`、`response.output_text.delta` / `.done`、`response.content_part.done`。
+  `delta.refusal` 是 `refusal` 部件（`response.refusal.delta` / `.done`）。
+- **思考**（`delta.reasoning_content`，或 `reasoning`）：`reasoning` 项，文本写在 `summary` 里（`summary_text`），事件是 `response.reasoning_summary_part.added`、
+  `response.reasoning_summary_text.delta` / `.done`、`response.reasoning_summary_part.done`。写成 summary 而不是 `content`（`reasoning_text`）有两个原因：
+  Codex 显示的是 summary，下一个请求带回来的也只有 summary（实测，见下），需要把思考带回去的上游靠它才拿得到；
+  这组事件名规范里有，而上游透传时用的 `response.reasoning_text.*` 规范里没有。LiteLLM 的流式实现也是这样发的。
+- **工具调用**（`delta.tool_calls`）：每个调用一个 `function_call` 项，参数增量是 `response.function_call_arguments.delta`。调用项一直开到这一轮结束才发
+  `.done` 和 `output_item.done`，所以并行调用的参数可以交错到达（Messages 那一侧同一时刻只能开一个块，交错的参数会被丢弃）。
+  上游不带 `index` 时按调用的 `id` 区分；没有 `id` 的调用由网关生成一个；参数为空的调用补成 `{}`。前面的文本在第一个调用开始时结束。
+- **结束**：`finish_reason` 是 `length` 时以 `response.incomplete` 结束，`incomplete_details.reason` 为 `max_output_tokens`；`content_filter` 同样，原因是 `content_filter`；
+  其余以 `response.completed` 结束。Responses 没有「因工具而停」的状态，上游把带工具调用的一轮写成 `stop` 不影响客户端。
+- **流中断**：上游断流、超过总时限，或上游自己在流里报错（`data: {"error": …}`）时，以一条 `response.failed` 结束，响应的 `id` 与开头相同，
+  `response.error` 是 `{"code": "server_error", "message": …}`，`output` 里只有已经完成的项。上游的流既没有 `finish_reason` 也没有 `[DONE]` 就结束，同样算失败。
+- **用量**：上游的用量块在 `finish_reason` 之后到达，所以最后一个事件在上游的流读完之后才发。`prompt_tokens` 对应 `input_tokens`，
+  缓存命中（`prompt_tokens_details.cached_tokens`，或 DeepSeek 的 `prompt_cache_hit_tokens`）对应 `input_tokens_details.cached_tokens`，
+  `completion_tokens_details.reasoning_tokens` 对应 `output_tokens_details.reasoning_tokens`；上游没有报用量时 `usage` 是 `null`。调用记录读的是上游的原始用量。
+- **响应对象**：`id` 是网关生成的 `resp_…`，`model` 是调用方用的名字，`store` 恒为 `false`，其余必填字段由 `open_responses.complete` 照请求补齐。
+- **上游的拒绝**：上游的 4xx 连同它的错误体原样返回（chat completions 的错误信封和 Responses 的相同），「输入过长」照样改成 `context_length_exceeded`。
+  请求本身转不了（没有 `input`、引用了存储的状态）时返回 400 `invalid_responses_request`，不调用上游。
+
+**限制。**
+
+- 桥不保存任何东西，也没有压缩接口：引用存储状态的请求和 `/responses/compact` 见上一小节的「有状态的用法受限」和「压缩对话」。
+- 发给上游的思考设置只有 `reasoning_effort`。通义的思考开关是 `enable_thinking`，桥不发，所以走桥的通义模型是否思考取决于它的默认值；
+  上游返回的思考（`reasoning_content`）照常转回。上游不认 `reasoning_effort` 而以 400 拒绝时，错误原样返回，网关不替调用方去掉它；
+  Codex 只在网关的目录说模型支持推理档位时才发这个字段。
+- 对话中途的 `system` 消息原位发出；只接受开头一条 system 消息的服务（一些自部署引擎的对话模板）会拒绝这样的请求，没有处理。
+- `top_logprobs`、`max_tool_calls`、`truncation` 不生效；`service_tier` 不转发。
+- 第一次走桥的请求要等 LiteLLM 导入（十几秒，同 `/v1/messages`）；`messages_api_warm_up` 为真时启动后在后台预先加载。
+- Anthropic 协议的模型不能走桥（没有把 Responses 请求转成 Messages 请求的方向）。
+
+**已验证（2026-12-04）。**
+
+- **真实的 Codex 0.172.0**（`tests/manual/model_gateway_clients.py --client codex --variant bridge`，`/codex/v1` 入口，脚本上游里唯一没有 Responses 接口的模型
+  `chat-only`）：11 个场景里上游收到的每个请求都是 chat completion。
+  - 文本：答 pong。
+  - 读文件、思考、并行读两个文件、不带 `index` 的并行调用、上游把带调用的一轮写成 `stop`：Codex 都执行了调用并把结果带回，模型据此作答。
+    思考显示在 Codex 的输出里，下一个请求的 reasoning 项带着 summary 回来，上游在 assistant 消息上收到 `reasoning_content`；
+    两个并行调用回到上游时是一条带两个 `tool_calls` 的 assistant 消息，后面跟两条 tool 消息。
+    Codex 报告的用量是输入 2400、其中缓存命中 2000（脚本上游每次报 1200 / 1000），与上游一致。
+  - 上下文将满（`full`）：第一个应答报告已用 26 万 token，Codex 在下一个请求之前本地压缩（一个让模型写摘要的请求），再带着摘要答完，三次上游调用都是 chat completion。
+  - `toolong`、`overflow`、`overflow-range`：上游的「输入过长」以 `context_length_exceeded` 到达，Codex 提示上下文已满，与透传时相同。
+    `cut`：每次都收到 `response.failed`，Codex 重连 5 次后报错，调用记录是 6 行 `upstream_stream_error`，也与透传时相同。
+  - 与透传路径一样，脚本里读文件的命令被本机 Codex 的执行策略拒绝（`blocked by policy`），带回来的工具结果是这条拒绝：验证到的是工具往返，不是文件内容。
+- **语料与单元测试**：上面这些请求的形状存在 `tests/fixtures/model_gateway/clients/codex-0.172.0/bridge-*.json`，由
+  `tests/unit/test_model_gateway_client_corpus.py` 回放；转换、事件流、选部署由 `tests/unit/test_model_gateway_responses_bridge.py` 覆盖。
+  真实的 OpenAI SDK 读桥的整段和流式应答由集成测试 `tests/integration/test_model_gateway.py` 覆盖。
+- **Open Responses 验收**（套件提交 `dce9ddb`，`tests/manual/model_gateway_open_responses.py --scripted --runner node`，上游是只会说 chat completions 的替身）：
+  10 项 HTTP 测试过 9 项，其中 `streaming-response` 把每个事件按规范的 schema 校验，`tool-calling` 要求输出里有 `function_call` 项；
+  不过的 1 项是 `compact-response`，原因是桥没有压缩接口。
+- **没有对真实上游跑过**：通义的 `qwen-plus`、`qwen-flash`、`qwen-max` 现在都走桥，对它们的真实调用（Codex、OpenAI SDK、验收套件）还没有做（第 11 节）。
+
 
 ### 重排序（`/v1/rerank`）
 
@@ -420,12 +534,14 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 （1.111.1 里是 `litellm/llms/anthropic/messages/adapters`），`api/model_gateway/anthropic.py` 负责喂数据、清理和组帧。
 
 **LiteLLM 的版本。** 依赖精确固定在 `litellm==1.111.1`（2026-12-02 从 1.82.5 升上来），只人工升级：它的小版本有过回归，
-而且这个适配器不是公开接口，1.82 时在 `…/experimental_pass_through/adapters`，之后搬过家。网关里所有对 `litellm` 的导入都在
-`anthropic.py` 的 `_load()`，适配器的位置是 `_ADAPTER_MODULE` 一个常量，再搬家时只改这一处。升级步骤：改 `pyproject.toml` 的版本、
+而且这个适配器不是公开接口，1.82 时在 `…/experimental_pass_through/adapters`，之后搬过家。网关里对 `litellm` 的导入各在所属模块的
+`_load()`（`anthropic.py` 的适配器、`responses_bridge.py` 的 Responses 转换、`web_search.py` 的搜索接口），两处非公开模块的位置各是一个常量
+（`_ADAPTER_MODULE`、`_TRANSFORM_MODULE`），再搬家时只改那一处。升级步骤：改 `pyproject.toml` 的版本、
 `uv lock`、跑 `tests/unit/test_model_gateway_*.py` 和 `tests/unit/test_llm_*.py`，再对一个真实上游跑两个手动脚本：
 `tests/manual/litellm_live.py`（`core/llm` 的驱动经真实的 LiteLLM：对话、流式、工具、思考、图片；单测把 `litellm.acompletion` 换成了桩，
 证明不了发出去的请求没变）和带 `MODEL_GATEWAY_LIVE_MESSAGES=1` 的 `tests/manual/model_gateway_live.py`（本节的转换路径）。
-`test_model_gateway_messages.py` 钉住了转换结果的形状，适配器行为变了会在那里失败。
+`test_model_gateway_messages.py` 钉住了转换结果的形状，适配器行为变了会在那里失败；桥用的 Responses 转换由
+`test_model_gateway_responses_bridge.py` 和客户端语料的回放同样钉住。
 升级到 1.111.1 时两个脚本都对通义千问跑过（2026-12-02，`qwen-flash` 与 `qwen3.5-plus`，均为 `result: OK`）；其余厂商的驱动没有对真实上游验证。
 
 2026-11-26 对照 Anthropic 官方文档、Claude Code 的网关兼容要求、LiteLLM 主干、new-api 和 Bifrost 复查了一遍，按它们的做法改了这些：
@@ -566,6 +682,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   读取请求不带调用方的任何信息。地址由 `codex_release_files_url` 配置（`{version}`、`{file}` 会被替换），可以指向内部镜像或本机目录，留空关闭。
   读不到时（没有外网、开发版没有标签）`/codex/v1/models` 返回 404，Codex 回到兜底值，照常工作；失败的版本一小时内不再读，
   每分钟最多为 6 个新版本发起读取。目录不超过 1 MB（旧版本的 Codex 会悄悄丢弃更大的目录），模型太多时只列前面的。
+  目录列的是 OpenAI 协议的对话模型：它们在 `/codex/v1/responses` 上都答得了（透传或走桥）；Anthropic 协议的模型答不了，不列。
 - **一条命令安装**（`api/model_gateway/installers/`）。数据面给两个客户端各提供 sh 和 PowerShell 两个脚本：`GET /claude-code/install.sh`、`/claude-code/install.ps1`、`/codex/install.sh`、`/codex/install.ps1`。
   脚本里没有任何密钥，取脚本不需要认证；Key 通过环境变量交给脚本，不进网址（网址会留在访问日志里）：
 
@@ -602,6 +719,8 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   - `toolong`（上游在第一个工具结果之后以「输入过长」拒绝）：Claude Code 自己发摘要请求、带着摘要重新开始并答完；
     DashScope、OpenAI、Moonshot、Gemini 四种措辞它都认得，所以 Messages 入口上的拒绝保持上游原话，不改写。
     Codex 收到 `context_length_exceeded` 后不压缩，告诉用户上下文已满、请开新会话。
+  2026-12-04 用 Codex 0.172.0 跑了 `bridge` 变体（脚本上游里没有 Responses 接口的模型，经桥应答）：11 个场景的结果见上面
+  「Responses 到 chat completion 的桥」小节末尾。
 - 这些运行里观察到、与网关无关的客户端行为：Claude Code 把上游的两种「输入过长」措辞都识别成提示过长；流中断后它改用非流式重试一次；
   上游把带工具调用的一轮写成 `stop` 时它照样执行工具；Codex 对不认识的错误码一律重连，最多 5 次。
 
@@ -654,7 +773,7 @@ Tavily、Brave、Exa、Serper、Perplexity、Firecrawl、Linkup 需要 API Key�
 `qwen3.5-flash` 搜索，回答的是只有搜索结果里才有的代号并附了来源，调用详情里记着网关代搜 1 次。没有配置搜索服务时，
 同一个问题两次得到的都是「搜索不可用，无法回答」，没有编造。
 
-Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上游自己支持就能用（OpenAI、通义），不支持就没有，见第 11 节。
+Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上游自己支持就能用（OpenAI、通义的 qwen3.5 系列），不支持或走桥时就没有，见第 11 节。
 
 ### 为什么透传而不是经过模型驱动
 
@@ -801,6 +920,7 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 | Key 已停用或撤销；Key 已过期 | 401 | `api_key_disabled`；`api_key_expired`（仅在秘密校验通过后才区分原因） |
 | 请求体不是 JSON 对象；缺少 `model` | 400 | `invalid_json`；`missing_model` |
 | 模型的能力与端点不符 | 400 | `model_endpoint_mismatch` |
+| Responses 请求转不成 chat completion（没有 `input` 等）；引用了存储的状态而模型走桥 | 400 | `invalid_responses_request`；`stored_responses_unavailable`（第 4 节的桥） |
 | Key 无权访问该模型 | 403 | `model_not_allowed` |
 | 模型名不存在，或模型已关闭 | 404 | `model_not_found` |
 | 请求体超过上限 | 413 | `request_too_large` |
@@ -1072,12 +1192,13 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 视觉模型（**已实现**） | `image2text` 登记由 `chat` 端点服务；目录和 `/v1/models` 标出读图能力；请求体上限 32 MiB | 只登记 `image2text` 的模型可被 OpenAI SDK 带图调用、被 Anthropic SDK 用 `image` 块调用，图片原样到达上游；视觉驱动与网关的地址一致 |
 | 重排序（**已实现**） | `/v1/rerank`；按驱动收录的地址规则；DashScope 原生接口的协议转换；`meta.tokens` 用量 | 每个厂商的请求地址与驱动一致；通义的请求和响应双向转换后调用方看到的是同一形状；真实上游排序正确 |
 | Anthropic 协议上游（**已实现**） | `Anthropic` 厂商的模型在 `/v1/messages` 上原样透传；`anthropic-version` / `anthropic-beta` 转发；Messages 用量解析；缓存写入价 | 真实 Anthropic SDK 的请求原样到达上游，流式逐字节返回；调用记录里的用量把缓存部分并入输入；混合协议的部署各收到自己协议的请求 |
-| Responses（**原生透传已实现**） | `/v1/responses` 透传给提供该接口的上游；Responses 用量解析；目录的 `endpoints` | 真实 OpenAI SDK 的 `responses.create` 整段和流式调用成功且带图片的输入原样到达上游；不提供该接口的模型被拒绝且不调用上游；404 不触发冷却 |
+| Responses（**原生透传已实现**） | `/v1/responses` 透传给提供该接口的上游；Responses 用量解析；目录的 `endpoints` | 真实 OpenAI SDK 的 `responses.create` 整段和流式调用成功且带图片的输入原样到达上游；404 不触发冷却 |
+| Responses 到 chat completion 的桥（**已实现**） | 没有 Responses 接口的模型在 `/v1/responses` 上由 chat completion 应答；请求转换（LiteLLM）与清理；响应对象和事件流；按模型判断哪些走透传；同名部署里透传优先 | 真实的 Codex 0.172.0 经网关用一个只有 chat completions 的模型完成文本、工具往返、并行工具调用、思考、上下文将满时的本地压缩；规范的验收套件对桥的 HTTP 测试除压缩一项外全部通过；真实 OpenAI SDK 读得懂桥的整段和流式应答 |
 | Open Responses 验收（**已实现**） | 响应对象按规范补齐缺的字段；`/v1/responses/compact` 透传；对规范的验收套件运行的脚本；对话过长的两个真实客户端场景 | 套件的 HTTP 测试在通义 `qwen-plus` 上 10 项过 9 项，不过的一项是上游没有压缩接口；什么都不缺的应答仍逐字节返回；真实的 Claude Code 在上游以输入过长拒绝后压缩并答完，真实的 Codex 在上下文将满时本地压缩 |
 | 上游执行的联网搜索（**已实现**） | Responses 请求里的 `web_search` 托管工具原样转发；上游不认它时去掉重发并记住；上游执行的搜索次数记进调用记录 | 真实的 Codex 经网关接通义 `qwen3.5-flash` 搜索并作答，调用记录记到搜索次数；上游在流的开头拒绝这个工具时调用方只看到重发后的应答 |
 | 花费预算（**已实现**） | 配额带单位：token 数或花费（美元）；花费按调用的费用计数，Redis 和进程内两套计数器都认；迁移把已有的配额改成带单位的形状 | 花费预算在越线的那次调用之后拒绝，错误信息写明金额；没有定价的模型不计入；重启后的进程从按日汇总（自然周期）和调用记录（5 小时窗口）读回同一个已花金额；迁移可重复执行、可回退 |
 | 配额窗口与联网搜索（**已实现**） | 一把 Key 每个窗口一项 token 配额，含从第一次调用起算的 5 小时窗口；给 Codex 的用量响应头和 `usage_limit_reached`；Messages 请求里的 `web_search` 服务端工具由网关执行；搜索服务的设置与试搜 | 5 小时窗口的起点两个进程一致、重启后仍在；配额拒绝时 Codex 显示重置时刻、Claude Code 显示原话；真实 Claude Code 的 WebSearch 拿到网关给的链接；Anthropic 的 SDK 把网关拼出的消息当作 Anthropic 的来读 |
-| P3 按需 | 其余非 OpenAI 协议厂商；Responses 到 chat completion 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
+| P3 按需 | 其余非 OpenAI 协议厂商；Messages 到 Responses 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
 
@@ -1123,20 +1244,26 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
   转换路径（Messages 转 chat completions）会丢掉 `cache_control`，对认这个标记的 OpenAI 协议上游（通义的 chat completions 实测认）就没有缓存；
   Responses 的 `previous_response_id` 指向的应答只存在于生成它的那个账号上，现在的粘性不按应答 ID 找部署；
   转给 OpenAI 的请求没有替调用方补 `prompt_cache_key`。
-- Responses 到 chat completion 的桥没有做，Codex 只能用提供 Responses 的上游。
+- Responses 到 chat completion 的桥已做（2026-12-04，第 4 节），任何 OpenAI 协议的对话模型都能给 Codex 用。还开着的：
+  桥没有对真实上游跑过（通义的 `qwen-plus`、`qwen-flash`、`qwen-max` 现在都走它），只有脚本上游、真实的 Codex 和规范的验收套件；
+  走桥时没有联网搜索，也没有压缩接口；思考只发 `reasoning_effort`，通义的 `enable_thinking` 不发；对话中途的 system 消息原位发出，只收开头一条的服务会拒绝；
+  Codex 的自由格式工具（`apply_patch`）走桥时包成函数，只有单元测试，没有用认识这个工具的 GPT 模型实测；
+  Anthropic 协议的模型在这个端点上仍然不可用。
 - 转换路径上通义的思考开关是 `enable_thinking`，适配器发的是 `reasoning_effort`；通义走了自己的 Messages 接口后只影响登记了私有代理地址的情况。
 - Codex 的目录依赖数据面能读到 `openai/codex` 的发布文件；访问不了 GitHub 的部署要给 `codex_release_files_url` 配镜像或本机目录。
 - Open Responses 的验收已跑（第 4 节 Responses 末尾），还开着的三处：上游没有 `/responses/compact` 时网关不代为压缩（两个客户端都不用这个接口）；
-  没有 Responses 的 WebSocket 传输；流式思考文本的事件名随上游（OpenAI 的叫法），与规范不同。
+  没有 Responses 的 WebSocket 传输；透传时流式思考文本的事件名随上游（OpenAI 的叫法），与规范不同（桥发的是规范里有的 summary 事件）。
 - 第一次 `/v1/messages` 转换要等 LiteLLM 导入；`messages_api_warm_up` 关着时，这次导入发生在请求路径上。
 
 **配额窗口与联网搜索还开着的（2026-12-03 记录）。** 已做的见第 4 节「联网搜索」和第 7 节。
 
 - Responses 协议（Codex）的 `web_search` 托管工具不由网关执行：上游有这个工具时由上游搜索（通义 qwen3.5 系列实测可用，第 4 节 Responses），
-  上游不认它时网关去掉它重发，Codex 就没有搜索。要让网关接手，得在 Responses 的事件流上做同样的循环。
-- 网关按厂商认定哪些模型有 Responses 接口，实际上是按模型的：通义只有 qwen3.5 系列完整可用（第 4 节 Responses），
-  其余模型仍然出现在 Codex 的模型目录里，选了才知道不行。可以做的：从上游的拒绝里学会某个模型没有这个接口并在目录里去掉它，
-  或者做 Responses 到 chat completion 的桥，让任何对话模型都能给 Codex 用。
+  上游不认它时网关去掉它重发，走桥时根本不提供它，Codex 就没有搜索。要让网关接手，得在 Responses 的事件流上做同样的循环；
+  桥已经在生成这条事件流，接手的位置就在那里。
+- 哪些模型有 Responses 接口现在按模型判断（第 4 节 Responses），没有的走桥，Codex 的模型目录里不再有选了才知道不行的模型。
+  名单是写在转发规则里的，依据是 2026-12-03 对通义的实测：通义给别的模型开放这个接口之后，它们仍然走桥，直到重新实测并改名单；
+  自部署服务靠 404 / 405 学到，结论只在进程内，重启后每个部署再试一次；上游用别的方式表示「这个模型没有这个接口」（例如 400 加一句话）时学不到，原样返回。
+  管理目录没有标出一个模型在这个端点上走的是透传还是桥。
 - 搜索服务只有 LiteLLM 搜索接口里的那几个，没有国内的（博查、智谱的搜索 API 等），也没有不需要 Key 的托管服务；
   LiteLLM 的 SearXNG 这条路用本机的替身服务实际走过（第 4 节），其余七个托管服务没有实际调用过（手头没有它们的 Key），
   `web_search.search` 到 LiteLLM 的参数和失败映射由单元测试覆盖。上线前用「试搜」对选定的服务验证一次。
@@ -1146,7 +1273,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - Claude Code 经网关接入时没有常驻的用量显示（第 7 节）；没有给它的状态栏脚本。
 - 自然周之外没有「从第一次调用起 7 天」的窗口；配额不按请求数计（按花费的已做，见第 7 节）。
 
-**待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；这同时也是「Responses 到 chat completion」那座桥的反方向。
+**待做：Messages 到 Responses 的转换（2026-12-01 记录）。** `/v1/messages` 的请求现在一律转成 chat completion。OpenAI 的新模型把一部分能力只放在 Responses API 上（例如 `gpt-6.1-terra` 在 chat completions 上不允许函数工具与推理同时使用），目前的处理是带工具时关闭推理（第 4 节）。对提供 Responses 的上游，应当把 Messages 请求转成 Responses 请求，流式事件逐类对应；反方向的「Responses 到 chat completion」已经做了（第 4 节），事件的对应关系可以照它反过来写。
 
 **待做：预算告警（2026-11-25 记录，有需求时再做）。** 按花费（美元）的预算已经有了（2026-12-03，第 7 节），和 token 配额一样用完即拒绝；
 管理页面上配额条超过 80% 变成警告色，没有任何主动通知。还要补的内容和可以照搬的设计：
@@ -1196,7 +1323,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
 | 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
 | 上游说 Anthropic 协议时原样透传，凭据放 `x-api-key`，版本缺省 `2023-06-01`，转发 `anthropic-beta` | new-api `relay/channel/claude/adaptor.go`、Bifrost `integrations/anthropic.go`、LiteLLM 主干 `messages/native/handler.py`（2026-11-26 记录时核对，2026-12-01 实现时未重新核对）；[Anthropic Messages 流式事件](https://platform.claude.com/docs/en/api/messages-streaming)（凭已有了解，由真实 SDK 的集成测试印证） |
-| Responses 只透传给原生提供它的上游 | [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses)（凭已有了解，事件和用量字段由真实 OpenAI SDK 的集成测试和对 DashScope 的真实调用印证）；LiteLLM 对不支持的上游另有 Responses→chat 的转换，本网关未采用（见第 4 节） |
+| Responses 透传给原生提供它的上游，其余上游走 chat completion 的桥；请求方向用现成的转换，应答和流式自己生成 | [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses)（凭已有了解，事件和用量字段由真实 OpenAI SDK 的集成测试和对 DashScope 的真实调用印证）；[Open Responses 规范](https://www.openresponses.org) 的事件 schema 和验收套件（提交 `dce9ddb`，2026-12-04 对桥运行）；LiteLLM 的 `litellm/responses/litellm_completion_transformation`（随依赖安装的 1.111.1，2026-12-04 逐项试过，取舍见第 4 节） |
 | 限流响应头和 `x-request-id` | [OpenAI 限流说明](https://developers.openai.com/api/docs/guides/rate-limits) |
 
 更细的第三方源码对照不在仓库文档里维护，分层规则见
