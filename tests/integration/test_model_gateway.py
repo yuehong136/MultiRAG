@@ -1139,11 +1139,12 @@ def test_an_anthropic_protocol_model_is_relayed_natively_on_messages(owned_engin
     ]
 
 
-def test_responses_requests_are_relayed_to_services_that_offer_the_api(owned_engine: Engine) -> None:
+def test_responses_requests_are_relayed_to_models_whose_service_has_the_api_and_bridged_to_the_others(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:
         db.add(tenant(owner))
-        serving_id = register_model(db, owner, "Tongyi-Qianwen", "qwen-served", "chat", "", "dashscope-secret")
+        # DashScope has the Responses API for its qwen3.5 family; DeepSeek's service is not known to have one.
+        serving_id = register_model(db, owner, "Tongyi-Qianwen", "qwen3.5-flash", "chat", "", "dashscope-secret")
         plain_id = register_model(db, owner, "DeepSeek", "deepseek-plain", "chat", "", "deepseek-secret")
         db.commit()
     upstream = _Upstream()
@@ -1152,36 +1153,45 @@ def test_responses_requests_are_relayed_to_services_that_offer_the_api(owned_eng
 
     with management(owned_engine, owner) as admin:
         models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
-        assert models[serving_id]["endpoints"] == ["chat.completions", "messages", "responses"]
-        assert models[plain_id]["endpoints"] == ["chat.completions", "messages"]
+        assert models[serving_id]["endpoints"] == models[plain_id]["endpoints"] == ["chat.completions", "messages", "responses"]
         key = admin.post(f"{_PREFIX}/keys", json={"name": "agents", "allowed_model_ids": [serving_id, plain_id]}).json()["data"]["key"]
 
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
         client = sdk(gateway, key)
-        answer = client.responses.create(model="qwen-served", instructions="be brief", input=question, user="job-9")  # type: ignore[arg-type]
+        answer = client.responses.create(model="qwen3.5-flash", instructions="be brief", input=question, user="job-9")  # type: ignore[arg-type]
         assert (answer.output_text, answer.usage.total_tokens if answer.usage else None) == ("hi", 11)
         assert upstream.requests[-1] == {
             "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/responses",
             "authorization": "Bearer dashscope-secret",
-            "body": {"model": "qwen-served", "instructions": "be brief", "input": question, "user": "job-9"},
+            "body": {"model": "qwen3.5-flash", "instructions": "be brief", "input": question, "user": "job-9"},
         }
 
-        events = list(client.responses.create(model="qwen-served", input="hello", stream=True))
+        events = list(client.responses.create(model="qwen3.5-flash", input="hello", stream=True))
         assert [event.type for event in events] == ["response.created", "response.output_text.delta", "response.completed"]
         assert events[-1].response.usage.input_tokens_details.cached_tokens == 4  # type: ignore[union-attr]
         assert "stream_options" not in upstream.requests[-1]["body"]
 
-        forwarded = len(upstream.requests)
-        with pytest.raises(openai.BadRequestError) as mismatch:
-            client.responses.create(model="deepseek-plain", input="hello")
-        assert mismatch.value.code == "model_endpoint_mismatch"
-        assert len(upstream.requests) == forwarded
+        # The other model is asked over chat completions, and the real SDK reads what the gateway makes of its answer.
+        bridged = client.responses.create(model="deepseek-plain", instructions="be brief", input="hello")
+        assert (bridged.output_text, bridged.status, bridged.model, bridged.usage.total_tokens if bridged.usage else None) == ("hi", "completed", "deepseek-plain", 5)
+        assert upstream.requests[-1] == {
+            "url": "https://api.deepseek.com/v1/chat/completions",
+            "authorization": "Bearer deepseek-secret",
+            "body": {"model": "deepseek-plain", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}]},
+        }
+
+        events = list(client.responses.create(model="deepseek-plain", input="hello", stream=True))
+        kinds = [event.type for event in events]
+        assert (kinds[0], kinds[-1]) == ("response.created", "response.completed") and "response.output_text.delta" in kinds
+        assert (events[-1].response.output_text, events[-1].response.usage.total_tokens) == ("hi", 5)  # type: ignore[union-attr]
+        assert upstream.requests[-1]["body"]["stream_options"] == {"include_usage": True}
 
     rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
     assert [(row.endpoint, row.stream, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.cache_read_input_tokens, row.end_user) for row in rows] == [
         ("responses", False, 200, 9, 2, 11, 4, "job-9"),
         ("responses", True, 200, 9, 2, 11, 4, None),
-        ("responses", False, 400, None, None, None, None, None),
+        ("responses", False, 200, 3, 2, 5, None, None),
+        ("responses", True, 200, 3, 2, 5, None, None),
     ]
 
 

@@ -7,8 +7,10 @@ configuration directory and a scratch workspace of its own.
 
     PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_clients.py --out <directory>
 
-``--client claude-code|codex`` and ``--scenario <name>`` narrow the run (both
-repeatable). ``--corpus`` also writes shape-only copies of the requests (no
+``--client claude-code|codex``, ``--variant <name>`` and ``--scenario <name>``
+narrow the run (all repeatable). Codex's ``bridge`` variant calls a model the
+scripted service has no Responses API for, so the gateway asks it over chat
+completions. ``--corpus`` also writes shape-only copies of the requests (no
 prompt text, no paths, no credentials) to ``tests/fixtures/model_gateway/clients``
 for ``tests/unit/test_model_gateway_client_corpus.py``. The full captures in
 ``--out`` hold the clients' own prompts and this machine's paths; keep them out
@@ -47,6 +49,7 @@ import httpx
 from api.model_gateway.store import PublicModel
 from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
 from tests.support.model_gateway_clients import (
+    CHAT_ONLY_MODEL,
     ClientRun,
     Exchange,
     Recorder,
@@ -118,16 +121,26 @@ CLAUDE_VARIANTS: dict[str, dict[str, str]] = {
     # The gateway's own base URL for Claude Code: the picker's list, and a model named as that list spells it.
     "surface": {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "ANTHROPIC_MODEL": "claude-code/qwen-plus"},
 }
-# "surface" also names Codex's run against its own base URL.
-_VARIANT_SCENARIOS = {"default": ("text", "read"), "discovery": ("text",), "surface": ("text", "read", "full", "search")}
-# The other scenarios are quirks of chat-completions upstreams; Codex speaks Responses to a Responses upstream.
+# "surface" also names Codex's run against its own base URL. "bridge" is Codex alone: a model whose service has no
+# Responses API, which the gateway asks over chat completions (``responses_bridge``). Codex needs the gateway's
+# catalog there too, for the model's context window.
+_VARIANT_SCENARIOS = {
+    "default": ("text", "read"),
+    "discovery": ("text",),
+    "surface": ("text", "read", "full", "search"),
+    "bridge": ("text", "read", "think", "parallel", "parallel-noindex", "stop-reason", "full", "toolong", "overflow", "overflow-range", "cut"),
+}
+# The other scenarios are quirks of chat-completions upstreams; Codex speaks Responses to a Responses upstream, and
+# meets those quirks only through the bridge.
 _CODEX_SCENARIOS = ("text", "read", "think", "parallel", "full", "toolong", "overflow", "overflow-range", "cut")
+_BRIDGE_ONLY_SCENARIOS = ("parallel-noindex", "stop-reason")
 # Codex reads files through its shell tool, and its exec policy may refuse the command on this host.
 # The round trip is what is under test: the script's second answer shows the tool output came back.
 _CODEX_EXPECTED = ("The token",)
 LISTED = (
     PublicModel("qwen-plus", 1700000000, vision=True, provider="Tongyi-Qianwen", context_window=131072, max_output_tokens=16384, reasoning=True),
     PublicModel("qwen-flash", 1700000000, provider="Tongyi-Qianwen", context_window=1000000, max_output_tokens=32768),
+    PublicModel(CHAT_ONLY_MODEL, 1700000000, provider="DeepSeek", context_window=131072, max_output_tokens=8192, reasoning=True),
     PublicModel("text-embedding-v4", 1700000000, endpoints=("embedding",), provider="Tongyi-Qianwen"),
 )
 
@@ -234,6 +247,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=None, help="where the full captures and the report go (default: a new temporary directory)")
     parser.add_argument("--client", action="append", choices=("claude-code", "codex"), help="default: both")
+    parser.add_argument("--variant", action="append", choices=sorted({*CLAUDE_VARIANTS, "bridge"}), help="default: all")
     parser.add_argument("--scenario", action="append", choices=sorted({name for name, _prompt, _expected in SCENARIOS + LIVE_SCENARIOS}), help="default: all")
     parser.add_argument("--corpus", action="store_true", help="also write shape-only requests to the test fixtures")
     parser.add_argument("--live", action="store_true", help="use the real model service named by MODEL_GATEWAY_LIVE_* instead of the scripted upstream")
@@ -270,16 +284,19 @@ def main() -> int:
     report: list[dict[str, Any]] = []
     with serve(app, recorder) as origin:
         for client in clients:
-            variants = claude_variants if client == "claude-code" else {"named": {}, "surface": {}}
+            # Against a real service the model's own name decides whether the bridge is taken, so there is no variant for it.
+            variants = claude_variants if client == "claude-code" else {"named": {}, "surface": {}} if arguments.live else {"named": {}, "surface": {}, "bridge": {}}
             for variant, settings in variants.items():
+                if arguments.variant and variant not in arguments.variant:
+                    continue
                 for scenario, prompt, expected in scenarios:
                     if scenario not in wanted or scenario not in _VARIANT_SCENARIOS.get(variant, tuple(wanted)):
                         continue
                     if client == "codex" and not arguments.live:
-                        if scenario not in _CODEX_SCENARIOS:
+                        if scenario not in _CODEX_SCENARIOS and not (variant == "bridge" and scenario in _BRIDGE_ONLY_SCENARIOS):
                             continue
                         # Refused for length, Codex 0.172 does not shorten the conversation: it tells its user the context is full.
-                        expected = _CODEX_EXPECTED if scenario in ("read", "think", "parallel") else () if scenario == "toolong" else expected
+                        expected = _CODEX_EXPECTED if scenario in ("read", "think", "parallel", *_BRIDGE_ONLY_SCENARIOS) else () if scenario == "toolong" else expected
                     service_search = client == "codex" and arguments.live and scenario == "search"
                     if service_search:
                         prompt, expected = CODEX_LIVE_SEARCH, ()
@@ -288,7 +305,8 @@ def main() -> int:
                     if client == "claude-code":
                         run = run_claude_code(origin + ("/claude-code" if variant == "surface" else ""), home, workspace, prompt, model=None, extra=settings)
                     else:
-                        run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else "qwen-plus", own_base_url=variant == "surface")
+                        scripted_model = CHAT_ONLY_MODEL if variant == "bridge" else "qwen-plus"
+                        run = run_codex(origin, home, workspace, prompt, model=live_model if arguments.live else scripted_model, own_base_url=variant in ("surface", "bridge"))
                     summary = _summary(client, variant, scenario, expected, run, recorder, home)
                     if service_search:
                         summary["as_scripted"] = summary["web_searches"] > 0

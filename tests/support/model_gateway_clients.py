@@ -239,9 +239,13 @@ class RecordingTransport(httpx.AsyncBaseTransport):
             await self._proxied.aclose()
 
 
+# The one model the scripted service has no Responses API for. A Responses caller reaches it through the gateway's bridge.
+CHAT_ONLY_MODEL = "chat-only"
+
+
 def scripted_target(name: str, model_type: str) -> UpstreamTarget:
-    """An OpenAI-protocol service that also offers the Responses API, as a self-hosted engine does."""
-    return UpstreamTarget("a" * 32, "VLLM", "scripted-upstream", UPSTREAM_ROOT, "upstream-key", responses=True)
+    """An OpenAI-protocol service that also offers the Responses API, as a self-hosted engine does, for every model but one."""
+    return UpstreamTarget("a" * 32, "VLLM", "scripted-upstream", UPSTREAM_ROOT, "upstream-key", responses=name != CHAT_ONLY_MODEL)
 
 
 def _texts(content: Any) -> list[str]:
@@ -305,10 +309,13 @@ class ScriptedUpstream:
     tool call that reads one of them for the client under test.
     """
 
-    def __init__(self, recorder: Recorder, workspace: Path, *, output_limit: int | None = None) -> None:
+    def __init__(self, recorder: Recorder, workspace: Path, *, output_limit: int | None = None, eager_tools: bool = False) -> None:
         self._recorder, self._workspace = recorder, workspace
         # The largest ``max_tokens`` the model takes; a larger one is refused the way DashScope words it.
         self._output_limit = output_limit
+        # Asked without a scenario, the model calls the first function it was given, as a real one does when the
+        # question is what the function is for. A suite that asks plain questions needs that to see a tool call.
+        self._eager_tools = eager_tools
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == CODEX_RELEASE_HOST:
@@ -405,6 +412,10 @@ class ScriptedUpstream:
             return _Turn(status=400, error={"message": OVERFLOW_RANGE_MESSAGE, "type": "invalid_request_error", "param": None, "code": "invalid_parameter_error"})
         if scenario == "cut":
             return _Turn(text="partial answer that never", cut=True)
+        if self._eager_tools and tools and not results:
+            name, schema = next(iter(tools.items()))
+            required = schema.get("required") if isinstance(schema, dict) else None
+            return _Turn(calls=(_Call(name, dict.fromkeys(required if isinstance(required, list) else [], "example")),))
         return _Turn(text="ok")
 
     def _read_call(self, name: str, tools: dict[str, dict[str, Any]], responses_api: bool) -> _Call | None:

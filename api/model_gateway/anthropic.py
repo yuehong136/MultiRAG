@@ -206,20 +206,28 @@ def _finish(body: dict[str, Any]) -> dict[str, Any]:
         if isinstance(message.get("content"), list):
             message["content"] = [_pdf_part(part) for part in message["content"]]
     if isinstance(body.get("messages"), list):
-        body["messages"] = _attachments_after_tool_results(body["messages"])
-    user = body.get("user")
-    if isinstance(user, str) and (len(user) > _MAX_USER_LENGTH or user.lstrip().startswith(("{", "["))):
-        # Claude Code's ``metadata.user_id`` is a JSON text with the device and session ids. The upstream gets a
-        # stand-in that still tells its callers apart and identifies nobody; the request log keeps the original.
-        body["user"] = "u_" + hashlib.sha256(user.encode("utf-8")).hexdigest()[:30]
+        body["messages"] = attachments_after_tool_results(body["messages"])
+    if isinstance(body.get("user"), str):
+        body["user"] = upstream_user(body["user"])
     return body
+
+
+def upstream_user(user: str) -> str:
+    """Who a call is made for, as an OpenAI-protocol service is told.
+
+    Claude Code's ``metadata.user_id`` is a JSON text with the device and session ids. The upstream gets a
+    stand-in that still tells its callers apart and identifies nobody; the request log keeps the original.
+    """
+    if len(user) > _MAX_USER_LENGTH or user.lstrip().startswith(("{", "[")):
+        return "u_" + hashlib.sha256(user.encode("utf-8")).hexdigest()[:30]
+    return user
 
 
 def _is_attachment(part: Any) -> bool:
     return isinstance(part, dict) and part.get("type") in ("image_url", "file")
 
 
-def _attachments_after_tool_results(messages: list[Any]) -> list[Any]:
+def attachments_after_tool_results(messages: list[Any]) -> list[Any]:
     """Images and files a tool returned, moved into a user message after the tool results.
 
     Chat completions takes them in user messages only. Left in the tool

@@ -63,6 +63,19 @@ def _dashscope_messages_root(compatible_root: str) -> str:
     return urlunsplit(parsed._replace(path="/apps/anthropic", query="", fragment=""))
 
 
+def _dashscope_serves_responses(model_name: str) -> bool:
+    """Whether DashScope's Responses API serves a model in full.
+
+    The API is there for the whole service and answers for few of its models. Replayed with Codex's own
+    requests on 2026-12-03: the qwen3.5 family passed all three kinds (with the web search tool, without it,
+    and a follow-up that carries a tool result). ``qwen-plus`` and ``qwen-flash`` answered the first request
+    and refused the follow-up in DashScope's own agent layer; ``qwen-max`` and the models DashScope resells
+    were not served at all. Chat completions DashScope has for every model, so every other model is asked
+    there (see ``responses_bridge``), a model newer than this list included until it has been measured.
+    """
+    return model_name.lower().startswith("qwen3.5-")
+
+
 def _anthropic_root(configured: str) -> str:
     """The root the Anthropic driver hands to its client, which adds ``/v1/messages`` itself.
 
@@ -141,9 +154,12 @@ class _AddressRule:
     rerank: _RerankRule | None = None
     # What the provider speaks for chat; empty for the OpenAI protocol.
     dialect: str = ""
-    # The provider's service offers OpenAI's Responses API next to chat completions.
-    # Self-hosted servers differ, so theirs is tried and the server's own answer relayed.
-    responses: bool = False
+    # The provider's service offers OpenAI's Responses API next to chat completions: for all of its models, or
+    # for those this says. A service is not one thing here, so the answer is by model wherever one was measured
+    # to differ. Self-hosted servers differ too; theirs is tried, and one without the API is asked over chat
+    # completions from then on. A model without the API is served on ``/v1/responses`` all the same, through
+    # ``responses_bridge``.
+    responses: bool | Callable[[str], bool] = False
     # The provider's service also takes Anthropic Messages requests for its chat models: this maps the
     # resolved root to the one that carries ``/v1/messages``. A caller that speaks Messages is then served
     # there, without translation. Set only for providers checked against their live service.
@@ -152,6 +168,10 @@ class _AddressRule:
     @property
     def capabilities(self) -> frozenset[str]:
         return self.model_types | {"rerank"} if self.rerank is not None else self.model_types
+
+    def serves_responses(self, model_name: str) -> bool:
+        """Whether the service has the Responses API for this model."""
+        return self.responses(model_name) if callable(self.responses) else self.responses
 
 
 def _hosted(default_base_url: str, *, embedding: bool = False, vision: bool = False, rerank: _RerankRule | None = None) -> _AddressRule:
@@ -172,9 +192,11 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "LM-Studio": _AddressRule(responses=True),
     # The driver uses the configured base URL verbatim and has a default.
     "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True),
-    # DashScope serves the Responses API on its compatible root and the Messages API under ``/apps/anthropic``
-    # of the same host (both checked against the live service).
-    "Tongyi-Qianwen": _AddressRule(root=_dashscope_compatible_root, responses=True, messages=_dashscope_messages_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)),
+    # DashScope serves the Responses API on its compatible root, for some of its models, and the Messages API
+    # under ``/apps/anthropic`` of the same host (both checked against the live service).
+    "Tongyi-Qianwen": _AddressRule(
+        root=_dashscope_compatible_root, responses=_dashscope_serves_responses, messages=_dashscope_messages_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)
+    ),
     # The Messages API, relayed as it is and only on ``/v1/messages``. The vision
     # driver sends image blocks to the same API.
     "Anthropic": _AddressRule(root=_anthropic_root, model_types=frozenset({"chat", "image2text"}), dialect=ANTHROPIC),
@@ -239,7 +261,8 @@ def chat_endpoints(factory: str) -> tuple[str, ...]:
         return ()
     if rule.dialect == ANTHROPIC:
         return ("messages",)
-    return ("chat.completions", "messages", "responses") if rule.responses else ("chat.completions", "messages")
+    # On ``responses`` a model is relayed where its service has the API and asked over chat completions where not.
+    return ("chat.completions", "messages", "responses")
 
 
 def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
@@ -272,7 +295,7 @@ class UpstreamTarget:
     endpoint: str | None = None
     # The protocol the upstream speaks on that endpoint when the gateway has to translate; empty otherwise.
     dialect: str = ""
-    # The service also takes OpenAI Responses requests, at ``responses`` under the same root.
+    # The service also takes OpenAI Responses requests for this model, at ``responses`` under the same root.
     responses: bool = False
     # The service also takes Anthropic Messages requests, at ``/v1/messages`` under this root; empty when it does not.
     messages_root: str = ""
@@ -334,7 +357,9 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
     if not base_url:
         raise ModelUnavailable("missing_base_url")
     messages_root = rule.messages(base_url) if rule.messages is not None and model_type in (None, "chat", VISION) else ""
-    return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.responses, messages_root=messages_root)
+    return UpstreamTarget(
+        model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.serves_responses(model_name), messages_root=messages_root
+    )
 
 
 async def resolve_upstream(db: AsyncSession, tenant_id: str, model_id: str, endpoint: str) -> UpstreamTarget:

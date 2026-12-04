@@ -91,17 +91,18 @@ def _config(factory: str, base_url: str = "") -> dict[str, str]:
 
 def test_the_responses_url_is_next_to_chat_completions_on_the_same_root():
     openai = upstream_from_config(_config("OpenAI"), MODEL_ID, "chat")
-    tongyi = upstream_from_config(_config("Tongyi-Qianwen"), MODEL_ID, "chat")
+    tongyi = upstream_from_config({**_config("Tongyi-Qianwen"), "llm_name": "qwen3.5-flash"}, MODEL_ID, "chat")
     self_hosted = upstream_from_config(_config("VLLM", "http://models.internal:8000"), MODEL_ID, "chat")
     hosted = upstream_from_config(_config("DeepSeek"), MODEL_ID, "chat")
 
     assert (openai.responses, openai.endpoint_url("responses")) == (True, "https://api.openai.com/v1/responses")
     assert (tongyi.responses, tongyi.endpoint_url("responses")) == (True, "https://dashscope.aliyuncs.com/compatible-mode/v1/responses")
     assert (self_hosted.responses, self_hosted.endpoint_url("responses")) == (True, "http://models.internal:8000/v1/responses")
-    # A hosted provider is enabled once its service is known to offer the API.
+    # A hosted provider is relayed to once its service is known to offer the API; until then its models are
+    # served on the endpoint through the bridge (see test_model_gateway_responses_bridge.py).
     assert hosted.responses is False
-    assert chat_endpoints("OpenAI") == ("chat.completions", "messages", "responses")
-    assert (chat_endpoints("DeepSeek"), chat_endpoints("Anthropic"), chat_endpoints("Gemini")) == (("chat.completions", "messages"), ("messages",), ())
+    assert chat_endpoints("OpenAI") == chat_endpoints("DeepSeek") == ("chat.completions", "messages", "responses")
+    assert (chat_endpoints("Anthropic"), chat_endpoints("Gemini")) == (("messages",), ())
     with pytest.raises(ModelUnavailable):
         upstream_from_config(_config("OpenAI"), MODEL_ID, "responses")
 
@@ -136,26 +137,25 @@ def test_a_responses_stream_passes_through_and_ends_on_its_final_event():
     assert entry.first_token_ms is not None
 
 
-def test_models_whose_service_has_no_responses_api_are_refused_without_a_call():
+def test_models_that_are_not_openai_protocol_chat_models_are_refused_without_a_call():
     gateway = Gateway(_completion)
     _serving(gateway, name="claude-default", model_id="8" * 32, dialect=ANTHROPIC, responses=False)
 
-    plain = gateway.call("POST", RESPONSES, headers=AUTH, json={"model": "chat-default", "input": "hi"})
     claude = gateway.call("POST", RESPONSES, headers=AUTH, json={"model": "claude-default", "input": "hi"})
     embedding = gateway.call("POST", RESPONSES, headers=AUTH, json={"model": "embed-default", "input": "hi"})
 
-    assert [(answer.status_code, answer.json()["error"]["code"]) for answer in (plain, claude, embedding)] == [(400, "model_endpoint_mismatch")] * 3
-    assert "Responses API" in plain.json()["error"]["message"]
+    assert [(answer.status_code, answer.json()["error"]["code"]) for answer in (claude, embedding)] == [(400, "model_endpoint_mismatch")] * 2
+    assert "/v1/messages" in claude.json()["error"]["message"]
     assert gateway.upstream_requests == []
 
 
-def test_a_server_without_the_api_is_passed_over_and_not_rested():
-    """Self-hosted servers are tried; one that answers 404 does not count as a failing deployment."""
+def test_a_server_without_the_api_answers_over_chat_completions_and_is_not_rested():
+    """Self-hosted servers are tried; one that answers 404 has no Responses API, which is no fault of the deployment."""
     other_id = "7" * 32
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "old.test":
-            return httpx.Response(404, json={"detail": "Not Found"})
+            return httpx.Response(404, json={"detail": "Not Found"}) if request.url.path.endswith("/responses") else _completion(request)
         return httpx.Response(200, json=_ANSWER)
 
     gateway = Gateway(handler)
@@ -163,13 +163,16 @@ def test_a_server_without_the_api_is_passed_over_and_not_rested():
     new = ResolvedModel(other_id, "responses-default", "chat", UpstreamTarget(other_id, "VLLM", "qwen-upstream", "https://new.test/v1", "upstream-key", responses=True), order=2)
     gateway.store.models["responses-default"] = [ResolvedModel(old.model_id, old.name, "chat", old.upstream, order=1), new]
 
-    first = gateway.call("POST", RESPONSES, headers=AUTH, json=_REQUEST)
-    second = gateway.call("POST", RESPONSES, headers=AUTH, json=_REQUEST)
+    with TestClient(gateway.app) as client:
+        first = client.post(RESPONSES, headers=AUTH, json=_REQUEST)
+        second = client.post(RESPONSES, headers=AUTH, json=_REQUEST)
 
     assert (first.status_code, second.status_code) == (200, 200)
-    # Not resting: the second request tries the first-choice deployment again.
-    assert [request.url.host for request in gateway.upstream_requests] == ["old.test", "new.test", "old.test", "new.test"]
-    assert [attempt.status_code for attempt in gateway.store.records[0].attempts] == [404, 200]
+    # The first-choice deployment answers the first request itself, as a chat completion turned back into a response.
+    assert first.json()["output"][0]["content"][0]["text"] == "hi" and second.json() == _ANSWER
+    # Known to be without the API from then on, it comes after the deployment that has it; it never rested.
+    assert [(request.url.host, request.url.path) for request in gateway.upstream_requests] == [("old.test", "/v1/responses"), ("old.test", "/v1/chat/completions"), ("new.test", "/v1/responses")]
+    assert [[attempt.status_code for attempt in entry.attempts] for entry in gateway.store.records] == [[200], [200]]
 
 
 def test_an_upstream_rejection_is_relayed_and_a_lone_missing_endpoint_is_the_servers_own_answer():

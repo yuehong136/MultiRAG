@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from api.model_gateway.catalog import ANTHROPIC, dialect_of
 from api.model_gateway.store import PublicModel
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,9 @@ def catalog(models: list[PublicModel], release: Release) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     size = len('{"models":[]}')
     for model in models:
-        if "chat" not in model.endpoints:
+        # Codex speaks the Responses API. Every OpenAI-protocol chat model answers it, relayed or through the bridge;
+        # a model that speaks the Anthropic protocol does not, and would only be found out by picking it.
+        if "chat" not in model.endpoints or dialect_of(model.provider) == ANTHROPIC:
             continue
         stock = release.entries.get(model.upstream_name or model.name) if model.provider in _STOCK_PROVIDERS else None
         entry = _own_entry(model, stock, len(entries)) if stock is not None else _entry(model, release.instructions, len(entries))
