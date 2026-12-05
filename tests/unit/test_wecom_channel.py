@@ -132,7 +132,11 @@ async def test_rejected_subscription_never_becomes_ready(gateway: Gateway, error
     assert not channel.is_running and calls == 1
 
 
-async def test_stop_interrupts_subscription_before_ready(gateway: Gateway) -> None:
+async def test_stop_interrupts_subscription_before_ready(gateway: Gateway, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Canvas can load nest_asyncio after the transport is imported. Its loop
+    # then creates stdlib Python Futures in place of the native Future class.
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "create_future", lambda: asyncio.futures._PyFuture(loop=loop))
     subscribed = asyncio.Event()
     disconnected = asyncio.Event()
 

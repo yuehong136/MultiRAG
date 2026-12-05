@@ -68,7 +68,7 @@ class WeComChannel(CallbackChannel):
         trace.on_request_redirect.append(_reject_redirect)
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35, connect=5), trust_env=False, trace_configs=[trace])
         ready = self._ready = asyncio.get_running_loop().create_future()
-        self._task = asyncio.create_task(self._run_websocket(ready), name="wecom-websocket")
+        self._task = asyncio.create_task(self._run_websocket(), name="wecom-websocket")
         try:
             await asyncio.wait_for(ready, timeout=30)
         except (Exception, asyncio.CancelledError):
@@ -85,8 +85,9 @@ class WeComChannel(CallbackChannel):
         await asyncio.gather(*self._dispatches, return_exceptions=True)
         self._dispatches.clear()
 
-    async def _run_websocket(self, ready: asyncio.Future[None]) -> None:
-        assert self._session is not None
+    async def _run_websocket(self) -> None:
+        ready = self._ready
+        assert self._session is not None and ready is not None
         while True:
             try:
                 async with self._session.ws_connect(WECOM_WS_URL, heartbeat=HEARTBEAT_INTERVAL, timeout=aiohttp.ClientWSTimeout(ws_close=1)) as ws:
