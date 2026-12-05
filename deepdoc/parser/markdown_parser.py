@@ -266,6 +266,7 @@ class MarkdownElementExtractor:
                 is_block = (
                     _get_fence_marker(first)
                     or first.startswith(("|", "<", ">"))
+                    or re.match(r"^\S+\s*\|", first)
                     or re.fullmatch(r"!\[.*?\]\(.+\)", first)
                     or re.match(r"^(?:[-*+]|\d+[.)]|#{1,6})\s+", first)
                     or re.fullmatch(r"(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})", first)

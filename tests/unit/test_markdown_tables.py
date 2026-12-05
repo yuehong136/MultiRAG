@@ -62,6 +62,23 @@ def test_non_table_pipe_text_still_obeys_delimiters() -> None:
     assert MarkdownElementExtractor("A|B").extract_elements("`|`") == ["A", "B"]
 
 
+@pytest.mark.parametrize("pipe_row", ["A | B", "A|B", "| A | B"])
+def test_lone_header_keeps_pipe_row_and_its_line_range_separate(pipe_row: str) -> None:
+    source = f"## Options\n{pipe_row}\nNext paragraph"
+    extractor = MarkdownElementExtractor(source)
+    assert extractor.extract_elements("`\n`") == source.splitlines()
+    assert extractor.extract_elements("`\n`", include_meta=True) == [
+        {"content": "## Options", "start_line": 0, "end_line": 0},
+        {"content": pipe_row, "start_line": 1, "end_line": 1},
+        {"content": "Next paragraph", "start_line": 2, "end_line": 2},
+    ]
+
+
+def test_lone_header_attaches_prose_with_an_inline_pipe() -> None:
+    source = "## Options\nUse either | as a separator"
+    assert MarkdownElementExtractor(source).extract_elements("`\n`", include_meta=True) == [{"content": source, "start_line": 0, "end_line": 1}]
+
+
 def test_html_matching_does_not_cross_fence_boundaries() -> None:
     fence = "```html\n<table>\n````"
     source = f"Before\n{fence}\nOutside one\nOutside two\n</table>\nAfter"
