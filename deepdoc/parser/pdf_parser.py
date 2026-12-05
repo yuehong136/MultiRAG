@@ -55,6 +55,8 @@ if LOCK_KEY_pdfplumber not in sys.modules:
 
 
 class RAGFlowPdfParser:
+    _absolute_page_tags = False
+
     def __init__(self, **kwargs: Any) -> None:
         """
         If you have trouble downloading HuggingFace models, -_^ this might help!!
@@ -2004,12 +2006,14 @@ class RAGFlowPdfParser:
 
         page_count = len(self.page_images)
 
+        # Vision tags identify original PDF pages; images are indexed within the rendered window.
+        first_tag_index = self.page_from if self._absolute_page_tags else 0
         filtered_poss = []
         for pns, left, right, top, bottom in poss:
             if not pns:
                 logging.warning("Empty page index list in crop; skipping this position.")
                 continue
-            valid_pns = [p for p in pns if 0 <= p < page_count]
+            valid_pns = [p - first_tag_index for p in pns if first_tag_index <= p < first_tag_index + page_count]
             if not valid_pns:
                 logging.warning(f"All page indices {pns} out of range for {page_count} pages; skipping.")
                 continue
@@ -2135,6 +2139,8 @@ class PlainParser:
 
 
 class VisionParser(RAGFlowPdfParser):
+    _absolute_page_tags = True
+
     def __init__(self, vision_model, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.vision_model = vision_model
@@ -2183,7 +2189,7 @@ class VisionParser(RAGFlowPdfParser):
 
             if text:
                 width, height = self.page_images[idx].size
-                all_docs.append((text, f"@@{idx + 1}\t{0.0:.1f}\t{width / zoomin:.1f}\t{0.0:.1f}\t{height / zoomin:.1f}##"))
+                all_docs.append((text, f"@@{pdf_page_num + 1}\t{0.0:.1f}\t{width / zoomin:.1f}\t{0.0:.1f}\t{height / zoomin:.1f}##"))
         return all_docs, []
 
 
