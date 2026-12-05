@@ -56,6 +56,7 @@ func TestCatalogParserAndTransport(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	for _, mode := range []string{"admin", "user"} {
 		client := NewMultiRAGClient(mode)
+		app := newTestCLIWithClient(t, client)
 		client.HTTPClient.Host = u.Hostname()
 		client.HTTPClient.Port = port
 		client.HTTPClient.LoginToken = "fixture"
@@ -64,7 +65,7 @@ func TestCatalogParserAndTransport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := client.ExecuteCommand(cmd)
+			result, err := app.ExecuteCommand(cmd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,6 +97,7 @@ func TestCatalogResponseFailures(t *testing.T) {
 			u, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(u.Port())
 			client := NewMultiRAGClient(mode)
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = u.Hostname()
 			client.HTTPClient.Port = port
 			client.HTTPClient.LoginToken = "fixture"
@@ -107,7 +109,7 @@ func TestCatalogResponseFailures(t *testing.T) {
 					cmd.Params["model_name"] = "valid"
 					want = tc.detailOK
 				}
-				_, err := client.ExecuteCommand(cmd)
+				_, err := app.ExecuteCommand(cmd)
 				if (err == nil) != want {
 					t.Fatalf("mode %s detail %v body %s: %v", mode, detail, tc.body, err)
 				}

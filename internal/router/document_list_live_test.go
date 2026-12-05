@@ -252,7 +252,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal(err)
 	}

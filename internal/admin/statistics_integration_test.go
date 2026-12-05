@@ -32,7 +32,7 @@ import (
 type adminFixture struct {
 	db             *gorm.DB
 	reader         *sql.DB
-	client         *cli.MultiRAGClient
+	client         *cli.CLI
 	url, userToken string
 }
 
@@ -87,10 +87,13 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	httpServer := httptest.NewServer(app)
 	t.Cleanup(httpServer.Close)
 	addr, _ := url.Parse(httpServer.URL)
-	client := cli.NewMultiRAGClient("admin")
-	client.HTTPClient.Host = addr.Hostname()
-	client.HTTPClient.Port, _ = strconv.Atoi(addr.Port())
-	client.HTTPClient.LoginToken = tokens["admin"]
+	port, _ := strconv.Atoi(addr.Port())
+	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: addr.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Cleanup)
+	client.AdminServerClient.LoginToken = tokens["admin"]
 	t.Logf("database=%s schema=%s", cfg.Database, schema)
 	return &adminFixture{db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
 }
@@ -133,7 +136,7 @@ func (f *adminFixture) request(t *testing.T, method, path, body, token string, s
 }
 func TestAdminStatisticsIntegration(t *testing.T) {
 	f := newAdminFixture(t)
-	token := f.client.HTTPClient.LoginToken
+	token := f.client.AdminServerClient.LoginToken
 	uid := "member@example.invalid"
 	snapshot := func() string {
 		var s string
@@ -198,7 +201,7 @@ func TestAdminIngestionSummaryIntegration(t *testing.T) {
 	for _, test := range []struct {
 		token  string
 		status int
-	}{{"", 401}, {f.userToken, 403}, {f.client.HTTPClient.LoginToken, 200}} {
+	}{{"", 401}, {f.userToken, 403}, {f.client.AdminServerClient.LoginToken, 200}} {
 		result := f.request(t, "GET", "/ingestion/tasks/summary", "", test.token, test.status)
 		if test.status == 200 {
 			data := result["data"].(map[string]any)

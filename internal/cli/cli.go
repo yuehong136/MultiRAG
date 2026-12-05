@@ -384,18 +384,18 @@ Commands:
 
 // CLI represents the command line interface
 type CLI struct {
-	client        *MultiRAGClient
-	contextEngine *contextengine.Engine
-	prompt        string
-	running       bool
-	line          *liner.State
-	outputFormat  OutputFormat
-	args          *ConnectionArgs
-	apiServers    map[string]*MultiRAGClient
-	serverConfigs map[string]*ServerConfig
-	adminClient   *MultiRAGClient
-	adminConfig   *ServerConfig
-	activeAPI     string
+	client            *MultiRAGClient
+	contextEngine     *contextengine.Engine
+	prompt            string
+	running           bool
+	line              *liner.State
+	outputFormat      OutputFormat
+	args              *ConnectionArgs
+	apiServers        map[string]*MultiRAGClient
+	serverConfigs     map[string]*ServerConfig
+	AdminServerClient *HTTPClient
+	adminConfig       *ServerConfig
+	activeAPI         string
 }
 
 // NewCLIWithArgs creates a new CLI instance, applying the given connection
@@ -808,8 +808,8 @@ func (c *CLI) Cleanup() {
 			client.HTTPClient.client.CloseIdleConnections()
 		}
 	}
-	if c.adminClient != nil && c.adminClient.HTTPClient != nil && c.adminClient.HTTPClient.client != nil {
-		c.adminClient.HTTPClient.client.CloseIdleConnections()
+	if c.AdminServerClient != nil && c.AdminServerClient.client != nil {
+		c.AdminServerClient.client.CloseIdleConnections()
 	}
 	if c.line != nil {
 		c.line.Close()

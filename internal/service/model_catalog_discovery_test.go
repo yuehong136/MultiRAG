@@ -264,7 +264,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown, err := client.ExecuteCommand(show)
+	shown, err := client.ExecuteUserCommand(show)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal("foreign ownership reached provider")
 	}
 	fail.Store(true)
-	if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+	if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 		t.Fatal("malformed provider inventory reported partial success")
 	}
 	if snapshot() != before {

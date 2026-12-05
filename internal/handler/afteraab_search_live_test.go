@@ -679,7 +679,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	if err != nil {
 		t.Fatal("actual CLI options parse failed", err)
 	}
-	cliResult, err := consumer.ExecuteCommand(command)
+	cliResult, err := consumer.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal("actual CLI dataset search failed", redact(err.Error()))
 	}

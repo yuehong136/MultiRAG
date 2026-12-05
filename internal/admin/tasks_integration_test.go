@@ -169,10 +169,12 @@ func TestAdminTasksIntegration(t *testing.T) {
 	// and DAO over HTTP. Admin requests retain the raw signed token contract.
 	address, _ := url.Parse(httpServer.URL)
 	port, _ := strconv.Atoi(address.Port())
-	client := cli.NewMultiRAGClient("admin")
-	client.HTTPClient.Host = address.Hostname()
-	client.HTTPClient.Port = port
-	client.HTTPClient.LoginToken = tokens["admin"]
+	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: address.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Cleanup)
+	client.AdminServerClient.LoginToken = tokens["admin"]
 	command, err := cli.NewParser("LIST TASKS;").Parse(true)
 	if err != nil {
 		t.Fatal(err)

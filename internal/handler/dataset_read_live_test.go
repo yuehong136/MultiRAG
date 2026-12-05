@@ -320,7 +320,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	cmd := cli.NewCommand("search_on_datasets")
 	cmd.Params["datasets"] = "shared"
 	cmd.Params["question"] = "availability"
-	if _, err := consumer.ExecuteCommand(cmd); err != nil {
+	if _, err := consumer.ExecuteUserCommand(cmd); err != nil {
 		t.Fatal("real CLI retrieval failed", err)
 	}
 	beforeDenials := embeddingCalls.Load()

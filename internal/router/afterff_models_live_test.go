@@ -453,7 +453,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("CLI URL-only instance parse failed")
 	}
-	if _, err := consumer.ExecuteCommand(createCommand); err != nil {
+	if _, err := consumer.ExecuteUserCommand(createCommand); err != nil {
 		t.Fatal("CLI URL-only instance creation failed")
 	}
 	var defaultExtra string
@@ -494,7 +494,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("CLI zero declaration parse failed")
 	}
-	response, err := consumer.ExecuteCommand(command)
+	response, err := consumer.ExecuteUserCommand(command)
 	if err != nil || response == nil {
 		t.Fatal("actual single-model CLI consumer failed")
 	}
@@ -504,7 +504,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if json.Unmarshal([]byte(raw), &extra) != nil || extra.MaxTokens != 0 || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text"}) {
 		t.Fatal("CLI zero or capability payload changed")
 	}
-	if _, err := consumer.ExecuteCommand(command); err == nil {
+	if _, err := consumer.ExecuteUserCommand(command); err == nil {
 		t.Fatal("CLI ignored duplicate business error")
 	}
 	var afterExtra string

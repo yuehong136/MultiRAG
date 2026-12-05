@@ -62,7 +62,7 @@ func TestServerSwitchFailureIsAtomicAndClosesIdleTransport(t *testing.T) {
 		if err := c.execute(input); err == nil {
 			t.Fatal("invalid switch succeeded")
 		}
-		if c.client != original || c.contextEngine != engine || c.prompt != prompt || c.activeAPI != "default" || c.adminClient != nil || transport.closed != 0 || original.HTTPClient.LoginToken != "retained-session" || original.CurrentModel.Model != "retained-model" {
+		if c.client != original || c.contextEngine != engine || c.prompt != prompt || c.activeAPI != "default" || c.AdminServerClient != nil || transport.closed != 0 || original.HTTPClient.LoginToken != "retained-session" || original.CurrentModel.Model != "retained-model" {
 			t.Fatal("failed switch changed connection or authentication")
 		}
 	}

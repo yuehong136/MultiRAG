@@ -56,6 +56,7 @@ func TestSearchOptionsParserExecuteHTTPModes(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
+			app := newTestCLIWithClient(t, client)
 			cmd, err := NewParser(syntax).Parse(false)
 			if err != nil {
 				t.Fatal(err)
@@ -67,11 +68,11 @@ func TestSearchOptionsParserExecuteHTTPModes(t *testing.T) {
 				benchmark := NewCommand("benchmark")
 				benchmark.Params["command"] = cmd
 				benchmark.Params["iterations"], benchmark.Params["concurrency"] = 3, 2
-				if _, err := client.ExecuteCommand(benchmark); err != nil {
+				if _, err := app.ExecuteCommand(benchmark); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				result, err := client.ExecuteCommand(cmd)
+				result, err := app.ExecuteCommand(cmd)
 				if err != nil || result == nil {
 					t.Fatal(result, err)
 				}
@@ -129,11 +130,12 @@ func TestSearchOptionsOmittedAndExplicitScopeHTTP(t *testing.T) {
 				}
 				fmt.Fprint(w, `{"code":0,"data":{"chunks":[]}}`)
 			})
+			app := newTestCLIWithClient(t, client)
 			cmd, err := NewParser("SEARCH 'q' ON DATASETS 'a'" + suffix + ";").Parse(false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := client.ExecuteCommand(cmd); err != nil {
+			if _, err := app.ExecuteCommand(cmd); err != nil {
 				t.Fatal(err)
 			}
 			if searches.Load() != 1 {
@@ -149,6 +151,7 @@ func TestSearchOptionsInvalidBeforeAnyHTTP(t *testing.T) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
+	app := newTestCLIWithClient(t, client)
 	for _, clause := range []string{
 		"WITH;", "WITH UNKNOWN 1;", "WITH TOP_K 1 TOP_K 2;", "WITH SIZE 2 PAGE_SIZE 3;",
 		"WITH TOP_K '1';", "WITH TOP_K 1.5;", "WITH TOP_K -1;", "WITH PAGE 0;", "WITH PAGE_SIZE 0;",
@@ -163,7 +166,7 @@ func TestSearchOptionsInvalidBeforeAnyHTTP(t *testing.T) {
 	} {
 		syntax := "SEARCH 'q' ON DATASETS 'a' " + clause
 		if cmd, err := NewParser(syntax).Parse(false); err == nil {
-			_, _ = client.ExecuteCommand(cmd)
+			_, _ = app.ExecuteCommand(cmd)
 			t.Errorf("invalid search parsed: %s", syntax)
 		}
 	}
@@ -171,7 +174,7 @@ func TestSearchOptionsInvalidBeforeAnyHTTP(t *testing.T) {
 		"SEARCH '' ON DATASETS 'a';", "SEARCH 'q' ON DATASETS '';", "SEARCH 'q' ON DATASETS 'a,a';", "SEARCH 'q' ON DATASETS 'a' 'a';", "SEARCH 'q' ON DATASETS 'a,,b';",
 	} {
 		if cmd, err := NewParser(syntax).Parse(false); err == nil {
-			_, _ = client.ExecuteCommand(cmd)
+			_, _ = app.ExecuteCommand(cmd)
 			t.Error("invalid dataset scope parsed", syntax)
 		}
 	}
@@ -196,7 +199,7 @@ func TestSearchOptionsInvalidBeforeAnyHTTP(t *testing.T) {
 				benchmark.Params["command"], benchmark.Params["iterations"], benchmark.Params["concurrency"] = cmd, 3, 2
 				cmd = benchmark
 			}
-			if result, err := client.ExecuteCommand(cmd); err == nil || result != nil {
+			if result, err := app.ExecuteCommand(cmd); err == nil || result != nil {
 				t.Error("invalid programmatic search accepted", mode, options, result, err)
 			}
 		}

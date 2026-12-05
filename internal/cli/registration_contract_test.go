@@ -60,14 +60,14 @@ func TestRegisterAndLogoutRESTContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = client.ExecuteCommand(command); err != nil {
+			if _, err = client.ExecuteUserCommand(command); err != nil {
 				t.Fatal(err)
 			}
 			if client.HTTPClient.LoginToken != test.token {
 				t.Fatal("registration changed session")
 			}
 			reject = true
-			if _, err = client.ExecuteCommand(command); err == nil {
+			if _, err = client.ExecuteUserCommand(command); err == nil {
 				t.Fatal("rejected registration succeeded")
 			}
 			if _, err = client.Logout(); err == nil {

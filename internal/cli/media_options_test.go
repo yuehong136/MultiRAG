@@ -84,7 +84,7 @@ func TestCLITranscriptionParamsSendBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := speechCLI(srv.URL).ExecuteCommand(cmd)
+	response, err := speechCLI(srv.URL).ExecuteUserCommand(cmd)
 	if err != nil || response.(*CommonDataResponse).Data["text"] != "transcribed words" {
 		t.Fatal(response, err)
 	}
@@ -127,7 +127,7 @@ func TestCLISpeechSavePlayAndNoDefaultFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := client.ExecuteCommand(cmd)
+		response, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +178,7 @@ func TestCLIInvalidParamsZeroHTTPAndPlayerFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.ExecuteCommand(cmd); err == nil {
+		if _, err := client.ExecuteUserCommand(cmd); err == nil {
 			t.Fatal("bad params succeeded")
 		}
 	}
@@ -191,7 +191,7 @@ func TestCLIInvalidParamsZeroHTTPAndPlayerFailure(t *testing.T) {
 		os.WriteFile(filepath.Join(players, name), []byte("#!/bin/sh\nexit 9\n"), 0700)
 	}
 	cmd, _ := NewParser(`TTS WITH 'a@b@c' TEXT 'hello' PLAY;`).Parse(false)
-	if _, err := client.ExecuteCommand(cmd); err == nil || !strings.Contains(err.Error(), "play speech") {
+	if _, err := client.ExecuteUserCommand(cmd); err == nil || !strings.Contains(err.Error(), "play speech") {
 		t.Fatal("failed player reported success", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestDefaultSpeechSaveFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := speechCLI(srv.URL).ExecuteCommand(cmd)
+	result, err := speechCLI(srv.URL).ExecuteUserCommand(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}

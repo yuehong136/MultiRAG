@@ -26,67 +26,77 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 	if result, handled, err := c.executeCommon(cmd); handled {
 		return result, err
 	}
-	return c.client.ExecuteCommand(cmd)
+	switch c.client.ServerType {
+	case "admin":
+		return c.ExecuteAdminCommand(cmd)
+	case "user":
+		if cmd.Type == "benchmark" {
+			return c.RunBenchmark(cmd)
+		}
+		return c.client.ExecuteUserCommand(cmd)
+	default:
+		return nil, fmt.Errorf("invalid server type: %s", c.client.ServerType)
+	}
 }
 
-func (c *MultiRAGClient) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
 	case "login_user":
-		return nil, c.LoginUser(cmd)
+		return nil, c.client.LoginUser(cmd)
 	case "logout":
-		return c.Logout()
+		return c.client.Logout()
 	case "ping_server":
-		return c.PingServer(cmd)
+		return c.client.PingServer(cmd)
 	case "show_version":
-		return c.ShowAdminVersion(cmd)
+		return c.client.ShowAdminVersion(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
 	case "show_current_user":
-		return c.ShowCurrentUser(cmd)
+		return c.client.ShowCurrentUser(cmd)
 	case "list_admin_tasks":
-		return c.ListAdminTasks(cmd)
+		return c.client.ListAdminTasks(cmd)
 	case "list_variables":
-		return c.ListVariables(cmd)
+		return c.client.ListVariables(cmd)
 	case "show_variable":
-		return c.ShowVariable(cmd)
+		return c.client.ShowVariable(cmd)
 	case "set_variable":
-		return c.SetVariable(cmd)
+		return c.client.SetVariable(cmd)
 	case "list_datasets":
-		return c.ListDatasets(cmd)
+		return c.client.ListDatasets(cmd)
 	case "grant_admin":
-		return c.GrantAdmin(cmd)
+		return c.client.GrantAdmin(cmd)
 	case "revoke_admin":
-		return c.RevokeAdmin(cmd)
+		return c.client.RevokeAdmin(cmd)
 	case "create_user":
-		return c.CreateUser(cmd)
+		return c.client.CreateUser(cmd)
 	case "activate_user":
-		return c.ActivateUser(cmd)
+		return c.client.ActivateUser(cmd)
 	case "alter_user":
-		return c.AlterUserPassword(cmd)
+		return c.client.AlterUserPassword(cmd)
 	case "drop_user":
-		return c.DropUser(cmd)
+		return c.client.DropUser(cmd)
 	case "generate_token":
-		return c.GenerateAdminToken(cmd)
+		return c.client.GenerateAdminToken(cmd)
 	case "list_tokens":
-		return c.ListAdminTokens(cmd)
+		return c.client.ListAdminTokens(cmd)
 	case "drop_token":
-		return c.DropAdminToken(cmd)
+		return c.client.DropAdminToken(cmd)
 	case "list_available_providers":
-		return c.ListAvailableProviders(cmd)
+		return c.client.ListAvailableProviders(cmd)
 	case "show_provider":
-		return c.ShowProvider(cmd)
+		return c.client.ShowProvider(cmd)
 	case "list_all_models":
-		return c.ListAllModels(cmd)
+		return c.client.ListAllModels(cmd)
 	case "show_catalog_model":
-		return c.ShowCatalogModel(cmd)
+		return c.client.ShowCatalogModel(cmd)
 	case "list_provider_models":
-		return c.ListModels(cmd)
+		return c.client.ListModels(cmd)
 	case "list_supported_models":
-		return c.ListSupportedModels(cmd)
+		return c.client.ListSupportedModels(cmd)
 	case "list_instance_models":
-		return c.ListInstanceModels(cmd)
+		return c.client.ListInstanceModels(cmd)
 	case "show_model":
-		return c.ShowModel(cmd)
+		return c.client.ShowModel(cmd)
 	case "admin_show_user_info_command":
 		return c.AdminShowUserInfoCommand(cmd)
 	case "admin_show_user_activity_command":

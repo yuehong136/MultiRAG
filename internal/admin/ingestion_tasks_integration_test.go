@@ -96,7 +96,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 			t.Fatal("unexpected step", row)
 		}
 	}
-	token := f.client.HTTPClient.LoginToken
+	token := f.client.AdminServerClient.LoginToken
 	before := snapshot()
 	for _, verb := range []string{"LIST", "STOP", "REMOVE"} {
 		for _, suffix := range []string{"", " 'running'"} {
@@ -124,6 +124,9 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		data := f.request(t, method, "/ingestion/tasks", `{"tasks":["queued"],"status":"CREATED"}`, token, 200)
 		if !strings.Contains(fmt.Sprint(data["data"]), "enterprise edition") {
 			t.Fatal(data)
+		}
+		for _, filter := range []string{`{"tasks":["queued"],"status":null}`, `{"tasks":["queued"],"email":null}`} {
+			f.request(t, method, "/ingestion/tasks", filter, token, 400)
 		}
 		f.request(t, method, "/ingestion/tasks", "{}", token, 400)
 	}

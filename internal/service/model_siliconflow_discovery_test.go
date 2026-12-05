@@ -141,7 +141,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal("foreign user reached provider")
 	}
 	mode.Store(1)
-	if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+	if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 		t.Fatal("invalid provider response returned partial CLI success")
 	}
 	mode.Store(2)

@@ -89,20 +89,6 @@ func NewMultiRAGClient(serverType string) *MultiRAGClient {
 	return client
 }
 
-// ExecuteCommand dispatches a parsed command to the admin or user executor
-// based on the client's server type. Command functions return a ResponseIf
-// which the caller renders via PrintOut.
-func (c *MultiRAGClient) ExecuteCommand(cmd *Command) (ResponseIf, error) {
-	switch c.ServerType {
-	case "admin":
-		return c.ExecuteAdminCommand(cmd)
-	case "user":
-		return c.ExecuteUserCommand(cmd)
-	default:
-		return nil, fmt.Errorf("invalid server type: %s", c.ServerType)
-	}
-}
-
 // ExecuteUserCommand executes a command in user mode.
 func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
@@ -121,8 +107,6 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.ListConfigs(cmd)
 	case "set_log_level":
 		return c.SetLogLevel(cmd)
-	case "benchmark":
-		return c.RunBenchmark(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
 	case "list_user_datasets":

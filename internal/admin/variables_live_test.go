@@ -97,14 +97,16 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	defer httpServer.Close()
 	address, _ := url.Parse(httpServer.URL)
 	port, _ := strconv.Atoi(address.Port())
-	client := cli.NewMultiRAGClient("admin")
-	client.HTTPClient.Host = address.Hostname()
-	client.HTTPClient.Port = port
+	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: address.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Cleanup)
 	token, err := utility.SignUserJWT("vars-admin@example.invalid", server.GetSecretKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.HTTPClient.LoginToken = token
+	client.AdminServerClient.LoginToken = token
 	snapshot := func() string {
 		t.Helper()
 		var raw string

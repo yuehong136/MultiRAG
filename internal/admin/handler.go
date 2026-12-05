@@ -1126,10 +1126,26 @@ func validateIngestionTaskIDs(ids []string) error {
 	return nil
 }
 
+// An omitted filter selects the open-source operation. An explicitly supplied
+// filter must be a string so malformed input cannot select that operation.
+type ingestionTaskFilter struct {
+	value *string
+}
+
+func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &f.value); err != nil {
+		return err
+	}
+	if f.value == nil {
+		return errors.New("ingestion task filter must be a string")
+	}
+	return nil
+}
+
 type RemoveIngestionTaskRequest struct {
-	Tasks  []string `json:"tasks"`
-	Email  *string  `json:"email"`
-	Status *string  `json:"status"`
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
 }
 
 func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
@@ -1139,7 +1155,7 @@ func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
 		return
 	}
 
-	if req.Email == nil && req.Status == nil {
+	if req.Email.value == nil && req.Status.value == nil {
 		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
 			errorResponse(c, err.Error(), 400)
 			return
@@ -1152,7 +1168,7 @@ func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
 
 		success(c, tasks, "")
 	} else {
-		tasks, err := h.service.RemoveIngestionTasksByCondition(req.Tasks, req.Email, req.Status)
+		tasks, err := h.service.RemoveIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
 		if err != nil {
 			errorResponse(c, err.Error(), 400)
 			return
@@ -1162,9 +1178,9 @@ func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
 }
 
 type StopIngestionTaskRequest struct {
-	Tasks  []string `json:"tasks"`
-	Email  *string  `json:"email"`
-	Status *string  `json:"status"`
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
 }
 
 func (h *Handler) StopIngestionTasks(c *gin.Context) {
@@ -1174,7 +1190,7 @@ func (h *Handler) StopIngestionTasks(c *gin.Context) {
 		return
 	}
 
-	if req.Email == nil && req.Status == nil {
+	if req.Email.value == nil && req.Status.value == nil {
 		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
 			errorResponse(c, err.Error(), 400)
 			return
@@ -1194,7 +1210,7 @@ func (h *Handler) StopIngestionTasks(c *gin.Context) {
 
 		success(c, result, "Stop tasks successfully")
 	} else {
-		tasks, err := h.service.StopIngestionTasksByCondition(req.Tasks, req.Email, req.Status)
+		tasks, err := h.service.StopIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
 		if err != nil {
 			errorResponse(c, err.Error(), 400)
 			return
@@ -1204,8 +1220,8 @@ func (h *Handler) StopIngestionTasks(c *gin.Context) {
 }
 
 type ListIngestionTasksRequest struct {
-	Email  *string `json:"email"`
-	Status *string `json:"status"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
 }
 
 func (h *Handler) ListIngestionTasks(c *gin.Context) {
@@ -1215,11 +1231,11 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 	switch {
 	case errors.Is(err, io.EOF) && c.Request.ContentLength == 0:
 		tasks, err = h.service.ListIngestionTasks()
-	case err != nil || (req.Email == nil && req.Status == nil):
+	case err != nil || (req.Email.value == nil && req.Status.value == nil):
 		errorResponse(c, "invalid ingestion task filter", 400)
 		return
 	default:
-		tasks, err = h.service.ListIngestionTasksByCondition(req.Email, req.Status)
+		tasks, err = h.service.ListIngestionTasksByCondition(req.Email.value, req.Status.value)
 	}
 	if err != nil {
 		errorResponse(c, err.Error(), 500)
