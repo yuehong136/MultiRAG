@@ -87,15 +87,10 @@ func TestE2BProvider_Initialize_MissingCreds(t *testing.T) {
 	}
 }
 
-// TestE2BProvider_Initialize_WithAPIKey exercises the success
-// path. This calls the e2b control plane; we skip when no API
-// key is set (CI without secrets). The skip is loud via a clear
-// log line so missing-secrets is visible in test output.
+// Initialize constructs the SDK client without provisioning a sandbox.
 func TestE2BProvider_Initialize_WithAPIKey(t *testing.T) {
-	apiKey := os.Getenv("E2B_API_KEY")
-	if apiKey == "" {
-		t.Skip("E2B_API_KEY not set — skipping network-dependent init check")
-	}
+	t.Setenv("E2B_API_KEY", "fixture-api")
+	t.Setenv("E2B_ACCESS_TOKEN", "")
 	p := newE2BProviderFromEnv()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -259,14 +254,13 @@ func makeFakeCommandResult(stdout string) *e2bsdk.CommandResult {
 	return &e2bsdk.CommandResult{Stdout: stdout}
 }
 
-// TestE2BProvider_FullE2E_SkipWithoutKey is the integration
-// test path. The body is skipped unless E2B_API_KEY is set, but
-// the test always runs (so missing-secrets shows up in CI logs).
-// When enabled, it creates a real sandbox, runs Python, kills it.
-func TestE2BProvider_FullE2E_SkipWithoutKey(t *testing.T) {
-	apiKey := os.Getenv("E2B_API_KEY")
-	if apiKey == "" {
-		t.Skip("E2B_API_KEY not set — skipping full E2E test (real network call)")
+// Use the live service when configured and the SDK protocol fixture in ordinary CI.
+func TestE2BProvider_PythonRoundTrip(t *testing.T) {
+	if os.Getenv("E2B_API_KEY") == "" {
+		startE2BProtocolFixture(t)
+		t.Log("using the loopback E2B protocol fixture")
+	} else {
+		t.Log("using the configured E2B service")
 	}
 	p := newE2BProviderFromEnv()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -278,14 +272,24 @@ func TestE2BProvider_FullE2E_SkipWithoutKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
-	defer func() { _ = p.DestroyInstance(ctx, inst) }()
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := p.DestroyInstance(cleanupCtx, inst); err != nil {
+			t.Errorf("DestroyInstance: %v", err)
+		}
+	})
 
-	result, err := p.ExecuteCode(ctx, inst, "def main(): return 1+1", "python", 30, nil)
+	result, err := p.ExecuteCode(ctx, inst, "def main(value): return value + 1", "python", 30, map[string]any{"value": 41})
 	if err != nil {
 		t.Fatalf("ExecuteCode: %v", err)
 	}
 	if result.ExitCode != 0 {
 		t.Errorf("ExitCode = %d, want 0; stderr=%q", result.ExitCode, result.Stderr)
+	}
+	structured, ok := result.Metadata["structured_result"].(map[string]any)
+	if !ok || structured["value"] != float64(42) {
+		t.Errorf("structured Python result = %v, want 42", structured)
 	}
 }
 

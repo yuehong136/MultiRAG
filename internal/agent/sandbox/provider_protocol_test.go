@@ -33,7 +33,8 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-func TestE2BProviderLoopbackProtocol(t *testing.T) {
+func startE2BProtocolFixture(t *testing.T) func() []string {
+	t.Helper()
 	const sandboxJSON = `{"sandboxID":"fixture-id","templateID":"fixture-template","envdVersion":"0.5.0","envdAccessToken":"fixture-envd"}`
 	const resultJSON = `{"present":true,"value":42,"type":"json"}`
 	var mu sync.Mutex
@@ -85,7 +86,18 @@ func TestE2BProviderLoopbackProtocol(t *testing.T) {
 	t.Setenv("E2B_API_URL", srv.URL)
 	t.Setenv("E2B_SANDBOX_URL", srv.URL)
 	t.Setenv("E2B_DEBUG", "")
-	p := newE2BProviderFromConfig(map[string]any{"TEMPLATE": "fixture-template", "TIMEOUT": 120})
+	t.Setenv("E2B_TEMPLATE", "fixture-template")
+	t.Setenv("E2B_TIMEOUT", "120")
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+func TestE2BProviderLoopbackProtocol(t *testing.T) {
+	recordedCalls := startE2BProtocolFixture(t)
+	p := newE2BProviderFromEnv()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	if err := p.Initialize(ctx); err != nil {
@@ -118,9 +130,7 @@ func TestE2BProviderLoopbackProtocol(t *testing.T) {
 	want := []string{"GET /v2/sandboxes", "POST /sandboxes", "GET /sandboxes/fixture-id", "POST /sandboxes/fixture-id/connect", "POST /process.Process/Start",
 		"POST /sandboxes/fixture-id/connect", "POST /process.Process/Start",
 		"POST /sandboxes/fixture-id/connect", "POST /process.Process/Start", "DELETE /sandboxes/fixture-id"}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(calls, want) {
+	if calls := recordedCalls(); !slices.Equal(calls, want) {
 		t.Fatalf("wire calls = %v, want %v", calls, want)
 	}
 }
