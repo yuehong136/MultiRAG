@@ -149,6 +149,12 @@ GO_LIVE_OPT_INS = {
 
 GO_REQUIRED_TESTS = frozenset(
     {
+        "multirag/internal/admin::TestAdminIngestionCLIExecutable",
+        "multirag/internal/admin::TestAdminIngestionOperationsIntegration",
+        "multirag/internal/admin::TestAdminIngestionSummaryIntegration",
+        "multirag/internal/admin::TestAdminStatisticsIntegration",
+        "multirag/internal/handler::TestGetMCPServerHTTP",
+        "multirag/internal/handler::TestUpdateDatasetDocumentHTTP",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/t_ai_user_tenants",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/tenant_model",

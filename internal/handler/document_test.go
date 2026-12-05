@@ -153,7 +153,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("scratch Elasticsearch unavailable")
 	}
 	ctx := t.Context()
-	objects, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "laneadmin", Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	objects, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
 	if err != nil {
 		t.Fatal("scratch MinIO unavailable")
 	}

@@ -505,6 +505,7 @@ jobs:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
           PGUSER: ci_go
           PGPASSWORD: '123456'
+          MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
           GO_CHANNEL_SCHEMA: ${{ runner.temp }}/go-channel-schema/channel.sql
           REST_DOCUMENT_RESOURCE_DIR: ${{ github.workspace }}/.test-results/go/owned-cases
         run: |
