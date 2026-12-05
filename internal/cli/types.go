@@ -171,6 +171,20 @@ const (
 	TokenHost
 	TokenConfig
 	TokenRetrieve
+	TokenInactive
+	TokenAnalyze
+	TokenSummary
+	TokenStorage
+	TokenQuota
+	TokenTree
+	TokenOrphan
+	TokenDays
+	TokenWindow
+	TokenActivity
+	TokenData
+	TokenPurge
+	TokenPlan
+	TokenPreview
 	TokenExplain
 
 	// Literals

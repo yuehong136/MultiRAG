@@ -22,62 +22,6 @@ import (
 	"net/url"
 )
 
-// ListUsers lists all users (admin mode only)
-func (c *MultiRAGClient) ListUsers(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "admin" {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode")
-	}
-
-	// Check for benchmark iterations
-	iterations := 1
-	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
-		iterations = val
-	}
-
-	if iterations > 1 {
-		// Benchmark mode - return raw result for benchmark stats
-		return c.HTTPClient.RequestWithIterations("GET", "/admin/users", "admin", nil, nil, iterations)
-	}
-
-	resp, err := c.HTTPClient.Request("GET", "/admin/users", "admin", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list users: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list users: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to list users: %s", msg)
-	}
-
-	data, ok := resJSON["data"].([]interface{})
-	if !ok {
-		return nil, fmt.Errorf("invalid response format")
-	}
-
-	// Convert to slice of maps and remove sensitive fields
-	tableData := make([]map[string]interface{}, 0, len(data))
-	for _, item := range data {
-		if itemMap, ok := item.(map[string]interface{}); ok {
-			// Remove sensitive fields
-			delete(itemMap, "password")
-			delete(itemMap, "access_token")
-			tableData = append(tableData, itemMap)
-		}
-	}
-
-	return &CommonResponse{Code: 0, Data: tableData}, nil
-}
-
 // ListDatasets lists datasets for a specific user (admin mode)
 func (c *MultiRAGClient) ListDatasets(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "admin" {
@@ -558,4 +502,334 @@ func (c *MultiRAGClient) ListAdminTasks(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("failed to list ingestion tasks: invalid JSON (%w)", err)
 	}
 	return &result, nil
+}
+
+func (c *MultiRAGClient) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, error) {
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(userName))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUserActivityCommand(cmd *Command) (ResponseIf, error) {
+	days, ok := cmd.Params["days"].(int)
+	if !ok {
+		return nil, fmt.Errorf("days not provided")
+	}
+
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"days":  days,
+		"email": email,
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, payload)
+}
+
+func (c *MultiRAGClient) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, error) {
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(userName))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, error) {
+	dataset, ok := cmd.Params["dataset_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("dataset_name not provided")
+	}
+
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"dataset": dataset,
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, payload)
+}
+
+func (c *MultiRAGClient) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
+	email, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(email))
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}
+
+func (c *MultiRAGClient) AdminShowUsersSummaryCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/users/summary", nil)
+}
+
+func (c *MultiRAGClient) AdminShowUsersActivityCommand(cmd *Command) (ResponseIf, error) {
+	days, ok := cmd.Params["days"].(int)
+	if !ok {
+		return nil, fmt.Errorf("days not provided")
+	}
+	window, ok := cmd.Params["window"].(int)
+	if !ok {
+		return nil, fmt.Errorf("window not provided")
+	}
+
+	payload := map[string]interface{}{
+		"days":   days,
+		"window": window,
+	}
+
+	return c.adminObject(cmd, "GET", "/admin/users/activity", payload)
+}
+
+func (c *MultiRAGClient) AdminListUsersCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "admin" || c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	// Check for benchmark iterations
+	iterations := 1
+	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
+		iterations = val
+	}
+
+	if iterations > 1 {
+		// Benchmark mode - return raw result for benchmark stats
+		return c.HTTPClient.RequestWithIterations("GET", "/admin/users", "admin", nil, nil, iterations)
+	}
+
+	return c.adminRows(cmd, "GET", "/admin/users", nil)
+}
+
+func (c *MultiRAGClient) AdminListUsersConditionCommand(cmd *Command) (ResponseIf, error) {
+	payload := map[string]any{"enterprise": true}
+	for _, key := range []string{"order_by", "user_status", "top", "plan", "quota", "days"} {
+		payload[key] = cmd.Params[key]
+	}
+
+	return c.adminRows(cmd, "GET", "/admin/users", payload)
+}
+
+func (c *MultiRAGClient) AdminShowDataSummaryCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/data/summary", nil)
+}
+
+func (c *MultiRAGClient) AdminShowDataOrphanCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/data/orphan", nil)
+}
+
+func (c *MultiRAGClient) AdminShowDataStorageCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/data/storage", nil)
+}
+
+func (c *MultiRAGClient) AdminShowDataIndexCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/data/index", nil)
+}
+
+func (c *MultiRAGClient) AdminShowQuotaSummaryCommand(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/users/quota/summary", nil)
+}
+
+func (c *MultiRAGClient) AdminPurgeOrphanCommand(cmd *Command) (ResponseIf, error) {
+	preview, ok := cmd.Params["preview"].(bool)
+	if !ok {
+		return nil, fmt.Errorf("preview not provided")
+	}
+
+	payload := map[string]interface{}{
+		"preview": preview,
+	}
+
+	return c.adminObject(cmd, "DELETE", "/admin/data/orphan", payload)
+}
+
+func (c *MultiRAGClient) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error) {
+	preview, ok := cmd.Params["preview"].(bool)
+	if !ok {
+		return nil, fmt.Errorf("preview not provided")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"preview": preview,
+	}
+
+	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(userName))
+
+	return c.adminObject(cmd, "DELETE", apiURL, payload)
+}
+
+func (c *MultiRAGClient) AdminPurgeUsersCommand(cmd *Command) (ResponseIf, error) {
+	preview, ok := cmd.Params["preview"].(bool)
+	if !ok {
+		return nil, fmt.Errorf("preview not provided")
+	}
+	days, _ := cmd.Params["days"].(int)
+	payload := map[string]any{"preview": preview, "days": days, "plan": cmd.Params["plan_name"], "user_status": cmd.Params["user_status"]}
+
+	return c.adminObject(cmd, "DELETE", "/admin/users/data", payload)
+}
+
+// adminRequest validates the common HTTP envelope before decoding the expected data shape.
+func (c *MultiRAGClient) adminRequest(cmd *Command, method, path string, body map[string]any) (*Response, error) {
+	if c.ServerType != "admin" || c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.HTTPClient.Request(method, path, "admin", nil, body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == 501 {
+		return nil, fmt.Errorf("%s: not implemented in the open-source edition", cmd.Type)
+	}
+	if err = checkAuthResponse(cmd.Type, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+func (c *MultiRAGClient) adminObject(cmd *Command, method, path string, body map[string]any) (ResponseIf, error) {
+	resp, err := c.adminRequest(cmd, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var result CommonDataResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, err
+	}
+	if result.Data == nil {
+		return nil, fmt.Errorf("missing data for %s", cmd.Type)
+	}
+	if notice, ok := result.Data["error"].(string); ok {
+		return nil, fmt.Errorf("%s", notice)
+	}
+	return &result, nil
+}
+func (c *MultiRAGClient) adminRows(cmd *Command, method, path string, body map[string]any) (ResponseIf, error) {
+	resp, err := c.adminRequest(cmd, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var result CommonResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, err
+	}
+	if result.Data == nil {
+		return nil, fmt.Errorf("missing data for %s", cmd.Type)
+	}
+	for _, item := range result.Data {
+		if notice, ok := item["error"].(string); ok {
+			return nil, fmt.Errorf("%s", notice)
+		}
+	}
+	return &result, nil
+}
+
+func (c *MultiRAGClient) ListRoles(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "GET", "/admin/roles", nil)
+}
+
+func (c *MultiRAGClient) ShowRole(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["role_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing role_name")
+	}
+	return c.adminObject(cmd, "GET", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), nil)
+}
+
+func (c *MultiRAGClient) CreateRole(cmd *Command) (ResponseIf, error) {
+	return c.adminObject(cmd, "POST", "/admin/roles", map[string]any{"role_name": cmd.Params["role_name"], "description": cmd.Params["description"]})
+}
+
+func (c *MultiRAGClient) DropRole(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["role_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing role_name")
+	}
+	return c.adminObject(cmd, "DELETE", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), nil)
+}
+
+func (c *MultiRAGClient) AlterRole(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["role_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing role_name")
+	}
+	return c.adminObject(cmd, "PUT", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), map[string]any{"description": cmd.Params["description"]})
+}
+
+func (c *MultiRAGClient) GrantPermission(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["role_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing role_name")
+	}
+	return c.adminObject(cmd, "POST", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+}
+
+func (c *MultiRAGClient) RevokePermission(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["role_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing role_name")
+	}
+	return c.adminObject(cmd, "DELETE", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+}
+
+func (c *MultiRAGClient) AlterUserRole(cmd *Command) (ResponseIf, error) {
+	name, ok := cmd.Params["user_name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("missing user_name")
+	}
+	return c.adminObject(cmd, "PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(name)), map[string]any{"role_name": cmd.Params["role_name"]})
 }

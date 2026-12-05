@@ -19,6 +19,8 @@ package admin
 import (
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/server"
@@ -209,15 +211,46 @@ func (h *Handler) ListTasks(c *gin.Context) {
 	success(c, tasks, "Get all tasks")
 }
 
-// ListUsers handle list users
+// ListUsersRequest list users request
+type ListUsersRequest struct {
+	Enterprise *bool   `json:"enterprise"`
+	UserStatus *string `json:"user_status"`
+	OrderBy    *string `json:"order_by"`
+	Top        *int    `json:"top"`
+	Days       *int    `json:"days"`
+	Quota      *int    `json:"quota"`
+	Plan       *string `json:"plan"`
+}
+
+// ListUsers handles the open-source list and enterprise filter notice.
 func (h *Handler) ListUsers(c *gin.Context) {
-	users, err := h.service.ListUsers()
+	page, err := strconv.Atoi(c.DefaultQuery("page", "0"))
+	if err != nil || page < 0 {
+		errorResponse(c, "page must be nonnegative", 400)
+		return
+	}
+	size, err := strconv.Atoi(c.DefaultQuery("page_size", "0"))
+	if err != nil || size < 0 || (size > 0 && page > math.MaxInt/size) {
+		errorResponse(c, "invalid page size or offset", 400)
+		return
+	}
+	var req ListUsersRequest
+	var users []map[string]interface{}
+	err = c.ShouldBindJSON(&req)
+	switch {
+	case errors.Is(err, io.EOF):
+		users, err = h.service.ListUsers(page, size)
+	case err != nil:
+		errorResponse(c, "invalid list users request", 400)
+		return
+	default:
+		users, err = h.service.ListUsersEnterprise(page, size, req.UserStatus, req.OrderBy, req.Plan, req.Top, req.Days, req.Quota)
+	}
 	if err != nil {
 		errorResponse(c, err.Error(), 500)
 		return
 	}
-
-	success(c, users, "Get all users")
+	success(c, users, "")
 }
 
 // CreateUserHTTPRequest create user request
@@ -480,228 +513,6 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 	}
 
 	successNoData(c, "API token deleted successfully")
-}
-
-// ListRoles handle list roles
-func (h *Handler) ListRoles(c *gin.Context) {
-	roles, err := h.service.ListRoles()
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	if roles == nil {
-		roles = []map[string]interface{}{}
-	}
-
-	success(c, gin.H{
-		"roles": roles,
-		"total": len(roles),
-	}, "")
-}
-
-// CreateRoleHTTPRequest create role request
-type CreateRoleHTTPRequest struct {
-	RoleName    string `json:"role_name" binding:"required"`
-	Description string `json:"description"`
-}
-
-// CreateRole handle create role
-func (h *Handler) CreateRole(c *gin.Context) {
-	var req CreateRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	role, err := h.service.CreateRole(req.RoleName, req.Description)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// GetRole handle get role
-func (h *Handler) GetRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	role, err := h.service.GetRole(roleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// UpdateRoleHTTPRequest update role request
-type UpdateRoleHTTPRequest struct {
-	Description string `json:"description" binding:"required"`
-}
-
-// UpdateRole handle update role
-func (h *Handler) UpdateRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req UpdateRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role description is required", 400)
-		return
-	}
-
-	role, err := h.service.UpdateRole(roleName, req.Description)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// DeleteRole handle delete role
-func (h *Handler) DeleteRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	if err := h.service.DeleteRole(roleName); err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	successNoData(c, "")
-}
-
-// GetRolePermission handle get role permission
-func (h *Handler) GetRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	permissions, err := h.service.GetRolePermission(roleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, permissions, "")
-}
-
-// GrantRolePermissionHTTPRequest grant role permission request
-type GrantRolePermissionHTTPRequest struct {
-	Actions  []string `json:"actions" binding:"required"`
-	Resource string   `json:"resource" binding:"required"`
-}
-
-// GrantRolePermission handle grant role permission
-func (h *Handler) GrantRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req GrantRolePermissionHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Permission is required", 400)
-		return
-	}
-
-	result, err := h.service.GrantRolePermission(roleName, req.Actions, req.Resource)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// RevokeRolePermissionHTTPRequest revoke role permission request
-type RevokeRolePermissionHTTPRequest struct {
-	Actions  []string `json:"actions" binding:"required"`
-	Resource string   `json:"resource" binding:"required"`
-}
-
-// RevokeRolePermission handle revoke role permission
-func (h *Handler) RevokeRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req RevokeRolePermissionHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Permission is required", 400)
-		return
-	}
-
-	result, err := h.service.RevokeRolePermission(roleName, req.Actions, req.Resource)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// UpdateUserRoleHTTPRequest update user role request
-type UpdateUserRoleHTTPRequest struct {
-	RoleName string `json:"role_name" binding:"required"`
-}
-
-// UpdateUserRole handle update user role
-func (h *Handler) UpdateUserRole(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	var req UpdateUserRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	result, err := h.service.UpdateUserRole(username, req.RoleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// GetUserPermission handle get user permission
-func (h *Handler) GetUserPermission(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	permissions, err := h.service.GetUserPermission(username)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, permissions, "")
 }
 
 // GetServices handle get all services

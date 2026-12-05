@@ -221,6 +221,34 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenUser, Value: ident}
 	case "ALTER":
 		return Token{Type: TokenAlter, Value: ident}
+	case "INACTIVE":
+		return Token{Type: TokenInactive, Value: ident}
+	case "ANALYZE":
+		return Token{Type: TokenAnalyze, Value: ident}
+	case "SUMMARY":
+		return Token{Type: TokenSummary, Value: ident}
+	case "STORAGE":
+		return Token{Type: TokenStorage, Value: ident}
+	case "QUOTA":
+		return Token{Type: TokenQuota, Value: ident}
+	case "TREE":
+		return Token{Type: TokenTree, Value: ident}
+	case "ORPHAN":
+		return Token{Type: TokenOrphan, Value: ident}
+	case "DAYS":
+		return Token{Type: TokenDays, Value: ident}
+	case "WINDOW":
+		return Token{Type: TokenWindow, Value: ident}
+	case "ACTIVITY":
+		return Token{Type: TokenActivity, Value: ident}
+	case "DATA":
+		return Token{Type: TokenData, Value: ident}
+	case "PURGE":
+		return Token{Type: TokenPurge, Value: ident}
+	case "PLAN":
+		return Token{Type: TokenPlan, Value: ident}
+	case "PREVIEW":
+		return Token{Type: TokenPreview, Value: ident}
 	case "ACTIVE":
 		return Token{Type: TokenActive, Value: ident}
 	case "ADMIN":
