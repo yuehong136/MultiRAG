@@ -1477,9 +1477,20 @@ POST /retrieval
   "question": "What is RAG?",
   "top_k": 5,
   "similarity_threshold": 0.2,
-  "vector_similarity_weight": 0.3
+  "vector_similarity_weight": 0.3,
+  "tenant_rerank_id": "0123456789abcdef0123456789abcdef"
 }
 ```
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `rerank_id` | string 或 null | 可选。上游的同名字段使用模型名引用实例，例如 `model@instance@provider`。MultiRAG 沿用此字段名，非空值按首个数据集所属租户的已注册 rerank 模型 ID 解析，格式为 32 位小写十六进制字符串。 |
+| `tenant_rerank_id` | string 或 null | 可选。已注册 rerank 模型的租户引用，须为 32 位小写十六进制字符串，模型所属租户须在当前认证租户与已授权数据集所属租户的范围内。 |
+
+`tenant_rerank_id` 为非 null 时优先。该引用无权访问、不可用或缺少 rerank 能力时直接拒绝请求，
+即使 `rerank_id` 指向可用模型也不会回退。省略 `tenant_rerank_id` 或传 null 时才检查
+`rerank_id`。两者都省略、为 null 或仅提供空的 `rerank_id` 时跳过重排序。
+这两个参数只影响当次检索。创建或更新[聊天助手](#助手-api)时，`rerank_id` 则保存为助手的重排序配置。
 
 **响应**
 
@@ -1599,7 +1610,7 @@ POST /chats
 | vector_similarity_weight | number | 否 | 向量相似度权重 |
 | top_n | integer | 否 | 送入回答生成的分块数量 |
 | top_k | integer | 否 | 召回候选数量 |
-| rerank_id | string | 否 | Rerank 模型 ID |
+| rerank_id | string | 否 | 保存到助手配置的已注册 rerank 模型 ID（32 位小写十六进制字符串），空字符串表示关闭重排序 |
 
 Web Studio 与 Explore 保存模型时，从已授权且启用的模型元数据解析
 `llm_setting.model_type`（`chat` 或 `image2text`）；未知、禁用、无法取得或有歧义的

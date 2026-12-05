@@ -1,8 +1,12 @@
 # MultiRAG 版本说明
 
-## 待发布 · RAGFlow v0.26.1 对照
+## RAGFlow v0.26.1 对照
 
-MultiRAG 的 Python 项目版本为 `0.9.9`。本节记录本地代码与 RAGFlow v0.26.1 的功能对照。
+上游 RAGFlow v0.26.1 的发布说明记录日期为 **2026 年 6 月 17 日**。
+本节记录 MultiRAG 与该上游版本的功能对照。MultiRAG 的 [Python 项目](../pyproject.toml)
+和 [Python 管理 CLI](../admin/client/pyproject.toml) 各自使用 `0.9.9`。
+容器标签使用 [Docker 部署约定](../docker/README.md#基础运行配置)，数据库使用
+[PostgreSQL 的 Alembic revision](database-migration.md#启动会自动做什么)。
 Web 源码按[消费者固定版本](../.github/consumer-web.json)核对。Go CLI 发布工作流仍待 GitHub Actions 运行。
 
 | 上游事项 | MultiRAG 当前覆盖 |
