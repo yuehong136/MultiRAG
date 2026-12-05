@@ -26,7 +26,7 @@ def test_cli_uses_rest_search_and_complete_selection(monkeypatch: pytest.MonkeyP
     client._print_table_simple = printed.append
     client.search_on_datasets({"datasets": ["one", "two"], "question": "q"})
     args, options = calls[0]
-    assert args == ("POST", "datasets/a%2Fb/search")
+    assert args == ("POST", "retrieval")
     assert options["use_api_base"] is True and options["auth_kind"] == "web"
     assert options["json_body"] == {"question": "q", "dataset_ids": ["a/b", "second"], "similarity_threshold": 0.2, "vector_similarity_weight": 0.3}
     assert printed == [[{"text": "result"}]]

@@ -354,8 +354,16 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     connector = module.MultiRAGConnector(base_url=env["base"])
-    result = asyncio.run(connector.list_datasets_structured(env["keys"][0]))
-    assert len(result) == 106 and {row["id"] for row in result} == expected
+    async def inspect_pages() -> None:
+        key = env["keys"][0]
+        result = await connector.list_datasets_structured(key, page_size=-1, orderby="name", desc=False)
+        assert len(result) == 106 and {row["id"] for row in result} == expected
+        assert [row["name"] for row in result] == sorted(row["name"] for row in result)
+        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="name", desc=False) == result[100:]
+        assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[0]["name"]) == result[:1]
+        assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[1]["name"]) == []
+
+    asyncio.run(inspect_pages())
     monkeypatch.syspath_prepend(str(root / "admin/client"))
     cli_module = importlib.import_module("multirag_client")
     http_module = importlib.import_module("http_client")

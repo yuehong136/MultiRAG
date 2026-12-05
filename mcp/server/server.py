@@ -276,16 +276,23 @@ class MultiRAGConnector:
 
         return res_json
 
-    async def list_datasets_structured(self, api_key: str) -> list[dict]:
-        """Return all accessible datasets with normalized SDK-facing metadata fields."""
+    async def list_datasets_structured(
+        self, api_key: str, *, page: int = 1, page_size: int = -1, orderby: str = "create_time", desc: bool = True, id: str | None = None, name: str | None = None
+    ) -> list[dict]:
+        """A size of -1 discovers the full catalog. Explicit pages use the REST size limit."""
+        fetch_all = page_size == -1
+        if fetch_all:
+            page = 1
+        elif page < 1 or page_size < 1:
+            raise ToolError("Invalid dataset pagination.")
+        size = self._DATASET_PAGE_SIZE if fetch_all else min(page_size, self._DATASET_PAGE_SIZE)
         datasets: list[dict] = []
         seen_ids: set[str] = set()
-        page = 1
         expected_total: int | None = None
 
         while True:
-            logging.debug("list_datasets_structured fetching /datasets page=%s page_size=%s", page, self._DATASET_PAGE_SIZE)
-            res_json = await self._fetch_datasets_page(api_key=api_key, page=page, page_size=self._DATASET_PAGE_SIZE)
+            logging.debug("list_datasets_structured fetching /datasets page=%s page_size=%s", page, size)
+            res_json = await self._fetch_datasets_page(api_key=api_key, page=page, page_size=size, orderby=orderby, desc=desc, id=id, name=name)
             page_datasets = res_json.get("data")
             if not isinstance(page_datasets, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"] for row in page_datasets):
                 raise ToolError("Invalid dataset list response.")
@@ -314,11 +321,13 @@ class MultiRAGConnector:
                     raise ToolError("Dataset total changed between pages.")
                 expected_total = declared_total
             total = expected_total
-            if total is not None and len(seen_ids) == total:
+            if not fetch_all or (total is not None and len(seen_ids) == total):
                 break
-            if total is None and len(page_datasets) < self._DATASET_PAGE_SIZE:
+            if page_datasets and len(seen_ids) == previous:
+                raise ToolError("Dataset pagination stopped before making progress.")
+            if total is None and len(page_datasets) < size:
                 break
-            if not page_datasets or len(seen_ids) == previous:
+            if not page_datasets:
                 raise ToolError("Dataset pagination stopped before the declared total.")
             page += 1
 

@@ -115,3 +115,22 @@ def test_naive_chunk_preserves_whole_table_at_zero_chunk_limit(monkeypatch: pyte
     assert chunks[0]["content_with_weight"] == ("<table>\n<thead>\n<tr>\n<th>Name</th>\n<th>Value</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td>1</td>\n</tr>\n</tbody>\n</table>")
     assert [chunk["content_with_weight"] for chunk in chunks[1:]] == ["Before", table, "After"]
     assert all(chunk["content_ltks"] for chunk in chunks)
+
+
+@pytest.mark.parametrize("heading", ["## One", "# One\n## Two"])
+def test_lone_delimited_headers_keep_body_and_full_line_range(heading: str) -> None:
+    source = heading + "\n\nParagraph\nAnother\n## Tail\n### Last"
+    sections = MarkdownElementExtractor(source).extract_elements("`\n`", include_meta=True)
+    end = heading.count("\n") + 2
+    assert sections == [
+        {"content": heading + "\nParagraph", "start_line": 0, "end_line": end},
+        {"content": "Another", "start_line": end + 1, "end_line": end + 1},
+        {"content": "## Tail", "start_line": end + 2, "end_line": end + 2},
+        {"content": "### Last", "start_line": end + 3, "end_line": end + 3},
+    ]
+    assert MarkdownElementExtractor(source).extract_elements("`\n`") == [s["content"] for s in sections]
+
+
+@pytest.mark.parametrize("block", ["~~~txt\n# Example\n~~~", "First name | Value\n--- | ---", "<table><tr><td>A</td></tr></table>", "- item", "12. item", "> quote", "---"])
+def test_lone_headers_preserve_structural_boundaries(block: str) -> None:
+    assert MarkdownElementExtractor("# First\n## Second\n" + block).extract_elements("`\n`") == ["# First", "## Second", block]

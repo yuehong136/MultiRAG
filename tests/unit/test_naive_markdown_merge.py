@@ -51,8 +51,8 @@ def test_heading_with_body_does_not_keep_absorbing_sections(parse_markdown: Call
     assert [chunk["content_with_weight"] for chunk in chunks] == [f"## Overview\n{body}", following]
 
 
-@pytest.mark.parametrize("header", ["# " + "word " * 60, "####### Heading", "#No-space"])
-def test_non_short_or_non_heading_obeys_limit(parse_markdown: Callable[..., Any], header: str) -> None:
+@pytest.mark.parametrize("header", ["####### Heading", "#No-space"])
+def test_non_heading_obeys_limit(parse_markdown: Callable[..., Any], header: str) -> None:
     chunks = parse_markdown(header + "\nBody text", limit=0, delimiter="`\n`")
     assert [chunk["content_with_weight"] for chunk in chunks] == [header.strip(), "Body text"]
 
@@ -119,3 +119,9 @@ def test_images_keep_section_order_and_association(parse_markdown: Callable[...,
     assert image.getpixel((0, 0)) == (255, 0, 0)
     assert image.getpixel((0, image.height - 1)) == (0, 0, 255)
     assert chunks[1]["image"] is None
+
+
+def test_delimited_long_title_keeps_body_at_extraction_and_chunking(parse_markdown: Callable[..., Any]) -> None:
+    title = "# " + "word " * 60
+    source = title.rstrip() + "\nBody text"
+    assert [chunk["content_with_weight"] for chunk in parse_markdown(source, limit=0, delimiter="`\n`")] == [source]
