@@ -451,6 +451,10 @@ jobs:
           journal.event('ci-services-ready', identity=identity, ports=ports)
           journal.close()
           PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-channel-schema
+          path: ${{ runner.temp }}/go-channel-schema
       - name: Go race regression (live opt-ins remain explicit)
         env:
           MULTIRAG_SKILL_EMBEDDING_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_go_models_a_skills_ci?sslmode=disable
@@ -461,7 +465,7 @@ jobs:
           MULTIRAG_AFTER10BBE_S_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
           MULTIRAG_AFTERDCF_G_INFINITY_CONFIG: ${{ runner.temp }}/go-afterdcf-infinity.json
-          SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
+          SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
           AFTERFF_TESTS: '^(TestAfterFFAdminDeleteUserModelFailureRollsBackSQL|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
           AFTER298_TEST: '^TestAfter298RoutesHTTPAndSQL$'
           AFTER298_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after298_i_20261030?sslmode=disable
@@ -469,7 +473,8 @@ jobs:
           set -euo pipefail
           # Run these exact tests once, with their owned fixtures and persistent journals.
           mkdir -p .test-results/go/owned-cases
-          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$AFTER298_TEST" | tee .test-results/go/tests.jsonl
+          ingestion_tests=$(python3 scripts/run_go_ingestion_ci.py --test-pattern)
+          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$AFTER298_TEST|$ingestion_tests" | tee .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_MODEL_ID_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_S_CASE_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
@@ -494,6 +499,26 @@ jobs:
           REQUIRE_SERVICES=1 MULTIRAG_AFTER10BBE_G_CONFIG="$RUNNER_TEMP/go-after10bbe-probe.json" \
             go test -race -tags integration -count=1 -json ./internal/service \
               -run '^TestAfter10bbeDBProbeMySQLProtocol$' | tee -a .test-results/go/tests.jsonl
+      - name: Go ingestion, registration, Channel and JetStream contracts
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+          PGUSER: ci_go
+          PGPASSWORD: '123456'
+          GO_CHANNEL_SCHEMA: ${{ runner.temp }}/go-channel-schema/channel.sql
+          REST_DOCUMENT_RESOURCE_DIR: ${{ github.workspace }}/.test-results/go/owned-cases
+        run: |
+          set -euo pipefail
+          nats_id=$(docker run -d --rm -p 127.0.0.1::4222 nats:2.14.2 -js)
+          trap 'docker rm -fv "$nats_id" >/dev/null' EXIT
+          export NATS_PORT
+          NATS_PORT=$(docker port "$nats_id" 4222/tcp | cut -d: -f2)
+          python3 scripts/run_go_ingestion_ci.py | tee -a .test-results/go/tests.jsonl
+          export MULTIRAG_HARNESS_NATS_SERVER="$RUNNER_TEMP/nats-server"
+          docker cp "$nats_id:/nats-server" "$MULTIRAG_HARNESS_NATS_SERVER"
+          chmod +x "$MULTIRAG_HARNESS_NATS_SERVER"
+          go test -race -count=1 -json -tags harness_nats_integration ./internal/harness/graph/checkpoint \
+            -run '^TestNATSSaverJetStream$' | tee -a .test-results/go/tests.jsonl
           python3 scripts/ci_checks.py go-audit --reports .test-results/go
       - name: Go memory service diagnostics and precise cleanup
         if: always()
