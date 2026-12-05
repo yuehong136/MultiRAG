@@ -44,6 +44,7 @@ func TestNATSSaverJetStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = saver.Close() })
+	checkIntegerPrecision(t, saver)
 
 	thread := map[string]interface{}{constants.ConfigKeyThreadID: "tenant a:graph/测试"}
 	otherThread := map[string]interface{}{constants.ConfigKeyThreadID: "tenant ab:graph/测试"}

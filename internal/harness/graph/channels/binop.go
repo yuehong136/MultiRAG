@@ -164,19 +164,33 @@ func (c *BinaryOperatorAggregate) Checkpoint() interface{} {
 	return c.value
 }
 
-// JSON-backed savers restore numbers as float64. Convert integer aggregates
-// back to their declared type before applying the next reduction.
+// Decode the original decimal token for integer aggregates. Older checkpoints
+// may carry float64 for an exactly round-trippable value.
 func (c *BinaryOperatorAggregate) decodeCheckpoint(value interface{}) (interface{}, error) {
-	number, ok := value.(float64)
 	target := reflect.ValueOf(c.value)
-	if !ok || target.Kind() < reflect.Int || target.Kind() > reflect.Uintptr {
+	kind := target.Kind()
+	isInteger := kind >= reflect.Int && kind <= reflect.Uintptr
+	if !isInteger && kind != reflect.Float32 && kind != reflect.Float64 {
 		return value, nil
 	}
-	integer := reflect.New(target.Type())
-	if err := json.Unmarshal([]byte(strconv.FormatFloat(number, 'f', -1, 64)), integer.Interface()); err != nil {
+
+	var token string
+	switch n := value.(type) {
+	case json.Number:
+		token = n.String()
+	case float64:
+		if !isInteger {
+			return value, nil
+		}
+		token = strconv.FormatFloat(n, 'f', -1, 64)
+	default:
+		return value, nil
+	}
+	decoded := reflect.New(target.Type())
+	if err := json.Unmarshal([]byte(token), decoded.Interface()); err != nil {
 		return nil, err
 	}
-	return integer.Elem().Interface(), nil
+	return decoded.Elem().Interface(), nil
 }
 
 // FromCheckpoint restores the channel from a checkpoint.

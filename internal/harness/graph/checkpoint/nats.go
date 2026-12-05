@@ -184,8 +184,8 @@ func (s *NATSSaver) Get(ctx context.Context, config map[string]interface{}) (map
 		return nil, fmt.Errorf("nats kv get %q: %w", key, err)
 	}
 
-	var result map[string]interface{}
-	if err := json.Unmarshal(entry.Value(), &result); err != nil {
+	result, err := decodeCheckpointMap(entry.Value())
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal checkpoint for %q: %w", key, err)
 	}
 
@@ -249,8 +249,8 @@ func (s *NATSSaver) List(ctx context.Context, config map[string]interface{}, lim
 			continue
 		}
 
-		var cp map[string]interface{}
-		if err := json.Unmarshal(entry.Value(), &cp); err != nil {
+		cp, err := decodeCheckpointMap(entry.Value())
+		if err != nil {
 			return nil, fmt.Errorf("unmarshal checkpoint for %q at revision %d: %w", key, entry.Revision(), err)
 		}
 

@@ -823,7 +823,7 @@ func (cm *CheckpointManager) ClearAll(ctx context.Context) error {
 // deepCopy creates a deep copy of a value using JSON serialization.
 // Maps and slices are handled via dedicated deep-copy helpers.
 // For other types, JSON marshal/unmarshal provides a reliable deep copy
-// (converting numbers to float64 consistently).
+// while retaining integer precision.
 // On serialization failure (channels, functions, circular references),
 // returns nil rather than a shared reference that would silently
 // propagate mutations between checkpoint and its clone.
@@ -845,8 +845,8 @@ func deepCopy(v interface{}) interface{} {
 	if err != nil {
 		return nil
 	}
-	var result interface{}
-	if err := json.Unmarshal(data, &result); err != nil {
+	result, err := decodeCheckpointJSON(data)
+	if err != nil {
 		return nil
 	}
 	return result
