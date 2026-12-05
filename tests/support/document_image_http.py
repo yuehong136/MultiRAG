@@ -355,8 +355,13 @@ def _retirement_snapshot(env: dict[str, Any]) -> dict[str, Any]:
             "stream": redis.xinfo_stream(key),
             "groups": redis.xinfo_groups(key),
         }
+        # Bound the relative ages with the Redis server's clock at the instant of observation.
+        seconds, micros = redis.time()
+        queue["age_sample_start_ms"] = seconds * 1000 + micros // 1000
         queue["consumers"] = {group["name"].decode(): redis.xinfo_consumers(key, group["name"]) for group in queue["groups"]}
         queue["pending"] = {group["name"].decode(): redis.xpending_range(key, group["name"], "-", "+", 100) for group in queue["groups"]}
+        seconds, micros = redis.time()
+        queue["age_sample_end_ms"] = seconds * 1000 + micros // 1000
     finally:
         redis.close()
 
@@ -371,17 +376,23 @@ def _retirement_snapshot(env: dict[str, Any]) -> dict[str, Any]:
     return json_keys({"sql": physical, "index": indexes, "objects": objects, "redis": queue})
 
 
-def _assert_retirement_unchanged(before: dict[str, Any], after: dict[str, Any], elapsed: float) -> None:
-    """Only Redis's documented relative ages may increase with elapsed time."""
+def _assert_retirement_unchanged(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """An unchanged last activity or delivery must age by the interval between Redis observations."""
     import copy
 
     left, right = copy.deepcopy(before), copy.deepcopy(after)
+    before_start, before_end = left["redis"].pop("age_sample_start_ms"), left["redis"].pop("age_sample_end_ms")
+    after_start, after_end = right["redis"].pop("age_sample_start_ms"), right["redis"].pop("age_sample_end_ms")
+    assert before_start <= before_end <= after_start <= after_end
     for category, fields in [("consumers", ["idle", "inactive"]), ("pending", ["time_since_delivered"])]:
         for group, rows in left["redis"][category].items():
             for a, b in zip(rows, right["redis"][category][group], strict=True):
                 for field in fields:
                     if field in a:
-                        assert 0 <= b[field] - a[field] <= elapsed * 1000 + 1000, (category, field, a[field], b[field], elapsed)
+                        if a[field] == -1:  # Redis uses -1 for a consumer that has never been active.
+                            assert b[field] == -1
+                        else:
+                            assert after_start - before_end <= b[field] - a[field] <= after_end - before_start, (category, field, a[field], b[field], before_start, before_end, after_start, after_end)
                         b[field] = a[field]
     assert left == right
 
@@ -426,10 +437,10 @@ def _retired_binary_matrix(env: dict[str, Any]) -> None:
     path = env["evidence"] / f"{kb}.oldbinary-retirement.json"
     _save(path, record)
     for label, requests_in_group in cases.items():
+        start = time.monotonic()
         observation: dict[str, Any] = {"before": _retirement_snapshot(env), "requests": []}
         record["groups"][label] = observation
         _save(path, record)
-        start = time.monotonic()
 
         def forbid(*args: Any, **kwargs: Any) -> Any:
             record["private_calls"].append("private read/write")
@@ -488,7 +499,7 @@ def _retired_binary_matrix(env: dict[str, Any]) -> None:
         observation["after"] = _retirement_snapshot(env)
         observation["elapsed_monotonic_seconds"] = time.monotonic() - start
         _save(path, record)
-        _assert_retirement_unchanged(observation["before"], observation["after"], observation["elapsed_monotonic_seconds"])
+        _assert_retirement_unchanged(observation["before"], observation["after"])
         observation["unchanged_except_bounded_redis_relative_age"] = True
         _save(path, record)
     assert not record["private_calls"]

@@ -19,10 +19,6 @@ RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infin
 GO_LIVE_OPT_INS = {
     "admin": {
         "TestAdminVariablesCLIHTTPAndSQL",
-        "TestAfterFFAdminDeleteUserFencesLateProviderSQL",
-        "TestAfterFFAdminDeleteUserModernCredentialsSQL",
-        "TestAfterFFAdminNumericModelConsumersSQL",
-        "TestAfterFFAdminRegistrationSQL",
     },
     "router": {
         "TestAfter1eGMCPAndOAuth",
@@ -155,6 +151,10 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/handler::TestGetMCPServerHTTP",
         "multirag/internal/handler::TestUpdateDatasetDocumentHTTP",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL",
+        "multirag/internal/admin::TestAfterFFAdminDeleteUserFencesLateProviderSQL",
+        "multirag/internal/admin::TestAfterFFAdminDeleteUserModernCredentialsSQL",
+        "multirag/internal/admin::TestAfterFFAdminNumericModelConsumersSQL",
+        "multirag/internal/admin::TestAfterFFAdminRegistrationSQL",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/t_ai_user_tenants",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/tenant_model",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/tenant_model_instance",

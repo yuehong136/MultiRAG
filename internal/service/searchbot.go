@@ -231,7 +231,11 @@ func (s *SearchbotService) legacyChatModel(ctx context.Context, tenantID string,
 	if err != nil {
 		return nil, err
 	}
-	name, key := *row.LLMName, *row.APIKey
+	name, err := dao.NumericModelName(ctx, dao.DB, s.provider.providerManager, row)
+	if err != nil {
+		return nil, err
+	}
+	key := *row.APIKey
 	bound := models.NewChatModel(driver, &name, &models.APIConfig{APIKey: &key, Context: ctx})
 	maxTokens := int(row.MaxTokens)
 	bound.ModelConfig.MaxTokens = &maxTokens

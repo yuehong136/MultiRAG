@@ -17,8 +17,15 @@
 package dao
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"strings"
+
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+
+	"gorm.io/gorm"
 )
 
 // TenantLLMDAO tenant LLM data access object
@@ -335,4 +342,79 @@ func (dao *TenantLLMDAO) GetByTenantIDLLMNameAndFactory(tenantID, llmName, facto
 		return nil, err
 	}
 	return &tenantLLM, nil
+}
+
+// NumericModelName resolves the provider name of an already authorized numeric
+// binding. Registration stores model@default-kind in that row. Legacy model
+// names can contain a literal @, so the suffix alone cannot identify it.
+func NumericModelName(ctx context.Context, db *gorm.DB, catalog *models.ProviderManager, binding *entity.TenantLLM) (string, error) {
+	if binding == nil || binding.LLMName == nil {
+		return "", fmt.Errorf("numeric binding has no model name")
+	}
+	name := *binding.LLMName
+	model, instance, qualified := strings.Cut(name, "@")
+	if !qualified || model == "" || binding.ModelType == nil || catalog == nil {
+		return name, nil
+	}
+	var suffix, columns string
+	if _, err := catalog.GetModelByName(binding.LLMFactory, name); err == nil {
+		return name, nil
+	}
+	// Match the persisted type and selector written by InitializeAdminTenantModels.
+	switch entity.ModelType(*binding.ModelType) {
+	case entity.ModelTypeChat:
+		suffix, columns = "chat", "tenant_llm_id AS binding_id, llm_id AS selector"
+	case entity.ModelTypeEmbedding:
+		suffix, columns = "embedding", "tenant_embd_id AS binding_id, embd_id AS selector"
+	case entity.ModelTypeRerank:
+		suffix, columns = "rerank", "tenant_rerank_id AS binding_id, rerank_id AS selector"
+	case entity.ModelTypeSpeech2Text:
+		suffix, columns = "asr", "tenant_asr_id AS binding_id, asr_id AS selector"
+	case entity.ModelTypeImage2Text:
+		suffix, columns = "image2text", "tenant_img2txt_id AS binding_id, img2txt_id AS selector"
+	default:
+		return name, nil
+	}
+	if instance != "default-"+suffix {
+		return name, nil
+	}
+	db = db.WithContext(ctx)
+	var current struct {
+		BindingID *int64
+		Selector  string
+	}
+	err := db.Model(&entity.Tenant{}).Select(columns).Where("id = ?", binding.TenantID).Take(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return name, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if current.BindingID != nil && *current.BindingID == binding.ID && current.Selector == name+"@"+binding.LLMFactory {
+		return model, nil
+	}
+	// A historical reference can outlive a change of tenant default. Use the
+	// owned registration to confirm only its name. The numeric row alone owns
+	// the calling credentials, endpoint and status.
+	var declarations []struct {
+		TenantID, ProviderName, InstanceName, ModelName, ModelType string
+	}
+	err = db.Raw(`SELECT p.tenant_id, p.provider_name, i.instance_name, m.model_name, m.model_type
+		FROM tenant_model m
+		JOIN tenant_model_instance i ON i.id = m.instance_id AND i.provider_id = m.provider_id
+		JOIN tenant_model_provider p ON p.id = m.provider_id
+		WHERE p.tenant_id = ? AND p.provider_name = ? AND i.instance_name = ?
+		  AND m.model_name = ? AND m.model_type = ?`,
+		binding.TenantID, binding.LLMFactory, instance, model, suffix).Scan(&declarations).Error
+	if err != nil {
+		return "", err
+	}
+	// Database collations can be case-insensitive even for provider identifiers.
+	for _, row := range declarations {
+		if row.TenantID == binding.TenantID && row.ProviderName == binding.LLMFactory &&
+			row.InstanceName == instance && row.ModelName == model && row.ModelType == suffix {
+			return model, nil
+		}
+	}
+	return name, nil
 }

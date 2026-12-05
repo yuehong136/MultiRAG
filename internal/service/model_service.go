@@ -1187,6 +1187,10 @@ func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID 
 	if provider == nil {
 		return nil, "", nil, fmt.Errorf("model provider unavailable")
 	}
+	name, err := dao.NumericModelName(ctx, dao.DB, m.providerManager, &binding)
+	if err != nil {
+		return nil, "", nil, err
+	}
 	return m.bindLegacyModelConfig(ctx, name, modelType, provider, &binding, identity)
 }
 
