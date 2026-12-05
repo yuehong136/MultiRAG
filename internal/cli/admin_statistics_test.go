@@ -1,6 +1,24 @@
 package cli
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func newTestCLIWithClient(t *testing.T, client *MultiRAGClient) *CLI {
+	t.Helper()
+	app := &CLI{client: client}
+	if err := app.initServers(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	return app
+}
 
 func TestAdminStatisticsGrammar(t *testing.T) {
 	for text, kind := range map[string]string{
@@ -41,5 +59,62 @@ func TestAdminTaskSummaryGrammar(t *testing.T) {
 		if _, err := NewParser(q).Parse(true); err == nil {
 			t.Fatal(q)
 		}
+	}
+}
+
+func TestAdminIngestionCommandsGrammar(t *testing.T) {
+	for _, verb := range []string{"LIST", "STOP", "REMOVE"} {
+		text := verb + " USER 'member@example.invalid' INGESTION TASKS 'running';"
+		cmd, err := NewParser(text).Parse(true)
+		if err != nil || cmd.Params["status"] != "running" || cmd.Params["user_name"] != "member@example.invalid" {
+			t.Fatal(text, cmd, err)
+		}
+		if _, err = NewParser(text).Parse(false); err == nil {
+			t.Fatal("user mode accepted", text)
+		}
+	}
+	for _, input := range []string{"STOP INGESTION TASKS '  ';", "REMOVE INGESTION TASKS;", "LIST INGESTION TASKS 'invalid';", "STOP USER 'a' INGESTION TASKS 'running' typo;", "REMOVE USER 'a' INGESTION TASKS 'running';list users;"} {
+		if _, err := NewParser(input).Parse(true); err == nil {
+			t.Fatal("unexpected acceptance", input)
+		}
+	}
+}
+
+func TestAdminResponseDuration(t *testing.T) {
+	const delay = 25 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "fixture-session" {
+			t.Error("admin header missing")
+		}
+		time.Sleep(delay)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/admin/ingestion/tasks/summary" {
+			fmt.Fprint(w, `{"code":0,"data":{"total":7}}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":0,"data":[]}`)
+	}))
+	defer server.Close()
+	addr, _ := url.Parse(server.URL)
+	port, _ := strconv.Atoi(addr.Port())
+	app, err := NewCLIWithArgs(&ConnectionArgs{AdminMode: true, Host: addr.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	app.AdminServerClient.LoginToken = "fixture-session"
+	for _, stmt := range []string{"LIST USERS", "SHOW TASKS SUMMARY", "LIST INGESTION TASKS", "STOP INGESTION TASKS 'fixture'", "REMOVE INGESTION TASKS 'fixture'"} {
+		cmd, err := NewParser(stmt).Parse(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := app.ExecuteCommand(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.TimeCost() < delay.Seconds() {
+			t.Fatalf("%s: duration %.6fs", stmt, result.TimeCost())
+		}
+		t.Logf("%s elapsed %.4f s", stmt, result.TimeCost())
 	}
 }

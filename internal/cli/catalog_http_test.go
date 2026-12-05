@@ -74,6 +74,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	for _, mode := range []string{"user", "admin"} {
 		client := NewMultiRAGClient(mode)
+		app := newTestCLIWithClient(t, client)
 		client.HTTPClient.Host = u.Hostname()
 		client.HTTPClient.Port = port
 		client.HTTPClient.LoginToken = "fixture"
@@ -81,7 +82,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := app.ExecuteCommand(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +95,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response, err := client.ExecuteCommand(cmd)
+			response, err := app.ExecuteCommand(cmd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +104,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			}
 		}
 		cmd, _ = NewParser(`SHOW MODEL 'unknown';`).Parse(mode == "admin")
-		if _, err := client.ExecuteCommand(cmd); err == nil {
+		if _, err := app.ExecuteCommand(cmd); err == nil {
 			t.Fatal("unknown resolved to first model")
 		}
 	}

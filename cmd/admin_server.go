@@ -109,6 +109,13 @@ func main() {
 	}
 	defer redisengine.Close()
 
+	// The admin server can still serve reads when the ingestion queue is unavailable.
+	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+		common.Warn("Ingestion message queue unavailable", zap.Error(err))
+	} else {
+		defer engine.GetMessageQueueEngine().Close()
+	}
+
 	// Initialize server variables (runtime variables that can change during operation)
 	// This must be done after Cache is initialized
 	if err := server.InitVariables(redisengine.Get()); err != nil {

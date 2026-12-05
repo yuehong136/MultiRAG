@@ -324,7 +324,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	consumer.HTTPClient.Host = "127.0.0.1"
 	consumer.HTTPClient.Port = listener.Addr().(*net.TCPAddr).Port
 	consumer.HTTPClient.APIKey = "owner"
-	response, err := consumer.ExecuteCommand(cli.NewCommand("list_user_datasets"))
+	response, err := consumer.ExecuteUserCommand(cli.NewCommand("list_user_datasets"))
 	if err != nil {
 		t.Fatal("real CLI list failed", err)
 	}

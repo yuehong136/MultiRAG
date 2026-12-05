@@ -193,7 +193,7 @@ func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.apiServers["default"].HTTPClient.APIKey = "default-key"
-	c.adminClient.HTTPClient.LoginToken = "never-persist-session"
+	c.AdminServerClient.LoginToken = "never-persist-session"
 	if _, err := registryCommand(t, c, fmt.Sprintf("SAVE CONFIG AS '%s';", path)); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Cleanup()
-	if restored.apiServers["b"].HTTPClient.APIKey != "api-canary" || restored.adminClient.HTTPClient.LoginToken != "" {
+	if restored.apiServers["b"].HTTPClient.APIKey != "api-canary" || restored.AdminServerClient.LoginToken != "" {
 		t.Fatal("configuration round trip")
 	}
 	args, err = ParseConnectionArgs([]string{"-f", path, "--admin", "SHOW CURRENT"})
@@ -279,7 +279,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response, err := client.ExecuteCommand(cmd); err == nil || response != nil {
+		if response, err := client.ExecuteUserCommand(cmd); err == nil || response != nil {
 			t.Fatal("invalid discovery response succeeded")
 		}
 	}
@@ -287,7 +287,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 		api := skillTestClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		client := &MultiRAGClient{HTTPClient: api, ServerType: "user"}
 		cmd, _ := NewParser(`LIST SUPPORTED MODELS FROM 'LocalAI' 'one';`).Parse(false)
-		response, err := client.ExecuteCommand(cmd)
+		response, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,23 +339,23 @@ func TestRegistryAdminReplacementClosesTransport(t *testing.T) {
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9001';`); err != nil {
 		t.Fatal(err)
 	}
-	old := c.adminClient
+	old := c.AdminServerClient
 	transport := &registryTransport{}
-	old.HTTPClient.client.Transport = transport
+	old.client.Transport = transport
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9002';`); err != nil {
 		t.Fatal(err)
 	}
-	if transport.closed != 1 || c.adminClient == old || c.adminClient.HTTPClient.Port != 9002 {
+	if transport.closed != 1 || c.AdminServerClient == old || c.AdminServerClient.Port != 9002 {
 		t.Fatal("replacement did not release previous connection transport")
 	}
-	active := c.adminClient
+	active := c.AdminServerClient
 	retained := &registryTransport{}
-	active.HTTPClient.client.Transport = retained
-	active.HTTPClient.LoginToken = "retained"
+	active.client.Transport = retained
+	active.LoginToken = "retained"
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9003';`); err == nil {
 		t.Fatal("replaced logged-in admin")
 	}
-	if retained.closed != 0 || c.adminClient != active || c.adminClient.HTTPClient.LoginToken != "retained" {
+	if retained.closed != 0 || c.AdminServerClient != active || c.AdminServerClient.LoginToken != "retained" {
 		t.Fatal("failed replacement changed live session or transport")
 	}
 }
@@ -382,7 +382,7 @@ func TestRegistryQuotedKeywordsHaveNoSideEffects(t *testing.T) {
 		if err := c.RunSingleCommand(input); err == nil {
 			t.Fatalf("accepted quoted keyword: %s", input)
 		}
-		if len(c.apiServers) != 1 || c.apiServers["b"] != nil || c.adminClient != nil {
+		if len(c.apiServers) != 1 || c.apiServers["b"] != nil || c.AdminServerClient != nil {
 			t.Fatal("invalid grammar changed registry")
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {

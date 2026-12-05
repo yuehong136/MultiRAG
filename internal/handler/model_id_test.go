@@ -312,7 +312,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(input, err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := client.ExecuteUserCommand(cmd)
 		if err != nil || result == nil {
 			t.Fatal("CLI execution", input, err)
 		}

@@ -82,7 +82,7 @@ func TestDatasetChunkAndMetadataClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := client.ExecuteUserCommand(cmd)
 		if err != nil || result == nil || result.TimeCost() <= 0 {
 			t.Fatal(result, err)
 		}
@@ -135,13 +135,13 @@ func TestDatasetMutationUsesAPITokenAndRejectsFalseSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil || result.(*SimpleResponse).Message != "2 chunks deleted from doc" {
 		t.Fatal(result, err)
 	}
 	for _, body := range []string{`{}`, `{"code":500,"data":2}`, `{"code":0,"data":-1}`, `{"code":0,"data":0.5}`, `{"code":0,"data":null}`, `{"code":0,"data":{}}`, `{"code":0}`} {
 		response = body
-		if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+		if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 			t.Fatal("invalid deletion response became success", body, result, err)
 		}
 	}

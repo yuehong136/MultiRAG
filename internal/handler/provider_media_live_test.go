@@ -551,7 +551,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.ExecuteCommand(cmd); err != nil {
+		if _, err := client.ExecuteUserCommand(cmd); err != nil {
 			t.Fatal("CLI command failed", err)
 		}
 		output, err := runCLI(parsed.Host, syntax)

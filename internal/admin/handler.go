@@ -17,6 +17,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1094,4 +1095,151 @@ func (h *Handler) Reports(c *gin.Context) {
 	}
 
 	responseWithCode(c, message, int(http.StatusOK), errCode)
+}
+
+// decodeIngestionRequest accepts exactly one JSON object. An absent body is
+// meaningful for the unfiltered GET. A malformed filter must never fall back.
+func decodeIngestionRequest(c *gin.Context, target any) error {
+	if c.Request.URL.RawQuery != "" {
+		return errors.New("ingestion task filters belong in the JSON body")
+	}
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after ingestion task request")
+	}
+	return nil
+}
+
+func validateIngestionTaskIDs(ids []string) error {
+	if len(ids) == 0 {
+		return errors.New("task IDs are required")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("task ID must not be empty")
+		}
+	}
+	return nil
+}
+
+// An omitted filter selects the open-source operation. An explicitly supplied
+// filter must be a string so malformed input cannot select that operation.
+type ingestionTaskFilter struct {
+	value *string
+}
+
+func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &f.value); err != nil {
+		return err
+	}
+	if f.value == nil {
+		return errors.New("ingestion task filter must be a string")
+	}
+	return nil
+}
+
+type RemoveIngestionTaskRequest struct {
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
+	var req RemoveIngestionTaskRequest
+	if err := decodeIngestionRequest(c, &req); err != nil {
+		errorResponse(c, "invalid ingestion task request", 400)
+		return
+	}
+
+	if req.Email.value == nil && req.Status.value == nil {
+		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		tasks, err := h.service.RemoveIngestionTasks(req.Tasks)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+
+		success(c, tasks, "")
+	} else {
+		tasks, err := h.service.RemoveIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		success(c, tasks, "")
+	}
+}
+
+type StopIngestionTaskRequest struct {
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) StopIngestionTasks(c *gin.Context) {
+	var req StopIngestionTaskRequest
+	if err := decodeIngestionRequest(c, &req); err != nil {
+		errorResponse(c, "invalid ingestion task request", 400)
+		return
+	}
+
+	if req.Email.value == nil && req.Status.value == nil {
+		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		tasks, err := h.service.StopIngestionTasks(req.Tasks)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		var result []map[string]string
+		for _, task := range tasks {
+			result = append(result, map[string]string{
+				"task_id": task.ID,
+				"status":  task.Status,
+			})
+		}
+
+		success(c, result, "Stop tasks successfully")
+	} else {
+		tasks, err := h.service.StopIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		success(c, tasks, "")
+	}
+}
+
+type ListIngestionTasksRequest struct {
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) ListIngestionTasks(c *gin.Context) {
+	var req ListIngestionTasksRequest
+	var tasks []map[string]interface{}
+	err := decodeIngestionRequest(c, &req)
+	switch {
+	case errors.Is(err, io.EOF) && c.Request.ContentLength == 0:
+		tasks, err = h.service.ListIngestionTasks()
+	case err != nil || (req.Email.value == nil && req.Status.value == nil):
+		errorResponse(c, "invalid ingestion task filter", 400)
+		return
+	default:
+		tasks, err = h.service.ListIngestionTasksByCondition(req.Email.value, req.Status.value)
+	}
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+	success(c, tasks, "")
 }

@@ -57,7 +57,7 @@ func TestLocalIngestionCommandsFailClosed(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"user_parse_local_file_command", "user_chunk_command"} {
-		if result, err := NewMultiRAGClient("user").ExecuteCommand(NewCommand(kind)); err == nil || result != nil {
+		if result, err := NewMultiRAGClient("user").ExecuteUserCommand(NewCommand(kind)); err == nil || result != nil {
 			t.Fatalf("local ingestion command returned success: %s: %#v, %v", kind, result, err)
 		}
 	}
@@ -114,7 +114,7 @@ func TestParseFileTaskHTTPBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(cmd)
+	result, err := client.ExecuteUserCommand(cmd)
 	if err != nil || result == nil || calls.Load() != 1 {
 		t.Fatal("file submission failed", result, err, calls.Load())
 	}
@@ -133,13 +133,13 @@ func TestParseFileTaskHTTPBoundaries(t *testing.T) {
 		{http.StatusOK, `{"code":0,"data":{"task_id":"job","status":"failed"}}`},
 	} {
 		reply.Store(failure)
-		if result, err := client.ExecuteCommand(cmd); err == nil || result != nil {
+		if result, err := client.ExecuteUserCommand(cmd); err == nil || result != nil {
 			t.Fatalf("failed parse returned success: HTTP %d %s: %#v, %v", failure.status, failure.body, result, err)
 		}
 	}
 	before := calls.Load()
 	client.HTTPClient.APIKey = ""
-	if result, err := client.ExecuteCommand(cmd); err == nil || result != nil {
+	if result, err := client.ExecuteUserCommand(cmd); err == nil || result != nil {
 		t.Fatal("unauthenticated file submission succeeded", result, err)
 	}
 	client.HTTPClient.APIKey, client.ServerType = "controlled", "admin"

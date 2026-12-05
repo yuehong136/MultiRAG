@@ -57,20 +57,21 @@ func TestLoginCommandRESTContract(t *testing.T) {
 			parsed, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(parsed.Port())
 			client := NewMultiRAGClient(mode)
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = parsed.Hostname()
 			client.HTTPClient.Port = port
 			cmd, err := NewParser(`LOGIN USER 'owned@example.invalid' WITH PASSWORD 'owned-password';`).Parse(mode == "admin")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = client.ExecuteCommand(cmd); err != nil {
+			if _, err = app.ExecuteCommand(cmd); err != nil {
 				t.Fatal(err)
 			}
 			if client.HTTPClient.LoginToken != "owned-session" || calls != 2 {
 				t.Fatal("login did not establish a session")
 			}
 			reject = true
-			if _, err = client.ExecuteCommand(cmd); err == nil {
+			if _, err = app.ExecuteCommand(cmd); err == nil {
 				t.Fatal("business failure accepted")
 			}
 			if client.HTTPClient.LoginToken != "owned-session" {

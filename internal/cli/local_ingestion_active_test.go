@@ -63,7 +63,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(input, err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(input, err)
 		}
@@ -103,7 +103,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, err := client.ExecuteCommand(cmd); err == nil || out != nil {
+		if out, err := client.ExecuteUserCommand(cmd); err == nil || out != nil {
 			t.Fatal("invalid local input succeeded", input, out, err)
 		}
 	}

@@ -504,7 +504,15 @@ func (c *MultiRAGClient) ListAdminTasks(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-func (c *MultiRAGClient) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) hasAdminSession() bool {
+	return c.client != nil && c.client.ServerType == "admin" && c.AdminServerClient != nil && c.AdminServerClient.LoginToken != ""
+}
+
+func (c *CLI) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	userName, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -512,10 +520,15 @@ func (c *MultiRAGClient) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, err
 
 	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(userName))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserActivityCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserActivityCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	days, ok := cmd.Params["days"].(int)
 	if !ok {
 		return nil, fmt.Errorf("days not provided")
@@ -533,10 +546,15 @@ func (c *MultiRAGClient) AdminShowUserActivityCommand(cmd *Command) (ResponseIf,
 
 	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, payload)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	userName, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -544,10 +562,15 @@ func (c *MultiRAGClient) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, 
 
 	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(userName))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	dataset, ok := cmd.Params["dataset_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("dataset_name not provided")
@@ -564,10 +587,15 @@ func (c *MultiRAGClient) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, 
 
 	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, payload)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	email, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -575,10 +603,15 @@ func (c *MultiRAGClient) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, 
 
 	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	email, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -586,10 +619,15 @@ func (c *MultiRAGClient) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, er
 
 	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	email, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -597,10 +635,15 @@ func (c *MultiRAGClient) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, er
 
 	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	email, ok := cmd.Params["user_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("user_name not provided")
@@ -608,14 +651,24 @@ func (c *MultiRAGClient) AdminShowUserPermissionCommand(cmd *Command) (ResponseI
 
 	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(email))
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUsersSummaryCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/users/summary", nil)
+func (c *CLI) AdminShowUsersSummaryCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/summary", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowUsersActivityCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUsersActivityCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	days, ok := cmd.Params["days"].(int)
 	if !ok {
 		return nil, fmt.Errorf("days not provided")
@@ -630,11 +683,12 @@ func (c *MultiRAGClient) AdminShowUsersActivityCommand(cmd *Command) (ResponseIf
 		"window": window,
 	}
 
-	return c.adminObject(cmd, "GET", "/admin/users/activity", payload)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/activity", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminListUsersCommand(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "admin" || c.HTTPClient.LoginToken == "" {
+func (c *CLI) AdminListUsersCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
 
@@ -646,42 +700,77 @@ func (c *MultiRAGClient) AdminListUsersCommand(cmd *Command) (ResponseIf, error)
 
 	if iterations > 1 {
 		// Benchmark mode - return raw result for benchmark stats
-		return c.HTTPClient.RequestWithIterations("GET", "/admin/users", "admin", nil, nil, iterations)
+		return c.AdminServerClient.RequestWithIterations("GET", "/admin/users", "admin", nil, nil, iterations)
 	}
 
-	return c.adminRows(cmd, "GET", "/admin/users", nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminListUsersConditionCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminListUsersConditionCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	payload := map[string]any{"enterprise": true}
 	for _, key := range []string{"order_by", "user_status", "top", "plan", "quota", "days"} {
 		payload[key] = cmd.Params[key]
 	}
 
-	return c.adminRows(cmd, "GET", "/admin/users", payload)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users", "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowDataSummaryCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/data/summary", nil)
+func (c *CLI) AdminShowDataSummaryCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/data/summary", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowDataOrphanCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/data/orphan", nil)
+func (c *CLI) AdminShowDataOrphanCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/data/orphan", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowDataStorageCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/data/storage", nil)
+func (c *CLI) AdminShowDataStorageCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/data/storage", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowDataIndexCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/data/index", nil)
+func (c *CLI) AdminShowDataIndexCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/data/index", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowQuotaSummaryCommand(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/users/quota/summary", nil)
+func (c *CLI) AdminShowQuotaSummaryCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/quota/summary", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminPurgeOrphanCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminPurgeOrphanCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	preview, ok := cmd.Params["preview"].(bool)
 	if !ok {
 		return nil, fmt.Errorf("preview not provided")
@@ -691,10 +780,15 @@ func (c *MultiRAGClient) AdminPurgeOrphanCommand(cmd *Command) (ResponseIf, erro
 		"preview": preview,
 	}
 
-	return c.adminObject(cmd, "DELETE", "/admin/data/orphan", payload)
+	resp, err := c.AdminServerClient.Request("DELETE", "/admin/data/orphan", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	preview, ok := cmd.Params["preview"].(bool)
 	if !ok {
 		return nil, fmt.Errorf("preview not provided")
@@ -710,10 +804,15 @@ func (c *MultiRAGClient) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error)
 
 	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(userName))
 
-	return c.adminObject(cmd, "DELETE", apiURL, payload)
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminPurgeUsersCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminPurgeUsersCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	preview, ok := cmd.Params["preview"].(bool)
 	if !ok {
 		return nil, fmt.Errorf("preview not provided")
@@ -721,15 +820,11 @@ func (c *MultiRAGClient) AdminPurgeUsersCommand(cmd *Command) (ResponseIf, error
 	days, _ := cmd.Params["days"].(int)
 	payload := map[string]any{"preview": preview, "days": days, "plan": cmd.Params["plan_name"], "user_status": cmd.Params["user_status"]}
 
-	return c.adminObject(cmd, "DELETE", "/admin/users/data", payload)
+	resp, err := c.AdminServerClient.Request("DELETE", "/admin/users/data", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-// adminRequest validates the common HTTP envelope before decoding the expected data shape.
-func (c *MultiRAGClient) adminRequest(cmd *Command, method, path string, body map[string]any) (*Response, error) {
-	if c.ServerType != "admin" || c.HTTPClient.LoginToken == "" {
-		return nil, fmt.Errorf("an admin session is required")
-	}
-	resp, err := c.HTTPClient.Request(method, path, "admin", nil, body)
+func decodeAdminObject(cmd *Command, resp *Response, err error) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -737,13 +832,6 @@ func (c *MultiRAGClient) adminRequest(cmd *Command, method, path string, body ma
 		return nil, fmt.Errorf("%s: not implemented in the open-source edition", cmd.Type)
 	}
 	if err = checkAuthResponse(cmd.Type, resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-func (c *MultiRAGClient) adminObject(cmd *Command, method, path string, body map[string]any) (ResponseIf, error) {
-	resp, err := c.adminRequest(cmd, method, path, body)
-	if err != nil {
 		return nil, err
 	}
 	var result CommonDataResponse
@@ -756,11 +844,18 @@ func (c *MultiRAGClient) adminObject(cmd *Command, method, path string, body map
 	if notice, ok := result.Data["error"].(string); ok {
 		return nil, fmt.Errorf("%s", notice)
 	}
+	result.Duration = resp.Duration
 	return &result, nil
 }
-func (c *MultiRAGClient) adminRows(cmd *Command, method, path string, body map[string]any) (ResponseIf, error) {
-	resp, err := c.adminRequest(cmd, method, path, body)
+
+func decodeAdminRows(cmd *Command, resp *Response, err error) (ResponseIf, error) {
 	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == 501 {
+		return nil, fmt.Errorf("%s: not implemented in the open-source edition", cmd.Type)
+	}
+	if err = checkAuthResponse(cmd.Type, resp); err != nil {
 		return nil, err
 	}
 	var result CommonResponse
@@ -775,68 +870,231 @@ func (c *MultiRAGClient) adminRows(cmd *Command, method, path string, body map[s
 			return nil, fmt.Errorf("%s", notice)
 		}
 	}
+	result.Duration = resp.Duration
 	return &result, nil
 }
 
-func (c *MultiRAGClient) ListRoles(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "GET", "/admin/roles", nil)
+func (c *CLI) ListRoles(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/roles", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) ShowRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) ShowRole(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["role_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing role_name")
 	}
-	return c.adminObject(cmd, "GET", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), nil)
+	resp, err := c.AdminServerClient.Request("GET", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) CreateRole(cmd *Command) (ResponseIf, error) {
-	return c.adminObject(cmd, "POST", "/admin/roles", map[string]any{"role_name": cmd.Params["role_name"], "description": cmd.Params["description"]})
+func (c *CLI) CreateRole(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("POST", "/admin/roles", "admin", nil, map[string]any{"role_name": cmd.Params["role_name"], "description": cmd.Params["description"]})
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) DropRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) DropRole(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["role_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing role_name")
 	}
-	return c.adminObject(cmd, "DELETE", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), nil)
+	resp, err := c.AdminServerClient.Request("DELETE", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AlterRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AlterRole(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["role_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing role_name")
 	}
-	return c.adminObject(cmd, "PUT", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), map[string]any{"description": cmd.Params["description"]})
+	resp, err := c.AdminServerClient.Request("PUT", fmt.Sprintf("/admin/roles/%s", url.PathEscape(name)), "admin", nil, map[string]any{"description": cmd.Params["description"]})
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) GrantPermission(cmd *Command) (ResponseIf, error) {
+func (c *CLI) GrantPermission(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["role_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing role_name")
 	}
-	return c.adminObject(cmd, "POST", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+	resp, err := c.AdminServerClient.Request("POST", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), "admin", nil, map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) RevokePermission(cmd *Command) (ResponseIf, error) {
+func (c *CLI) RevokePermission(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["role_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing role_name")
 	}
-	return c.adminObject(cmd, "DELETE", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+	resp, err := c.AdminServerClient.Request("DELETE", fmt.Sprintf("/admin/roles/%s/permission", url.PathEscape(name)), "admin", nil, map[string]any{"actions": cmd.Params["actions"], "resource": cmd.Params["resource"]})
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AlterUserRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AlterUserRole(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
 	name, ok := cmd.Params["user_name"].(string)
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing user_name")
 	}
-	return c.adminObject(cmd, "PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(name)), map[string]any{"role_name": cmd.Params["role_name"]})
+	resp, err := c.AdminServerClient.Request("PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(name)), "admin", nil, map[string]any{"role_name": cmd.Params["role_name"]})
+	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *MultiRAGClient) AdminShowTasksSummaryCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowTasksSummaryCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
 
 	apiURL := "/admin/ingestion/tasks/summary"
 
-	return c.adminObject(cmd, "GET", apiURL, nil)
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) ListAdminIngestionTasks(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/ingestion/tasks", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminStopIngestionCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	tasks, ok := cmd.Params["tasks"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("task IDs are required")
+	}
+	payload := map[string]interface{}{
+		"tasks": tasks,
+	}
+
+	resp, err := c.AdminServerClient.Request("PUT", "/admin/ingestion/tasks", "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminRemoveIngestionCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	tasks, ok := cmd.Params["tasks"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("task IDs are required")
+	}
+	payload := map[string]interface{}{
+		"tasks": tasks,
+	}
+
+	resp, err := c.AdminServerClient.Request("DELETE", "/admin/ingestion/tasks", "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminStopUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	resp, err := c.AdminServerClient.Request("PUT", apiURL, "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminRemoveUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
+	return decodeAdminRows(cmd, resp, err)
 }

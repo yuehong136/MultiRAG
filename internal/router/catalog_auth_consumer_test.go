@@ -310,13 +310,24 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		client := cli.NewMultiRAGClient(surface.mode)
 		client.HTTPClient.Host = parsed.Hostname()
 		client.HTTPClient.Port = port
-		client.HTTPClient.LoginToken = tokens[surface.identity]
+		connection := client.HTTPClient
+		execute := client.ExecuteUserCommand
+		if surface.mode == "admin" {
+			app, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: parsed.Hostname(), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Cleanup()
+			connection = app.AdminServerClient
+			execute = app.ExecuteCommand
+		}
+		connection.LoginToken = tokens[surface.identity]
 		for _, syntax := range []string{`LIST MODELS;`, `SHOW MODEL '组织/a+b?';`} {
 			command, err := cli.NewParser(syntax).Parse(surface.mode == "admin")
 			if err != nil {
 				t.Fatal("actual CLI parse")
 			}
-			result, err := client.ExecuteCommand(command)
+			result, err := execute(command)
 			if err != nil {
 				t.Fatal("actual CLI HTTP dispatch")
 			}
@@ -333,9 +344,9 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 				t.Fatal("unexpected actual CLI result")
 			}
 		}
-		client.HTTPClient.LoginToken = tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]]
+		connection.LoginToken = tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]]
 		denied, _ := cli.NewParser(`LIST MODELS;`).Parse(surface.mode == "admin")
-		if _, err := client.ExecuteCommand(denied); err == nil {
+		if _, err := execute(denied); err == nil {
 			t.Fatal("CLI bypassed actual mode boundary")
 		}
 	}

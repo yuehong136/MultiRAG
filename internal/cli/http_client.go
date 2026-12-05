@@ -106,6 +106,7 @@ func (c *HTTPClient) Headers(authKind string, extra map[string]string) map[strin
 
 // Response represents an HTTP response
 type Response struct {
+	Duration   float64
 	StatusCode int
 	Body       []byte
 	Headers    http.Header
@@ -162,10 +163,12 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 		req.Header.Set(k, v)
 	}
 
+	start := time.Now()
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	duration := time.Since(start).Seconds()
 	defer resp.Body.Close()
 
 	var responseReader io.Reader = resp.Body
@@ -181,6 +184,7 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 		return nil, fmt.Errorf("HTTP response exceeds %d bytes", maxBytes)
 	}
 	return &Response{
+		Duration:   duration,
 		StatusCode: resp.StatusCode,
 		Body:       respBody,
 		Headers:    resp.Header.Clone(),
@@ -244,6 +248,7 @@ func (c *HTTPClient) RequestWithIterations(method, path string, authKind string,
 			return nil, err
 		}
 
+		duration := time.Since(start).Seconds()
 		respBody, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
@@ -251,6 +256,7 @@ func (c *HTTPClient) RequestWithIterations(method, path string, authKind string,
 		}
 
 		responseList = append(responseList, &Response{
+			Duration:   duration,
 			StatusCode: resp.StatusCode,
 			Body:       respBody,
 			Headers:    resp.Header.Clone(),

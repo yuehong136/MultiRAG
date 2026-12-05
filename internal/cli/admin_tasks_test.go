@@ -33,10 +33,11 @@ func TestAdminTasksGrammarAndModeBoundary(t *testing.T) {
 		}
 	}
 	client := NewMultiRAGClient("user")
+	app := newTestCLIWithClient(t, client)
 	if _, err := client.ListAdminTasks(NewCommand("list_admin_tasks")); err == nil {
 		t.Fatal("direct task command bypassed mode boundary")
 	}
-	if _, err := client.ExecuteCommand(NewCommand("list_admin_tasks")); err == nil {
+	if _, err := app.ExecuteCommand(NewCommand("list_admin_tasks")); err == nil {
 		t.Fatal("user dispatch accepted task command")
 	}
 }
@@ -67,6 +68,7 @@ func TestAdminTasksHTTPContract(t *testing.T) {
 			address, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(address.Port())
 			client := NewMultiRAGClient("admin")
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = address.Hostname()
 			client.HTTPClient.Port = port
 			client.HTTPClient.LoginToken = "owned-admin-session"
@@ -74,7 +76,7 @@ func TestAdminTasksHTTPContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := client.ExecuteCommand(cmd)
+			result, err := app.ExecuteCommand(cmd)
 			if (err != nil) != test.wantError {
 				t.Fatalf("result %v error %v", result, err)
 			}
