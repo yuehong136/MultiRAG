@@ -18,6 +18,8 @@ package dao
 
 import (
 	"context"
+
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -33,8 +35,13 @@ func (dao *TenantModelDAO) Create(instance *entity.TenantModel) error {
 	return DB.Create(instance).Error
 }
 
-func (dao *TenantModelDAO) DeleteByModelID(modelID string) (int64, error) {
-	result := DB.Unscoped().Where("id = ?", modelID).Delete(&entity.TenantModel{})
+func (dao *TenantModelDAO) DeleteByModelIDAndProviderIDAndInstanceID(tx *gorm.DB, modelID, providerID, instanceID string) (int64, error) {
+	result := tx.Unscoped().Where("id = ? AND provider_id = ? AND instance_id = ?", modelID, providerID, instanceID).Delete(&entity.TenantModel{})
+	return result.RowsAffected, result.Error
+}
+
+func (dao *TenantModelDAO) UpdateStatusByIDAndScope(tx *gorm.DB, modelID, providerID, instanceID, status string) (int64, error) {
+	result := tx.Model(&entity.TenantModel{}).Where("id = ? AND provider_id = ? AND instance_id = ?", modelID, providerID, instanceID).Update("status", status)
 	return result.RowsAffected, result.Error
 }
 

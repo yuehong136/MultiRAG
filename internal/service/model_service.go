@@ -471,6 +471,118 @@ func (m *ModelProviderService) AlterProviderInstance(providerName, instanceName,
 	return common.CodeBadRequest, errors.New("provider instance alteration is not implemented")
 }
 
+func (m *ModelProviderService) getProviderInstancesByNames(tx *gorm.DB, providerID string, names []string) ([]entity.TenantModelInstance, []string, error) {
+	var instances []entity.TenantModelInstance
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "instance_name").Where("provider_id = ? AND instance_name IN ?", providerID, names).Order("instance_name").Find(&instances).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	found := make(map[string]bool, len(instances))
+	for _, instance := range instances {
+		found[instance.InstanceName] = true
+	}
+	var missing []string
+	for _, name := range names {
+		if !found[name] {
+			missing = append(missing, name)
+		}
+	}
+	return instances, missing, nil
+}
+
+func (m *ModelProviderService) DropProviderInstances(providerName, userID string, instances []string) (common.ErrorCode, error) {
+	if len(instances) == 0 {
+		return common.CodeBadRequest, errors.New("instances is required")
+	}
+	names, err := deletionNames(instances)
+	if err != nil {
+		return common.CodeBadRequest, err
+	}
+	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		instances, missing, err := m.getProviderInstancesByNames(tx, provider.ID, names)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("provider %q instances %q: %w", providerName, missing, gorm.ErrRecordNotFound)
+		}
+		for _, instance := range instances {
+			if err := tx.Unscoped().Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID).Delete(&entity.TenantModel{}).Error; err != nil {
+				return err
+			}
+			result := tx.Unscoped().Where("provider_id = ? AND id = ?", provider.ID, instance.ID).Delete(&entity.TenantModelInstance{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		return nil
+	})
+}
+
+func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, userID string, modelIDs, models []string) (common.ErrorCode, error) {
+	if strings.TrimSpace(instanceName) == "" || len(modelIDs)+len(models) == 0 {
+		return common.CodeBadRequest, errors.New("instance and model_ids or models are required")
+	}
+	ids, names := slices.Clone(modelIDs), slices.Clone(models)
+	for _, selectors := range [][]string{ids, names} {
+		for i, selector := range selectors {
+			selectors[i] = strings.TrimSpace(selector)
+			if selectors[i] == "" {
+				return common.CodeBadRequest, errors.New("model selectors cannot be empty")
+			}
+		}
+	}
+	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		lock := clause.Locking{Strength: "UPDATE"}
+		var instance entity.TenantModelInstance
+		if err := tx.Clauses(lock).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
+			return err
+		}
+		var rows []entity.TenantModel
+		err := tx.Clauses(lock).Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID).
+			Where("(id IN ? OR model_name IN ?)", ids, names).Order("id").Find(&rows).Error
+		if err != nil {
+			return err
+		}
+		foundIDs, foundNames := map[string]bool{}, map[string]bool{}
+		for _, row := range rows {
+			foundIDs[row.ID], foundNames[row.ModelName] = true, true
+		}
+		for _, id := range ids {
+			if !foundIDs[id] {
+				return fmt.Errorf("model ID %q: %w", id, gorm.ErrRecordNotFound)
+			}
+		}
+		for _, name := range names {
+			if !foundNames[name] {
+				return fmt.Errorf("model %q: %w", name, gorm.ErrRecordNotFound)
+			}
+		}
+		for _, row := range rows {
+			// A missing override enables a catalog model for name-based inference.
+			if row.Status != "active" {
+				if m.providerManager == nil {
+					return errors.New("provider catalog unavailable")
+				}
+				if _, err := m.providerManager.GetModelByName(providerName, row.ModelName); err == nil {
+					return errCatalogModelDeletion
+				}
+			}
+			count, err := m.modelDAO.DeleteByModelIDAndProviderIDAndInstanceID(tx, row.ID, provider.ID, instance.ID)
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		return nil
+	})
+}
+
 func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, userID string) ([]map[string]interface{}, error) {
 	// Get tenant ID from user
 	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
@@ -497,7 +609,7 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 	}
 
 	// Get all models for this instance
-	disabledModels, err := m.modelDAO.GetModelsByInstanceID(instance.ID)
+	storedModels, err := m.modelDAO.GetModelsByInstanceID(instance.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -511,14 +623,15 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 		model["status"] = "active"
 		byName[model["name"].(string)] = model
 	}
-	for _, stored := range disabledModels {
+	for _, stored := range storedModels {
 		data, exists := byName[stored.ModelName]
 		if !exists {
 			data = map[string]interface{}{"name": stored.ModelName, "model_types": []string{stored.ModelType}}
 			allModels = append(allModels, data)
 		}
 		data["status"] = "inactive"
-		if stored.Status == "active" && stored.Extra != "" && stored.Extra != "{}" {
+		data["model_id"] = stored.ID
+		if stored.Status == "active" {
 			data["status"] = "active"
 		}
 		if stored.Extra != "" && stored.Extra != "{}" {
@@ -533,7 +646,6 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 			data["model_types"] = types
 			data["model_type"] = types[0]
 			data["max_tokens"] = extra.MaxTokens
-			data["model_id"] = stored.ID
 			data["max_dimension"] = extra.MaxDimension
 			data["dimensions"] = extra.Dimensions
 			data["extra"] = stored.Extra
@@ -545,43 +657,62 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 	return allModels, nil
 }
 
-func (m *ModelProviderService) UpdateModelStatus(providerName, instanceName, modelName, userID, status string) (common.ErrorCode, error) {
-	active := status == "enable" || status == "enabled" || status == "active"
-	if !active && status != "disable" && status != "disabled" && status != "inactive" {
-		return common.CodeBadRequest, fmt.Errorf("invalid model status")
+func (m *ModelProviderService) UpdateModelStatus(providerName, instanceName, modelName, userID, modelID, status string) (common.ErrorCode, error) {
+	modelName, modelID, status = strings.TrimSpace(modelName), strings.TrimSpace(modelID), strings.TrimSpace(status)
+	if status != "active" && status != "inactive" {
+		return common.CodeBadRequest, errors.New("status must be active or inactive")
+	}
+	if modelID == "" && modelName == "" {
+		return common.CodeBadRequest, errors.New("model name or model ID is required")
 	}
 	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		lock := clause.Locking{Strength: "UPDATE"}
 		var instance entity.TenantModelInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
+		if err := tx.Clauses(lock).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
 			return err
+		}
+		query := tx.Clauses(lock).Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID)
+		if modelID != "" {
+			query = query.Where("id = ?", modelID)
+		} else {
+			query = query.Where("model_name = ?", modelName)
 		}
 		var model entity.TenantModel
-		err := tx.Where("provider_id = ? AND instance_id = ? AND model_name = ?", provider.ID, instance.ID, modelName).First(&model).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		err := query.First(&model).Error
+		if modelID == "" && errors.Is(err, gorm.ErrRecordNotFound) {
+			if m.providerManager == nil {
+				return errors.New("provider catalog unavailable")
+			}
+			schema, err := m.providerManager.GetModelByName(providerName, modelName)
+			if err != nil {
+				return gorm.ErrRecordNotFound
+			}
+			if len(schema.ModelTypes) == 0 {
+				return fmt.Errorf("provider %q model %q has no model types", providerName, modelName)
+			}
+			return tx.Create(&entity.TenantModel{
+				ID:         utility.GenerateToken(),
+				ProviderID: provider.ID,
+				InstanceID: instance.ID,
+				ModelName:  modelName,
+				ModelType:  schema.ModelTypes[0],
+				Status:     status,
+			}).Error
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			if model.Extra != "" && model.Extra != "{}" {
-				state := "inactive"
-				if active {
-					state = "active"
-				}
-				return tx.Model(&model).Update("status", state).Error
-			}
-			if active {
-				return tx.Unscoped().Delete(&model).Error
-			}
+		if modelName != "" && modelName != model.ModelName {
+			return errModelSelectorMismatch
+		}
+		if model.Status == status {
 			return nil
 		}
-		schema, err := m.providerManager.GetModelByName(providerName, modelName)
-		if err != nil {
+		count, err := m.modelDAO.UpdateStatusByIDAndScope(tx, model.ID, provider.ID, instance.ID, status)
+		if err == nil && count != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		if active {
-			return nil
-		}
-		id := utility.GenerateToken()
-		return tx.Create(&entity.TenantModel{ID: id, ProviderID: provider.ID, InstanceID: instance.ID, ModelName: modelName, ModelType: schema.ModelTypes[0], Status: status}).Error
+		return err
 	})
 }
 

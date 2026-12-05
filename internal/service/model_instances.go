@@ -167,10 +167,23 @@ func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Co
 }
 
 func (m *ModelProviderService) registeredModelDefinition(provider *models.Provider, stored *entity.TenantModel) (*models.Model, error) {
-	if stored.Status != "active" || stored.Extra == "" || stored.Extra == "{}" {
+	if stored.Status != "active" {
 		return nil, errModelDisabled
 	}
 	definition, _ := m.catalogModelDefinition(provider, stored.ModelName)
+	// Status-only catalog rows inherit all capabilities. Older custom rows
+	// without Extra retain the single capability stored in model_type.
+	if stored.Extra == "" || stored.Extra == "{}" {
+		if definition != nil {
+			return definition, nil
+		}
+		types, err := normalizeCustomModelTypes(stored.ModelType, nil)
+		if err != nil {
+			return nil, err
+		}
+		class := provider.Class
+		return &models.Model{Name: stored.ModelName, Class: &class, ModelTypes: types, ModelTypeMap: map[string]bool{types[0]: true}}, nil
+	}
 	if definition == nil {
 		class := provider.Class
 		definition = &models.Model{Name: stored.ModelName, Class: &class}

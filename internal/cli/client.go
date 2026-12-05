@@ -181,9 +181,9 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "drop_provider_instance":
 		return c.DropProviderInstance(cmd)
 	case "enable_model":
-		return c.EnableOrDisableModel(cmd, "enable")
+		return c.EnableOrDisableModel(cmd, "active")
 	case "disable_model":
-		return c.EnableOrDisableModel(cmd, "disable")
+		return c.EnableOrDisableModel(cmd, "inactive")
 	case "add_custom_model":
 		return c.AddCustomModel(cmd)
 	case "embed_user_text":

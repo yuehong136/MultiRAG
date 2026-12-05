@@ -63,6 +63,9 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	defer readback.Close()
 	active := "1"
 	for _, user := range []string{"owner", "other"} {
+		if err := dao.DB.Create(&entity.Tenant{ID: user + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: user, UserID: user, TenantID: user + "-tenant", Role: "owner", InvitedBy: user, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +77,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		fixtures[i] = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls[i].Add(1)
 			if r.URL.Path == "/v1/models" {
-				if r.Method != "GET" || r.ContentLength > 0 {
+				if r.Method != "GET" || r.ContentLength > 0 || r.Header.Get("Authorization") != fmt.Sprintf("Bearer fixture-key-%d", i) {
 					t.Error("invalid discovery request")
 				}
 				fmt.Fprint(w, `{"data":[{"id":"Qwen/custom"}]}`)
@@ -122,6 +125,8 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
+	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
+	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
 	router.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", h.AddCustomModel)
 	router.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", h.EnableOrDisableModel)
@@ -200,17 +205,28 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if row["status"] != "active" || row["max_tokens"] != float64(131072) || row["thinking"] != true {
 			t.Fatalf("model metadata %v", row)
 		}
+		modelID, _ := row["model_id"].(string)
+		if !models.IsRegisteredModelID(modelID) {
+			t.Fatal("registered ID missing from instance inventory")
+		}
 		names, err := svc.ListSupportedModels(t.Context(), "vllm", instance, "owner")
 		if err != nil || len(names) != 1 || names[0]["name"] != "Qwen/custom" {
 			t.Fatalf("discovery %v %v", names, err)
 		}
-		if _, err := svc.CheckProviderConnection("vllm", instance, "owner"); err != nil {
-			t.Fatal(err)
+		_, probe := request("GET", "/api/v1/providers/vllm/instances/"+instance+"/connection", "owner", map[string]interface{}{"api_key": "unused"})
+		if probe["code"] != float64(common.CodeSuccess) {
+			t.Fatalf("stored instance probe: %v", probe)
 		}
 		body := map[string]interface{}{"provider_name": "vllm", "instance_name": instance, "model_name": "Qwen/custom", "message": "q", "thinking": false}
 		_, result = request("POST", "/api/v1/chat/completions", "owner", body)
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
 			t.Fatalf("chat %v", result)
+		}
+
+		body = map[string]interface{}{"model_id": modelID, "message": "q", "thinking": false}
+		_, result = request("POST", "/api/v1/chat/completions", "owner", body)
+		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
+			t.Fatalf("registered chat %v", result)
 		}
 
 		multimodal := []map[string]interface{}{{"role": "system", "content": "rules"}, {"role": "assistant", "content": "previous", "reasoning_content": "thought"}, {"role": "user", "content": []interface{}{map[string]interface{}{"type": "text", "text": "describe"}, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.com/a.png"}}}}}
@@ -281,7 +297,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel %v", err)
 		}
-		_, result = request("PATCH", path+"/Qwen/custom", "owner", map[string]interface{}{"status": "disable"})
+		_, result = request("PATCH", path+"/Qwen/custom", "owner", map[string]interface{}{"status": "inactive"})
 		if result["code"] != float64(0) {
 			t.Fatalf("disable %v", result)
 		}
@@ -295,7 +311,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if result["data"].([]interface{})[0].(map[string]interface{})["status"] != "inactive" {
 			t.Fatal("disabled list status incorrect")
 		}
-		_, result = request("PATCH", path+"/Qwen/custom", "owner", map[string]interface{}{"status": "enable"})
+		_, result = request("PATCH", path+"/Qwen/custom", "owner", map[string]interface{}{"status": "active"})
 		if result["code"] != float64(0) {
 			t.Fatalf("enable %v", result)
 		}
@@ -332,8 +348,23 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := readback.QueryRow("SELECT count(*) FROM tenant_model WHERE model_name='concurrent'").Scan(&physical); err != nil || physical != 1 || winners != 1 {
 		t.Fatalf("duplicate winners %d rows %d %v", winners, physical, err)
 	}
-	if err := dao.DB.Create(&entity.Tenant{ID: "owner-tenant", Status: &active, LLMID: "Qwen/custom@local-0@vllm"}).Error; err != nil {
+	if err := dao.DB.Model(&entity.Tenant{}).Where("id = ?", "owner-tenant").Update("llm_id", "Qwen/custom@local-0@vllm").Error; err != nil {
 		t.Fatal(err)
+	}
+	temporary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer temporary-fixture" || r.URL.Path != "/v1/models" {
+			t.Error("temporary probe used wrong credentials or endpoint")
+		}
+		fmt.Fprint(w, `{"data":[{"id":"Qwen/custom"}]}`)
+	}))
+	defer temporary.Close()
+	_, probe := request("POST", "/api/v1/providers/vllm/connection", "owner", map[string]interface{}{"api_key": "temporary-fixture", "base_url": temporary.URL + "/v1"})
+	if probe["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("temporary probe: %v", probe)
+	}
+	var savedCount int
+	if err := readback.QueryRow("SELECT count(*) FROM tenant_model_instance WHERE api_key IN ('fixture-key-0','fixture-key-1')").Scan(&savedCount); err != nil || savedCount != 2 {
+		t.Fatalf("saved probe credentials count=%d err=%v", savedCount, err)
 	}
 	defaultModel, err := svc.GetChatModel("owner-tenant", "")
 	if err != nil || defaultModel.ModelConfig.Thinking == nil || !*defaultModel.ModelConfig.Thinking {
@@ -365,7 +396,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if dao.GetModelProviderManager().FindProvider("vllm").URL["default"] != "" {
 		t.Fatal("global provider URLs polluted")
 	}
-	if calls[0].Load() != 7 || calls[1].Load() != 7 {
+	if calls[0].Load() != 8 || calls[1].Load() != 8 {
 		t.Fatalf("unexpected provider calls %d %d", calls[0].Load(), calls[1].Load())
 	}
 	if code, err := svc.CreateProviderInstance("vllm", "default", "fixture-key-default", "owner", "", fixtures[0].URL+"/v1"); err != nil || code != common.CodeSuccess {

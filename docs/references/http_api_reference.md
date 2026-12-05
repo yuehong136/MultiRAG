@@ -1765,10 +1765,11 @@ Go 模型目录中 `model_types` 表达能力（如 `chat`、`embedding`、`rera
 | `POST /api/v1/chat/completions` | body 必须包含 `provider_name`、`instance_name`、`model_name` 和非空 `messages`；兼容旧字符串 `message`，两者不能同时传。普通 JSON 或文本 sender SSE。`stream` 省略与 false 都选择 JSON，但配置保留是否传值；`thinking` 省略时使用模型默认，显式 true/false 优先。CLI 同步使用本入口；原 provider models POST 现用于模型声明，旧聊天载荷不再接受 |
 | `POST /{provider_name}/instances` | body 为 instance_name、api_key（vLLM/Ollama 可省略）、base_url、region。自定义 URL 以 HTTP(S) API 根目录为准；region 为空归一为 default，base_url 优先于 provider 地域目录；同 provider 的重复实例名返回冲突 |
 | `POST /{provider_name}/instances/{instance_name}/models` | 声明自定义 model_name、model_types（兼容旧 model_type）、正整数 max_tokens 与可选 thinking；路由身份为准，body 的 provider/instance 若传入须一致。仅租户 owner 可操作，重复声明返回业务冲突 |
-| `DELETE /{provider_name}/instances/{instance_name}/models` | body 为非空 `models` 名称数组；只删除当前 owner 租户内的自定义模型声明，重复名称合并；任一不存在或 SQL 失败则整批回滚。目录模型须使用启停接口，DELETE 不删除禁用标记 |
-| `DELETE /{provider_name}/instances` | body 为非空 `instances` 名称数组；同一事务清理所有指定实例及其模型，任一失败整批回滚 |
+| `DELETE /{provider_name}/instances/{instance_name}/models` | `model_ids`（已保存模型 ID）和 `models`（名称）可单独或合用，至少选一个模型。按 owner 租户、provider 和实例限定范围，同一行只删一次。存在缺失项或数据库写入失败时整批回滚。已停用的目录模型保留状态行，防止按名称调用时重新启用 |
+| `DELETE /{provider_name}/instances` | body 为非空 `instances` 名称数组。先检查全部名称并报告缺失项，再在同一事务内删除实例及其模型，任一写入失败整批回滚 |
 | `GET /{provider_name}/instances/{instance_name}/models` | 合并目录与实例自定义模型，status 为 active/inactive；自定义模型保留 model_types、max_tokens、thinking 与原始 extra，目录 features 保留。active 表示启用声明，不代表已通过远程连接或推理检查 |
-| `GET /{provider_name}/instances/{instance_name}/connection` | Google 通过实际模型分页列表检查连接；vLLM 通过真实非空模型列表检查连接 |
+| `PATCH /{provider_name}/instances/{instance_name}/models/{model_name}` | body 的 `status` 取 `active` 或 `inactive`。可用 `model_id` 指定已保存的模型，仅按 ID 更新时路径以 `/models/` 结尾。两种选择同时传入时必须指向同一行。目录模型首次按名称设置状态会生成模型 ID，后续启停保留该 ID |
+| `GET /{provider_name}/instances/{instance_name}/connection` | 使用该实例已保存的凭据和端点。临时凭据使用 `POST /{provider_name}/connection` 探活。Google 通过实际模型分页列表检查连接；vLLM 通过真实非空模型列表检查连接 |
 | `GET /{provider_name}/instances/{instance_name}/models?supported=true` | 返回 provider 支持的模型名；Google 遍历全部页，保留 `models/` 前缀 |
 
 Google 使用 Gemini genai SDK，BaseURL 依次按 region/空 region 与 default 选择。
