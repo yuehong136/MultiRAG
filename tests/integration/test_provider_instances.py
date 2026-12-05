@@ -1220,6 +1220,79 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
     journal.event("listener-independent-readback", address=list(address), absent=True, thread_absent=True)
 
 
+@pytest.mark.parametrize("instance_url", ["", "https://office.test/xiaomi/v1/"])
+async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, instance_url: str) -> None:
+    import httpx
+    from openai import AsyncOpenAI
+
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.app_config import get_factory_llm_infos
+    from core.llm import ChatModel, chat
+
+    client, owner, engine, _module = http
+    default_url = "https://api.xiaomimimo.com/v1"
+    model_limits = {"mimo-v2.5": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2-flash": 262144}
+    calls: list[tuple[str, bool]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == f"{(instance_url or default_url).rstrip('/')}/chat/completions"
+        assert request.headers["Authorization"] == "Bearer fixture-xiaomi-key"
+        payload = json.loads(request.content)
+        model = payload["model"]
+        stream = payload.get("stream", False)
+        assert model in model_limits
+        assert payload["messages"][-1]["content"] in {"Reply OK", "Tell me about RAG"}
+        calls.append((model, stream))
+        result = {"id": "fixture-mimo", "created": 1, "model": model, "usage": {"total_tokens": 7}}
+        if stream:
+            chunk = {**result, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={**result, "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]},
+        )
+
+    def openai(**kwargs: Any) -> AsyncOpenAI:
+        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    monkeypatch.setattr(chat, "AsyncOpenAI", openai)
+
+    endpoint = "/api/v1/providers/Xiaomi"
+    available = client.get("/api/v1/providers?available=true&page_size=100").json()["data"]["items"]
+    assert {"name": "Xiaomi", "model_types": ["chat"], "status": "active"} in available
+    candidate = {"instance_name": "mimo", "base_url": instance_url, "api_key": "fixture-xiaomi-key"}
+    response = client.post(endpoint + "/models/discovery", json={"base_url": instance_url, "api_key": candidate["api_key"]})
+    assert response.status_code == 200, response.text
+    declared = response.json()["data"]["items"]
+    assert {model["model_name"]: model["max_tokens"] for model in declared} == model_limits
+    assert all(model["model_types"] == ["chat"] and model["features"] == ["is_tools"] and model["source"] == "static" for model in declared)
+    assert not calls
+
+    response = client.post(endpoint + "/instances", json=candidate)
+    assert response.status_code == 200 and "fixture-xiaomi-key" not in response.text, response.text
+    assert calls == [("mimo-v2.5-pro", False)]
+    assert ChatModel["Xiaomi"] is chat.Xiaomi
+    with Session(engine) as reader:
+        assert reader.scalar(select(TenantModelInstance.base_url)) == instance_url
+        rows = reader.scalars(select(TenantModel).order_by(TenantModel.model_name)).all()
+        assert {model.model_name: model.max_tokens for model in rows} == model_limits
+        for row in rows:
+            config = get_model_config_by_id(reader, row.id, tenant_id=owner, model_type="chat")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+            assert isinstance(adapter, chat.Xiaomi)
+            history = [{"role": "user", "content": "Tell me about RAG"}]
+            try:
+                assert await adapter.async_chat("", history) == ("OK", 7)
+                assert [part async for part in adapter.async_chat_streamly("", history)] == ["OK", 7]
+            finally:
+                await adapter.async_client.close()
+                adapter.client.close()
+    assert calls[1:] == [(name, stream) for name in sorted(model_limits) for stream in (False, True)]
+
+
 def test_region_catalog_effective_status_order_and_provider_key_readback(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.joint_services.tenant_model_service import resolve_model_type
 
