@@ -3,6 +3,12 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-05 · b3ac03b9 后二十项本地验收
+
+逐项来源、组合验证和保留边界见 [b3ac03b9 后二十项本地验收](batch-after-b3ac03b9.md)。
+连续本地验收和已派末项均为 `99a25dca346114f7bcb33d500c55db052833d385`。
+远程 `ci-required` 待运行。
+
 ## 2026-12-01 · 59aedad5 后二十项本地验收
 
 逐项来源、本地提交、组合验证与残项见 [59aedad5 后二十项本地验收](batch-after-59aedad5.md)。
