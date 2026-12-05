@@ -19,6 +19,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -273,4 +275,69 @@ func (s *MCPService) ListMCPServers(ctx context.Context, userID, tenantID string
 		return nil, common.CodeServerError, errors.New("Unable to list MCP servers.")
 	}
 	return result, common.CodeSuccess, nil
+}
+
+type ExportMCPServer struct {
+	Type               string      `json:"type"`
+	URL                string      `json:"url"`
+	Name               string      `json:"name"`
+	AuthorizationToken interface{} `json:"authorization_token"`
+	Tools              interface{} `json:"tools"`
+}
+
+type ExportMCPServerResponse struct {
+	MCPServers map[string]ExportMCPServer `json:"mcpServers"`
+}
+
+func (s *MCPService) GetMCPServer(ctx context.Context, tenantID, mcpID string) (*entity.MCPServer, common.ErrorCode, error) {
+	var row *entity.MCPServer
+	err := dao.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := authorizeMCPManagement(tx, tenantID, false); err != nil {
+			return err
+		}
+		var err error
+		row, err = s.mcpServerDAO.GetByIDAndTenant(tx, mcpID, tenantID)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errTenantMemberDenied) {
+		return nil, common.CodeDataError, fmt.Errorf("Cannot find MCP server %s for user %s", mcpID, tenantID)
+	}
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Unable to read MCP server.")
+	}
+	return row, common.CodeSuccess, nil
+}
+func (s *MCPService) ExportMCPServer(ctx context.Context, userID, mcpID string) (*ExportMCPServerResponse, common.ErrorCode, error) {
+	server, code, err := s.GetMCPServer(ctx, userID, mcpID)
+	if err != nil {
+		return nil, code, err
+	}
+	return newExportMCPServerResponse(server), common.CodeSuccess, nil
+}
+
+func newExportMCPServerResponse(server *entity.MCPServer) *ExportMCPServerResponse {
+	vars := server.Variables
+	if vars == nil {
+		vars = entity.JSONMap{}
+	}
+
+	token := interface{}("")
+	if value, ok := vars["authorization_token"]; ok {
+		token = value
+	}
+	tools := vars["tools"]
+	if tools == nil {
+		tools = map[string]interface{}{}
+	}
+	return &ExportMCPServerResponse{
+		MCPServers: map[string]ExportMCPServer{
+			server.Name: {
+				Type:               server.ServerType,
+				URL:                server.URL,
+				Name:               server.Name,
+				AuthorizationToken: token,
+				Tools:              tools,
+			},
+		},
+	}
 }

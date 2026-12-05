@@ -199,6 +199,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.POST("/api/v1/mcp/servers", r.mcpHandler.CreateMCPServer)
 		authorized.POST("/api/v1/mcp/servers/import", r.mcpHandler.ImportMCPServers)
 		authorized.POST("/api/v1/mcp/servers/:mcp_id/test", r.mcpHandler.TestMCPServer)
+		authorized.GET("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.GetMCPServer)
 		authorized.GET("/api/v1/mcp/servers/:mcp_id/tools", r.mcpHandler.GetMCPServerTools)
 		authorized.PUT("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.UpdateMCPServer)
 		authorized.DELETE("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.DeleteMCPServer)
