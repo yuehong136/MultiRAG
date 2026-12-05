@@ -12,11 +12,10 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import File, Tenant, TenantModel, TenantModelInstance, TenantModelProvider, User, UserTenant
+from api.db.db_models import Dialog, File, Tenant, TenantModel, TenantModelInstance, TenantModelProvider, User, UserTenant
 from api.db.model_contract import ModelRegistration, parse_model_id
 from api.db.services import provider_verification
 from api.db.services.tenant_llm_service import TenantLLMService
-from api.utils.crypt import crypt
 from common import settings
 from common.constants import MINERU_ENV_KEYS, OPENDATALOADER_ENV_KEYS, PADDLEOCR_ENV_KEYS, RetCode
 from tests.support.registered_model import register_model
@@ -87,8 +86,16 @@ def test_profile_and_registration_nickname_http(runtime_upload_api: dict[str, An
                 assert profile_state(env) == before
                 with Session(env["engine"]) as reader:
                     assert reader.get(User, registration_id) is None
-        registered = requests.post(base + "/users", json={"email": email, "nickname": "\ufeff 新用户 한국어 \ufeff", "password": crypt("test-password")}, timeout=15)
-        assert registered.status_code == 200 and registered.json()["retcode"] == 0, registered.text
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
+        endpoint = urlsplit(env["base"])
+        transport = importlib.import_module("http_client").HttpClient(host=endpoint.hostname, port=endpoint.port)
+        cli = importlib.import_module("multirag_client").MultiRAGClient(transport, "user")
+        cli.register_user({"user_name": email, "nickname": "\ufeff 新用户 한국어 \ufeff", "password": "test-password"})
+        monkeypatch.setattr(user_api, "get_uuid", lambda: uuid4().hex)
+        monkeypatch.setattr("getpass.getpass", lambda _: "test-password")
+        cli.login_user({"email": email})
+        profile = transport.request_json("GET", "users/me", auth_kind="web")
+        assert profile["retcode"] == 0 and profile["data"]["id"] == registration_id
         with Session(env["engine"]) as reader:
             user = reader.get(User, registration_id)
             assert user is not None and user.nickname == "新用户 한국어"
@@ -171,18 +178,38 @@ def test_cli_uses_model_registry_over_authenticated_http(runtime_upload_api: dic
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": [{"llm_name": "controlled-chat", "mdl_type": "chat"}]}])
 
     async def probe(provider: str, api_key: str, base_url: str, declaration: ModelRegistration) -> dict[str, Any]:
+        if api_key == "rejected-fixture-key":
+            raise ValueError("Connection verification failed")
         assert (provider, api_key, declaration.model_name) == ("OpenAI", "fixture-key", "controlled-chat")
         return {"success": True}
 
     monkeypatch.setattr(provider_verification, "verify_model", probe)
     try:
+        cli.create_model_provider({"provider_name": "OpenAI", "provider_key": "rejected-fixture-key"})
+        with Session(env["engine"]) as reader:
+            provider = reader.scalars(sa.select(TenantModelProvider).where(TenantModelProvider.tenant_id == owner, TenantModelProvider.provider_name == "OpenAI")).one()
+            assert reader.scalars(sa.select(TenantModelInstance.id).where(TenantModelInstance.provider_id == provider.id)).all() == []
+        cli.create_model_provider({"provider_name": "OpenAI", "provider_key": "fixture-key"})
         cli.create_model_provider({"provider_name": "OpenAI", "provider_key": "fixture-key"})
         cli.list_user_model_providers({})
+        assert len(tables[-1]) == 1
         model_id = tables[-1][0]["model_id"]
         assert parse_model_id(model_id) == model_id
+        cli.set_default_model({"model_type": "llm_id", "model_id": "controlled-chat@OpenAI"})
+        cli.list_user_default_models({})
+        assert tables[-1][0]["model_id"] == model_id
+        cli.reset_default_model({"model_type": "llm_id"})
+        cli.set_default_model({"model_type": "llm_id", "model_id": "controlled-chat@default@OpenAI"})
+        with Session(env["engine"]) as reader:
+            assert reader.get(Tenant, owner).tenant_llm_id == model_id
         cli.set_default_model({"model_type": "llm_id", "model_id": model_id})
         cli.list_user_default_models({})
         assert tables[-1][0]["model_id"] == model_id
+        cli.create_user_chat({"chat_name": "cli-defaults"})
+        with Session(env["engine"]) as reader:
+            dialog = reader.scalars(sa.select(Dialog).where(Dialog.tenant_id == owner, Dialog.name == "cli-defaults")).one()
+            assert dialog.tenant_llm_id == dialog.llm_id == model_id
+        cli.drop_user_chat({"chat_name": "cli-defaults"})
         cli.drop_model_provider({"provider_name": "OpenAI"})
         with Session(env["engine"]) as reader:
             model = reader.get(TenantModel, model_id)
@@ -200,6 +227,7 @@ def test_cli_uses_model_registry_over_authenticated_http(runtime_upload_api: dic
         env["journal"].event("cli-model-registry-readback", owned_model=model_id, blocked_delete_verified=True, registry_cleanup_verified=True)
     finally:
         with Session(env["engine"]) as db:
+            db.execute(sa.delete(Dialog).where(Dialog.tenant_id == owner, Dialog.name == "cli-defaults"))
             db.execute(sa.update(Tenant).where(Tenant.id == owner).values(llm_id="", tenant_llm_id=None))
             TenantLLMService.delete_by_tenant_id(db, owner)
             db.commit()

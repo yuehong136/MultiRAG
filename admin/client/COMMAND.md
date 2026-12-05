@@ -109,6 +109,7 @@ SET DEFAULT LLM <llm_id>;
 
 **Parameters**  
 - Quote the registered chat model ID shown by `LIST MODEL PROVIDERS`. Model IDs are 32 lowercase hexadecimal characters.
+- All six `SET DEFAULT` commands also accept `'name@instance@provider'` or `'name@provider'` for the default instance. The server checks the owner and capability before saving the selection. Use the matching `RESET DEFAULT` command to clear it.
 
 **Example**  
 ```

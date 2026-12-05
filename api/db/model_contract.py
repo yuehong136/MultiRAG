@@ -164,7 +164,19 @@ class DropInstancesInput(ModelInput):
 
 class DefaultModelInput(ModelInput):
     model_type: ModelType
-    model_id: ModelID | Literal[""]
+    model_id: ModelID | Literal[""] = ""
+    model_provider: StrictStr = Field(default="", min_length=1, max_length=128)
+    model_instance: StrictStr = Field(default="", min_length=1, max_length=128)
+    model_name: StrictStr = Field(default="", min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> "DefaultModelInput":
+        names = (self.model_provider, self.model_instance, self.model_name)
+        if any("@" in value or value != value.strip() for value in names):
+            raise ValueError("Invalid model selection")
+        if not self.model_id and any(names) and not all(names):
+            raise ValueError("Specify provider, instance and model name together")
+        return self
 
 
 def parse_model_id(value: object) -> str | None:

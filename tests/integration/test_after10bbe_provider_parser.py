@@ -91,8 +91,13 @@ def test_actual_catalog_scalar_projection_and_atomic_registration(owned_engine: 
         assert model.model_types == ["chat", "image2text"] and model.is_tools is False and model.max_tokens == 0
         assert stored.tenant_llm_id == stored.tenant_img2txt_id == model.id
         assert get_model_config_by_type_and_name(reader, owner, "image2text", model.id)["mdl_type"] == "image2text"
+        stored.parser_ids = "qa:Q&A"
+        reader.commit()
+        init_data.init_llm_factory(reader)
         initialize_tenant_models(reader, owner)
         reader.commit()
+    with Session(owned_engine) as reader:
+        assert reader.get(Tenant, owner).parser_ids == "qa:Q&A"
     assert counts(owned_engine, owner) == [1, 1, 1, 1, 1, 1]
     duplicate = uuid4().hex
     with Session(owned_engine) as db, pytest.raises(HTTPException):
