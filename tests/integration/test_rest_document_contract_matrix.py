@@ -368,22 +368,28 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
         assert await connector.list_datasets_structured(env["keys"][1]) == []
 
         real_page = connector._fetch_datasets_page
+        observed_pages: list[tuple[int, int]] = []
         stalled = False
 
         async def altered_page(**options: Any) -> dict[str, Any]:
-            reply = await real_page(**options)
+            # Simulate a server cap below the requested 100 using real SQL-backed pages.
+            reply = await real_page(**{**options, "page_size": 50})
             reply.pop("total", None)
             reply.pop("total_datasets", None)
             if options["page"] == 2:
-                overlap = {"id": result[99]["id"]}
+                overlap = {"id": result[49]["id"]}
                 reply["data"] = [overlap] if stalled else [overlap, *reply["data"]]
+            observed_pages.append((options["page"], len(reply["data"])))
             return reply
 
         monkeypatch.setattr(connector, "_fetch_datasets_page", altered_page)
         assert await connector.list_datasets_structured(key, orderby="name", desc=False) == result
+        assert observed_pages == [(1, 50), (2, 51), (3, 6), (4, 0)]
+        observed_pages.clear()
         stalled = True
         with pytest.raises(module.ToolError, match="progress"):
             await connector.list_datasets_structured(key, orderby="name", desc=False)
+        assert observed_pages == [(1, 50), (2, 1)]
         await connector.close()
 
     asyncio.run(inspect_pages())

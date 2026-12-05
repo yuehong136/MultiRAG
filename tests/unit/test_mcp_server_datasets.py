@@ -69,6 +69,13 @@ async def test_list_datasets_structured_reads_full_page_without_total():
     assert len(calls) == 2
 
 
+async def test_full_discovery_reads_distinct_short_pages_until_empty_without_total() -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a")]}), FakeResponse({"code": 0, "data": [_dataset("b")]}), FakeResponse({"code": 0, "data": []})])
+
+    assert [row["id"] for row in await connector.list_datasets_structured("key")] == ["a", "b"]
+    assert [call["params"]["page"] for call in calls] == [1, 2, 3]
+
+
 async def test_fetch_datasets_page_surfaces_backend_error_message():
     pages = [FakeResponse({"code": 102, "message": "Invalid API key"})]
     connector, _ = _make_connector(pages)

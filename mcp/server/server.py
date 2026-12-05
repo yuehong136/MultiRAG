@@ -323,12 +323,13 @@ class MultiRAGConnector:
             total = expected_total
             if not fetch_all or (total is not None and len(seen_ids) == total):
                 break
-            if page_datasets and len(seen_ids) == previous:
-                raise ToolError("Dataset pagination stopped before making progress.")
-            if total is None and len(page_datasets) < size:
-                break
             if not page_datasets:
+                # Without a total, a nonempty page can be shorter than requested.
+                if total is None:
+                    break
                 raise ToolError("Dataset pagination stopped before the declared total.")
+            if len(seen_ids) == previous:
+                raise ToolError("Dataset pagination stopped before making progress.")
             page += 1
 
         logging.info("list_datasets_structured resolved %s accessible datasets", len(datasets))
