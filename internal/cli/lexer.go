@@ -343,6 +343,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenVideo, Value: ident}
 	case "AUDIO":
 		return Token{Type: TokenAudio, Value: ident}
+	case "OPENAI_CHAT":
+		return Token{Type: TokenOpenaiChat, Value: ident}
 	case "CHAT":
 		return Token{Type: TokenChat, Value: ident}
 	case "THINK":

@@ -210,6 +210,8 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 		return p.parseDisableCommand()
 	case TokenStream:
 		return p.parseStreamCommand()
+	case TokenOpenaiChat:
+		return p.parseOpenaiChatCommand()
 	case TokenChat:
 		return p.parseChatCommand()
 	case TokenThink:
