@@ -699,7 +699,7 @@ int32_t RAGAnalyzer::Load() {
     trie_ = new DartsTrie();
     pos_table_ = new POSTable(pos_def_path.string());
     printf("Load pos file: %s\n", pos_def_path.string().c_str());
-    if (pos_table_->Load() != 0) {
+    if (pos_table_->Load() != 0 || pos_table_->Empty()) {
         printf("Fail to load pos file: %s\n", pos_def_path.string().c_str());
         return -3;
     }

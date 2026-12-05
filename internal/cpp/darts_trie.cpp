@@ -43,7 +43,7 @@ int32_t POSTable::Load() {
         x.second = index++;
         pos_vec_.push_back(x.first);
     }
-    if (from.bad() || pos_map_.empty()) {
+    if (from.bad()) {
         return -1;
     }
     table_size_ = static_cast<int32_t>(pos_vec_.size());
