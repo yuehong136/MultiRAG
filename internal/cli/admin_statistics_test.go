@@ -43,3 +43,21 @@ func TestAdminTaskSummaryGrammar(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminIngestionCommandsGrammar(t *testing.T) {
+	for _, verb := range []string{"LIST", "STOP", "REMOVE"} {
+		text := verb + " USER 'member@example.invalid' INGESTION TASKS 'running';"
+		cmd, err := NewParser(text).Parse(true)
+		if err != nil || cmd.Params["status"] != "running" || cmd.Params["user_name"] != "member@example.invalid" {
+			t.Fatal(text, cmd, err)
+		}
+		if _, err = NewParser(text).Parse(false); err == nil {
+			t.Fatal("user mode accepted", text)
+		}
+	}
+	for _, input := range []string{"STOP INGESTION TASKS '  ';", "REMOVE INGESTION TASKS;", "LIST INGESTION TASKS 'invalid';", "STOP USER 'a' INGESTION TASKS 'running' typo;", "REMOVE USER 'a' INGESTION TASKS 'running';list users;"} {
+		if _, err := NewParser(input).Parse(true); err == nil {
+			t.Fatal("unexpected acceptance", input)
+		}
+	}
+}

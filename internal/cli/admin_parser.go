@@ -16,7 +16,10 @@
 
 package cli
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ==================== Admin LIST ====================
 
@@ -41,6 +44,10 @@ func (p *Parser) parseAdminListCommand() (*Command, error) {
 		return NewCommand("list_services"), nil
 	case TokenUsers:
 		return p.parseAdminListUsersCommand()
+	case TokenUser:
+		return p.parseAdminListUserCommand()
+	case TokenIngestion:
+		return p.parseAdminListIngestionTasks()
 	case TokenRoles:
 		p.nextToken()
 		if err := p.expectSemicolon(); err != nil {
@@ -1265,4 +1272,195 @@ func (p *Parser) parseAdminShowTasksCommand() (*Command, error) {
 	}
 
 	return cmd, nil
+}
+
+func (p *Parser) parseAdminListUserCommand() (*Command, error) {
+	p.nextToken() // consume USER
+
+	userName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	var cmd *Command
+
+	switch p.curToken.Type {
+	case TokenIngestion:
+		p.nextToken()
+		if p.curToken.Type != TokenTasks {
+			return nil, fmt.Errorf("expected TASKS after INGESTION")
+		}
+		p.nextToken()
+		cmd = NewCommand("admin_list_user_ingestion_tasks_command")
+		if p.curToken.Type == TokenQuotedString {
+			var status string
+			status, err = p.parseQuotedString()
+			if err != nil {
+				return nil, err
+			}
+			cmd.Params["status"] = status
+			p.nextToken()
+		}
+	default:
+		return nil, fmt.Errorf("expected INGESTION after USER")
+	}
+
+	cmd.Params["user_name"] = userName
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminStopUserCommand() (*Command, error) {
+	p.nextToken() // consume USER
+
+	userName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenIngestion:
+		p.nextToken()
+		if p.curToken.Type != TokenTasks {
+			return nil, fmt.Errorf("expected TASKS after INGESTION")
+		}
+		p.nextToken()
+		cmd = NewCommand("admin_stop_user_ingestion_tasks_command")
+		if p.curToken.Type == TokenQuotedString {
+			var status string
+			status, err = p.parseQuotedString()
+			if err != nil {
+				return nil, err
+			}
+			cmd.Params["status"] = status
+			p.nextToken()
+		}
+	default:
+		return nil, fmt.Errorf("expected INGESTION after USER")
+	}
+
+	cmd.Params["user_name"] = userName
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminRemoveUserCommand() (*Command, error) {
+	p.nextToken() // consume USER
+
+	userName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenIngestion:
+		p.nextToken()
+		if p.curToken.Type != TokenTasks {
+			return nil, fmt.Errorf("expected TASKS after INGESTION")
+		}
+		p.nextToken()
+		cmd = NewCommand("admin_remove_user_ingestion_tasks_command")
+		if p.curToken.Type == TokenQuotedString {
+			var status string
+			status, err = p.parseQuotedString()
+			if err != nil {
+				return nil, err
+			}
+			cmd.Params["status"] = status
+			p.nextToken()
+		}
+	default:
+		return nil, fmt.Errorf("expected INGESTION after USER")
+	}
+
+	cmd.Params["user_name"] = userName
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListIngestionTasks() (*Command, error) {
+	p.nextToken() // consume Ingestion
+
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
+	}
+	p.nextToken() // consume TASKS
+
+	cmd := NewCommand("list_admin_ingestion_tasks")
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminStopIngestionTasks() (*Command, error) {
+	p.nextToken() // consume STOP
+
+	var cmd *Command
+
+	switch p.curToken.Type {
+	case TokenIngestion:
+		p.nextToken()
+		if p.curToken.Type != TokenTasks {
+			return nil, fmt.Errorf("expected TASKS")
+		}
+		p.nextToken() // consume TASK
+
+		taskString, err := p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+
+		tasks := strings.Fields(taskString)
+		if len(tasks) == 0 {
+			return nil, fmt.Errorf("at least one task ID is required")
+		}
+		p.nextToken() // consume TASK
+
+		cmd = NewCommand("admin_stop_ingestion_tasks")
+		cmd.Params["tasks"] = tasks
+	case TokenUser:
+		return p.parseAdminStopUserCommand()
+	default:
+		return nil, fmt.Errorf("expected USER or INGESTION")
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminRemoveIngestionTasks() (*Command, error) {
+	p.nextToken() // consume Ingestion
+
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
+	}
+	p.nextToken() // consume TASKS
+
+	taskString, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+
+	tasks := strings.Fields(taskString)
+	if len(tasks) == 0 {
+		return nil, fmt.Errorf("at least one task ID is required")
+	}
+	p.nextToken() // consume TASKS
+
+	cmd := NewCommand("admin_remove_ingestion_tasks")
+	cmd.Params["tasks"] = tasks
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminRemoveCommand() (*Command, error) {
+	p.nextToken() // consume REMOVE
+	switch p.curToken.Type {
+	case TokenIngestion:
+		return p.parseAdminRemoveIngestionTasks()
+	case TokenUser:
+		return p.parseAdminRemoveUserCommand()
+	default:
+		return nil, fmt.Errorf("expected INGESTION or USER after REMOVE")
+	}
 }

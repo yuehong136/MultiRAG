@@ -840,3 +840,97 @@ func (c *MultiRAGClient) AdminShowTasksSummaryCommand(cmd *Command) (ResponseIf,
 
 	return c.adminObject(cmd, "GET", apiURL, nil)
 }
+
+func (c *MultiRAGClient) ListAdminIngestionTasks(cmd *Command) (ResponseIf, error) {
+
+	return c.adminRows(cmd, "GET", "/admin/ingestion/tasks", nil)
+}
+
+func (c *MultiRAGClient) AdminStopIngestionCommand(cmd *Command) (ResponseIf, error) {
+
+	tasks, ok := cmd.Params["tasks"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("task IDs are required")
+	}
+	payload := map[string]interface{}{
+		"tasks": tasks,
+	}
+
+	return c.adminRows(cmd, "PUT", "/admin/ingestion/tasks", payload)
+}
+
+func (c *MultiRAGClient) AdminRemoveIngestionCommand(cmd *Command) (ResponseIf, error) {
+
+	tasks, ok := cmd.Params["tasks"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("task IDs are required")
+	}
+	payload := map[string]interface{}{
+		"tasks": tasks,
+	}
+
+	return c.adminRows(cmd, "DELETE", "/admin/ingestion/tasks", payload)
+}
+
+func (c *MultiRAGClient) AdminListUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	return c.adminRows(cmd, "GET", apiURL, payload)
+}
+
+func (c *MultiRAGClient) AdminStopUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	return c.adminRows(cmd, "PUT", apiURL, payload)
+}
+
+func (c *MultiRAGClient) AdminRemoveUserIngestionTasksCommand(cmd *Command) (ResponseIf, error) {
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"email": userName,
+	}
+
+	status, ok := cmd.Params["status"].(string)
+	if ok {
+		payload["status"] = status
+	}
+
+	apiURL := "/admin/ingestion/tasks"
+
+	return c.adminRows(cmd, "DELETE", apiURL, payload)
+}

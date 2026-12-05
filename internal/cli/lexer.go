@@ -249,6 +249,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenPlan, Value: ident}
 	case "PREVIEW":
 		return Token{Type: TokenPreview, Value: ident}
+	case "INGESTION":
+		return Token{Type: TokenIngestion, Value: ident}
+	case "STOP":
+		return Token{Type: TokenStop, Value: ident}
 	case "ACTIVE":
 		return Token{Type: TokenActive, Value: ident}
 	case "ADMIN":

@@ -185,6 +185,8 @@ const (
 	TokenPurge
 	TokenPlan
 	TokenPreview
+	TokenIngestion
+	TokenStop
 	TokenExplain
 
 	// Literals
