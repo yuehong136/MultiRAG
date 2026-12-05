@@ -99,7 +99,7 @@ func (dao *UserDAO) List(offset, limit int) ([]*entity.User, int64, error) {
 		query = query.Offset(offset)
 	}
 	if limit > 0 {
-		query = query.Limit(limit)
+		query = query.Order("id").Limit(limit)
 	}
 	err := query.Find(&users).Error
 	return users, total, err

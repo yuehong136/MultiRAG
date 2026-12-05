@@ -63,9 +63,9 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 		saved := *p
 		lexer := *p.lexer
 		p.nextToken()
-		p.nextToken()
-		if p.curToken.Type == TokenEOF || p.curToken.Type == TokenSemicolon {
-			return NewCommand("show_current"), true, p.finishServerCommand()
+		if p.peekToken.Type == TokenEOF || p.peekToken.Type == TokenSemicolon {
+			cmd, err := p.parseAdminShowCurrentCommand()
+			return cmd, true, err
 		}
 		*p = saved
 		*p.lexer = lexer

@@ -1,0 +1,219 @@
+//go:build integration
+
+package admin
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"multirag/internal/cli"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/server"
+	"multirag/internal/utility"
+)
+
+type adminFixture struct {
+	db             *gorm.DB
+	reader         *sql.DB
+	client         *cli.MultiRAGClient
+	url, userToken string
+}
+
+func newAdminFixture(t *testing.T) *adminFixture {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(os.Getenv("MULTIRAG_GO_TEST_POSTGRES_DSN"))
+	if err != nil || cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_test_") {
+		t.Fatal("loopback scratch PostgreSQL required")
+	}
+	control := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { control.Close() })
+	schema := "g_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = control.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := control.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.RuntimeParams["search_path"] = schema
+	writer, reader := stdlib.OpenDB(*cfg), stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { reader.Close(); writer.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: writer}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal("scratch database connection failed")
+	}
+	if err = db.AutoMigrate(&entity.User{}); err != nil {
+		t.Fatal(err)
+	}
+	old := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = old })
+	if err = server.InitVariables(tasksTestSecretStore{}); err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{}
+	for _, id := range []string{"admin", "member"} {
+		admin := id == "admin"
+		active := "1"
+		u := entity.User{ID: id, Email: id + "@example.invalid", Nickname: id, Status: &active, IsSuperuser: &admin, IsActive: true, IsAuthenticated: true}
+		if err = db.Create(&u).Error; err != nil {
+			t.Fatal(err)
+		}
+		tokens[id], err = utility.SignUserJWT(u.Email, server.GetSecretKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := gin.New()
+	NewRouter(NewHandler(NewService())).Setup(app)
+	httpServer := httptest.NewServer(app)
+	t.Cleanup(httpServer.Close)
+	addr, _ := url.Parse(httpServer.URL)
+	client := cli.NewMultiRAGClient("admin")
+	client.HTTPClient.Host = addr.Hostname()
+	client.HTTPClient.Port, _ = strconv.Atoi(addr.Port())
+	client.HTTPClient.LoginToken = tokens["admin"]
+	t.Logf("database=%s schema=%s", cfg.Database, schema)
+	return &adminFixture{db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
+}
+
+func (f *adminFixture) command(t *testing.T, text string) (cli.ResponseIf, error) {
+	t.Helper()
+	cmd, err := cli.NewParser(text).Parse(true)
+	if err != nil {
+		t.Fatalf("parse %q: %v", text, err)
+	}
+	return f.client.ExecuteCommand(cmd)
+}
+func (f *adminFixture) request(t *testing.T, method, path, body, token string, status int) map[string]any {
+	t.Helper()
+	req, err := http.NewRequest(method, f.url+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err = json.Unmarshal(data, &result); err != nil || resp.StatusCode != status {
+		t.Fatalf("%s %s: %d %s", method, path, resp.StatusCode, data)
+	}
+	code, ok := result["code"].(float64)
+	if !ok || (code == 0) != (status == 200) {
+		t.Fatalf("business code %s %v", path, code)
+	}
+	return result
+}
+func TestAdminStatisticsIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	token := f.client.HTTPClient.LoginToken
+	uid := "member@example.invalid"
+	snapshot := func() string {
+		var s string
+		if err := f.reader.QueryRow("SELECT json_agg(u ORDER BY id)::text FROM t_ai_users u").Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := snapshot()
+	resp, err := f.command(t, "LIST USERS;")
+	if err != nil || len(resp.(*cli.CommonResponse).Data) != 2 {
+		t.Fatal(resp, err)
+	}
+	resp, err = f.command(t, "SHOW USER 'member@example.invalid';")
+	if err != nil || resp.(*cli.CommonDataResponse).Data["email"] != uid {
+		t.Fatal(resp, err)
+	}
+	for i, email := range []string{"admin@example.invalid", uid} {
+		obj := f.request(t, "GET", fmt.Sprintf("/users?page=%d&page_size=1", i), "", token, 200)
+		rows := obj["data"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["email"] != email {
+			t.Fatal(obj)
+		}
+	}
+	f.request(t, "GET", "/users?page=x", "", token, 400)
+	f.request(t, "GET", "/users", "{", token, 400)
+	for _, command := range []string{
+		"SHOW USER 'member@example.invalid' ACTIVITY DAYS 2", "SHOW USER 'member@example.invalid' DATASET 'kb' TREE", "SHOW USER 'member@example.invalid' SUMMARY", "SHOW USER 'member@example.invalid' STORAGE", "SHOW USER 'member@example.invalid' INDEX", "SHOW USER 'member@example.invalid' QUOTA", "SHOW USER 'member@example.invalid' PERMISSION",
+		"ALTER USER 'member@example.invalid' SET ROLE staff;", "SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
+	} {
+		_, err = f.command(t, command)
+		if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	for _, command := range []string{"LIST ROLES;", "SHOW ROLE staff;", "CREATE ROLE staff;", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
+		_, err = f.command(t, command)
+		if err == nil || !strings.Contains(err.Error(), "not implemented") {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	f.request(t, "GET", "/roles/staff/permission", "", token, 501)
+	for _, route := range []struct{ path, body string }{{"reports", "{}"}, {"storage", ""}, {"index", ""}, {"documents", ""}, {"quota", "{}"}} {
+		result := f.request(t, "GET", "/users/"+route.path+"?page=2&page_size=3&top=4", route.body, token, 200)
+		data := result["data"].(map[string]any)
+		if data["page_index"] != 2.0 || data["page_size"] != 3.0 || !strings.Contains(fmt.Sprint(data["error"]), "enterprise edition") {
+			t.Fatal(result)
+		}
+	}
+	f.request(t, "GET", "/users/"+uid+"/activity", `{"email":"admin@example.invalid"}`, token, 400)
+	f.request(t, "GET", "/users/missing@example.invalid/summary", "", token, 404)
+	f.request(t, "PUT", "/users/"+uid+"/role", `{"role_name":"staff"}`, f.userToken, 403)
+	f.request(t, "DELETE", "/users/"+uid+"/data", "{}", "", 401)
+	if before != snapshot() {
+		t.Fatal("role, permission or purge requests changed committed users")
+	}
+	t.Log("user list/detail and pages read back; enterprise statistics, role operations and purges left users unchanged")
+}
+
+func TestAdminIngestionSummaryIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	for _, test := range []struct {
+		token  string
+		status int
+	}{{"", 401}, {f.userToken, 403}, {f.client.HTTPClient.LoginToken, 200}} {
+		result := f.request(t, "GET", "/ingestion/tasks/summary", "", test.token, test.status)
+		if test.status == 200 {
+			data := result["data"].(map[string]any)
+			if data["command"] != "show_ingestion_tasks_summary" || !strings.Contains(fmt.Sprint(data["error"]), "enterprise edition") || len(data) != 2 {
+				t.Fatal(result)
+			}
+		}
+	}
+	_, err := f.command(t, "SHOW TASKS SUMMARY;")
+	if err == nil || !strings.Contains(err.Error(), "Show ingestion tasks summary") {
+		t.Fatal("task summary dispatch", err)
+	}
+	_, err = f.command(t, "SHOW QUOTA SUMMARY;")
+	if err == nil || !strings.Contains(err.Error(), "quota summary") {
+		t.Fatal("quota summary dispatch", err)
+	}
+	t.Log("open-source summary returned the task-specific enterprise notice and no counts")
+}

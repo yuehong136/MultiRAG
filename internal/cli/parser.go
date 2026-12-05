@@ -103,7 +103,16 @@ func (p *Parser) parseSQLCommand(adminCommand bool) (*Command, error) {
 	}
 
 	if adminCommand {
-		return p.parseAdminCommand()
+		cmd, err := p.parseAdminCommand()
+		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_version") {
+			if p.curToken.Type == TokenSemicolon {
+				p.nextToken()
+			}
+			if p.curToken.Type != TokenEOF {
+				return nil, fmt.Errorf("unexpected trailing input: %s", p.curToken.Value)
+			}
+		}
+		return cmd, err
 	}
 	return p.parseUserCommand()
 }
@@ -127,6 +136,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseAdminDropCommand()
 	case TokenAlter:
 		return p.parseAdminAlterCommand()
+	case TokenPurge:
+		return p.parseAdminPurgeCommand()
 	case TokenGrant:
 		return p.parseGrantCommand()
 	case TokenRevoke:
