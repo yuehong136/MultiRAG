@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -160,7 +162,9 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	t.Cleanup(tokenizer.Close)
 	svc := service.NewDocumentService(index)
-	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, nil, index, objects, server.EngineElasticsearch))
+	runtime := redis.NewClient(&redis.Options{Addr: os.Getenv("MULTIRAG_GO_PATCH_TEST_REDIS")})
+	t.Cleanup(func() { runtime.Close() })
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
 	kb, doc, file, sibling := patchTestID(), patchTestID(), patchTestID(), patchTestID()
 	foreignKB := patchTestID()
@@ -198,7 +202,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	rows := []map[string]any{{"id": "chunk-one", "kb_id": kb, "doc_id": doc, "img_id": kb + "-page-image", "available_int": 1}, {"id": "chunk-two", "kb_id": kb, "doc_id": doc, "available_int": 1}, {"id": "other", "kb_id": kb, "doc_id": sibling, "available_int": 1}}
+	rows := []map[string]any{{"id": "chunk-one", "kb_id": kb, "doc_id": doc, "img_id": kb + "-page-image", "available_int": 1}, {"id": "chunk-two", "kb_id": kb, "doc_id": doc, "available_int": 1}, {"id": "other", "kb_id": kb, "doc_id": sibling, "img_id": kb + "-" + name, "available_int": 1}}
 	if _, err := index.InsertChunks(ctx, rows, base, kb); err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +313,37 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("file/document rollback failed")
 	}
 	f.journal.Event("rename-status-metadata-readback", map[string]any{"linked_names_matched": true, "chunk_titles_and_disabled_status": true, "enabled_again": true, "replaced_then_cleared": true, "failed_write_rolled_back": true})
+	blockIndex(true)
+	before = snapshot()
+	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	blockIndex(false)
+	bytes, readErr := objects.Get(kb, "page-image")
+	fallback, fallbackErr := objects.Get(kb, "chunk-two")
+	sqlPreserved := before == snapshot()
+	remaining := len(chunks(doc))
+	imagePreserved := readErr == nil && string(bytes) == "image or source"
+	fallbackPreserved := fallbackErr == nil && string(fallback) == "image or source"
+	f.journal.Event("blocked-reparse-readback", map[string]any{"sql_preserved": sqlPreserved, "remaining_chunks": remaining, "original_image_preserved": imagePreserved, "fallback_image_preserved": fallbackPreserved})
+	if !sqlPreserved || remaining != 2 || !imagePreserved || !fallbackPreserved {
+		t.Fatal("blocked reparse left SQL, chunks or original image inconsistent")
+	}
+	// Reject object deletes at the real store after ES has removed the chunks.
+	// A fresh service instance must recover the image addresses on retry.
+	rejected, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
+	if err != nil {
+		t.Fatal("object fault fixture unavailable")
+	}
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
+	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
+	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
+	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
+		t.Fatal("object rejection lost retry addresses or changed SQL")
+	}
+	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
+	svc = service.NewDocumentService(index)
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	f.serve(t, svc)
 	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, 0)
 	var method, pipeline, state string
 	var tokens, count, kbTokens, kbCount int
@@ -317,6 +352,9 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
 		t.Fatal("index/object cleanup scope mismatch")
+	}
+	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
+		t.Fatal("acknowledged cleanup left a receipt")
 	}
 	reply = patch(`{"parser_id":"qa","chunk_method":"book"}`, 0)["data"].(map[string]any)
 	if reply["chunk_method"] != "qa" {
@@ -357,4 +395,13 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if outcomes[0] != 1 || outcomes[float64(common.CodeDataError)] != 1 {
 		t.Fatal("concurrent rename results", outcomes)
 	}
+	// SQL counters may be zero even when the document index contains a row.
+	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parser_id":"qa"}`, 200, 0)
+	if len(chunks(sibling)) != 0 || !objects.ObjExist(kb, name) {
+		t.Fatal("zero-counter reparse left chunks or deleted the sibling source")
+	}
+	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
+		t.Fatal("zero-counter reparse changed dataset totals")
+	}
+
 }

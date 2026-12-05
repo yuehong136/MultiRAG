@@ -552,6 +552,13 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 				return errors.New("source recovery retirement changed")
 			}
 		}
+		if s.redis != nil {
+			for _, id := range ids {
+				if err := s.redis.Del(ctx, reparseImageKey(kb, id)).Err(); err != nil {
+					return err
+				}
+			}
+		}
 		for _, task := range tasks {
 			// Every byte named by these reservations has already been deleted
 			// or retained because an independent reference protects it.
@@ -725,6 +732,15 @@ func (s *DocumentDeleteService) documentDeleteObjects(ctx context.Context, tx *g
 		}
 	}
 	for _, doc := range documents {
+		if s.redis != nil {
+			pending, err := s.redis.SMembers(ctx, reparseImageKey(kb, doc.ID)).Result()
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range pending {
+				add(kb.ID, key)
+			}
+		}
 		if doc.Location != nil {
 			add(doc.KbID, *doc.Location)
 		}
@@ -807,6 +823,24 @@ func validDocumentDeleteObject(object documentDeleteObject) bool {
 	return true
 }
 
+func documentImageLockID(object documentDeleteObject) int64 {
+	digest := sha256.Sum256([]byte("document-image\x00" + object.bucket + "\x00" + object.key))
+	return int64(binary.BigEndian.Uint64(digest[:8]))
+}
+
+func tryLockDocumentDeleteObjects(tx *gorm.DB, objects []documentDeleteObject) error {
+	for _, object := range objects {
+		var locked bool
+		if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", documentImageLockID(object)).Scan(&locked).Error; err != nil {
+			return err
+		}
+		if !locked {
+			return errors.New("Document image is being updated; retry reparse.")
+		}
+	}
+	return nil
+}
+
 func lockDocumentDeleteObjects(tx *gorm.DB, objects []documentDeleteObject) error {
 	if len(objects) == 0 {
 		return nil
@@ -815,8 +849,7 @@ func lockDocumentDeleteObjects(tx *gorm.DB, objects []documentDeleteObject) erro
 		return errors.New("cross-producer image locks unavailable for SQL dialect")
 	}
 	for _, object := range objects {
-		digest := sha256.Sum256([]byte("document-image\x00" + object.bucket + "\x00" + object.key))
-		key := int64(binary.BigEndian.Uint64(digest[:8]))
+		key := documentImageLockID(object)
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error; err != nil {
 			return err
 		}
@@ -906,8 +939,13 @@ func (s *DocumentDeleteService) unreferencedDocumentObjects(ctx context.Context,
 		protected[documentDeleteObject{source.Bucket, source.Key}] = true
 	}
 	candidates := make([]string, 0, len(objects))
-	for _, object := range objects {
-		candidates = append(candidates, object.bucket+"-"+object.key)
+	qualified := make(map[string]documentDeleteObject, len(objects))
+	localKeys := map[string][]string{}
+	for _, obj := range objects {
+		name := obj.bucket + "-" + obj.key
+		qualified[name] = obj
+		candidates = append(candidates, name)
+		localKeys[obj.bucket] = append(localKeys[obj.bucket], obj.key)
 	}
 	selected := map[string]bool{}
 	for _, id := range ids {
@@ -929,23 +967,31 @@ func (s *DocumentDeleteService) unreferencedDocumentObjects(ctx context.Context,
 		if !exists {
 			continue
 		}
-		if err := s.walkDocumentDeleteRows(ctx, &dataset, map[string]any{"img_id": candidates}, func(row map[string]any) error {
-			image, ok := row["img_id"].(string)
-			if !ok {
-				return errors.New("image reference unavailable")
-			}
+		// Images may be stored as qualified IDs, bare keys in this
+		// dataset or under a chunk ID when img_id is absent.
+		protect := func(row map[string]any) error {
 			doc, _ := row["doc_id"].(string)
 			if dataset.ID == kb.ID && selected[doc] {
 				return nil
 			}
-			bucket, key, ok := strings.Cut(image, "-")
-			if !ok {
-				return errors.New("image reference unavailable")
+			image, _ := row["img_id"].(string)
+			if obj, ok := qualified[image]; ok {
+				protected[obj] = true
 			}
-			protected[documentDeleteObject{bucket, key}] = true
+			if key, ok := chunkImageStorageKey(dataset.ID, row); ok {
+				protected[documentDeleteObject{dataset.ID, key}] = true
+			}
 			return nil
-		}); err != nil {
+		}
+		bare := localKeys[dataset.ID]
+		images := append(slices.Clone(candidates), bare...)
+		if err := s.walkDocumentDeleteRows(ctx, &dataset, map[string]any{"img_id": images}, protect); err != nil {
 			return nil, err
+		}
+		if len(bare) > 0 {
+			if err := s.walkDocumentDeleteRows(ctx, &dataset, map[string]any{"id": bare}, protect); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var pending []struct{ ID string }

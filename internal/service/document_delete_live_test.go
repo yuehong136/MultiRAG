@@ -562,8 +562,23 @@ func TestDocumentDeleteLivePreservesSharedFileImageAndPendingWriter(t *testing.T
 	if err := f.redis.SAdd(context.Background(), "document-task-images:"+f.taskB, string(member)).Err(); err != nil {
 		t.Fatal(err)
 	}
+	// A failed reparse may leave images whose chunks are already gone.
+	// Deleting the document instead of retrying must retire that work too.
+	receipt := reparseImageKey(&entity.Knowledgebase{ID: f.kb, TenantID: f.owner}, f.a)
+	f.journal.Event("reserve-pending-reparse", map[string]any{"key": receipt, "objects": []string{"orphan-from-reparse", "a-image"}})
+	if err := f.redis.SAdd(t.Context(), receipt, "orphan-from-reparse", "a-image").Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.redis.Del(context.Background(), receipt) })
+	f.objects.bytes[deleteObjectID(f.kb, "orphan-from-reparse")] = "orphan"
 	if count, err := f.service.DeleteDocuments(context.Background(), f.kb, f.owner, []string{f.a}, false); count != 1 || err != nil {
 		t.Fatal(count, err)
+	}
+	if f.objects.snapshot()[deleteObjectID(f.kb, "orphan-from-reparse")] != "" {
+		t.Fatal("document deletion abandoned the interrupted reparse image")
+	}
+	if n, err := f.redis.Exists(t.Context(), receipt).Result(); err != nil || n != 0 {
+		t.Fatal("document deletion abandoned the reparse receipt")
 	}
 	for _, key := range []string{"a.txt", "a-image", "a-thumb"} {
 		if f.objects.snapshot()[deleteObjectID(f.kb, key)] == "" {

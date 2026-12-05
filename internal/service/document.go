@@ -24,6 +24,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1044,7 +1045,13 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(doc *entity.Document, 
 func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
 	var response *UpdateDatasetDocumentResponse
 	code := common.CodeServerError
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return nil, code, err
+	}
+	// Keep SQL ownership locks while an accepted index or object operation
+	// drains, even for native drivers that do not observe HTTP cancellation.
+	owned := context.WithoutCancel(ctx)
+	err := s.db.WithContext(owned).Transaction(func(tx *gorm.DB) error {
 		var kb entity.Knowledgebase
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND tenant_id = ? AND status = ?", datasetID, userID, "1").
@@ -1123,20 +1130,23 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		meta := oldMeta
 		if present["meta_fields"] {
-			if err = s.replaceDocumentMetadata(ctx, &kb, doc.ID, req.MetaFields); err == nil {
-				meta, err = s.readPatchMetadata(ctx, &kb, doc.ID)
+			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, req.MetaFields); err == nil {
+				meta, err = s.readPatchMetadata(owned, &kb, doc.ID)
 			}
 		}
 		if err == nil && (reset || renamed || statusChanged) {
-			err = s.updateDatasetDocumentChunks(ctx, tx, &kb, doc, req, reset, renamed, statusChanged)
+			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, statusChanged)
 		}
 		if err != nil {
 			if present["meta_fields"] {
 				// Infinity replaces its row in two operations. Restore the old
 				// metadata on an unacknowledged replacement or later failure.
-				return errors.Join(err, s.replaceDocumentMetadata(context.WithoutCancel(ctx), &kb, doc.ID, oldMeta))
+				return errors.Join(err, s.replaceDocumentMetadata(owned, &kb, doc.ID, oldMeta))
 			}
 			return err
 		}
@@ -1229,9 +1239,12 @@ func (s *DocumentService) decrementDocumentAndKBCountersForReparse(tx *gorm.DB, 
 	if doc.TokenNum == 0 && doc.ChunkNum == 0 {
 		return nil
 	}
+	if doc.TokenNum < 0 || doc.ChunkNum < 0 || kb.TokenNum < doc.TokenNum || kb.ChunkNum < doc.ChunkNum {
+		return errors.New("Dataset counters are inconsistent with the document.")
+	}
 	return tx.Model(&entity.Knowledgebase{}).Where("id = ? AND tenant_id = ?", kb.ID, kb.TenantID).Updates(map[string]any{
-		"token_num": gorm.Expr("GREATEST(token_num - ?, 0)", doc.TokenNum),
-		"chunk_num": gorm.Expr("GREATEST(chunk_num - ?, 0)", doc.ChunkNum),
+		"token_num": gorm.Expr("token_num - ?", doc.TokenNum),
+		"chunk_num": gorm.Expr("chunk_num - ?", doc.ChunkNum),
 	}).Error
 }
 
@@ -1251,14 +1264,14 @@ func (s *DocumentService) updateDatasetDocumentChunks(ctx context.Context, tx *g
 	if err != nil {
 		return err
 	}
-	if !exists {
-		if doc.ChunkNum > 0 {
-			return errors.New("Document chunk store unavailable.")
-		}
-		return nil
+	if !exists && doc.ChunkNum > 0 {
+		return errors.New("Document chunk store unavailable.")
 	}
 	if reset {
-		return s.resetDocumentForReparse(ctx, tx, cleanup, kb, doc, base)
+		return s.resetDocumentForReparse(ctx, tx, cleanup, kb, doc, base, exists)
+	}
+	if !exists {
+		return nil
 	}
 	fields := map[string]any{}
 	if renamed {
@@ -1278,57 +1291,94 @@ func (s *DocumentService) updateDatasetDocumentChunks(ctx context.Context, tx *g
 	return s.docEngine.UpdateChunks(ctx, map[string]any{"doc_id": doc.ID}, fields, base, kb.ID)
 }
 
-func (s *DocumentService) resetDocumentForReparse(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document, base string) error {
-	if err := s.deleteChunkImages(ctx, tx, cleanup, kb, doc); err != nil {
-		return err
-	}
-	filter := map[string]any{"doc_id": doc.ID}
-	if _, err := s.docEngine.DeleteChunks(ctx, filter, base, kb.ID); err != nil {
-		return err
-	}
-	return cleanup.walkDocumentDeleteRows(ctx, kb, filter, func(map[string]any) error { return errors.New("Document chunks remain after reparse reset.") })
+// A retry may see no chunks after a successful delete followed by a storage
+// outage. Keep the image addresses in the existing runtime store until the
+// index deletion has been verified and storage has acknowledged every removal.
+func reparseImageKey(kb *entity.Knowledgebase, docID string) string {
+	return fmt.Sprintf("document-reparse-images:%q:%q:%q", kb.TenantID, kb.ID, docID)
 }
 
-func (s *DocumentService) deleteChunkImages(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document) error {
-	keys := map[string]bool{}
-	if err := cleanup.walkDocumentDeleteRows(ctx, kb, map[string]any{"doc_id": doc.ID}, func(row map[string]any) error {
-		if row["doc_id"] != doc.ID || row["kb_id"] != kb.ID {
-			return errors.New("Chunk scope mismatch.")
+func (s *DocumentService) resetDocumentForReparse(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document, base string, exists bool) error {
+	if cleanup.redis == nil {
+		return errors.New("Document image recovery store unavailable.")
+	}
+	receipt := reparseImageKey(kb, doc.ID)
+	filter := map[string]any{"doc_id": doc.ID}
+	if exists {
+		keys := []string{}
+		if err := cleanup.walkDocumentDeleteRows(ctx, kb, filter, func(row map[string]any) error {
+			if row["doc_id"] != doc.ID || row["kb_id"] != kb.ID {
+				return errors.New("Chunk scope mismatch.")
+			}
+			key, ok := chunkImageStorageKey(kb.ID, row)
+			if !ok || !validDocumentDeleteObject(documentDeleteObject{kb.ID, key}) {
+				return errors.New("Invalid chunk image address.")
+			}
+			keys = append(keys, key)
+			return nil
+		}); err != nil {
+			return err
 		}
-		key, ok := chunkImageStorageKey(kb.ID, row)
-		if !ok {
-			return errors.New("Chunk image address unavailable.")
+		if len(keys) > 0 {
+			if err := cleanup.redis.SAdd(ctx, receipt, keys).Err(); err != nil {
+				return err
+			}
 		}
-		if !validDocumentDeleteObject(documentDeleteObject{kb.ID, key}) {
-			return errors.New("Invalid chunk image address.")
+	}
+	keys, err := cleanup.redis.SMembers(ctx, receipt).Result()
+	if err != nil {
+		return err
+	}
+	sort.Strings(keys)
+	objects := make([]documentDeleteObject, 0, len(keys))
+	for _, key := range keys {
+		obj := documentDeleteObject{kb.ID, key}
+		if !validDocumentDeleteObject(obj) {
+			return errors.New("Invalid pending image address.")
 		}
 		if (doc.Location == nil || *doc.Location != key) && (doc.Thumbnail == nil || *doc.Thumbnail != key) {
-			keys[key] = true
+			objects = append(objects, obj)
 		}
-		return nil
-	}); err != nil {
+	}
+	// The dataset is already locked for rename serialization. Avoid waiting
+	// on an image producer that could itself be waiting for this dataset.
+	if err := tryLockDocumentDeleteObjects(tx, objects); err != nil {
 		return err
+	}
+	if exists {
+		if _, err := s.docEngine.DeleteChunks(ctx, filter, base, kb.ID); err != nil {
+			return err
+		}
+		if err := cleanup.walkDocumentDeleteRows(ctx, kb, filter, func(map[string]any) error { return errors.New("Document chunks remain after reparse reset.") }); err != nil {
+			return err
+		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	objects := make([]documentDeleteObject, 0, len(keys))
-	for key := range keys {
-		objects = append(objects, documentDeleteObject{kb.ID, key})
-	}
-	sort.Slice(objects, func(i, j int) bool { return objects[i].key < objects[j].key })
-	if err := lockDocumentDeleteObjects(tx, objects); err != nil {
+	if err := s.deleteChunkImages(ctx, tx, cleanup, kb, doc, objects); err != nil {
 		return err
 	}
-	objects, err := cleanup.unreferencedDocumentObjects(ctx, tx, kb, objects, []string{doc.ID}, nil)
+	return cleanup.redis.Del(ctx, receipt).Err()
+}
+
+func (s *DocumentService) deleteChunkImages(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document, objects []documentDeleteObject) error {
+	// All SQL documents and files survive a reparse. Their source and
+	// thumbnail addresses must therefore remain protected, including this doc.
+	var sourceKeys []string
+	if err := tx.Table("t_ai_files f").Select("f.location").Joins("JOIN t_ai_file2documents l ON l.file_id=f.id").Where("l.document_id=? AND f.location IS NOT NULL", doc.ID).Pluck("f.location", &sourceKeys).Error; err != nil {
+		return err
+	}
+	objects = slices.DeleteFunc(objects, func(obj documentDeleteObject) bool { return slices.Contains(sourceKeys, obj.key) })
+	available, err := cleanup.unreferencedDocumentObjects(ctx, tx, kb, objects, []string{doc.ID}, nil)
 	if err != nil {
 		return err
 	}
-	for _, obj := range objects {
-		remover, ok := cleanup.objects.(documentContextRemover)
-		if !ok {
-			return errors.New("Chunk image storage unavailable.")
-		}
+	remover, ok := cleanup.objects.(documentContextRemover)
+	if len(available) > 0 && !ok {
+		return errors.New("Chunk image storage unavailable.")
+	}
+	for _, obj := range available {
 		err := remover.RemoveContext(ctx, obj.bucket, obj.key, kb.TenantID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
 			return err
