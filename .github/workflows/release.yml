@@ -122,6 +122,8 @@ jobs:
           tar -xzf "$archive" -C "$prefix"
           test -s "$prefix/include/office_oxide_c/office_oxide.h"
           test -s "$prefix/lib/liboffice_oxide.a"
+          ln -sf office_oxide_c/office_oxide.h "$prefix/include/office_oxide.h"
+          test -s "$prefix/include/office_oxide.h"
           echo "OFFICE_OXIDE_PREFIX=$prefix" >> "$GITHUB_ENV"
       - name: Build Go CLI for Linux and macOS
         if: runner.os != 'Windows'
@@ -133,7 +135,7 @@ jobs:
             linux) flags="-lm -ldl -lpthread -static-libgcc" ;;
             darwin) flags="-framework Security -framework CoreFoundation -liconv -lpthread -lm" ;;
           esac
-          export CGO_CFLAGS="\"-I$OFFICE_OXIDE_PREFIX/include/office_oxide_c\""
+          export CGO_CFLAGS="\"-I$OFFICE_OXIDE_PREFIX/include\" \"-I$OFFICE_OXIDE_PREFIX/include/office_oxide_c\""
           export CGO_LDFLAGS="\"$archive\" $flags"
           mkdir -p dist/cli
           output="dist/cli/$CLI_ASSET"
@@ -175,8 +177,11 @@ jobs:
             --output "$source_dir/source.tar.gz"
           tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
           rustup target add "$RUST_TARGET"
-          export CC="$(cygpath -m "$(command -v clang.exe)")"
-          export AR="$(cygpath -m "$(command -v llvm-ar.exe)")"
+          CC="$(cygpath -m "$MINGW_PREFIX/bin/clang.exe")"
+          AR="$(cygpath -m "$MINGW_PREFIX/bin/llvm-ar.exe")"
+          export CC AR
+          "$CC" --version
+          "$AR" --version
           linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
           export "${linker_env//-/_}=$CC"
           (
@@ -187,7 +192,9 @@ jobs:
           prefix="$(cygpath -m "$source_dir")"
           archive="$prefix/target/$RUST_TARGET/release/liboffice_oxide.a"
           test -s "$archive"
-          export CGO_CFLAGS="\"-I$prefix/include/office_oxide_c\""
+          cp "$source_dir/include/office_oxide_c/office_oxide.h" "$source_dir/include/office_oxide.h"
+          test -s "$source_dir/include/office_oxide.h"
+          export CGO_CFLAGS="\"-I$prefix/include\" \"-I$prefix/include/office_oxide_c\""
           export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32"
           mkdir -p dist/cli
           go build -tags office_oxide -trimpath \
