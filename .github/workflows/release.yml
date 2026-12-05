@@ -177,8 +177,11 @@ jobs:
             --output "$source_dir/source.tar.gz"
           tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
           rustup target add "$RUST_TARGET"
-          export CC="$(cygpath -m "$(command -v clang.exe)")"
-          export AR="$(cygpath -m "$(command -v llvm-ar.exe)")"
+          CC="$(cygpath -m "$MINGW_PREFIX/bin/clang.exe")"
+          AR="$(cygpath -m "$MINGW_PREFIX/bin/llvm-ar.exe")"
+          export CC AR
+          "$CC" --version
+          "$AR" --version
           linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
           export "${linker_env//-/_}=$CC"
           (
