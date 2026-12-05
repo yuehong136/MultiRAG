@@ -461,34 +461,45 @@ jobs:
           MULTIRAG_AFTER33_G_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after33_g_ci?sslmode=disable
           MULTIRAG_AFTER33_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
           MULTIRAG_DEEPSEEK_CONFIG: ${{ runner.temp }}/go-after10bbe.json
+          MULTIRAG_DISCOVERY_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
           MULTIRAG_QWEN_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTER10BBE_S_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
           MULTIRAG_AFTERDCF_G_INFINITY_CONFIG: ${{ runner.temp }}/go-afterdcf-infinity.json
           SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
           AFTERFF_TESTS: '^(TestAfterFFAdminDeleteUserModelFailureRollsBackSQL|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
-          AFTER298_TEST: '^TestAfter298RoutesHTTPAndSQL$'
+          ROUTER_TESTS: '^(TestAfter298RoutesHTTPAndSQL|TestCatalogActualAuthHTTPAndSQL)$'
           AFTER298_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after298_i_20261030?sslmode=disable
         run: |
           set -euo pipefail
           # Run these exact tests once, with their owned fixtures and persistent journals.
           mkdir -p .test-results/go/owned-cases
           ingestion_tests=$(python3 scripts/run_go_ingestion_ci.py --test-pattern)
-          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$AFTER298_TEST|$ingestion_tests" | tee .test-results/go/tests.jsonl
+          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$ROUTER_TESTS|$ingestion_tests" | tee .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_MODEL_ID_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_S_CASE_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_DISCOVERY_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
-            MULTIRAG_DISCOVERY_CLI="$PWD/.test-results/go/bin/multirag_cli" \
             go test -race -count=1 -json ./internal/handler ./internal/service \
               -run "$SQL_CONFIG_TESTS" | tee -a .test-results/go/tests.jsonl
-          # These two loopback ports are reserved for this test on the hosted runner.
-          REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
+          # Both router tests run sequentially on the same two loopback ports.
+          router_reports="$PWD/.test-results/go/router-cases"
+          mkdir -m 700 "$router_reports"
+          router_rc=0
+          REQUIRE_SERVICES=1 \
+            MULTIRAG_AFTER7DD_CATALOG_DSN="$AFTER298_DSN" \
+            MULTIRAG_AFTER7DD_CATALOG_DB=multirag_after298_i_20261030 \
+            MULTIRAG_AFTER7DD_CATALOG_USER_ADDR=127.0.0.1:18963 \
+            MULTIRAG_AFTER7DD_CATALOG_ADMIN_ADDR=127.0.0.1:18964 \
             MULTIRAG_AFTER298_I_DSN="$AFTER298_DSN" \
             MULTIRAG_AFTER298_I_USER_ADDRESS=127.0.0.1:18963 \
             MULTIRAG_AFTER298_I_ADMIN_ADDRESS=127.0.0.1:18964 \
-            go test -race -count=1 -json ./internal/router \
-              -run "$AFTER298_TEST" | tee -a .test-results/go/tests.jsonl
+            python3 scripts/run_registered.py --label go-router --evidence-root "$router_reports" \
+              --input configs/all_models.json --input internal/router/catalog_auth_consumer_test.go \
+              -- env GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" \
+                go test -race -count=1 -json ./internal/router -run "$ROUTER_TESTS" || router_rc=$?
+          cat "$router_reports"/*.output | tee -a .test-results/go/tests.jsonl
+          test "$router_rc" = 0
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_AFTERFF_G_CONFIG="$RUNNER_TEMP/go-afterff.json" \
             go test -race -count=1 -json -p 1 ./internal/admin ./internal/service \
