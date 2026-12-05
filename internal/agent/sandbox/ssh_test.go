@@ -18,12 +18,17 @@ package sandbox
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestSSH_ProviderTypeAndLanguages(t *testing.T) {
@@ -77,9 +82,22 @@ func TestSSH_EnvDefaults(t *testing.T) {
 	}
 }
 
+func newSSHTestKeyPEM(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block))
+}
+
 func TestSSH_PrivateKeyFromPath(t *testing.T) {
-	keyPath := t.TempDir() + "/id_rsa"
-	keyContent := "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n"
+	keyPath := t.TempDir() + "/id_ed25519"
+	keyContent := newSSHTestKeyPEM(t)
 	if err := os.WriteFile(keyPath, []byte(keyContent), 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
@@ -92,7 +110,7 @@ func TestSSH_PrivateKeyFromPath(t *testing.T) {
 }
 
 func TestSSH_PrivateKeyInline(t *testing.T) {
-	inline := "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n"
+	inline := newSSHTestKeyPEM(t)
 	t.Setenv("SSH_PRIVATE_KEY", inline)
 	t.Setenv("SSH_PRIVATE_KEY_PATH", "")
 	p := newSSHProviderFromEnv()
