@@ -102,8 +102,28 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26.2'
+          go-version-file: go.mod
           cache-dependency-path: go.sum
+      - name: Prepare Unix tokenizer build tools
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GOOS" == linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential libpcre2-dev pkg-config
+          else
+            brew list pcre2 >/dev/null 2>&1 || brew install pcre2
+          fi
+      - name: Build Unix tokenizer archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build=internal/cpp/cmake-build-release
+          cmake -S internal/cpp -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
+          test -s "$build/librag_tokenizer_c_api.a"
       - name: Prepare office_oxide for Linux and macOS
         if: runner.os != 'Windows'
         shell: bash
@@ -162,6 +182,10 @@ jobs:
             ${{ matrix.msys_prefix }}-clang
             ${{ matrix.msys_prefix }}-lld
             ${{ matrix.msys_prefix }}-llvm
+            ${{ matrix.msys_prefix }}-cmake
+            ${{ matrix.msys_prefix }}-ninja
+            ${{ matrix.msys_prefix }}-pcre2
+            ${{ matrix.msys_prefix }}-pkgconf
       - name: Build Go CLI for Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -184,10 +208,24 @@ jobs:
             *) echo "Unexpected clang target for $RUST_TARGET" >&2; exit 1 ;;
           esac
           CC="$(cygpath -m "$cc_path")"
-          AR="$(cygpath -m "$MINGW_PREFIX/bin/llvm-ar.exe")"
-          export CC AR
+          cxx_path="$(command -v clang++.exe || command -v clang++)"
+          test -x "$cxx_path"
+          CXX="$(cygpath -m "$cxx_path")"
+          AR="$(cygpath -m "$(command -v llvm-ar.exe || command -v llvm-ar)")"
+          export CC CXX AR
           "$CC" --version
+          "$CXX" --version
           "$AR" --version
+          pcre_libdir="$(cygpath -m "$(pkg-config --variable=libdir libpcre2-8)")"
+          pcre_include="$(cygpath -m "$(pkg-config --variable=includedir libpcre2-8)")"
+          test -s "$pcre_libdir/libpcre2-8.a"
+          test -s "$pcre_include/pcre2.h"
+          build=internal/cpp/cmake-build-release
+          cmake -S internal/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_CXX_FLAGS=-DPCRE2_STATIC
+          cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
+          tokenizer="$(cygpath -am "$build/librag_tokenizer_c_api.a")"
+          test -s "$tokenizer"
           linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
           export "${linker_env//-/_}=$CC"
           (
@@ -201,7 +239,7 @@ jobs:
           cp "$source_dir/include/office_oxide_c/office_oxide.h" "$source_dir/include/office_oxide.h"
           test -s "$source_dir/include/office_oxide.h"
           export CGO_CFLAGS="\"-I$prefix/include\" \"-I$prefix/include/office_oxide_c\""
-          export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32 -lsynchronization"
+          export CGO_LDFLAGS="\"$archive\" \"$tokenizer\" \"$pcre_libdir/libpcre2-8.a\" -lc++ -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32 -lsynchronization"
           mkdir -p dist/cli
           go build -tags office_oxide -trimpath \
             -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
