@@ -31,10 +31,10 @@ func TestHeartbeatServiceStatusBoundary(t *testing.T) {
 }
 
 func TestHeartbeatReceiptTimeAndRecovery(t *testing.T) {
-	previous := GlobalServerStatusStore
-	store := &ServerStatusStore{servers: make(map[string]*common.BaseMessage)}
-	GlobalServerStatusStore = store
-	t.Cleanup(func() { GlobalServerStatusStore = previous })
+	previous := GlobalServerStore
+	store := &ServerStore{servers: make(map[string]*common.BaseMessage)}
+	GlobalServerStore = store
+	t.Cleanup(func() { GlobalServerStore = previous })
 	svc := &Service{}
 	for _, timestamp := range []time.Time{{}, time.Now().Add(24 * time.Hour), time.Now().Add(-24 * time.Hour)} {
 		before := time.Now()
@@ -42,15 +42,15 @@ func TestHeartbeatReceiptTimeAndRecovery(t *testing.T) {
 		if code, _ := svc.HandleHeartbeat(message); code != common.CodeLicenseValid {
 			t.Fatal(code)
 		}
-		status, ok := store.GetStatus("worker")
+		status, ok := store.GetServerInfo("worker")
 		if !ok || status.Timestamp.Before(before) || status.Timestamp.After(time.Now()) || message.Timestamp != timestamp {
 			t.Fatalf("receipt time or caller message changed: %+v, %+v", status, message)
 		}
 		// Readers and the original sender cannot change the stored snapshot.
 		message.ServerName = "changed"
 		status.Timestamp = time.Time{}
-		store.GetAllStatuses()[0].ServerName = "changed"
-		store.GetStatusesByType(common.ServerTypeWorker)[0].Host = "changed"
+		store.ListInfos()[0].ServerName = "changed"
+		store.ListInfosByType(common.ServerTypeWorker)[0].Host = "changed"
 		assertHeartbeatList(t, svc, "alive")
 
 		store.mu.Lock()
@@ -81,30 +81,30 @@ func assertHeartbeatList(t *testing.T, svc *Service, want string) {
 }
 
 func TestHeartbeatConcurrentReportsAndReads(t *testing.T) {
-	previous := GlobalServerStatusStore
-	store := &ServerStatusStore{servers: make(map[string]*common.BaseMessage)}
-	GlobalServerStatusStore = store
-	t.Cleanup(func() { GlobalServerStatusStore = previous })
+	previous := GlobalServerStore
+	store := &ServerStore{servers: make(map[string]*common.BaseMessage)}
+	GlobalServerStore = store
+	t.Cleanup(func() { GlobalServerStore = previous })
 	svc := &Service{}
 	var workers sync.WaitGroup
 	for range 8 {
 		workers.Go(func() {
 			for range 100 {
 				svc.HandleHeartbeat(&common.BaseMessage{ServerName: "worker", ServerType: common.ServerTypeWorker})
-				store.GetStatus("worker")
-				store.GetAllStatuses()
-				store.GetStatusesByType(common.ServerTypeWorker)
+				store.GetServerInfo("worker")
+				store.ListInfos()
+				store.ListInfosByType(common.ServerTypeWorker)
 				svc.ListServices()
 			}
 		})
 	}
 	workers.Wait()
 	store.CleanupStaleStatuses(time.Hour)
-	if _, ok := store.GetStatus("worker"); !ok {
+	if _, ok := store.GetServerInfo("worker"); !ok {
 		t.Fatal("fresh heartbeat was cleaned up")
 	}
 	store.RemoveStatus("worker")
-	if _, ok := store.GetStatus("worker"); ok {
+	if _, ok := store.GetServerInfo("worker"); ok {
 		t.Fatal("removed heartbeat remained")
 	}
 }

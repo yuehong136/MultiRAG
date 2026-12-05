@@ -126,6 +126,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseLogout()
 	case TokenPing:
 		return p.parsePingServer()
+	case TokenRegister:
+		return p.parseRegisterCommand()
 	case TokenList:
 		return p.parseAdminListCommand()
 	case TokenShow:

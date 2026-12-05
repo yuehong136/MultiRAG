@@ -182,6 +182,66 @@ func (p *Parser) parseShowService() (*Command, error) {
 
 // ==================== Admin CREATE ====================
 
+func (p *Parser) parseAdminStopIngestionTasks() (*Command, error) {
+	p.nextToken() // consume STOP
+
+	var cmd *Command
+
+	switch p.curToken.Type {
+	case TokenIngestion:
+		p.nextToken()
+		if p.curToken.Type != TokenTasks {
+			return nil, fmt.Errorf("expected TASKS")
+		}
+		p.nextToken() // consume TASK
+
+		taskString, err := p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+
+		tasks := strings.Fields(taskString)
+		if len(tasks) == 0 {
+			return nil, fmt.Errorf("at least one task ID is required")
+		}
+		p.nextToken() // consume TASK
+
+		cmd = NewCommand("admin_stop_ingestion_tasks")
+		cmd.Params["tasks"] = tasks
+	case TokenUser:
+		return p.parseAdminStopUserCommand()
+	default:
+		return nil, fmt.Errorf("expected USER or INGESTION")
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminRemoveIngestionTasks() (*Command, error) {
+	p.nextToken() // consume Ingestion
+
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
+	}
+	p.nextToken() // consume TASKS
+
+	taskString, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+
+	tasks := strings.Fields(taskString)
+	if len(tasks) == 0 {
+		return nil, fmt.Errorf("at least one task ID is required")
+	}
+	p.nextToken() // consume TASKS
+
+	cmd := NewCommand("admin_remove_ingestion_tasks")
+	cmd.Params["tasks"] = tasks
+
+	return cmd, nil
+}
+
 func (p *Parser) parseAdminCreateCommand() (*Command, error) {
 	p.nextToken() // consume CREATE
 
@@ -348,7 +408,7 @@ func (p *Parser) parseAlterUser() (*Command, error) {
 	p.nextToken() // consume USER
 
 	if p.curToken.Type == TokenActive {
-		return p.parseActivateUser()
+		return p.parseAdminActivateUser()
 	}
 
 	if p.curToken.Type == TokenPassword {
@@ -406,31 +466,6 @@ func (p *Parser) parseAlterUser() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseActivateUser() (*Command, error) {
-	p.nextToken() // consume ACTIVE
-	userName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	p.nextToken()
-	// Accept 'on' or 'off' as identifier
-	status := p.curToken.Value
-	if status != "on" && status != "off" {
-		return nil, fmt.Errorf("expected 'on' or 'off', got %s", p.curToken.Value)
-	}
-
-	cmd := NewCommand("activate_user")
-	cmd.Params["user_name"] = userName
-	cmd.Params["activate_status"] = status
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
 func (p *Parser) parseAlterRole() (*Command, error) {
 	p.nextToken() // consume ROLE
 	roleName, err := p.parseIdentifier()
@@ -465,6 +500,31 @@ func (p *Parser) parseAlterRole() (*Command, error) {
 }
 
 // ==================== Admin GRANT / REVOKE ====================
+
+func (p *Parser) parseAdminActivateUser() (*Command, error) {
+	p.nextToken() // consume ACTIVE
+	userName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+
+	p.nextToken()
+	// Accept 'on' or 'off' as identifier
+	status := p.curToken.Value
+	if status != "on" && status != "off" {
+		return nil, fmt.Errorf("expected 'on' or 'off', got %s", p.curToken.Value)
+	}
+
+	cmd := NewCommand("activate_user")
+	cmd.Params["user_name"] = userName
+	cmd.Params["activate_status"] = status
+
+	p.nextToken()
+	if err := p.expectSemicolon(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
 
 func (p *Parser) parseGrantCommand() (*Command, error) {
 	p.nextToken() // consume GRANT
@@ -1386,66 +1446,6 @@ func (p *Parser) parseAdminListIngestionTasks() (*Command, error) {
 	p.nextToken() // consume TASKS
 
 	cmd := NewCommand("list_admin_ingestion_tasks")
-
-	return cmd, nil
-}
-
-func (p *Parser) parseAdminStopIngestionTasks() (*Command, error) {
-	p.nextToken() // consume STOP
-
-	var cmd *Command
-
-	switch p.curToken.Type {
-	case TokenIngestion:
-		p.nextToken()
-		if p.curToken.Type != TokenTasks {
-			return nil, fmt.Errorf("expected TASKS")
-		}
-		p.nextToken() // consume TASK
-
-		taskString, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-
-		tasks := strings.Fields(taskString)
-		if len(tasks) == 0 {
-			return nil, fmt.Errorf("at least one task ID is required")
-		}
-		p.nextToken() // consume TASK
-
-		cmd = NewCommand("admin_stop_ingestion_tasks")
-		cmd.Params["tasks"] = tasks
-	case TokenUser:
-		return p.parseAdminStopUserCommand()
-	default:
-		return nil, fmt.Errorf("expected USER or INGESTION")
-	}
-
-	return cmd, nil
-}
-
-func (p *Parser) parseAdminRemoveIngestionTasks() (*Command, error) {
-	p.nextToken() // consume Ingestion
-
-	if p.curToken.Type != TokenTasks {
-		return nil, fmt.Errorf("expected TASKS")
-	}
-	p.nextToken() // consume TASKS
-
-	taskString, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	tasks := strings.Fields(taskString)
-	if len(tasks) == 0 {
-		return nil, fmt.Errorf("at least one task ID is required")
-	}
-	p.nextToken() // consume TASKS
-
-	cmd := NewCommand("admin_remove_ingestion_tasks")
-	cmd.Params["tasks"] = tasks
 
 	return cmd, nil
 }
