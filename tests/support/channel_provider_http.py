@@ -12,7 +12,7 @@ import os
 import socket
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,7 +44,7 @@ from tests.support.uvicorn_runtime import run_server
 
 
 @contextmanager
-def channel_provider_http(engine: sa.Engine, evidence: Path) -> Iterator[dict[str, Any]]:
+def channel_provider_http(engine: sa.Engine, evidence: Path, *, configure: Callable[[FastAPI], None] | None = None) -> Iterator[dict[str, Any]]:
     from common import resources
 
     # Importing the router package must not initialize unrelated model/storage
@@ -100,6 +100,8 @@ def channel_provider_http(engine: sa.Engine, evidence: Path) -> Iterator[dict[st
         return key
 
     app = FastAPI()
+    if configure is not None:
+        configure(app)
     app.add_middleware(CORSMiddleware, allow_origin_regex=r"http://(localhost|127\.0\.0\.1):[0-9]+", allow_methods=["*"], allow_headers=["*"])
     app.include_router(chat_channel_api.router, prefix="/api/v1")
     app.include_router(channel_callback_api.router, prefix="/api/v1")

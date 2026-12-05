@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from api.channel_runtime.schemas import DesiredRuntime
+from api.channel_runtime.schemas import WORKER_EXIT_WAIT_FOR_UPDATE, DesiredRuntime
 from api.channel_runtime.tokens import derive_binding_workload_token
 from api.channels import supervisor as supervisor_module
 from api.channels.runtime_client import ChannelRuntimeClientError
@@ -201,6 +201,31 @@ async def test_exited_worker_uses_generation_scoped_exponential_backoff(
     clock[0] = 106.0
     await instance.reconcile()
     assert len(spawned) == 3
+    await instance.close()
+
+
+async def test_terminal_exit_holds_generation_even_when_control_report_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [10.0]
+    monkeypatch.setattr(supervisor_module.time, "monotonic", lambda: clock[0])
+    desired = _desired("binding")
+    next_generation = _desired("binding", generation=2)
+    client = _FakeRuntimeClient([[desired], [desired], [desired], [next_generation]])
+    spawned: list[_FakeProcess] = []
+
+    async def factory(_item: DesiredRuntime) -> _FakeProcess:
+        proc = _FakeProcess()
+        spawned.append(proc)
+        return proc
+
+    instance = _supervisor(client, factory)
+    await instance.reconcile()
+    spawned[0].returncode = WORKER_EXIT_WAIT_FOR_UPDATE
+    await instance.reconcile()
+    clock[0] += 3600
+    await instance.reconcile()
+    assert len(spawned) == 1
+    await instance.reconcile()
+    assert len(spawned) == 2 and instance._running["binding"].generation == 2
     await instance.close()
 
 

@@ -68,7 +68,10 @@ def test_config_secrets_are_removed_and_whole_credential_is_required(provider: s
     for path in spec.secret_paths:
         key = path.rsplit(".", 1)[-1]
         assert key not in public["credential"]
-        assert secret[key] == credential[key]
+        if key in credential:
+            assert secret[key] == credential[key]
+        else:
+            assert key not in secret
     plan = worker_provider(provider).build_managed(credential=RuntimeCredential(fields=credential), public_config=public)
     assert plan.channel.channel_id == provider
     with pytest.raises(ChannelWorkerError, match="CHANNEL_RUNTIME_CONFIG_INVALID"):

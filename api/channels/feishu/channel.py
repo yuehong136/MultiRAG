@@ -29,6 +29,8 @@ from datetime import UTC, datetime
 from importlib import import_module
 from typing import Any, Protocol, runtime_checkable
 
+from websockets.exceptions import ConnectionClosedOK
+
 from ..core.base import (
     Channel,
     ChannelAction,
@@ -261,7 +263,7 @@ class _LarkOapiSDK:
         kwargs: dict[str, Any] = {
             "domain": self._domain(account.domain),
             "event_handler": handler,
-            "auto_reconnect": True,
+            "auto_reconnect": False,
         }
         log_level = self._log_level()
         if log_level is not None:
@@ -507,7 +509,7 @@ class FeishuChannel(Channel):
     @property
     def is_running(self) -> bool:
         thread = self._ws_thread
-        return bool(thread and thread.is_alive() and not self._thread_finished.is_set() and not self._stopping.is_set())
+        return bool(thread and thread.is_alive() and not self._thread_finished.is_set() and not self._stopping.is_set() and self._connection_ready())
 
     async def start(self) -> None:
         if self.is_running:
@@ -633,10 +635,8 @@ class FeishuChannel(Channel):
         loop: asyncio.AbstractEventLoop,
         context: dict[str, Any],
     ) -> None:
-        if self._stopping.is_set():
-            return
         exception = context.get("exception")
-        if exception is not None and exception.__class__.__name__ == "ConnectionClosedOK":
+        if isinstance(exception, ConnectionClosedOK) or (self._stopping.is_set() and isinstance(exception, asyncio.CancelledError)):
             return
         LOGGER.error(
             "channel_event=ws_loop_error channel=feishu account_id_hash=%s result=failed error_code=FEISHU_WS_LOOP_ERROR",
