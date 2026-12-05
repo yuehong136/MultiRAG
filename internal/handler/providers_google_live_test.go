@@ -197,7 +197,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	base := "/api/v1/providers"
 	router.PUT(base+"/", h.AddProvider)
 	router.POST(base+"/:provider_name/instances", h.CreateProviderInstance)
-	router.GET(base+"/:provider_name/instances/:instance_name/connection", h.CheckProviderConnection)
+	router.GET(base+"/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.GET(base+"/:provider_name/instances/:instance_name/models", h.ListInstanceModels)
 	router.PATCH(base+"/:provider_name/instances/:instance_name/models/*model_name", h.EnableOrDisableModel)
 	router.POST("/api/v1/chat/completions", h.ChatToModel)

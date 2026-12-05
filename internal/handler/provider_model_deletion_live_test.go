@@ -145,6 +145,12 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if _, err := db.Exec(`CREATE FUNCTION fail_instance_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.instance_name='local-1' THEN RAISE EXCEPTION 'secret-delete'; END IF; RETURN OLD; END $$; CREATE TRIGGER fail_instance_delete BEFORE DELETE ON tenant_model_instance FOR EACH ROW EXECUTE FUNCTION fail_instance_delete()`); err != nil {
 		t.Fatal(err)
 	}
+	// A delete trigger on local-1 would fail if any write preceded the complete missing-name check.
+	status, missing := request("DELETE", route, "owner", map[string]interface{}{"instances": []string{"local-1", "missing-a", "missing-b"}})
+	msg, _ := missing["message"].(string)
+	if status != 200 || missing["code"] != float64(common.CodeNotFound) || !strings.Contains(msg, "missing-a") || !strings.Contains(msg, "missing-b") {
+		t.Fatalf("incomplete instance preflight: %d %v", status, missing)
+	}
 	check("DELETE", route, "owner", map[string]interface{}{"instances": []string{"local-0", "local-1"}}, common.CodeServerError)
 	if count("tenant_model", "owner-tenant") != before || count("tenant_model_instance", "owner-tenant") != 2 {
 		t.Fatal("instance SQL failure partially committed")

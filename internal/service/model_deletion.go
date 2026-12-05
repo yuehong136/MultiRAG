@@ -55,7 +55,7 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 		return operation(tx, &provider)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return common.CodeNotFound, fmt.Errorf("provider, instance or model not found")
+		return common.CodeNotFound, err
 	}
 	if errors.Is(err, errCatalogModelDeletion) {
 		return common.CodeBadRequest, err
@@ -64,32 +64,6 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil
-}
-
-func (m *ModelProviderService) DropProviderInstances(providerName, userID string, instances []string) (common.ErrorCode, error) {
-	names, err := deletionNames(instances)
-	if err != nil {
-		return common.CodeBadRequest, err
-	}
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
-		for _, name := range names {
-			var instance entity.TenantModelInstance
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, name).First(&instance).Error; err != nil {
-				return err
-			}
-			if err := tx.Unscoped().Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID).Delete(&entity.TenantModel{}).Error; err != nil {
-				return err
-			}
-			result := tx.Unscoped().Where("provider_id = ? AND id = ?", provider.ID, instance.ID).Delete(&entity.TenantModelInstance{})
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return gorm.ErrRecordNotFound
-			}
-		}
-		return nil
-	})
 }
 
 func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, userID string, modelNames []string) (common.ErrorCode, error) {

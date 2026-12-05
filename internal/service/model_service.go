@@ -471,6 +471,54 @@ func (m *ModelProviderService) AlterProviderInstance(providerName, instanceName,
 	return common.CodeBadRequest, errors.New("provider instance alteration is not implemented")
 }
 
+func (m *ModelProviderService) getProviderInstancesByNames(tx *gorm.DB, providerID string, names []string) ([]entity.TenantModelInstance, []string, error) {
+	var instances []entity.TenantModelInstance
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name IN ?", providerID, names).Order("instance_name").Find(&instances).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	found := make(map[string]bool, len(instances))
+	for _, instance := range instances {
+		found[instance.InstanceName] = true
+	}
+	var missing []string
+	for _, name := range names {
+		if !found[name] {
+			missing = append(missing, name)
+		}
+	}
+	return instances, missing, nil
+}
+
+func (m *ModelProviderService) DropProviderInstances(providerName, userID string, instances []string) (common.ErrorCode, error) {
+	names, err := deletionNames(instances)
+	if err != nil {
+		return common.CodeBadRequest, err
+	}
+	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		instances, missing, err := m.getProviderInstancesByNames(tx, provider.ID, names)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("provider %q instances %q: %w", providerName, missing, gorm.ErrRecordNotFound)
+		}
+		for _, instance := range instances {
+			if err := tx.Unscoped().Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID).Delete(&entity.TenantModel{}).Error; err != nil {
+				return err
+			}
+			result := tx.Unscoped().Where("provider_id = ? AND id = ?", provider.ID, instance.ID).Delete(&entity.TenantModelInstance{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		return nil
+	})
+}
+
 func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, userID string) ([]map[string]interface{}, error) {
 	// Get tenant ID from user
 	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")

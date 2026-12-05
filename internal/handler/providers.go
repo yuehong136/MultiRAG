@@ -411,7 +411,7 @@ func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, nil, "success")
 }
 
-func (h *ProviderHandler) CheckProviderConnection(c *gin.Context) {
+func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		jsonError(c, common.CodeArgumentError, "Provider name is required")
