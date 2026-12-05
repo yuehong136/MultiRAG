@@ -63,9 +63,8 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	const expectedCatalogSize = 3737
-	if len(catalog) != expectedCatalogSize {
-		t.Fatalf("catalog entries = %d, want %d", len(catalog), expectedCatalogSize)
+	if len(catalog) != testsupport.ShippedModelCount {
+		t.Fatalf("catalog entries = %d, want %d", len(catalog), testsupport.ShippedModelCount)
 	}
 	var ids []string
 	var expected []modelModule.SupportedModel
@@ -184,7 +183,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		list, ok := result.(*cli.CommonResponse)
-		if !ok || len(list.Data) != expectedCatalogSize {
+		if !ok || len(list.Data) != testsupport.ShippedModelCount {
 			t.Fatalf("%s CLI catalog cardinality: %T", mode, result)
 		}
 		for _, tc := range []struct {

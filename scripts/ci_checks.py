@@ -27,7 +27,6 @@ GO_LIVE_OPT_INS = {
     "router": {
         "TestAfter1eGMCPAndOAuth",
         "TestAfter53GHTTPAndSQL",
-        "TestCatalogActualAuthHTTPAndSQL",
         "TestAfter7fbAPIHTTPAndSQL",
         "TestAfter98RouterContractsJWTAPIAndSQL",
         "TestAfterFFDocumentsJWTHTTPAndSQL",
@@ -166,6 +165,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/handler::TestSkillSpaceDeleteConsumerScratchPostgres",
         "multirag/internal/handler::TestSupportedDiscoveryMetadataHTTPAndSQL",
         "multirag/internal/router::TestAfter298RoutesHTTPAndSQL",
+        "multirag/internal/router::TestCatalogActualAuthHTTPAndSQL",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/empty-file",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/file",

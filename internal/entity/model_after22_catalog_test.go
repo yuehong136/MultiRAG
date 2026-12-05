@@ -2,6 +2,7 @@ package entity
 
 import (
 	modelModule "multirag/internal/entity/models"
+	"multirag/internal/testsupport"
 
 	"path/filepath"
 	"reflect"
@@ -17,8 +18,8 @@ func TestAfter22CatalogCanonicalAndCapabilities(t *testing.T) {
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(manager.ListAllModels()); got != 3739 {
-		t.Fatal("incomplete catalog", got)
+	if got := len(manager.ListAllModels()); got != testsupport.ShippedModelCount {
+		t.Fatalf("shipped model count = %d, want %d", got, testsupport.ShippedModelCount)
 	}
 	for _, name := range []string{"gemini-2.5-pro", "meta-llama/llama-2-7b", "amazon.titan-embed-text-v1", "azure/gpt-4o", "models/gemini-3.5-flash", "BAAI-Bge-Base-1.5"} {
 		row, err := manager.GetModelByNameOrAlias(name)
