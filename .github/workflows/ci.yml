@@ -150,6 +150,15 @@ jobs:
       - name: Provision NLTK corpora
         run: uv run --no-sync python -m nltk.downloader punkt punkt_tab wordnet
       - run: uv run --no-sync pytest tests/unit -q --cov --cov-branch --cov-report=xml:coverage-unit.xml
+      - name: Export the Python Channel schema for the Go DAO test
+        if: matrix.python-version == '3.12'
+        run: uv run --no-sync python -m scripts.ci_go_channel_schema "$RUNNER_TEMP/channel.sql"
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: go-channel-schema
+          path: ${{ runner.temp }}/channel.sql
+          if-no-files-found: error
       - uses: codecov/codecov-action@v5
         if: ${{ !cancelled() && matrix.python-version == '3.12' }}
         with:
