@@ -47,7 +47,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 		if err := db.Create(&entity.Tenant{ID: owner, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&entity.User{ID: owner, Status: &active}).Error; err != nil {
+		if err := db.Create(&entity.User{ID: owner, Email: owner + "@fixture.invalid", Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Create(&entity.UserTenant{ID: owner, UserID: owner, TenantID: owner, Role: "owner", Status: &active}).Error; err != nil {
