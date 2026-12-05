@@ -67,11 +67,11 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 	if len(parts) != 3 {
 		t.Fatal("canonical configured embedding selector required")
 	}
-	var instanceID, originalExtra, originalName string
-	if err := reader.QueryRow("SELECT i.id, i.extra FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND p.provider_name=$2 AND i.instance_name=$3", tenantID, parts[2], parts[1]).Scan(&instanceID, &originalExtra); err != nil {
+	var instanceID, originalExtra, originalStatus, originalName, originalBase, originalKey string
+	if err := reader.QueryRow("SELECT i.id, i.extra, i.status FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND p.provider_name=$2 AND i.instance_name=$3", tenantID, parts[2], parts[1]).Scan(&instanceID, &originalExtra, &originalStatus); err != nil {
 		t.Fatal("configured embedding instance missing")
 	}
-	if err := reader.QueryRow("SELECT llm_name FROM t_ai_tenant_llms WHERE id=$1 AND tenant_id=$2", numericID, tenantID).Scan(&originalName); err != nil {
+	if err := reader.QueryRow("SELECT llm_name,api_base,api_key FROM t_ai_tenant_llms WHERE id=$1 AND tenant_id=$2", numericID, tenantID).Scan(&originalName, &originalBase, &originalKey); err != nil {
 		t.Fatal("numeric embedding binding missing")
 	}
 	previousTransport := http.DefaultTransport
@@ -84,14 +84,16 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		t.Fatal("owned retrieval provider listener unavailable")
 	}
 	var calls atomic.Int64
+	var expectedKey atomic.Value
+	expectedKey.Store(originalKey)
 	probe := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var body struct {
 			Model string   `json:"model"`
 			Input []string `json:"input"`
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/embeddings" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != parts[0] || len(body.Input) != 1 || body.Input[0] != "hello" {
-			t.Error("unexpected controlled embedding request")
+		if r.Header.Get("Authorization") != "Bearer "+expectedKey.Load().(string) || r.Method != http.MethodPost || r.URL.Path != "/v1/embeddings" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != parts[0] || len(body.Input) != 1 || body.Input[0] != "hello" {
+			t.Errorf("unexpected controlled embedding request: %s %s model=%q input=%q", r.Method, r.URL.Path, body.Model, body.Input)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -105,13 +107,14 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		<-done
 		j.Event("closed-retrieval-provider-listener", map[string]any{"address": address})
 	}()
-	extra := `{"region":"default","base_url":"http://` + address + `/v1"}`
+	baseURL := "http://" + address + "/v1"
+	extra := `{"region":"default","base_url":"` + baseURL + `"}`
 	j.Event("reserve-retrieval-fixture-updates-before-SQL", map[string]any{"instance_id": instanceID, "numeric_id": numericID, "kb_id": kbID})
 	defer func() {
-		if _, err := reader.Exec("UPDATE tenant_model_instance SET extra=$1 WHERE id=$2", originalExtra, instanceID); err != nil {
+		if _, err := reader.Exec("UPDATE tenant_model_instance SET extra=$1,status=$2,instance_name=$3 WHERE id=$4", originalExtra, originalStatus, parts[1], instanceID); err != nil {
 			t.Error("restore retrieval instance failed")
 		}
-		if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1,status='1' WHERE id=$2", originalName, numericID); err != nil {
+		if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1,api_base=$2,api_key=$3,status='1' WHERE id=$4", originalName, originalBase, originalKey, numericID); err != nil {
 			t.Error("restore retrieval binding failed")
 		}
 		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET embd_id=$1,tenant_embd_id=NULL WHERE id=$2", selector, kbID); err != nil {
@@ -143,13 +146,19 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		}
 	}
 	retrieve(false)
+	// The tenant default and explicit numeric binding carry their own provider URL.
+	const numericKey = "owned-independent-numeric-key"
+	expectedKey.Store(numericKey)
+	if _, err := reader.Exec("UPDATE tenant_model_instance SET instance_name='renamed-embedding',status='inactive',extra=$1 WHERE id=$2", originalExtra, instanceID); err != nil {
+		t.Fatal("isolate numeric binding from its original instance")
+	}
+	if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1,api_base=$2,api_key=$3 WHERE id=$4", originalName, baseURL, numericKey, numericID); err != nil {
+		t.Fatal("configure controlled numeric embedding endpoint failed")
+	}
 	if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET embd_id='' WHERE id=$1", kbID); err != nil {
 		t.Fatal("configure tenant default retrieval failed")
 	}
 	retrieve(false)
-	if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1 WHERE id=$2", originalName, numericID); err != nil {
-		t.Fatal("restore numeric retrieval name failed")
-	}
 	for _, id := range []int64{foreignID, chatID, 0} {
 		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=$1 WHERE id=$2", id, kbID); err != nil {
 			t.Fatal("configure rejected retrieval reference failed")

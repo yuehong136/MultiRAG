@@ -467,7 +467,7 @@ jobs:
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
           MULTIRAG_AFTERDCF_G_INFINITY_CONFIG: ${{ runner.temp }}/go-afterdcf-infinity.json
           SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
-          AFTERFF_TESTS: '^(TestAfterFFAdminDeleteUserModelFailureRollsBackSQL|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
+          AFTERFF_TESTS: '^(TestAfterFFAdmin(DeleteUserFencesLateProviderSQL|DeleteUserModernCredentialsSQL|DeleteUserModelFailureRollsBackSQL|NumericModelConsumersSQL|RegistrationSQL)|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
           ROUTER_TESTS: '^(TestAfter298RoutesHTTPAndSQL|TestCatalogActualAuthHTTPAndSQL)$'
           AFTER298_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after298_i_20261030?sslmode=disable
         run: |

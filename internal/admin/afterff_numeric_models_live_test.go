@@ -81,8 +81,10 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	http.DefaultTransport = trap
 	t.Cleanup(func() { http.DefaultTransport = previousTransport })
 	previousDefaults := cfg.UserDefaultLLM.DefaultModels
+	const chatModel = "gpt-5.4-mini"
+	const chatMaxTokens = 400000
 	cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{
-		ChatModel:      server.ModelConfig{Factory: "OpenAI", Name: "gpt-4o-mini", APIKey: "owned-numeric-chat-secret", BaseURL: "https://owned-chat.invalid/v1"},
+		ChatModel:      server.ModelConfig{Factory: "OpenAI", Name: chatModel, APIKey: "owned-numeric-chat-secret", BaseURL: "https://owned-chat.invalid/v1"},
 		EmbeddingModel: server.ModelConfig{Factory: "OpenAI", Name: "text-embedding-3-small", APIKey: "owned-numeric-embed-secret", BaseURL: "https://owned-embed.invalid/v1"},
 		ASRModel:       server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: "owned-numeric-asr-secret", BaseURL: "https://owned-asr.invalid/v1"},
 	}
@@ -164,9 +166,9 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	})
 	create := func(label string) string {
 		t.Helper()
-		result, err := NewService().CreateUser("gff-numeric-"+label+"-"+suffix+"@example.invalid", "owned-password!", "user")
+		result, err := NewService().CreateUser("gff-numeric-"+label+"-"+suffix+"@example.invalid", encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
-			t.Fatal("admin numeric account creation failed")
+			t.Fatal("admin numeric account creation failed", err)
 		}
 		id, ok := result["id"].(string)
 		if !ok || id == "" {
@@ -175,7 +177,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		return id
 	}
 	ownerID := create("owner")
-	chatSelector := "gpt-4o-mini@default-chat@OpenAI"
+	chatSelector := chatModel + "@default-chat@OpenAI"
 	embedSelector := "text-embedding-3-small@default-embedding@OpenAI"
 	asrSelector := "whisper-large-v3@default-asr@Groq"
 	var chatID, embedID, asrID int64
@@ -187,7 +189,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		factory, name, kind, key, base string
 		limit                          int64
 	}{
-		{chatID, "OpenAI", "gpt-4o-mini@default-chat", "chat", "owned-numeric-chat-secret", "https://owned-chat.invalid/v1", 128000},
+		{chatID, "OpenAI", chatModel + "@default-chat", "chat", "owned-numeric-chat-secret", "https://owned-chat.invalid/v1", chatMaxTokens},
 		{embedID, "OpenAI", "text-embedding-3-small@default-embedding", "embedding", "owned-numeric-embed-secret", "https://owned-embed.invalid/v1", 8191},
 		{asrID, "Groq", "whisper-large-v3@default-asr", "speech2text", "owned-numeric-asr-secret", "https://owned-asr.invalid/v1", 0},
 	} {
@@ -198,15 +200,17 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		}
 		j.Event("numeric-binding-ID-independent-readback", map[string]any{"id": check.id, "tenant_id": ownerID, "factory": factory, "model": name, "kind": kind, "max_tokens": maxTokens})
 	}
+	afterFFCheckNumericModelRequests(t, ownerID, embedID)
+	afterFFCheckNumericModelNames(t, ownerID, embedID, asrID)
 	var rawExtra string
-	if reader.QueryRow("SELECT m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND i.instance_name='default-chat' AND m.model_name='gpt-4o-mini'", ownerID).Scan(&rawExtra) != nil {
+	if reader.QueryRow("SELECT m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND i.instance_name='default-chat' AND m.model_name=$2", ownerID, chatModel).Scan(&rawExtra) != nil {
 		t.Fatal("modern configured chat declaration missing")
 	}
 	var extra struct {
 		MaxTokens  int      `json:"max_tokens"`
 		ModelTypes []string `json:"model_types"`
 	}
-	if json.Unmarshal([]byte(rawExtra), &extra) != nil || extra.MaxTokens != 128000 || !slices.Contains(extra.ModelTypes, "chat") || !slices.Contains(extra.ModelTypes, "vision") {
+	if json.Unmarshal([]byte(rawExtra), &extra) != nil || extra.MaxTokens != chatMaxTokens || !slices.Contains(extra.ModelTypes, "chat") || !slices.Contains(extra.ModelTypes, "vision") {
 		t.Fatal("numeric binding narrowed the modern full capability declaration")
 	}
 	users := service.NewUserService()

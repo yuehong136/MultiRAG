@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -21,6 +22,15 @@ import (
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
 )
+
+func encryptedRegistrationPassword(t *testing.T) string {
+	t.Helper()
+	password, err := cli.EncryptPassword("owned-password!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return password
+}
 
 // TestAfterFFAdminRegistrationSQL proves that retiring the old catalog loader
 // leaves the active admin registration consumer on the same transactional model
@@ -203,8 +213,8 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = true
 	before := snapshot()
-	if result, err := NewService().CreateUser(failedEmail, "owned-password!", "user"); err == nil || result != nil {
-		t.Fatal("late registration SQL failure reported success")
+	if result, err := NewService().CreateUser(failedEmail, encryptedRegistrationPassword(t), "user"); err == nil || !strings.Contains(err.Error(), "owned-root-failure") || result != nil {
+		t.Fatal("expected injected root-folder registration failure", err)
 	}
 	if snapshot() != before {
 		t.Fatal("late SQL failure left account, tenant, model, or file state")
@@ -218,9 +228,9 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = false
 
-	result, err := NewService().CreateUser(successEmail, "owned-password!", "user")
+	result, err := NewService().CreateUser(successEmail, encryptedRegistrationPassword(t), "user")
 	if err != nil || result == nil {
-		t.Fatal("admin registration with catalog-backed ASR failed")
+		t.Fatal("admin registration with catalog-backed ASR failed", err)
 	}
 	if _, ok := result["password"]; ok {
 		t.Fatal("registration exposed password")
