@@ -195,7 +195,7 @@ jobs:
           cp "$source_dir/include/office_oxide_c/office_oxide.h" "$source_dir/include/office_oxide.h"
           test -s "$source_dir/include/office_oxide.h"
           export CGO_CFLAGS="\"-I$prefix/include\" \"-I$prefix/include/office_oxide_c\""
-          export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32"
+          export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32 -lsynchronization"
           mkdir -p dist/cli
           go build -tags office_oxide -trimpath \
             -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
