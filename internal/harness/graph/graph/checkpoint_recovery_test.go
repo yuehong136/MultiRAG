@@ -1,35 +1,37 @@
-package graph
+package graph_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"multirag/internal/harness/graph/channels"
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
+	graphErrors "multirag/internal/harness/graph/errors"
+	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 type recoveryState struct {
+	Visits  int
 	Step    int
 	Message string
 }
 
 // TestCheckpoint_InterruptAndResume verifies the full interrupt-resume cycle
 // via the graph engine with actual checkpoint persistence.
-// NOTE: This test requires the harness.init() Pregel engine injection.
-// In standalone graph package tests, the inline fallback is used which has
-// limited interrupt/resume semantics. For full integration tests, see
-// the harness_test.go file at the project root.
 func TestCheckpoint_InterruptAndResume(t *testing.T) {
-	if PregelRunFunc == nil {
-		t.Skip("Pregel engine not injected — run from harness root for full test")
-	}
-	sg := NewStateGraph(&recoveryState{})
+	harnesstest.UsePregel(t)
+	sg := graph.NewStateGraph(&recoveryState{})
+	sg.AddChannel("Step", channels.NewLastValue(0))
 
 	// Node 1: sets initial state.
 	sg.AddNode("init_state", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*recoveryState)
+		s.Visits = 1
 		s.Step = 1
 		s.Message = "initialized"
 		return s, nil
@@ -38,6 +40,7 @@ func TestCheckpoint_InterruptAndResume(t *testing.T) {
 	// Node 2: blocked by interrupt (human-in-the-loop).
 	sg.AddNode("approval_step", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*recoveryState)
+		s.Visits = 1
 		s.Step = 2
 		s.Message = "approved"
 		return s, nil
@@ -46,6 +49,7 @@ func TestCheckpoint_InterruptAndResume(t *testing.T) {
 	// Node 3: final processing.
 	sg.AddNode("finalize", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*recoveryState)
+		s.Visits = 1
 		s.Step = 3
 		s.Message = "finalized"
 		return s, nil
@@ -58,9 +62,9 @@ func TestCheckpoint_InterruptAndResume(t *testing.T) {
 
 	saver := checkpoint.NewMemorySaver()
 	cg, err := sg.Compile(
-		WithCheckpointer(saver),
-		WithInterrupts("approval_step"),
-		WithRecursionLimit(10),
+		graph.WithCheckpointer(saver),
+		graph.WithInterrupts("approval_step"),
+		graph.WithRecursionLimit(10),
 	)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -72,31 +76,27 @@ func TestCheckpoint_InterruptAndResume(t *testing.T) {
 	config.ThreadID = threadID
 
 	// First run: should interrupt before approval_step.
-	result, err := cg.Invoke(ctx, &recoveryState{}, config)
-	if err == nil {
-		// If graph completed without interrupt, step 1 could have auto-passed.
-		s := result.(*recoveryState)
-		t.Logf("no interrupt — graph completed: step=%d msg=%s", s.Step, s.Message)
-		return
+	_, err = cg.Invoke(ctx, &recoveryState{}, config)
+	var interrupted *graphErrors.GraphInterrupt
+	if !errors.As(err, &interrupted) {
+		t.Fatalf("wanted approval interrupt, got %v", err)
 	}
-	t.Logf("interrupted (expected): %v", err)
 
 	// Resume from checkpoint.
-	config.Set("checkpoint_id", threadID)
-	result, err = cg.Invoke(ctx, nil, config)
+	result, err := cg.Invoke(ctx, nil, config)
 	if err != nil {
 		t.Fatalf("Resume failed: %v", err)
 	}
 	s := result.(*recoveryState)
-	if s.Step < 2 {
-		t.Errorf("expected step >= 2 after resume, got %d", s.Step)
+	if s.Step != 3 || s.Visits != 3 || s.Message != "finalized" {
+		t.Errorf("unexpected resumed state: %+v", s)
 	}
 	t.Logf("resumed: step=%d msg=%s", s.Step, s.Message)
 }
 
 // TestCheckpoint_MultiStepRecovery verifies multi-step state is preserved across interrupts.
 func TestCheckpoint_MultiStepRecovery(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"count": 0, "words": []interface{}{}})
+	sg := graph.NewStateGraph(map[string]interface{}{"count": 0, "words": []interface{}{}})
 
 	steps := 5
 	for i := 1; i <= steps; i++ {
@@ -120,8 +120,8 @@ func TestCheckpoint_MultiStepRecovery(t *testing.T) {
 
 	saver := checkpoint.NewMemorySaver()
 	cg, err := sg.Compile(
-		WithCheckpointer(saver),
-		WithRecursionLimit(20),
+		graph.WithCheckpointer(saver),
+		graph.WithRecursionLimit(20),
 	)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -182,10 +182,8 @@ func TestCheckpoint_ConcurrentSaves(t *testing.T) {
 
 // TestCheckpoint_RecursionLimit protects against infinite loop.
 func TestCheckpoint_RecursionLimit(t *testing.T) {
-	if PregelRunFunc == nil {
-		t.Skip("Pregel engine not injected")
-	}
-	sg := NewStateGraph(map[string]interface{}{"count": 0})
+	harnesstest.UsePregel(t)
+	sg := graph.NewStateGraph(map[string]interface{}{"count": 0})
 	// Create a self-loop that would run forever.
 	sg.AddNode("loop", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
@@ -194,15 +192,18 @@ func TestCheckpoint_RecursionLimit(t *testing.T) {
 		return s, nil
 	})
 	sg.AddEdge(constants.Start, "loop")
-	sg.AddEdge("loop", "loop") // self-loop
+	sg.AddEdge("loop", "loop")
+	sg.SetFinishPoint("loop")
+	sg.AddChannel("count", channels.NewLastValue(0))
 
-	cg, err := sg.Compile(WithRecursionLimit(3))
+	cg, err := sg.Compile(graph.WithRecursionLimit(3))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 	_, err = cg.Invoke(context.Background(), map[string]interface{}{"count": 0})
-	if err == nil {
-		t.Fatal("expected recursion limit error, got nil")
+	var limit *graphErrors.GraphRecursionError
+	if !errors.As(err, &limit) {
+		t.Fatalf("expected recursion limit error, got %v", err)
 	}
 	t.Logf("recursion limit caught: %v", err)
 }

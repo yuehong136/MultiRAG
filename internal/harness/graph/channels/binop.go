@@ -1,11 +1,14 @@
 package channels
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/errors"
+	"multirag/internal/harness/graph/types"
 )
 
 // BinaryOperator is a function that combines two values into one.
@@ -38,7 +41,10 @@ func createZeroValue(typ interface{}) (result interface{}) {
 		return
 	}
 
-	rt := reflect.TypeOf(typ)
+	rt, ok := typ.(reflect.Type)
+	if !ok {
+		rt = reflect.TypeOf(typ)
+	}
 
 	// Handle special collection types
 	switch rt.String() {
@@ -93,6 +99,10 @@ func isOverwrite(value interface{}) (bool, interface{}) {
 		return false, nil
 	}
 
+	if ow, ok := value.(*types.Overwrite); ok {
+		return true, ow.Value
+	}
+
 	// Check for Overwrite type
 	type overwriter interface {
 		GetValue() interface{}
@@ -119,31 +129,25 @@ func (c *BinaryOperatorAggregate) Update(values []interface{}) (bool, error) {
 		return false, nil
 	}
 
-	// Initialize with first value if empty
-	if IsMissing(c.value) {
-		c.value = values[0]
-		values = values[1:]
-	}
-
+	// Validate the whole step before exposing its new aggregate.
+	next := c.value
 	seenOverwrite := false
 	for _, value := range values {
-		isOver, overwriteValue := isOverwrite(value)
-		if isOver {
+		if overwrite, replacement := isOverwrite(value); overwrite {
 			if seenOverwrite {
-				return false, &errors.InvalidUpdateError{
-					Message: "Can receive only one Overwrite value per super-step.",
-				}
+				return false, &errors.InvalidUpdateError{Message: "Can receive only one Overwrite value per super-step."}
 			}
-			c.value = overwriteValue
+			next = replacement
 			seenOverwrite = true
-			continue
-		}
-
-		if !seenOverwrite {
-			c.value = c.operator(c.value, value)
+		} else if !seenOverwrite {
+			if IsMissing(next) {
+				next = value
+			} else {
+				next = c.operator(next, value)
+			}
 		}
 	}
-
+	c.value = next
 	return true, nil
 }
 
@@ -158,6 +162,21 @@ func (c *BinaryOperatorAggregate) Copy() Channel {
 // Checkpoint returns the current value.
 func (c *BinaryOperatorAggregate) Checkpoint() interface{} {
 	return c.value
+}
+
+// JSON-backed savers restore numbers as float64. Convert integer aggregates
+// back to their declared type before applying the next reduction.
+func (c *BinaryOperatorAggregate) decodeCheckpoint(value interface{}) (interface{}, error) {
+	number, ok := value.(float64)
+	target := reflect.ValueOf(c.value)
+	if !ok || target.Kind() < reflect.Int || target.Kind() > reflect.Uintptr {
+		return value, nil
+	}
+	integer := reflect.New(target.Type())
+	if err := json.Unmarshal([]byte(strconv.FormatFloat(number, 'f', -1, 64)), integer.Interface()); err != nil {
+		return nil, err
+	}
+	return integer.Elem().Interface(), nil
 }
 
 // FromCheckpoint restores the channel from a checkpoint.

@@ -1,4 +1,4 @@
-package graph
+package graph_test
 
 import (
 	"context"
@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/harness/graph/channels"
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
 	gerrors "multirag/internal/harness/graph/errors"
+	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 // ============================================================
@@ -20,7 +23,7 @@ import (
 // TestGraphIntegration_SimpleInvoke verifies the basic lifecycle:
 // NewStateGraph → AddNode → AddEdge → Compile → Invoke → check state.
 func TestGraphIntegration_SimpleInvoke(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"value": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"value": ""})
 	sg.AddNode("echo", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["value"] = "hello"
@@ -29,7 +32,7 @@ func TestGraphIntegration_SimpleInvoke(t *testing.T) {
 	sg.AddEdge(constants.Start, "echo")
 	sg.AddEdge("echo", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -47,7 +50,7 @@ func TestGraphIntegration_SimpleInvoke(t *testing.T) {
 // TestGraphIntegration_ConditionalEdge verifies conditional routing:
 // node splits to two paths based on state.
 func TestGraphIntegration_ConditionalEdge(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"route": "", "result": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"route": "", "result": ""})
 	sg.AddNode("router", func(ctx context.Context, state interface{}) (interface{}, error) {
 		return state, nil
 	})
@@ -72,7 +75,7 @@ func TestGraphIntegration_ConditionalEdge(t *testing.T) {
 	sg.AddEdge("path_a", constants.End)
 	sg.AddEdge("path_b", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -101,21 +104,20 @@ func TestGraphIntegration_ConditionalEdge(t *testing.T) {
 // TestGraphIntegration_DAGMode verifies AllPredecessor trigger mode:
 // node_c waits for both node_a and node_b to complete.
 func TestGraphIntegration_DAGMode(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"a": "", "b": "", "merged": false})
-	sg.AddNode("node_a", func(ctx context.Context, state interface{}) (interface{}, error) {
-		s := state.(map[string]interface{})
-		s["a"] = "done_a"
-		return s, nil
+	harnesstest.UsePregel(t)
+	sg := graph.NewStateGraph(map[string]interface{}{"a": "", "b": "", "merged": false})
+	sg.AddChannel("a", channels.NewLastValue(""))
+	sg.AddChannel("b", channels.NewLastValue(""))
+	sg.AddChannel("merged", channels.NewLastValue(false))
+	sg.AddNode("node_a", func(context.Context, interface{}) (interface{}, error) {
+		return map[string]interface{}{"a": "done_a"}, nil
 	})
-	sg.AddNode("node_b", func(ctx context.Context, state interface{}) (interface{}, error) {
-		s := state.(map[string]interface{})
-		s["b"] = "done_b"
-		return s, nil
+	sg.AddNode("node_b", func(context.Context, interface{}) (interface{}, error) {
+		return map[string]interface{}{"b": "done_b"}, nil
 	})
-	sg.AddNode("merge", func(ctx context.Context, state interface{}) (interface{}, error) {
-		s := state.(map[string]interface{})
-		s["merged"] = true
-		return s, nil
+	sg.AddNode("merge", func(_ context.Context, state interface{}) (interface{}, error) {
+		values := state.(map[string]interface{})
+		return map[string]interface{}{"merged": values["a"] == "done_a" && values["b"] == "done_b"}, nil
 	})
 	sg.AddEdge(constants.Start, "node_a")
 	sg.AddEdge(constants.Start, "node_b")
@@ -124,11 +126,11 @@ func TestGraphIntegration_DAGMode(t *testing.T) {
 	sg.AddEdge("merge", constants.End)
 
 	cg, err := sg.Compile(
-		WithNodeTriggerMode(types.NodeTriggerAllPredecessor),
-		WithRecursionLimit(10),
+		graph.WithNodeTriggerMode(types.NodeTriggerAllPredecessor),
+		graph.WithRecursionLimit(10),
 	)
 	if err != nil {
-		t.Skipf("DAG mode compile: %v (expected during validation)", err)
+		t.Fatalf("Compile DAG: %v", err)
 	}
 
 	result, err := cg.Invoke(context.Background(), map[string]interface{}{})
@@ -143,7 +145,7 @@ func TestGraphIntegration_DAGMode(t *testing.T) {
 
 // TestGraphIntegration_FieldMapping verifies field-level data routing between nodes.
 func TestGraphIntegration_FieldMapping(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"query": "", "response": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"query": "", "response": ""})
 	sg.AddNode("lookup", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["query"] = "what is go?"
@@ -157,10 +159,10 @@ func TestGraphIntegration_FieldMapping(t *testing.T) {
 	sg.AddEdge(constants.Start, "lookup")
 	// DataEdge requires a matching control-flow edge for reachability.
 	sg.AddEdge("lookup", "format")
-	sg.AddDataEdge("lookup", "format", FieldMapping{From: "query", To: "query"})
+	sg.AddDataEdge("lookup", "format", graph.FieldMapping{From: "query", To: "query"})
 	sg.AddEdge("format", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Skipf("FieldMapping compile: %v (expected feature not fully wired)", err)
 	}
@@ -178,10 +180,12 @@ func TestGraphIntegration_FieldMapping(t *testing.T) {
 // TestGraphIntegration_CheckpointInterruptResume verifies the full
 // checkpoint → interrupt → resume → complete lifecycle via MemorySaver.
 func TestGraphIntegration_CheckpointInterruptResume(t *testing.T) {
-	t.Skip("requires Pregel engine with checkpoint support — run from harness root: go test ./...")
+	harnesstest.UsePregel(t)
 
 	saver := checkpoint.NewMemorySaver()
-	sg := NewStateGraph(map[string]interface{}{"step": 0, "value": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"step": 0, "value": ""})
+	sg.AddChannel("step", channels.NewLastValue(0))
+	sg.AddChannel("value", channels.NewLastValue(""))
 	sg.AddNode("step_one", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["step"] = 1
@@ -206,9 +210,9 @@ func TestGraphIntegration_CheckpointInterruptResume(t *testing.T) {
 	sg.AddEdge("step_three", constants.End)
 
 	cg, err := sg.Compile(
-		WithCheckpointer(saver),
-		WithInterrupts("step_two"),
-		WithRecursionLimit(10),
+		graph.WithCheckpointer(saver),
+		graph.WithInterrupts("step_two"),
+		graph.WithRecursionLimit(10),
 	)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -228,8 +232,8 @@ func TestGraphIntegration_CheckpointInterruptResume(t *testing.T) {
 	}
 	t.Logf("interrupt at: %v", gi)
 
-	// Phase 2: Resume from checkpoint — pass empty state, engine restores from checkpoint
-	result, err := cg.Invoke(ctx, map[string]interface{}{}, config)
+	// A nil input resumes the saved thread.
+	result, err := cg.Invoke(ctx, nil, config)
 	if err != nil {
 		t.Fatalf("Resume failed: %v", err)
 	}
@@ -241,7 +245,7 @@ func TestGraphIntegration_CheckpointInterruptResume(t *testing.T) {
 
 // TestGraphIntegration_Streaming verifies streaming events from graph execution.
 func TestGraphIntegration_Streaming(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"value": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"value": ""})
 	sg.AddNode("n1", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["value"] = "n1_done"
@@ -256,7 +260,7 @@ func TestGraphIntegration_Streaming(t *testing.T) {
 	sg.AddEdge("n1", "n2")
 	sg.AddEdge("n2", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -291,7 +295,7 @@ loop:
 // TestGraphIntegration_RecursionLimit verifies that exceeding recursion limit
 // returns a GraphRecursionError. Uses a sequential chain longer than the limit.
 func TestGraphIntegration_RecursionLimit(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"step": 0})
+	sg := graph.NewStateGraph(map[string]interface{}{"step": 0})
 	sg.AddNode("a", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["step"] = 1
@@ -314,7 +318,7 @@ func TestGraphIntegration_RecursionLimit(t *testing.T) {
 	sg.AddEdge("c", constants.End)
 
 	// Recursion limit of 2 should be exceeded by 4-step chain
-	cg, err := sg.Compile(WithRecursionLimit(2))
+	cg, err := sg.Compile(graph.WithRecursionLimit(2))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -333,7 +337,7 @@ func TestGraphIntegration_RecursionLimit(t *testing.T) {
 // TestGraphIntegration_ConcurrentInvocations verifies that multiple goroutines
 // can invoke the same compiled graph concurrently.
 func TestGraphIntegration_ConcurrentInvocations(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"counter": 0})
+	sg := graph.NewStateGraph(map[string]interface{}{"counter": 0})
 	sg.AddNode("inc", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		c, _ := s["counter"].(int)
@@ -343,7 +347,7 @@ func TestGraphIntegration_ConcurrentInvocations(t *testing.T) {
 	sg.AddEdge(constants.Start, "inc")
 	sg.AddEdge("inc", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -373,14 +377,14 @@ func TestGraphIntegration_ConcurrentInvocations(t *testing.T) {
 // TestGraphIntegration_NodeError verifies that a node returning an error
 // causes the graph invocation to fail with that error.
 func TestGraphIntegration_NodeError(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{})
+	sg := graph.NewStateGraph(map[string]interface{}{})
 	sg.AddNode("failing", func(ctx context.Context, state interface{}) (interface{}, error) {
 		return nil, errors.New("node failure")
 	})
 	sg.AddEdge(constants.Start, "failing")
 	sg.AddEdge("failing", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(50))
+	cg, err := sg.Compile(graph.WithRecursionLimit(50))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -394,14 +398,14 @@ func TestGraphIntegration_NodeError(t *testing.T) {
 
 // TestGraphIntegration_NoOpNode verifies a graph with a single no-op node.
 func TestGraphIntegration_NoOpNode(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"a": 1})
+	sg := graph.NewStateGraph(map[string]interface{}{"a": 1})
 	sg.AddNode("pass", func(ctx context.Context, state interface{}) (interface{}, error) {
 		return state, nil
 	})
 	sg.AddEdge(constants.Start, "pass")
 	sg.AddEdge("pass", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(5))
+	cg, err := sg.Compile(graph.WithRecursionLimit(5))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -419,7 +423,7 @@ func TestGraphIntegration_NoOpNode(t *testing.T) {
 // TestGraphIntegration_BranchFanOut verifies a single node fans out to
 // multiple branches via conditional edges.
 func TestGraphIntegration_BranchFanOut(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"a": "", "b": "", "result": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"a": "", "b": "", "result": ""})
 	sg.AddNode("split", func(ctx context.Context, state interface{}) (interface{}, error) {
 		return state, nil
 	})
@@ -449,7 +453,7 @@ func TestGraphIntegration_BranchFanOut(t *testing.T) {
 	sg.AddEdge("branch_b", "gather")
 	sg.AddEdge("gather", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -467,7 +471,7 @@ func TestGraphIntegration_BranchFanOut(t *testing.T) {
 // TestGraphIntegration_GetState verifies GetState returns intermediate state
 // from the compiled graph.
 func TestGraphIntegration_GetState(t *testing.T) {
-	sg := NewStateGraph(map[string]interface{}{"value": ""})
+	sg := graph.NewStateGraph(map[string]interface{}{"value": ""})
 	sg.AddNode("n1", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(map[string]interface{})
 		s["value"] = "n1"
@@ -482,7 +486,7 @@ func TestGraphIntegration_GetState(t *testing.T) {
 	sg.AddEdge("n1", "n2")
 	sg.AddEdge("n2", constants.End)
 
-	cg, err := sg.Compile(WithRecursionLimit(10))
+	cg, err := sg.Compile(graph.WithRecursionLimit(10))
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}

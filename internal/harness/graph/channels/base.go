@@ -3,6 +3,7 @@ package channels
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 
@@ -174,14 +175,22 @@ func (r *Registry) CreateCheckpoint() map[string]interface{} {
 func (r *Registry) RestoreFromCheckpoint(checkpoint map[string]interface{}) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	restored := make(map[string]Channel, len(checkpoint))
 	for name, cp := range checkpoint {
 		channel, ok := r.channels[name]
 		if !ok {
 			return fmt.Errorf("channel %s not found in registry", name)
 		}
-		newChannel := channel.FromCheckpoint(cp)
-		r.channels[name] = newChannel
+		if aggregate, ok := channel.(*BinaryOperatorAggregate); ok {
+			var err error
+			cp, err = aggregate.decodeCheckpoint(cp)
+			if err != nil {
+				return fmt.Errorf("decode checkpoint for channel %s: %w", name, err)
+			}
+		}
+		restored[name] = channel.FromCheckpoint(cp)
 	}
+	maps.Copy(r.channels, restored)
 	return nil
 }
 

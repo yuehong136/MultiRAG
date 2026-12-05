@@ -469,6 +469,10 @@ func (g *StateGraph) GetBranches() []*Branch {
 
 // Validate validates the graph structure.
 func (g *StateGraph) Validate() error {
+	return g.validate(g.NodeTriggerMode)
+}
+
+func (g *StateGraph) validate(mode types.NodeTriggerMode) error {
 	if g.entryPoint == "" {
 		return fmt.Errorf("no entry point set")
 	}
@@ -478,7 +482,7 @@ func (g *StateGraph) Validate() error {
 	}
 
 	// Check that all nodes are reachable
-	reachable := g.computeReachable()
+	reachable := g.computeReachable(mode)
 	for name := range g.nodes {
 		if !reachable[name] {
 			return fmt.Errorf("node %s is not reachable from entry point", name)
@@ -494,7 +498,7 @@ func (g *StateGraph) Validate() error {
 }
 
 // computeReachable computes all reachable nodes from the entry point.
-func (g *StateGraph) computeReachable() map[string]bool {
+func (g *StateGraph) computeReachable(mode types.NodeTriggerMode) map[string]bool {
 	reachable := make(map[string]bool)
 	if g.entryPoint == "" {
 		return reachable
@@ -502,6 +506,10 @@ func (g *StateGraph) computeReachable() map[string]bool {
 
 	queue := []string{g.entryPoint}
 	reachable[g.entryPoint] = true
+	if mode == types.NodeTriggerAllPredecessor {
+		// A DAG can fan out from START to several independent roots.
+		queue = append(queue, constants.Start)
+	}
 
 	for len(queue) > 0 {
 		current := queue[0]
@@ -575,15 +583,6 @@ func (g *StateGraph) configureChannelsFromSchema() error {
 //	    graph.WithInterrupts("human_review"),
 //	)
 func (g *StateGraph) Compile(opts ...CompileOption) (*CompiledGraph, error) {
-	if err := g.Validate(); err != nil {
-		return nil, fmt.Errorf("graph validation failed: %w", err)
-	}
-
-	// Configure channels and reducers from schema annotations
-	if err := g.configureChannelsFromSchema(); err != nil {
-		return nil, fmt.Errorf("failed to configure channels from schema: %w", err)
-	}
-
 	cg := &CompiledGraph{
 		graph:           g,
 		checkpointer:    nil,
@@ -595,6 +594,15 @@ func (g *StateGraph) Compile(opts ...CompileOption) (*CompiledGraph, error) {
 
 	for _, opt := range opts {
 		opt(cg)
+	}
+
+	if err := g.validate(cg.nodeTriggerMode); err != nil {
+		return nil, fmt.Errorf("graph validation failed: %w", err)
+	}
+
+	// Configure channels and reducers from schema annotations
+	if err := g.configureChannelsFromSchema(); err != nil {
+		return nil, fmt.Errorf("failed to configure channels from schema: %w", err)
 	}
 
 	// Propagate node trigger mode to the graph for the engine to access.

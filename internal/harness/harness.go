@@ -55,8 +55,6 @@
 package harness
 
 import (
-	"context"
-
 	"multirag/internal/harness/core"
 	"multirag/internal/harness/graph/channels"
 	"multirag/internal/harness/graph/checkpoint"
@@ -437,30 +435,5 @@ func NewSend(node string, arg interface{}) *Send {
 // This merges the two Pregel implementations: CompiledGraph.run() delegates
 // to pregel.Engine.RunSync() instead of its inline loop.
 func init() {
-	graph.SetPregelRunFunc(pregelRunCompiledGraph)
-}
-
-// pregelRunCompiledGraph is the Pregel runner that delegates to pregel.Engine.
-// It is set as graph.PregelRunFunc via init() above.
-func pregelRunCompiledGraph(
-	ctx context.Context,
-	cg *graph.CompiledGraph,
-	input interface{},
-	config *types.RunnableConfig,
-	streamMode types.StreamMode,
-) (interface{}, error) {
-	// Extract interrupt node names from the set
-	interruptKeys := make([]string, 0, len(cg.GetInterrupts()))
-	for k := range cg.GetInterrupts() {
-		interruptKeys = append(interruptKeys, k)
-	}
-
-	engine := pregel.NewEngine(cg.GetGraph(),
-		pregel.WithCheckpointer(cg.GetCheckpointer()),
-		pregel.WithInterrupts(interruptKeys...),
-		pregel.WithRecursionLimit(cg.GetRecursionLimit()),
-		pregel.WithDebug(cg.IsDebug()),
-		pregel.WithConfig(config),
-	)
-	return engine.RunSync(ctx, input)
+	graph.SetPregelRunFunc(pregel.RunCompiledGraph)
 }

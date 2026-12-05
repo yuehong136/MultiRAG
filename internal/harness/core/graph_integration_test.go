@@ -10,6 +10,7 @@ import (
 	"multirag/internal/harness/graph/checkpoint"
 	gerrors "multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 // ============================================================
@@ -197,7 +198,7 @@ loop:
 // TestGraphIntegration_ReActWithCheckpointResume verifies the full
 // ReAct graph lifecycle: invoke → tool call → interrupt → resume → complete.
 func TestGraphIntegration_ReActWithCheckpointResume(t *testing.T) {
-	t.Skip("requires Pregel engine — run from harness root: go test ./...")
+	harnesstest.UsePregel(t)
 
 	model := &forcedToolModel{
 		inner: &mockModel{},

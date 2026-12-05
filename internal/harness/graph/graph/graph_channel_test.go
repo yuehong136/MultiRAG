@@ -1,21 +1,22 @@
-package graph
+package graph_test
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"sync"
-
 	"testing"
 	"time"
 
 	"multirag/internal/harness/graph/channels"
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/errors"
+	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 // Channel type integration tests — all channel types executed through a compiled graph.
-// These tests live in the graph package to avoid import cycle (graph imports channels).
 
 // Helper: build a chain graph (Start→a→b→...→End).
 type chainBuilder struct {
@@ -45,7 +46,7 @@ func (b *chainBuilder) node(name string, fn types.NodeFunc) *chainBuilder {
 }
 
 func (b *chainBuilder) invoke(input interface{}) (interface{}, error) {
-	g := NewStateGraph(b.schema)
+	g := graph.NewStateGraph(b.schema)
 	for name, ch := range b.chans {
 		g.AddChannel(name, ch)
 	}
@@ -98,7 +99,7 @@ func TestGraphChannel_BinaryOperator_AddAccumulation(t *testing.T) {
 }
 
 func TestGraphChannel_BinaryOperator_Overwrite(t *testing.T) {
-	t.Skip("inline Pregel path does not support Overwrite wrapper; use pregel.Engine instead")
+	harnesstest.UsePregel(t)
 
 	b := newChain(map[string]interface{}{"total": 0})
 	b.channel("total", channels.NewBinaryOperatorAggregate(int(0), channels.IntAdd))
@@ -106,7 +107,7 @@ func TestGraphChannel_BinaryOperator_Overwrite(t *testing.T) {
 		return map[string]interface{}{"total": types.NewOverwrite(99)}, nil
 	})
 
-	result, err := b.invoke(map[string]interface{}{"total": 0})
+	result, err := b.invoke(map[string]interface{}{"total": 12})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -160,9 +161,9 @@ func TestGraphChannel_BinaryOperator_ListAppend(t *testing.T) {
 }
 
 func TestGraphChannel_BinaryOperator_MultipleSteps(t *testing.T) {
-	t.Skip("inline Pregel path recursion limit issue with conditional loops; use pregel.Engine instead")
+	harnesstest.UsePregel(t)
 
-	g := NewStateGraph(map[string]interface{}{"total": 0})
+	g := graph.NewStateGraph(map[string]interface{}{"total": 0})
 	g.AddChannel("total", channels.NewBinaryOperatorAggregate(int(0), channels.IntAdd))
 	g.AddNode("inc", func(_ context.Context, state interface{}) (interface{}, error) {
 		return map[string]interface{}{"total": 1}, nil
@@ -448,7 +449,7 @@ func TestGraphChannel_TopicAndBarrier(t *testing.T) {
 // ============================================================
 
 func TestGraphChannel_Race_ConcurrentGraphInvocations(t *testing.T) {
-	g := NewStateGraph(map[string]interface{}{"val": ""})
+	g := graph.NewStateGraph(map[string]interface{}{"val": ""})
 	g.AddChannel("val", channels.NewLastValue(""))
 	g.AddNode("echo", func(_ context.Context, state interface{}) (interface{}, error) {
 		return map[string]interface{}{"val": "done"}, nil
@@ -488,7 +489,27 @@ func TestGraphChannel_Race_ConcurrentGraphInvocations(t *testing.T) {
 // ============================================================
 
 func TestGraphChannel_OverwriteConflict(t *testing.T) {
-	t.Skip("inline Pregel path does not support parallel fan-in; OverwriteConflict requires AllPredecessor mode")
+	harnesstest.UsePregel(t)
+	sg := graph.NewStateGraph(map[string]interface{}{"total": 0})
+	sg.AddChannel("total", channels.NewBinaryOperatorAggregate(0, channels.IntAdd))
+	sg.AddNode("fork", func(context.Context, interface{}) (interface{}, error) { return nil, nil })
+	sg.AddEdge(constants.Start, "fork")
+	for _, writer := range []string{"left", "right"} {
+		sg.AddNode(writer, func(context.Context, interface{}) (interface{}, error) {
+			return map[string]interface{}{"total": types.NewOverwrite(1)}, nil
+		})
+		sg.AddEdge("fork", writer)
+		sg.AddEdge(writer, constants.End)
+	}
+	cg, err := sg.Compile(graph.WithNodeTriggerMode(types.NodeTriggerAllPredecessor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cg.Invoke(t.Context(), map[string]interface{}{"total": 0})
+	var conflict *errors.InvalidUpdateError
+	if !stderrors.As(err, &conflict) {
+		t.Fatalf("expected conflicting overwrites, got %v", err)
+	}
 }
 
 func TestGraphChannel_BinaryOperator_EmptyUpdate(t *testing.T) {
@@ -514,7 +535,7 @@ func TestGraphChannel_BinaryOperator_EmptyUpdate(t *testing.T) {
 // ============================================================
 
 func TestGraphChannel_TimeoutCancel(t *testing.T) {
-	g := NewStateGraph(map[string]interface{}{"val": ""})
+	g := graph.NewStateGraph(map[string]interface{}{"val": ""})
 	g.AddChannel("val", channels.NewLastValue(""))
 	g.AddNode("slow", func(ctx context.Context, state interface{}) (interface{}, error) {
 		select {

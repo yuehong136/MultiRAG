@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -93,6 +94,30 @@ func NewEngine(g *graph.StateGraph, opts ...EngineOption) *Engine {
 	}
 
 	return eng
+}
+
+// RunCompiledGraph runs a compiled graph using its configured Pregel engine options.
+func RunCompiledGraph(
+	ctx context.Context,
+	cg *graph.CompiledGraph,
+	input interface{},
+	config *types.RunnableConfig,
+	_ types.StreamMode,
+) (interface{}, error) {
+	// Extract interrupt node names from the set
+	interruptKeys := make([]string, 0, len(cg.GetInterrupts()))
+	for k := range cg.GetInterrupts() {
+		interruptKeys = append(interruptKeys, k)
+	}
+
+	engine := NewEngine(cg.GetGraph(),
+		WithCheckpointer(cg.GetCheckpointer()),
+		WithInterrupts(interruptKeys...),
+		WithRecursionLimit(cg.GetRecursionLimit()),
+		WithDebug(cg.IsDebug()),
+		WithConfig(config),
+	)
+	return engine.RunSync(ctx, input)
 }
 
 // EngineOption is an option for configuring the Pregel engine.
@@ -430,10 +455,16 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 				return
 			}
 
-			// Emit values event
-			if values, err := channelRegistry.GetValues(); err == nil {
-				streamManager.EmitValues(step, values)
+			values, err := channelRegistry.GetValues()
+			if err != nil {
+				errCh <- fmt.Errorf("read updated channels: %w", err)
+				return
 			}
+			// Conditional edges must see reduced values, not just the last node's delta.
+			if _, mapState := lastState.(map[string]interface{}); mapState && len(values) > 0 {
+				lastState = e.mergeStates(lastState, values)
+			}
+			streamManager.EmitValues(step, values)
 
 			// Save checkpoint based on durability mode
 			if e.checkpointer != nil {
@@ -521,6 +552,12 @@ func (e *Engine) prepareNextTasksWithMode(
 	tasks := make([]*Task, 0)
 	triggerToNodes := make(map[string]struct{})
 
+	// AllPredecessor (DAG) mode: scan all uncompleted nodes and check if
+	// ALL of their incoming-edge source nodes have completed.
+	if e.graph.NodeTriggerMode == types.NodeTriggerAllPredecessor {
+		return e.prepareNextTasksDAG(completedTasks, currentState, forExecution)
+	}
+
 	// If this is the first step
 	if len(completedTasks) == 0 {
 		entryPoint := e.getEntryPoint()
@@ -545,12 +582,6 @@ func (e *Engine) prepareNextTasksWithMode(
 		tasks = append(tasks, task)
 		triggerToNodes["__start__"] = struct{}{}
 		return tasks, triggerToNodes, nil
-	}
-
-	// AllPredecessor (DAG) mode: scan all uncompleted nodes and check if
-	// ALL of their incoming-edge source nodes have completed.
-	if e.graph.NodeTriggerMode == types.NodeTriggerAllPredecessor {
-		return e.prepareNextTasksDAG(completedTasks, currentState, forExecution)
 	}
 
 	// AnyPredecessor (Pregel/BSP) mode: determine next nodes from the
@@ -609,6 +640,9 @@ func (e *Engine) prepareNextTasksDAG(
 
 		// Check if all incoming-edge sources have completed.
 		predecessors := incomingEdges[node.Name]
+		if len(completedTasks) == 0 && node.Name != e.getEntryPoint() && !slices.Contains(predecessors, constants.Start) {
+			continue
+		}
 		allDone := true
 		for _, pred := range predecessors {
 			// constants.Start and constants.End are always considered completed.
@@ -705,15 +739,20 @@ func (e *Engine) applyWrites(
 				continue
 			}
 
-			// Check for Overwrite wrapper
+			// Reducer channels need the overwrite marker to bypass aggregation.
+			write := value
 			overwrite := false
 			if ow, ok := value.(*types.Overwrite); ok {
 				value = ow.Value
+				ch, _ := registry.Get(key)
+				if _, aggregate := ch.(*channels.BinaryOperatorAggregate); !aggregate {
+					write = value
+				}
 				overwrite = true
 			}
 
 			// Add to writes
-			writesByChannel[key] = append(writesByChannel[key], value)
+			writesByChannel[key] = append(writesByChannel[key], write)
 
 			// Track pending write
 			pendingWrites[key] = &checkpoint.PendingWrite{
@@ -988,9 +1027,6 @@ func (e *Engine) executeTask(
 // readTaskInput reads the input for a task from channels.
 func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (interface{}, error) {
 	if len(task.Channels) == 0 {
-		if e.stateStructType() == nil {
-			return nil, nil
-		}
 		values, err := registry.GetValues()
 		if err != nil {
 			return nil, err

@@ -11,6 +11,7 @@ import (
 	harnesserrors "multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 // ---- Basic ReAct Graph tests (no Pregel engine dependency) ----
@@ -108,7 +109,7 @@ func TestReActGraph_StreamWithInterrupt(t *testing.T) {
 //  3. Resume from checkpoint → executes tool → completes
 //  4. Verify final state is correct
 func TestReActGraph_FullCheckpointInterruptResume(t *testing.T) {
-	t.Skip("requires Pregel engine — run from harness root: go test ./...")
+	harnesstest.UsePregel(t)
 
 	model := &forcedToolModel{
 		inner: &mockModel{},
@@ -177,7 +178,7 @@ func TestReActGraph_FullCheckpointInterruptResume(t *testing.T) {
 
 // TestReActGraph_SerialCheckpointCycles verifies multiple interrupt-resume cycles.
 func TestReActGraph_SerialCheckpointCycles(t *testing.T) {
-	t.Skip("requires Pregel engine — run from harness root: go test ./...")
+	harnesstest.UsePregel(t)
 
 	model := &sequentialToolModel{
 		mock: &mockModel{},
@@ -211,23 +212,20 @@ func TestReActGraph_SerialCheckpointCycles(t *testing.T) {
 	config := &types.RunnableConfig{ThreadID: "serial-cycle-001"}
 	input := &AgentInput{Messages: []*schema.Message{schema.UserMessage("run all steps")}}
 
-	cycles := 0
-	maxCycles := 3
-	for cycles < maxCycles {
-		_, err = rg.Invoke(ctx, input, config)
-		if err == nil {
-			t.Log("graph completed without interrupt")
-			break
+	state, err := rg.Invoke(ctx, input, config)
+	for step := 0; step < len(model.toolCalls); step++ {
+		var interrupt *harnesserrors.GraphInterrupt
+		if !stderrors.As(err, &interrupt) {
+			t.Fatalf("wanted approval interrupt at step %d, got %v", step+1, err)
 		}
-		var gi *harnesserrors.GraphInterrupt
-		if stderrors.As(err, &gi) {
-			cycles++
-			t.Logf("cycle %d: interrupted, resuming...", cycles)
-		} else {
-			t.Fatalf("unexpected error: %v", err)
-		}
+		state, err = rg.Resume(ctx, config)
 	}
-	t.Logf("serial checkpoint cycles completed: %d interrupt-resume cycles", cycles)
+	if err != nil || state == nil || len(state.Messages) == 0 {
+		t.Fatalf("incomplete result after both approvals: %v, %v", state, err)
+	}
+	if got := state.Messages[len(state.Messages)-1].Content; got != model.finalResp {
+		t.Fatalf("final reply = %q, want %q", got, model.finalResp)
+	}
 }
 
 // TestReActGraph_StreamingCheckpointEvents verifies streaming produces
@@ -288,7 +286,7 @@ timeout:
 // TestReActGraph_ConcurrentCheckpoints verifies concurrent graph instances
 // with separate checkpoints don't interfere.
 func TestReActGraph_ConcurrentCheckpoints(t *testing.T) {
-	t.Skip("requires Pregel engine — run from harness root: go test ./...")
+	harnesstest.UsePregel(t)
 
 	const instances = 5
 	errs := make(chan error, instances)
