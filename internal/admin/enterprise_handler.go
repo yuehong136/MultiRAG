@@ -738,3 +738,13 @@ func enterpriseReportPage(c *gin.Context, ranked bool) (page, size, top int, err
 	}
 	return page, size, top, nil
 }
+
+func (h *Handler) ShowIngestionTasksSummary(c *gin.Context) {
+	ingestionTasksSummary, err := h.service.ShowIngestionTasksSummary()
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, ingestionTasksSummary, "")
+}

@@ -470,3 +470,13 @@ func (s *Service) enterpriseUser(email string) (*entity.User, error) {
 	}
 	return user, err
 }
+
+func (s *Service) ShowIngestionTasksSummary() (map[string]interface{}, error) {
+
+	result := map[string]interface{}{
+		"command": "show_ingestion_tasks_summary",
+		"error":   "'Show ingestion tasks summary' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}

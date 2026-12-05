@@ -108,6 +108,8 @@ func (p *Parser) parseAdminShowCommand() (*Command, error) {
 		return p.parseAdminShowDataCommand()
 	case TokenQuota:
 		return p.parseAdminShowQuotaCommand()
+	case TokenTasks:
+		return p.parseAdminShowTasksCommand()
 	case TokenRole:
 		return p.parseAdminShowRoleCommand()
 	case TokenVar:
@@ -1248,4 +1250,19 @@ commandLoop:
 func (p *Parser) parseAdminShowCurrentCommand() (*Command, error) {
 	p.nextToken() // consume CURRENT
 	return NewCommand("show_current"), p.finishServerCommand()
+}
+
+func (p *Parser) parseAdminShowTasksCommand() (*Command, error) {
+	p.nextToken() // consume TASKS
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenSummary:
+		p.nextToken()
+		cmd = NewCommand("admin_show_tasks_summary_command")
+	default:
+		return nil, fmt.Errorf("expected SUMMARY after TASKS")
+	}
+
+	return cmd, nil
 }

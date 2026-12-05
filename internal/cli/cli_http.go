@@ -143,6 +143,8 @@ func (c *MultiRAGClient) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.RevokePermission(cmd)
 	case "alter_user_role":
 		return c.AlterUserRole(cmd)
+	case "admin_show_tasks_summary_command":
+		return c.AdminShowTasksSummaryCommand(cmd)
 	// TODO: Implement other admin commands
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)

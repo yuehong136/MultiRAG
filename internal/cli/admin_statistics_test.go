@@ -26,3 +26,20 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminTaskSummaryGrammar(t *testing.T) {
+	for _, q := range []string{"SHOW TASKS SUMMARY", "show tasks summary;"} {
+		cmd, err := NewParser(q).Parse(true)
+		if err != nil || cmd.Type != "admin_show_tasks_summary_command" {
+			t.Fatal(q, cmd, err)
+		}
+		if _, err = NewParser(q).Parse(false); err == nil {
+			t.Fatal("user mode accepted " + q)
+		}
+	}
+	for _, q := range []string{"SHOW TASKS", "SHOW TASKS SUMMARY extra;"} {
+		if _, err := NewParser(q).Parse(true); err == nil {
+			t.Fatal(q)
+		}
+	}
+}

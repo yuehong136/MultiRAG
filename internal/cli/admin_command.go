@@ -833,3 +833,10 @@ func (c *MultiRAGClient) AlterUserRole(cmd *Command) (ResponseIf, error) {
 	}
 	return c.adminObject(cmd, "PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(name)), map[string]any{"role_name": cmd.Params["role_name"]})
 }
+
+func (c *MultiRAGClient) AdminShowTasksSummaryCommand(cmd *Command) (ResponseIf, error) {
+
+	apiURL := "/admin/ingestion/tasks/summary"
+
+	return c.adminObject(cmd, "GET", apiURL, nil)
+}

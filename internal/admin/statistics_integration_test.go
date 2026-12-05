@@ -192,3 +192,28 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	}
 	t.Log("user list/detail and pages read back; enterprise statistics, role operations and purges left users unchanged")
 }
+
+func TestAdminIngestionSummaryIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	for _, test := range []struct {
+		token  string
+		status int
+	}{{"", 401}, {f.userToken, 403}, {f.client.HTTPClient.LoginToken, 200}} {
+		result := f.request(t, "GET", "/ingestion/tasks/summary", "", test.token, test.status)
+		if test.status == 200 {
+			data := result["data"].(map[string]any)
+			if data["command"] != "show_ingestion_tasks_summary" || !strings.Contains(fmt.Sprint(data["error"]), "enterprise edition") || len(data) != 2 {
+				t.Fatal(result)
+			}
+		}
+	}
+	_, err := f.command(t, "SHOW TASKS SUMMARY;")
+	if err == nil || !strings.Contains(err.Error(), "Show ingestion tasks summary") {
+		t.Fatal("task summary dispatch", err)
+	}
+	_, err = f.command(t, "SHOW QUOTA SUMMARY;")
+	if err == nil || !strings.Contains(err.Error(), "quota summary") {
+		t.Fatal("quota summary dispatch", err)
+	}
+	t.Log("open-source summary returned the task-specific enterprise notice and no counts")
+}
