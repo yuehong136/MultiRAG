@@ -45,8 +45,23 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 		}
 	}
 
-	var embeddingCalls atomic.Int32
+	var embeddingCalls, rerankCalls atomic.Int32
 	provider := modelIDHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/rerank" {
+			var body struct {
+				Model     string
+				Query     string
+				Documents []string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "m-rerank" || body.Query != "q" || !reflect.DeepEqual(body.Documents, []string{"one"}) || r.Header.Get("Authorization") != "Bearer m-owned-key" {
+				t.Error("registered rerank sent wrong model, payload or credentials")
+				http.Error(w, "invalid request", 400)
+				return
+			}
+			rerankCalls.Add(1)
+			fmt.Fprint(w, `{"results":[{"index":0,"relevance_score":0.75}]}`)
+			return
+		}
 		embeddingCalls.Add(1)
 		var payload struct {
 			Model      string   `json:"model"`
@@ -90,6 +105,9 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	})
 	app.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.AddCustomModel)
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.ListInstanceModels)
+	app.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", modelHandler.EnableOrDisableModel)
+	app.DELETE("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.DropInstanceModels)
+	app.POST("/api/v1/rerank", modelHandler.RerankDocument)
 	app.POST("/api/v1/embedding", modelHandler.EmbedText)
 	app.PATCH("/api/v1/models/default", tenantHandler.SetModels)
 	app.GET("/api/v1/models/default", tenantHandler.GetModels)
@@ -143,6 +161,15 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 		return string(payload.Data)
 	}
 	instancePath := "/api/v1/providers/vllm/instances/primary/models"
+	request(http.MethodPost, instancePath, "m-owner", `{"model_name":"m-rerank","model_type":"rerank","max_tokens":12}`, true)
+	var rerankID string
+	if err := read.QueryRow("SELECT id FROM tenant_model WHERE model_name='m-rerank'").Scan(&rerankID); err != nil || !models.IsRegisteredModelID(rerankID) {
+		t.Fatal("rerank model ID missing", err)
+	}
+	request(http.MethodPost, "/api/v1/rerank", "m-owner", fmt.Sprintf(`{"model_id":%q,"query":"q","documents":["one"]}`, rerankID), true)
+	if rerankCalls.Load() != 1 {
+		t.Fatal("rerank did not reach the registered instance")
+	}
 	request(http.MethodPost, instancePath, "m-owner", `{"models":[{"model_name":"m-valid","model_type":"embedding","max_tokens":0,"max_dimension":4},{"model_name":"m-invalid","model_type":"embedding","max_tokens":0,"max_dimension":3,"dimensions":[4]}]}`, false)
 	var modelType, selectorType string
 	if err := read.QueryRow("SELECT pg_typeof(m.model_type)::text, pg_typeof(t.tenant_embd_id)::text FROM tenant_model m CROSS JOIN t_ai_tenants t WHERE m.id=$1 AND t.id='m-owner'", ids["m-embed"]).Scan(&modelType, &selectorType); err != nil || modelType != "character varying" || selectorType != "bigint" {
@@ -189,6 +216,41 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	} {
 		request(http.MethodPatch, defaultPath, test.user, test.body, false)
 		assertDefault(expectedDefault)
+	}
+	// The default consumer and status endpoint must agree on the very same registered ID.
+	request(http.MethodPatch, instancePath+"/", "m-owner", `{`+byID+`,"status":"inactive"}`, true)
+	request(http.MethodPatch, defaultPath, "m-owner", `{`+byID+`,"model_type":"embedding"}`, false)
+	request(http.MethodPost, "/api/v1/embedding", "m-owner", `{`+byID+`,"texts":["one"],"dimension":2}`, false)
+	assertDefault(expectedDefault)
+	if embeddingCalls.Load() != 2 {
+		t.Fatal("disabled model ID reached provider")
+	}
+	for _, action := range []string{"ENABLE", "DISABLE", "ENABLE"} {
+		cmd, err := cli.NewParser(action + " MODEL 'm-embed' FROM 'vllm' 'primary';").Parse(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ExecuteUserCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		want := "active"
+		if action == "DISABLE" {
+			want = "inactive"
+		}
+		var status string
+		if err := read.QueryRow("SELECT status FROM tenant_model WHERE id=$1", ids["m-embed"]).Scan(&status); err != nil || status != want {
+			t.Fatalf("%s readback %q: %v", action, status, err)
+		}
+	}
+	request(http.MethodPatch, defaultPath, "m-owner", `{`+byID+`,"model_type":"embedding"}`, true)
+	request(http.MethodPost, "/api/v1/embedding", "m-owner", `{`+byID+`,"texts":["one"],"dimension":2}`, true)
+	assertDefault(expectedDefault)
+	request(http.MethodDelete, instancePath, "m-owner", fmt.Sprintf(`{"model_ids":[%q],"models":["missing"]}`, ids["m-chat"]), false)
+	request(http.MethodDelete, instancePath, "m-foreign", fmt.Sprintf(`{"model_ids":[%q]}`, ids["m-chat"]), false)
+	request(http.MethodDelete, instancePath, "m-owner", fmt.Sprintf(`{"model_ids":[%q]}`, ids["m-chat"]), true)
+	var remaining int
+	if err := read.QueryRow("SELECT count(*) FROM tenant_model WHERE id=$1", ids["m-chat"]).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("deleted ID count %d: %v", remaining, err)
 	}
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "m-owner").Update("status", "inactive").Error; err != nil {
 		t.Fatal(err)

@@ -57,6 +57,8 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 		}
 	}
 	checkModelInstanceCredentialMigration(t, db)
+	t.Run("scoped model mutations", func(t *testing.T) { checkScopedModelMutations(t, db) })
+	t.Run("tenant soft deletion and status", func(t *testing.T) { checkTenantStatus(t, db) })
 	modelDAO, instanceDAO := NewTenantModelDAO(), NewTenantModelInstanceDAO()
 	legacy, err := modelDAO.GetByID("legacy")
 	if err != nil || legacy.Extra != "{}" || legacy.ModelName != "existing" || legacy.Status != "disabled" || legacy.ModelType != "chat" {

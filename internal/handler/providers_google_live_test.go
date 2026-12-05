@@ -140,7 +140,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 		if message == "no-thinking" && body.GenerationConfig.ThinkingConfig.IncludeThoughts {
 			t.Error("false thinking overwritten")
 		}
-		response := `{"candidates":[{"content":{"parts":[{"text":"reason","thought":true},{"text":"answer"}]}}]}`
+		response := `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"reason","thought":true},{"text":"answer"}]}}]}`
 		if streaming {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprintf(w, "data: {}\n\ndata: %s\n\n", response)
@@ -173,6 +173,9 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	deepseek := manager.FindProvider("DeepSeek")
 	originalDeepseekURL := deepseek.URL["default"]
 	active := "1"
+	if err := dao.DB.Create(&entity.Tenant{ID: "google-tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.UserTenant{ID: "google-relation", UserID: "google-user", TenantID: "google-tenant", Role: "owner", InvitedBy: "google-user", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -318,28 +321,29 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	}
 	// A configured slash-valued model must persist under its complete name.
 	google.Models = append(google.Models, &models.Model{Name: "models/slash-fixture", ModelTypes: []string{"chat"}})
-	_, body = request("PATCH", path+"/models/models/slash-fixture", map[string]any{"status": "disabled"})
+	_, body = request("PATCH", path+"/models/models/slash-fixture", map[string]any{"status": "inactive"})
 	assertSuccess(body)
 	var slashCount int
-	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE model_name='models/slash-fixture' AND status='disabled'`).Scan(&slashCount); err != nil || slashCount != 1 {
+	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE model_name='models/slash-fixture' AND status='inactive'`).Scan(&slashCount); err != nil || slashCount != 1 {
 		t.Fatal("slash model independent readback failed")
 	}
-	_, body = request("PATCH", path+"/models/models/slash-fixture", map[string]any{"status": "enabled"})
+	_, body = request("PATCH", path+"/models/models/slash-fixture", map[string]any{"status": "active"})
 	assertSuccess(body)
-	_, body = request("PATCH", path+"/models/gemini-2.5-flash", map[string]any{"status": "disabled"})
+	_, body = request("PATCH", path+"/models/gemini-2.5-flash", map[string]any{"status": "inactive"})
 	assertSuccess(body)
 	var count int
-	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE model_name='gemini-2.5-flash' AND status='disabled'`).Scan(&count); err != nil || count != 1 {
+	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE model_name='gemini-2.5-flash' AND status='inactive'`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("independent disabled model readback failed")
 	}
 	before := chatRequests.Load()
 	_, body = chat("default-thinking", true, nil)
-	if !strings.Contains(body, "event:error") || chatRequests.Load() != before {
-		t.Fatal("disabled model reached provider")
+	var denied struct{ Code common.ErrorCode }
+	if err := json.Unmarshal([]byte(body), &denied); err != nil || denied.Code != common.CodeDataError || chatRequests.Load() != before {
+		t.Fatalf("disabled model response %s, provider calls %d (before %d)", body, chatRequests.Load(), before)
 	}
-	_, body = request("PATCH", path+"/models/gemini-2.5-flash", map[string]any{"status": "enabled"})
+	_, body = request("PATCH", path+"/models/gemini-2.5-flash", map[string]any{"status": "active"})
 	assertSuccess(body)
-	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model`).Scan(&count); err != nil || count != 0 {
+	if err := readback.QueryRow(`SELECT count(*) FROM tenant_model WHERE status='active' AND model_name IN ('gemini-2.5-flash','models/slash-fixture')`).Scan(&count); err != nil || count != 2 {
 		t.Fatal("independent enabled model readback failed")
 	}
 	var region string

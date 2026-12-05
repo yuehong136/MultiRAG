@@ -550,62 +550,73 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 }
 
 type EnableOrDisableModelRequest struct {
-	Status string `json:"status" binding:"required"`
+	ModelID string `json:"model_id"`
+	Status  string `json:"status"`
 }
 
 func (h *ProviderHandler) EnableOrDisableModel(c *gin.Context) {
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
 		return
 	}
-
-	instanceName := c.Param("instance_name")
-	if instanceName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Instance name is required",
-		})
-		return
-	}
-
-	modelName := strings.TrimPrefix(c.Param("model_name"), "/")
-	if modelName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Model name is required",
-		})
-		return
-	}
-
 	var req EnableOrDisableModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		println("JSON bind error: %v (type: %T)", err, err)
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Invalid model status request"})
 		return
 	}
-
-	userID := c.GetString("user_id")
-
-	_, err := h.modelProviderService.UpdateModelStatus(providerName, instanceName, modelName, userID, req.Status)
+	name := strings.TrimSpace(strings.TrimPrefix(c.Param("model_name"), "/"))
+	id, status := strings.TrimSpace(req.ModelID), strings.TrimSpace(req.Status)
+	if name == "" && id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "model_name or model_id is required"})
+		return
+	}
+	if status != "active" && status != "inactive" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Status must be active or inactive"})
+		return
+	}
+	code, err := h.modelProviderService.UpdateModelStatus(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, status)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": err.Error(),
-		})
+		message = err.Error()
+		if code == common.CodeServerError {
+			message = "Unable to update model status"
+		}
+		jsonError(c, code, message)
 		return
 	}
+	jsonResponse(c, common.CodeSuccess, nil, "success")
+}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-	})
+type DropInstanceModelRequest struct {
+	ModelIDs []string `json:"model_ids"`
+	Models   []string `json:"models"`
+}
+
+func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		return
+	}
+	var req DropInstanceModelRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonError(c, common.CodeBadRequest, "Invalid model deletion request")
+		return
+	}
+	if len(req.ModelIDs) == 0 && len(req.Models) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "model_ids or models is required"})
+		return
+	}
+	code, err := h.modelProviderService.DropInstanceModels(c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
+	if err != nil {
+		message := err.Error()
+		if code == common.CodeServerError {
+			message = "Unable to delete instance models"
+		}
+		jsonError(c, code, message)
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, nil, "success")
 }
 
 type ChatToModelRequest struct {
