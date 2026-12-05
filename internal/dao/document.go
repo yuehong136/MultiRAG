@@ -30,7 +30,7 @@ import (
 // tx must be the caller's context-bearing transaction, retained until commit.
 func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(tx *gorm.DB, documentID, datasetID string) (*entity.Document, error) {
 	var document entity.Document
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kb_id = ? AND status = ?", documentID, datasetID, "1").Take(&document).Error
+	err := tx.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kb_id = ?", documentID, datasetID).Take(&document).Error
 	if err != nil {
 		return nil, err
 	}
@@ -232,4 +232,10 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, kbID string)
 		}
 	}
 	return result, nil
+}
+
+func (dao *DocumentDAO) GetByNameAndKBID(tx *gorm.DB, name, kbID string) ([]*entity.Document, error) {
+	var docs []*entity.Document
+	err := tx.Where("name = ? AND kb_id = ?", name, kbID).Find(&docs).Error
+	return docs, err
 }
