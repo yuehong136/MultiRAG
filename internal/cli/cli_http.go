@@ -30,6 +30,9 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 	case "admin":
 		return c.ExecuteAdminCommand(cmd)
 	case "user":
+		if cmd.Type == "show_current" {
+			return c.ShowCommonCurrent(cmd)
+		}
 		if cmd.Type == "benchmark" {
 			return c.RunBenchmark(cmd)
 		}
@@ -48,7 +51,9 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "ping_server":
 		return c.client.PingServer(cmd)
 	case "show_version":
-		return c.client.ShowAdminVersion(cmd)
+		return c.ShowAdminVersion(cmd)
+	case "show_current":
+		return c.ShowCommonCurrent(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
 	case "show_current_user":

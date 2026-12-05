@@ -104,7 +104,7 @@ func (p *Parser) parseSQLCommand(adminCommand bool) (*Command, error) {
 
 	if adminCommand {
 		cmd, err := p.parseAdminCommand()
-		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_version" || cmd.Type == "list_admin_ingestion_tasks") {
+		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_version" || cmd.Type == "show_current" || cmd.Type == "show_role" || cmd.Type == "list_admin_ingestion_tasks") {
 			if p.curToken.Type == TokenSemicolon {
 				p.nextToken()
 			}

@@ -57,20 +57,6 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 		cmd, err := p.parseSearchCommand()
 		return cmd, true, err
 	}
-	if verb == TokenShow && next == TokenCurrent {
-		// Existing explicit MODEL/USER forms remain in their owning grammars.
-		// Only consume the aggregate when CURRENT is followed by end/semicolon.
-		saved := *p
-		lexer := *p.lexer
-		p.nextToken()
-		if p.peekToken.Type == TokenEOF || p.peekToken.Type == TokenSemicolon {
-			cmd, err := p.parseAdminShowCurrentCommand()
-			return cmd, true, err
-		}
-		*p = saved
-		*p.lexer = lexer
-		return nil, false, nil
-	}
 	if verb == TokenSave && next == TokenConfig {
 		p.nextToken()
 		p.nextToken()
