@@ -206,10 +206,29 @@ func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[strin
 	return data
 }
 
+// ShowCommonCurrent returns the selected connection and output settings.
+func (c *CLI) ShowCommonCurrent(cmd *Command) (ResponseIf, error) {
+	if c.apiServers == nil {
+		if err := c.initServers(); err != nil {
+			return nil, err
+		}
+	}
+	config := c.serverConfigs[c.activeAPI]
+	name := c.activeAPI
+	if c.client.ServerType == "admin" {
+		config = c.adminConfig
+		name = "admin"
+	}
+	data := serverInfo(name, config, c.client.HTTPClient)
+	data["mode"] = c.client.ServerType
+	data["output"] = c.outputFormat
+	return &CommonDataResponse{Data: data}, nil
+}
+
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "show_current", "save_config", "login_admin", "use_api_server", "use_admin_server":
+	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "login_admin", "use_api_server", "use_admin_server":
 	default:
 		return nil, false, nil
 	}
@@ -233,17 +252,6 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 			return nil, true, fmt.Errorf("LOGIN ADMIN requires admin mode")
 		}
 		return nil, true, c.client.LoginUser(cmd)
-	case "show_current":
-		config := c.serverConfigs[c.activeAPI]
-		name = c.activeAPI
-		if c.client.ServerType == "admin" {
-			config = c.adminConfig
-			name = "admin"
-		}
-		data := serverInfo(name, config, c.client.HTTPClient)
-		data["mode"] = c.client.ServerType
-		data["output"] = c.outputFormat
-		return &CommonDataResponse{Data: data}, true, nil
 	case "show_admin_server":
 		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":

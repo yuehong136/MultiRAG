@@ -448,8 +448,8 @@ func (c *MultiRAGClient) DropAdminToken(cmd *Command) (ResponseIf, error) {
 
 // ShowAdminVersion shows the admin server version (admin mode only).
 // Aligned with the admin server /api/v1/admin/version endpoint.
-func (c *MultiRAGClient) ShowAdminVersion(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "admin" {
+func (c *CLI) ShowAdminVersion(cmd *Command) (ResponseIf, error) {
+	if c.client == nil || c.client.ServerType != "admin" || c.AdminServerClient == nil {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode")
 	}
 
@@ -461,10 +461,10 @@ func (c *MultiRAGClient) ShowAdminVersion(cmd *Command) (ResponseIf, error) {
 
 	if iterations > 1 {
 		// Benchmark mode - return raw result for benchmark stats
-		return c.HTTPClient.RequestWithIterations("GET", "/admin/version", "admin", nil, nil, iterations)
+		return c.AdminServerClient.RequestWithIterations("GET", "/admin/version", "admin", nil, nil, iterations)
 	}
 
-	resp, err := c.HTTPClient.Request("GET", "/admin/version", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/version", "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to show admin version: %w", err)
 	}
@@ -481,7 +481,7 @@ func (c *MultiRAGClient) ShowAdminVersion(cmd *Command) (ResponseIf, error) {
 	if result.Code != 0 {
 		return nil, fmt.Errorf("%s", result.Message)
 	}
-	result.Duration = 0
+	result.Duration = resp.Duration
 	return &result, nil
 }
 

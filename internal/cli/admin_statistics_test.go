@@ -22,6 +22,7 @@ func newTestCLIWithClient(t *testing.T, client *MultiRAGClient) *CLI {
 
 func TestAdminStatisticsGrammar(t *testing.T) {
 	for text, kind := range map[string]string{
+		"SHOW ROLE staff":                                  "show_role",
 		"SHOW USER 'a@b.invalid';":                         "admin_show_user_info_command",
 		"SHOW USER 'a@b.invalid' DATASET 'kb' TREE;":       "admin_show_user_dataset_command",
 		"SHOW USER 'a@b.invalid' PERMISSION;":              "admin_show_user_permission_command",
@@ -38,7 +39,13 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 			t.Errorf("user mode accepted %s", text)
 		}
 	}
-	for _, text := range []string{"SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
+	for _, text := range []string{"SHOW CURRENT", "SHOW CURRENT;"} {
+		cmd, err := NewParser(text).Parse(true)
+		if err != nil || cmd.Type != "show_current" {
+			t.Fatal(text, cmd, err)
+		}
+	}
+	for _, text := range []string{"SHOW ROLE staff trailing;", "SHOW CURRENT; extra;", "SHOW USER PERMISSION 'a@b.invalid';", "LIST USERS bad;", "PURGE PREVIEW USER 'a@b.invalid' trailing;", "SHOW USERS SUMMARY; LIST USERS;"} {
 		if _, err := NewParser(text).Parse(true); err == nil {
 			t.Errorf("accepted %s", text)
 		}
@@ -88,7 +95,7 @@ func TestAdminResponseDuration(t *testing.T) {
 		}
 		time.Sleep(delay)
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/admin/ingestion/tasks/summary" {
+		if r.URL.Path == "/api/v1/admin/ingestion/tasks/summary" || r.URL.Path == "/api/v1/admin/version" {
 			fmt.Fprint(w, `{"code":0,"data":{"total":7}}`)
 			return
 		}
@@ -103,7 +110,7 @@ func TestAdminResponseDuration(t *testing.T) {
 	}
 	defer app.Cleanup()
 	app.AdminServerClient.LoginToken = "fixture-session"
-	for _, stmt := range []string{"LIST USERS", "SHOW TASKS SUMMARY", "LIST INGESTION TASKS", "STOP INGESTION TASKS 'fixture'", "REMOVE INGESTION TASKS 'fixture'"} {
+	for _, stmt := range []string{"LIST USERS", "SHOW VERSION", "SHOW TASKS SUMMARY", "LIST INGESTION TASKS", "STOP INGESTION TASKS 'fixture'", "REMOVE INGESTION TASKS 'fixture'"} {
 		cmd, err := NewParser(stmt).Parse(true)
 		if err != nil {
 			t.Fatal(err)

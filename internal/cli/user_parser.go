@@ -187,6 +187,9 @@ func (p *Parser) parseShowCommand() (*Command, error) {
 		return NewCommand("show_version"), nil
 	case TokenCurrent:
 		p.nextToken()
+		if p.curToken.Type == TokenSemicolon || p.curToken.Type == TokenEOF {
+			return NewCommand("show_current"), p.finishServerCommand()
+		}
 		if p.curToken.Type == TokenUser {
 			p.nextToken()
 			if err := p.expectSemicolon(); err != nil {

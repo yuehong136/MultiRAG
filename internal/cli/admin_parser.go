@@ -98,10 +98,10 @@ func (p *Parser) parseAdminShowCommand() (*Command, error) {
 	case TokenVersion:
 		return p.parseAdminShowVersionCommand()
 	case TokenCurrent:
-		p.nextToken()
-		if p.curToken.Type != TokenUser {
-			return nil, fmt.Errorf("expected USER after CURRENT")
+		if p.peekToken.Type != TokenUser {
+			return p.parseAdminShowCurrentCommand()
 		}
+		p.nextToken()
 		p.nextToken()
 		if err := p.expectSemicolon(); err != nil {
 			return nil, err
@@ -143,9 +143,6 @@ func (p *Parser) parseAdminShowRoleCommand() (*Command, error) {
 	cmd.Params["role_name"] = roleName
 
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
 	return cmd, nil
 }
 
@@ -1256,7 +1253,7 @@ commandLoop:
 
 func (p *Parser) parseAdminShowCurrentCommand() (*Command, error) {
 	p.nextToken() // consume CURRENT
-	return NewCommand("show_current"), p.finishServerCommand()
+	return NewCommand("show_current"), nil
 }
 
 func (p *Parser) parseAdminShowTasksCommand() (*Command, error) {
