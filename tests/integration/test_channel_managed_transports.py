@@ -103,6 +103,69 @@ def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dic
                 assert value not in secret.ciphertext
 
 
+def test_wecom_connection_switch_replaces_credentials_and_keeps_binding(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    webhook = {"corp_id": "corp-test", "agent_id": "1001", "corp_secret": "app-test", "callback_token": "token-test", "aes_key": "a" * 43}
+    created = create(env, "wecom", webhook, enabled=True)
+    route = f"/chat-channels/{created['id']}"
+    try:
+        binding = created["binding"]["id"]
+        original_generation = created["binding"]["generation"]
+
+        # A callback row written before the selector existed remains usable without migration.
+        with Session(env["engine"]) as legacy:
+            row = legacy.get(ChatChannel, created["id"])
+            assert row is not None
+            fields = dict(row.config["credential"])
+            del fields["connection_type"]
+            row.config = {**row.config, "credential": fields}
+            legacy.commit()
+        runtime_url = f"{env['base']}/api/v1/internal/channel-bindings/{binding}/runtime-config"
+        legacy_runtime = requests.get(runtime_url, headers=runtime_headers(env, binding, original_generation), timeout=10)
+        assert legacy_runtime.status_code == 200 and legacy_runtime.json()["credential"]["fields"] == webhook
+        assert request(env, "GET", route)["data"]["config"]["credential"] == fields
+
+        # An enabled callback cannot become an authenticated socket with the old secrets.
+        socket_config = {"connection_type": "websocket", "bot_id": "bot-test"}
+        bad = request(env, "PATCH", route, body={"config": {"credential": socket_config}})
+        assert bad["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+        assert request(env, "GET", route)["data"]["binding"]["generation"] == original_generation
+        credential = {**socket_config, "secret": "socket-test"}
+        patched = request(env, "PATCH", route, body={"config": {"credential": credential}})
+        assert patched["retcode"] == 0
+        read = request(env, "GET", route)["data"]
+        assert read["config"]["credential"] == socket_config
+        assert read["binding"]["id"] == binding and read["binding"]["generation"] > original_generation
+        assert read["binding"]["enabled"] and "socket-test" not in json.dumps(read)
+        with Session(env["engine"]) as independent:
+            row = independent.get(ChatChannel, created["id"])
+            secret = independent.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == created["id"]))
+            assert row is not None and row.config["credential"] == socket_config
+            assert secret is not None and secret.version == 2
+            encrypted = EncryptedSecret(ciphertext=secret.ciphertext, key_id=secret.key_id, version=secret.version)
+            assert asyncio.run(env["cipher"].decrypt(tenant_id=row.tenant_id, channel_id=row.id, encrypted=encrypted)) == {"secret": "socket-test"}
+
+        private = requests.get(runtime_url, headers=runtime_headers(env, binding, read["binding"]["generation"]), timeout=10)
+        assert private.status_code == 200 and private.json()["credential"]["fields"] == credential
+        stale = requests.get(runtime_url, headers=runtime_headers(env, binding, original_generation), timeout=10)
+        assert stale.status_code == 409 and "socket-test" not in stale.text
+
+        callback = f"{env['base']}/api/v1/chat-channels/callbacks/wecom/{binding}"
+        assert requests.get(callback, timeout=10).status_code == 404
+        assert requests.post(callback, data=b"", timeout=10).status_code == 404
+        other = create(env, "wecom", credential)
+        duplicate = request(env, "PATCH", f"/chat-channels/{other['id']}", body={"binding": {"target_type": "multirag.dialog", "target_id": env["dialogs"]["owner"], "enabled": True}})
+        assert duplicate["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+
+        assert request(env, "POST", route + "/disable")["retcode"] == 0
+        draft = request(env, "PATCH", route, body={"config": {"credential": {"connection_type": "webhook"}}})["data"]
+        assert draft["config"]["credential"] == {"connection_type": "webhook"} and not draft["secret"]["configured"]
+        with Session(env["engine"]) as independent:
+            assert independent.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == created["id"])) is None
+    finally:
+        request(env, "DELETE", route)
+
+
 def test_channel_status_writes_and_active_runtime_are_scoped(channel_http: dict[str, Any]) -> None:
     env = channel_http
     base = "/chat-channels"

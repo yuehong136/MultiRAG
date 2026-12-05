@@ -12,6 +12,7 @@ from api.channel_control.dependencies import get_runtime_control_service
 from api.channel_control.service import ChannelControlError, ChannelControlService, RuntimeBindingSpec
 from api.channel_execution.dependencies import get_channel_execution_redis, require_channel_workload
 from api.channel_execution.models import WorkloadIdentity
+from api.channel_providers import resolve_path
 from api.channel_runtime.callbacks import CallbackAck, CallbackBatch
 
 router = APIRouter()
@@ -24,6 +25,8 @@ async def _binding(service: ChannelControlService, binding_id: str, *, generatio
     except ChannelControlError:
         raise HTTPException(404, "CHANNEL_CALLBACK_UNAVAILABLE") from None
     if runtime.provider not in _PROVIDERS or (generation is not None and runtime.generation != generation):
+        raise HTTPException(404, "CHANNEL_CALLBACK_UNAVAILABLE")
+    if runtime.provider == "wecom" and resolve_path(runtime.public_config, "credential.connection_type") == "websocket":
         raise HTTPException(404, "CHANNEL_CALLBACK_UNAVAILABLE")
     return runtime
 

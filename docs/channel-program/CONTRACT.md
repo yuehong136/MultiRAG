@@ -1,6 +1,6 @@
 # Channel 前后端契约
 
-> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-01 · **变更提交**：见文末变更日志
+> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-05 · **变更提交**：见文末变更日志
 >
 > 本文件是 channel 前后端接口的**唯一真源**。前端仓不得保存第二份契约描述。
 > 契约变更 = 改本文件 + 在本文件末尾的变更日志追加一行
@@ -523,7 +523,7 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
         "placeholder": "cli_xxxxxxxxxxxxxxxx" },
       { "path": "credential.app_secret", "kind": "password",    "label": "App Secret",
         "i18n_key": "channel.fields.app_secret", "required": true, "secret": true },
-      { "path": "domain",                "kind": "select",      "label": "Domain",
+      { "path": "domain", "submit_path": "credential.domain", "kind": "select",      "label": "Domain",
         "required": true, "default": "feishu",
         "options": [ { "value": "feishu", "label": "Feishu (mainland)" },
                      { "value": "lark",   "label": "Lark (international)" } ] },
@@ -546,13 +546,15 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 3. **`secret: true` 的字段留空 = 保持不变**，不是清空。服务端永不回显密钥，所以
    「空」与「未改」在线格上不可区分，只能这么定义。
 4. **前端按 `fields` 顺序渲染**，不排序、不解析 `$ref`、不求值任何 JSON Schema 关键字。
-5. **提交时按 `path` 重组嵌套 config**，所以前端不需要知道任何 provider 的形状。
+5. **提交时按 `submit_path` 或默认的 `path` 重组 config**。飞书读取公开 `domain`，同时接受嵌套的 `credential.domain`。新建默认值为 `feishu`。
 6. **`form.version` 只在破坏性变更时 bump**（CHN-X2 定死）。加字段、加 kind、加 option
    **不 bump**——未知 kind 已经渲染成 disabled、未知键本来就被忽略，加法零协调成本。
    bump 的含义是反过来的那半边：**不认识这个版本的客户端必须拒绝渲染，不许猜**。
    前端 `SUPPORTED_FORM_VERSION` 就是这条的执行者，把这种 manifest 丢进与「缺 form」
    同一条降级路径（横幅 + 禁用新建，列表/启停/删除照常）。所以 bump 一次 = 一次强制的
    跨仓部署顺序，别为了「更规范」而 bump。
+
+7. **条件字段使用 `form.version=2`**。`visible_when` 把控制字段的点号路径映射到字符串，所有条件相等时才展示、校验和提交该字段。未存连接方式的旧企业微信绑定按 `webhook` 渲染。同一模式的空密钥保持原值，切换模式时仅保留新模式的凭证。
 
 服务端有四条一致性测试把 `form` 与 `config_model` 绑在一起
 （`tests/unit/test_channel_provider_spec.py`）：每个 `path` 必须是模型真实接受的字段、
@@ -634,3 +636,4 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 
 | 2026-11-09 | v1（provider/endpoint additive，不 bump） | CHN-P15 注册 Discord、Telegram、LINE、WeCom；管理表单仍为 v1，原私有 DTO 不变。新增 API 统一 callback listener 与派生 workload token 保护的 generation-scoped inbox peek/ack；地址、字段、容量、失败与发布规则见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。多 secret merge-patch 保留未提交的 secret。真实厂商与生产 rollout 尚未验收 | 本次提交 |
 | 2026-12-02 | v1（provider 加法） | CHN-P16 增加 `qqbot` manifest，使用现有 `text`、`password`、`string_list` 控件。App ID 是公开配置，Client Secret 由现有密钥库封存。管理与私有运行时字段沿用现有 v1。操作边界见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
+| 2026-12-05 | v1（WeCom form v2） | CHN-P17 增加企业微信长连接与条件字段，飞书表单支持域名写入别名。WebSocket 重新订阅期间上报 starting，853000 和被替换事件抑制本代次重启。凭证、停机与回调合同见 [managed 文本渠道](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |

@@ -18,6 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field
 ProviderName = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
 
 
+WECOM_WS_CREDENTIAL_REJECTED = "WECOM_WS_CREDENTIAL_REJECTED"
+WECOM_WS_DISPLACED = "WECOM_WS_DISPLACED"
+GENERATION_TERMINAL_ERRORS = frozenset({WECOM_WS_CREDENTIAL_REJECTED, WECOM_WS_DISPLACED})
+WORKER_EXIT_WAIT_FOR_UPDATE = 78
+
+
 class DesiredRuntime(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

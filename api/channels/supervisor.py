@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
-from api.channel_runtime.schemas import DesiredRuntime
+from api.channel_runtime.schemas import WORKER_EXIT_WAIT_FOR_UPDATE, DesiredRuntime
 from api.channel_runtime.tokens import derive_binding_workload_token
 from api.channels.provider import supported_provider_names
 from api.channels.runtime_client import ChannelRuntimeClient, ChannelRuntimeClientError
@@ -119,7 +119,11 @@ class ChannelRuntimeSupervisor:
             if item is None or changed or exited:
                 await self._stop_one(binding_id, terminate=not exited)
                 if exited and item is not None and not changed:
-                    self._record_failure(item)
+                    if running.process.returncode == WORKER_EXIT_WAIT_FOR_UPDATE:
+                        self._failures[binding_id, item.generation] = (1, float("inf"))
+                        LOGGER.warning("channel_supervisor_event=waiting_for_binding_update binding_id_hash=%s generation=%s", _short_hash(binding_id), item.generation)
+                    else:
+                        self._record_failure(item)
 
         now = time.monotonic()
         for binding_id, item in desired.items():

@@ -149,6 +149,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P14 | MR | 对官方 `lark-channel-sdk` 1.2.x 做 transport PoC；完整 OpenAPI 仍保留 `lark-oapi`。身份字段、公开生命周期、Redis 去重、凭据日志和回滚门禁全过才切换，失败则保留现有实现；先 `audit` 后 `strict` | ⬜ | CHN-X8、EIM-F1 | [EIM-C5](../enterprise-identity-mcp/ROADMAP.md)、`api/channels/feishu/` |
 | CHN-P15 | MR | 新增 Discord/Telegram/LINE/WeCom managed 文本 transport，API 统一接收签名回调，tenant/binding/generation 隔离有界 inbox；复用凭据加密、独立 worker、Dialog/Canvas 授权与历史事务 | ✅ 本地实现及验收，未部署 | 既有 P1–P13 / X13 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_channel_managed_transports.py`；真实供应商待验收 |
 | CHN-P16 | MR+WEB | 注册 QQ Bot managed 文本渠道，复用 binding、凭据与 manifest | ✅ | CHN-P15 | `api/channels/qqbot/channel.py`、`api/channel_providers/qqbot.py`、[managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md) |
+| CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -432,6 +433,7 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 | CHN-X25 | ✅ 本机验收 | CHN-X25 | 现有载荷 | ARCH-6 | 无依赖 | 当前及固定消费者版本均以 `status: 0` 创建，PATCH 不发送顶层状态，独立端点启停。直接使用旧顶层写入的调用改用专用启停端点。 |
 | CHN-P15 | ✅ 本机验收 | CHN-P15 | ✅ W 本机验收 | ARCH-6 | 后端先 | manifest/form v1 加法，当前客户端通用渲染；先部署新 API，再重启认识新增 registry 的 supervisor/worker。无生产 rollout |
 | CHN-P16 | ✅ 本机 | CHN-P16 | ✅ 本机 | ARCH-6 | 后端先 | API 发布 v1 manifest 后，重启认识注册项的 supervisor；现有 Web 可渲染，候选 Web 补中英文案。真实 QQ 联调与生产发布待验收。 |
+| CHN-P17 | ✅ 本机 | CHN-P17 | ✅ 本机 | ARCH-6 | 同批 | 更新 Web 与 worker 后再开放长连接配置。旧 Web 会过滤企业微信 v2 manifest。 |
 | CHN-U1 | ✅ | CHN-U2 | ✅ | ARCH-6 | 后端先 | 前端可先落地（无 `error_code` 时回落到今天的通用文案），后端补齐后自动变准 |
 | — | — | CHN-U3 | ✅ | ARCH-6 | 无依赖 | 服务端从今天起就只发 6 个状态，前端删幽灵条目不需要等后端 |
 | — | — | CHN-U6 | ✅ | SEC-4 | 无依赖 | 刻意做成纯前端，见阶段 U 的说明 |
@@ -925,7 +927,7 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 
 | ID | 问题 | 需要谁定 |
 |---|---|---|
-| CHN-Q1 | 第三个 provider 是不是企业微信？它的 `connection_type` 判别式分支会逼出 `visible_when` 与 number 控件，届时 `FormField` 需要扩展 | 产品 |
+| CHN-Q1 | 已解决。企业微信 webhook/WebSocket 使用 CHN-P17 条件字段；应用 ID 沿用现有数字字符串合同。 | CHN-P17 |
 | CHN-Q2 | O9 本地实现与全门禁已完成 `✅`、尚未 rollout；O8 / O10 / O11 的后续相对顺序仍待产品与运维决定 | 产品 + 运维 |
 | CHN-Q3 | Windows 上 supervisor 停子 worker 走 `TerminateProcess`（`asyncio` 在 Windows 对 `terminate()` 的实现），子进程收不到信号，CHN-U16 的合作式清理**一行都不会跑**；Linux/macOS 与 Ctrl+C 不受影响。要不要给 Windows 子进程加 `CREATE_NEW_PROCESS_GROUP` + `CTRL_BREAK_EVENT`？代价是信号发给整个进程组，而 supervisor 自身由 PowerShell 脚本拉起，爆炸半径需要评估；也可以判定「Windows 只是开发机，生产在 docker/Linux」而不做 | 用户 + 运维 |
 
@@ -1042,3 +1044,4 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-11-09 | CHN-P15 补齐四种 managed 文本 transport；LINE/WeCom 回调归 API listener 所有，签名/解密通过后才分配租户/代次隔离的有界 Redis inbox。多 secret PATCH 采用解密合并，启用前检查所有必填 secret。11 文件定向单测 293 passed；8 项真实 HTTP/PostgreSQL/Redis 与 worker admission 压力回归通过，详见本批 C 交接；W `ced34dca` 已通过四 provider 的真实页面/JWT/SQL/AESGCM 创建编辑，LINE 单 secret 轮换保留 access_token；新增 admission 三态确保队满/停机不误确认消息，不生成终态 queue-busy 去重污染。代码与本机验收、部署分别记账，远程 ci-required 与真实供应商未执行 | 本次提交（未 push/部署） | Codex |
 | 2026-12-02 | CHN-U21 实际 SDK Client 在两个线程启动，第二实例启动与第一实例停机后仍各自在正确循环投递，两个线程退出且事件循环关闭。回放旧 SDK 模块变量覆盖行为时用例稳定发现投递串线。绑定目标、租户、generation 继续由当前执行入口校验。本次提交；真实飞书联调待验收。 | Codex |
 | 2026-12-02 | CHN-P16 受控网关验证 QQ 四类收发、Identify/Resume/重连与停机排空。隔离数据库验证七种 manifest、QQ 单独停用、旧代次拒绝与密钥封存。Web 接入和 SQL 独立读回见 ARCH-6。对应本次提交；真实厂商、生产与远程 CI 待验收。 | Codex |
+| 2026-12-05 | CHN-P17 受控 WebSocket 覆盖订阅确认、心跳、重连、事件收发与关闭。独立 worker 与 supervisor 验证临时掉线、同代永久失败和更新后恢复。真实 HTTP、PostgreSQL 和 Redis 回归旧回调，独立解密读回验证模式切换。飞书双实例 SDK 测试覆盖断线可见性与关停。Web 在浏览器完成新建、编辑和刷新。 | 本次提交（本地候选） | Codex |

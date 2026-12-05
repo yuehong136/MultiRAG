@@ -1263,7 +1263,22 @@ async def test_start_fails_closed_when_sdk_never_connects() -> None:
     assert not channel.is_running
 
 
+async def test_ws_loop_logs_only_unexpected_errors_without_exception_payload(caplog: pytest.LogCaptureFixture) -> None:
+    from websockets.exceptions import ConnectionClosedOK
+
+    channel, _ = _channel()
+    loop = asyncio.get_running_loop()
+    channel._handle_loop_exception(loop, {"exception": ConnectionClosedOK(None, None)})
+    channel._stopping.set()
+    channel._handle_loop_exception(loop, {"exception": asyncio.CancelledError()})
+    channel._handle_loop_exception(loop, {"exception": RuntimeError("synthetic-private-detail")})
+    assert caplog.text.count("FEISHU_WS_LOOP_ERROR") == 1
+    assert "synthetic-private-detail" not in caplog.text
+
+
 async def test_real_lark_clients_keep_separate_thread_loops_and_stop_independently(monkeypatch: pytest.MonkeyPatch) -> None:
+    from websockets.exceptions import ConnectionClosedOK
+
     sdk = _LarkOapiSDK()
     ws_module = sdk._ws_module
     monkeypatch.setattr(ws_module, "loop", ws_module.loop)
@@ -1273,11 +1288,15 @@ async def test_real_lark_clients_keep_separate_thread_loops_and_stop_independent
     class _LoopSocket:
         def __init__(self) -> None:
             self.loop = asyncio.get_running_loop()
-            self.frames: asyncio.Queue[bytes] = asyncio.Queue()
+            self.frames: asyncio.Queue[bytes | None] = asyncio.Queue()
             self.closed = False
+            self.disconnected = asyncio.Event()
 
         async def recv(self) -> bytes:
-            return await self.frames.get()
+            frame = await self.frames.get()
+            if frame is None:
+                raise ConnectionClosedOK(None, None)
+            return frame
 
         async def send(self, frame: bytes) -> None:
             assert self.loop is asyncio.get_running_loop()
@@ -1285,8 +1304,9 @@ async def test_real_lark_clients_keep_separate_thread_loops_and_stop_independent
         async def close(self) -> None:
             assert self.loop is asyncio.get_running_loop()
             self.closed = True
+            self.loop.call_soon(running_loop.call_soon_threadsafe, self.disconnected.set)
 
-        def deliver(self, frame: bytes) -> None:
+        def deliver(self, frame: bytes | None) -> None:
             self.loop.call_soon_threadsafe(self.frames.put_nowait, frame)
 
     connections: dict[str, _LoopSocket] = {}
@@ -1323,6 +1343,12 @@ async def test_real_lark_clients_keep_separate_thread_loops_and_stop_independent
             ("cli_second", second_loop, second_thread.ident, b"on-second"),
         }
 
+        assert not first._ws_client._auto_reconnect and not second._ws_client._auto_reconnect
+        connections["cli_first"].deliver(None)
+        await asyncio.wait_for(connections["cli_first"].disconnected.wait(), 2)
+        assert not first.is_running
+        # lark's outer selector is still alive; the worker monitor must see the loss.
+        assert first_thread.is_alive() and second.is_running
         await first.stop()
         assert connections["cli_first"].closed and first_loop.is_closed() and not first_thread.is_alive()
         connections["cli_second"].deliver(b"after-first-stop")
