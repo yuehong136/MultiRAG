@@ -177,7 +177,13 @@ jobs:
             --output "$source_dir/source.tar.gz"
           tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
           rustup target add "$RUST_TARGET"
-          CC="$(cygpath -m "$MINGW_PREFIX/bin/clang.exe")"
+          cc_path="$(command -v clang.exe || command -v clang)"
+          test -x "$cc_path"
+          case "$("$cc_path" -dumpmachine)" in
+            "${RUST_TARGET%%-*}"-*-mingw*|"${RUST_TARGET%%-*}"-*-windows-gnu*) ;;
+            *) echo "Unexpected clang target for $RUST_TARGET" >&2; exit 1 ;;
+          esac
+          CC="$(cygpath -m "$cc_path")"
           AR="$(cygpath -m "$MINGW_PREFIX/bin/llvm-ar.exe")"
           export CC AR
           "$CC" --version
