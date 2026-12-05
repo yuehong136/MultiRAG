@@ -814,6 +814,34 @@ def test_http_typed_membership_preserves_scalar_types_and_scope(search_api: dict
     assert chunk_snapshot() == milvus_before
 
 
+def test_cli_repeats_multi_dataset_retrieval(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from importlib import import_module
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    from api.apps.restful_apis import bot as session
+
+    env = search_api
+    monkeypatch.setattr(session, "build_named_bundle_async", dataset_search_service._bundle)
+    monkeypatch.setattr(session, "_label_question_with_conn", lambda *_: {})
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
+    cli_module = import_module("multirag_client")
+    address = urlsplit(env["base"])
+    http = import_module("http_client").HttpClient(host=address.hostname, port=address.port)
+    http.login_token = "Bearer " + env["jwt"]
+    cli = cli_module.MultiRAGClient(http, "user")
+    keys = ("dataset", "second")
+    names = ["search_" + env[key] for key in keys]
+    expected = {(env[key], env["rows"][key][1]["id"]) for key in keys}
+    batch = cli_module.run_command(cli, {"type": "search_on_datasets", "datasets": names, "question": "availability", "iterations": 3})
+    assert len(batch["response_list"]) == 3
+    for response in batch["response_list"]:
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["code"] == 0 and body["data"]["total"] == 2, body
+        assert {(chunk["dataset_id"], chunk["id"]) for chunk in body["data"]["chunks"]} == expected
+
+
 def test_http_and_sdk_joint_search_keep_only_selected_index_bindings(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """Two owners and three datasets must never query the three cross-pairs."""
     from api.apps.restful_apis import bot as session

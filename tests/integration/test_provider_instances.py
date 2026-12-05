@@ -1750,3 +1750,28 @@ def test_retired_calls_and_aliases_fail_without_writing(http: tuple[Any, ...]) -
     with Session(engine) as db:
         assert db.get(Tenant, owner).tenant_llm_id is None
         assert db.get(TenantModel, row["id"]).model_name == "catalog-chat"
+
+
+def test_named_default_resolves_only_the_selected_active_registration(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    create(client, "first")
+    create(client, "second")
+    url = "/api/v1/models/default"
+    selection = {"model_type": "chat", "model_provider": "OpenAI", "model_instance": "second", "model_name": "catalog-chat"}
+    rows = client.get("/api/v1/models").json()["data"]["items"]
+    ids = {model["instance_name"]: model["id"] for model in rows if model["name"] == "catalog-chat"}
+    assert client.patch(url, json=selection).status_code == 200
+    assert client.patch(url, json={**selection, "model_id": ids["second"]}).status_code == 200
+    for invalid, status in [
+        ({**selection, "model_id": ids["first"]}, 404),
+        ({**selection, "model_type": "embedding"}, 400),
+        ({**selection, "model_name": "catalog@chat"}, 422),
+        ({**selection, "model_instance": "second@OpenAI"}, 422),
+        ({"model_type": "chat", "model_name": "catalog-chat"}, 422),
+    ]:
+        assert client.patch(url, json=invalid).status_code == status
+        with Session(engine) as reader:
+            assert reader.get(Tenant, owner).tenant_llm_id == ids["second"]
+    assert client.patch(url, json={"model_type": "chat"}).status_code == 200
+    with Session(engine) as reader:
+        assert reader.get(Tenant, owner).tenant_llm_id is None

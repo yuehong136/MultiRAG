@@ -300,7 +300,7 @@ async def default_models(db: AsyncSession = Depends(get_async_db), user: Princip
 
 @router.patch("/models/default")
 async def set_default(body: DefaultModelInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
-    return await write(db, lambda: service.set_default(db, user.id, body.model_type, body.model_id))
+    return await write(db, lambda: service.set_default(db, user.id, body.model_type, body.model_id, model_provider=body.model_provider, model_instance=body.model_instance, model_name=body.model_name))
 
 
 @router.get("/models")

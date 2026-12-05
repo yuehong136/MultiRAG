@@ -424,14 +424,20 @@ async def delete_instances(db: AsyncSession, tenant_id: str, provider_name: str,
         await db.delete(instance)
 
 
-async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str) -> None:
+async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
     field = DEFAULT_MODEL_FIELDS[model_type]
-    if model_id:
-        query = model_records().where(TenantModelProvider.tenant_id == tenant_id, TenantModel.id == model_id)
+    if model_id or model_name:
+        query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
+        if model_id:
+            query = query.where(TenantModel.id == model_id)
+        for value, column in ((model_provider, TenantModelProvider.provider_name), (model_instance, TenantModelInstance.instance_name), (model_name, TenantModel.model_name)):
+            if value:
+                query = query.where(column == value)
         row = (await db.execute(query)).one_or_none()
         if row is None:
             raise LookupError("Model not found")
+        model_id = row[0].id
         try:
             model_config(*row, capability=model_type)
         except LookupError as exc:

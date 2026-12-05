@@ -18,9 +18,9 @@ from api.db.services import UserService
 from api.db.services.canvas_service import CanvasTemplateService
 from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.db.services.llm_service import LLMBundle, LLMService
+from api.db.services.llm_service import LLMBundle
 from api.db.services.system_settings_service import SystemSettingsService
-from api.db.services.tenant_llm_service import LLMFactoriesService, TenantLLMService
+from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService
 from api.db.template_utils import normalize_canvas_template_categories
 
@@ -111,20 +111,8 @@ def init_llm_factory(db: Session) -> None:
         db.flush()
     db.commit()
 
-    LLMFactoriesService.filter_delete(db, [(LLMFactories.name == "Local") | (LLMFactories.name == "novita.ai")])
-    LLMService.filter_delete(db, [LLM.fid == "Local"])
-    LLMService.filter_delete(db, [LLM.llm_name == "qwen-vl-max"])
-    LLMService.filter_delete(db, [LLM.fid == "Moonshot", LLM.llm_name == "flag-embedding"])
-    LLMFactoriesService.filter_delete(db, [LLMFactories.name == "QAnything"])
-    LLMService.filter_delete(db, [LLM.fid == "QAnything"])
-    TenantService.filter_update(
-        db,
-        [1 == 1],
-        {
-            "parser_ids": "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag"
-        },
-    )
 
+def update_document_number_in_init(db: Session) -> None:
     doc_count = DocumentService.get_all_kb_doc_count(db)
     for kb_id in KnowledgebaseService.get_all_ids(db):
         KnowledgebaseService.update_document_number_in_init(db, kb_id=kb_id, doc_num=doc_count.get(kb_id, 0))
@@ -244,6 +232,7 @@ def _init_web_data_with_db(db: Session) -> None:
         init_table(db)
 
         init_llm_factory(db)
+        update_document_number_in_init(db)
 
         # 获取所有用户（只查询一次）
         all_users = UserService.get_all(db)
