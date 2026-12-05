@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -629,4 +630,61 @@ func (h *DocumentHandler) MetadataSummaryByDataset(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, gin.H{"summary": summary}, "success")
+}
+
+func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		jsonError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
+	documentID := strings.TrimSpace(c.Param("document_id"))
+	if documentID == "" {
+		jsonError(c, common.CodeArgumentError, "document_id is required")
+		return
+	}
+
+	raw, err := objectRequest(c)
+	if err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	present := make(map[string]bool, len(raw))
+	for key := range raw {
+		// encoding/json otherwise also binds case-insensitive field aliases.
+		if key != strings.ToLower(key) {
+			delete(raw, key)
+			continue
+		}
+		present[key] = true
+	}
+	body, err := json.Marshal(raw)
+	if err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	var req service.UpdateDatasetDocumentRequest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	data, code, err := h.documentService.UpdateDatasetDocument(c.Request.Context(), user.ID, datasetID, documentID, &req, present)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": common.CodeSuccess,
+		"data": data,
+	})
 }
