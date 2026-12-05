@@ -144,3 +144,15 @@ async def test_list_datasets_retains_first_total_across_later_pages(tail: dict) 
     connector, _ = _make_connector([FakeResponse({"code": 0, "data": rows, "total_datasets": 106}), FakeResponse(tail)], page_size=100)
     with pytest.raises(ToolError, match=r"stopped before|changed between"):
         await connector.list_datasets_structured("key")
+
+
+async def test_single_page_clamps_size_and_preserves_filters_and_order() -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("b")], "total_datasets": 132})], page_size=100)
+    assert [d["id"] for d in await connector.list_datasets_structured("key", page=2, page_size=1000, id="b", name="ds-b", orderby="name", desc=False)] == ["b"]
+    assert calls == [{"path": "/datasets", "params": {"page": 2, "page_size": 100, "id": "b", "name": "ds-b", "orderby": "name", "desc": False}}]
+
+
+async def test_full_discovery_rejects_short_repeated_page_without_total() -> None:
+    connector, _ = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")]}), FakeResponse({"code": 0, "data": [_dataset("a")]})])
+    with pytest.raises(ToolError, match="progress"):
+        await connector.list_datasets_structured("key")
