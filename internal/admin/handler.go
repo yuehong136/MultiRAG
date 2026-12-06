@@ -703,9 +703,9 @@ func (h *Handler) ShowModel(c *gin.Context) {
 	})
 }
 
-// GetVariables handle get variables
+// ListVariables handle get variables
 // Python logic: if request body is empty, list all variables; otherwise get single variable by var_name from body
-func (h *Handler) GetVariables(c *gin.Context) {
+func (h *Handler) ListVariables(c *gin.Context) {
 	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 {
 		errorResponse(c, "Use the var_name query parameter", 400)
 		return
@@ -720,7 +720,7 @@ func (h *Handler) GetVariables(c *gin.Context) {
 		}
 		variables, err = h.service.GetVariable(varName)
 	} else {
-		variables, err = h.service.GetAllVariables()
+		variables, err = h.service.ListAllVariables()
 	}
 	if err != nil {
 		if adminErr, ok := err.(*AdminException); ok {
@@ -771,10 +771,10 @@ func (h *Handler) SetVariable(c *gin.Context) {
 	successNoData(c, "Set variable successfully")
 }
 
-// GetConfigs handle get configs
+// ListConfigs handle get configs
 // Python logic: return all service configurations
-func (h *Handler) GetConfigs(c *gin.Context) {
-	configs, err := h.service.GetAllConfigs()
+func (h *Handler) ListConfigs(c *gin.Context) {
+	configs, err := h.service.ListAllConfigs()
 	if err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {
@@ -788,10 +788,10 @@ func (h *Handler) GetConfigs(c *gin.Context) {
 	success(c, configs, "")
 }
 
-// GetEnvironments handle get environments
+// ListEnvironments handle get environments
 // Python logic: return important environment variables
-func (h *Handler) GetEnvironments(c *gin.Context) {
-	environments, err := h.service.GetAllEnvironments()
+func (h *Handler) ListEnvironments(c *gin.Context) {
+	environments, err := h.service.ListEnvironments()
 	if err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {

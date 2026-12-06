@@ -153,7 +153,7 @@ const (
 	TokenAudio
 	TokenLicense
 	TokenFingerprint
-	TokenMessageQueue
+	TokenMQ
 	TokenPending
 	TokenPublish
 	TokenPull

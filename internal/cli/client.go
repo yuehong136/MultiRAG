@@ -123,7 +123,7 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "drop_token":
 		return c.DropToken(cmd)
 	case "list_available_providers":
-		return c.ListAvailableProviders(cmd)
+		return c.CommonAvailableProvidersCommand(cmd)
 	case "show_provider":
 		return c.CommonShowProviderCommand(cmd)
 	case "list_all_models":

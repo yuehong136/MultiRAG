@@ -155,7 +155,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	if err != nil || len(result.(*cli.CommonResponse).Data) != 3 {
 		t.Fatal("prefix query failed", err)
 	}
-	cmd := cli.NewCommand("show_variable")
+	cmd := cli.NewCommand("admin_show_variable")
 	cmd.Params["var_name"] = "literal_%"
 	result, err = client.ExecuteCommand(cmd)
 	if err != nil || len(result.(*cli.CommonResponse).Data) != 1 {

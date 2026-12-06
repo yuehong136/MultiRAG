@@ -23,7 +23,7 @@ func newTestCLIWithClient(t *testing.T, client *MultiRAGClient) *CLI {
 func TestAdminStatisticsGrammar(t *testing.T) {
 	for text, kind := range map[string]string{
 		"SHOW ROLE 'staff'":                                "admin_show_role",
-		"SHOW USER 'a@b.invalid';":                         "admin_show_user_info_command",
+		"SHOW USER 'a@b.invalid';":                         "admin_show_user",
 		"SHOW USER 'a@b.invalid' DATASET 'kb' TREE;":       "admin_show_user_dataset_command",
 		"SHOW USER 'a@b.invalid' PERMISSION;":              "admin_show_user_permission_command",
 		"SHOW USERS ACTIVITY DAYS 4 WINDOW 2;":             "admin_show_users_activity_command",
@@ -41,7 +41,7 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 	}
 	for _, text := range []string{"SHOW CURRENT", "SHOW CURRENT;"} {
 		cmd, err := NewParser(text).Parse(true)
-		if err != nil || cmd.Type != "show_current" {
+		if err != nil || cmd.Type != "admin_show_current" {
 			t.Fatal(text, cmd, err)
 		}
 	}
@@ -55,7 +55,7 @@ func TestAdminStatisticsGrammar(t *testing.T) {
 func TestAdminTaskSummaryGrammar(t *testing.T) {
 	for _, q := range []string{"SHOW TASKS SUMMARY", "show tasks summary;"} {
 		cmd, err := NewParser(q).Parse(true)
-		if err != nil || cmd.Type != "admin_show_tasks_summary_command" {
+		if err != nil || cmd.Type != "admin_show_tasks_summary" {
 			t.Fatal(q, cmd, err)
 		}
 		if _, err = NewParser(q).Parse(false); err == nil {

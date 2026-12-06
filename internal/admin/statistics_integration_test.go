@@ -166,7 +166,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	f.request(t, "GET", "/users", "{", token, 400)
 	for _, command := range []string{
 		"SHOW USER 'member@example.invalid' ACTIVITY DAYS 2", "SHOW USER 'member@example.invalid' DATASET 'kb' TREE", "SHOW USER 'member@example.invalid' SUMMARY", "SHOW USER 'member@example.invalid' STORAGE", "SHOW USER 'member@example.invalid' INDEX", "SHOW USER 'member@example.invalid' QUOTA", "SHOW USER 'member@example.invalid' PERMISSION",
-		"ALTER USER 'member@example.invalid' SET ROLE staff;", "SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
+		"SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
 	} {
 		_, err = f.command(t, command)
 		if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
@@ -178,6 +178,9 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 		if err == nil || !(strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "enterprise edition")) {
 			t.Fatalf("%s: %v", command, err)
 		}
+	}
+	if _, err := cli.NewParser("ALTER USER 'member@example.invalid' SET ROLE staff;").Parse(true); err == nil {
+		t.Fatal("retired role assignment accepted")
 	}
 	f.request(t, "GET", "/roles/staff/permission", "", token, 501)
 	for _, route := range []struct{ path, body string }{{"reports", "{}"}, {"storage", ""}, {"index", ""}, {"documents", ""}, {"quota", "{}"}} {

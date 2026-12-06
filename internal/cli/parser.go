@@ -133,9 +133,9 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenCreate:
 		return p.parseAdminCreateCommand()
 	case TokenDrop:
-		return p.parseAdminDropCommand()
+		return p.parseAdminDropCommands()
 	case TokenAlter:
-		return p.parseAdminAlterCommand()
+		return p.parseAdminAlterCommands()
 	case TokenStop:
 		return p.parseAdminStopIngestionTasks()
 	case TokenRemove:
@@ -143,9 +143,9 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenPurge:
 		return p.parseAdminPurgeCommand()
 	case TokenGrant:
-		return p.parseGrantCommand()
+		return p.parseAdminGrantCommand()
 	case TokenRevoke:
-		return p.parseRevokeCommand()
+		return p.parseAdminRevokeCommand()
 	case TokenSet:
 		return p.parseAdminSetCommand()
 	case TokenGenerate:
@@ -159,8 +159,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenRestart:
 		return p.parseRestartCommand()
 	case TokenCheck:
-		return p.parseAdminCheckCommand()
-	case TokenMessageQueue:
+		return p.parseAdminCheck()
+	case TokenMQ:
 		return p.parseMessageQueueCommand()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)

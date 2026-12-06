@@ -206,7 +206,7 @@ func readPasswordFallback() (string, error) {
 
 // ==================== Model provider pool ====================
 
-func (c *MultiRAGClient) ListAvailableProviders(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonAvailableProvidersCommand(cmd *Command) (ResponseIf, error) {
 	endPoint := "/providers?available=true"
 	if c.ServerType == "admin" {
 		endPoint = "/admin/providers?available=true"
@@ -448,6 +448,12 @@ func (c *MultiRAGClient) ListAllModels(cmd *Command) (ResponseIf, error) {
 	if c.ServerType == "admin" {
 		payload := map[string]interface{}{}
 		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
+		if err != nil {
+			return nil, err
+		}
+		if err = checkResponse("catalog", resp, true); err != nil {
+			return nil, err
+		}
 		result, err := decodeAdminRows(cmd, resp, err)
 		if err != nil {
 			return nil, err
@@ -488,6 +494,12 @@ func (c *MultiRAGClient) CommonShowModel(cmd *Command) (ResponseIf, error) {
 		}
 		payload := map[string]interface{}{"model_name": name}
 		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
+		if err != nil {
+			return nil, err
+		}
+		if err = checkResponse("catalog", resp, true); err != nil {
+			return nil, err
+		}
 		result, err := decodeAdminObject(cmd, resp, err)
 		if err != nil {
 			return nil, err
