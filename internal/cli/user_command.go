@@ -1620,10 +1620,8 @@ func (c *CLI) OpenaiChat(cmd *Command) (ResponseIf, error) {
 	return c.oneshotOpenaiChat(url, body)
 }
 
-// allowedExtraBodyKeys enumerates every top-level key the server
-// accepts under `extra_body`. Anything else is rejected at CLI
-// build time so the user gets a clear error before the request
-// goes over the wire.
+// allowedExtraBodyKeys enumerates the fields exposed by the CLI for this server.
+// Unknown fields are rejected before the request goes over the wire.
 var allowedExtraBodyKeys = map[string]struct{}{
 	"reference":          {},
 	"reference_metadata": {},
@@ -1649,6 +1647,11 @@ func validateExtraBody(eb map[string]interface{}) error {
 		}
 	}
 
+	if ref, ok := eb["reference"]; ok {
+		if _, ok := ref.(bool); !ok {
+			return fmt.Errorf("OPENAI_CHAT extra_body.reference must be a boolean")
+		}
+	}
 	// reference_metadata: { include?: bool, fields?: string[] }
 	if v, present := eb["reference_metadata"]; present {
 		rm, ok := v.(map[string]interface{})

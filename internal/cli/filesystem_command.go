@@ -35,7 +35,9 @@ func (c *CLI) ExecuteFilesystemCommand(cmd *Command) (ResponseIf, error) {
 	}
 	rawInput, _ := cmd.Params["command"].(string)
 	args := parseFilesystemArgs(rawInput)
-	if c.args != nil && rawInput == c.args.Command && len(c.args.CommandArgs) > 0 {
+	if parsed, ok := cmd.Params["search_args"].([]string); ok {
+		args = parsed
+	} else if c.args != nil && rawInput == c.args.Command && len(c.args.CommandArgs) > 0 {
 		args = c.args.CommandArgs
 	}
 
