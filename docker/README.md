@@ -294,7 +294,7 @@ ${MULTIRAG_MODEL_DIR}/
 建议在独立准备机器上运行：
 
 ```bash
-HF_ENDPOINT=https://hf-mirror.com uv run --script download_deps.py \
+HF_ENDPOINT=https://hf-mirror.com uv run --script ragflow_deps/download_deps.py \
   --runtime-models-only --runtime-model-dir /data/multirag/models
 ```
 

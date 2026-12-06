@@ -8,7 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 MULTIRAG_IMAGE="${1:-${MULTIRAG_IMAGE:-datav/multirag:latest}}"
-MULTIRAG_DEPS_IMAGE="${MULTIRAG_DEPS_IMAGE:-multirag_deps:uv0.13.10-tika3.3.0-build-only}"
+MULTIRAG_DEPS_IMAGE="${MULTIRAG_DEPS_IMAGE:-multirag_deps:uv0.13.10-tika3.3.0-stagehand3.7.2}"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
 NEED_MIRROR="${NEED_MIRROR:-1}"
 REDIS_BUILD_JOBS="${REDIS_BUILD_JOBS:-2}"
@@ -44,15 +44,15 @@ if [[ "${NEED_MIRROR}" == "1" ]]; then
 fi
 
 echo "[1/4] Downloading build-only resources"
-uv run --script download_deps.py "${download_args[@]}"
+uv run --script ragflow_deps/download_deps.py "${download_args[@]}"
 
 echo "[2/4] Building ${MULTIRAG_DEPS_IMAGE}"
 docker build \
   --platform "${DOCKER_PLATFORM}" \
   --build-arg UV_VERSION=0.13.10 \
-  -f Dockerfile.deps \
+  -f ragflow_deps/Dockerfile \
   -t "${MULTIRAG_DEPS_IMAGE}" \
-  .
+  ragflow_deps
 
 echo "[3/4] Building ${MULTIRAG_IMAGE}"
 docker build \

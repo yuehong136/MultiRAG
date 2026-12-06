@@ -1,6 +1,10 @@
 **
 # Keep this file on LF line endings for Docker and WSL build validation.
-!Dockerfile.deps
+!Dockerfile
+!chrome-linux-arm64.zip
+!chromedriver-linux-arm64.zip
+!stagehand-server-v3-linux-x64
+!stagehand-server-v3-linux-arm64
 !chrome-linux64-121-0-6167-85
 !chromedriver-linux64-121-0-6167-85
 !cl100k_base.tiktoken
