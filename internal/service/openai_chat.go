@@ -20,18 +20,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"multirag/internal/dao"
-	"multirag/internal/entity"
-	"multirag/internal/entity/models"
-	"multirag/internal/tokenizer"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"multirag/internal/common"
-
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/tokenizer"
 )
 
 type OpenAIChatRequest struct {
@@ -69,7 +70,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	}
 	dialog, err := readCompletionDialog(ctx, userID, chatID)
 	if err != nil {
-		s.writeDataError(c, err.Error())
+		s.writeDataError(c, "Chat is unavailable or access was denied.")
 		return
 	}
 	modelName := dialog.LLMID
@@ -102,21 +103,12 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	config := extractGenerationConfig(req)
 	extra, _ := req.ExtraBody.(map[string]interface{})
 	reference, _ := extra["reference"].(bool)
-	includeMetadata := false
-	var fields []string
-	if v := extra["reference_metadata"]; v != nil {
-		rm, ok := v.(map[string]interface{})
-		if !ok {
-			s.writeArgError(c, "reference_metadata must be an object.")
-			return
-		}
-		includeMetadata, _ = rm["include"].(bool)
-		if arr, ok := rm["fields"].([]interface{}); ok {
-			fields = []string{}
-			for _, f := range arr {
-				fields = append(fields, f.(string))
-			}
-		}
+	if _, _, err := completionReferenceMetadata(dialog.PromptConfig, extra); err != nil {
+		s.writeArgError(c, err.Error())
+		return
+	}
+	if v, ok := extra["reference_metadata"]; ok {
+		config["reference_metadata"] = v
 	}
 	if v, ok := extra["knowledge"]; ok {
 		if _, ok := v.(string); !ok {
@@ -129,7 +121,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		config["metadata_condition"] = v
 	}
 	config["quote"] = reference
-	id := "chatcmpl-" + chatID
+	id := "chatcmpl-" + uuid.NewString()
 	streaming := req.Stream != nil && *req.Stream
 	var visible, thinking string
 	var sender func(AnswerFrame) error
@@ -160,10 +152,20 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	var chunks []map[string]interface{}
 	if err == nil && reference {
 		chunks, _ = frame.Reference["chunks"].([]map[string]interface{})
-		if includeMetadata {
+		include, fields, _ := completionReferenceMetadata(dialog.PromptConfig, extra)
+		if include && len(chunks) > 0 && chunks[0]["id"] == nil {
 			chunks, err = s.metadata.EnrichChunksWithDocMetadata(ctx, chunks, userID, fields)
-		} else {
-			for _, chunk := range chunks {
+		}
+		for _, chunk := range chunks {
+			if doc, ok := chunk["doc_id"]; ok {
+				chunk["document_id"] = doc
+				chunk["document_name"] = chunk["docnm_kwd"]
+				chunk["dataset_id"] = chunk["kb_id"]
+				delete(chunk, "doc_id")
+				delete(chunk, "docnm_kwd")
+				delete(chunk, "kb_id")
+			}
+			if !include {
 				delete(chunk, "document_metadata")
 			}
 		}
@@ -177,20 +179,21 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		}
 		if !c.Writer.Written() {
 			c.Header("Content-Type", "application/json; charset=utf-8")
-			s.writeDataError(c, err.Error())
+			s.writeDataError(c, "Chat completion failed.")
 		} else {
-			if streamChatCompletionSSE(c, id, modelName, gin.H{"content": "**ERROR**: " + err.Error()}, nil, nil) == nil {
+			if streamChatCompletionSSE(c, id, modelName, gin.H{"content": "**ERROR**: Chat completion failed."}, nil, nil) == nil {
 				_, _ = c.Writer.Write([]byte("data: [DONE]\n\n"))
 				c.Writer.Flush()
 			}
 		}
 		return
 	}
-	promptTokens, completionTokens := 0, 0
+	promptTokens := tokenizer.NumTokensFromString(completionQuestion(messages[len(messages)-1]["content"]))
+	contextUsed := 0
 	for _, m := range messages {
-		promptTokens += tokenizer.NumTokensFromString(completionQuestion(m["content"]))
+		contextUsed += tokenizer.NumTokensFromString(completionQuestion(m["content"]))
 	}
-	completionTokens = tokenizer.NumTokensFromString(frame.Answer)
+	completionTokens := tokenizer.NumTokensFromString(frame.Answer)
 
 	usage := gin.H{"prompt_tokens": promptTokens, "completion_tokens": completionTokens, "total_tokens": promptTokens + completionTokens}
 	if streaming {
@@ -208,6 +211,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		}
 		return
 	}
+	usage["completion_tokens_details"] = gin.H{"reasoning_tokens": contextUsed, "accepted_prediction_tokens": completionTokens, "rejected_prediction_tokens": 0}
 	msg := gin.H{"role": "assistant", "content": frame.Answer}
 	if reference {
 		msg["reference"] = chunks
@@ -247,7 +251,6 @@ func (s *OpenAIChatService) filterMessages(messages []map[string]interface{}) []
 	return out
 }
 
-// cleanCitationMarkers strips "##N$$" markers from the answer.
 func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	cfg := make(map[string]interface{})
 	if req.Temperature != nil {
@@ -268,7 +271,6 @@ func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	return cfg
 }
 
-// normalizeMessageContent coerces content to string (drops non-text parts).
 func (s *OpenAIChatService) writeArgError(c *gin.Context, msg string) {
 	c.JSON(http.StatusOK, gin.H{
 		"code":    common.CodeArgumentError,
@@ -292,7 +294,7 @@ func readCompletionDialog(ctx context.Context, actor, id string) (*entity.Chat, 
 	}
 	var dialog entity.Chat
 	err := dao.DB.WithContext(ctx).Model(&entity.Chat{}).Where("id = ? AND status = ?", id, "1").
-		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants AS m JOIN t_ai_users AS u ON u.id = m.user_id JOIN t_ai_tenants AS t ON t.id = m.tenant_id WHERE m.tenant_id = t_ai_dialogs.tenant_id AND m.user_id = ? AND m.status = ? AND u.status = ? AND t.status = ? AND m.role IN ('owner','admin','normal'))", actor, "1", "1", "1").First(&dialog).Error
+		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants AS m JOIN t_ai_users AS u ON u.id = m.user_id JOIN t_ai_tenants AS t ON t.id = m.tenant_id WHERE m.tenant_id = t_ai_dialogs.tenant_id AND m.user_id = ? AND m.status = ? AND u.status = ? AND t.status = ? AND EXISTS (SELECT 1 FROM t_ai_users owner_user WHERE owner_user.id=t.id AND owner_user.status='1') AND m.role IN ('owner','admin','normal'))", actor, "1", "1", "1").First(&dialog).Error
 	if err != nil {
 		return nil, chatSessionReadError(err)
 	}
@@ -300,4 +302,41 @@ func readCompletionDialog(ctx context.Context, actor, id string) (*entity.Chat, 
 		return nil, err
 	}
 	return &dialog, nil
+}
+
+func completionReferenceMetadata(prompt, request map[string]interface{}) (bool, []string, error) {
+	resolved := map[string]interface{}{}
+	for _, config := range []map[string]interface{}{prompt, request} {
+		value := config["reference_metadata"]
+		if value == nil {
+			continue
+		}
+		m, ok := value.(map[string]interface{})
+		if !ok {
+			return false, nil, fmt.Errorf("reference_metadata must be an object")
+		}
+		for k, v := range m {
+			resolved[k] = v
+		}
+	}
+	include, _ := resolved["include"].(bool)
+	if resolved["fields"] == nil {
+		return include, nil, nil
+	}
+	switch fields := resolved["fields"].(type) {
+	case []string:
+		return include, fields, nil
+	case []interface{}:
+		result := []string{}
+		for _, value := range fields {
+			field, ok := value.(string)
+			if !ok {
+				return false, nil, fmt.Errorf("reference_metadata.fields must contain strings")
+			}
+			result = append(result, field)
+		}
+		return include, result, nil
+	default:
+		return false, nil, fmt.Errorf("reference_metadata.fields must be an array")
+	}
 }

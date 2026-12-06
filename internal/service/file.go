@@ -24,7 +24,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"multirag/internal/ingestion/parser"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +36,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/parser"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 )
@@ -1102,7 +1102,7 @@ func (s *FileService) GetFileContents(ctx context.Context, actor string, files [
 		if err != nil {
 			return nil, nil, err
 		}
-		if f.Location == nil || *f.Location == "" {
+		if (f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal) && (f.Location == nil || *f.Location == "") {
 			return nil, nil, fmt.Errorf("attachment has no storage location")
 		}
 		checked = append(checked, f)
@@ -1112,7 +1112,20 @@ func (s *FileService) GetFileContents(ctx context.Context, actor string, files [
 		return nil, nil, fmt.Errorf("attachment storage unavailable")
 	}
 	for _, f := range checked {
-		data, err := reader.GetContext(ctx, f.ParentID, *f.Location, f.TenantID)
+		var address StorageAddress
+		if f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal {
+			address = StorageAddress{Bucket: f.ParentID, Name: *f.Location}
+		} else {
+			linked, err := s.GetStorageAddress(f.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, linked.Bucket, actor); err != nil {
+				return nil, nil, ErrDatasetAccessDenied
+			}
+			address = *linked
+		}
+		data, err := reader.GetContext(ctx, address.Bucket, address.Name, f.TenantID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1141,7 +1154,7 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
 		return string(data), nil
 	}
-	fp, err := parser.GetParser(kind, map[string]string{"lib_type": "office_oxide"})
+	fp, err := parser.GetParser(kind, map[string]string{"lib_type": parser.OfficeOxide})
 	if err != nil {
 		return "", err
 	}

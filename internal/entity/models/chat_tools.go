@@ -70,7 +70,12 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		tcChoice := "auto"
 		cfg.ToolChoice = &tcChoice
 
-		resp, err := cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+		var resp *ChatResponse
+		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
+			var callErr error
+			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+			return callErr
+		})
 		if err != nil {
 			return "", totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
@@ -90,7 +95,10 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			return answer, totalTokens, nil
 		}
 
-		history = appendToolResults(history, resp.ToolCalls, cm.ToolConfig.ToolCallSession)
+		history, err = invokeTools(ctx, history, resp.ToolCalls, toolsList, cm.ToolConfig.ToolCallSession)
+		if err != nil {
+			return "", totalTokens, err
+		}
 	}
 
 	// Exceeded max rounds
@@ -101,7 +109,12 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	cfg := *chatCfg
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
-	resp, err := cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+	var resp *ChatResponse
+	err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
+		var callErr error
+		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+		return callErr
+	})
 	if err != nil {
 		return "", totalTokens, fmt.Errorf("final call: %w", err)
 	}
@@ -159,38 +172,48 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		var answer string
 		var pendingThinkClose bool
 
-		err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta *string, reason *string) error {
-			if reason != nil && *reason != "" {
-				if !reasoningStarted {
-					reasoningStarted = true
-					thinkOpen := "<think>"
-					if e := sender(&thinkOpen, nil); e != nil {
+		outputStarted := false
+		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, &outputStarted, func() error {
+			tcs = nil
+			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta *string, reason *string) error {
+				if reason != nil && *reason != "" || delta != nil && *delta != "" && *delta != "[DONE]" {
+					outputStarted = true
+				}
+				if reason != nil && *reason != "" {
+					if !reasoningStarted {
+						reasoningStarted = true
+						thinkOpen := "<think>"
+						if e := sender(&thinkOpen, nil); e != nil {
+							return e
+						}
+					}
+					pendingThinkClose = true
+					return sender(reason, nil)
+				}
+				// Reasoning ended, close the think block if open
+				if pendingThinkClose {
+					pendingThinkClose = false
+					thinkClose := "</think>"
+					if e := sender(&thinkClose, nil); e != nil {
 						return e
 					}
 				}
-				pendingThinkClose = true
-				return sender(reason, nil)
-			}
-			// Reasoning ended, close the think block if open
-			if pendingThinkClose {
-				pendingThinkClose = false
-				thinkClose := "</think>"
-				if e := sender(&thinkClose, nil); e != nil {
-					return e
+				if delta != nil && *delta != "" {
+					if *delta == "[DONE]" {
+						return nil
+					}
+					totalTokens += tokenizer.NumTokensFromString(*delta)
+					answer += *delta
+					if e := sender(delta, nil); e != nil {
+						return e
+					}
 				}
-			}
-			if delta != nil && *delta != "" {
-				if *delta == "[DONE]" {
-					return nil
-				}
-				totalTokens += tokenizer.NumTokensFromString(*delta)
-				answer += *delta
-				if e := sender(delta, nil); e != nil {
-					return e
-				}
-			}
-			return nil
+				return nil
+			})
 		})
+		if err != nil {
+			return totalTokens, fmt.Errorf("round %d: %w", round, err)
+		}
 		// Close any unclosed think block after stream completes
 		if pendingThinkClose {
 			pendingThinkClose = false
@@ -199,10 +222,6 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 				return totalTokens, e
 			}
 		}
-		if err != nil {
-			return totalTokens, fmt.Errorf("round %d: %w", round, err)
-		}
-
 		var toolCalls []map[string]interface{}
 		if cfg.ToolCallsResult != nil {
 			toolCalls = *cfg.ToolCallsResult
@@ -215,7 +234,10 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 			return totalTokens, fmt.Errorf("round %d: no content and no tool_calls", round)
 		}
 
-		history = appendToolResults(history, toolCalls, cm.ToolConfig.ToolCallSession)
+		history, err = invokeTools(ctx, history, toolCalls, toolsList, cm.ToolConfig.ToolCallSession)
+		if err != nil {
+			return totalTokens, err
+		}
 	}
 
 	// Exceeded max rounds
@@ -225,87 +247,90 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	})
 	cfg := *chatCfg
 	cfg.Stream = boolPtr(true)
+	cfg.Tools = nil
+	cfg.ToolChoice = nil
+	cfg.ToolCallsResult = nil
 	return totalTokens, cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, sender)
 }
 
-// appendToolResults executes tool calls concurrently, appends the assistant
-// message with tool_calls and individual tool result messages to history.
-func appendToolResults(history []Message, toolCalls []map[string]interface{}, session ToolCallSession) []Message {
+// invokeTools validates the complete batch before any invocation and keeps
+// results in request order even when the session finishes them out of order.
+func invokeTools(ctx context.Context, history []Message, calls []map[string]interface{}, tools any, session ToolCallSession) ([]Message, error) {
 	if session == nil {
-		history = append(history, Message{
-			Role:      "assistant",
-			Content:   nil,
-			ToolCalls: toolCalls,
-		})
-		for _, tc := range toolCalls {
-			tcID, _ := tc["id"].(string)
-			history = append(history, Message{
-				Role:       "tool",
-				Content:    "Error: no tool session configured",
-				ToolCallID: tcID,
-			})
+		return nil, fmt.Errorf("tool session is required")
+	}
+	definitions, _ := tools.([]interface{})
+	allowed := map[string]bool{}
+	for _, definition := range definitions {
+		d, _ := definition.(map[string]interface{})
+		f, _ := d["function"].(map[string]interface{})
+		n, _ := f["name"].(string)
+		if n != "" {
+			allowed[n] = true
 		}
-		return history
 	}
-	var mu sync.Mutex
+	type invocation struct {
+		id, name string
+		args     map[string]interface{}
+	}
+	batch := make([]invocation, len(calls))
+	seen := map[string]bool{}
+	for i, call := range calls {
+		id, _ := call["id"].(string)
+		f, _ := call["function"].(map[string]interface{})
+		name, _ := f["name"].(string)
+		raw, _ := f["arguments"].(string)
+		var args map[string]interface{}
+		if id == "" || seen[id] || !allowed[name] || json.Unmarshal([]byte(raw), &args) != nil || args == nil {
+			return nil, fmt.Errorf("invalid or unbound tool call at index %d", i)
+		}
+		seen[id] = true
+		batch[i] = invocation{id, name, args}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results := make([]Message, len(batch))
 	var wg sync.WaitGroup
-	type toolResult struct {
-		index   int
-		tcID    string
-		content string
-	}
-	results := make([]toolResult, len(toolCalls))
-
-	for i, tc := range toolCalls {
+	for i, call := range batch {
 		wg.Add(1)
-		go func(idx int, tcMap map[string]interface{}) {
+		go func() {
 			defer wg.Done()
-			var result toolResult
-			result.index = idx
-			fn, ok := tcMap["function"].(map[string]interface{})
-			if !ok {
-				mu.Lock()
-				results[idx] = result
-				mu.Unlock()
+			if ctx.Err() != nil {
 				return
 			}
-			name, _ := fn["name"].(string)
-			argsStr, _ := fn["arguments"].(string)
-			result.tcID, _ = tcMap["id"].(string)
-
-			var args map[string]interface{}
-			if err := json.Unmarshal([]byte(argsStr), &args); err != nil {
-				args = map[string]interface{}{"raw_arguments": argsStr}
-			}
-
-			res, err := session.ToolCall(name, args)
+			value, err := session.ToolCall(call.name, call.args)
 			if err != nil {
-				result.content = fmt.Sprintf("Error: %s", err.Error())
-			} else {
-				result.content = res
+				value = "Error: " + err.Error()
 			}
-			mu.Lock()
-			results[idx] = result
-			mu.Unlock()
-		}(i, tc)
+			results[i] = Message{Role: "tool", ToolCallID: call.id, Content: value}
+		}()
 	}
 	wg.Wait()
-
-	history = append(history, Message{
-		Role:      "assistant",
-		Content:   nil,
-		ToolCalls: toolCalls,
-	})
-
-	for _, r := range results {
-		history = append(history, Message{
-			Role:       "tool",
-			Content:    r.content,
-			ToolCallID: r.tcID,
-		})
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	history = append(history, Message{Role: "assistant", ToolCalls: calls})
+	return append(history, results...), nil
+}
 
-	return history
+// Repeat only the failing model round. Previously executed tools and emitted
+// output are never replayed.
+func retryToolModel(ctx context.Context, maxAttempts int, sendStarted *bool, call func() error) error {
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxRetries
+	}
+	var err error
+	for range maxAttempts {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		err = call()
+		if err == nil || sendStarted != nil && *sendStarted {
+			return err
+		}
+	}
+	return err
 }
 
 func boolPtr(b bool) *bool {

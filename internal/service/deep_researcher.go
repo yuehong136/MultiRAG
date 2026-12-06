@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,16 +29,14 @@ import (
 	"sync"
 	"time"
 
-	"multirag/internal/common"
-
-	modelModule "multirag/internal/entity/models"
-
-	"multirag/internal/service/nlp"
-	"multirag/internal/tokenizer"
-
 	"github.com/google/uuid"
 	"github.com/kaptinlin/jsonrepair"
 	"go.uber.org/zap"
+
+	"multirag/internal/common"
+	modelModule "multirag/internal/entity/models"
+	"multirag/internal/service/nlp"
+	"multirag/internal/tokenizer"
 )
 
 // Prompt templates
@@ -244,10 +243,7 @@ func (dr *DeepResearcher) research(
 
 	suff, err := dr.sufficiencyCheck(ctx, question, retContent)
 	if err != nil {
-		common.Warn("DeepResearcher: sufficiency check failed",
-			zap.Error(err), zap.Int("depth", depth))
-		// On error, treat as insufficient
-		suff = &sufficiencyResult{IsSufficient: false}
+		return "", err
 	}
 
 	if suff.IsSufficient {
@@ -261,9 +257,7 @@ func (dr *DeepResearcher) research(
 	missingStr := strings.Join(suff.MissingInformation, "\n - ")
 	mg, err := dr.multiQueriesGen(ctx, question, query, missingStr, retContent)
 	if err != nil {
-		common.Warn("DeepResearcher: multi_queries_gen failed",
-			zap.Error(err), zap.Int("depth", depth))
-		return retContent, nil
+		return "", err
 	}
 
 	if len(mg.Questions) > 3 {
@@ -284,22 +278,14 @@ func (dr *DeepResearcher) research(
 	// 6. Recurse in parallel
 	var wg sync.WaitGroup
 	results := make([]string, len(mg.Questions))
-	mu := &sync.Mutex{}
+	subErrors := make([]error, len(mg.Questions))
 
 	for i, qp := range mg.Questions {
 		wg.Add(1)
 		go func(idx int, q queryPair) {
 			defer wg.Done()
 			r, err := dr.research(ctx, chunkInfo, q.Question, q.Query, depth-1, callback)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				// Exceptions become string results (gather with return_exceptions)
-				results[idx] = err.Error()
-				common.Warn("DeepResearcher: sub-research failed",
-					zap.Error(err), zap.String("question", q.Question))
-				return
-			}
+			subErrors[idx] = err
 			results[idx] = r
 		}(i, qp)
 	}
@@ -309,6 +295,9 @@ func (dr *DeepResearcher) research(
 		return "", err
 	}
 
+	if err := errors.Join(subErrors...); err != nil {
+		return "", err
+	}
 	return strings.Join(results, "\n"), nil
 }
 
@@ -473,14 +462,14 @@ func (dr *DeepResearcher) mergeChunkInfo(
 	// Build set of existing chunk IDs.
 	seenChunkIDs := make(map[string]bool)
 	for _, m := range existingChunks {
-		if id, ok := m["chunk_id"].(string); ok {
+		if id := getMapString(m, "chunk_id", "id"); id != "" {
 			seenChunkIDs[id] = true
 		}
 	}
 
 	// Append only new chunks.
 	for _, m := range newChunks {
-		id, _ := m["chunk_id"].(string)
+		id := getMapString(m, "chunk_id", "id")
 		if id == "" {
 			continue
 		}

@@ -19,11 +19,12 @@ package handler
 import (
 	"encoding/json"
 	"io"
-	"multirag/internal/common"
-	"multirag/internal/service"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"multirag/internal/common"
+	"multirag/internal/service"
 )
 
 type OpenAIChatHandler struct {
@@ -114,11 +115,10 @@ func (h *OpenAIChatHandler) OpenAIChatCompletions(c *gin.Context) {
 	}
 
 	// Last message must be from the user
-	if last := req.Messages[len(req.Messages)-1]; last != nil {
-		if role, _ := last["role"].(string); role != "user" {
-			jsonError(c, common.CodeDataError, "The last content of this conversation is not from user.")
-			return
-		}
+	last := req.Messages[len(req.Messages)-1]
+	if role, _ := last["role"].(string); role != "user" {
+		jsonError(c, common.CodeDataError, "The last content of this conversation is not from user.")
+		return
 	}
 
 	// All early-rejection checks passed. Delegate to the service for the

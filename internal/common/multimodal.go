@@ -231,7 +231,7 @@ func ConvertLastUserMsgToMultimodal(msg map[string]interface{}, imageAttachments
 	for _, u := range allImageURLs {
 		src, err := parseDataURIOrB64(u)
 		if err != nil {
-			return nil, fmt.Errorf("image_url %q: %w", u, err)
+			return nil, fmt.Errorf("invalid image attachment: %w", err)
 		}
 		// OpenAI / default: pass the raw URL through (provider accepts
 		// both data: and http(s):). Anthropic / Gemini need a Source.

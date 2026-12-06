@@ -189,6 +189,15 @@ LIST DATASETS;
 API token 与用户名/密码是两种互斥认证方式。CLI 也支持单条 SQL 命令和 Context Engine
 命令，详见 [CLI README](../internal/cli/README.md)。
 
+登录后，将 `<chat_id>` 换成当前租户的助手 ID。省略 `model` 时会使用助手已绑定的模型：
+
+```sql
+OPENAI_CHAT '<chat_id>' '总结这份手册' stream false;
+OPENAI_CHAT '<chat_id>' '出处在哪里？' stream true extra_body '{"reference":true,"reference_metadata":{"include":true,"fields":["author"]}}';
+```
+
+`OPENAI_CHAT` 使用 `POST /api/v1/openai/{chat_id}/chat/completions`。传 `extra_body.metadata_condition` 可以按文档元数据筛选检索范围，`reference` 控制响应是否附带引用。
+
 模型实例已配置且测试用户有权使用后，可以生成 embedding 或重排文档；以下模型名和
 实例名需替换为本租户实际配置。`dimension 0` 使用模型默认维度，正数必须是模型支持的
 维度。`top 0` 保留全部重排结果，负数参数会被拒绝。
