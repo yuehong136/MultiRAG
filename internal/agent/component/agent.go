@@ -343,7 +343,7 @@ func (c *AgentComponent) Stream(ctx context.Context, inputs map[string]any) (<-c
 // Inputs returns parameter metadata for tooling.
 func (c *AgentComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":                "Provider-side model identifier (e.g. \"gpt-4o-mini\")",
+		"model_id":                "Authorized tenant model ID",
 		"system_prompt":           "Optional system prompt",
 		"user_prompt":             "User prompt; supports {{cpn_id@param}} references",
 		"tools":                   "List of tool names to make available to the ReAct agent.",
@@ -353,8 +353,8 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"cite":                    "Ground the final answer using retrieved chunks.",
 		"optimize_multi_turn":     "Rewrite the question using the current conversation history.",
 		"optimize_history_window": "Number of recent history entries supplied to the question rewriter.",
-		"driver":                  "Provider driver name",
-		"api_key":                 "Override API key for this call.",
+		"driver":                  "Provider selected by the authorized tenant binding.",
+		"api_key":                 "Credentials come from the authorized tenant binding.",
 	}
 }
 
