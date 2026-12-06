@@ -1936,6 +1936,9 @@ func (p *Parser) parseOpenaiChatCommand() (*Command, error) {
 			switch strings.ToLower(p.curToken.Value) {
 			case "h", "help":
 				p.nextToken()
+				if p.curToken.Type == TokenEOF {
+					return NewCommand("openai_chat_help"), nil
+				}
 				return NewCommand("openai_chat_help"), p.finishServerCommand()
 			}
 		}
