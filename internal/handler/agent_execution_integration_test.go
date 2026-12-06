@@ -38,6 +38,7 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
 )
 
 // The hook reserves every exact key before the actual public service writes it.
@@ -63,6 +64,22 @@ func (h *agentWireRedisJournal) ProcessPipelineHook(next redis.ProcessPipelineHo
 }
 func (h *agentWireRedisJournal) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "get" && len(cmd.Args()) == 2 {
+			key, _ := cmd.Args()[1].(string)
+			if matched, _ := regexp.MatchString("^agent:chat:[0-9a-f]{64}$", key); matched {
+				h.mu.Lock()
+				if !h.keys[key] {
+					count, err := h.read.Exists(ctx, key).Result()
+					if err != nil || count != 0 {
+						h.mu.Unlock()
+						return fmt.Errorf("unowned agent session key")
+					}
+					h.j.Event("reserve-public-agent-chat-session", map[string]any{"key": key})
+					h.keys[key] = true
+				}
+				h.mu.Unlock()
+			}
+		}
 		if key, claims := agentWireLockClaim(cmd); claims {
 			if strings.HasPrefix(key, "agent:execution:") && strings.HasSuffix(key, ":lock") {
 				id := strings.TrimSuffix(strings.TrimPrefix(key, "agent:execution:"), ":lock")
@@ -331,6 +348,104 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if json.Unmarshal(raw, &rejected) != nil || rejected.Code != common.CodeArgumentError {
 		t.Fatalf("imported session id: %s", raw)
 	}
+	t.Run("OpenAI completion, native form and terminal state", func(t *testing.T) {
+		body := func(payload map[string]any) (int, []byte) {
+			t.Helper()
+			payload["agent_id"] = id
+			payload["openai-compatible"] = true
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return request("POST", "/agents/chat/completions", string(raw))
+		}
+		var reply struct {
+			ID      string
+			Object  string
+			Model   string
+			Code    *int
+			Choices []struct {
+				Message struct{ Role, Content string }
+				Finish  string `json:"finish_reason"`
+			}
+			Usage struct {
+				Prompt     int `json:"prompt_tokens"`
+				Completion int `json:"completion_tokens"`
+				Total      int `json:"total_tokens"`
+			}
+		}
+		status, raw := body(map[string]any{"model": "ignored-client-model", "messages": []any{
+			map[string]any{"role": "user", "content": "old question"}, map[string]any{"role": "user", "content": []any{map[string]any{"type": "image_url", "image_url": "unused"}, map[string]any{"type": "text", "text": "fresh"}}}}})
+		if status != 200 || json.Unmarshal(raw, &reply) != nil || reply.Code != nil || reply.Object != "chat.completion" || reply.Model != id || len(reply.ID) != 32 || len(reply.Choices) != 1 || reply.Choices[0].Message.Content != "Echo fresh" || reply.Choices[0].Finish != "stop" || reply.Usage.Prompt != tokenizer.NumTokensFromString("fresh") || reply.Usage.Total != reply.Usage.Prompt+reply.Usage.Completion {
+			t.Fatalf("nonstream %d %s", status, raw)
+		}
+		status, raw = body(map[string]any{"session_id": "unknown", "query": "missing"})
+		if status != 404 || !bytes.Contains(raw, []byte("not_found_error")) {
+			t.Fatalf("unknown session %d %s", status, raw)
+		}
+		const draft = `{"components":{"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Approve {{sys.query}}"}},"downstream":["done"],"upstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"downstream":[],"upstream":["wait"]}}}`
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal(string(raw))
+		}
+		status, raw = body(map[string]any{"stream": true, "question": "initial"})
+		var session string
+		for _, line := range strings.Split(string(raw), "\n") {
+			frame, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			var ev struct {
+				ID      string
+				Choices []struct {
+					Finish string `json:"finish_reason"`
+					Delta  struct {
+						Wait struct {
+							Node   string `json:"cpn_id"`
+							Tips   string
+							Inputs map[string]any
+						} `json:"waiting_for_user"`
+					}
+				}
+			}
+			if json.Unmarshal([]byte(frame), &ev) != nil || len(ev.Choices) != 1 {
+				t.Fatal("invalid wait frame", line)
+			}
+			c := ev.Choices[0]
+			if c.Finish == "waiting_for_user" && c.Delta.Wait.Node == "wait" && c.Delta.Wait.Tips == "Approve initial" && c.Delta.Wait.Inputs["approval"] != nil {
+				session = ev.ID
+			}
+		}
+		if session == "" || status != 200 || bytes.Contains(raw, []byte("[DONE]")) {
+			t.Fatalf("waiting %d %s", status, raw)
+		}
+		scope, _ := json.Marshal([]string{owner, id, session})
+		key := fmt.Sprintf("agent:chat:%x", sha256.Sum256(scope))
+		rid, err := redisRead.Get(t.Context(), key).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := redisRead.Exists(t.Context(), "agent:cp:"+rid).Result(); err != nil || n != 1 {
+			t.Fatal("waiting checkpoint")
+		}
+		status, raw = body(map[string]any{"session_id": session, "query": "yes", "stream": true})
+		if status != 200 || !bytes.Contains(raw, []byte("Accepted yes")) || !bytes.Contains(raw, []byte(`"finish_reason":"stop"`)) || !bytes.HasSuffix(raw, []byte("data: [DONE]\n\n")) {
+			t.Fatalf("resume %d %s", status, raw)
+		}
+		if n, err := redisRead.Exists(t.Context(), "agent:cp:"+rid, "agent:execution:"+rid+":lock").Result(); err != nil || n != 0 {
+			t.Fatal("completed resource survived")
+		}
+		status, raw = body(map[string]any{"query": "again"})
+		if status != 409 || !bytes.Contains(raw, []byte("Approve again")) {
+			t.Fatalf("nonstream form %d %s", status, raw)
+		}
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+dsl+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal(string(raw))
+		}
+		j.Event("agent-openai-real-workflow", map[string]any{"session": session, "run": rid, "completion": "Echo fresh", "resumed": "Accepted yes", "terminal": "stop", "checkpoint_absent": true})
+	})
+
 	// An editor-shaped Iteration with two independent forms exercises the actual
 	// HTTP transport, persisted checkpoints, and one-at-a-time resumes.
 	t.Run("parallel forms round trip", func(t *testing.T) {

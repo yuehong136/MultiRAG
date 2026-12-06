@@ -1163,3 +1163,74 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	}
 	return fp.String(), nil
 }
+
+// ParseAgentUploads resolves chat attachment references into sys.files in wire order.
+// The server-written descriptor controls the object identity, parser and image MIME type.
+func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uploads []map[string]any) ([]any, error) {
+	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
+	contents := make([]any, 0, len(uploads))
+	for _, upload := range uploads {
+		id, _ := upload["id"].(string)
+		owner, _ := upload["created_by"].(string)
+		name, _ := upload["name"].(string)
+		media, _ := upload["mime_type"].(string)
+		if owner != userID || name == "" || media == "" {
+			return nil, ErrAgentFileUnavailable
+		}
+		descriptor, data, err := readAgentUpload(ctx, userID, id, store)
+		if err != nil {
+			return nil, err
+		}
+		if descriptor.Name != name || descriptor.MIMEType != media {
+			return nil, ErrAgentFileUnavailable
+		}
+		if len(data) == 0 {
+			return nil, errors.New("agent attachment is empty")
+		}
+		media = strings.ToLower(strings.TrimSpace(strings.SplitN(media, ";", 2)[0]))
+		if strings.HasPrefix(media, "image/") {
+			contents = append(contents, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
+			continue
+		}
+		content, err := parseAgentUploadContent(name, data)
+		if err != nil {
+			return nil, err
+		}
+		contents = append(contents, fmt.Sprintf("\n -----------------\nFile: %s\nContent as following: \n%s", name, content))
+	}
+	return contents, nil
+}
+
+func parseAgentUploadContent(name string, data []byte) (string, error) {
+	kind := utility.GetFileType(name)
+	switch kind {
+	case utility.FileTypeOTHER, utility.FileTypeMarkdown, utility.FileTypeHTML:
+		if !utf8.Valid(data) {
+			return "", parser.ErrUnsupported
+		}
+		return string(data), nil
+	case utility.FileTypePDF:
+		return "", parser.ErrUnsupported
+	}
+	backend := parser.OfficeOxide
+	switch kind {
+	case utility.FileTypeDOCX, utility.FileTypePPTX, utility.FileTypeXLSX:
+		backend = parser.Builtin
+	}
+	fp, err := parser.GetParser(kind, map[string]string{"lib_type": backend})
+	if err != nil {
+		return "", err
+	}
+	if err := fp.Parse(name, data); err != nil {
+		return "", err
+	}
+	office, ok := fp.(interface{ Result() *parser.Result })
+	if !ok {
+		return "", parser.ErrUnsupported
+	}
+	result := office.Result()
+	if result == nil {
+		return "", errors.New("agent attachment parser yielded no result")
+	}
+	return result.Text, nil
+}

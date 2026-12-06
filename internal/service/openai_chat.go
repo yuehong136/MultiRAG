@@ -340,3 +340,31 @@ func completionReferenceMetadata(prompt, request map[string]interface{}) (bool, 
 		return false, nil, fmt.Errorf("reference_metadata.fields must be an array")
 	}
 }
+
+// NormalizeOpenAIMessageContent extracts the text parts of an Agent question.
+func NormalizeOpenAIMessageContent(content interface{}) (string, error) {
+	if content == nil {
+		return "", nil
+	}
+	if s, ok := content.(string); ok {
+		return s, nil
+	}
+	if arr, ok := content.([]interface{}); ok {
+		parts := make([]string, 0, len(arr))
+		for _, p := range arr {
+			pm, ok := p.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if pm["type"] != "text" {
+				continue
+			}
+			t, _ := pm["text"].(string)
+			if t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n"), nil
+	}
+	return "", fmt.Errorf("messages[].content must be a string or an array of content parts.")
+}

@@ -23,9 +23,6 @@ func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
 	}
 	if strings.EqualFold(name, "UserFillUp") {
-		if err := validateUserFillUpInputs(params); err != nil {
-			return nil, fmt.Errorf("canvas: component %q: %w", cpnID, err)
-		}
 		return UserFillUpNodeBody(cpnID, params), nil
 	}
 	factory := runtime.DefaultFactory()

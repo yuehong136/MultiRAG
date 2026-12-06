@@ -50,7 +50,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+
 	"strings"
 
 	"github.com/cloudwego/eino/compose"
@@ -86,67 +86,19 @@ func BuildInputSpec(params map[string]any) map[string]any {
 	return spec
 }
 
-// validateUserFillUpInputs rejects file declarations before a workflow can
-// allocate a run lease/checkpoint. v1 inputs may be an object keyed by field
-// name or a list of field descriptions; nested schemas are checked as well.
-func validateUserFillUpInputs(params map[string]any) error {
-	if userFillUpDeclaresFile(params["inputs"]) {
-		return fmt.Errorf("UserFillUp file input: %w", runtime.ErrNotImplemented)
+func buildUserFillUpInterruptInfo(ctx context.Context, params map[string]any) map[string]any {
+	spec := BuildInputSpec(params)
+	if enabled, ok := spec["enable_tips"].(bool); ok && !enabled {
+		delete(spec, "tips")
+		return spec
 	}
-	return nil
-}
-
-func userFillUpDeclaresFile(value any) bool {
-	switch fields := value.(type) {
-	case map[string]any:
-		for name, child := range fields {
-			if strings.EqualFold(name, "type") && userFillUpFileType(child) {
-				return true
-			}
-			if userFillUpDeclaresFile(child) {
-				return true
-			}
-		}
-	case map[string]string:
-		for name, child := range fields {
-			if strings.EqualFold(name, "type") && userFillUpFileType(child) {
-				return true
-			}
-		}
-	case []any:
-		for _, field := range fields {
-			if userFillUpDeclaresFile(field) {
-				return true
-			}
-		}
-	case []map[string]any:
-		for _, field := range fields {
-			if userFillUpDeclaresFile(field) {
-				return true
-			}
+	tips, _ := spec["tips"].(string)
+	if tips != "" {
+		if st, _, _ := GetStateFromContext[*CanvasState](ctx); st != nil {
+			spec["tips"] = runtime.ResolveTemplateForDisplay(tips, st)
 		}
 	}
-	return false
-}
-
-func userFillUpFileType(value any) bool {
-	switch typ := value.(type) {
-	case string:
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(typ)), "file")
-	case []any:
-		for _, child := range typ {
-			if userFillUpFileType(child) {
-				return true
-			}
-		}
-	case []string:
-		for _, child := range typ {
-			if userFillUpFileType(child) {
-				return true
-			}
-		}
-	}
-	return false
+	return spec
 }
 
 // UserFillUpNodeBody returns an eino node function implementing
@@ -165,9 +117,8 @@ func userFillUpFileType(value any) bool {
 //     fillup.py:66 contract) and the cpnID key (so downstream nodes can
 //     reference `{{user_fill_up_1}}`).
 //
-// Ordinary resume data is opaque user_input; field-level form validation is
-// currently unavailable. Declared file inputs are rejected at compile time and
-// again by this body before either interrupt or resume execution.
+// A file field carries the submitted descriptor as an ordinary value. Only the
+// separate top-level chat attachments are resolved to file contents.
 //
 // Idempotency: the resume branch is the very first thing the node does.
 // Anything we did before the Interrupt call on the first run (we did
@@ -176,11 +127,7 @@ func userFillUpFileType(value any) bool {
 // is therefore a non-issue for UserFillUpNodeBody specifically.
 func UserFillUpNodeBody(cpnID string, params map[string]any) func(ctx context.Context, input map[string]any) (map[string]any, error) {
 	inputSpec := BuildInputSpec(params)
-	validationErr := validateUserFillUpInputs(params)
 	body := func(ctx context.Context, input map[string]any) (map[string]any, error) {
-		if validationErr != nil {
-			return nil, validationErr
-		}
 		// Resume branch: the orchestrator decorated ctx with
 		// compose.ResumeWithData(ctx, interruptID, userInput).
 		// isResumeFlow is true when THIS node is the explicit target;
@@ -191,21 +138,10 @@ func UserFillUpNodeBody(cpnID string, params map[string]any) func(ctx context.Co
 			return out, nil
 		}
 
-		// Initial-run fast path: match the legacy Python canvas behavior
-		// where Begin/UserFillUp consume the current run's inputs
-		// directly. We only auto-consume when the node declares form
-		// fields; plain wait-for-user nodes (no inputs schema) still
-		// interrupt on first execution.
-		if data, ok := initialUserFillUpData(ctx, inputSpec); ok {
-			out := buildUserFillUpResumeOutput(cpnID, inputSpec, data)
-			out["__cpn_id__"] = cpnID
-			return out, nil
-		}
-
 		// First-call branch: emit the interrupt signal. The returned
 		// error implements error; eino's runner catches it, persists a
 		// checkpoint, and bubbles it up.
-		spec := maps.Clone(inputSpec)
+		spec := buildUserFillUpInterruptInfo(ctx, params)
 		spec["component_id"] = cpnID
 		if st, _, _ := GetStateFromContext[*CanvasState](ctx); st != nil {
 			if index, _ := st.GetVar("index"); index != nil {
@@ -255,29 +191,6 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 		}
 	}
 	return out
-}
-
-type initialQueryStateKey struct{}
-type skipInitialQueryKey struct{}
-
-func initialUserFillUpData(ctx context.Context, inputSpec map[string]any) (any, bool) {
-	fields, _ := inputSpec["inputs"].(map[string]any)
-	if skip, _ := ctx.Value(skipInitialQueryKey{}).(bool); skip || len(fields) == 0 {
-		return nil, false
-	}
-
-	state, _, err := GetStateFromContext[*CanvasState](ctx)
-	if err != nil || state == nil {
-		return nil, false
-	}
-	if root, _ := ctx.Value(initialQueryStateKey{}).(*CanvasState); root != nil {
-		state = root
-	}
-	text, ok := state.TakeInitialQuery()
-	if !ok {
-		return nil, false
-	}
-	return text, true
 }
 
 // IsInterruptError reports whether err carries an eino interrupt signal.

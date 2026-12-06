@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/service"
+	"multirag/internal/utility"
 )
 
 // Agent execution uses a strict body so unsupported Python session options
@@ -268,44 +269,98 @@ func (h *AgentHandler) ResetAgent(c *gin.Context) {
 	jsonResponse(c, code, value, "success")
 }
 
+type agentChatCompletionsRequest struct {
+	AgentID      string           `json:"agent_id"`
+	Question     string           `json:"question"`
+	Query        string           `json:"query"`
+	SessionID    string           `json:"session_id"`
+	Messages     []map[string]any `json:"messages"`
+	OpenAICompat bool             `json:"openai-compatible"`
+	Stream       bool             `json:"stream"`
+	ReturnTrace  bool             `json:"return_trace"`
+	Model        string           `json:"model"`
+	Files        agentFiles       `json:"files"`
+	Inputs       map[string]any   `json:"inputs"`
+	Release      *bool            `json:"release"`
+}
+
+// agentFiles carries the uploaded file references for a canvas run. The
+// wire shape differs by caller: the agent chat front-end posts a 1D list
+// of file dicts (`files: [{id, ...}]`, web use-send-agent-message.ts),
+// while the dataflow debug front-end wraps it one extra level
+// (`files: [[{id, ...}]]`, web use-run-dataflow.ts). Python accepts both
+// because each consumer path only sees the shape its own front-end sends:
+// the chat path iterates the 1D list directly (canvas.py get_files_async)
+// and the dataflow debug branch takes `files[0]` (agent_api.py
+// queue_dataflow call site). We normalize both to the 1D list here; for
+// the 2D shape the first inner list wins, matching Python's `files[0]`.
+type agentFiles []map[string]interface{}
+
+// UnmarshalJSON accepts both the 1D (`[{...}]`) and 2D (`[[{...}]]`)
+// wire shapes described on agentFiles and normalizes to the 1D list.
+func (f *agentFiles) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*f = nil
+		return nil
+	}
+	var oneD []map[string]interface{}
+	if err := json.Unmarshal(data, &oneD); err == nil {
+		*f = oneD
+		return nil
+	}
+	var twoD [][]map[string]interface{}
+	if err := json.Unmarshal(data, &twoD); err != nil {
+		return err
+	}
+	*f = nil
+	if len(twoD) > 0 {
+		*f = twoD[0]
+	}
+	return nil
+}
+
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, msg)
 		return
 	}
-	var req struct {
-		AgentID   string `json:"agent_id"`
-		Query     string `json:"query"`
-		SessionID string `json:"session_id"`
-		Messages  []struct {
-			Role    string
-			Content string
-		} `json:"messages"`
-		OpenAI      bool   `json:"openai-compatible"`
-		Stream      bool   `json:"stream"`
-		ReturnTrace bool   `json:"return_trace"`
-		Model       string `json:"model"`
-	}
-	if err := bindAgentRequest(c, &req, "agent_id", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model"); err != nil || req.AgentID == "" {
+	var req agentChatCompletionsRequest
+	if err := bindAgentRequest(c, &req, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
 		jsonError(c, common.CodeArgumentError, "Invalid agent completion request.")
 		return
 	}
-	if req.OpenAI {
-		jsonError(c, common.CodeNotImplemented, "OpenAI-compatible agent completions are unavailable.")
+	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
+	if err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
 		return
 	}
-	if req.Query == "" {
-		for i := len(req.Messages) - 1; i >= 0; i-- {
-			if req.Messages[i].Role == "user" && req.Messages[i].Content != "" {
-				req.Query = req.Messages[i].Content
-				break
-			}
-		}
+	if req.OpenAICompat && len(req.Messages) == 0 && question == "" {
+		jsonError(c, common.CodeDataError, "At least one message is required in openai-compatible mode.")
+		return
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
-	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, req.SessionID, req.Query)
+	run := service.AgentChatRunRequest{SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
+	if req.OpenAICompat {
+		run.RequireExistingSession = req.SessionID != ""
+		if run.SessionID == "" {
+			run.SessionID = utility.GenerateToken()
+		}
+		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
+		return
+	}
+	for name, field := range req.Inputs {
+		if desc, ok := field.(map[string]any); ok {
+			if value, exists := desc["value"]; exists {
+				req.Inputs[name] = value
+			} else if _, typed := desc["type"]; typed {
+				req.Inputs[name] = nil
+			}
+		}
+	}
+	run.Inputs = req.Inputs
+	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
 		jsonError(c, code, err.Error())
 		return

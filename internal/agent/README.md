@@ -14,7 +14,7 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 | POST | `/api/v1/agents/{agent_id}/publish` | 原子追加当前 draft 的发布快照 |
 | DELETE | `/api/v1/agents/{agent_id}/versions/{version_id}` | 删除该 Agent 的指定快照 |
 | POST | `/api/v1/agents/{agent_id}/reset` | 重置草稿运行状态，保留节点、连线和已发布快照 |
-| POST | `/api/v1/agents/chat/completions` | 按调用者、Agent 和会话执行或恢复，SSE 以 `data: [DONE]` 结束 |
+| POST | `/api/v1/agents/chat/completions` | 按调用者、Agent 和会话执行或恢复；支持原生事件和 OpenAI 格式 |
 | POST/DELETE | `/api/v1/agents/{agent_id}/run` | 执行、恢复或请求取消指定 run |
 
 创建要求 `title`、对象形态的 `dsl`；创建和更新接受 `description`、`permission`
@@ -53,7 +53,11 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 {"run_id":"32-hex-id","interrupt_id":"returned-interrupt-id","resume":{"answer":"value"}}
 ```
 
-普通恢复值作为 opaque `user_input` 传给后续节点；没有完整的字段级表单验证。声明文件类型会在 Native 编译阶段拒绝。
+UserFillUp 在首次执行时等待明确提交的表单。Canvas 恢复会将命名字段映射到节点输出，file 字段传递原始描述符。直接调用组件级 Invoke 解析文件字段仍返回未实现错误。
+
+Agent 聊天请求的顶层 `files` 接受一维描述符列表和二维列表的第一组。服务校验上传者、服务端描述符和对象，按顺序将文本或图像 data URL 写入 `sys.files`。恢复沿用首次执行的附件。文本、UTF-8 标记文件和可用的 Office 解析器受支持；PDF 解析在此 Go 入口返回未实现。
+
+同一路由设置 `openai-compatible: true` 时，非流式返回 `chat.completion`，流式返回 `chat.completion.chunk`。以 Agent ID 作为响应模型标识，使用会话 ID 关联后续请求。问题按 `question`、`query`、最后一条 user 消息的文本顺序选择。成功流以 `stop` 和 `[DONE]` 收尾。等待、取消和失败各自给出终止原因，等待中的流可以用同一会话继续。首次兼容调用省略会话 ID，后续使用 Go 已绑定到当前调用者和 Agent 的会话。
 
 恢复仅接受这些字段。认证 actor、路径 Agent 和中断 ID 必须同时匹配；不能用共享
 Canvas 的权限接管另一 actor 的 run。恢复使用首次执行保存的 DSL 和输入，不重读新 draft。
@@ -88,7 +92,7 @@ LLM 支持已授权模型、Top P、历史窗口、有限重试和 JSON 顶层�
 
 DocsGenerator 生成 DOCX 和文本格式的真实字节。PDF 需要可用字体和对应渲染支持。
 产物尚未接入对象存储和下载流程。Go 运行入口支持 SSE 文本和受控音频结果。
-文件表单、会话创建和持久化、记忆写入、Webhook 及日志查询仍由既有 Python 路径承载。
+字段级文件内容解析、生产会话持久化、记忆写入、Webhook 及日志查询仍由既有 Python 路径承载。
 
 HTTP 工具与 Invoke/Browser 使用有界响应、超时、公共地址校验和 DNS pinning，
 禁止代理与重定向。SQL 工具使用只读事务，保留字面量并拒绝非查询语句。

@@ -249,9 +249,6 @@ func buildParallelOuterWorkflow(
 		itemMap, _ := item.(map[string]any)
 		localState.SetGlobal("__item__", itemMap["item"])
 		localState.SetGlobal("__index__", index)
-		if index != 0 {
-			ctx = context.WithValue(ctx, skipInitialQueryKey{}, true)
-		}
 		return runtime.WithState(ctx, localState), nil
 	}))
 
