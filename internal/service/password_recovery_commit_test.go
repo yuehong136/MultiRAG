@@ -16,6 +16,10 @@ import (
 	"multirag/internal/testsupport/scratch"
 )
 
+// Setup includes real bcrypt and the reset's 30-second operation budget. Keep
+// this deadlock guard separate from the five-second locked-readback deadline.
+const recoveryCommitSetupTimeout = 45 * time.Second
+
 var errRecoveryCommitFault = errors.New("controlled commit acknowledgement loss")
 
 // Only the first transaction is faulted. SQL, row locks, COMMIT and ROLLBACK
@@ -171,8 +175,11 @@ func TestForgotResetPendingCommitWaitsForLockedReadback(t *testing.T) {
 	}()
 	select {
 	case pending = <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("controlled commit boundary not entered")
+	case got := <-done:
+		finished = true
+		t.Fatalf("reset returned before attempting COMMIT: code=%v err=%v", got.code, got.err)
+	case <-time.After(recoveryCommitSetupTimeout):
+		t.Fatal("password reset stalled before the controlled COMMIT")
 	}
 	// A plain MVCC SELECT sees the old password while this backend transaction
 	// still owns the row. That is not evidence that COMMIT cannot finish.
@@ -258,8 +265,11 @@ func TestForgotResetCommitReadbackDeadlineDoesNotRestoreProof(t *testing.T) {
 	}()
 	select {
 	case pending = <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("controlled commit boundary not entered")
+	case got := <-done:
+		finished = true
+		t.Fatalf("reset returned before attempting COMMIT: code=%v err=%v", got.code, got.err)
+	case <-time.After(recoveryCommitSetupTimeout):
+		t.Fatal("password reset stalled before the controlled COMMIT")
 	}
 	started := time.Now()
 	select {
