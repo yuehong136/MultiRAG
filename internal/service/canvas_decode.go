@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/dsl"
@@ -42,11 +43,48 @@ func decodeExecutableCanvas(raw json.RawMessage) (*canvas.Canvas, error) {
 }
 
 func decodeCanvasFromDSL(object map[string]any) (*canvas.Canvas, error) {
-	// Python persists an empty retrieval list after reset. Go materializes its
-	// aggregate as a map while running, leaving the editor representation intact.
-	if list, ok := object["retrieval"].([]any); ok && len(list) == 0 {
-		object = maps.Clone(object)
-		object["retrieval"] = map[string]any{}
+	// Saved Python runs keep one reference aggregate per turn and serialize
+	// history as role/value pairs. Convert only this invocation's copy.
+	object = maps.Clone(object)
+	if turns, ok := object["retrieval"].([]any); ok {
+		current := map[string]any{}
+		if len(turns) > 0 {
+			last, ok := turns[len(turns)-1].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("Invalid agent retrieval turn.")
+			}
+			current = maps.Clone(last)
+			if byID, ok := current["chunks"].(map[string]any); ok {
+				chunks := make([]any, 0, len(byID))
+				for _, id := range slices.Sorted(maps.Keys(byID)) {
+					chunks = append(chunks, byID[id])
+				}
+				current["chunks"] = chunks
+			}
+		}
+		object["retrieval"] = current
+	}
+	if entries, ok := object["history"].([]any); ok {
+		history := slices.Clone(entries)
+		for i, entry := range entries {
+			pair, ok := entry.([]any)
+			if !ok {
+				continue
+			}
+			if len(pair) != 2 {
+				return nil, fmt.Errorf("Invalid agent history turn.")
+			}
+			role, ok := pair[0].(string)
+			if !ok {
+				return nil, fmt.Errorf("Invalid agent history role.")
+			}
+			content, err := canvasHistoryContent(pair[1])
+			if err != nil {
+				return nil, err
+			}
+			history[i] = map[string]any{"role": role, "content": content}
+		}
+		object["history"] = history
 	}
 	raw, err := json.Marshal(object)
 	if err != nil {
@@ -63,4 +101,26 @@ func decodeCanvasFromDSL(object map[string]any) (*canvas.Canvas, error) {
 	}
 	graph.NodeParents = dsl.NodeParents(object)
 	return &graph, nil
+}
+
+// Canvas.get_history accepts text or a saved component output. UI-only
+// messages store their commands in the output or its a2ui field.
+func canvasHistoryContent(value any) (any, error) {
+	output, ok := value.(map[string]any)
+	if !ok {
+		return value, nil
+	}
+	if content := output["content"]; content != nil && content != "" {
+		return content, nil
+	}
+	ui, _ := output["a2ui"].(map[string]any)
+	commands, ok := ui["commands"].([]any)
+	if !ok {
+		commands, ok = output["commands"].([]any)
+	}
+	if !ok {
+		return "", nil
+	}
+	encoded, err := json.Marshal(commands)
+	return string(encoded), err
 }

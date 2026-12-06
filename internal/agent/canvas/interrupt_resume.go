@@ -432,34 +432,6 @@ func FirstUserFillUpInterrupt(ctxs []*compose.InterruptCtx) *compose.InterruptCt
 	return nil
 }
 
-func formatInterruptContexts(ctxs []*compose.InterruptCtx) string {
-	if len(ctxs) == 0 {
-		return "[]"
-	}
-	parts := make([]string, 0, len(ctxs))
-	for _, ctx := range ctxs {
-		if ctx == nil {
-			parts = append(parts, "<nil>")
-			continue
-		}
-		kind := ""
-		if info, ok := ctx.Info.(map[string]any); ok {
-			kind, _ = info["kind"].(string)
-		}
-		addr := ctx.Address.String()
-		parentAddr := ""
-		if ctx.Parent != nil {
-			parentAddr = ctx.Parent.Address.String()
-		}
-		if kind != "" {
-			parts = append(parts, fmt.Sprintf("{id:%q kind:%q addr:%q parent:%q}", ctx.ID, kind, addr, parentAddr))
-		} else {
-			parts = append(parts, fmt.Sprintf("{id:%q info:%T addr:%q parent:%q}", ctx.ID, ctx.Info, addr, parentAddr))
-		}
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
-}
-
 // AutoDiscoverUserFillUpIDs returns the cpnIDs of every component whose
 // name (case-insensitive) is UserFillUp. The compiler option
 // compose.WithInterruptBeforeNodes needs a []string; we compute it
