@@ -27,6 +27,10 @@ func (b *shutdownBrowser) RunExtract(ctx context.Context, _ component.RunExtract
 		return "", context.Canceled
 	}
 }
+func (*shutdownBrowser) RunTask(context.Context, component.RunTaskRequest) (string, error) {
+	return "", errors.New("unexpected multi-step task in shutdown test")
+}
+
 func (b *shutdownBrowser) Close() error { b.once.Do(func() { close(b.stopped) }); return nil }
 
 func TestShutdownDrainsActiveBrowserHandler(t *testing.T) {
