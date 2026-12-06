@@ -2,7 +2,7 @@
 
 本批排除起点 `6beae949d81208defa947abbd16e5f5f863d177a`，按第一父链依次取 20 项。已派末项为 `b777e5029139ba875ba5cb59a309312ed5a0be03`，冻结上限为 `519e7d98a5651564d4e35d6648f006cba4baaf4f`。20 份 diff 共 275 条文件变动，重命名按一条计。
 
-连续本地验收停在 #14 `dfe841a3e34b77525bdbc87ad45bceb7cda13204`。后端组合 `826a7b3de4f5fa246dd148b9fa0d937e4c4ec0bd`，独立 Web master 与消费者 pin 均为 `3313d1857e7ce56931ffa21d13c3bc2039302422`。
+连续本地验收到 #20 `b777e5029139ba875ba5cb59a309312ed5a0be03`。#15 补验的后端组合为 `8ba2d25dffef3bc8187dffd8d487e862c02d6dcb`，固定 Web master 和消费者 pin 均为 `3313d1857e7ce56931ffa21d13c3bc2039302422`。首轮组合 `826a7b3de4f5fa246dd148b9fa0d937e4c4ec0bd` 的 19 项验收、#14 连续游标及原始失败均已留档。
 
 | # | 上游 | 路径 | 负责线 | 本地状态 | 实现、验证与留项 |
 |---:|---|---:|---|---|---|
@@ -20,14 +20,14 @@
 | 12 | `760229d9` | 11 | G | 通过 | 管理配置列表和解析、提供商、实例命令按权限输出；配置投影、命令退出和 SQL 独立读回已核。 |
 | 13 | `70c0121b` | 2 | P | 通过 | 法规 DOCX 保留表格及所在章节，使用真实 DOCX 验证段落和表格次序。 |
 | 14 | `dfe841a3` | 1 | R | 通过 | Windows office_oxide 和 tokenizer 按架构交叉链接，检查 GNULLVM、静态库与 PE 导入。 |
-| 15 | `3f805a64` | 119 | A/H/R/T/W | 部分完成 | A 汇总 119 条路径。固定 Web 导出的 Iteration 经 Go 保存、SQL 和重开后，两次表单中断在同一 run 恢复。T 缺少冻结的多步 Stagehand RunTask；Agent OpenAI 兼容模式返回 501，UserFillUp 原生文件输入待补。 |
+| 15 | `3f805a64` | 119 | A/H/R/T/W | 本地通过 | A 汇总 119 条路径。补验覆盖 Agent 兼容响应、运行附件、表单恢复及 Stagehand 双路径。原生组件的文件读取边界见下文。 |
 | 16 | `b337534a` | 1 | R | 通过 | Windows 发布任务对齐目标平台、Cargo、CMake 与 Go 工具链组合，R 验证构建输入和输出架构。 |
 | 17 | `329e09f1` | 2 | W | 通过 | 现有元数据表单覆盖上游陈旧值问题。W 用实际浏览器提交并读回数据库，无新增业务提交。 |
 | 18 | `05e758e4` | 10 | G | 通过 | 角色变更命令在管理员授权后实际写入并重读数据库，拒绝未授权请求；商用能力按开源边界提示。 |
 | 19 | `c6b3618f` | 1 | R | 通过 | 六个 CLI 发布目标均有产物及哈希。R 在 Linux 和 macOS 运行 DOCX，Windows 两架构完成交叉链接和 PE 检查。 |
 | 20 | `b777e502` | 7 | K | 通过 | 批量重解析经 PostgreSQL、Redis 和 Python worker 验证，覆盖多个分页、257 份文档和失败补偿。前导零摘要同时与 Python、SQL 和队列读回对齐。 |
 
-## 组合验证
+## 首轮组合验证
 
 - 源码范围用第一父 SHA、完整 diff 哈希、变动状态和重命名重新核对。10 条执行线的报告覆盖 275 条，55 个仓库候选的祖先关系、专属文件写入归属和实际主干另存于 evidence/I/ancestry.json。
 - 后端起点 97d8ea84 含并行模型身份修订。另行进入本地主干的 bc778fb6、4a3dab86 已作为祖先保留。隔离环境按新 uv.lock 同步到 filelock 4.3.0；340 个定向 Python 用例通过，改动 Python 文件通过 Ruff 检查及格式检查。
@@ -38,9 +38,21 @@
 - R 留存六个发布产物的校验值、架构和导入检查。I 复核全部产物，并在 macOS arm64 用本批 CLI 重新链接 office_oxide 并解析真实 DOCX。T 的 Docker 固定计算冷启动、热池在 I 组合复跑均得到 42，容器已读回删除。
 - 旧 D 后端、W Web、W 后端的 6、4、1204 项按各自清单核对 HEAD、暂存区和文件内容。启动时两个旧后端工作区已在 detached HEAD。前批外借工具链目录设备号、inode 一致，旧容器在开工前已缺失。 本批开始到交付的保护差异相同。
 
+## #15 补验
+
+| 核对项 | 冻结源码与后修 | 本地行为和验收 |
+|---|---|---|
+| Agent OpenAI 响应 | `3f805a64` 的兼容分支固定返回 hello。`4304a3b7c` 接入真实 Agent 执行并输出 OpenAI JSON 或 SSE。`fe501ebb0` 调整会话历史来源，上限入口从显式问题或末条用户消息取本轮输入。 | 已鉴权的 `POST /api/v1/agents/chat/completions` 在隔离数据库上执行真实 Canvas。OpenAI Python SDK 2.30.0 读到动态正文、流式分块、结束原因和用量。检查匿名拒绝、等待、取消和错误终态。冻结上限的 RAGFlow SDK 1.0.0rc1 也通过实际路由读到 UTF-8 中文及附件正文。 |
+| 附件与表单 | `1b77e3ebc` 接通上传内容到 `sys.files`，`f240568a7` 接受一维附件及二维首组。上限的 `UserFillUpNodeBody` 在恢复时映射提交值，独立组件的 `resolveFieldValue` 和对应用例仍保留 `<file:key>`。 | 固定 Web 的请求实际经过 Go、MinIO、PostgreSQL 和 Redis。同一 run 先等待，再恢复文件描述符和文本。后继节点同时取得描述符和独立解析的附件正文。校验伪造所有者被拒、检查点和锁清退。独立 Go 组件直接读取文件字段时显式报未实现。 |
+| Stagehand | 目标与上限的运行时均实现 `RunTask`，其直接调用方是测试。两个版本的 Canvas Browser 都调用 `RunExtract`。`466f33e6b` 补强结构化输出和模型配置。 | 固定 Go SDK v3.21.0、真实 Stagehand 和 Chromium 配合回环模型，验证两页多步执行、取消、会话释放及历史单步提取。服务停机测试在组合源码上运行。 |
+
+CodeExec 产物经过 `709952b41`、`45f9aa215`、撤销 `6eada41db` 及后续修订 `1be89cbde`。上限中的产物输出与上述入站表单字段分别核对。
+
+补验从 `c7e26f1f` 开始。Go 1.26.4 完成 internal 构建和 vet，四个命令分别链接。定向单测、race、HTTP/数据库集成、固定 Web 的 DSL 导出重开及两次并行表单恢复均有独立回执。运行 SHA、锁和各命令原始退出见 `evidence/15-followup/I`。其余 19 项保留首轮受验 SHA、运行资源和适用范围。旧工作区按 6、4、1204 项复核文件、HEAD 及 index。
+
 ## 验证边界
 
-- 连续游标到 #14。#16–#20 已逐项本地验收，待 #15 补齐后才计入连续游标。A 负责 #15 汇总和 Go 运行入口，T 负责 Stagehand。单步提取已通过真实 Chromium/Stagehand 与受控模型，冻结多步 API 仍缺实现。
+- 本批游标已到已派末项 b777e502，下一批可从其后选取。本轮覆盖本地 Go 后端和固定 Web。直接调用原生 UserFillUp 读取文件内容、PDF 和布局解析仍未实现。Markdown 和 HTML 附件保留源文本。Go 会话恢复受 24 小时 Redis 状态约束，本轮未迁移后续 SQL 长期消息存储。多步 API 沿用可信 Go 调用，Web Browser 节点仍使用单步提取。
 - 远程 ci-required、Windows 原生运行、真实钉钉企业、商业模型、Tavily、Langfuse、TTS 和生产部署未验证。R 的六目标产物绑定其发布源码与依赖锁，终版组合仅复建 macOS arm64 的 office_oxide CLI。真实 ES/Infinity 与真实商业模型组合未实测。
 - 队列验收覆盖发布、收取、重投、确认和失败副作用，模型驱动的 RAPTOR/GraphRAG 全算法、真实 OCR 质量、生产 gVisor、云执行器及真实 Trino 服务仍待对应环境。原始失败均随报告保留。
 

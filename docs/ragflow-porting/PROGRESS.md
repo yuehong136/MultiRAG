@@ -5,7 +5,7 @@
 
 ## 2026-12-05 · 6beae949 后二十项本地集成
 
-连续本地验收到 #14 `dfe841a3e34b77525bdbc87ad45bceb7cda13204`，已派末项 `b777e5029139ba875ba5cb59a309312ed5a0be03`。逐项状态、固定 Web 和运行边界见[本批账本](batch-after-6beae949.md)。远程 `ci-required` 待运行。
+#15 补验完成，连续本地验收与已派末项均为 #20 `b777e5029139ba875ba5cb59a309312ed5a0be03`。逐项状态、固定 Web 和运行边界见[本批账本](batch-after-6beae949.md)。远程 `ci-required` 待运行。
 
 ## 2026-12-05 · 99a25dca 后二十项本地验收
 
