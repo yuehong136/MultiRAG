@@ -28,16 +28,14 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/entity/models"
 )
 
 // ChatSessionService chat session (conversation) service
 type ChatSessionService struct {
-	chatSessionDAO       *dao.ChatSessionDAO
-	chatDAO              *dao.ChatDAO
-	userTenantDAO        *dao.UserTenantDAO
-	modelProviderService *ModelProviderService
-	chunks               *ChunkService
+	chatSessionDAO *dao.ChatSessionDAO
+	chatDAO        *dao.ChatDAO
+	userTenantDAO  *dao.UserTenantDAO
+	ChatPipelineService
 }
 
 // NewChatSessionService create chat session service
@@ -49,11 +47,10 @@ func NewChatSessionService() *ChatSessionService {
 // NewChatSessionServiceWithModels uses one catalog for retrieval and generation.
 func NewChatSessionServiceWithModels(provider *ModelProviderService, chunks *ChunkService) *ChatSessionService {
 	return &ChatSessionService{
-		chatSessionDAO:       dao.NewChatSessionDAO(),
-		chatDAO:              dao.NewChatDAO(),
-		userTenantDAO:        dao.NewUserTenantDAO(),
-		modelProviderService: provider,
-		chunks:               chunks,
+		chatSessionDAO:      dao.NewChatSessionDAO(),
+		chatDAO:             dao.NewChatDAO(),
+		userTenantDAO:       dao.NewUserTenantDAO(),
+		ChatPipelineService: ChatPipelineService{modelProviderService: provider, chunks: chunks},
 	}
 }
 
@@ -281,28 +278,6 @@ func (s *ChatSessionService) prepareCompletion(ctx context.Context, actor, conve
 	return &session, &dialog, reference, err
 }
 
-func (s *ChatSessionService) completionModel(ctx context.Context, dialog *entity.Chat) (*models.ChatModel, error) {
-	var model *models.ChatModel
-	var err error
-	if dialog.TenantLLMID != nil {
-		model, err = s.modelProviderService.GetChatModelByIDWithContext(ctx, dialog.TenantID, *dialog.TenantLLMID)
-	} else {
-		model, err = s.modelProviderService.GetChatModelWithContext(ctx, dialog.TenantID, dialog.LLMID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
-		return nil, errors.New("chat model unavailable")
-	}
-	local, api := *model, models.APIConfig{}
-	if model.APIConfig != nil {
-		api = *model.APIConfig
-	}
-	api.Context, local.APIConfig = ctx, &api
-	return &local, nil
-}
-
 // Completion uses authorized retrieval, complete history and the same visible
 // answer/reference projection as streaming before committing a successful turn.
 func (s *ChatSessionService) Completion(ctx context.Context, userID string, conversationID string, messages []map[string]interface{}, llmID string, config map[string]interface{}, messageID string) (map[string]interface{}, error) {
@@ -314,36 +289,11 @@ func (s *ChatSessionService) Completion(ctx context.Context, userID string, conv
 	if err != nil {
 		return nil, err
 	}
-	knowledge, err := s.completionKnowledge(ctx, userID, dialog, messages)
+	frame, err := s.AsyncChat(ctx, userID, dialog, messages, config, nil)
 	if err != nil {
 		return nil, err
 	}
-	var answer, reasoning string
-	if knowledge.emptyAnswer != nil {
-		answer = *knowledge.emptyAnswer
-	} else {
-		model, err := s.completionModel(ctx, dialog)
-		if err != nil {
-			return nil, err
-		}
-		response, err := model.ChatWithMessages(knowledge.history, s.buildGenConf(dialog, config))
-		if err != nil {
-			return nil, err
-		}
-		var parser ThinkStreamState
-		answer, reasoning = parser.Feed(*response.Answer)
-		parser.Finish()
-		if response.ReasoningContent != nil {
-			reasoning = *response.ReasoningContent + reasoning
-		}
-		if strings.TrimSpace(answer) == "" {
-			return nil, ErrNoVisibleAnswer
-		}
-	}
-	answer, refs, err := s.finalizeCompletion(ctx, userID, knowledge, answer)
-	if err != nil {
-		return nil, err
-	}
+	answer, reasoning, refs := frame.Answer, frame.ReasoningContent, frame.Reference
 	reference[len(reference)-1] = refs
 	if llmID == "" {
 		if err := s.persistCompletion(ctx, userID, session, messages, answer, messageID, reference); err != nil {
@@ -368,10 +318,6 @@ func (s *ChatSessionService) CompletionStream(ctx context.Context, userID string
 	if err != nil {
 		return err
 	}
-	knowledge, err := s.completionKnowledge(ctx, userID, dialog, messages)
-	if err != nil {
-		return err
-	}
 	sendData := func(data interface{}) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -386,29 +332,13 @@ func (s *ChatSessionService) CompletionStream(ctx context.Context, userID string
 		return ctx.Err()
 	}
 	sendFrame := func(frame AnswerFrame) error {
-		frame = withoutNoAnswerCitations(frame, knowledge.noAnswer)
 		return sendData(map[string]interface{}{"answer": frame.Answer, "reasoning_content": frame.ReasoningContent, "reference": frame.Reference, "final": frame.Final, "conversation_id": session.ID, "message_id": messageID})
 	}
-	var answer, reasoning string
-	if knowledge.emptyAnswer != nil {
-		answer = *knowledge.emptyAnswer
-	} else {
-		model, err := s.completionModel(ctx, dialog)
-		if err != nil {
-			return err
-		}
-		answer, reasoning, err = streamVisibleAnswer(ctx, model, knowledge.history, s.buildGenConf(dialog, config), knowledge.chunks, knowledge.citations, sendFrame)
-		if err != nil {
-			return err
-		}
-	}
-	answer, refs, err := s.finalizeCompletion(ctx, userID, knowledge, answer)
+	frame, err := s.AsyncChat(ctx, userID, dialog, messages, config, sendFrame)
 	if err != nil {
 		return err
 	}
-	// Give the sender the decorated content before the SQL commit; an ordinary
-	// send failure here must not persist a successful assistant message.
-	frame := AnswerFrame{Answer: answer, ReasoningContent: reasoning, Reference: refs}
+	answer, refs := frame.Answer, frame.Reference
 	if err := sendFrame(frame); err != nil {
 		return err
 	}
@@ -493,88 +423,3 @@ func (s *ChatSessionService) initializeReference(session *entity.ChatSession) ([
 }
 
 // buildSystemPrompt builds the system prompt from dialog configuration
-func (s *ChatSessionService) buildSystemPrompt(dialog *entity.Chat) string {
-	if dialog.PromptConfig == nil {
-		return ""
-	}
-
-	system, _ := dialog.PromptConfig["system"].(string)
-	return system
-}
-
-// processMessages processes messages and handles attachments
-func (s *ChatSessionService) processMessages(messages []map[string]interface{}, dialog *entity.Chat) []map[string]interface{} {
-	// Process each message
-	processed := make([]map[string]interface{}, len(messages))
-	for i, msg := range messages {
-		processed[i] = make(map[string]interface{})
-		for k, v := range msg {
-			processed[i][k] = v
-		}
-
-		// Clean content - remove file markers
-		if content, ok := msg["content"].(string); ok {
-			content = s.cleanContent(content)
-			processed[i]["content"] = content
-		}
-	}
-
-	return processed
-}
-
-// cleanContent removes file markers from content
-func (s *ChatSessionService) cleanContent(content string) string {
-	// Remove ##N$$ markers
-	// This is a simplified version - full implementation would use regex
-	return content
-}
-
-// modelMessages retains every conversational content value for validation by the model.
-// The configured system prompt remains authoritative, as in the legacy session path.
-func (s *ChatSessionService) modelMessages(messages []map[string]interface{}, system string) ([]models.Message, error) {
-	history := []models.Message{}
-	if system != "" {
-		history = append(history, models.Message{Role: "system", Content: system})
-	}
-	for _, msg := range messages {
-		role, ok := msg["role"].(string)
-		if !ok || role == "" {
-			return nil, errors.New("message role is required")
-		}
-		if role == "system" {
-			continue
-		}
-		item := models.Message{Role: role, Content: msg["content"]}
-		if value, present := msg["reasoning_content"]; present && value != nil {
-			text, ok := value.(string)
-			if !ok {
-				return nil, errors.New("invalid reasoning_content")
-			}
-			item.ReasoningContent = &text
-		}
-		history = append(history, item)
-	}
-	if err := models.ValidateMessages(history); err != nil {
-		return nil, err
-	}
-	return history, nil
-}
-
-// buildGenConf builds generation config from dialog and request
-func (s *ChatSessionService) buildGenConf(dialog *entity.Chat, config map[string]interface{}) map[string]interface{} {
-	genConf := make(map[string]interface{})
-
-	// Start with dialog's LLM setting
-	if dialog.LLMSetting != nil {
-		for k, v := range dialog.LLMSetting {
-			genConf[k] = v
-		}
-	}
-
-	// Override with request config
-	for k, v := range config {
-		genConf[k] = v
-	}
-
-	return genConf
-}

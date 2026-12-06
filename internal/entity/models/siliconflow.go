@@ -75,10 +75,9 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 
 	// Build request body
 	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      false,
-		"temperature": 1,
+		"model":    modelName,
+		"messages": messages,
+		"stream":   false,
 	}
 
 	if chatModelConfig.MaxTokens != nil {
@@ -97,6 +96,9 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 		reqBody["stop"] = *chatModelConfig.Stop
 	}
 
+	if strings.Contains(strings.ToLower(modelName), "qwen3") && chatModelConfig.Thinking == nil {
+		reqBody["enable_thinking"] = false
+	}
 	if chatModelConfig.Thinking != nil {
 		if *chatModelConfig.Thinking {
 			reqBody["thinking"] = map[string]interface{}{
@@ -175,10 +177,9 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 
 	// Build request body with streaming enabled
 	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      true,
-		"temperature": 1,
+		"model":    modelName,
+		"messages": messages,
+		"stream":   true,
 	}
 
 	if chatModelConfig.MaxTokens != nil {
@@ -201,6 +202,9 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		reqBody["stop"] = *chatModelConfig.Stop
 	}
 
+	if strings.Contains(strings.ToLower(modelName), "qwen3") && chatModelConfig.Thinking == nil {
+		reqBody["enable_thinking"] = false
+	}
 	if chatModelConfig.Thinking != nil {
 		if *chatModelConfig.Thinking {
 			reqBody["thinking"] = map[string]interface{}{
