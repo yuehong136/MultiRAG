@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"gorm.io/gorm"
 	"multirag/internal/entity"
 	"time"
@@ -93,8 +94,12 @@ type ConnectorDatasetListItem struct {
 
 // ListByDatasetID reads links only when the connector belongs to the dataset tenant.
 func (dao *ConnectorDAO) ListByDatasetID(ctx context.Context, datasetID, tenantID string) ([]*ConnectorDatasetListItem, error) {
+	return dao.ListByDatasetIDInTx(DB.WithContext(ctx), datasetID, tenantID)
+}
+
+func (dao *ConnectorDAO) ListByDatasetIDInTx(db *gorm.DB, datasetID, tenantID string) ([]*ConnectorDatasetListItem, error) {
 	connectors := make([]*ConnectorDatasetListItem, 0)
-	err := DB.WithContext(ctx).Model(&entity.Connector2Kb{}).
+	err := db.Model(&entity.Connector2Kb{}).
 		Select("connector.id, connector.source, connector.name, t_ai_connector2kb.auto_parse, connector.status").
 		Joins("JOIN t_ai_connectors AS connector ON t_ai_connector2kb.connector_id = connector.id").
 		Where("t_ai_connector2kb.kb_id = ? AND connector.tenant_id = ?", datasetID, tenantID).
@@ -290,4 +295,89 @@ func (dao *ConnectorDAO) ListAccessible(userID string) ([]*ConnectorListItem, er
 	membership := DB.Model(&entity.UserTenant{}).Select("1").Where("user_id = ? AND tenant_id = t_ai_connectors.tenant_id AND status = ? AND role IN ?", userID, "1", []string{"owner", "admin", "normal"})
 	err := DB.Model(&entity.Connector{}).Select("id", "name", "source", "status").Where("tenant_id = ? OR EXISTS (?)", userID, membership).Order("id").Scan(&result).Error
 	return result, err
+}
+
+var ErrInvalidDatasetConnector = errors.New("invalid dataset connector")
+
+// DatasetConnectorLink is the connector relation payload accepted by dataset update.
+type DatasetConnectorLink struct {
+	ID        string
+	AutoParse string
+}
+
+// LinkDatasetConnectors syncs connector2kb rows for a dataset.
+func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID string, connectors []DatasetConnectorLink) ([]*ConnectorDatasetListItem, error) {
+	var existing []entity.Connector2Kb
+	if err := tx.Where("kb_id = ?", kbID).Find(&existing).Error; err != nil {
+		return nil, err
+	}
+
+	oldConnectorIDs := make(map[string]entity.Connector2Kb, len(existing))
+	for _, row := range existing {
+		oldConnectorIDs[row.ConnectorID] = row
+	}
+
+	nextConnectorIDs := make(map[string]struct{}, len(connectors))
+	for _, connector := range connectors {
+		if _, duplicate := nextConnectorIDs[connector.ID]; duplicate {
+			return nil, ErrInvalidDatasetConnector
+		}
+		nextConnectorIDs[connector.ID] = struct{}{}
+		var fullConnector entity.Connector
+		if err := tx.Where("id = ? AND tenant_id = ?", connector.ID, tenantID).First(&fullConnector).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrInvalidDatasetConnector
+			}
+			return nil, err
+		}
+		autoParse := connector.AutoParse
+		if autoParse == "" {
+			autoParse = "1"
+		}
+
+		if _, ok := oldConnectorIDs[connector.ID]; ok {
+			if err := tx.Model(&entity.Connector2Kb{}).
+				Where("connector_id = ? AND kb_id = ?", connector.ID, kbID).
+				Update("auto_parse", autoParse).Error; err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		if err := tx.Create(&entity.Connector2Kb{
+			ID:          generateUUID(),
+			ConnectorID: connector.ID,
+			KbID:        kbID,
+			AutoParse:   autoParse,
+		}).Error; err != nil {
+			return nil, err
+		}
+
+		if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypeSync, true); err != nil {
+			return nil, err
+		}
+
+		if fullConnector.Config["sync_deleted_files"] == true {
+			if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypePrune, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for connectorID := range oldConnectorIDs {
+		if _, ok := nextConnectorIDs[connectorID]; ok {
+			continue
+		}
+		if err := tx.Where("kb_id = ? AND connector_id = ?", kbID, connectorID).
+			Delete(&entity.Connector2Kb{}).Error; err != nil {
+			return nil, err
+		}
+		if err := tx.Model(&entity.SyncLogs{}).
+			Where("connector_id = ? AND kb_id = ? AND status IN ?", connectorID, kbID, []string{string(entity.TaskStatusSchedule), string(entity.TaskStatusRunning)}).
+			Update("status", string(entity.TaskStatusCancel)).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	return dao.ListByDatasetIDInTx(tx, kbID, tenantID)
 }

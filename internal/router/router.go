@@ -276,6 +276,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.POST("/:dataset_id/documents/stop", r.documentHandler.StopParseDocuments)
 				datasets.GET("", r.datasetsHandler.ListDatasets)
 				datasets.GET("/:dataset_id", r.datasetsHandler.GetDataset)
+				datasets.PUT("/:dataset_id", r.datasetsHandler.UpdateDataset)
 				datasets.GET("/:dataset_id/ingestions/summary", r.datasetsHandler.GetIngestionSummary)
 				datasets.GET("/:dataset_id/metadata/config", r.datasetsHandler.GetMetadataConfig)
 				datasets.PUT("/:dataset_id/metadata/config", r.datasetsHandler.UpdateMetadataConfig)
@@ -423,6 +424,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 
 			v1.DELETE("/messages/:memory_message", r.memoryHandler.ForgetMessage)
+			v1.PUT("/messages/:memory_message", r.memoryHandler.UpdateMessage)
 		}
 
 		// Knowledge base routes

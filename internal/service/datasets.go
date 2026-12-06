@@ -67,7 +67,6 @@ type DatasetsService struct {
 	documentDAO  *dao.DocumentDAO
 	connectorDAO *dao.ConnectorDAO
 	tenantDAO    *dao.TenantDAO
-	tenantLLMDAO *dao.TenantLLMDAO
 }
 
 // NewDatasetsService creates a new datasets service.
@@ -77,7 +76,6 @@ func NewDatasetsService() *DatasetsService {
 		documentDAO:  dao.NewDocumentDAO(),
 		connectorDAO: dao.NewConnectorDAO(),
 		tenantDAO:    dao.NewTenantDAO(),
-		tenantLLMDAO: dao.NewTenantLLMDAO(),
 	}
 }
 
@@ -695,44 +693,11 @@ func normalizeDatasetID(id string) (string, error) {
 }
 
 func (s *DatasetsService) verifyEmbeddingAvailability(embdID string, tenantID string) (bool, string) {
-	modelName, _, provider, err := splitModelInstance(embdID)
+	_, _, _, err := NewModelProviderService().getModelConfig(tenantID, embdID, entity.ModelTypeEmbedding)
 	if err != nil {
-		return false, "Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format"
+		return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
 	}
-
-	if provider == "Builtin" {
-		if _, err := NewModelProviderService().GetEmbeddingModel(tenantID, embdID); err != nil {
-			return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
-		}
-		return true, ""
-	}
-
-	// Explicit instances must resolve their own tenant credentials; never authorize
-	// them from an unrelated legacy default-model record.
-	if strings.Count(embdID, "@") == 2 {
-		if _, err := NewModelProviderService().GetEmbeddingModel(tenantID, embdID); err != nil {
-			return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
-		}
-		return true, ""
-	}
-
-	tenantLLMs, err := s.tenantLLMDAO.ListValidByTenant(tenantID)
-	if err != nil {
-		return false, "Database operation failed"
-	}
-
-	for _, tenantLLM := range tenantLLMs {
-		if tenantLLM == nil || tenantLLM.LLMName == nil || tenantLLM.ModelType == nil {
-			continue
-		}
-		if *tenantLLM.LLMName == modelName &&
-			tenantLLM.LLMFactory == provider &&
-			*tenantLLM.ModelType == string(entity.ModelTypeEmbedding) {
-			return true, ""
-		}
-	}
-
-	return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
+	return true, ""
 }
 
 func applyAutoMetadataConfig(parserConfig map[string]interface{}, config *AutoMetadataConfig) map[string]interface{} {
