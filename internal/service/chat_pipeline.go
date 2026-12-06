@@ -29,6 +29,14 @@ type ChatPipelineService struct {
 	chunks               *ChunkService
 }
 
+// Keep metadata lookup on the same store and dataset reader as retrieval.
+func (s *ChatPipelineService) metadataService() *MetadataService {
+	if s == nil || s.chunks == nil {
+		return NewMetadataService()
+	}
+	return &MetadataService{kbDAO: s.chunks.kbDAO, docEngine: s.chunks.docEngine}
+}
+
 // AsyncChat runs generation in the caller's request context. A synchronous
 // sender provides backpressure and propagates disconnects before session writes.
 func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (AnswerFrame, error) {
@@ -464,7 +472,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		return knowledge, nil
 	}
 	if condition, ok := config["metadata_condition"].(map[string]interface{}); ok && len(condition) > 0 {
-		metadata, err := NewMetadataService().GetFlattedMetaByKBsContext(ctx, kbIDs)
+		metadata, err := s.metadataService().GetFlattedMetaByKBsContext(ctx, kbIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -638,7 +646,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		return nil, err
 	}
 	if include {
-		result.Chunks, err = NewMetadataService().EnrichChunksWithDocMetadata(ctx, result.Chunks, actor, fields)
+		result.Chunks, err = s.metadataService().EnrichChunksWithDocMetadata(ctx, result.Chunks, actor, fields)
 		if err != nil {
 			return nil, err
 		}
