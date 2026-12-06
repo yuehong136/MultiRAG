@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/tokenizer"
 	"net/http"
 	"strconv"
 	"strings"
@@ -75,10 +77,13 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		modelName = strconv.FormatInt(*dialog.TenantLLMID, 10)
 	}
 	if req.Model != "" && req.Model != "model" {
-		modelName, err = searchbotSelector(req.Model)
-		if err != nil {
-			s.writeArgError(c, "invalid model selector")
-			return
+		modelName = req.Model
+		if !models.IsRegisteredModelID(modelName) {
+			modelName, err = searchbotSelector(req.Model)
+			if err != nil {
+				s.writeArgError(c, "invalid model selector")
+				return
+			}
 		}
 		if id, err := strconv.ParseInt(modelName, 10, 64); err == nil {
 			dialog.TenantLLMID = &id
@@ -183,18 +188,10 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	}
 	promptTokens, completionTokens := 0, 0
 	for _, m := range messages {
-		n, err := NumTokensFromString(completionQuestion(m["content"]))
-		if err != nil {
-			s.writeDataError(c, err.Error())
-			return
-		}
-		promptTokens += n
+		promptTokens += tokenizer.NumTokensFromString(completionQuestion(m["content"]))
 	}
-	completionTokens, err = NumTokensFromString(frame.Answer)
-	if err != nil {
-		s.writeDataError(c, err.Error())
-		return
-	}
+	completionTokens = tokenizer.NumTokensFromString(frame.Answer)
+
 	usage := gin.H{"prompt_tokens": promptTokens, "completion_tokens": completionTokens, "total_tokens": promptTokens + completionTokens}
 	if streaming {
 		if err := sender(frame); err != nil {

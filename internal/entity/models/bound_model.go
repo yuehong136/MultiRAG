@@ -97,6 +97,7 @@ func (m *RerankModel) Rerank(query string, texts []string) ([]float64, error) {
 }
 
 type ChatModel struct {
+	ToolConfig  *ToolConfig
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
@@ -114,22 +115,30 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 		return nil, err
 	}
 	var parsed struct {
-		Vision      *bool     `json:"vision"`
-		Stream      *bool     `json:"stream"`
-		Thinking    *bool     `json:"thinking"`
-		MaxTokens   *int      `json:"max_tokens"`
-		Temperature *float64  `json:"temperature"`
-		TopP        *float64  `json:"top_p"`
-		DoSample    *bool     `json:"do_sample"`
-		Stop        *[]string `json:"stop"`
-		Effort      *string   `json:"reasoning_effort"`
-		EffortAlias *string   `json:"effort"`
-		Verbosity   *string   `json:"verbosity"`
+		FrequencyPenalty *float64  `json:"frequency_penalty"`
+		PresencePenalty  *float64  `json:"presence_penalty"`
+		Vision           *bool     `json:"vision"`
+		Stream           *bool     `json:"stream"`
+		Thinking         *bool     `json:"thinking"`
+		MaxTokens        *int      `json:"max_tokens"`
+		Temperature      *float64  `json:"temperature"`
+		TopP             *float64  `json:"top_p"`
+		DoSample         *bool     `json:"do_sample"`
+		Stop             *[]string `json:"stop"`
+		Effort           *string   `json:"reasoning_effort"`
+		EffortAlias      *string   `json:"effort"`
+		Verbosity        *string   `json:"verbosity"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return nil, fmt.Errorf("invalid generation config: %w", err)
 	}
 	result := defaults
+	if parsed.FrequencyPenalty != nil {
+		result.FrequencyPenalty = parsed.FrequencyPenalty
+	}
+	if parsed.PresencePenalty != nil {
+		result.PresencePenalty = parsed.PresencePenalty
+	}
 	if parsed.Vision != nil {
 		result.Vision = parsed.Vision
 	}
@@ -191,6 +200,13 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 	if err := requestContext(m.APIConfig).Err(); err != nil {
 		return nil, err
 	}
+	if m.ToolConfig != nil {
+		answer, _, err := m.ChatWithTools(requestContext(m.APIConfig), "", messages, config)
+		if err != nil {
+			return nil, err
+		}
+		return &ChatResponse{Answer: &answer}, nil
+	}
 	response, err := m.ModelDriver.ChatWithMessages(*m.ModelName, messages, m.APIConfig, config)
 	if err != nil {
 		return nil, err
@@ -248,7 +264,16 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 		}
 		return sender(content, reasoning)
 	}
-	if err := m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, guardedSender); err != nil {
+	if m.ToolConfig != nil {
+		_, err = m.ChatStreamlyWithTools(requestContext(m.APIConfig), "", messages, config, guardedSender)
+		if err == nil && !completed {
+			done := "[DONE]"
+			err = guardedSender(&done, nil)
+		}
+	} else {
+		err = m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, guardedSender)
+	}
+	if err != nil {
 		return err
 	}
 	if err := requestContext(m.APIConfig).Err(); err != nil {
@@ -259,4 +284,25 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	}
 	done := "[DONE]"
 	return sender(&done, nil)
+}
+
+func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
+	// Serialize tools to JSON if it's a list/map.
+	toolsJSON := ""
+	switch v := tools.(type) {
+	case string:
+		toolsJSON = v
+	case []byte:
+		toolsJSON = string(v)
+	default:
+		if b, err := json.Marshal(tools); err == nil {
+			toolsJSON = string(b)
+		}
+	}
+	cm.ToolConfig = &ToolConfig{
+		Tools:           toolsJSON,
+		MaxRounds:       defaultMaxRounds,
+		MaxRetries:      defaultMaxRetries,
+		ToolCallSession: session,
+	}
 }

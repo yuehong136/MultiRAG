@@ -4,9 +4,11 @@ import "context"
 
 // Message carries text or OpenAI-style text/image_url content parts.
 type Message struct {
-	Role             string  `json:"role"`
-	Content          any     `json:"content"`
-	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	ToolCallID       string                   `json:"tool_call_id,omitempty"`
+	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
+	Role             string                   `json:"role"`
+	Content          any                      `json:"content"`
+	ReasoningContent *string                  `json:"reasoning_content,omitempty"`
 }
 
 // EmbeddingModel interface for embedding models
@@ -38,8 +40,9 @@ type ListModelResponse struct {
 }
 
 type ChatResponse struct {
-	Answer           *string `json:"answer"`
-	ReasoningContent *string `json:"reasoning_content"`
+	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
+	Answer           *string                  `json:"answer"`
+	ReasoningContent *string                  `json:"reasoning_content"`
 }
 
 // URLSuffix represents the URL suffixes for different API endpoints
@@ -62,17 +65,22 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	Vision      *bool
-	Stream      *bool
-	Thinking    *bool
-	MaxTokens   *int
-	Temperature *float64
-	TopP        *float64
-	DoSample    *bool
-	Stop        *[]string
-	ModelClass  *string // Model family for provider behavior, not a capability such as chat.
-	Effort      *string
-	Verbosity   *string
+	Tools            any
+	ToolChoice       *string
+	ToolCallsResult  *[]map[string]interface{} `json:"-"`
+	FrequencyPenalty *float64
+	PresencePenalty  *float64
+	Vision           *bool
+	Stream           *bool
+	Thinking         *bool
+	MaxTokens        *int
+	Temperature      *float64
+	TopP             *float64
+	DoSample         *bool
+	Stop             *[]string
+	ModelClass       *string // Model family for provider behavior, not a capability such as chat.
+	Effort           *string
+	Verbosity        *string
 }
 
 type APIConfig struct {
@@ -121,4 +129,14 @@ func IsRegisteredModelID(id string) bool {
 		}
 	}
 	return true
+}
+
+type ToolCallSession interface {
+	ToolCall(name string, arguments map[string]interface{}) (string, error)
+}
+type ToolConfig struct {
+	Tools           string          // JSON-encoded tools list
+	MaxRounds       int             // max tool-calling rounds (default: 5)
+	MaxRetries      int             // max retries on failure (default: 3)
+	ToolCallSession ToolCallSession // session that executes tool calls
 }

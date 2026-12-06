@@ -111,7 +111,15 @@ func ValidateMessages(messages []Message) error {
 	}
 	for i, message := range messages {
 		switch message.Role {
-		case "system", "user", "assistant", "model":
+		case "tool":
+			if message.ToolCallID == "" {
+				return fmt.Errorf("tool message is missing the call ID")
+			}
+		case "assistant":
+			if message.Content == nil && len(message.ToolCalls) > 0 {
+				continue
+			}
+		case "system", "user", "model":
 		default:
 			return fmt.Errorf("message %d has unsupported role", i)
 		}
