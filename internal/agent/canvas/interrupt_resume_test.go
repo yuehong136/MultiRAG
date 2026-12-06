@@ -26,7 +26,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/compose"
-	"multirag/internal/agent/runtime"
+
 	"multirag/internal/agent/workflowx"
 )
 
@@ -334,51 +334,21 @@ func TestBuildUserFillUpResumeOutput_ValueFieldMirrorsResumeData(t *testing.T) {
 	}
 }
 
-func TestInitialUserFillUpData_UsesSysQueryWhenSchemaPresent(t *testing.T) {
-	state := NewCanvasState("run-1", "task-1")
-	state.Sys["query"] = "loop"
-	ctx := WithState(context.Background(), state)
-
-	got, ok := initialUserFillUpData(ctx, map[string]any{
-		"inputs": map[string]any{
-			"demo": map[string]any{"type": "options"},
-		},
-	})
-	if !ok {
-		t.Fatal("expected initialUserFillUpData to consume sys.query")
+func TestDeclaredUserFillUpWaitsWithRenderedTips(t *testing.T) {
+	state := NewCanvasState("run", "agent")
+	state.SetSys("query", "initial")
+	ctx := WithState(t.Context(), state)
+	params := map[string]any{"inputs": map[string]any{"field": map[string]any{"type": "text"}}, "tips": "Confirm {{sys.query}}"}
+	out, err := UserFillUpNodeBody("wait", params)(ctx, nil)
+	if out != nil || !IsInterruptError(err) {
+		t.Fatalf("declared form consumed initial query: %v, %v", out, err)
 	}
-	if got != "loop" {
-		t.Fatalf("got %v, want loop", got)
+	if got := buildUserFillUpInterruptInfo(ctx, params)["tips"]; got != "Confirm initial" {
+		t.Fatalf("tips: %v", got)
 	}
-}
-
-func TestInitialUserFillUpData_SkipsWhenNoSchema(t *testing.T) {
-	state := NewCanvasState("run-1", "task-1")
-	state.Sys["query"] = "loop"
-	ctx := WithState(context.Background(), state)
-
-	if got, ok := initialUserFillUpData(ctx, map[string]any{}); ok || got != nil {
-		t.Fatalf("expected no auto-consume without schema, got (%v, %v)", got, ok)
-	}
-}
-
-func TestInitialUserFillUpData_ConsumesOnlyOnce(t *testing.T) {
-	state := NewCanvasState("run-1", "task-1")
-	state.Sys["query"] = "loop"
-	ctx := WithState(context.Background(), state)
-	spec := map[string]any{
-		"inputs": map[string]any{
-			"demo": map[string]any{"type": "options"},
-		},
-	}
-
-	got, ok := initialUserFillUpData(ctx, spec)
-	if !ok || got != "loop" {
-		t.Fatalf("first auto-consume = (%v, %v), want (loop, true)", got, ok)
-	}
-	got2, ok2 := initialUserFillUpData(ctx, spec)
-	if ok2 || got2 != nil {
-		t.Fatalf("second auto-consume = (%v, %v), want (nil, false)", got2, ok2)
+	params["enable_tips"] = false
+	if _, present := buildUserFillUpInterruptInfo(ctx, params)["tips"]; present {
+		t.Fatal("disabled tips surfaced")
 	}
 }
 
@@ -407,34 +377,21 @@ func TestAutoDiscoverUserFillUpIDs_CaseInsensitive(t *testing.T) {
 	}
 }
 
-func TestNativeUserFillUpRejectsDeclaredFiles(t *testing.T) {
-	cases := map[string]any{
-		"object": map[string]any{"upload": map[string]any{"type": "file", "value": nil}},
-		"list":   []any{map[string]any{"name": "upload", "type": "FiLe[]"}},
-		"nested": map[string]any{"uploads": map[string]any{"type": "array", "items": map[string]any{"type": " file-document "}}},
-	}
-	for name, inputs := range cases {
-		t.Run(name, func(t *testing.T) {
-			params := map[string]any{"inputs": inputs}
-			graph := &Canvas{Components: map[string]CanvasComponent{"wait": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: params}}}}
-			if _, err := Compile(context.Background(), graph); !errors.Is(err, runtime.ErrNotImplemented) {
-				t.Fatalf("file graph compiled: %v", err)
-			}
-			body := UserFillUpNodeBody("wait", params)
-			for _, ctx := range []context.Context{context.Background(), compose.ResumeWithData(context.Background(), "file-interrupt", map[string]any{"upload": "opaque-file-id"})} {
-				if _, err := body(ctx, nil); !errors.Is(err, runtime.ErrNotImplemented) || IsInterruptError(err) {
-					t.Fatalf("file body accepted interrupt/resume: %v", err)
-				}
-			}
-		})
+func TestUserFillUpWaitsForFileDescriptors(t *testing.T) {
+	for _, inputs := range []any{map[string]any{"upload": map[string]any{"type": "file"}}, []any{map[string]any{"name": "upload", "type": "file[]"}}} {
+		params := map[string]any{"inputs": inputs}
+		body, err := buildNodeBody("wait", "UserFillUp", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := body(t.Context(), nil); !IsInterruptError(err) {
+			t.Fatalf("file form did not wait: %v", err)
+		}
 	}
 }
 
 func TestNativeUserFillUpKeepsOrdinaryFormOpaque(t *testing.T) {
 	params := map[string]any{"inputs": map[string]any{"filename": map[string]any{"type": "string"}, "count": map[string]any{"type": "number"}}}
-	if err := validateUserFillUpInputs(params); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := UserFillUpNodeBody("wait", params)(context.Background(), nil); !IsInterruptError(err) {
 		t.Fatalf("ordinary form did not produce native interrupt: %v", err)
 	}

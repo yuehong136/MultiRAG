@@ -22,7 +22,6 @@ type RunResult struct {
 
 // Run invokes the compiled workflow with its persisted checkpoint key.
 func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *CanvasState, runID string, input map[string]any) RunResult {
-	ctx = context.WithValue(ctx, initialQueryStateKey{}, state)
 	_, runErr := compiled.Workflow.Invoke(ctx, input, compose.WithCheckPointID(runID))
 	data := map[string]any{}
 	event := "workflow_finished"

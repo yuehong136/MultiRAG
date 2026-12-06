@@ -852,61 +852,42 @@ func ensureAgentIntegrationRunCleanup(t *testing.T, cancel context.CancelFunc, e
 	})
 }
 
-func TestAgentExecutionIntegrationRejectsNativeFileForms(t *testing.T) {
+func TestAgentExecutionIntegrationFileDescriptorForm(t *testing.T) {
 	f := newAgentExecutionFixture(t)
-	s := f.service()
-	forms := map[string]string{
-		"object": `{"upload":{"type":"file","value":null}}`,
-		"list":   `[{"name":"upload","type":"FiLe[]","value":null}]`,
+	svc := f.service()
+	dsl := json.RawMessage(`{"components":{"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"upload":{"type":"file"},"note":{"type":"text"}}}},"downstream":["done"],"upstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"{{wait@upload.0.id}} / {{wait@note}}"}},"upstream":["wait"],"downstream":[]}}}`)
+	row := f.create(t, svc, f.owner, dsl, "me")
+	runID := f.reserveRun(t, svc)
+	events, code, err := svc.RunAgent(t.Context(), f.owner, row.ID, &AgentRunRequest{Query: "must not fill a form"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatal(code, err)
 	}
-	for name, inputs := range forms {
-		t.Run(name, func(t *testing.T) {
-			dsl := json.RawMessage(`{"components":{"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":` + inputs + `}},"upstream":[],"downstream":[]}}}`)
-			row := f.create(t, s, f.owner, dsl, "me")
-			runID := f.reserveRun(t, s)
-			channel, code, err := s.RunAgent(t.Context(), f.owner, row.ID, &AgentRunRequest{Query: "file must not execute"})
-			if code != common.CodeNotImplemented || err == nil || channel != nil {
-				t.Fatalf("native file form was not rejected during compile: %v %v", code, err)
-			}
-			keys := agentExecutionKeys(runID)
-			if count, err := f.redisRead.Exists(t.Context(), keys...).Result(); err != nil || count != 0 {
-				t.Fatal("file compile failure mutated Redis execution state")
-			}
-			if f.modelCalls.Load() != 0 {
-				t.Fatal("file compile failure invoked model resolver")
-			}
-			// A legacy queued file record also cannot bypass native validation on resume.
-			// The marker is deliberately never a usable checkpoint: compile must reject
-			// before it is read, leased, rewritten or passed into Eino.
-			record := &agentExecutionRecord{ActorID: f.owner, CanvasID: row.ID, TenantID: f.owner, DSL: dsl, Input: map[string]any{"query": "legacy file"}, Status: "waiting", InterruptIDs: []string{"file-interrupt"}}
-			f.journal.Event("inject-owned-legacy-file-record-before-resume", map[string]any{"run_id": runID, "keys": keys})
-			if err := saveAgentExecution(t.Context(), f.redisRead, runID, record); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.redisRead.Set(t.Context(), "agent:cp:"+runID, "unread-file-checkpoint-marker", agentExecutionTTL).Err(); err != nil {
-				t.Fatal(err)
-			}
-			before, err := f.redisRead.Get(t.Context(), agentRecordKey(runID)).Bytes()
-			if err != nil {
-				t.Fatal(err)
-			}
-			channel, code, err = s.RunAgent(t.Context(), f.owner, row.ID, &AgentRunRequest{RunID: runID, InterruptID: "file-interrupt", Resume: map[string]any{"upload": "opaque-file-id"}})
-			if code != common.CodeNotImplemented || err == nil || channel != nil {
-				t.Fatalf("queued file form resumed: %v %v", code, err)
-			}
-			after, err := f.redisRead.Get(t.Context(), agentRecordKey(runID)).Bytes()
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("rejected file resume rewrote metadata")
-			}
-			if marker, err := f.redisRead.Get(t.Context(), "agent:cp:"+runID).Result(); err != nil || marker != "unread-file-checkpoint-marker" {
-				t.Fatal("rejected file resume touched checkpoint")
-			}
-			if count, err := f.redisRead.Exists(t.Context(), agentRecordKey(runID)+":lock", agentRecordKey(runID)+":cancel").Result(); err != nil || count != 0 {
-				t.Fatal("rejected file resume created lease/cancel flag")
-			}
-			if f.modelCalls.Load() != 0 {
-				t.Fatal("rejected file resume invoked resolver")
-			}
-		})
+	frames := collectAgentIntegrationEvents(t, t.Context(), events)
+	wait := frames[len(frames)-1]
+	interrupt, _ := wait.Data["interrupt_id"].(string)
+	if wait.Event != "waiting_for_user" || interrupt == "" || wait.RunID != runID {
+		t.Fatal(wait)
 	}
+	if n, err := f.redisRead.Exists(t.Context(), "agent:cp:"+runID).Result(); err != nil || n != 1 {
+		t.Fatal("missing real checkpoint", err)
+	}
+	values := map[string]any{"upload": []any{map[string]any{"id": "opaque-descriptor", "name": "example.txt"}}, "note": "approved"}
+	events, code, err = svc.RunAgent(t.Context(), f.owner, row.ID, &AgentRunRequest{RunID: runID, InterruptID: interrupt, Resume: values})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatal(code, err)
+	}
+	frames = collectAgentIntegrationEvents(t, t.Context(), events)
+	var message string
+	for _, ev := range frames {
+		if ev.Event == "message" {
+			message, _ = ev.Data["content"].(string)
+		}
+	}
+	if message != "opaque-descriptor / approved" || frames[len(frames)-1].Event != "workflow_finished" {
+		t.Fatalf("resume frames: %v", frames)
+	}
+	if n, err := f.redisRead.Exists(t.Context(), "agent:cp:"+runID, agentRecordKey(runID)+":lock").Result(); err != nil || n != 0 {
+		t.Fatal("checkpoint survived", err)
+	}
+	f.journal.Event("opaque-file-form-resumed", map[string]any{"run_id": runID, "interrupt_id": interrupt, "message": message, "checkpoint_absent": true})
 }
