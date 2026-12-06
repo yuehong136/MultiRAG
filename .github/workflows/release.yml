@@ -121,7 +121,9 @@ jobs:
             brew list simde >/dev/null 2>&1 || brew install simde
           fi
           python3 -m pip install --user cmake==4.0.3
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          cmake_bin="$(python3 -m site --user-base)/bin"
+          "$cmake_bin/cmake" --version
+          echo "$cmake_bin" >> "$GITHUB_PATH"
       - name: Build Unix tokenizer archive
         if: runner.os != 'Windows'
         shell: bash
@@ -197,7 +199,6 @@ jobs:
             ${{ matrix.msys_prefix }}-ninja
             ${{ matrix.msys_prefix }}-pcre2
             ${{ matrix.msys_prefix }}-pkgconf
-            ${{ matrix.msys_prefix }}-simde
       - name: Build Go CLI for Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -213,18 +214,23 @@ jobs:
             --output "$source_dir/source.tar.gz"
           tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
           rustup target add "$RUST_TARGET"
-          cc_path="$(command -v clang.exe || command -v clang)"
-          test -x "$cc_path"
-          case "$("$cc_path" -dumpmachine)" in
-            "${RUST_TARGET%%-*}"-*-mingw*|"${RUST_TARGET%%-*}"-*-windows-gnu*) ;;
-            *) echo "Unexpected clang target for $RUST_TARGET" >&2; exit 1 ;;
-          esac
-          CC="$(cygpath -m "$cc_path")"
-          cxx_path="$(command -v clang++.exe || command -v clang++)"
-          test -x "$cxx_path"
-          CXX="$(cygpath -m "$cxx_path")"
-          AR="$(cygpath -m "$(command -v llvm-ar.exe || command -v llvm-ar)")"
+          resolve_tool() {
+            local path
+            path="$(command -v "$1.exe" || command -v "$1")" || return 1
+            if [[ "$path" != *.exe && -f "$path.exe" ]]; then path="$path.exe"; fi
+            [[ -f "$path" && -x "$path" ]] || return 1
+            cygpath -am "$path"
+          }
+          CC="$(resolve_tool clang)"
+          CXX="$(resolve_tool clang++)"
+          AR="$(resolve_tool llvm-ar)"
           export CC CXX AR
+          for compiler in "$CC" "$CXX"; do
+            case "$("$compiler" -dumpmachine)" in
+              "${RUST_TARGET%%-*}"-*-mingw*|"${RUST_TARGET%%-*}"-*-windows-gnu*) ;;
+              *) echo "Unexpected $compiler target for $RUST_TARGET" >&2; exit 1 ;;
+            esac
+          done
           "$CC" --version
           "$CXX" --version
           "$AR" --version
@@ -232,9 +238,18 @@ jobs:
           pcre_include="$(cygpath -m "$(pkg-config --variable=includedir libpcre2-8)")"
           test -s "$pcre_libdir/libpcre2-8.a"
           test -s "$pcre_include/pcre2.h"
+          simde_dir="$(cygpath -u "$RUNNER_TEMP")/simde"
+          mkdir -p "$simde_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://codeload.github.com/simd-everywhere/simde/tar.gz/refs/tags/v0.8.2 \
+            --output "$simde_dir/source.tar.gz"
+          echo "ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb  $simde_dir/source.tar.gz" | sha256sum -c -
+          tar xzf "$simde_dir/source.tar.gz" -C "$simde_dir" --strip-components=1
+          test -s "$simde_dir/simde/x86/sse4.1.h"
           build=internal/cpp/cmake-build-release
           cmake -S internal/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_CXX_FLAGS=-DPCRE2_STATIC
+            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+            "-DCMAKE_CXX_FLAGS=-DPCRE2_STATIC -I\"$(cygpath -am "$simde_dir")\" -I\"$pcre_include\""
           cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
           tokenizer="$(cygpath -am "$build/librag_tokenizer_c_api.a")"
           test -s "$tokenizer"
