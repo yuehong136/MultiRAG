@@ -546,3 +546,215 @@ func (s *Service) RemoveIngestionTasksByCondition(tasks []string, email, status 
 
 	return []map[string]interface{}{element}, nil
 }
+
+func (s *Service) ListUserDatasets(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_datasets",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user datasets' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserAgents(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_agents",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user agents' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserChats(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_chats",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user chats' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserSearches(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_searches",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user searches' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserModels(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_models",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user models' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserFiles(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_files",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user files' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListResources() (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command": "list_resources",
+		"error":   "'list resources for role' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}
+
+func (s *Service) GetSystemFingerprint() (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command": "get_system_fingerprint",
+		"error":   "'get system fingerprint' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}
+
+func (s *Service) SetSystemLicense(license string) error {
+	return errors.New("'set system license' is implemented in enterprise edition")
+}
+
+func (s *Service) ShowSystemLicense(check bool) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	if check {
+		result = map[string]interface{}{
+			"command": "check_system_license",
+			"error":   "'check system license' is implemented in enterprise edition",
+		}
+
+	} else {
+		result = map[string]interface{}{
+			"command": "show_system_license",
+			"error":   "'show system license' is implemented in enterprise edition",
+		}
+	}
+
+	return result, nil
+}
+
+func (s *Service) UpdateSystemLicenseConfig(timeRecordSaveInterval, timeRecordTaskDuration int64) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":                   "update_system_license_config",
+		"time_record_save_interval": timeRecordSaveInterval,
+		"time_record_task_duration": timeRecordTaskDuration,
+		"error":                     "'update system license config' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}
+
+func (s *Service) CreateUserAPIKey(username string) (map[string]interface{}, error) {
+
+	user, err := s.enterpriseUser(username)
+	if err != nil {
+		return nil, err
+	}
+
+	result := map[string]interface{}{
+		"command":  "create_user_api_key",
+		"email":    user.Email,
+		"nickname": user.Nickname,
+		"error":    "'Create user API key' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserAPIKeys(username string) ([]map[string]interface{}, error) {
+
+	user, err := s.enterpriseUser(username)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_api_keys",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'List user API keys' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}, error) {
+
+	user, err := s.enterpriseUser(username)
+	if err != nil {
+		return nil, err
+	}
+
+	result := map[string]interface{}{
+		"command":  "delete_user_api_key",
+		"email":    user.Email,
+		"nickname": user.Nickname,
+		"error":    "'Delete user API key' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}

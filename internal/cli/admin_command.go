@@ -19,6 +19,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"multirag/internal/common"
 	"net/url"
 )
 
@@ -41,10 +42,10 @@ func (c *MultiRAGClient) ListDatasets(cmd *Command) (ResponseIf, error) {
 
 	if iterations > 1 {
 		// Benchmark mode - return raw result for benchmark stats
-		return c.HTTPClient.RequestWithIterations("GET", fmt.Sprintf("/admin/users/%s/datasets", userName), "admin", nil, nil, iterations)
+		return c.HTTPClient.RequestWithIterations("GET", fmt.Sprintf("/admin/users/%s/datasets", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil, iterations)
 	}
 
-	resp, err := c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/datasets", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/datasets", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list datasets: %w", err)
 	}
@@ -86,7 +87,7 @@ func (c *MultiRAGClient) GrantAdmin(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/admin", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to grant admin: %w", err)
 	}
@@ -120,7 +121,7 @@ func (c *MultiRAGClient) RevokeAdmin(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/admin", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to revoke admin: %w", err)
 	}
@@ -143,8 +144,8 @@ func (c *MultiRAGClient) RevokeAdmin(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Code: 0, Message: fmt.Sprintf("Admin role revoked from user: %s", userName)}, nil
 }
 
-// CreateUser creates a new user (admin mode only)
-func (c *MultiRAGClient) CreateUser(cmd *Command) (ResponseIf, error) {
+// AdminCreateUserCommand creates a new user (admin mode only)
+func (c *MultiRAGClient) AdminCreateUserCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "admin" {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode")
 	}
@@ -219,7 +220,7 @@ func (c *MultiRAGClient) ActivateUser(cmd *Command) (ResponseIf, error) {
 		"activate_status": activateStatus,
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/activate", userName), "admin", nil, payload)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/activate", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update user activate status: %w", err)
 	}
@@ -268,7 +269,7 @@ func (c *MultiRAGClient) AlterUserPassword(cmd *Command) (ResponseIf, error) {
 		"new_password": encryptedPassword,
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/password", userName), "admin", nil, payload)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/password", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to change user password: %w", err)
 	}
@@ -291,8 +292,8 @@ func (c *MultiRAGClient) AlterUserPassword(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Code: 0, Message: fmt.Sprintf("Password changed for user: %s", userName)}, nil
 }
 
-// DropUser deletes a user (admin mode only)
-func (c *MultiRAGClient) DropUser(cmd *Command) (ResponseIf, error) {
+// AdminDropUserCommand deletes a user (admin mode only)
+func (c *MultiRAGClient) AdminDropUserCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "admin" {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode")
 	}
@@ -302,7 +303,7 @@ func (c *MultiRAGClient) DropUser(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete user: %w", err)
 	}
@@ -336,7 +337,7 @@ func (c *MultiRAGClient) GenerateAdminToken(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("POST", fmt.Sprintf("/admin/users/%s/keys", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("POST", fmt.Sprintf("/admin/users/%s/tokens", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
@@ -374,7 +375,7 @@ func (c *MultiRAGClient) ListAdminTokens(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/keys", userName), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/tokens", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tokens: %w", err)
 	}
@@ -426,7 +427,7 @@ func (c *MultiRAGClient) DropAdminToken(cmd *Command) (ResponseIf, error) {
 	// URL encode the token to handle special characters
 	encodedToken := url.QueryEscape(token)
 
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/keys/%s", userName, encodedToken), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/tokens/%s", url.PathEscape(common.EncodeEmail(userName)), encodedToken), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to drop token: %w", err)
 	}
@@ -446,9 +447,9 @@ func (c *MultiRAGClient) DropAdminToken(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Code: 0, Message: "Token dropped successfully"}, nil
 }
 
-// ShowAdminVersion shows the admin server version (admin mode only).
+// AdminShowVersionCommand shows the admin server version (admin mode only).
 // Aligned with the admin server /api/v1/admin/version endpoint.
-func (c *CLI) ShowAdminVersion(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowVersionCommand(cmd *Command) (ResponseIf, error) {
 	if c.client == nil || c.client.ServerType != "admin" || c.AdminServerClient == nil {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode")
 	}
@@ -518,7 +519,7 @@ func (c *CLI) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(userName))
+	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeEmail(userName)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -544,7 +545,7 @@ func (c *CLI) AdminShowUserActivityCommand(cmd *Command) (ResponseIf, error) {
 		"email": email,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -560,7 +561,7 @@ func (c *CLI) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(userName))
+	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(common.EncodeEmail(userName)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -585,7 +586,7 @@ func (c *CLI) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, error) {
 		"dataset": dataset,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -601,7 +602,7 @@ func (c *CLI) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -617,7 +618,7 @@ func (c *CLI) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -633,7 +634,7 @@ func (c *CLI) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -649,7 +650,7 @@ func (c *CLI) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(email))
+	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -802,7 +803,7 @@ func (c *CLI) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error) {
 		"preview": preview,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(userName))
+	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(common.EncodeEmail(userName)))
 
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -874,7 +875,7 @@ func decodeAdminRows(cmd *Command, resp *Response, err error) (ResponseIf, error
 	return &result, nil
 }
 
-func (c *CLI) ListRoles(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminListRolesCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
@@ -896,7 +897,7 @@ func (c *CLI) ShowRole(cmd *Command) (ResponseIf, error) {
 	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *CLI) CreateRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminCreateRoleCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
@@ -966,7 +967,7 @@ func (c *CLI) AlterUserRole(cmd *Command) (ResponseIf, error) {
 	if !ok || name == "" {
 		return nil, fmt.Errorf("missing user_name")
 	}
-	resp, err := c.AdminServerClient.Request("PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(name)), "admin", nil, map[string]any{"role_name": cmd.Params["role_name"]})
+	resp, err := c.AdminServerClient.Request("PUT", fmt.Sprintf("/admin/users/%s/role", url.PathEscape(common.EncodeEmail(name))), "admin", nil, map[string]any{"role_name": cmd.Params["role_name"]})
 	return decodeAdminObject(cmd, resp, err)
 }
 
@@ -1097,4 +1098,379 @@ func (c *CLI) AdminRemoveUserIngestionTasksCommand(cmd *Command) (ResponseIf, er
 
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
 	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserDatasetsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/datasets", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserAgentsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/agents", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserChatsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/chats", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserSearchesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/searches", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/models", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserFilesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/files", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListResourcesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/roles/resource", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminCreateUserAPIKeyCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+
+	apiURL := fmt.Sprintf("/admin/users/%s/keys", encodedUserName)
+
+	resp, err := c.AdminServerClient.Request("POST", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminDropUserAPIKeyCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	apiKey, ok := cmd.Params["api_key"].(string)
+	if !ok {
+		return nil, fmt.Errorf("api_key not provided")
+	}
+
+	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	apiURL := fmt.Sprintf("/admin/users/%s/keys/%s", encodedUserName, url.PathEscape(apiKey))
+
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminCheckLicenseCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	apiURL := "/admin/system/license?check=true"
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminShowFingerprintCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	apiURL := "/admin/system/fingerprint"
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminShowLicenseCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	apiURL := "/admin/system/license"
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserKeysCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	apiURL := fmt.Sprintf("/admin/users/%s/keys", encodedUserName)
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminSetLicenseConfigCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	value1, ok := cmd.Params["number1"].(int)
+	if !ok {
+		return nil, fmt.Errorf("number1 not provided")
+	}
+	value2, ok := cmd.Params["number2"].(int)
+	if !ok {
+		return nil, fmt.Errorf("number2 not provided")
+	}
+
+	payload := map[string]interface{}{
+		"value1": value1,
+		"value2": value2,
+	}
+	resp, err := c.AdminServerClient.Request("PUT", "/admin/system/license/config", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminSetLicenseCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	license, ok := cmd.Params["license"].(string)
+	if !ok {
+		return nil, fmt.Errorf("license not provided")
+	}
+
+	payload := map[string]interface{}{
+		"license": license,
+	}
+	resp, err := c.AdminServerClient.Request("POST", "/admin/system/license", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) UserListMessageQueueCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	pending, ok := cmd.Params["pending"].(bool)
+	if !ok {
+		return nil, fmt.Errorf("pending not provided")
+	}
+	payload := map[string]interface{}{
+		"pending": pending,
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/queue/messages", "admin", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list tasks in message queue: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to list tasks in message queue: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("list tasks in message queue failed: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) UserPublishMessageCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	message, ok := cmd.Params["message"].(string)
+	if !ok {
+		return nil, fmt.Errorf("message not provided")
+	}
+	payload := map[string]interface{}{
+		"message": message,
+	}
+
+	resp, err := c.AdminServerClient.Request("POST", "/admin/queue/messages", "admin", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to publish message: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to publish message: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result SimpleResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("publish message failed: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) UserPullMessageCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	messageCount, ok := cmd.Params["message_count"].(int)
+	if !ok {
+		return nil, fmt.Errorf("message_count not provided")
+	}
+	ackPolicy, ok := cmd.Params["ack_policy"].(string)
+	if !ok {
+		return nil, fmt.Errorf("ack_policy not provided")
+	}
+
+	payload := map[string]interface{}{
+		"message_count": messageCount,
+		"ack_policy":    ackPolicy,
+	}
+
+	resp, err := c.AdminServerClient.Request("PUT", "/admin/queue/messages", "admin", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to pull message: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to pull message: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("pull message failed: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) UserShowMessageQueueCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/queue/", "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to show message queue: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to show message queue: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonDataResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("show message queue failed: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) ListAdminIngestors(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/ingestors", "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ingestors: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to list ingestors: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("list ingestors failed: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+
+	result.Duration = resp.Duration
+	return &result, nil
 }

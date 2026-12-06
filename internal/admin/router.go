@@ -18,6 +18,8 @@ package admin
 
 import (
 	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
+	"net/url"
 
 	"multirag/internal/handler"
 	"multirag/internal/service"
@@ -43,6 +45,8 @@ func (r *Router) SetModelHandler(models *handler.ModelHandler) {
 
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
+	engine.UseRawPath = true
+	engine.UnescapePathValues = false
 	// Health check
 	engine.GET("/health", r.handler.Health)
 
@@ -58,6 +62,25 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// Protected routes
 		protected := admin.Group("")
 		protected.Use(r.handler.AuthMiddleware())
+		protected.Use(func(c *gin.Context) {
+			for i, param := range c.Params {
+				value := param.Value
+				var err error
+				if c.Request.URL.RawPath != "" {
+					value, err = url.PathUnescape(value)
+				}
+				if err == nil && param.Key == "username" {
+					value, err = common.DecodeEmail(value)
+				}
+				if err != nil || value == "" {
+					errorResponse(c, "invalid path parameter", 400)
+					c.Abort()
+					return
+				}
+				c.Params[i].Value = value
+			}
+			c.Next()
+		})
 		{
 			// Logout requires the auth middleware to populate the user context.
 			protected.POST("/logout", r.handler.Logout)
@@ -76,9 +99,13 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.PUT("/users/:username/activate", r.handler.UpdateUserActivateStatus)
 			protected.PUT("/users/:username/admin", r.handler.GrantAdmin)
 			protected.DELETE("/users/:username/admin", r.handler.RevokeAdmin)
-			protected.GET("/users/:username/datasets", r.handler.GetUserDatasets)
-			protected.GET("/users/:username/agents", r.handler.GetUserAgents)
 
+			protected.GET("/users/:username/datasets", r.handler.ListUserDatasets)
+			protected.GET("/users/:username/agents", r.handler.ListUserAgents)
+			protected.GET("/users/:username/chats", r.handler.ListUserChats)
+			protected.GET("/users/:username/searches", r.handler.ListUserSearches)
+			protected.GET("/users/:username/models", r.handler.ListUserModels)
+			protected.GET("/users/:username/files", r.handler.ListUserFiles)
 			// For enterprise edition
 			protected.GET("/users/:username/activity", r.handler.ShowUserActivity)
 			protected.GET("/users/:username/dataset", r.handler.ShowUserDatasetSummary)
@@ -108,12 +135,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.DELETE("/users/:username/data", r.handler.PurgeUserData)
 			protected.DELETE("/users/data", r.handler.PurgeUsersData)
 
-			// API Tokens (/keys is an alias of /tokens, aligned with ragflow naming)
-			protected.GET("/users/:username/keys", r.handler.ListUserAPITokens)
+			// Enterprise keys and open-source tenant tokens have separate routes.
+			protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
 			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIToken)
+			protected.POST("/users/:username/keys", r.handler.CreateUserAPIKey)
 			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
-			protected.DELETE("/users/:username/keys/:token", r.handler.DeleteUserAPIToken)
+			protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
 
 			// Role management
@@ -126,6 +153,18 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.POST("/roles/:role_name/permission", r.handler.GrantRolePermission)
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
+			protected.GET("/roles/resource", r.handler.ListResources)
+			protected.GET("/system/fingerprint", r.handler.GetSystemFingerprint)
+			protected.POST("/system/license", r.handler.SetSystemLicense)
+			protected.GET("/system/license", r.handler.ShowSystemLicense)
+			protected.PUT("/system/license/config", r.handler.UpdateSystemLicenseConfig)
+			queue := protected.Group("/queue")
+			queue.GET("/", r.handler.ShowMessageQueue)
+			queue.GET("/messages", r.handler.ListMessagesFromQueue)
+			queue.PUT("/messages", r.handler.PullMessageFromQueue)
+			queue.POST("/messages", r.handler.PublishMessageToQueue)
+			protected.GET("/ingestors", r.handler.ListIngestors)
+			protected.DELETE("/ingestors", r.handler.ShutdownIngestor)
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
 			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)

@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"multirag/internal/cli"
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
@@ -172,7 +173,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
-	for _, command := range []string{"LIST ROLES;", "SHOW ROLE staff;", "CREATE ROLE staff;", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
+	for _, command := range []string{"LIST ROLES;", "SHOW ROLE staff;", "CREATE ROLE 'staff';", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
 		_, err = f.command(t, command)
 		if err == nil || !strings.Contains(err.Error(), "not implemented") {
 			t.Fatalf("%s: %v", command, err)
@@ -186,10 +187,10 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
-	f.request(t, "GET", "/users/"+uid+"/activity", `{"email":"admin@example.invalid"}`, token, 400)
-	f.request(t, "GET", "/users/missing@example.invalid/summary", "", token, 404)
-	f.request(t, "PUT", "/users/"+uid+"/role", `{"role_name":"staff"}`, f.userToken, 403)
-	f.request(t, "DELETE", "/users/"+uid+"/data", "{}", "", 401)
+	f.request(t, "GET", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/activity", `{"email":"admin@example.invalid"}`, token, 400)
+	f.request(t, "GET", "/users/"+common.EncodeEmail("missing@example.invalid")+"/summary", "", token, 404)
+	f.request(t, "PUT", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/role", `{"role_name":"staff"}`, f.userToken, 403)
+	f.request(t, "DELETE", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/data", "{}", "", 401)
 	if before != snapshot() {
 		t.Fatal("role, permission or purge requests changed committed users")
 	}

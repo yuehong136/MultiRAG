@@ -96,6 +96,7 @@ const (
 	TokenParser
 	TokenPipeline
 	TokenSearch
+	TokenSearches
 	TokenCurrent
 	TokenLLM
 	TokenVLM
@@ -150,6 +151,14 @@ const (
 	TokenImage
 	TokenVideo
 	TokenAudio
+	TokenLicense
+	TokenFingerprint
+	TokenMessageQueue
+	TokenPending
+	TokenPublish
+	TokenPull
+	TokenNoACK
+	TokenIngestors
 	TokenLog
 	TokenLevel
 	TokenDebug

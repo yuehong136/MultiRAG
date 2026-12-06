@@ -18,6 +18,8 @@ package cli
 
 import (
 	"fmt"
+	"multirag/internal/common"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -237,7 +239,7 @@ func (c *MultiRAGClient) executeBenchmarkSilent(cmd *Command, iterations int) []
 			resp, err = c.HTTPClient.Request("GET", "/datasets", "web", nil, nil)
 		case "list_datasets":
 			userName, _ := cmd.Params["user_name"].(string)
-			resp, err = c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/datasets", userName), "admin", nil, nil)
+			resp, err = c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/datasets", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
 		case "search_on_datasets":
 			payload, ok := cmd.Params["search_payload"].(map[string]interface{})
 			if !ok {

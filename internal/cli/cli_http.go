@@ -57,8 +57,8 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.Logout()
 	case "ping_server":
 		return c.client.PingServer(cmd)
-	case "show_version":
-		return c.ShowAdminVersion(cmd)
+	case "admin_show_version_command":
+		return c.AdminShowVersionCommand(cmd)
 	case "show_current":
 		return c.ShowCommonCurrent(cmd)
 	case "benchmark":
@@ -79,14 +79,14 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.GrantAdmin(cmd)
 	case "revoke_admin":
 		return c.client.RevokeAdmin(cmd)
-	case "create_user":
-		return c.client.CreateUser(cmd)
+	case "admin_create_user_command":
+		return c.client.AdminCreateUserCommand(cmd)
 	case "activate_user":
 		return c.client.ActivateUser(cmd)
 	case "alter_user":
 		return c.client.AlterUserPassword(cmd)
-	case "drop_user":
-		return c.client.DropUser(cmd)
+	case "admin_drop_user_command":
+		return c.client.AdminDropUserCommand(cmd)
 	case "generate_token":
 		return c.client.GenerateAdminToken(cmd)
 	case "list_tokens":
@@ -149,12 +149,12 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminPurgeUserCommand(cmd)
 	case "admin_purge_users_command":
 		return c.AdminPurgeUsersCommand(cmd)
-	case "list_roles":
-		return c.ListRoles(cmd)
+	case "admin_list_roles_command":
+		return c.AdminListRolesCommand(cmd)
 	case "show_role":
 		return c.ShowRole(cmd)
-	case "create_role":
-		return c.CreateRole(cmd)
+	case "admin_create_role_command":
+		return c.AdminCreateRoleCommand(cmd)
 	case "drop_role":
 		return c.DropRole(cmd)
 	case "alter_role":
@@ -180,6 +180,46 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_remove_user_ingestion_tasks_command":
 		return c.AdminRemoveUserIngestionTasksCommand(cmd)
 	// TODO: Implement other admin commands
+	case "admin_list_user_datasets_command":
+		return c.AdminListUserDatasetsCommand(cmd)
+	case "admin_list_user_agents_command":
+		return c.AdminListUserAgentsCommand(cmd)
+	case "admin_list_user_chats_command":
+		return c.AdminListUserChatsCommand(cmd)
+	case "admin_list_user_searches_command":
+		return c.AdminListUserSearchesCommand(cmd)
+	case "admin_list_user_models_command":
+		return c.AdminListUserModelsCommand(cmd)
+	case "admin_list_user_files_command":
+		return c.AdminListUserFilesCommand(cmd)
+	case "admin_list_resources_command":
+		return c.AdminListResourcesCommand(cmd)
+	case "admin_create_user_api_key_command":
+		return c.AdminCreateUserAPIKeyCommand(cmd)
+	case "admin_drop_user_api_key_command":
+		return c.AdminDropUserAPIKeyCommand(cmd)
+	case "admin_check_license_command":
+		return c.AdminCheckLicenseCommand(cmd)
+	case "admin_show_fingerprint_command":
+		return c.AdminShowFingerprintCommand(cmd)
+	case "admin_show_license_command":
+		return c.AdminShowLicenseCommand(cmd)
+	case "admin_list_user_keys_command":
+		return c.AdminListUserKeysCommand(cmd)
+	case "admin_set_license_config_command":
+		return c.AdminSetLicenseConfigCommand(cmd)
+	case "admin_set_license_command":
+		return c.AdminSetLicenseCommand(cmd)
+	case "user_list_message_queue_command":
+		return c.UserListMessageQueueCommand(cmd)
+	case "user_publish_message_command":
+		return c.UserPublishMessageCommand(cmd)
+	case "user_pull_message_command":
+		return c.UserPullMessageCommand(cmd)
+	case "user_show_message_queue_command":
+		return c.UserShowMessageQueueCommand(cmd)
+	case "admin_list_ingestors":
+		return c.ListAdminIngestors(cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
