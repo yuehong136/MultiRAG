@@ -96,6 +96,7 @@ const (
 	TokenParser
 	TokenPipeline
 	TokenSearch
+	TokenSearches
 	TokenCurrent
 	TokenLLM
 	TokenVLM

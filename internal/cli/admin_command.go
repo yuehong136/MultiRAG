@@ -1098,3 +1098,75 @@ func (c *CLI) AdminRemoveUserIngestionTasksCommand(cmd *Command) (ResponseIf, er
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
 	return decodeAdminRows(cmd, resp, err)
 }
+
+func (c *CLI) AdminListUserDatasetsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/datasets", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserAgentsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/agents", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserChatsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/chats", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserSearchesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/searches", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/models", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminListUserFilesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok || userName == "" {
+		return nil, fmt.Errorf("user name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(userName)+"/files", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}

@@ -835,18 +835,6 @@ func (s *Service) RevokeAdmin(username string) error {
 	return nil
 }
 
-// GetUserDatasets get user datasets
-func (s *Service) GetUserDatasets(username string) ([]map[string]interface{}, error) {
-	// TODO: Implement get user datasets
-	return []map[string]interface{}{}, nil
-}
-
-// GetUserAgents get user agents
-func (s *Service) GetUserAgents(username string) ([]map[string]interface{}, error) {
-	// TODO: Implement get user agents
-	return []map[string]interface{}{}, nil
-}
-
 // API Token methods
 
 // ListUserAPITokens get user API tokens

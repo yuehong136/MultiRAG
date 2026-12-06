@@ -546,3 +546,111 @@ func (s *Service) RemoveIngestionTasksByCondition(tasks []string, email, status 
 
 	return []map[string]interface{}{element}, nil
 }
+
+func (s *Service) ListUserDatasets(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_datasets",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user datasets' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserAgents(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_agents",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user agents' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserChats(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_chats",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user chats' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserSearches(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_searches",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user searches' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserModels(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_models",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user models' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserFiles(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_files",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user files' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}

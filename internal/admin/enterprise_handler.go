@@ -748,3 +748,123 @@ func (h *Handler) ShowIngestionTasksSummary(c *gin.Context) {
 
 	success(c, ingestionTasksSummary, "")
 }
+
+func (h *Handler) ListUserDatasets(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	datasets, err := h.service.ListUserDatasets(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, datasets, "")
+}
+
+func (h *Handler) ListUserAgents(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	agents, err := h.service.ListUserAgents(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, agents, "")
+}
+
+func (h *Handler) ListUserChats(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	chats, err := h.service.ListUserChats(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, chats, "")
+}
+
+func (h *Handler) ListUserSearches(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	searches, err := h.service.ListUserSearches(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, searches, "")
+}
+
+func (h *Handler) ListUserModels(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	models, err := h.service.ListUserModels(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, models, "")
+}
+
+func (h *Handler) ListUserFiles(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	files, err := h.service.ListUserFiles(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), http.StatusNotFound)
+		} else {
+			errorResponse(c, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	success(c, files, "")
+}
