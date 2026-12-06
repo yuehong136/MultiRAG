@@ -1,7 +1,7 @@
 # MultiRAG 模型网关（Model Gateway）
 
 > 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传，以及给没有这个接口的模型用的 chat completion 桥）已实现；P3 余项尚未实现**（见第 10 节）
-> 最后核验：2026-12-04
+> 最后核验：2026-12-06
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
@@ -343,8 +343,8 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   经 `/codex/v1` 入口时还有一层：目录按价格表说 `qwen-plus` 支持推理，Codex 于是发 `reasoning.effort`，
   通义以「The result_format parameter must be "message" when enable_thinking is true」拒绝，真实的 Codex 重连 5 次后报错。
   这些是上游的行为。网关据此按模型分流：qwen3.5 系列透传，其余通义模型走桥，chat completions 对它们都可用。
-  走桥后 `reasoning.effort` 以 `reasoning_effort` 发到 chat completions，通义在那里接受并忽略它（2026-12-02 对 `qwen-flash` 实测）；
-  `qwen-plus` 走桥还没有对真实服务跑过，上面这条拒绝是否就此消失没有验证。
+  走桥后这两种拒绝都不再出现（2026-12-06 对 `qwen-plus` 实测，见下一小节末尾）：`reasoning.effort` 以 `reasoning_effort` 发到 chat completions，
+  通义在那里接受并忽略它；带工具结果的后续请求返回 200。
 - **多部署**：选部署、换部署重试、限额与对话相同。同一个名字下，有 Responses 接口的部署排在前面原样透传，没有的排在后面走桥，
   同一类里仍是路由给的顺序；所以透传的部署失败时，由走桥的部署接着应答。上游以 404 / 405 表示没有这个接口时，同一个部署改走桥（见上），
   这不算它的故障（不触发冷却，尝试记录里也只有一次），因为它的对话接口并没有问题。
@@ -447,6 +447,7 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   上游返回的思考（`reasoning_content`）照常转回。上游不认 `reasoning_effort` 而以 400 拒绝时，错误原样返回，网关不替调用方去掉它；
   Codex 只在网关的目录说模型支持推理档位时才发这个字段。
 - 对话中途的 `system` 消息原位发出；只接受开头一条 system 消息的服务（一些自部署引擎的对话模板）会拒绝这样的请求，没有处理。
+  通义的 `qwen-plus` 实测接受，并照那条消息做了。
 - `top_logprobs`、`max_tool_calls`、`truncation` 不生效；`service_tier` 不转发。
 - 第一次走桥的请求要等 LiteLLM 导入（十几秒，同 `/v1/messages`）；`messages_api_warm_up` 为真时启动后在后台预先加载。
 - Anthropic 协议的模型不能走桥（没有把 Responses 请求转成 Messages 请求的方向）。
@@ -470,7 +471,19 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
 - **Open Responses 验收**（套件提交 `dce9ddb`，`tests/manual/model_gateway_open_responses.py --scripted --runner node`，上游是只会说 chat completions 的替身）：
   10 项 HTTP 测试过 9 项，其中 `streaming-response` 把每个事件按规范的 schema 校验，`tool-calling` 要求输出里有 `function_call` 项；
   不过的 1 项是 `compact-response`，原因是桥没有压缩接口。
-- **没有对真实上游跑过**：通义的 `qwen-plus`、`qwen-flash`、`qwen-max` 现在都走桥，对它们的真实调用（Codex、OpenAI SDK、验收套件）还没有做（第 11 节）。
+- **真实上游：通义 `qwen-plus`**（走桥，Key 是本地库里登记的通义连接的；上游每次被调的都是 `…/compatible-mode/v1/chat/completions`）：
+  - Open Responses 验收（2026-12-04，`--runner node`）：10 项 HTTP 测试过 9 项，不过的 1 项是 `compact-response`，桥没有压缩接口。
+  - 直接请求（2026-12-06，7 个到达模型的请求全部 200）：Codex 那样的流式请求（`developer` 消息、`reasoning.effort: medium`、函数工具加一个 `namespace` 加 `web_search`）
+    得到一个 `function_call`；带着它和工具结果的后续请求得到文本作答。这两种正是通义自己的 Responses 接口对这个模型拒绝的请求。
+    模型调用命名空间成员时回来的是 `name` 加 `namespace`；`max_output_tokens` 以 `max_tokens` 到达；`text.format` 的 JSON schema 得到 JSON；
+    对话中途的 `developer` 消息被接受。带 `input_image` 的请求也是 200，但这个模型不读图（输入只计 17 个 token，把红色方块答成黑色），网关不做预检。
+    `previous_response_id` 和 `/responses/compact` 各返回 400（`stored_responses_unavailable`、`compaction_unavailable`），没有调用上游。
+    通义没有返回思考（它忽略 `reasoning_effort`，这个模型默认不思考），所以思考的往返在真实上游下没有验证到。
+  - 真实的 Codex 0.172.0（2026-12-06，`--live`，`/v1` 和 `/codex/v1` 两个入口）：文本两次都答 pong。读文件和并行读两个文件共三次运行，每次模型先说一句话再发命令，
+    Codex 把结果带回，模型换一条命令再试，三到四个来回后作答，13 次上游调用全部 200。三次运行里每条命令都被本机 Codex 的执行策略拒绝（`blocked by policy`），
+    模型最后答的是「读不了」：验证到的是真实模型下的多轮工具往返，不是文件内容。读两个文件时模型把它们写进了一条命令，没有发出并行调用。
+    通义在 chat completions 上对这个模型有隐式缓存，同一会话的第二个请求起 9259 个输入 token 命中 9088 个，Codex 和调用记录里都看得到。
+  - 没有对真实上游跑的：通义的 `qwen-flash`、`qwen-max` 和它转售的模型，其它厂商，以及并行工具调用、思考的往返和上下文将满时的压缩。
 
 ### 重排序（`/v1/rerank`）
 
@@ -1204,7 +1217,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 重排序（**已实现**） | `/v1/rerank`；按驱动收录的地址规则；DashScope 原生接口的协议转换；`meta.tokens` 用量 | 每个厂商的请求地址与驱动一致；通义的请求和响应双向转换后调用方看到的是同一形状；真实上游排序正确 |
 | Anthropic 协议上游（**已实现**） | `Anthropic` 厂商的模型在 `/v1/messages` 上原样透传；`anthropic-version` / `anthropic-beta` 转发；Messages 用量解析；缓存写入价 | 真实 Anthropic SDK 的请求原样到达上游，流式逐字节返回；调用记录里的用量把缓存部分并入输入；混合协议的部署各收到自己协议的请求 |
 | Responses（**原生透传已实现**） | `/v1/responses` 透传给提供该接口的上游；Responses 用量解析；目录的 `endpoints` | 真实 OpenAI SDK 的 `responses.create` 整段和流式调用成功且带图片的输入原样到达上游；404 不触发冷却 |
-| Responses 到 chat completion 的桥（**已实现**） | 没有 Responses 接口的模型在 `/v1/responses` 上由 chat completion 应答；请求转换（LiteLLM）与清理；响应对象和事件流；按模型判断哪些走透传；同名部署里透传优先 | 真实的 Codex 0.172.0 经网关用一个只有 chat completions 的模型完成文本、工具往返、并行工具调用、思考、上下文将满时的本地压缩；规范的验收套件对桥的 HTTP 测试除压缩一项外全部通过；真实 OpenAI SDK 读得懂桥的整段和流式应答 |
+| Responses 到 chat completion 的桥（**已实现**） | 没有 Responses 接口的模型在 `/v1/responses` 上由 chat completion 应答；请求转换（LiteLLM）与清理；响应对象和事件流；按模型判断哪些走透传；同名部署里透传优先 | 真实的 Codex 0.172.0 经网关用一个只有 chat completions 的模型完成文本、工具往返、并行工具调用、思考、上下文将满时的本地压缩；规范的验收套件对桥的 HTTP 测试除压缩一项外全部通过；真实 OpenAI SDK 读得懂桥的整段和流式应答；通义 `qwen-plus` 经桥通过同一套验收，真实的 Codex 用它完成文本和多轮工具往返 |
 | Open Responses 验收（**已实现**） | 响应对象按规范补齐缺的字段；`/v1/responses/compact` 透传；对规范的验收套件运行的脚本；对话过长的两个真实客户端场景 | 套件的 HTTP 测试在通义 `qwen-plus` 上 10 项过 9 项，不过的一项是上游没有压缩接口；什么都不缺的应答仍逐字节返回；真实的 Claude Code 在上游以输入过长拒绝后压缩并答完，真实的 Codex 在上下文将满时本地压缩 |
 | 上游执行的联网搜索（**已实现**） | Responses 请求里的 `web_search` 托管工具原样转发；上游不认它时去掉重发并记住；上游执行的搜索次数记进调用记录 | 真实的 Codex 经网关接通义 `qwen3.5-flash` 搜索并作答，调用记录记到搜索次数；上游在流的开头拒绝这个工具时调用方只看到重发后的应答 |
 | 花费预算（**已实现**） | 配额带单位：token 数或花费（美元）；花费按调用的费用计数，Redis 和进程内两套计数器都认；迁移把已有的配额改成带单位的形状 | 花费预算在越线的那次调用之后拒绝，错误信息写明金额；没有定价的模型不计入；重启后的进程从按日汇总（自然周期）和调用记录（5 小时窗口）读回同一个已花金额；迁移可重复执行、可回退 |
@@ -1251,12 +1264,14 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 - 提示缓存的实测（2026-12-03，通义 `qwen3.5-flash`）：Claude Code 同一会话的第二个请求经通义的 Messages 接口命中了全部
   一万四千多个前缀 token，调用记录里的缓存读写数字与上游一致；此前记的「命中都是 0」是因为那几次每个会话只有一个请求。
   通义对这个模型只做显式缓存：带 `cache_control` 的 Messages 和 chat completions 请求命中，不带标记的不缓存，
-  Responses 接口不缓存，所以 Codex 走通义时没有缓存可用，这是上游的行为。还开着的三处：
+  Responses 接口不缓存，所以 Codex 走通义的 Responses 接口时没有缓存可用，这是上游的行为。走桥的模型不同：2026-12-06 实测 `qwen-plus`，
+  通义在 chat completions 上给了它隐式缓存，Codex 同一会话的第二个请求起命中了绝大部分前缀（第 4 节的桥）。还开着的三处：
   转换路径（Messages 转 chat completions）会丢掉 `cache_control`，对认这个标记的 OpenAI 协议上游（通义的 chat completions 实测认）就没有缓存；
   Responses 的 `previous_response_id` 指向的应答只存在于生成它的那个账号上，现在的粘性不按应答 ID 找部署；
   转给 OpenAI 的请求没有替调用方补 `prompt_cache_key`。
 - Responses 到 chat completion 的桥已做（2026-12-04，第 4 节），任何 OpenAI 协议的对话模型都能给 Codex 用。还开着的：
-  桥没有对真实上游跑过（通义的 `qwen-plus`、`qwen-flash`、`qwen-max` 现在都走它），只有脚本上游、真实的 Codex 和规范的验收套件；
+  真实上游只对通义的 `qwen-plus` 跑过（第 4 节）；`qwen-flash`、`qwen-max`、通义转售的模型和其它厂商没有跑，并行工具调用、思考的往返和上下文将满时的压缩也只在脚本上游下验证过；
+  真实的 Codex 在这台机器上读不到文件内容（它自己的执行策略拒绝每一条命令），工具往返验证到了，文件内容没有；
   走桥时没有联网搜索，也没有压缩接口；思考只发 `reasoning_effort`，通义的 `enable_thinking` 不发；对话中途的 system 消息原位发出，只收开头一条的服务会拒绝；
   Codex 的自由格式工具（`apply_patch`）走桥时包成函数，只有单元测试，没有用认识这个工具的 GPT 模型实测；
   Anthropic 协议的模型在这个端点上仍然不可用。
