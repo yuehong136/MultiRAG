@@ -552,4 +552,14 @@ func TestDatasetIndexMarkerAndTraceScope(t *testing.T) {
 	if len(data) != 0 {
 		t.Fatal("foreign task returned", data)
 	}
+	orphan := strings.ReplaceAll(uuid.NewString(), "-", "")
+	foreign.add(t, &entity.Task{ID: orphan, DocID: "missing-sample", TaskType: "raptor", Progress: 1})
+	if err := foreign.db.Model(&entity.Knowledgebase{}).Where("id=?", foreign.kb).Update("raptor_task_id", orphan).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreign.request(t, "DELETE", "", `{"ids":["`+foreign.kb+`"]}`, foreign.owner, 200, true)
+	var owned, missing int
+	if err := f.reader.QueryRow("select (select count(*) from t_ai_tasks where id=$1),(select count(*) from t_ai_tasks where id=$2)", id, orphan).Scan(&owned, &missing); err != nil || owned != 1 || missing != 0 {
+		t.Fatal(owned, missing, err)
+	}
 }
