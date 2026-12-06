@@ -662,13 +662,46 @@ func (r *RedisClient) Transaction(key string, value string, exp time.Duration) b
 	return true
 }
 
+// QueueDatasetTasks appends a complete SQL submission to its streams. Redis can
+// retry EVAL after a lost reply, so the first task ID also identifies the batch.
+func (r *RedisClient) QueueDatasetTasks(ctx context.Context, streams []string, messages []map[string]any) error {
+	if r == nil || r.client == nil || len(messages) == 0 || len(streams) != len(messages) {
+		return fmt.Errorf("invalid dataset task batch")
+	}
+	id, ok := messages[0]["id"].(string)
+	if !ok || id == "" {
+		return fmt.Errorf("dataset task ID required")
+	}
+	keys := make([]string, 1, len(streams)+1)
+	keys[0] = "dataset-published:" + id
+	args := make([]any, len(messages))
+	for i, msg := range messages {
+		data, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, streams[i])
+		args[i] = string(data)
+	}
+	return r.client.Eval(ctx, `if redis.call("EXISTS",KEYS[1]) == 1 then return 1 end
+ for i=2,#KEYS do
+   local kind=redis.call("TYPE",KEYS[i]).ok
+   if kind~="none" and kind~="stream" then return redis.error_reply("dataset queue is not a stream") end
+ end
+ for i=2,#KEYS do redis.call("XADD",KEYS[i],"*","message",ARGV[i-1]) end
+ redis.call("SET",KEYS[1],"1","EX",86400)
+ return 1`, keys, args...).Err()
+}
+
 // QueueProduct produces a message to Redis Stream
 func (r *RedisClient) QueueProduct(queue string, message interface{}) bool {
 	if r.client == nil {
 		return false
 	}
 	ctx := context.Background()
-
+	if payload, ok := message.(map[string]any); ok && payload["dataset_commit_id"] != nil {
+		return r.QueueDatasetTasks(ctx, []string{queue}, []map[string]any{payload}) == nil
+	}
 	for i := 0; i < 3; i++ {
 		data, err := json.Marshal(message)
 		if err != nil {

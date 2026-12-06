@@ -556,3 +556,71 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 		"data": result,
 	})
 }
+
+// RunIndex Run an indexing task (graph/raptor/mindmap) for a dataset.
+func (h *DatasetsHandler) RunIndex(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		jsonError(c, common.CodeDataError, "dataset_id is required")
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeDataError, "user_id is required")
+		return
+	}
+
+	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
+	data, code, err := h.datasetsService.RunIndex(c.Request.Context(), userID, datasetID, indexType)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, data, "success")
+}
+
+// TraceIndex Trace an indexing task (graph/raptor/mindmap) for a dataset.
+func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		jsonError(c, common.CodeDataError, "dataset_id is required")
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeDataError, "user_id is required")
+		return
+	}
+
+	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
+	result, code, err := h.datasetsService.TraceIndex(c.Request.Context(), datasetID, userID, indexType)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	if result == nil {
+		jsonResponse(c, common.CodeSuccess, map[string]interface{}{}, "success")
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"data":    result,
+		"message": "success",
+	})
+}

@@ -547,6 +547,13 @@ func (s *DatasetsService) GetDataset(ctx context.Context, datasetID, userID stri
 
 func (s *DatasetsService) deleteDataset(tenantID string, kb *entity.Knowledgebase) error {
 	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID} {
+			if id != nil && *id != "" {
+				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap"}).Delete(&entity.Task{}).Error; err != nil {
+					return err
+				}
+			}
+		}
 		var documents []entity.Document
 		if err := tx.Where("kb_id = ?", kb.ID).Find(&documents).Error; err != nil {
 			return fmt.Errorf("Delete dataset error for %s", kb.ID)
