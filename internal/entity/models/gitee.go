@@ -332,7 +332,7 @@ func (m *GiteeModel) getMetadata(suffix, action string, api *APIConfig, authenti
 	return resp, nil
 }
 
-func (m *GiteeModel) ListModels(api *APIConfig) ([]string, error) {
+func (m *GiteeModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := m.getMetadata(m.URLSuffix.Models, "discovery", local, false)
@@ -347,7 +347,7 @@ func (m *GiteeModel) ListModels(api *APIConfig) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gitee: invalid discovery response")
 	}
-	return names, nil
+	return ParseListModel(api, m.Name(), names, nil)
 }
 
 func (m *GiteeModel) Balance(api *APIConfig) (map[string]interface{}, error) {

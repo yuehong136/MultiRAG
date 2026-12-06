@@ -98,3 +98,11 @@ func (dao *MCPServerDAO) ListMCPServers(ctx context.Context, tx *gorm.DB, tenant
 	err = query.Find(&rows).Error
 	return rows, total, err
 }
+
+func (dao *MCPServerDAO) GetByIDAndTenant(tx *gorm.DB, id, tenantID string) (*entity.MCPServer, error) {
+	var server entity.MCPServer
+	if err := tx.Where("id = ? AND tenant_id = ?", id, tenantID).First(&server).Error; err != nil {
+		return nil, err
+	}
+	return &server, nil
+}

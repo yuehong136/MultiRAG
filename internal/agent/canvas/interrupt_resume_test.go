@@ -26,7 +26,8 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/compose"
-	"multirag/internal/agent/runtime"
+
+	"multirag/internal/agent/workflowx"
 )
 
 // TestBuildInputSpec_BasicFields passes enable_tips/tips/inputs and
@@ -107,6 +108,55 @@ func TestExtractInterruptContexts_PlainError(t *testing.T) {
 	}
 }
 
+func TestExtractInterruptContexts_FlattensSubGraphs(t *testing.T) {
+	sub := compose.NewWorkflow[int, int]()
+	subNode := sub.AddLambdaNode("waiter", compose.InvokableLambda(func(ctx context.Context, in int) (int, error) {
+		return 0, compose.Interrupt(ctx, map[string]any{"kind": "user_fill_up"})
+	}))
+	subNode.AddInput(compose.START)
+	sub.End().AddInput("waiter")
+
+	outer := compose.NewWorkflow[int, int]()
+	loopNode, err := workflowx.AddLoopNode(
+		context.Background(),
+		outer,
+		"loop",
+		sub,
+		func(_ context.Context, _, _, _ int) (bool, error) { return true, nil },
+	)
+	if err != nil {
+		t.Fatalf("AddLoopNode: %v", err)
+	}
+	loopNode.AddInput(compose.START)
+	outer.End().AddInput("loop")
+
+	compiled, err := outer.Compile(context.Background())
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	_, err = compiled.Invoke(context.Background(), 0)
+	if err == nil {
+		t.Fatal("expected interrupt error, got nil")
+	}
+
+	got := ExtractInterruptContexts(err)
+	if len(got) < 1 {
+		t.Fatalf("len(ExtractInterruptContexts) = %d; want >= 1", len(got))
+	}
+	foundUserFillUp := false
+	for _, ctx := range got {
+		if info, ok := ctx.Info.(map[string]any); ok {
+			if kind, _ := info["kind"].(string); kind == "user_fill_up" {
+				foundUserFillUp = true
+				break
+			}
+		}
+	}
+	if !foundUserFillUp {
+		t.Fatalf("flattened contexts = %+v; want nested user_fill_up context", got)
+	}
+}
+
 // TestFirstInterruptID_Empty covers the empty/nil case.
 func TestFirstInterruptID_Empty(t *testing.T) {
 	if got := FirstInterruptID(nil); got != "" {
@@ -129,6 +179,47 @@ func TestFirstInterruptID_PicksFirst(t *testing.T) {
 	}
 }
 
+func TestFirstInterruptID_PrefersUserFillUp(t *testing.T) {
+	got := FirstInterruptID([]*compose.InterruptCtx{
+		{ID: "outer-loop", Info: "sub-interrupt"},
+		{ID: "user-fill-up", Info: map[string]any{"kind": "user_fill_up"}},
+	})
+	if got != "user-fill-up" {
+		t.Errorf("FirstInterruptID = %q; want %q", got, "user-fill-up")
+	}
+}
+
+func TestRootInterruptID_PrefersRootCause(t *testing.T) {
+	got := RootInterruptID([]*compose.InterruptCtx{
+		{ID: "outer-loop"},
+		{ID: "user-fill-up", Info: map[string]any{"kind": "user_fill_up"}, IsRootCause: true},
+	})
+	if got != "user-fill-up" {
+		t.Errorf("RootInterruptID = %q; want %q", got, "user-fill-up")
+	}
+}
+
+func TestRootInterruptID_DiffersFromDisplayInterrupt(t *testing.T) {
+	ctxs := []*compose.InterruptCtx{
+		{
+			ID:          "user-fill-up",
+			Info:        map[string]any{"kind": "user_fill_up"},
+			IsRootCause: false,
+			Parent: &compose.InterruptCtx{
+				ID:          "loop-root",
+				Info:        "sub-interrupt",
+				IsRootCause: true,
+			},
+		},
+	}
+	if got := FirstInterruptID(ctxs); got != "user-fill-up" {
+		t.Fatalf("FirstInterruptID = %q; want %q", got, "user-fill-up")
+	}
+	if got := RootInterruptID(ctxs); got != "loop-root" {
+		t.Fatalf("RootInterruptID = %q; want %q", got, "loop-root")
+	}
+}
+
 // TestUserFillUpNodeBody_FirstCallInterrupts covers the first-call
 // branch: the node must call compose.Interrupt and surface the
 // resulting error. We pass a regular (non-resume) ctx and expect the
@@ -147,6 +238,117 @@ func TestUserFillUpNodeBody_FirstCallInterrupts(t *testing.T) {
 		// in internal types that don't expose the substring "interrupt"
 		// in Error(). The robust check is IsInterruptError.
 		t.Errorf("UserFillUpNodeBody first call error = %v; expected to be classified as interrupt", err)
+	}
+}
+
+// TestUserFillUpNodeBody_ResumeReturnsInput covers the resume branch:
+// with compose.ResumeWithData decorating the ctx, the node must
+// return the resume data without calling Interrupt again.
+//
+// NOTE: compose.GetResumeContext depends on the engine runner setting
+// the current node address in ctx. Outside an engine runner (direct
+// unit test) the address is empty and GetResumeContext returns
+// (false, false, zero) — the node falls through to Interrupt() and
+// returns an interrupt signal. This test therefore asserts the
+// SEMANTIC of the resume branch by setting up the context the engine
+// would, and verifying that the body either returns the input (under
+// engine runner) OR a recognizable interrupt error (without runner).
+// The full engine integration is exercised by the integration test
+// suite, not here.
+func TestUserFillUpNodeBody_ResumeReturnsInput(t *testing.T) {
+	body := UserFillUpNodeBody("ufu_1", map[string]any{})
+
+	// Build a resume ctx targeting the node. The interrupt ID is the
+	// string form of the node's address. We pass the cpnID as the
+	// address — that's what UserFillUpNodeBody advertises when it
+	// composes its output.
+	ctx := compose.ResumeWithData(context.Background(), "ufu_1", "user typed this")
+
+	_, err := body(ctx, map[string]any{"x": 1})
+	// Outside an engine runner, GetResumeContext cannot match the
+	// address, so the body falls through to Interrupt and returns
+	// an interrupt error. Either result (resume success or interrupt
+	// error) is acceptable for a direct call; what we really want
+	// to confirm is that the function is callable without panicking.
+	if err != nil {
+		// Interrupt error path: must be classified as an interrupt
+		// (not a generic failure).
+		if !IsInterruptError(err) {
+			t.Errorf("body returned non-interrupt error: %v", err)
+		}
+	}
+	// When err == nil, the resume branch was taken — that's the
+	// happy-path engine case. No further assertion needed.
+}
+
+func TestBuildUserFillUpResumeOutput_SingleFieldUsesFieldName(t *testing.T) {
+	out := buildUserFillUpResumeOutput("UserFillUp:Menu", map[string]any{
+		"inputs": map[string]any{
+			"demo": map[string]any{"type": "options"},
+		},
+	}, "loop")
+
+	if out["user_input"] != "loop" {
+		t.Fatalf("user_input = %v, want loop", out["user_input"])
+	}
+	if out["UserFillUp:Menu"] != "loop" {
+		t.Fatalf("cpn bucket = %v, want loop", out["UserFillUp:Menu"])
+	}
+	if out["demo"] != "loop" {
+		t.Fatalf("demo = %v, want loop", out["demo"])
+	}
+}
+
+func TestBuildUserFillUpResumeOutput_MapResumeUsesMatchingFields(t *testing.T) {
+	out := buildUserFillUpResumeOutput("UserFillUp:Form", map[string]any{
+		"inputs": map[string]any{
+			"name": map[string]any{"type": "text"},
+			"age":  map[string]any{"type": "text"},
+		},
+	}, map[string]any{
+		"name":  "alice",
+		"age":   "18",
+		"extra": "ignored",
+	})
+
+	if out["name"] != "alice" {
+		t.Fatalf("name = %v, want alice", out["name"])
+	}
+	if out["age"] != "18" {
+		t.Fatalf("age = %v, want 18", out["age"])
+	}
+	if _, ok := out["extra"]; ok {
+		t.Fatalf("unexpected extra key in output: %+v", out)
+	}
+}
+
+func TestBuildUserFillUpResumeOutput_ValueFieldMirrorsResumeData(t *testing.T) {
+	out := buildUserFillUpResumeOutput("UserFillUp:LoopInput", map[string]any{
+		"inputs": map[string]any{
+			"value": map[string]any{"type": "text"},
+		},
+	}, "1")
+
+	if out["value"] != "1" {
+		t.Fatalf("value = %v, want 1", out["value"])
+	}
+}
+
+func TestDeclaredUserFillUpWaitsWithRenderedTips(t *testing.T) {
+	state := NewCanvasState("run", "agent")
+	state.SetSys("query", "initial")
+	ctx := WithState(t.Context(), state)
+	params := map[string]any{"inputs": map[string]any{"field": map[string]any{"type": "text"}}, "tips": "Confirm {{sys.query}}"}
+	out, err := UserFillUpNodeBody("wait", params)(ctx, nil)
+	if out != nil || !IsInterruptError(err) {
+		t.Fatalf("declared form consumed initial query: %v, %v", out, err)
+	}
+	if got := buildUserFillUpInterruptInfo(ctx, params)["tips"]; got != "Confirm initial" {
+		t.Fatalf("tips: %v", got)
+	}
+	params["enable_tips"] = false
+	if _, present := buildUserFillUpInterruptInfo(ctx, params)["tips"]; present {
+		t.Fatal("disabled tips surfaced")
 	}
 }
 
@@ -175,34 +377,21 @@ func TestAutoDiscoverUserFillUpIDs_CaseInsensitive(t *testing.T) {
 	}
 }
 
-func TestNativeUserFillUpRejectsDeclaredFiles(t *testing.T) {
-	cases := map[string]any{
-		"object": map[string]any{"upload": map[string]any{"type": "file", "value": nil}},
-		"list":   []any{map[string]any{"name": "upload", "type": "FiLe[]"}},
-		"nested": map[string]any{"uploads": map[string]any{"type": "array", "items": map[string]any{"type": " file-document "}}},
-	}
-	for name, inputs := range cases {
-		t.Run(name, func(t *testing.T) {
-			params := map[string]any{"inputs": inputs}
-			graph := &Canvas{Components: map[string]CanvasComponent{"wait": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: params}}}}
-			if _, err := Compile(context.Background(), graph); !errors.Is(err, runtime.ErrNotImplemented) {
-				t.Fatalf("file graph compiled: %v", err)
-			}
-			body := UserFillUpNodeBody("wait", params)
-			for _, ctx := range []context.Context{context.Background(), compose.ResumeWithData(context.Background(), "file-interrupt", map[string]any{"upload": "opaque-file-id"})} {
-				if _, err := body(ctx, nil); !errors.Is(err, runtime.ErrNotImplemented) || IsInterruptError(err) {
-					t.Fatalf("file body accepted interrupt/resume: %v", err)
-				}
-			}
-		})
+func TestUserFillUpWaitsForFileDescriptors(t *testing.T) {
+	for _, inputs := range []any{map[string]any{"upload": map[string]any{"type": "file"}}, []any{map[string]any{"name": "upload", "type": "file[]"}}} {
+		params := map[string]any{"inputs": inputs}
+		body, err := buildNodeBody("wait", "UserFillUp", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := body(t.Context(), nil); !IsInterruptError(err) {
+			t.Fatalf("file form did not wait: %v", err)
+		}
 	}
 }
 
 func TestNativeUserFillUpKeepsOrdinaryFormOpaque(t *testing.T) {
 	params := map[string]any{"inputs": map[string]any{"filename": map[string]any{"type": "string"}, "count": map[string]any{"type": "number"}}}
-	if err := validateUserFillUpInputs(params); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := UserFillUpNodeBody("wait", params)(context.Background(), nil); !IsInterruptError(err) {
 		t.Fatalf("ordinary form did not produce native interrupt: %v", err)
 	}

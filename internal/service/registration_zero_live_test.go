@@ -209,7 +209,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if definition.MaxTokens != 0 {
 				t.Fatal("catalog zero mutated")
 			}
-			if code, err := resolver.UpdateModelStatus("Groq", "default-asr", name, user.ID, "inactive"); err != nil || code != 0 {
+			if code, err := resolver.UpdateModelStatus("Groq", "default-asr", name, user.ID, "", "inactive"); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
@@ -219,7 +219,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if calls.Load() != beforeCalls {
 				t.Fatal("disabled model contacted provider")
 			}
-			if code, err := resolver.UpdateModelStatus("Groq", "default-asr", name, user.ID, "active"); err != nil || code != 0 {
+			if code, err := resolver.UpdateModelStatus("Groq", "default-asr", name, user.ID, "", "active"); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			if _, _, _, err := resolver.getModelConfig(user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
@@ -227,7 +227,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			}
 			if index == 0 {
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr", "maxTokens": 0})
-				request := &AddCustomModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr", ModelTypes: []string{"asr"}, MaxTokens: 0}
+				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr", ModelTypes: []string{"asr"}, MaxTokens: 0}
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}

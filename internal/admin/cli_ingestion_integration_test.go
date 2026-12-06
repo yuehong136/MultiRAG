@@ -1,0 +1,247 @@
+//go:build integration
+
+package admin
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"multirag/internal/engine"
+	"multirag/internal/entity/models"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"gopkg.in/yaml.v3"
+	"multirag/internal/cli"
+	"multirag/internal/common"
+	"multirag/internal/entity"
+	"multirag/internal/server"
+)
+
+// Verify argument parsing, login, admin dispatch, output and process exit codes.
+func TestAdminIngestionCLIExecutable(t *testing.T) {
+	binary := os.Getenv("MULTIRAG_GO_ADMIN_CLI_BIN")
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), "multirag_cli")
+		build := exec.Command("go", "build", "-o", binary, "./cmd/multirag_cli.go")
+		build.Dir = filepath.Join("..", "..")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build CLI: %v\n%s", err, out)
+		}
+	}
+	f := newAdminFixture(t)
+	catalog, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handler.catalog = catalog
+	if err = f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	active := "1"
+	if err = f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []entity.TenantModelProvider{{ID: "one", TenantID: "owned", ProviderName: "OpenAI"}, {ID: "two", TenantID: "other", ProviderName: "OpenRouter"}} {
+		if err = f.db.Create(&provider).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := f.request(t, "GET", "/providers/", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" {
+		t.Fatal("configured providers not tenant scoped", data)
+	}
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.Mkdir("configs", 0700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("configs/private.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	write("configs/public.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)}))
+	if err := common.Init("error"); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("MULTIRAG_GO_ADMIN_NATS_CONFIG")
+	if err := server.Init(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.GetConfig()
+	if cfg.Nats.Host != "127.0.0.1" || cfg.TaskExecutor.MessageQueueType != "nats" {
+		t.Fatal("owned loopback NATS required")
+	}
+	if err := engine.InitMessageQueueEngine("nats"); err != nil {
+		t.Fatal(err)
+	}
+	queue := engine.GetMessageQueueEngine()
+	defer queue.Close()
+	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
+		t.Fatal(err)
+	}
+	nc, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", cfg.Nats.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(t.Context(), "MULTIRAG_TASKS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := stream.Info(t.Context())
+	if err != nil || info.State.Msgs != 0 {
+		t.Fatal("expected empty owned stream", err)
+	}
+	password := uuid.NewString()
+	hash, err := common.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.Model(&entity.User{}).Where("id = ?", "admin").Update("password", hash).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.SystemSettings{}, &entity.APIToken{}, &entity.IngestionTasklet{}, &entity.IngestionTaskletLog{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.Create(&entity.IngestionTask{ID: "cli-job", UserID: "member", DocumentID: "doc", DatasetID: "kb", Status: "CREATED"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(f.url, "http://"), "/api/v1/admin")
+	config := cli.ConfigFile{AdminServer: &cli.ServerConfig{Host: host, UserName: "admin@example.invalid", Password: password, PublicKeyFile: filepath.Join(root, "configs/public.pem")}}
+	contents, err := yaml.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("cli.yaml", contents)
+	for _, tc := range []struct {
+		text, want string
+		code       int
+	}{
+		{"SHOW CURRENT", "admin", 0},
+		{"LIST CONFIGS", "nats", 0},
+		{"LIST SERVICES", "nats", 0},
+		{"SHOW SERVICE 0", "service_name", 0},
+		{"SHOW SERVICE 9999", "404", 1},
+		{"LIST ENVS", "DOC_ENGINE", 0},
+		{"SET VAR g.check 7", "success", 0},
+		{"LIST VARS", "g.check", 0},
+		{"SHOW VAR g.check", "7", 0},
+		{"GRANT ADMIN 'member@example.invalid'", "SUCCESS", 0},
+		{"REVOKE ADMIN 'member@example.invalid'", "SUCCESS", 0},
+		{"LIST USER 'missing@example.invalid' DATASETS", "404", 1},
+		{"LIST USER 'member@example.invalid' DATASETS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' AGENTS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' CHATS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' SEARCHES", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' MODELS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' FILES", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' PROVIDERS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' PROVIDER 'p' INSTANCES", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' PROVIDER 'p' INSTANCE 'i' MODELS", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' DEFAULT MODELS", "enterprise edition", 1},
+		{"LIST AVAILABLE PROVIDERS", "OpenRouter", 0},
+		{"SHOW PROVIDER 'OpenRouter'", "OpenRouter", 0},
+		{"LIST PROVIDER 'OpenRouter' MODELS", "google/gemma-4-31b-it", 0},
+		{"SHOW PROVIDER 'OpenRouter' MODEL 'google/gemma-4-31b-it'", "google/gemma-4-31b-it", 0},
+		{"LIST MODELS", "enterprise edition", 1},
+		{"SHOW MODEL 'org/name'", "enterprise edition", 1},
+		{"LIST RESOURCES", "enterprise edition", 1},
+		{"CHECK LICENSE", "enterprise edition", 1},
+		{"SHOW LICENSE", "enterprise edition", 1},
+		{"CREATE USER 'member@example.invalid' KEY", "enterprise edition", 1},
+		{"LIST USER 'member@example.invalid' KEYS", "enterprise edition", 1},
+		{"DROP USER 'member@example.invalid' KEY 'fixture'", "enterprise edition", 1},
+		{"SHOW ROLE 'staff' PERMISSION", "enterprise edition", 1},
+		{"ALTER ROLE 'staff' SET DESCRIPTION 'test'", "enterprise edition", 1},
+		{"GRANT 'read,write' ON 'docs' TO ROLE 'staff'", "enterprise edition", 1},
+		{"REVOKE 'read' ON 'docs' FROM ROLE 'staff'", "enterprise edition", 1},
+		{"START SERVICE 0", "implemented", 1},
+		{"RESTART SERVICE 0", "implemented", 1},
+		{"SHUTDOWN SERVICE 0", "implemented", 1},
+		{"MQ PUBLISH 'g-job'", "SUCCESS", 0},
+		{"MQ LIST", "g-job", 0},
+		{"MQ PULL 1 NOACK", "nack", 0},
+		{"MQ PULL 1", "ack", 0},
+		{"MQ SHOW", "message_count", 0},
+		{"SHOW ROLE 'staff'", "enterprise edition", 1},
+		{"LIST USERS", "member@example.invalid", 0},
+		{"SHOW USER 'member@example.invalid'", "member@example.invalid", 0},
+		{"SHOW TASKS SUMMARY", "Show ingestion tasks summary", 1},
+		{"LIST INGESTION TASKS", "cli-job", 0},
+		{"REMOVE USER 'member@example.invalid' INGESTION TASKS 'CREATED'", "enterprise edition", 1},
+		{"STOP INGESTION TASKS 'cli-job'", "STOPPED", 0},
+		{"REMOVE INGESTION TASKS 'cli-job'", "success", 0},
+	} {
+		cmd := exec.CommandContext(t.Context(), binary, "--admin", "-f", "cli.yaml", "-o", "json", tc.text)
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != (tc.code != 0) || cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(string(out), tc.want) {
+			t.Fatalf("%s: exit=%d expected output fragment %q missing=%t", tc.text, cmd.ProcessState.ExitCode(), tc.want, !strings.Contains(string(out), tc.want))
+		}
+		t.Logf("%s exit=%d matched=%q", tc.text, tc.code, tc.want)
+		switch {
+		case strings.HasPrefix(tc.text, "GRANT ADMIN"), strings.HasPrefix(tc.text, "REVOKE ADMIN"):
+			var enabled bool
+			if err := f.reader.QueryRow("SELECT is_superuser FROM t_ai_users WHERE id='member'").Scan(&enabled); err != nil || enabled != strings.HasPrefix(tc.text, "GRANT") {
+				t.Fatal("independent privilege readback", enabled, err)
+			}
+		case strings.HasPrefix(tc.text, "SET VAR"):
+			var value string
+			if err := f.reader.QueryRow("SELECT value FROM t_ai_system_settings WHERE name='g.check'").Scan(&value); err != nil || value != "7" {
+				t.Fatal("independent setting readback", value, err)
+			}
+		case strings.HasPrefix(tc.text, "MQ PUBLISH"), strings.HasPrefix(tc.text, "MQ PULL"):
+			wantCount := uint64(1)
+			if tc.text == "MQ PULL 1" {
+				wantCount = 0
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				info, err = stream.Info(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.State.Msgs == wantCount {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("JetStream has %d messages, expected %d", info.State.Msgs, wantCount)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if wantCount == 1 {
+				msg, err := stream.GetMsg(t.Context(), info.State.LastSeq)
+				if err != nil || msg.Subject != common.IngestionTaskSubject || !strings.Contains(string(msg.Data), "g-job") {
+					t.Fatal("independent published task readback", err)
+				}
+			}
+		}
+	}
+	var n int
+	if err := f.reader.QueryRow("SELECT count(*) FROM t_ai_api_tokens").Scan(&n); err != nil || n != 0 {
+		t.Fatal("key changes on open source", n, err)
+	}
+	if err := f.reader.QueryRow("SELECT count(*) FROM ingestion_task WHERE id='cli-job'").Scan(&n); err != nil || n != 0 {
+		t.Fatal("process delete readback", n, err)
+	}
+}

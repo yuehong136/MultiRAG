@@ -75,10 +75,9 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 
 	// Build request body
 	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      false,
-		"temperature": 1,
+		"model":    modelName,
+		"messages": messages,
+		"stream":   false,
 	}
 
 	if chatModelConfig.MaxTokens != nil {
@@ -98,15 +97,9 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 	}
 
 	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
+		reqBody["enable_thinking"] = *chatModelConfig.Thinking
+	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
+		reqBody["enable_thinking"] = false
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -175,10 +168,9 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 
 	// Build request body with streaming enabled
 	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      true,
-		"temperature": 1,
+		"model":    modelName,
+		"messages": messages,
+		"stream":   true,
 	}
 
 	if chatModelConfig.MaxTokens != nil {
@@ -202,15 +194,9 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 	}
 
 	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
+		reqBody["enable_thinking"] = *chatModelConfig.Thinking
+	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
+		reqBody["enable_thinking"] = false
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -244,11 +230,12 @@ func (m *SiliconFlowModel) Embed(modelName *string, texts []string, apiConfig *A
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
-func (m *SiliconFlowModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (m *SiliconFlowModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("siliconflow: model discovery API key is required")
 	}
-	return listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig, true)
+	names, err := listProviderModels(m.httpClient, m.BaseURL, m.URLSuffix.Models, apiConfig, true)
+	return ParseListModel(apiConfig, m.Name(), names, err)
 }
 
 type siliconFlowBalanceResponse struct {

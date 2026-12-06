@@ -5,6 +5,7 @@ package handler_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
 )
 
 // The hook reserves every exact key before the actual public service writes it.
@@ -62,6 +64,22 @@ func (h *agentWireRedisJournal) ProcessPipelineHook(next redis.ProcessPipelineHo
 }
 func (h *agentWireRedisJournal) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "get" && len(cmd.Args()) == 2 {
+			key, _ := cmd.Args()[1].(string)
+			if matched, _ := regexp.MatchString("^agent:chat:[0-9a-f]{64}$", key); matched {
+				h.mu.Lock()
+				if !h.keys[key] {
+					count, err := h.read.Exists(ctx, key).Result()
+					if err != nil || count != 0 {
+						h.mu.Unlock()
+						return fmt.Errorf("unowned agent session key")
+					}
+					h.j.Event("reserve-public-agent-chat-session", map[string]any{"key": key})
+					h.keys[key] = true
+				}
+				h.mu.Unlock()
+			}
+		}
 		if key, claims := agentWireLockClaim(cmd); claims {
 			if strings.HasPrefix(key, "agent:execution:") && strings.HasSuffix(key, ":lock") {
 				id := strings.TrimSuffix(strings.TrimPrefix(key, "agent:execution:"), ":lock")
@@ -267,7 +285,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if err := read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1 AND user_id=$2", id, owner).Scan(&stored); err != nil || stored != "wire" {
 		t.Fatal("independent HTTP create readback", err)
 	}
-	_, raw = request("POST", "/agents/"+id+"/run", `{"query":"wire"}`)
+	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
 	var runID string
 	messages, finished := 0, false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -323,13 +341,285 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if n, err := redisRead.Exists(t.Context(), "agent:cp:"+runID, "agent:execution:"+runID+":lock").Result(); err != nil || n != 0 {
 		t.Fatal("HTTP terminal resources survived")
 	}
-	_, raw = request("POST", "/agents/"+id+"/run?version=unknown", `{}`)
+	_, raw = request("POST", "/agents/"+id+"/run?session_id=python-session", `{}`)
 	var rejected struct {
 		Code common.ErrorCode `json:"code"`
 	}
 	if json.Unmarshal(raw, &rejected) != nil || rejected.Code != common.CodeArgumentError {
-		t.Fatalf("unsupported query: %s", raw)
+		t.Fatalf("imported session id: %s", raw)
 	}
+	t.Run("OpenAI completion, native form and terminal state", func(t *testing.T) {
+		body := func(payload map[string]any) (int, []byte) {
+			t.Helper()
+			payload["agent_id"] = id
+			payload["openai-compatible"] = true
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return request("POST", "/agents/chat/completions", string(raw))
+		}
+		var reply struct {
+			ID      string
+			Object  string
+			Model   string
+			Code    *int
+			Choices []struct {
+				Message struct{ Role, Content string }
+				Finish  string `json:"finish_reason"`
+			}
+			Usage struct {
+				Prompt     int `json:"prompt_tokens"`
+				Completion int `json:"completion_tokens"`
+				Total      int `json:"total_tokens"`
+			}
+		}
+		status, raw := body(map[string]any{"model": "ignored-client-model", "messages": []any{
+			map[string]any{"role": "user", "content": "old question"}, map[string]any{"role": "user", "content": []any{map[string]any{"type": "image_url", "image_url": "unused"}, map[string]any{"type": "text", "text": "fresh"}}}}})
+		if status != 200 || json.Unmarshal(raw, &reply) != nil || reply.Code != nil || reply.Object != "chat.completion" || reply.Model != id || len(reply.ID) != 32 || len(reply.Choices) != 1 || reply.Choices[0].Message.Content != "Echo fresh" || reply.Choices[0].Finish != "stop" || reply.Usage.Prompt != tokenizer.NumTokensFromString("fresh") || reply.Usage.Total != reply.Usage.Prompt+reply.Usage.Completion {
+			t.Fatalf("nonstream %d %s", status, raw)
+		}
+		status, raw = body(map[string]any{"session_id": "unknown", "query": "missing"})
+		if status != 404 || !bytes.Contains(raw, []byte("not_found_error")) {
+			t.Fatalf("unknown session %d %s", status, raw)
+		}
+		const draft = `{"components":{"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Approve {{sys.query}}"}},"downstream":["done"],"upstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"downstream":[],"upstream":["wait"]}}}`
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal(string(raw))
+		}
+		status, raw = body(map[string]any{"stream": true, "question": "initial"})
+		var session string
+		for _, line := range strings.Split(string(raw), "\n") {
+			frame, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			var ev struct {
+				ID      string
+				Choices []struct {
+					Finish string `json:"finish_reason"`
+					Delta  struct {
+						Wait struct {
+							Node   string `json:"cpn_id"`
+							Tips   string
+							Inputs map[string]any
+						} `json:"waiting_for_user"`
+					}
+				}
+			}
+			if json.Unmarshal([]byte(frame), &ev) != nil || len(ev.Choices) != 1 {
+				t.Fatal("invalid wait frame", line)
+			}
+			c := ev.Choices[0]
+			if c.Finish == "waiting_for_user" && c.Delta.Wait.Node == "wait" && c.Delta.Wait.Tips == "Approve initial" && c.Delta.Wait.Inputs["approval"] != nil {
+				session = ev.ID
+			}
+		}
+		if session == "" || status != 200 || bytes.Contains(raw, []byte("[DONE]")) {
+			t.Fatalf("waiting %d %s", status, raw)
+		}
+		scope, _ := json.Marshal([]string{owner, id, session})
+		key := fmt.Sprintf("agent:chat:%x", sha256.Sum256(scope))
+		rid, err := redisRead.Get(t.Context(), key).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := redisRead.Exists(t.Context(), "agent:cp:"+rid).Result(); err != nil || n != 1 {
+			t.Fatal("waiting checkpoint")
+		}
+		status, raw = body(map[string]any{"session_id": session, "query": "yes", "stream": true})
+		if status != 200 || !bytes.Contains(raw, []byte("Accepted yes")) || !bytes.Contains(raw, []byte(`"finish_reason":"stop"`)) || !bytes.HasSuffix(raw, []byte("data: [DONE]\n\n")) {
+			t.Fatalf("resume %d %s", status, raw)
+		}
+		if n, err := redisRead.Exists(t.Context(), "agent:cp:"+rid, "agent:execution:"+rid+":lock").Result(); err != nil || n != 0 {
+			t.Fatal("completed resource survived")
+		}
+		status, raw = body(map[string]any{"query": "again"})
+		if status != 409 || !bytes.Contains(raw, []byte("Approve again")) {
+			t.Fatalf("nonstream form %d %s", status, raw)
+		}
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+dsl+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal(string(raw))
+		}
+		j.Event("agent-openai-real-workflow", map[string]any{"session": session, "run": rid, "completion": "Echo fresh", "resumed": "Accepted yes", "terminal": "stop", "checkpoint_absent": true})
+	})
+
+	// An editor-shaped Iteration with two independent forms exercises the actual
+	// HTTP transport, persisted checkpoints, and one-at-a-time resumes.
+	t.Run("parallel forms round trip", func(t *testing.T) {
+		const draft = `{"globals":{"env.items":["first","second"]},"variables":{"items":{"value":["first","second"],"type":"array"}},"history":[{"role":"user","content":"old"}],"graph":{"nodes":[{"id":"wait","parentId":"p"}]},"components":{"p":{"obj":{"component_name":"Iteration","params":{"items_ref":"env.items","max_concurrency":2,"outputs":{"answers":{"ref":"wait@user_input"}}}},"upstream":[],"downstream":["done"]},"wait":{"obj":{"component_name":"UserFillUp","params":{}},"upstream":[],"downstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"{{p@answers.0}} and {{p@answers.1}}"}},"upstream":["p"],"downstream":[]}}}`
+		path := "/agents/" + id
+		expectOK := func(method, suffix, body string) json.RawMessage {
+			t.Helper()
+			_, raw := request(method, path+suffix, body)
+			var result struct {
+				Code int             `json:"code"`
+				Data json.RawMessage `json:"data"`
+			}
+			if json.Unmarshal(raw, &result) != nil || result.Code != 0 {
+				t.Fatalf("%s %s: %s", method, suffix, raw)
+			}
+			return result.Data
+		}
+		expectOK("PUT", "", "{\"dsl\":"+draft+"}")
+		expectOK("POST", "/publish", "")
+		reset := expectOK("POST", "/reset", "")
+		var persisted string
+		var versions int
+		if err := read.QueryRow("SELECT dsl FROM t_ai_user_canvases WHERE id=$1", id).Scan(&persisted); err != nil {
+			t.Fatal(err)
+		}
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1", id).Scan(&versions); err != nil || versions != 1 {
+			t.Fatalf("versions=%d: %v", versions, err)
+		}
+		for _, raw := range []string{string(reset), persisted} {
+			var d struct {
+				History    []any
+				Graph      struct{ Nodes []map[string]any }
+				Components map[string]struct {
+					Obj struct {
+						Name string `json:"component_name"`
+					}
+				}
+			}
+			if json.Unmarshal([]byte(raw), &d) != nil || len(d.History) != 0 || d.Components["p"].Obj.Name != "Iteration" || len(d.Graph.Nodes) != 1 || d.Graph.Nodes[0]["parentId"] != "p" {
+				t.Fatalf("reset draft did not round trip: %s", raw)
+			}
+		}
+		run := func(body map[string]any) []service.AgentRunEvent {
+			t.Helper()
+			payload, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, frames := request("POST", path+"/run", string(payload))
+			var events []service.AgentRunEvent
+			for _, line := range strings.Split(string(frames), "\n") {
+				if v, ok := strings.CutPrefix(line, "data: "); ok {
+					var ev service.AgentRunEvent
+					if err := json.Unmarshal([]byte(v), &ev); err != nil {
+						t.Fatal(err)
+					}
+					events = append(events, ev)
+				}
+			}
+			if len(events) == 0 {
+				t.Fatalf("no SSE frames: %s", frames)
+			}
+			return events
+		}
+		pause := func(events []service.AgentRunEvent) service.AgentRunEvent {
+			t.Helper()
+			ev := events[len(events)-1]
+			if ev.Event != "waiting_for_user" {
+				t.Fatalf("expected wait, got %v", events)
+			}
+			return ev
+		}
+		first := pause(run(map[string]any{}))
+		specs, _ := first.Data["interrupts"].(map[string]any)
+		if len(specs) != 2 {
+			t.Fatalf("expected two interrupt targets: %v", first)
+		}
+		if size, err := redisRead.StrLen(t.Context(), "agent:cp:"+first.RunID).Result(); err != nil || size == 0 {
+			t.Fatal("missing checkpoint", err)
+		}
+		resume := func(ev service.AgentRunEvent) []service.AgentRunEvent {
+			t.Helper()
+			spec := ev.Data["input_spec"].(map[string]any)
+			return run(map[string]any{"run_id": ev.RunID, "interrupt_id": ev.Data["interrupt_id"], "resume": fmt.Sprintf("answer%.0f", spec["item_index"])})
+		}
+		second := pause(resume(first))
+		if second.RunID != first.RunID || second.Data["interrupt_id"] == first.Data["interrupt_id"] {
+			t.Fatal("stale interrupt or changed run")
+		}
+		events := resume(second)
+		var answer string
+		for _, ev := range events {
+			if ev.Event == "message" {
+				answer, _ = ev.Data["content"].(string)
+			}
+		}
+		if answer != "answer0 and answer1" || events[len(events)-1].Event != "workflow_finished" {
+			t.Fatalf("resume output: %v", events)
+		}
+		if n, err := redisRead.Exists(t.Context(), "agent:cp:"+first.RunID, "agent:execution:"+first.RunID+":lock").Result(); err != nil || n != 0 {
+			t.Fatal("terminal resources", n, err)
+		}
+		stopped := pause(run(map[string]any{}))
+		cancelBody, _ := json.Marshal(map[string]string{"run_id": stopped.RunID})
+		expectOK("DELETE", "/run", string(cancelBody))
+		if size, err := redisRead.Exists(t.Context(), "agent:cp:"+stopped.RunID).Result(); err != nil || size != 0 {
+			t.Fatal("stopped checkpoint", err)
+		}
+		// The completion endpoint resumes the outstanding form through the actor's
+		// session pointer. Its message ID is stable within each SSE response.
+		sessionID := uuid.NewString()
+		scope, _ := json.Marshal([]string{owner, id, sessionID})
+		sessionKey := fmt.Sprintf("agent:chat:%x", sha256.Sum256(scope))
+		if n, err := redisRead.Exists(t.Context(), sessionKey).Result(); err != nil || n != 0 {
+			t.Fatal("session key collision", err)
+		}
+		j.Event("reserve-public-agent-chat-session", map[string]any{"key": sessionKey})
+		hook.mu.Lock()
+		hook.keys[sessionKey] = true
+		hook.mu.Unlock()
+		chat := func(text string) []service.AgentRunEvent {
+			t.Helper()
+			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "messages": []map[string]string{{"role": "user", "content": text}}})
+			_, frames := request("POST", "/agents/chat/completions", string(data))
+			if !strings.HasSuffix(string(frames), "data: [DONE]\n\n") {
+				t.Fatalf("chat did not close SSE: %s", frames)
+			}
+			var events []service.AgentRunEvent
+			for _, line := range strings.Split(string(frames), "\n") {
+				payload, ok := strings.CutPrefix(line, "data: ")
+				if !ok || payload == "[DONE]" {
+					continue
+				}
+				var event service.AgentRunEvent
+				if err := json.Unmarshal([]byte(payload), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.SessionID != sessionID || event.TaskID != event.RunID || event.MessageID == "" || event.CreatedAt <= 0 || (len(events) > 0 && event.MessageID != events[0].MessageID) {
+					t.Fatalf("chat frame identity: %+v", event)
+				}
+				events = append(events, event)
+			}
+			if len(events) == 0 {
+				t.Fatal("no chat events")
+			}
+			return events
+		}
+		firstChat := pause(chat("start"))
+		queryFor := func(ev service.AgentRunEvent) string {
+			return fmt.Sprintf("form%.0f", ev.Data["input_spec"].(map[string]any)["item_index"])
+		}
+		secondChat := pause(chat(queryFor(firstChat)))
+		result := chat(queryFor(secondChat))
+		types := map[string]bool{}
+		for _, ev := range result {
+			if ev.RunID != firstChat.RunID || secondChat.RunID != firstChat.RunID {
+				t.Fatal("chat session changed run")
+			}
+			types[ev.Event] = true
+			if ev.Event == "message" && ev.Data["content"] != "form0 and form1" {
+				t.Fatalf("chat answer: %v", ev)
+			}
+		}
+		for _, kind := range []string{"node_started", "node_finished", "message", "message_end", "workflow_finished"} {
+			if !types[kind] {
+				t.Fatalf("missing %s: %v", kind, result)
+			}
+		}
+		if got, err := redisRead.Get(t.Context(), sessionKey).Result(); err != nil || got != firstChat.RunID {
+			t.Fatal("independent session mapping", err)
+		}
+		j.Event("parallel-sse-two-resumes-and-stop", map[string]any{"run_id": first.RunID, "stopped_run": stopped.RunID, "ordered_answer": answer, "published_versions": versions})
+	})
+
 }
 
 // go-redis encodes a nonzero-TTL SetNX as SET key value [PX|EX ttl] NX.

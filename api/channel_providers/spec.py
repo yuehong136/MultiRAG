@@ -76,6 +76,8 @@ class FormField(BaseModel):
     options: list[FieldOption] | None = None
     max_length: int | None = None
     max_items: int | None = None
+    visible_when: dict[str, str] | None = None
+    submit_path: str | None = None
 
 
 class ProviderForm(BaseModel):
@@ -96,6 +98,11 @@ class ProviderForm(BaseModel):
     # a manifest into the same "providers unavailable" path as a missing form.
     version: int = 1
     fields: list[FormField] = Field(default_factory=list)
+
+    def active_fields(self, config: Any) -> list[FormField]:
+        """Evaluate conditions against public values, including legacy rows without a selector."""
+        defaults = {field.path: field.default for field in self.fields}
+        return [field for field in self.fields if all((resolve_path(config, path) or defaults.get(path)) == value for path, value in (field.visible_when or {}).items())]
 
 
 def resolve_path(source: Any, path: str) -> Any:

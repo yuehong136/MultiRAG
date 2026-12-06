@@ -104,7 +104,7 @@ func TestAfter775Gateways(t *testing.T) {
 			for _, raw := range []string{`{"data":[]}`, `{"data":[{"id":"served"}]}`, `{}`, `{"data":null}`, `{"data":[{"id":" padded "}]}`, `{"data":[{"id":"same"},{"id":"same"}]}`, `{"data":[{"id":null}]}`, `{"error":"private-provider-body","data":[]}`} {
 				response = raw
 				valid := raw == `{"data":[]}` || raw == `{"data":[{"id":"served"}]}`
-				_, err := d.ListModels(api)
+				_, err := discoveredModelNames(d.ListModels(api))
 				if valid != (err == nil) {
 					t.Fatal(raw, err)
 				}
@@ -114,11 +114,11 @@ func TestAfter775Gateways(t *testing.T) {
 			if err := d.ChatStreamlyWithSender(name, messages, api, &ChatConfig{Stream: &f}, func(*string, *string) error { return nil }); err == nil {
 				t.Fatal("stream false")
 			}
-			if _, err := d.ListModels(&APIConfig{}); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(&APIConfig{})); err == nil {
 				t.Fatal("missing key")
 			}
 			region := "missing"
-			if _, err := d.ListModels(&APIConfig{APIKey: &key, Region: &region}); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: &key, Region: &region})); err == nil {
 				t.Fatal("missing region")
 			}
 			if calls.Load() != before {

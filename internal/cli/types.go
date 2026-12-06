@@ -85,6 +85,7 @@ const (
 	TokenDefault
 	TokenChats
 	TokenChat
+	TokenOpenaiChat
 	TokenStream
 	TokenFiles
 	TokenAs
@@ -95,6 +96,7 @@ const (
 	TokenParser
 	TokenPipeline
 	TokenSearch
+	TokenSearches
 	TokenCurrent
 	TokenLLM
 	TokenVLM
@@ -149,6 +151,16 @@ const (
 	TokenImage
 	TokenVideo
 	TokenAudio
+	TokenLicense
+	TokenFingerprint
+	TokenMQ
+	TokenPending
+	TokenPublish
+	TokenPull
+	TokenNoACK
+	TokenIngestors
+	TokenStart
+	TokenIngestor
 	TokenLog
 	TokenLevel
 	TokenDebug
@@ -171,6 +183,22 @@ const (
 	TokenHost
 	TokenConfig
 	TokenRetrieve
+	TokenInactive
+	TokenAnalyze
+	TokenSummary
+	TokenStorage
+	TokenQuota
+	TokenTree
+	TokenOrphan
+	TokenDays
+	TokenWindow
+	TokenActivity
+	TokenData
+	TokenPurge
+	TokenPlan
+	TokenPreview
+	TokenIngestion
+	TokenStop
 	TokenExplain
 
 	// Literals

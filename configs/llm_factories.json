@@ -2668,7 +2668,45 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "url": "https://paddleocr.aistudio-app.com",
+            "llm": [
+                {
+                    "llm_name": "PaddleOCR-VL-1.6",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PaddleOCR-VL-1.5",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PaddleOCR-VL",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-OCRv6",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-OCRv5",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                },
+                {
+                    "llm_name": "PP-StructureV3",
+                    "tags": "OCR",
+                    "max_tokens": 16384,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "OpenDataLoader",
@@ -2742,6 +2780,37 @@
             "tags": "LLM,TEXT EMBEDDING,TTS,TEXT RE-RANK,SPEECH2TEXT,IMAGE2TEXT",
             "status": "1",
             "llm": []
+        },
+        {
+            "name": "Xiaomi",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "url": "https://api.xiaomimimo.com/v1",
+            "default_probe_model": "mimo-v2.5-pro",
+            "llm": [
+                {
+                    "llm_name": "mimo-v2.5-pro",
+                    "tags": "LLM,CHAT,1M",
+                    "max_tokens": 1048576,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "mimo-v2.5",
+                    "tags": "LLM,CHAT,1M",
+                    "max_tokens": 1048576,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "mimo-v2-flash",
+                    "tags": "LLM,CHAT,256K",
+                    "max_tokens": 262144,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                }
+            ]
         },
         {
             "name": "Perplexity",

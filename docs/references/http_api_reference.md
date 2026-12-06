@@ -600,7 +600,9 @@ PUT /chats/{chat_id}/sessions/{session_id}/messages/{msg_id}/feedback
 
 ### 会话补全
 
-基于指定会话继续生成回答。
+通过一个入口直接聊天或继续聊天助手的会话。省略 `chat_id` 时直接使用租户默认聊天模型，
+也可用 `llm_id` 指定模型，直接聊天不保存会话。提供 `chat_id` 但省略 `session_id` 时
+为该助手新建会话，两者都提供时继续指定会话。
 
 **请求**
 
@@ -614,14 +616,18 @@ POST /chat/completions
 {
   "chat_id": "chat-uuid",
   "session_id": "session-uuid",
-  "messages": [
-    {
-      "role": "user",
-      "content": "Hello"
-    }
-  ],
-  "stream": true
+  "question": "hi"
 }
+```
+
+将上面的 JSON 保存为 `request.json`，填入可访问的助手和会话 ID。
+`MULTIRAG_URL` 填服务地址，例如 `http://localhost:8123`，`MULTIRAG_TOKEN` 填 API Key 或会话 JWT。
+
+```bash
+curl --no-buffer --request POST "${MULTIRAG_URL}/api/v1/chat/completions" \
+  --header "Authorization: Bearer ${MULTIRAG_TOKEN}" \
+  --header 'Content-Type: application/json' \
+  --data @request.json
 ```
 
 可传 `messages` 或 `question`；同时提供时采用 `messages`，其最后一项必须是用户消息。
@@ -629,10 +635,62 @@ POST /chat/completions
 需要按客户端选择的分支重放完整历史时，显式传布尔值
 `pass_all_history_messages: true`；省略或 `false` 使用服务端历史。
 `session_id` 可由 `conversation_id` 回落，两者同时提供时必须一致；
-会话仍须属于当前认证身份和指定助手，body 中的 `user_id` 不授予其他身份。
-这些参数属于统一 REST 补全；旧 `/v1/conversation/completion` 的完整历史合同独立。
+提供会话 ID 时必须同时提供 `chat_id`，且会话须隶属于当前租户拥有的指定助手。
+请求身份和新会话归属取自认证凭据。
 
-旧应用补全入口 `/v1/conversation/completion` 另支持
+#### 流式响应示例
+
+`stream` 默认为 `true`，`legacy` 默认为 `false`。设为 `stream: false` 时返回 JSON，
+`legacy` 只影响 SSE。以下示例保留了与文本组装有关的字段，实际会话帧还包含
+`id`、`chat_id`、`session_id` 和 `reference`。
+
+默认模式按顺序追加 `final: false` 帧的 `data.answer`。模型有思考内容时，
+`start_to_think` 和 `end_to_think` 标出其范围。收到 `final: true` 时应用终帧的
+`reference` 等元数据。若该帧的 `answer` 非空，将累积文本整体替换为该完整答案，
+其中可能包含新增的引用标记。若 `answer` 为空，保留此前累积的文本。
+
+```text
+data:{"code":0,"message":"","data":{"answer":"","final":false,"start_to_think":true}}
+
+data:{"code":0,"message":"","data":{"answer":"reason","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":false,"end_to_think":true}}
+
+data:{"code":0,"message":"","data":{"answer":"an","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"swer","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"","final":true}}
+
+data:{"code":0,"message":"","data":true}
+```
+
+在相同请求的 JSON 顶层加 `"legacy": true` 后，每个文本帧的 `answer` 都是
+截至该帧的累积快照。思考标记以内嵌的 `<think>...</think>` 表示，帧中省略
+`start_to_think` 和 `end_to_think`。更新显示时用快照替换前一帧文本。
+
+```text
+data:{"code":0,"message":"","data":{"answer":"<think>","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>an","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>answer","final":false}}
+
+data:{"code":0,"message":"","data":{"answer":"<think>reason</think>answer","final":true}}
+
+data:{"code":0,"message":"","data":true}
+```
+
+两种模式均以 `{"code":0,"message":"","data":true}` 确认成功结束，已有会话在发送前保存。
+若流中出现非零 `code`，该请求失败，即使此前已收到 `final: true`。
+
+旧应用补全入口 `/v1/conversation/completion` 有独立的完整历史合同，另支持
 `audio_output: "configured" | "none"`，省略时为 `"configured"`，保持应用原有
 TTS 行为。`"none"` 只在本次请求的配置副本中关闭逐段语音合成，不修改应用配置，
 不影响引用、会话保存或独立 `/v1/conversation/tts` 朗读入口。
@@ -640,7 +698,9 @@ TTS 行为。`"none"` 只在本次请求的配置副本中关闭逐段语音合�
 
 ### 对话补全
 
-与助手进行对话（流式或非流式）。
+此 SDK 入口继续提供按助手 ID 的 `question` 合同。新会话的首个请求返回助手开场白，
+传会话 ID 后可流式或非流式提问。使用 `messages` 或选择 SSE 格式时调用
+[会话补全](#会话补全)。
 
 **请求**
 
@@ -684,9 +744,7 @@ POST /chats/{chat_id}/completions
 }
 ```
 
-旧会话路径 `/chats/{chat_id}/sessions/{session_id}/completions` 已退出，messages 请求应使用
-上面的统一 `/chat/completions`。`/chats/{chat_id}/completions` 保持 SDK question 合同，
-无 `session_id` 时创建会话并返回开场白，不把客户端 messages 静默转换为 question。
+旧会话路径 `/chats/{chat_id}/sessions/{session_id}/completions` 已退出，返回 HTTP 404。
 
 **OpenAI 兼容补全**
 
@@ -696,7 +754,7 @@ POST /chats/{chat_id}/completions
 POST /openai/{chat_id}/chat/completions
 ```
 
-`model` 必填；传 `"model"` 使用聊天助手已配置的模型，传具体模型名（例如 `glm-4-flash@ZHIPU-AI`）时必须是当前租户可用的聊天模型。`messages` 最后一条必须为用户消息；文本数组内容支持 `type: "text"`，图片等非文本内容会返回参数错误。省略 `stream` 时新路径返回非流式响应；设为 `true` 则返回 SSE。旧路径 `/chats_openai/{chat_id}/chat/completions` 暂保留，省略 `stream` 时仍默认流式，已标记 deprecated。
+`model` 必填；传 `"model"` 使用聊天助手已配置的模型，传具体模型名（例如 `glm-4-flash@ZHIPU-AI`）时必须是当前租户可用的聊天模型。`messages` 最后一条必须为用户消息；文本数组内容支持 `type: "text"`，图片等非文本内容会返回参数错误。省略 `stream` 时返回非流式响应，设为 `true` 则返回 SSE。旧路径 `/chats_openai/{chat_id}/chat/completions` 已退出，返回 HTTP 404。
 
 此 OpenAI 入口按请求中的 `messages` 生成回答，不读取或写入持久会话；
 传入 `session_id` 也不会改变该行为。需要保存历史时使用上述 REST 会话补全。
@@ -1419,9 +1477,20 @@ POST /retrieval
   "question": "What is RAG?",
   "top_k": 5,
   "similarity_threshold": 0.2,
-  "vector_similarity_weight": 0.3
+  "vector_similarity_weight": 0.3,
+  "tenant_rerank_id": "0123456789abcdef0123456789abcdef"
 }
 ```
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `rerank_id` | string 或 null | 可选。上游的同名字段使用模型名引用实例，例如 `model@instance@provider`。MultiRAG 沿用此字段名，非空值按首个数据集所属租户的已注册 rerank 模型 ID 解析，格式为 32 位小写十六进制字符串。 |
+| `tenant_rerank_id` | string 或 null | 可选。已注册 rerank 模型的租户引用，须为 32 位小写十六进制字符串，模型所属租户须在当前认证租户与已授权数据集所属租户的范围内。 |
+
+`tenant_rerank_id` 为非 null 时优先。该引用无权访问、不可用或缺少 rerank 能力时直接拒绝请求，
+即使 `rerank_id` 指向可用模型也不会回退。省略 `tenant_rerank_id` 或传 null 时才检查
+`rerank_id`。两者都省略、为 null 或仅提供空的 `rerank_id` 时跳过重排序。
+这两个参数只影响当次检索。创建或更新[聊天助手](#助手-api)时，`rerank_id` 则保存为助手的重排序配置。
 
 **响应**
 
@@ -1541,7 +1610,7 @@ POST /chats
 | vector_similarity_weight | number | 否 | 向量相似度权重 |
 | top_n | integer | 否 | 送入回答生成的分块数量 |
 | top_k | integer | 否 | 召回候选数量 |
-| rerank_id | string | 否 | Rerank 模型 ID |
+| rerank_id | string | 否 | 保存到助手配置的已注册 rerank 模型 ID（32 位小写十六进制字符串），空字符串表示关闭重排序 |
 
 Web Studio 与 Explore 保存模型时，从已授权且启用的模型元数据解析
 `llm_setting.model_type`（`chat` 或 `image2text`）；未知、禁用、无法取得或有歧义的
@@ -1621,7 +1690,7 @@ DELETE /chats
 
 ### 执行 Agent
 
-执行 Agent 工作流。
+执行 Agent 工作流，使用请求体中的 `agent_id` 选择 Agent。
 
 **请求**
 
@@ -1660,10 +1729,11 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 }
 ```
 
-此模式返回 OpenAI `choices` 或 SSE 形状，默认 `stream: false`；普通模式默认
-`stream: true`，返回本地 Agent 事件合同。两种模式均可用 `session_id` 继续会话，
-并沿用已授权 Agent 和固定 DSL；可选 `model` 字段不替代 `agent_id` 路由。
-旧 `/agents/{agent_id}/completions` 未注册，不能作为此请求的备用路径。
+此模式返回 OpenAI `choices` 或 SSE，默认 `stream: false`。普通模式默认
+`stream: true`，返回 [Agent 事件](#agent-草稿-runtime-结果)。首次调用可传
+`release: true` 选择最新发布快照，默认使用草稿。两种模式均可传 `session_id` 继续
+会话，并沿用会话首次执行时固定的 DSL。旧 `/agents/{agent_id}/completions` 和
+`/agents_openai/{agent_id}/chat/completions` 均已退出，返回 HTTP 404。
 
 ## Go Provider API（并行实现）
 
@@ -1695,10 +1765,11 @@ Go 模型目录中 `model_types` 表达能力（如 `chat`、`embedding`、`rera
 | `POST /api/v1/chat/completions` | body 必须包含 `provider_name`、`instance_name`、`model_name` 和非空 `messages`；兼容旧字符串 `message`，两者不能同时传。普通 JSON 或文本 sender SSE。`stream` 省略与 false 都选择 JSON，但配置保留是否传值；`thinking` 省略时使用模型默认，显式 true/false 优先。CLI 同步使用本入口；原 provider models POST 现用于模型声明，旧聊天载荷不再接受 |
 | `POST /{provider_name}/instances` | body 为 instance_name、api_key（vLLM/Ollama 可省略）、base_url、region。自定义 URL 以 HTTP(S) API 根目录为准；region 为空归一为 default，base_url 优先于 provider 地域目录；同 provider 的重复实例名返回冲突 |
 | `POST /{provider_name}/instances/{instance_name}/models` | 声明自定义 model_name、model_types（兼容旧 model_type）、正整数 max_tokens 与可选 thinking；路由身份为准，body 的 provider/instance 若传入须一致。仅租户 owner 可操作，重复声明返回业务冲突 |
-| `DELETE /{provider_name}/instances/{instance_name}/models` | body 为非空 `models` 名称数组；只删除当前 owner 租户内的自定义模型声明，重复名称合并；任一不存在或 SQL 失败则整批回滚。目录模型须使用启停接口，DELETE 不删除禁用标记 |
-| `DELETE /{provider_name}/instances` | body 为非空 `instances` 名称数组；同一事务清理所有指定实例及其模型，任一失败整批回滚 |
+| `DELETE /{provider_name}/instances/{instance_name}/models` | `model_ids`（已保存模型 ID）和 `models`（名称）可单独或合用，至少选一个模型。按 owner 租户、provider 和实例限定范围，同一行只删一次。存在缺失项或数据库写入失败时整批回滚。已停用的目录模型保留状态行，防止按名称调用时重新启用 |
+| `DELETE /{provider_name}/instances` | body 为非空 `instances` 名称数组。先检查全部名称并报告缺失项，再在同一事务内删除实例及其模型，任一写入失败整批回滚 |
 | `GET /{provider_name}/instances/{instance_name}/models` | 合并目录与实例自定义模型，status 为 active/inactive；自定义模型保留 model_types、max_tokens、thinking 与原始 extra，目录 features 保留。active 表示启用声明，不代表已通过远程连接或推理检查 |
-| `GET /{provider_name}/instances/{instance_name}/connection` | Google 通过实际模型分页列表检查连接；vLLM 通过真实非空模型列表检查连接 |
+| `PATCH /{provider_name}/instances/{instance_name}/models/{model_name}` | body 的 `status` 取 `active` 或 `inactive`。可用 `model_id` 指定已保存的模型，仅按 ID 更新时路径以 `/models/` 结尾。两种选择同时传入时必须指向同一行。目录模型首次按名称设置状态会生成模型 ID，后续启停保留该 ID |
+| `GET /{provider_name}/instances/{instance_name}/connection` | 使用该实例已保存的凭据和端点。临时凭据使用 `POST /{provider_name}/connection` 探活。Google 通过实际模型分页列表检查连接；vLLM 通过真实非空模型列表检查连接 |
 | `GET /{provider_name}/instances/{instance_name}/models?supported=true` | 返回 provider 支持的模型名；Google 遍历全部页，保留 `models/` 前缀 |
 
 Google 使用 Gemini genai SDK，BaseURL 依次按 region/空 region 与 default 选择。

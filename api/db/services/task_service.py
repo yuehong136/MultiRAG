@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from api.db import FileType
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, Tenant
+from api.db.model_contract import parse_model_id
 from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from api.db.services.document_task_service import accounted_tokens, base_task_digest, token_digest
@@ -456,19 +457,39 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
         }
 
     parse_task_array = []
+    chunking_config = copy.deepcopy(DocumentService.get_chunking_config(db, doc["id"]))
+    if not chunking_config:
+        raise ValueError("Document chunking configuration unavailable.")
+    is_mineru = False
 
     if doc["type"] == FileType.PDF.value:
         file_bin = settings.STORAGE_IMPL.get(bucket, name)
-        do_layout = doc["parser_config"].get("layout_recognize", "DeepDOC")
+        parser_config = doc["parser_config"]
+        parser_id = doc["parser_id"]
         pages = PdfParser.total_page_number(doc["name"], file_bin)
         if pages is None:
             pages = 0
-        page_size = doc["parser_config"].get("task_page_size") or 12
-        if doc["parser_id"] == "paper":
-            page_size = doc["parser_config"].get("task_page_size") or 22
-        if doc["parser_id"] in ["one", "knowledge_graph"] or do_layout != "DeepDOC" or doc["parser_config"].get("toc_extraction", False):
+        page_size = parser_config.get("task_page_size") or (22 if parser_id == "paper" else 12)
+        if parser_id in {"general", "naive", "paper", "presentation", "book", "laws", "manual", "one", "knowledge_graph"}:
+            layout_recognizer = parser_config.get("layout_recognize", "DeepDOC")
+            if parse_model_id(layout_recognizer) is not None:
+                from api.db.joint_services.tenant_model_service import resolve_parser_reference
+
+                try:
+                    layout_recognizer, _ = resolve_parser_reference(db, chunking_config["tenant_id"], layout_recognizer)
+                except LookupError:
+                    pass  # The worker reports unavailable models through its normal error path.
+            is_mineru = isinstance(layout_recognizer, str) and layout_recognizer.strip().lower() == "mineru"
+
+        if parser_id in {"one", "knowledge_graph", "resume"} or parser_config.get("toc_extraction", False) or is_mineru:
             page_size = MAXIMUM_TASK_PAGE_NUMBER
-        page_ranges = doc["parser_config"].get("pages") or [(1, MAXIMUM_PAGE_NUMBER)]
+        page_ranges = parser_config.get("pages") or [(1, MAXIMUM_PAGE_NUMBER)]
+        if parser_id == "resume":
+            # Resume extraction reads the whole file regardless of the task range.
+            page_ranges = [(1, MAXIMUM_PAGE_NUMBER)]
+        if is_mineru and len(page_ranges) > 1:
+            # Upload the PDF once. MinerU filters blocks in the gaps after parsing.
+            page_ranges = [(min(start for start, _ in page_ranges), max(end for _, end in page_ranges))]
         for s, e in page_ranges:
             s -= 1
             s = max(0, s)
@@ -494,9 +515,6 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
     else:
         parse_task_array.append(new_task())
 
-    chunking_config = copy.deepcopy(DocumentService.get_chunking_config(db, doc["id"]))
-    if not chunking_config:
-        raise ValueError("Document chunking configuration unavailable.")
     if doc["parser_id"] == "table":
         from core.utils.table_metadata import merge_table_parser_config_from_kb
 
@@ -514,6 +532,9 @@ def prepare_parse_tasks(db: Session, doc: dict[str, Any], bucket: str, name: str
             hasher.update(str(chunking_config[field]).encode("utf-8"))
         for field in ["doc_id", "from_page", "to_page"]:
             hasher.update(str(task.get(field, "")).encode("utf-8"))
+        if is_mineru:
+            # Existing tasks can have identical page bounds but different table output.
+            hasher.update(b"mineru-table-sections")
         task_digest = hasher.hexdigest()
         task["digest"] = task_digest
         task["progress"] = 0.0

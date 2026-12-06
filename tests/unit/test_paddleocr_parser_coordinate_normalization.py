@@ -22,7 +22,7 @@ from deepdoc.parser.paddleocr_parser import PaddleOCRParser
 
 
 def test_transfer_to_sections_normalizes_inverted_block_bbox():
-    parser = PaddleOCRParser(api_url="http://localhost")
+    parser = PaddleOCRParser(api_url="http://localhost/layout-parsing")
     result = {
         "layoutParsingResults": [
             {
@@ -45,7 +45,7 @@ def test_transfer_to_sections_normalizes_inverted_block_bbox():
 
 
 def test_crop_skips_invalid_inverted_vertical_range_without_crashing():
-    parser = PaddleOCRParser(api_url="http://localhost")
+    parser = PaddleOCRParser(api_url="http://localhost/layout-parsing")
     parser.page_images = [Image.new("RGB", (100, 80), "white")]
     parser.page_from = 0
 

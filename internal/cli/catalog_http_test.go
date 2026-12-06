@@ -57,7 +57,8 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	models := service.NewModelProviderServiceWithCatalog(manager, nil)
 	h := handler.NewModelHandler(models)
 	engine := gin.New()
-	for _, prefix := range []string{"/api/v1", "/api/v1/admin"} {
+	{
+		prefix := "/api/v1"
 		group := engine.Group(prefix)
 		group.Use(func(c *gin.Context) {
 			if c.GetHeader("Authorization") != "fixture" {
@@ -72,8 +73,10 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	server := providerKeyServer(t, engine)
 	u, _ := url.Parse(server.URL)
 	port, _ := strconv.Atoi(u.Port())
-	for _, mode := range []string{"user", "admin"} {
+	{
+		mode := "user"
 		client := NewMultiRAGClient(mode)
+		app := newTestCLIWithClient(t, client)
 		client.HTTPClient.Host = u.Hostname()
 		client.HTTPClient.Port = port
 		client.HTTPClient.LoginToken = "fixture"
@@ -81,7 +84,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := app.ExecuteCommand(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +97,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response, err := client.ExecuteCommand(cmd)
+			response, err := app.ExecuteCommand(cmd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +106,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			}
 		}
 		cmd, _ = NewParser(`SHOW MODEL 'unknown';`).Parse(mode == "admin")
-		if _, err := client.ExecuteCommand(cmd); err == nil {
+		if _, err := app.ExecuteCommand(cmd); err == nil {
 			t.Fatal("unknown resolved to first model")
 		}
 	}
@@ -145,7 +148,8 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	if err != nil || total != 0 || list == nil || len(list) != 0 {
 		t.Fatal("empty catalog must return []/0")
 	}
-	for _, target := range []string{"/api/v1/all-models", "/api/v1/admin/all-models"} {
+	{
+		target := "/api/v1/all-models"
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
 		if rec.Code != 401 {

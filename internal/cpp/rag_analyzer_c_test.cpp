@@ -1,7 +1,7 @@
 #include <iostream>
 #include <thread>
 #include <vector>
-#include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include "rag_analyzer_c_api.h"
 
@@ -10,15 +10,19 @@ void test_single_thread() {
     std::cout << "Test 1: Single thread, 1000 iterations..." << std::endl;
     
     // Create analyzer instance
-    RAGAnalyzerHandle handle = RAGAnalyzer_Create(".");
-    assert(handle != nullptr && "Failed to create RAGAnalyzer");
+    RAGAnalyzerHandle handle = RAGAnalyzer_Create("./resource");
+    if (handle == nullptr) {
+        std::cerr << "Failed to create RAGAnalyzer" << std::endl;
+        std::exit(1);
+    }
     
     // Load the analyzer
     int result = RAGAnalyzer_Load(handle);
     if (result != 0) {
         printf("Failed to load RAGAnalyzer: %d\n", result);
+        RAGAnalyzer_Destroy(handle);
+        std::exit(1);
     }
-    assert(result == 0 && "Failed to load RAGAnalyzer");
     
     const char* input = "rag";
     bool all_passed = true;
@@ -53,12 +57,19 @@ void test_multi_thread() {
     std::cout << "Test 2: 32 threads, each 100000 iterations..." << std::endl;
     
     // Create analyzer instance (shared across threads)
-    RAGAnalyzerHandle handle = RAGAnalyzer_Create(".");
-    assert(handle != nullptr && "Failed to create RAGAnalyzer");
+    RAGAnalyzerHandle handle = RAGAnalyzer_Create("./resource");
+    if (handle == nullptr) {
+        std::cerr << "Failed to create RAGAnalyzer" << std::endl;
+        std::exit(1);
+    }
     
     // Load the analyzer
     int result = RAGAnalyzer_Load(handle);
-    assert(result == 0 && "Failed to load RAGAnalyzer");
+    if (result != 0) {
+        std::cerr << "Failed to load RAGAnalyzer: " << result << std::endl;
+        RAGAnalyzer_Destroy(handle);
+        std::exit(1);
+    }
     
     const char* input = "rag";
     const int num_threads = 32;
@@ -110,6 +121,7 @@ void test_multi_thread() {
 }
 
 int main() {
+    std::cout << "Please make sure the './resource' directory exists and is accessible." << std::endl;
     std::cout << "=== RAGAnalyzer C API Test ===" << std::endl;
     
     test_single_thread();

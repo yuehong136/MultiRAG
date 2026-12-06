@@ -81,7 +81,7 @@ class ChannelCreateRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     chat_id: str | None = Field(default=None, min_length=1, max_length=32)
     binding: ChannelBindingUpsertRequest | None = None
-    status: Literal[0, 1] = 0
+    status: Literal[0] = 0  # The Web create payload explicitly sends the disabled default.
 
     @model_validator(mode="after")
     def validate_compatibility_target(self) -> ChannelCreateRequest:
@@ -101,7 +101,6 @@ class ChannelUpdateRequest(BaseModel):
     config: dict[str, Any] | None = None
     chat_id: str | None = Field(default=None, min_length=1, max_length=32)
     binding: ChannelBindingUpsertRequest | None = None
-    status: Literal[0, 1] | None = None
 
     @model_validator(mode="after")
     def validate_compatibility_target(self) -> ChannelUpdateRequest:
@@ -110,8 +109,6 @@ class ChannelUpdateRequest(BaseModel):
         if "chat_id" in self.model_fields_set:
             if self.chat_id is None or self.binding.target_type != "multirag.dialog" or self.binding.target_id != self.chat_id:
                 raise ValueError("chat_id and binding must refer to the same multirag.dialog target")
-        if self.status is not None and self.binding.enabled != (self.status == 1):
-            raise ValueError("status and binding.enabled must agree")
         return self
 
 

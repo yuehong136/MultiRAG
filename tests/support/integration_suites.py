@@ -96,6 +96,7 @@ REDIS_TESTS = frozenset({"test_shared_auth_secret.py", "test_synonym_redis.py"})
 INFINITY_TESTS = frozenset(
     {"test_infinity_available_filter.py", "test_infinity_metadata_contention.py", "test_infinity_stable_release.py", "test_infinity_raptor_extra.py", "test_metadata_infinity_pushdown.py"}
 )
+ELASTICSEARCH_TESTS = frozenset({"test_es_conn_keyword_ids.py", "test_raptor_search_storage.py"})
 
 ISOLATED_STORAGE_TESTS = frozenset(
     {
@@ -113,6 +114,7 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_blob_connector_fingerprint.py",
         "test_chat_session_compat.py",
         "test_channel_managed_transports.py",
+        "test_wecom_supervisor.py",
         "test_connector_deleted_snapshot.py",
         "test_connector_google_oauth_pkce.py",
         "test_dataset_async_management.py",
@@ -167,7 +169,7 @@ SERIAL_STORAGE_TESTS = frozenset(
 )
 PARALLEL_TESTS = (DATABASE_TESTS | ISOLATED_STORAGE_TESTS) - SERIAL_STORAGE_TESTS
 
-SUITES = ("core", "db", "system", "infinity", "consumer", "all", "eval", "eval-generation", "acceptance")
+SUITES = ("core", "db", "system", "infinity", "elasticsearch", "consumer", "all", "eval", "eval-generation", "acceptance")
 
 
 def suite_paths(suite: str) -> list[Path]:
@@ -186,6 +188,8 @@ def suite_paths(suite: str) -> list[Path]:
         return [INTEGRATION / name for name in ("test_database_process_recovery.py", "test_worker_process_recovery.py")]
     if suite == "infinity":
         return [path for path in files if path.name in INFINITY_TESTS]
+    if suite == "elasticsearch":
+        return [INTEGRATION / name for name in sorted(ELASTICSEARCH_TESTS)]
     if suite == "consumer":
         return [
             INTEGRATION / name
@@ -241,7 +245,7 @@ def suite_paths(suite: str) -> list[Path]:
             )
         ]
     if suite == "core":
-        return [path for path in files if path.name not in INFINITY_TESTS]
+        return [path for path in files if path.name not in INFINITY_TESTS and path.name not in ELASTICSEARCH_TESTS]
     return files
 
 
@@ -323,13 +327,13 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name in {"test_agent_lifecycle_source_contracts.py", "test_after4776_web_contracts.py"}:
             required.update(("postgresql", "redis", "minio"))
             continue
-        if path.name == "test_channel_managed_transports.py":
+        if path.name in {"test_channel_managed_transports.py", "test_wecom_supervisor.py"}:
             required.update(("postgresql", "redis"))
             continue
         if path.name in {"test_file_commits.py", "file_commit_go_acceptance.py"}:
             required.update(("postgresql", "minio"))
             continue
-        if path.name == "test_connector_task_controls.py":
+        if path.name in {"test_connector_task_controls.py", "test_paddleocr_service_contract.py"}:
             required.add("postgresql")
             continue
         if path.name == "test_after325_native_history.py":
@@ -359,7 +363,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name == "test_es_server_scoring.py":
             required.update(("postgresql", "elasticsearch", "opensearch"))
             continue
-        if path.name == "test_raptor_search_storage.py":
+        if path.name in ELASTICSEARCH_TESTS:
             required.add("elasticsearch")
             continue
         if path.name == "test_raptor_psi_storage.py":
@@ -369,9 +373,6 @@ def required_services(paths: list[Path]) -> set[str]:
             required.update(("elasticsearch", "opensearch"))
         if path.name == "test_es_os_doc_visibility.py":
             required.update(("elasticsearch", "opensearch"))
-            continue
-        if path.name == "test_es_conn_keyword_ids.py":
-            required.add("elasticsearch")
             continue
         if path.name == "test_azure_storage_protocol.py":
             # Real SDKs with an owned HTTP transport; no infrastructure needed.

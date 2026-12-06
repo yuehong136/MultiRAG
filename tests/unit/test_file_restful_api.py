@@ -378,6 +378,30 @@ def test_file_download_attachment_off_loop(client):
     assert storage.calls[0]["off_loop"] is True
 
 
+@pytest.mark.parametrize("blobs", [{}, {("tenant-unit", "att-1"): b""}, {("foreign", "att-1"): b"foreign bytes"}])
+def test_file_download_attachment_missing_or_empty(client: Any, blobs: dict[tuple[str, str], bytes]) -> None:
+    storage = _FakeStorage(blobs)
+    client.app.dependency_overrides[deps.get_storage] = lambda: storage
+
+    response = client.get("/api/v1/file/download/att-1")
+
+    assert response.status_code == 404
+    assert response.json() == {"code": int(RetCode.DATA_ERROR), "message": "Attachment not found!", "data": None}
+    assert storage.calls == [{"bucket": "tenant-unit", "name": "att-1", "off_loop": True}]
+
+
+def test_file_download_attachment_storage_error(client: Any) -> None:
+    def read(_bucket: str, _name: str) -> bytes:
+        raise OSError("private storage details")
+
+    client.app.dependency_overrides[deps.get_storage] = lambda: SimpleNamespace(get_bytes=read)
+
+    response = client.get("/api/v1/file/download/att-1")
+
+    assert response.status_code == 503
+    assert response.json() == {"code": int(RetCode.SERVER_ERROR), "message": "Attachment could not be read", "data": None}
+
+
 # ---------------------------------------------------------------------------
 # 依赖树（11 条路由全部纯异步轨）
 # ---------------------------------------------------------------------------

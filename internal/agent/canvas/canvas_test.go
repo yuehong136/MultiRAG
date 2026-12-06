@@ -78,6 +78,10 @@ func TestBeginToMessage_Smoke(t *testing.T) {
 	if out == nil {
 		t.Fatal("Invoke returned nil output")
 	}
+	content, err := runState.GetVar("message_0@content")
+	if err != nil || content != "hello world" {
+		t.Fatalf("Message content=%q, err=%v", content, err)
+	}
 
 	// Variable resolution: ResolveTemplate against the seeded state must
 	// produce "hello world" — this is what the real Message component will

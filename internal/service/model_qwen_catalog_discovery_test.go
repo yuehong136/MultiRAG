@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/admin"
 	"multirag/internal/cli"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -62,9 +64,8 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	const expectedCatalogSize = 2042
-	if len(catalog) != expectedCatalogSize {
-		t.Fatalf("catalog entries = %d, want %d", len(catalog), expectedCatalogSize)
+	if len(catalog) != testsupport.ShippedModelCount {
+		t.Fatalf("catalog entries = %d, want %d", len(catalog), testsupport.ShippedModelCount)
 	}
 	var ids []string
 	var expected []modelModule.SupportedModel
@@ -117,6 +118,13 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err := db.Create(&entity.TenantModelInstance{ID: "primary", ProviderID: "gitee", InstanceName: "primary", APIKey: "fixture-private-key", Extra: string(extra), Status: "active"}).Error; err != nil {
 		t.Fatal("fixture instance creation failed")
 	}
+	const registeredName = "BAAI/bge-m3"
+	if err := db.Create(&entity.TenantModel{
+		ID: "registered-embedding", ProviderID: "gitee", InstanceID: "primary",
+		ModelName: registeredName, ModelType: "embedding", Status: "active", Extra: `{"max_tokens":4000}`,
+	}).Error; err != nil {
+		t.Fatal("fixture model registration failed")
+	}
 	snapshot := func() string {
 		t.Helper()
 		var result string
@@ -131,8 +139,17 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "owner")
-	if err != nil || !reflect.DeepEqual(rows, expected) {
+	bound, err := svc.GetEmbeddingModel("tenant", registeredName+"@primary@Gitee")
+	if err != nil || *bound.ModelName != registeredName || bound.APIConfig.ModelInfo.MaxTokens != 4000 ||
+		bound.MaxDimension == nil || *bound.MaxDimension != 1024 || bound.Dimensions == nil {
+		t.Fatalf("registered model lost its callable ID, tenant limit or shared dimensions: %v", err)
+	}
+	if bound.ValidateDimension(&modelModule.EmbeddingConfig{Dimension: 1024}) != nil ||
+		bound.ValidateDimension(&modelModule.EmbeddingConfig{Dimension: 1025}) == nil || calls.Load() != 0 {
+		t.Fatal("registered model dimension validation reached provider or violated the catalog limit")
+	}
+	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -147,28 +164,41 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		c.Next()
 	})
 	h := handler.NewModelHandler(svc)
-	for _, prefix := range []string{"/api/v1", "/api/v1/admin"} {
-		app.GET(prefix+"/all-models", h.ListAllModels)
-		app.GET(prefix+"/all-models/detail", h.ShowModel)
-	}
+	app.GET("/api/v1/all-models", h.ListAllModels)
+	app.GET("/api/v1/all-models/detail", h.ShowModel)
+	app.GET("/api/v1/admin/all-models", admin.NewHandler(admin.NewService()).ListModelsOrShowModel)
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", handler.NewProviderHandler(nil, svc).ListInstanceModels)
 	api := deepSeekDiscoveryServer(t, j, "qwen-application", app)
 	u, _ := url.Parse(api.URL)
 	port, _ := strconv.Atoi(u.Port())
+	t.Setenv("HOME", t.TempDir())
 	for _, mode := range []string{"user", "admin"} {
 		client := cli.NewMultiRAGClient(mode)
 		client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-qwen-owner"
+		execute := client.ExecuteUserCommand
+		if mode == "admin" {
+			application, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: u.Hostname(), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(application.Cleanup)
+			application.AdminServerClient.LoginToken = "fixture-qwen-owner"
+			execute = application.ExecuteCommand
+		}
 		command, err := cli.NewParser(`LIST MODELS;`).Parse(mode == "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := client.ExecuteCommand(command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		list, ok := result.(*cli.CommonResponse)
-		if !ok || len(list.Data) != expectedCatalogSize {
-			t.Fatalf("%s CLI catalog cardinality: %T", mode, result)
+		result, err := execute(command)
+		if mode == "admin" {
+			if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+				t.Fatalf("admin LIST MODELS: %v", err)
+			}
+		} else {
+			list, ok := result.(*cli.CommonResponse)
+			if err != nil || !ok || len(list.Data) != testsupport.ShippedModelCount {
+				t.Fatalf("user LIST MODELS: %T, %v", result, err)
+			}
 		}
 		for _, tc := range []struct {
 			alias, name string
@@ -178,17 +208,26 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			{"qwen3-asr-1.7b", "qwen/qwen3-asr-1.7b", 65536},
 			{"Qwen3-Embedding-8B", "qwen/qwen3-embedding-8b", 32768},
 			{"QWEN/QWEN3.6-27B", "qwen/qwen3.6-27b", 262144},
-			{"DEEPSEEK-CHAT", "deepseek-v4-flash", 1048576},
+			{"DEEPSEEK-CHAT", "deepseek-ai/deepseek-v4-flash", 1048576},
 			{"qwen-plus", "qwen/qwen-plus", 1000000},
-			{"z-ai/glm-4.5v", "zai-org/glm-4.5v", 128000},
+			{"z-ai/glm-4.5v", "zai-org/GLM-4.5V", 128000},
 			{"embedding-3", "zai-org/embedding-3", 8192},
 			{"jina-embeddings-v3", "jinaai/jina-embeddings-v3", 8192},
+			{"BAAI-Bge-Base-1.5", "BAAI/bge-base-en-v1.5", 512},
+			{"bge-m3", "BAAI/bge-m3", 8192},
+			{"ai21/jamba-large-1.7", "ai21/jamba-large-1.7", 256000},
 		} {
 			show, err := cli.NewParser("SHOW MODEL '" + tc.alias + "';").Parse(mode == "admin")
 			if err != nil {
 				t.Fatal(err)
 			}
-			shown, err := client.ExecuteCommand(show)
+			shown, err := execute(show)
+			if mode == "admin" {
+				if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+					t.Fatalf("admin SHOW MODEL %q: %v", tc.alias, err)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +241,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err = client.ExecuteCommand(command)
+			result, err = client.ExecuteUserCommand(command)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,13 +255,28 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				t.Fatal("handler/CLI lost metadata or changed inventory identity")
 			}
 			fail.Store(true)
-			if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+			if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 				t.Fatal("malformed provider inventory reported partial success")
 			}
 		}
 	}
+	if binary := os.Getenv("MULTIRAG_DISCOVERY_CLI"); binary != "" {
+		syntax := `SHOW MODEL 'bge-m3';`
+		j.Event("reserve-cli-process", map[string]any{"binary": binary, "syntax": syntax})
+		cmd := exec.CommandContext(t.Context(), binary, "-h", u.Host, "-t", "fixture-qwen-owner", "-o", "json", syntax)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "MULTIRAG_CLI_HISTORY="+filepath.Join(cmd.Dir, "history"))
+		output, err := cmd.CombinedOutput()
+		var shown []modelModule.Model
+		if err != nil || json.Unmarshal(output, &shown) != nil || len(shown) != 1 ||
+			shown[0].Name != "BAAI/bge-m3" || shown[0].MaxTokens != 8192 ||
+			shown[0].MaxDimension == nil || *shown[0].MaxDimension != 1024 {
+			t.Fatalf("compiled CLI did not follow the merged catalog alias: %v %s", err, output)
+		}
+		j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "resolvedModel": shown[0].Name})
+	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	for _, target := range []string{"/api/v1/all-models", "/api/v1/admin/all-models"} {
@@ -238,5 +292,5 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("catalog, discovery, success or failure changed SQL inventory/bindings")
 	}
-	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userAdminListShow": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
+	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userCatalogListShow": true, "adminCatalogEditionReadback": true, "registeredModelResolved": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
 }

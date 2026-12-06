@@ -66,7 +66,7 @@ func TestLocalConnectionInstanceIsolationHTTP(t *testing.T) {
 							t.Error(err)
 							return
 						}
-						if got, err := driver.ListModels(config); err != nil || !reflect.DeepEqual(got, []string{id}) {
+						if got, err := driver.ListModels(config); err != nil || (len(got) != 1 || got[0].Name != id) {
 							t.Error(got, err)
 							return
 						}

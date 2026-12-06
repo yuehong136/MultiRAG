@@ -56,14 +56,14 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.client.Transport = &registryTransport{}
 	for i, input := range commands {
-		if looksLikeContextEngine(input) {
+		if looksLikeFilesystem(input) {
 			t.Fatal("local command escaped SQL parser")
 		}
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil {
 			t.Fatal(input, err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(input, err)
 		}
@@ -103,7 +103,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, err := client.ExecuteCommand(cmd); err == nil || out != nil {
+		if out, err := client.ExecuteUserCommand(cmd); err == nil || out != nil {
 			t.Fatal("invalid local input succeeded", input, out, err)
 		}
 	}

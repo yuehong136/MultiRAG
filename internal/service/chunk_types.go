@@ -103,3 +103,8 @@ func answerReference(chunks []SourcedChunk) map[string]interface{} {
 	}
 	return map[string]interface{}{"chunks": ChunksFormat(chunks), "doc_aggs": aggs}
 }
+
+// ParseFileRequest selects existing documents for parsing.
+type ParseFileRequest struct {
+	DocumentIDs []string `json:"document_ids"`
+}

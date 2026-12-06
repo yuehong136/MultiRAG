@@ -58,6 +58,31 @@ func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[
 	}
 	return e.bulkInsert(ctx, base, documents, dataset)
 }
+
+// RestoreChunkHistory puts a deleted hit back under its original physical ID.
+// Older writers used a different physical ID for the same public chunk ID.
+func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
+	docs := make([]map[string]any, 0, len(rows))
+	identities := make(map[string]string, len(rows))
+	for _, row := range rows {
+		id, ok := row["id"].(string)
+		physical, _ := row["_id"].(string)
+		if !ok || id == "" || physical == "" || row["kb_id"] != dataset {
+			return fmt.Errorf("invalid dataset chunk snapshot")
+		}
+		identities[storedID(dataset, id)] = physical
+		doc := make(map[string]any, len(row)-1)
+		for key, value := range row {
+			if key != "_id" {
+				doc[key] = value
+			}
+		}
+		docs = append(docs, doc)
+	}
+	_, err := e.bulkInsert(ctx, base, docs, dataset, identities)
+	return err
+}
+
 func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
 	query, err := scopeQuery(condition, dataset)
 	if err != nil {
@@ -68,6 +93,15 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	}
 	fields := map[string]interface{}{}
 	remove := map[string]interface{}{}
+	// A string remove operand deletes the entire field (dataset pagerank).
+	if field, ok := newValue["remove"].(string); ok {
+		if len(newValue) != 1 || field != "pagerank_fea" {
+			return fmt.Errorf("invalid field removal")
+		}
+		script := map[string]interface{}{"lang": "painless", "source": "ctx._source.remove(params.field)", "params": map[string]interface{}{"field": field}}
+		_, err = e.byQuery(ctx, base, query, script, true)
+		return err
+	}
 	for k, v := range newValue {
 		if k == "remove" {
 			var ok bool

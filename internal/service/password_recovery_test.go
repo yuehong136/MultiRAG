@@ -33,7 +33,7 @@ func TestForgotPasswordScratch(t *testing.T) {
 	active := "1"
 	token := "existing-session"
 	login := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	oldHash, err := NewUserService().HashPassword("old password")
+	oldHash, err := common.HashPassword("old password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestForgotPasswordScratch(t *testing.T) {
 	if reset.Load() != 1 {
 		t.Fatal("verification proof reset more than once")
 	}
-	if !NewUserService().VerifyPassword(readPassword(), "new password") {
+	if !common.VerifyPassword("new password", readPassword()) {
 		t.Fatal("independent SQL password readback")
 	}
 	var actualToken string

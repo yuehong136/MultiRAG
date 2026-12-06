@@ -142,15 +142,27 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pm.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
+	catalogPath := filepath.Join("..", "..", "configs", "all_models.json")
+	if err := pm.LoadAllModels(catalogPath); err != nil {
+		t.Fatal(err)
+	}
+	catalogJSON, err := os.ReadFile(catalogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog []struct {
+		modelModule.SupportedModel
+		Alias []string `json:"alias"`
+	}
+	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		t.Fatal(err)
 	}
 	var ids []string
 	var expected []modelModule.SupportedModel
 	seen := map[string]bool{}
 	models := 0
-	for _, model := range pm.ListAllModels() {
-		if !strings.HasPrefix(model.Name, "deepseek-") {
+	for _, model := range catalog {
+		if !strings.HasPrefix(model.Name, "deepseek-") && !strings.HasPrefix(model.Name, "deepseek/") {
 			continue
 		}
 		models++
@@ -161,13 +173,14 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				}
 				seen[rawID] = true
 				ids = append(ids, rawID)
-				tokens, types := model.MaxTokens, append([]string{}, model.ModelTypes...)
-				expected = append(expected, modelModule.SupportedModel{Name: rawID, MaxTokens: &tokens, ModelTypes: &types, Thinking: model.Thinking})
+				row := model.SupportedModel
+				row.Name = rawID
+				expected = append(expected, row)
 			}
 		}
 	}
-	if models != 70 {
-		t.Fatalf("DeepSeek catalog entries = %d, want 70", models)
+	if models != 113 {
+		t.Fatalf("DeepSeek catalog entries = %d, want 113", models)
 	}
 	ids = append(ids, "unknown-provider-model")
 	expected = append(expected, modelModule.SupportedModel{Name: "unknown-provider-model"})
@@ -217,13 +230,18 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "owner")
-	if err != nil || !reflect.DeepEqual(rows, expected) {
+	rows, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "owner")
+	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatalf("service metadata/order/raw IDs differ: rows=%d expected=%d error=%v", len(rows), len(expected), err)
 	}
-	*rows[0].MaxTokens = 1
-	rows[0].Thinking.DefaultValue = false
-	(*rows[0].ModelTypes)[0] = "changed"
+	for i, id := range ids {
+		if id == "deepseek-chat" {
+			*rows[i]["max_tokens"].(*int) = 1
+			rows[i]["thinking"].(*modelModule.ModelThinking).DefaultValue = false
+			rows[i]["model_types"].([]string)[0] = "changed"
+			break
+		}
+	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(func(c *gin.Context) {
@@ -246,7 +264,7 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,24 +281,37 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown, err := client.ExecuteCommand(show)
+	shown, err := client.ExecuteUserCommand(show)
 	if err != nil {
 		t.Fatal(err)
 	}
 	detail, ok := shown.(*cli.CommonDataResponse)
-	if !ok || detail.Data["name"] != "deepseek-ocr-2" || detail.Data["max_tokens"] != float64(8192) {
+	if !ok || detail.Data["name"] != "deepseek-ai/deepseek-ocr-2" || detail.Data["max_tokens"] != float64(8192) {
 		t.Fatal("SHOW MODEL failed mixed-case catalog alias")
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModelsWithContext(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "Gitee", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign ownership reached provider")
 	}
 	fail.Store(true)
-	if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+	if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 		t.Fatal("malformed provider inventory reported partial success")
 	}
 	if snapshot() != before {
 		t.Fatal("success or failure changed SQL inventory/bindings")
 	}
-	j.Event("deepseek-consumer-contract", map[string]any{"models": models, "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "caseInsensitive": true, "unknownOmitted": true, "rawIDsAndOrderPreserved": true, "ownedByIgnored": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "identityBoundary": "controlled route middleware"})
+	j.Event("deepseek-consumer-contract", map[string]any{"models": models, "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "caseInsensitive": true, "unknownMetadataNull": true, "rawIDsAndOrderPreserved": true, "ownedByIgnored": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "identityBoundary": "controlled route middleware"})
+}
+
+func sameDiscoveryRows(t *testing.T, got []map[string]interface{}, want []modelModule.SupportedModel) bool {
+	t.Helper()
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []modelModule.SupportedModel
+	if err := json.Unmarshal(encoded, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(rows, want)
 }

@@ -51,6 +51,7 @@ _PROVIDERS: Final[dict[str, _Registration]] = {
     "discord": _Registration(spec="api.channel_providers.discord", transport="api.channels.discord.provider"),
     "telegram": _Registration(spec="api.channel_providers.telegram", transport="api.channels.telegram.provider"),
     "line": _Registration(spec="api.channel_providers.line", transport="api.channels.line.provider"),
+    "qqbot": _Registration(spec="api.channel_providers.qqbot", transport="api.channels.qqbot.provider"),
     "wecom": _Registration(spec="api.channel_providers.wecom", transport="api.channels.wecom.provider"),
     "dingtalk": _Registration(
         spec="api.channel_providers.dingtalk",

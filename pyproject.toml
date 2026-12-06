@@ -6,7 +6,7 @@ readme = "README.md"
 # CI 矩阵 3.12/3.13、Docker 3.12.10；将解析限制在已有消费者的解释器系列内。
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "aiohttp>=3.9.0,<4.0.0",
+    "aiohttp>=3.14.1,<4.0.0",
     "akshare>=1.15.78,<2.0.0",
     "alembic>=1.13.2",
     "anthropic==0.76.0",

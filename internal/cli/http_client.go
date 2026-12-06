@@ -18,6 +18,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -106,6 +107,7 @@ func (c *HTTPClient) Headers(authKind string, extra map[string]string) map[strin
 
 // Response represents an HTTP response
 type Response struct {
+	Duration   float64
 	StatusCode int
 	Body       []byte
 	Headers    http.Header
@@ -162,6 +164,7 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 		req.Header.Set(k, v)
 	}
 
+	start := time.Now()
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -181,6 +184,7 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 		return nil, fmt.Errorf("HTTP response exceeds %d bytes", maxBytes)
 	}
 	return &Response{
+		Duration:   time.Since(start).Seconds(),
 		StatusCode: resp.StatusCode,
 		Body:       respBody,
 		Headers:    resp.Header.Clone(),
@@ -244,6 +248,7 @@ func (c *HTTPClient) RequestWithIterations(method, path string, authKind string,
 			return nil, err
 		}
 
+		duration := time.Since(start).Seconds()
 		respBody, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
@@ -251,6 +256,7 @@ func (c *HTTPClient) RequestWithIterations(method, path string, authKind string,
 		}
 
 		responseList = append(responseList, &Response{
+			Duration:   duration,
 			StatusCode: resp.StatusCode,
 			Body:       respBody,
 			Headers:    resp.Header.Clone(),
@@ -276,6 +282,10 @@ func (c *HTTPClient) RequestJSON(method, path string, authKind string, headers m
 
 // RequestStream makes an HTTP request for SSE streaming and returns the response body reader
 func (c *HTTPClient) RequestStream(method, path string, authKind string, headers map[string]string, jsonBody map[string]interface{}) (io.ReadCloser, error) {
+	return c.requestStreamContext(context.Background(), method, path, authKind, headers, jsonBody)
+}
+
+func (c *HTTPClient) requestStreamContext(ctx context.Context, method, path string, authKind string, headers map[string]string, jsonBody map[string]interface{}) (io.ReadCloser, error) {
 	url := c.BuildURL(path)
 	mergedHeaders := c.Headers(authKind, headers)
 
@@ -297,7 +307,7 @@ func (c *HTTPClient) RequestStream(method, path string, authKind string, headers
 	}
 	mergedHeaders["Accept"] = "text/event-stream"
 
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}

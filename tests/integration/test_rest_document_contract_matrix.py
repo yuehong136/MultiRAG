@@ -346,6 +346,7 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
                 for identifier in ids
             ],
         )
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["datasets"][1]).values(status="0"))
     expected = set(ids) | {env["datasets"][0]}
     before = snapshot(env)
     root = Path(__file__).resolve().parents[2]
@@ -354,8 +355,44 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     connector = module.MultiRAGConnector(base_url=env["base"])
-    result = asyncio.run(connector.list_datasets_structured(env["keys"][0]))
-    assert len(result) == 106 and {row["id"] for row in result} == expected
+
+    async def inspect_pages() -> None:
+        key = env["keys"][0]
+        result = await connector.list_datasets_structured(key, page_size=-1, orderby="name", desc=False)
+        assert len(result) == 106 and {row["id"] for row in result} == expected
+        assert [row["name"] for row in result] == sorted(row["name"] for row in result)
+        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="name", desc=False) == result[100:]
+        assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[0]["name"]) == result[:1]
+        assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[1]["name"]) == []
+
+        assert await connector.list_datasets_structured(env["keys"][1]) == []
+
+        real_page = connector._fetch_datasets_page
+        observed_pages: list[tuple[int, int]] = []
+        stalled = False
+
+        async def altered_page(**options: Any) -> dict[str, Any]:
+            # Simulate a server cap below the requested 100 using real SQL-backed pages.
+            reply = await real_page(**{**options, "page_size": 50})
+            reply.pop("total", None)
+            reply.pop("total_datasets", None)
+            if options["page"] == 2:
+                overlap = {"id": result[49]["id"]}
+                reply["data"] = [overlap] if stalled else [overlap, *reply["data"]]
+            observed_pages.append((options["page"], len(reply["data"])))
+            return reply
+
+        monkeypatch.setattr(connector, "_fetch_datasets_page", altered_page)
+        assert await connector.list_datasets_structured(key, orderby="name", desc=False) == result
+        assert observed_pages == [(1, 50), (2, 51), (3, 6), (4, 0)]
+        observed_pages.clear()
+        stalled = True
+        with pytest.raises(module.ToolError, match="progress"):
+            await connector.list_datasets_structured(key, orderby="name", desc=False)
+        assert observed_pages == [(1, 50), (2, 1)]
+        await connector.close()
+
+    asyncio.run(inspect_pages())
     monkeypatch.syspath_prepend(str(root / "admin/client"))
     cli_module = importlib.import_module("multirag_client")
     http_module = importlib.import_module("http_client")
@@ -368,6 +405,13 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
     cli.list_user_datasets({})
     assert len(printed) == 1 and len(printed[0]) == 106
     assert {row["id"] for row in printed[0]} == expected
+    names = ["pagination_" + identifier for identifier in ids[:2]]
+    for iterations in (1, 3):
+        batch = cli_module.run_command(cli, {"type": "search_on_datasets", "datasets": names, "question": " ", "iterations": iterations})
+        assert len(batch["response_list"]) == iterations
+        for response in batch["response_list"]:
+            assert response.request.path_url == "/api/v1/retrieval"
+            assert response.json() == {"code": 0, "data": {"total": 0, "chunks": [], "doc_aggs": {}}}
     assert snapshot(env) == before
     env["journal"].event("assertions", real_mcp_http_client=True, real_cli_http_client=True, accessible_datasets=106, foreign_excluded=True, no_read_side_effects=True)
 

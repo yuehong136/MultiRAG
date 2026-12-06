@@ -3,6 +3,39 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-05 · 6beae949 后二十项本地集成
+
+#15 补验完成，连续本地验收与已派末项均为 #20 `b777e5029139ba875ba5cb59a309312ed5a0be03`。逐项状态、固定 Web 和运行边界见[本批账本](batch-after-6beae949.md)。远程 `ci-required` 待运行。
+
+## 2026-12-05 · 99a25dca 后二十项本地验收
+
+20 项、83 条第一父路径的源码对应、跨仓消费者和运行边界见[本批账本](batch-after-99a25dca.md)。
+连续本地验收与已派末项均为 `6beae949d81208defa947abbd16e5f5f863d177a`。
+后端固定 Web `b7bd9562`，远程 `ci-required` 待运行。
+
+## 2026-12-05 · b3ac03b9 后二十项本地验收
+
+逐项来源、组合验证和保留边界见 [b3ac03b9 后二十项本地验收](batch-after-b3ac03b9.md)。
+连续本地验收和已派末项均为 `99a25dca346114f7bcb33d500c55db052833d385`。
+远程 `ci-required` 待运行。
+
+## 2026-12-01 · 59aedad5 后二十项本地验收
+
+逐项来源、本地提交、组合验证与残项见 [59aedad5 后二十项本地验收](batch-after-59aedad5.md)。
+#17 补修已完成本地组合验收。连续验收末项和已派末项均为
+`b3ac03b96cdfd13e5c8c8ff209d513661aaabd54`。首轮游标与后修索引见批次账本，远程 `ci-required` 待运行。
+
+## 2026-12-01 · 0c92a380 后二十项本地验收
+
+逐项提交、受验组合、原始退出和适用边界见 [0c92a380 后二十项本地验收](batch-after-0c92a380.md)。
+本地连续验收与派发末项均为 `59aedad5e10a27b990c0b68e07d59107c491a54e`。远程 `ci-required` 待运行。
+
+## 2026-12-01 · fcebcebe 后二十项本地验收
+
+逐项主干可达提交、实际 Go/Python/Web 组合、固定 Web pin 和保留的验证边界见
+[fcebcebe 后二十项本地验收](batch-after-fcebcebe.md)。本批本地连续验收及派发末项为
+`0c92a38055b8256cb0bc56544c4d442fe9b8067f`。未 push、未部署，远程 `ci-required` 待运行。
+
 ## 2026-10-30 · after-10bbe6b5-20 本地验收索引
 
 连续 20 项、128 条逐提交路径的处置、质量比较、实际 main/master 接受、固定 Web 消费者

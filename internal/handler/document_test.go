@@ -1,0 +1,407 @@
+package handler_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/engine/elasticsearch"
+	"multirag/internal/engine/types"
+	"multirag/internal/entity"
+	"multirag/internal/handler"
+	"multirag/internal/router"
+	"multirag/internal/server"
+	"multirag/internal/server/local"
+	"multirag/internal/service"
+	"multirag/internal/storage"
+	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
+)
+
+func patchTestID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+type datasetAPIFixture struct {
+	db                               *gorm.DB
+	read                             *sql.DB
+	owner, other, ownerKey, otherKey string
+	api                              *httptest.Server
+	journal                          *testsupport.CaseJournal
+}
+
+func newDatasetAPIFixture(t *testing.T) *datasetAPIFixture {
+	t.Helper()
+	target := os.Getenv("MULTIRAG_GO_PATCH_TEST_POSTGRES")
+	if target == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("owned API test database required")
+		}
+		t.Skip("requires owned PostgreSQL database")
+	}
+	endpoint, err := url.Parse(target)
+	if err != nil || endpoint.Hostname() != "127.0.0.1" || (endpoint.Path == "" || endpoint.Path == "/" || endpoint.Path == "/postgres") {
+		t.Fatal("invalid scratch SQL address")
+	}
+	admin, err := sql.Open("pgx", target)
+	if err != nil {
+		t.Fatal("open scratch database")
+	}
+	t.Cleanup(func() { admin.Close() })
+	schema := "patch_" + patchTestID()
+	j := testsupport.NewCase(t)
+	j.Event("reserve-sql", map[string]any{"database": endpoint.Path, "schema": schema})
+	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+		var remaining int
+		if admin.QueryRow("SELECT count(*) FROM information_schema.schemata WHERE schema_name=$1", schema).Scan(&remaining) != nil || remaining != 0 {
+			t.Error("SQL cleanup unconfirmed")
+		}
+		j.Event("sql-cleanup", map[string]any{"remaining_schemas": remaining})
+	})
+	params := endpoint.Query()
+	params.Set("search_path", schema)
+	endpoint.RawQuery = params.Encode()
+	db, err := gorm.Open(postgres.Open(endpoint.String()), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal("scratch connection failed")
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	read, err := sql.Open("pgx", endpoint.String())
+	if err != nil {
+		t.Fatal("independent connection failed")
+	}
+	t.Cleanup(func() { read.Close() })
+	old := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = old })
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}, &entity.Task{}, &entity.MCPServer{}); err != nil {
+		t.Fatal(err)
+	}
+	f := &datasetAPIFixture{db: db, read: read, owner: patchTestID(), other: patchTestID(), ownerKey: patchTestID(), otherKey: patchTestID(), journal: j}
+	active := "1"
+	for id, key := range map[string]string{f.owner: f.ownerKey, f.other: f.otherKey} {
+		for _, row := range []any{&entity.User{ID: id, Nickname: id, Email: id + "@test.invalid", AccessToken: &key, Status: &active, IsActive: true, IsAuthenticated: true}, &entity.Tenant{ID: id, Status: &active}, &entity.UserTenant{ID: patchTestID(), UserID: id, TenantID: id, Role: "owner", Status: &active}, &entity.APIToken{TenantID: id, Token: key}} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal("scratch identity setup failed")
+			}
+		}
+	}
+	oldAdmin := local.GetAdminStatus()
+	local.SetAdminStatus(0, "isolated API test")
+	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
+	return f
+}
+func (f *datasetAPIFixture) serve(t *testing.T, documents *service.DocumentService) {
+	t.Helper()
+	app := gin.New()
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	f.api = httptest.NewServer(app)
+	t.Cleanup(f.api.Close)
+}
+func (f *datasetAPIFixture) request(t *testing.T, method, path, key, body string, status int, code common.ErrorCode) map[string]any {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, f.api.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := f.api.Client().Do(req)
+	if err != nil {
+		t.Fatal("HTTP request failed")
+	}
+	defer res.Body.Close()
+	var response map[string]any
+	if json.NewDecoder(res.Body).Decode(&response) != nil || res.StatusCode != status || response["code"] != float64(code) {
+		t.Fatalf("unexpected HTTP/business status %d/%v (want %d/%d)", res.StatusCode, response["code"], status, code)
+	}
+	return response
+}
+
+func TestUpdateDatasetDocumentHTTP(t *testing.T) {
+	f := newDatasetAPIFixture(t)
+	t.Chdir("../..")
+	index, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
+	if err != nil {
+		t.Fatal("scratch Elasticsearch unavailable")
+	}
+	ctx := t.Context()
+	objects, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_USER"), Password: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD")})
+	if err != nil {
+		t.Fatal("scratch MinIO unavailable")
+	}
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tokenizer.Close)
+	svc := service.NewDocumentService(index)
+	runtime := redis.NewClient(&redis.Options{Addr: os.Getenv("MULTIRAG_GO_PATCH_TEST_REDIS")})
+	t.Cleanup(func() { runtime.Close() })
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	f.serve(t, svc)
+	kb, doc, file, sibling := patchTestID(), patchTestID(), patchTestID(), patchTestID()
+	foreignKB := patchTestID()
+	base := "multirag_" + f.owner
+	f.journal.Event("reserve-document-stores", map[string]any{"chunk_index": base, "metadata_index": service.BuildMetadataIndexName(f.owner), "bucket": kb, "dataset": kb, "document": doc, "file": file})
+	name, otherName, status, run := "old.pdf", "used.pdf", "1", "3"
+	for _, row := range []any{
+		&entity.Knowledgebase{ID: kb, TenantID: f.owner, Name: "patch", CreatedBy: f.owner, Status: &status, TokenNum: 20, ChunkNum: 8},
+		&entity.Knowledgebase{ID: foreignKB, TenantID: f.other, Name: "other", CreatedBy: f.other, Status: &status},
+		&entity.Document{ID: doc, KbID: kb, ParserID: "naive", Type: "doc", CreatedBy: f.owner, Name: &name, Location: &name, Suffix: "pdf", Status: &status, Run: &run, TokenNum: 10, ChunkNum: 2, Progress: 1, ProcessDuration: 3, ParserConfig: entity.JSONMap{"raptor": map[string]any{"enabled": true}, "keep": "v"}},
+		&entity.Document{ID: sibling, KbID: kb, ParserID: "naive", Type: "doc", CreatedBy: f.owner, Name: &otherName, Suffix: "pdf", Status: &status, ParserConfig: entity.JSONMap{}},
+		&entity.File{ID: file, ParentID: kb, TenantID: f.owner, CreatedBy: f.owner, Name: name, Location: &name, Type: "doc"},
+		&entity.File2Document{ID: patchTestID(), FileID: &file, DocumentID: &doc},
+	} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := index.CreateChunkStore(ctx, base, kb, 4, "naive"); err != nil {
+		t.Fatal(err)
+	}
+	// A unique tenant owns each physical test index.
+	t.Cleanup(func() {
+		req, _ := http.NewRequest(http.MethodDelete, os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")+"/"+base, nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+		} else {
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Error("chunk index cleanup")
+			}
+		}
+		if err := index.DropMetadataStore(context.Background(), f.owner); err != nil {
+			t.Error(err)
+		}
+	})
+	rows := []map[string]any{{"id": "chunk-one", "kb_id": kb, "doc_id": doc, "img_id": kb + "-page-image", "available_int": 1}, {"id": "chunk-two", "kb_id": kb, "doc_id": doc, "available_int": 1}, {"id": "other", "kb_id": kb, "doc_id": sibling, "img_id": kb + "-" + name, "available_int": 1}}
+	if _, err := index.InsertChunks(ctx, rows, base, kb); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"page-image", "chunk-two", name} {
+		if err := objects.Put(kb, key, []byte("image or source")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, key := range []string{"page-image", "chunk-two", name} {
+			if err := objects.Remove(kb, key); err != nil {
+				t.Error(err)
+			}
+		}
+		if err := objects.RemoveBucket(kb); err != nil {
+			t.Error(err)
+		}
+	})
+	path := "/api/v1/datasets/" + kb + "/documents/" + doc
+	patch := func(body string, code common.ErrorCode) map[string]any {
+		return f.request(t, "PATCH", path, f.ownerKey, body, 200, code)
+	}
+	snapshot := func() string {
+		var value string
+		err := f.read.QueryRow("SELECT concat((SELECT jsonb_agg(to_jsonb(d) ORDER BY id) FROM t_ai_documents d),(SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM t_ai_files f),(SELECT jsonb_agg(to_jsonb(k) ORDER BY id) FROM t_ai_knowledgebases k))").Scan(&value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := snapshot()
+	f.request(t, "PATCH", path, "", "{}", 401, 401)
+	f.request(t, "PATCH", path, f.otherKey, `{"name":"wrong.pdf"}`, 200, common.CodeDataError)
+	f.request(t, "PATCH", "/api/v1/datasets/"+foreignKB+"/documents/"+doc, f.otherKey, "{}", 200, common.CodeDataError)
+	for _, body := range []string{`{"name":"used.pdf"}`, `{"name":"bad.txt"}`, `{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]"} {
+		patch(body, common.CodeDataError)
+	}
+	if before != snapshot() {
+		t.Fatal("denied PATCH changed SQL")
+	}
+	f.journal.Event("denied-requests-readback", map[string]any{"same_document_file_dataset_rows": true})
+	patch(`{"name":"renamed.pdf","enabled":0,"parser_config":{"nested":{"value":9007199254740993}},"meta_fields":{"old":"first"}}`, 0)
+	var fileName, docName, nested string
+	if f.read.QueryRow("SELECT d.name,f.name,d.parser_config#>>'{nested,value}' FROM t_ai_documents d,t_ai_files f WHERE d.id=$1 AND f.id=$2", doc, file).Scan(&docName, &fileName, &nested) != nil || fileName != "renamed.pdf" || docName != fileName || nested != "9007199254740993" {
+		t.Fatal("rename or precise parser config lost")
+	}
+	chunks := func(id string) []map[string]any {
+		result, err := index.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb}, Filter: map[string]any{"doc_id": id}, IncludeUnavailable: true, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Chunks
+	}
+	renamed := chunks(doc)
+	if len(renamed) != 2 {
+		t.Fatal("renamed chunks unavailable")
+	}
+	for _, row := range renamed {
+		if row["docnm_kwd"] != docName || row["title_tks"] == "" || row["title_tks"] == nil || row["available_int"] != float64(0) {
+			t.Fatal("chunk title/status readback mismatch")
+		}
+	}
+	reply := patch(`{"enabled":1,"meta_fields":{"fresh":"second"}}`, 0)["data"].(map[string]any)
+	meta := reply["meta_fields"].(map[string]any)
+	if reply["status"] != "1" || len(meta) != 1 || meta["fresh"] != "second" {
+		t.Fatal("re-enable or metadata replacement failed")
+	}
+	// Cause a real index rejection after the SQL and metadata writes have been staged.
+	blockIndex := func(block bool) {
+		t.Helper()
+		r, err := http.NewRequest(http.MethodPut, os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")+"/"+base+"/_settings", strings.NewReader(`{"index.blocks.write":`+strconv.FormatBool(block)+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatal("index write block", res.StatusCode)
+		}
+	}
+	blockIndex(true)
+	before = snapshot()
+	patch(`{"enabled":0,"name":"uncommitted.pdf","meta_fields":{"uncommitted":"x"}}`, common.CodeServerError)
+	blockIndex(false)
+	if before != snapshot() {
+		t.Fatal("index failure left SQL writes behind")
+	}
+	preserved := patch("{}", 0)["data"].(map[string]any)["meta_fields"].(map[string]any)
+	if len(preserved) != 1 || preserved["fresh"] != "second" {
+		t.Fatal("index failure lost previous metadata")
+	}
+	f.journal.Event("index-failure-readback", map[string]any{"sql_unchanged": true, "metadata_restored": true})
+	patch(`{"meta_fields":{}}`, 0)
+	if rows, err := index.Search(ctx, &types.SearchRequest{IndexNames: []string{service.BuildMetadataIndexName(f.owner)}, KbIDs: []string{kb}, Filter: map[string]any{"id": doc}, IncludeUnavailable: true, Limit: 1}); err != nil || len(rows.Chunks) != 0 {
+		t.Fatal("metadata clear failed")
+	}
+	// Force the SQL write after File rename to fail; read both rows afresh.
+	if err := f.db.Exec("ALTER TABLE t_ai_documents ADD CHECK (name <> 'rollback.pdf')").Error; err != nil {
+		t.Fatal(err)
+	}
+	before = snapshot()
+	patch(`{"name":"rollback.pdf","meta_fields":{"lost":"x"}}`, common.CodeServerError)
+	if before != snapshot() {
+		t.Fatal("file/document rollback failed")
+	}
+	f.journal.Event("rename-status-metadata-readback", map[string]any{"linked_names_matched": true, "chunk_titles_and_disabled_status": true, "enabled_again": true, "replaced_then_cleared": true, "failed_write_rolled_back": true})
+	blockIndex(true)
+	before = snapshot()
+	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	blockIndex(false)
+	bytes, readErr := objects.Get(kb, "page-image")
+	fallback, fallbackErr := objects.Get(kb, "chunk-two")
+	sqlPreserved := before == snapshot()
+	remaining := len(chunks(doc))
+	imagePreserved := readErr == nil && string(bytes) == "image or source"
+	fallbackPreserved := fallbackErr == nil && string(fallback) == "image or source"
+	f.journal.Event("blocked-reparse-readback", map[string]any{"sql_preserved": sqlPreserved, "remaining_chunks": remaining, "original_image_preserved": imagePreserved, "fallback_image_preserved": fallbackPreserved})
+	if !sqlPreserved || remaining != 2 || !imagePreserved || !fallbackPreserved {
+		t.Fatal("blocked reparse left SQL, chunks or original image inconsistent")
+	}
+	// Reject object deletes at the real store after ES has removed the chunks.
+	// A fresh service instance must recover the image addresses on retry.
+	rejected, err := storage.NewMinioStorage(&server.MinioConfig{Host: os.Getenv("MULTIRAG_GO_PATCH_TEST_MINIO"), User: "unregistered", Password: patchTestID()})
+	if err != nil {
+		t.Fatal("object fault fixture unavailable")
+	}
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
+	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
+	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
+	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
+		t.Fatal("object rejection lost retry addresses or changed SQL")
+	}
+	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
+	svc = service.NewDocumentService(index)
+	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	f.serve(t, svc)
+	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, 0)
+	var method, pipeline, state string
+	var tokens, count, kbTokens, kbCount int
+	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "naive" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
+		t.Fatal("reparse SQL counter/precedence readback failed", err)
+	}
+	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
+		t.Fatal("index/object cleanup scope mismatch")
+	}
+	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
+		t.Fatal("acknowledged cleanup left a receipt")
+	}
+	reply = patch(`{"parser_id":"qa","chunk_method":"book"}`, 0)["data"].(map[string]any)
+	if reply["chunk_method"] != "qa" {
+		t.Fatal("parser ID did not take precedence over chunk method")
+	}
+	reply = patch(`{"chunk_method":"manual"}`, 0)["data"].(map[string]any)
+	if reply["chunk_method"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
+		t.Fatal("chunk method defaults lost")
+	}
+	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
+		t.Fatal("retry double-subtracted counters")
+	}
+	f.journal.Event("reparse-readback", map[string]any{"remaining_doc_chunks": 0, "remaining_sibling_chunks": 1, "remaining_kb_tokens": kbTokens, "remaining_kb_chunks": kbCount, "image_objects_removed": 2, "source_preserved": true})
+	// Two concurrent renames to one unused name can only have one winner.
+	var wg sync.WaitGroup
+	codes := make(chan float64, 2)
+	for _, id := range []string{doc, sibling} {
+		wg.Go(func() {
+			r, _ := http.NewRequestWithContext(ctx, "PATCH", f.api.URL+"/api/v1/datasets/"+kb+"/documents/"+id, strings.NewReader(`{"name":"race.pdf"}`))
+			r.Header.Set("Authorization", "Bearer "+f.ownerKey)
+			res, err := f.api.Client().Do(r)
+			if err != nil {
+				return
+			}
+			defer res.Body.Close()
+			var resp struct{ Code float64 }
+			if json.NewDecoder(res.Body).Decode(&resp) == nil {
+				codes <- resp.Code
+			}
+		})
+	}
+	wg.Wait()
+	close(codes)
+	outcomes := map[float64]int{}
+	for code := range codes {
+		outcomes[code]++
+	}
+	if outcomes[0] != 1 || outcomes[float64(common.CodeDataError)] != 1 {
+		t.Fatal("concurrent rename results", outcomes)
+	}
+	// SQL counters may be zero even when the document index contains a row.
+	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parser_id":"qa"}`, 200, 0)
+	if len(chunks(sibling)) != 0 || !objects.ObjExist(kb, name) {
+		t.Fatal("zero-counter reparse left chunks or deleted the sibling source")
+	}
+	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
+		t.Fatal("zero-counter reparse changed dataset totals")
+	}
+
+}

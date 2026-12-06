@@ -14,7 +14,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Connector, Connector2Kb, Document, Knowledgebase, SyncLogs
+from api.db.db_models import Connector, Connector2Kb, Document, File2Document, Knowledgebase, SyncLogs
 from api.db.services.connector_service import SyncLogsService, connector_doc_id_candidates
 from api.db.services.document_service import DocumentService
 from common import settings
@@ -22,6 +22,7 @@ from common.config_utils import CONFIGS
 from common.constants import ConnectorTaskType, TaskStatus
 from common.data_source.blob_connector import BlobStorageConnector, _normalize_etag
 from common.data_source.config import BlobType
+from core.nlp import search
 from core.svr.sync_data_source import S3
 from tests.support.connector_deleted_sync import connector_sync_api as connector_sync_api
 from tests.support.runtime_upload import read_object
@@ -197,6 +198,67 @@ def index_rows(env: dict[str, Any], current: dict[str, dict[str, Any]]) -> None:
 def assert_index(env: dict[str, Any], expected: set[str]) -> None:
     found = settings.docStoreConn.query(env["collection"], filter=f'kb_id == "{env["kb"]}"', output_fields=["doc_id"], consistency_level="Strong")
     assert {item["doc_id"] for item in found} == expected
+
+
+async def test_one_s3_connector_keeps_fingerprints_and_pruning_scoped_to_each_kb(s3_sync: dict[str, Any]) -> None:
+    env = s3_sync
+    owner, second_kb = env["owners"][0], uuid4().hex
+    second_name = f"s3_fingerprint_{uuid4().hex}"
+    second = {**env, "kb": second_kb, "collection": search.index_name_one(owner, second_name)}
+    key = "shared.txt"
+    external_id = f"{BlobType.S3}:{env['source_bucket']}:docs/{key}"
+    _, legacy_id, _ = connector_doc_id_candidates(env["kb"], env["connector"], external_id)
+    _, _, second_id = connector_doc_id_candidates(second_kb, env["connector"], external_id)
+    env["state"]["shared_source"] = {"second_kb": second_kb, "second_collection": second["collection"], "expected_ids": [legacy_id, second_id]}
+
+    def cleanup_second_kb() -> None:
+        settings.docStoreConn.delete_idx(second["collection"], second_kb)
+        assert not settings.docStoreConn.has_collection(second["collection"])
+        with env["engine"].begin() as db:
+            db.execute(sa.delete(File2Document).where(File2Document.document_id.in_(sa.select(Document.id).where(Document.kb_id == second_kb))))
+            db.execute(sa.delete(Document).where(Document.kb_id == second_kb))
+            db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id == second_kb))
+        with env["engine"].connect() as db:
+            assert db.scalar(sa.select(Knowledgebase.id).where(Knowledgebase.id == second_kb)) is None
+        env["state"]["shared_source"]["second_kb_removed"] = True
+
+    with ExitStack() as cleanup:
+        cleanup.callback(cleanup_second_kb)
+        with Session(env["engine"]) as db:
+            db.add(Knowledgebase(id=second_kb, tenant_id=owner, created_by=owner, name=second_name, embd_id="scratch-embedding", parser_id="naive", parser_config={}))
+            db.add(Connector2Kb(id=uuid4().hex, connector_id=env["connector"], kb_id=second_kb, auto_parse="0"))
+            db.commit()
+            errors, ids = SyncLogsService.duplicate_and_parse(
+                db,
+                db.get(Knowledgebase, env["kb"]),
+                [{"id": legacy_id, "semantic_identifier": key, "extension": ".txt", "blob": b"legacy"}],
+                owner,
+                f"s3/{env['connector']}",
+                False,
+            )
+            assert not errors and ids == [legacy_id]
+
+        put(env, key, b"original")
+        for scope, identifier in [(env, legacy_id), (second, second_id)]:
+            initial, gets = await run_sync(scope)
+            assert set(initial) == {identifier} and gets == ["docs/" + key]
+            assert await run_sync(scope) == (initial, [])
+            index_rows(scope, initial)
+
+        put(env, key, b"changed")
+        original_rows, gets = await run_sync(env)
+        assert set(original_rows) == {legacy_id} and gets == ["docs/" + key]
+        second_rows = rows(second)
+        assert original_rows[legacy_id]["content_hash"] != second_rows[second_id]["content_hash"]
+        assert read_object(env["storage"], env["bucket"], f"{second_kb}/{second_rows[second_id]['location']}") == b"original"
+        assert read_object(env["storage"], env["bucket"], f"{env['kb']}/{original_rows[legacy_id]['location']}") == b"changed"
+
+        env["client"].delete_object(Bucket=env["source_bucket"], Key="docs/" + key)
+        assert await run_prune(env) == {}
+        assert rows(second) == second_rows
+        assert_index(env, set())
+        assert_index(second, {second_id})
+        assert {item.object_name for item in env["storage"].list_objects(env["bucket"], recursive=True)} == {f"{second_kb}/{second_rows[second_id]['location']}"}
 
 
 @pytest.mark.parametrize("legacy", [None, 0, 1], ids=["scoped", "external-id", "connector-id"])

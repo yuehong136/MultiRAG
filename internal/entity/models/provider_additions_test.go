@@ -291,7 +291,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 			urls["default"] = "http://127.0.0.1:1"
-			if _, err := driver.ListModels(addedProviderAPI()); err == nil {
+			if _, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil {
 				t.Fatal("HTTP failure accepted")
 			}
 			if provider != "Baichuan" && calls.Load() != 1 {
@@ -299,7 +299,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 			}
 			calls.Store(0)
 			for _, api := range []*APIConfig{nil, {}, {APIKey: addedProviderName(" ")}, {APIKey: addedProviderName("fixture-key"), Region: addedProviderName("unknown")}} {
-				if _, err := driver.ListModels(api); err == nil {
+				if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
 					t.Fatal("invalid configuration accepted")
 				}
 				if _, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, api, nil); err == nil {
@@ -380,14 +380,14 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 					if r.URL.Path == "/credit" {
 						fmt.Fprint(w, `{"credit":0,"user_id":"fixture"}`)
 					} else {
-						fmt.Fprint(w, `{"items":[{"_id":"id1","title":"voice"},{"_id":"id2","title":" "}]}`)
+						fmt.Fprint(w, `{"items":[{"_id":"id1","title":" voice "},{},{ "_id":" id2 ","title":" "},null,{"_id":" "}]}`)
 					}
 				default:
 					fmt.Fprint(w, `{"data":[{"id":"first"},{"id":"second"}]}`)
 				}
 			})
 			driver := addedProviderDriver(t, provider, server.URL)
-			names, err := driver.ListModels(addedProviderAPI())
+			names, err := discoveredModelNames(driver.ListModels(addedProviderAPI()))
 			expected := []string{"first", "second"}
 			if provider == "FishAudio" {
 				expected = []string{"voice", "id2"}
@@ -411,15 +411,24 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 		})
 	}
 	for _, provider := range []string{"CoHere", "FishAudio"} {
-		for i, payload := range []string{`{}`, `null`, `{"error":{}}`, `{"models":[{}],"items":[{}]}`, `{"models":[],"items":[]} {}`} {
+		for i, payload := range []string{`{}`, `null`, `{"error":{}}`, `{"models":[{}],"items":{}}`, `{"models":[],"items":[]} {}`} {
 			t.Run(fmt.Sprintf("%s/bad-list-%d", provider, i), func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
 				driver := addedProviderDriver(t, provider, server.URL)
-				if names, err := driver.ListModels(addedProviderAPI()); err == nil || names != nil {
+				if names, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil || names != nil {
 					t.Fatal(names, err)
 				}
 			})
 		}
+	}
+	for _, payload := range []string{`{"items":[]}`, `{"items":[{},null,{"_id":" ","title":" "}]}`} {
+		t.Run("FishAudio/empty/"+payload, func(t *testing.T) {
+			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
+			rows, err := addedProviderDriver(t, "FishAudio", server.URL).ListModels(addedProviderAPI())
+			if err != nil || rows == nil || len(rows) != 0 {
+				t.Fatal(rows, err)
+			}
+		})
 	}
 	t.Run("repeated Cohere page", func(t *testing.T) {
 		server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"models":[],"next_page_token":"loop"}`) })

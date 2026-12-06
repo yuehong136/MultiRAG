@@ -101,11 +101,11 @@ func (x *XunFeiModel) ChatStreamlyWithSender(name string, messages []Message, ap
 
 // Spark exposes no models endpoint in this catalog. This is local discovery,
 // not credential verification; CheckConnection performs an authenticated call.
-func (x *XunFeiModel) ListModels(api *APIConfig) ([]string, error) {
+func (x *XunFeiModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	if err := requestContext(api).Err(); err != nil {
 		return nil, err
 	}
-	return []string{"spark-x"}, nil
+	return ParseListModel(api, x.Name(), []string{"spark-x"}, nil)
 }
 
 func (x *XunFeiModel) CheckConnection(api *APIConfig) error {

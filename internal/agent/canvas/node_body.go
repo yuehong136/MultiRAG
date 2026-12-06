@@ -7,19 +7,22 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cloudwego/eino/compose"
+
 	"multirag/internal/agent/runtime"
 )
 
 type nodeBodyFn = func(ctx context.Context, in map[string]any) (map[string]any, error)
 
 func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error) {
+	switch strings.ToLower(name) {
+	case "parallel", "loopitem", "iterationitem", "iteration":
+		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
+	}
 	if isLegacyNoOp(name) {
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
 	}
 	if strings.EqualFold(name, "UserFillUp") {
-		if err := validateUserFillUpInputs(params); err != nil {
-			return nil, fmt.Errorf("canvas: component %q: %w", cpnID, err)
-		}
 		return UserFillUpNodeBody(cpnID, params), nil
 	}
 	factory := runtime.DefaultFactory()
@@ -33,12 +36,17 @@ func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error
 	if comp == nil {
 		return nil, fmt.Errorf("canvas: component %q (%s): factory returned nil component", cpnID, name)
 	}
-	return realComponentBody(cpnID, comp), nil
+	return realComponentBody(cpnID, name, comp), nil
 }
 
-func realComponentBody(cpnID string, comp runtime.Component) nodeBodyFn {
+func realComponentBody(cpnID, componentClass string, comp runtime.Component) nodeBodyFn {
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
-		out, err := comp.Invoke(ctx, in)
+		callCtx, cancel := context.WithTimeout(ctx, resolveTimeout(componentClass))
+		defer cancel()
+		out, err := comp.Invoke(callCtx, in)
+		if err == nil {
+			err = callCtx.Err()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("canvas: component %q invoke: %w", cpnID, err)
 		}
@@ -50,38 +58,26 @@ func realComponentBody(cpnID string, comp runtime.Component) nodeBodyFn {
 	}
 }
 
+// withStateBracket applies the normal state handlers to a Loop child using
+// the outer workflow's Eino state. After a resume, the checkpoint and request
+// hold distinct state objects, so both must see completed child outputs.
 func withStateBracket(body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
-		state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
-		if state != nil {
-			if in == nil {
-				in = map[string]any{}
-			}
-			snapshot := state.Snapshot()
-			wrapped := make(map[string]any, len(in)+1)
-			for k, v := range in {
-				wrapped[k] = v
-			}
-			wrapped["state"] = snapshot
-			in = wrapped
+		if err := compose.ProcessState(ctx, func(ctx context.Context, state *CanvasState) error {
+			prepared, err := statePre(ctx, in, state)
+			in = prepared
+			return err
+		}); err != nil {
+			return nil, err
 		}
 		out, err := body(ctx, in)
 		if err != nil {
 			return nil, err
 		}
-		if state == nil || out == nil {
-			return out, nil
-		}
-		cpnID, _ := out["__cpn_id__"].(string)
-		if cpnID == "" {
-			return out, nil
-		}
-		for k, v := range out {
-			if k == "__cpn_id__" || k == "state" || k == "__legacy_noop__" {
-				continue
-			}
-			state.SetVar(cpnID, k, v)
-		}
-		return out, nil
+		err = compose.ProcessState(ctx, func(ctx context.Context, state *CanvasState) error {
+			_, err := statePost(ctx, out, state)
+			return err
+		})
+		return out, err
 	}
 }

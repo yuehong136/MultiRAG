@@ -49,7 +49,7 @@ func TestFuturMixChatAndSSE(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(chunks, []string{"thought", "answer", "[DONE]"}) {
 		t.Fatal(chunks, err)
 	}
-	if _, err := driver.ListModels(api); err == nil {
+	if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
 		t.Fatal("invented discovery")
 	}
 	if err := driver.CheckConnection(api); err == nil {

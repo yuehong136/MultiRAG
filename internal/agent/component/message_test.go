@@ -50,8 +50,7 @@ func TestMessage_ResolveTemplate(t *testing.T) {
 }
 
 // TestMessage_Stream confirms the Stream() contract: the returned channel
-// receives exactly one payload (the resolved content + streamed_chunks=1)
-// and then closes. Phase 2.5 may split into multiple chunks; P0 ships one.
+// receives the resolved content and a completion frame, then closes.
 func TestMessage_Stream(t *testing.T) {
 	c, _ := NewMessageComponent(nil)
 	state := canvas.NewCanvasState("run-2", "task-2")
@@ -69,9 +68,11 @@ func TestMessage_Stream(t *testing.T) {
 	if !ok {
 		t.Fatal("expected at least one chunk on the channel, got none (channel closed early)")
 	}
-	// Channel must close after the single chunk.
+	if done := <-ch; done["done"] != true {
+		t.Fatalf("completion frame = %v", done)
+	}
 	if _, open := <-ch; open {
-		t.Error("Stream channel should close after one chunk; got additional payload")
+		t.Error("Stream channel should close after completion")
 	}
 	if got, _ := ev["content"].(string); got != "hi alice" {
 		t.Errorf("chunk[content]: got %q, want %q", got, "hi alice")

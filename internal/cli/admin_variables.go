@@ -25,13 +25,13 @@ func (c *MultiRAGClient) variableRows(path string) (ResponseIf, error) {
 	return &result, nil
 }
 
-// ListVariables lists sorted system settings in admin mode.
-func (c *MultiRAGClient) ListVariables(cmd *Command) (ResponseIf, error) {
+// AdminListVariablesCommand lists sorted system settings in admin mode.
+func (c *MultiRAGClient) AdminListVariablesCommand(cmd *Command) (ResponseIf, error) {
 	return c.variableRows("/admin/variables")
 }
 
-// ShowVariable selects an exact name, falling back to a literal prefix.
-func (c *MultiRAGClient) ShowVariable(cmd *Command) (ResponseIf, error) {
+// AdminShowVariable selects an exact name, falling back to a literal prefix.
+func (c *MultiRAGClient) AdminShowVariable(cmd *Command) (ResponseIf, error) {
 	name, ok := cmd.Params["var_name"].(string)
 	if !ok || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("var_name not provided")

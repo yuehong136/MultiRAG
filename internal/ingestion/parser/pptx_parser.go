@@ -6,7 +6,21 @@ import (
 	"io"
 	"path"
 	"strings"
+
+	"multirag/internal/utility"
 )
+
+type PPTXParser struct {
+	officeParser
+}
+
+func NewPPTXParser(libType string) (*PPTXParser, error) {
+	p, err := newOfficeParser(utility.FileTypePPTX, libType, parsePPTX)
+	if err != nil {
+		return nil, err
+	}
+	return &PPTXParser{p}, nil
+}
 
 type relationship struct {
 	ID     string `xml:"Id,attr"`

@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 
+	"multirag/internal/common"
 	"multirag/internal/engine/types"
 )
 
@@ -63,6 +64,9 @@ type DocEngine interface {
 	GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string
 	GetDocIDs(chunks []map[string]interface{}) []string
 
+	// RunSQL executes a read-only query within the authorized chunk store.
+	RunSQL(ctx context.Context, tableName, sqlText string, kbIDs []string, format string) ([]map[string]interface{}, error)
+
 	// Health check
 	Ping(ctx context.Context) error
 	Close() error
@@ -87,4 +91,14 @@ func Type(docEngine DocEngine) EngineType {
 // Implementations must close cursors on visitor errors and cancellation.
 type MetadataScanner interface {
 	ScanMetadata(ctx context.Context, req *types.SearchRequest, visit func([]map[string]interface{}) error) error
+}
+
+type MessageQueue interface {
+	Init() error
+	Close() error
+	InitConsumer(subject string) error
+	PublishTask(subject string, payload []byte) error
+	GetMessages(messageCount int) ([]common.TaskHandle, error)
+	ListMessages(messageType string, pending bool) ([]map[string]string, error)
+	ShowMessageQueue() (map[string]string, error)
 }

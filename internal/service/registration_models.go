@@ -89,7 +89,13 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		config server.ModelConfig
 		target *string
 	}{
-		{"chat", models.ChatModel, &tenant.LLMID}, {"embedding", models.EmbeddingModel, &tenant.EmbdID}, {"rerank", models.RerankModel, &tenant.RerankID}, {"asr", models.ASRModel, &tenant.ASRID}, {"image2text", models.Image2TextModel, &tenant.Img2TxtID},
+		{"chat", models.ChatModel, &tenant.LLMID},
+		{"embedding", models.EmbeddingModel, &tenant.EmbdID},
+		{"rerank", models.RerankModel, &tenant.RerankID},
+		{"asr", models.ASRModel, &tenant.ASRID},
+		{"image2text", models.Image2TextModel, &tenant.Img2TxtID},
+		{"tts", models.TTSModel, &tenant.TTSID},
+		{"ocr", models.OCRModel, &tenant.OCRID},
 	}
 	for _, entry := range entries {
 		cfg := entry.config
@@ -158,5 +164,5 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 
 		*entry.target = cfg.Name + "@" + instance.InstanceName + "@" + cfg.Factory
 	}
-	return tx.Model(tenant).Select("llm_id", "embd_id", "rerank_id", "asr_id", "img2txt_id").Updates(tenant).Error
+	return tx.Model(tenant).Select("llm_id", "embd_id", "rerank_id", "asr_id", "img2txt_id", "tts_id", "ocr_id").Updates(tenant).Error
 }

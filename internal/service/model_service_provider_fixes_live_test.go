@@ -162,7 +162,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil)
 	routes.Setup(app)
 	api := bind("application", app)
 	apiURL, _ := url.Parse(api.URL)
@@ -506,8 +506,8 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 				}
 				if p.name == "LongCat" || p.name == "xAI" || p.name == "TokenHub" || p.name == "VolcEngine" {
 					runCLI("after0fb-d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, "discovered")
-					discovered, err := svc.ListSupportedModelsWithContext(t.Context(), p.name, instance, "after0fb-d-owner")
-					if err != nil || len(discovered) != 1 || discovered[0].Name != "discovered" {
+					discovered, err := svc.ListSupportedModels(t.Context(), p.name, instance, "after0fb-d-owner")
+					if err != nil || len(discovered) != 1 || discovered[0]["name"] != "discovered" {
 						t.Fatal("SQL-bound real discovery", discovered, err)
 					}
 				}

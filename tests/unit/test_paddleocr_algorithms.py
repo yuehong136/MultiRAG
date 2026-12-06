@@ -19,7 +19,7 @@ def test_configuration_accepts_exact_algorithms(algorithm: AlgorithmType) -> Non
     assert config.algorithm_config["use_doc_unwarping"] is False
 
 
-@pytest.mark.parametrize("algorithm", ["PaddleOCR", "OCR", "", "PaddleOCR-VL-1.6"])
+@pytest.mark.parametrize("algorithm", ["PaddleOCR", "OCR", "", "PaddleOCR-VL-1"])
 def test_configuration_rejects_unknown_or_partial_algorithms(algorithm: Any) -> None:
     with pytest.raises(ValueError, match="Unsupported algorithm"):
         PaddleOCRConfig.from_dict({"algorithm": algorithm})
@@ -51,11 +51,11 @@ def test_configuration_rejects_invalid_fields_and_types(config: dict[str, Any]) 
 @pytest.mark.parametrize("algorithm", SUPPORTED_PADDLEOCR_ALGORITHMS)
 def test_default_payload_uses_only_algorithm_service_parameters(algorithm: AlgorithmType) -> None:
     parser = PaddleOCRParser(algorithm=algorithm)
-    payload = parser._build_payload(b"pdf", 0, PaddleOCRConfig(algorithm=algorithm))
-    expected = {"file": base64.b64encode(b"pdf").decode(), "fileType": 0, "visualize": False, "useDocOrientationClassify": False, "useDocUnwarping": False}
-    if algorithm != "PP-OCRv5":
+    payload = parser._build_payload(PaddleOCRConfig(algorithm=algorithm))
+    expected = {"visualize": False, "useDocOrientationClassify": False, "useDocUnwarping": False}
+    if algorithm not in {"PP-OCRv5", "PP-OCRv6"}:
         expected.update(prettifyMarkdown=True, showFormulaNumber=True, formatBlockContent=True)
-    if algorithm in {"PaddleOCR-VL", "PaddleOCR-VL-1.5"}:
+    if algorithm in {"PaddleOCR-VL", "PaddleOCR-VL-1.5", "PaddleOCR-VL-1.6"}:
         expected.update(mergeLayoutBlocks=False, restructurePages=False)
     assert payload == expected
 
@@ -63,7 +63,7 @@ def test_default_payload_uses_only_algorithm_service_parameters(algorithm: Algor
 def test_ocr_and_structure_parameter_mapping_preserves_false_and_zero() -> None:
     parser = PaddleOCRParser()
     config = PaddleOCRConfig(algorithm="PP-StructureV3", algorithm_config={"use_table_recognition": False, "text_rec_score_thresh": 0.0, "use_e2e_wired_table_rec_model": True})
-    payload = parser._build_payload(b"pdf", 0, config)
+    payload = parser._build_payload(config)
     assert payload["useTableRecognition"] is False
     assert payload["textRecScoreThresh"] == 0.0
     assert payload["useE2eWiredTableRecModel"] is True
@@ -71,7 +71,7 @@ def test_ocr_and_structure_parameter_mapping_preserves_false_and_zero() -> None:
 
 
 def _result(algorithm: AlgorithmType) -> dict[str, Any]:
-    if algorithm == "PP-OCRv5":
+    if algorithm in {"PP-OCRv5", "PP-OCRv6"}:
         return {
             "ocrResults": [
                 {"prunedResult": {"rec_texts": [" First ", " "], "rec_boxes": [[40, 80, 10, 20], [0, 0, 0, 0]]}},
@@ -92,7 +92,7 @@ def test_sections_preserve_page_coordinates_and_caller_tuple_shapes(algorithm: A
     parser = PaddleOCRParser(algorithm=algorithm)
     sections = parser._transfer_to_sections(_result(algorithm), algorithm, method)
     tags = ["@@1\t5.0\t20.0\t10.0\t40.0##", "@@2\t9.0\t40.0\t20.0\t30.0##"]
-    labels = ["text", "text" if algorithm == "PP-OCRv5" else "table"]
+    labels = ["text", "text" if algorithm in {"PP-OCRv5", "PP-OCRv6"} else "table"]
     if method in {"manual", "pipeline"}:
         assert sections == [("First", labels[0], tags[0]), ("Second", labels[1], tags[1])]
     elif method == "paper":
@@ -136,6 +136,8 @@ def test_parse_model_posts_selected_algorithm_and_honors_timeout(algorithm: Algo
     calls: list[dict[str, Any]] = []
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self) -> None:
             pass
 
@@ -159,6 +161,8 @@ def test_parse_model_posts_selected_algorithm_and_honors_timeout(algorithm: Algo
 @pytest.mark.parametrize("body", [[], None, {"errorCode": 500, "result": {}}, {"errorCode": False, "result": {}}, {"errorCode": 0, "result": []}])
 def test_send_request_rejects_invalid_envelopes(body: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     class Response:
+        status_code = 200
+
         def raise_for_status(self) -> None:
             pass
 
@@ -167,7 +171,7 @@ def test_send_request_rejects_invalid_envelopes(body: Any, monkeypatch: pytest.M
 
     monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: Response())
     with pytest.raises(RuntimeError, match="invalid response format"):
-        PaddleOCRParser()._send_request(b"pdf", PaddleOCRConfig(), None)
+        PaddleOCRParser()._send_request(b"pdf", PaddleOCRConfig(api_url="http://ocr.local/service"), None)
 
 
 @pytest.mark.parametrize("timeout", [True, 1.5, 0, "invalid"])

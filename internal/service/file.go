@@ -18,14 +18,17 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -33,6 +36,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/parser"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 )
@@ -1084,4 +1088,149 @@ func (s *FileService) GetStorageAddress(fileID string) (*StorageAddress, error) 
 		Bucket: doc.KbID,
 		Name:   *doc.Location,
 	}, nil
+}
+
+// GetFileContents resolves stored file IDs for the authenticated caller before reading any blobs.
+func (s *FileService) GetFileContents(ctx context.Context, actor string, files []map[string]interface{}, raw bool) (texts, images []string, err error) {
+	checked := make([]*entity.File, 0, len(files))
+	for _, item := range files {
+		id, ok := item["id"].(string)
+		if !ok || id == "" {
+			return nil, nil, fmt.Errorf("invalid attachment ID")
+		}
+		f, err := s.GetFileContent(actor, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if (f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal) && (f.Location == nil || *f.Location == "") {
+			return nil, nil, fmt.Errorf("attachment has no storage location")
+		}
+		checked = append(checked, f)
+	}
+	reader, ok := storage.GetStorageFactory().GetStorage().(storage.ContextReader)
+	if !ok {
+		return nil, nil, fmt.Errorf("attachment storage unavailable")
+	}
+	for _, f := range checked {
+		var address StorageAddress
+		if f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal {
+			address = StorageAddress{Bucket: f.ParentID, Name: *f.Location}
+		} else {
+			linked, err := s.GetStorageAddress(f.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, linked.Bucket, actor); err != nil {
+				return nil, nil, ErrDatasetAccessDenied
+			}
+			address = *linked
+		}
+		data, err := reader.GetContext(ctx, address.Bucket, address.Name, f.TenantID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if utility.FilenameType(f.Name) == string(utility.FileTypeVISUAL) {
+			if raw {
+				images = append(images, string(data))
+			} else {
+				media := mime.TypeByExtension(filepath.Ext(f.Name))
+				if !strings.HasPrefix(media, "image/") {
+					return nil, nil, fmt.Errorf("unsupported image type")
+				}
+				images = append(images, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
+			}
+		} else {
+			content, err := parseFileContent(f.Name, data)
+			if err != nil {
+				return nil, nil, err
+			}
+			texts = append(texts, content)
+		}
+	}
+	return texts, images, nil
+}
+func parseFileContent(filename string, data []byte) (string, error) {
+	kind := utility.GetFileType(filename)
+	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
+		return string(data), nil
+	}
+	fp, err := parser.GetParser(kind, map[string]string{"lib_type": parser.OfficeOxide})
+	if err != nil {
+		return "", err
+	}
+	if err := fp.Parse(filename, data); err != nil {
+		return "", err
+	}
+	return fp.String(), nil
+}
+
+// ParseAgentUploads resolves chat attachment references into sys.files in wire order.
+// The server-written descriptor controls the object identity, parser and image MIME type.
+func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, uploads []map[string]any) ([]any, error) {
+	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
+	contents := make([]any, 0, len(uploads))
+	for _, upload := range uploads {
+		id, _ := upload["id"].(string)
+		owner, _ := upload["created_by"].(string)
+		name, _ := upload["name"].(string)
+		media, _ := upload["mime_type"].(string)
+		if owner != userID || name == "" || media == "" {
+			return nil, ErrAgentFileUnavailable
+		}
+		descriptor, data, err := readAgentUpload(ctx, userID, id, store)
+		if err != nil {
+			return nil, err
+		}
+		if descriptor.Name != name || descriptor.MIMEType != media {
+			return nil, ErrAgentFileUnavailable
+		}
+		if len(data) == 0 {
+			return nil, errors.New("agent attachment is empty")
+		}
+		media = strings.ToLower(strings.TrimSpace(strings.SplitN(media, ";", 2)[0]))
+		if strings.HasPrefix(media, "image/") {
+			contents = append(contents, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
+			continue
+		}
+		content, err := parseAgentUploadContent(name, data)
+		if err != nil {
+			return nil, err
+		}
+		contents = append(contents, fmt.Sprintf("\n -----------------\nFile: %s\nContent as following: \n%s", name, content))
+	}
+	return contents, nil
+}
+
+func parseAgentUploadContent(name string, data []byte) (string, error) {
+	kind := utility.GetFileType(name)
+	switch kind {
+	case utility.FileTypeOTHER, utility.FileTypeMarkdown, utility.FileTypeHTML:
+		if !utf8.Valid(data) {
+			return "", parser.ErrUnsupported
+		}
+		return string(data), nil
+	case utility.FileTypePDF:
+		return "", parser.ErrUnsupported
+	}
+	backend := parser.OfficeOxide
+	switch kind {
+	case utility.FileTypeDOCX, utility.FileTypePPTX, utility.FileTypeXLSX:
+		backend = parser.Builtin
+	}
+	fp, err := parser.GetParser(kind, map[string]string{"lib_type": backend})
+	if err != nil {
+		return "", err
+	}
+	if err := fp.Parse(name, data); err != nil {
+		return "", err
+	}
+	office, ok := fp.(interface{ Result() *parser.Result })
+	if !ok {
+		return "", parser.ErrUnsupported
+	}
+	result := office.Result()
+	if result == nil {
+		return "", errors.New("agent attachment parser yielded no result")
+	}
+	return result.Text, nil
 }

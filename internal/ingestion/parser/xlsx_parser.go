@@ -5,7 +5,21 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"multirag/internal/utility"
 )
+
+type XLSXParser struct {
+	officeParser
+}
+
+func NewXLSXParser(libType string) (*XLSXParser, error) {
+	p, err := newOfficeParser(utility.FileTypeXLSX, libType, parseXLSX)
+	if err != nil {
+		return nil, err
+	}
+	return &XLSXParser{p}, nil
+}
 
 type richString struct {
 	Text string `xml:"t"`

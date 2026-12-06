@@ -272,7 +272,7 @@ func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, ap
 		}
 	}
 }
-func (o *OllamaModel) ListModels(api *APIConfig) ([]string, error) {
+func (o *OllamaModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	response, err := o.request(http.MethodGet, o.URLSuffix.Models, local, nil)
@@ -282,7 +282,8 @@ func (o *OllamaModel) ListModels(api *APIConfig) ([]string, error) {
 	defer response.Body.Close()
 	var payload struct {
 		Models *[]struct {
-			Name string `json:"name"`
+			Name  string `json:"name"`
+			Model string `json:"model"`
 		} `json:"models"`
 		Error json.RawMessage `json:"error"`
 	}
@@ -293,18 +294,25 @@ func (o *OllamaModel) ListModels(api *APIConfig) ([]string, error) {
 		return nil, fmt.Errorf("ollama: invalid model list")
 	}
 	names := make([]string, 0, len(*payload.Models))
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(*payload.Models))
 	for _, model := range *payload.Models {
-		if strings.TrimSpace(model.Name) == "" || strings.TrimSpace(model.Name) != model.Name || seen[model.Name] {
-			return nil, fmt.Errorf("ollama: missing model name")
+		name := strings.TrimSpace(model.Name)
+		if name == "" {
+			name = strings.TrimSpace(model.Model)
 		}
-		seen[model.Name] = true
-		names = append(names, model.Name)
+		if name == "" {
+			continue
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("ollama: duplicate model name")
+		}
+		seen[name] = true
+		names = append(names, name)
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, o.Name(), names, nil)
 }
 func (o *OllamaModel) CheckConnection(api *APIConfig) error { _, err := o.ListModels(api); return err }
 

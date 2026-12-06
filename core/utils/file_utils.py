@@ -156,7 +156,7 @@ def extract_links_from_docx(docx_bytes: bytes):
     return links
 
 
-def extract_links_from_pdf(pdf_bytes: bytes):
+def extract_links_from_pdf(pdf_bytes: bytes, *, from_page: int = 0, to_page: int | None = None) -> set[str]:
     """
     Extract all clickable hyperlinks from a PDF binary stream.
 
@@ -170,7 +170,7 @@ def extract_links_from_pdf(pdf_bytes: bytes):
     with BytesIO(pdf_bytes) as bio:
         pdf = PyPDF2.PdfReader(bio)
 
-        for page in pdf.pages:
+        for page in pdf.pages[from_page:to_page]:
             annots = page.get("/Annots")
             if not annots or isinstance(annots, PyPDF2.generic.IndirectObject):
                 continue

@@ -69,6 +69,13 @@ async def test_list_datasets_structured_reads_full_page_without_total():
     assert len(calls) == 2
 
 
+async def test_full_discovery_reads_distinct_short_pages_until_empty_without_total() -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a")]}), FakeResponse({"code": 0, "data": [_dataset("b")]}), FakeResponse({"code": 0, "data": []})])
+
+    assert [row["id"] for row in await connector.list_datasets_structured("key")] == ["a", "b"]
+    assert [call["params"]["page"] for call in calls] == [1, 2, 3]
+
+
 async def test_fetch_datasets_page_surfaces_backend_error_message():
     pages = [FakeResponse({"code": 102, "message": "Invalid API key"})]
     connector, _ = _make_connector(pages)
@@ -143,4 +150,16 @@ async def test_list_datasets_retains_first_total_across_later_pages(tail: dict) 
     rows = [_dataset(str(index)) for index in range(100)]
     connector, _ = _make_connector([FakeResponse({"code": 0, "data": rows, "total_datasets": 106}), FakeResponse(tail)], page_size=100)
     with pytest.raises(ToolError, match=r"stopped before|changed between"):
+        await connector.list_datasets_structured("key")
+
+
+async def test_single_page_clamps_size_and_preserves_filters_and_order() -> None:
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": [_dataset("b")], "total_datasets": 132})], page_size=100)
+    assert [d["id"] for d in await connector.list_datasets_structured("key", page=2, page_size=1000, id="b", name="ds-b", orderby="name", desc=False)] == ["b"]
+    assert calls == [{"path": "/datasets", "params": {"page": 2, "page_size": 100, "id": "b", "name": "ds-b", "orderby": "name", "desc": False}}]
+
+
+async def test_full_discovery_rejects_short_repeated_page_without_total() -> None:
+    connector, _ = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")]}), FakeResponse({"code": 0, "data": [_dataset("a")]})])
+    with pytest.raises(ToolError, match="progress"):
         await connector.list_datasets_structured("key")

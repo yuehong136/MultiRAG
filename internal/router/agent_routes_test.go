@@ -36,7 +36,22 @@ func TestAgentExecutionRejectsAmbiguousBodiesBeforeIO(t *testing.T) {
 	e := gin.New()
 	e.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "owner"}); c.Next() })
 	RegisterAgentExecutionRoutes(e.Group("/api/v1"), handler.NewAgentHandler(service.NewAgentService()))
-	for _, tc := range []struct{ method, path, body string }{{"POST", "/agents", "null"}, {"PUT", "/agents/id", "null"}, {"POST", "/agents/id/run", `{"session_id":"python-session"}`}, {"POST", "/agents/id/run", `{} {}`}, {"POST", "/agents/id/run", `{"query":"a","query":"b"}`}, {"POST", "/agents/id/run", `{"Query":"a"}`}, {"POST", "/agents/id/run?version=wrong", `{}`}, {"POST", "/agents/id/publish", `{"dsl":{}}`}, {"POST", "/agents", `{"title":"x","dsl":{},"user_id":"other"}`}, {"DELETE", "/agents/id/run", `{"run_id":"x","agent_id":"other"}`}} {
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/agents", "null"},
+		{"PUT", "/agents/id", "null"},
+		{"POST", "/agents/id/run", `{"session_id":"python-session"}`},
+		{"POST", "/agents/id/run", `{} {}`},
+		{"POST", "/agents/id/run", `{"query":"a","query":"b"}`},
+		{"POST", "/agents/id/run", `{"Query":"a"}`},
+		{"POST", "/agents/id/run?session_id=python-session", `{}`},
+		{"POST", "/agents/id/run?unknown=wrong", `{}`},
+		{"POST", "/agents/id/run?version=one&version=two", `{}`},
+		{"POST", "/agents/id/run?version=one", `{"version_id":"one"}`},
+		{"POST", "/agents/id/run?user_input=one", `{"query":"one"}`},
+		{"POST", "/agents/id/publish", `{"dsl":{}}`},
+		{"POST", "/agents", `{"title":"x","dsl":{},"user_id":"other"}`},
+		{"DELETE", "/agents/id/run", `{"run_id":"x","agent_id":"other"}`},
+	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, "/api/v1"+tc.path, bytes.NewBufferString(tc.body))
 		req.Header.Set("Content-Type", "application/json")

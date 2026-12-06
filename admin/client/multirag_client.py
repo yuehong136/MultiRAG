@@ -1,4 +1,5 @@
 import json
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -6,6 +7,8 @@ from typing import Any
 
 from http_client import HttpClient
 from lark import Tree
+from requests import Response
+from user import encrypt_password
 
 try:
     from requests_toolbelt import MultipartEncoder
@@ -1001,6 +1004,10 @@ class MultiRAGClient:
                 print(f"Could not list model providers. {result.get('message', '')}")
                 return
             data = result["data"]
+            if isinstance(data, list):
+                # The Go model inventory is returned as one list, including catalog-only entries.
+                self._print_table_simple(data)
+                return
             rows.extend(
                 {
                     "model_provider": model["provider_name"],
@@ -1021,20 +1028,34 @@ class MultiRAGClient:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
+        models = self._get_default_models()
+        if models is not None:
+            self._print_table_simple(models)
+
+    def _get_default_models(self) -> list[dict[str, Any]] | None:
         response = self.http_client.request("GET", "models/default", use_api_base=True, auth_kind="web")
         result = response.json()
         if response.status_code == 200 and result.get("code") == 0:
-            self._print_table_simple(result["data"]["models"])
-        else:
-            print(f"Could not list default models. {result.get('message', '')}")
+            return result["data"]["models"]
+        print(f"Could not list default models. {result.get('message', '')}")
+        return None
 
-    def login_user(self, command: dict):
-        """Re-login as a different user during interactive session."""
+    def _ping_ok(self, response: Response) -> bool:
+        if response.status_code != 200:
+            return False
+        if self.server_type == "user":
+            return response.content == b"pong"
         try:
-            response = self.http_client.request("GET", "system/ping", use_api_base=False, auth_kind="web")
-            if response.status_code == 200 and response.content == b"pong":
-                pass
-            else:
+            result = response.json()
+        except ValueError:
+            return False
+        return isinstance(result, dict) and result.get("code") == 0 and result.get("message") == "pong"
+
+    def login_user(self, command: dict[str, Any]) -> None:
+        """Re-login as a different user during interactive session."""
+        path = "admin/ping" if self.server_type == "admin" else "system/ping"
+        try:
+            if not self._ping_ok(self.http_client.request("GET", path, use_api_base=True, auth_kind=None)):
                 print("Server is down")
                 return
         except Exception as e:
@@ -1057,36 +1078,23 @@ class MultiRAGClient:
         except Exception as e:
             print(f"Login failed: {e}")
 
-    def ping_server(self, command: dict):
-        iterations = command.get("iterations", 1)
-        if iterations > 1:
-            response = self.http_client.request("GET", "system/ping", use_api_base=False, auth_kind=None, iterations=iterations)
-            return response
-        else:
-            response = self.http_client.request("GET", "system/ping", use_api_base=False, auth_kind=None)
-            is_alive = False
-            if response.status_code == 200:
-                if response.content == b"pong":
-                    is_alive = True
-                else:
-                    try:
-                        payload = response.json()
-                    except Exception:
-                        payload = None
-                    if payload == ["pong", 200]:
-                        is_alive = True
-            if is_alive:
-                print("Server is alive")
-            else:
-                print("Server is down")
-            return None
+    def ping_server(self, command: dict[str, Any]) -> dict[str, Any] | None:
+        path = "admin/ping" if self.server_type == "admin" else "system/ping"
+        if "iterations" in command:
+            return self.http_client.request("GET", path, use_api_base=True, auth_kind=None, iterations=command["iterations"])
+        response = self.http_client.request("GET", path, use_api_base=True, auth_kind=None)
+        print("Server is alive" if self._ping_ok(response) else "Server is down")
+        return None
 
-    def register_user(self, command: dict):
+    def register_user(self, command: dict[str, Any]) -> None:
+        if self.server_type != "user":
+            print("This command is only allowed in USER mode")
+            return
         user_name: str = command["user_name"]
         nickname: str = command["nickname"]
         password: str = command["password"]
         print(f"Register user: {nickname}, email: {user_name}, password: ******")
-        payload = {"email": user_name, "nickname": nickname, "password": password}
+        payload = {"email": user_name, "nickname": nickname, "password": encrypt_password(password)}
         response = self.http_client.request("POST", "users", json_body=payload, use_api_base=True, auth_kind=None)
         res_json = response.json()
         code = res_json.get("code", res_json.get("retcode", -1))
@@ -1121,13 +1129,23 @@ class MultiRAGClient:
         llm_factory: str = command["provider_name"]
         api_key: str = command["provider_key"]
         provider = urllib.parse.quote(llm_factory, safe="")
-        payload = {"api_key": api_key, "instance_name": "default"}
+        response = self.http_client.request("PUT", "providers", json_body={"provider_name": llm_factory}, use_api_base=True, auth_kind="web")
+        result = response.json()
+        duplicate = result.get("message", "").lower()
+        if not (response.status_code == 200 and result.get("code") == 0) and not (
+            response.status_code in (200, 409) and ("provider already exists" in duplicate or "duplicated key" in duplicate or "duplicate key" in duplicate)
+        ):
+            print(f"Could not add model provider {llm_factory}. {result.get('message', '')}")
+            return
+        payload = {"api_key": api_key, "instance_name": "default", "region": "default", "base_url": ""}
         response = self.http_client.request("POST", f"providers/{provider}/instances", json_body=payload, use_api_base=True, auth_kind="web")
         result = response.json()
         if response.status_code == 200 and result.get("code") == 0:
             print(f"Success to add model provider {llm_factory}")
+        elif response.status_code in (200, 409) and "instance already exists" in result.get("message", "").lower():
+            print(f"Provider {llm_factory} already has a default instance.")
         else:
-            print(f"Could not add model provider {llm_factory}. {result.get('message', '')}")
+            print(f"Provider {llm_factory} is registered. Could not add its default instance. {result.get('message', '')}")
 
     def drop_model_provider(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
@@ -1142,15 +1160,18 @@ class MultiRAGClient:
         else:
             print(f"Could not drop model provider {llm_factory}. {result.get('message', '')}")
 
-    def set_default_model(self, command: dict):
+    def set_default_model(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
         model_type: str = command["model_type"]
         model_id: str = command["model_id"]
+        if not model_id:
+            print("Specify a registered model ID or a qualified model name.")
+            return
         self._set_default_models(model_type, model_id)
 
-    def reset_default_model(self, command: dict):
+    def reset_default_model(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
@@ -1328,12 +1349,14 @@ class MultiRAGClient:
                 rows.append({"field": field_name, "type": field_type, "value": value, "count": count})
         self._print_table_simple(rows)
 
-    def create_user_chat(self, command: dict):
+    def create_user_chat(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
         chat_name = command["chat_name"]
-        default_models = self._get_default_models() or {}
+        defaults = self._get_default_models()
+        if defaults is None:
+            return
         payload = {
             "name": chat_name,
             "description": "",
@@ -1357,10 +1380,14 @@ class MultiRAGClient:
             "top_n": 8,
             "top_k": 1024,
             "vector_similarity_weight": 0.3,
-            "rerank_id": default_models.get("rerank_id", ""),
         }
-        if default_models.get("llm_id"):
-            payload["llm_id"] = default_models["llm_id"]
+        for model in defaults:
+            field = {"chat": "llm_id", "llm": "llm_id", "rerank": "rerank_id"}.get(model["model_type"])
+            if field and model.get("enable"):
+                if model.get("model_id"):
+                    payload[field] = model["model_id"]
+                elif model.get("model_name") and model.get("model_instance") and model.get("model_provider"):
+                    payload[field] = "@".join(model[key] for key in ("model_name", "model_instance", "model_provider"))
         response = self.http_client.request("POST", "chats", json_body=payload, use_api_base=True, auth_kind="web")
         res_json = response.json()
         code = res_json.get("code", res_json.get("retcode", -1))
@@ -1628,7 +1655,7 @@ class MultiRAGClient:
             return sessions
         self._print_table_simple(sessions)
 
-    def chat_on_session(self, command: dict):
+    def chat_on_session(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
@@ -1655,6 +1682,7 @@ class MultiRAGClient:
             print(f"Fail to chat on session, status code: {response.status_code}")
             return
         print("Assistant: ", end="", flush=True)
+        streamed_answer = ""
         for line in response.iter_lines():
             if not line:
                 continue
@@ -1668,8 +1696,16 @@ class MultiRAGClient:
                 data_json = json.loads(data_str)
                 if data_json.get("data") is True:
                     break
-                answer = data_json.get("data", {}).get("answer", "")
-                if answer:
+                chunk = data_json.get("data", {})
+                answer = chunk.get("answer", "")
+                if not answer:
+                    continue
+                if chunk.get("final"):
+                    # A final snapshot can revise text already printed to the terminal.
+                    if answer.startswith(streamed_answer):
+                        print(answer[len(streamed_answer) :], end="", flush=True)
+                else:
+                    streamed_answer += answer
                     print(answer, end="", flush=True)
             except json.JSONDecodeError:
                 continue
@@ -1713,7 +1749,7 @@ class MultiRAGClient:
             for fh in file_handles:
                 fh.close()
 
-    def search_on_datasets(self, command: dict) -> None:
+    def search_on_datasets(self, command: dict[str, Any]) -> dict[str, Any] | None:
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
@@ -1733,8 +1769,9 @@ class MultiRAGClient:
             "similarity_threshold": 0.2,
             "vector_similarity_weight": 0.3,
         }
-        dataset_path = urllib.parse.quote(dataset_ids[0], safe="")
-        response = self.http_client.request("POST", f"datasets/{dataset_path}/search", json_body=payload, use_api_base=True, auth_kind="web")
+        if "iterations" in command:
+            return self.http_client.request("POST", "retrieval", json_body=payload, use_api_base=True, auth_kind="web", iterations=command["iterations"])
+        response = self.http_client.request("POST", "retrieval", json_body=payload, use_api_base=True, auth_kind="web")
         res_json = response.json()
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
@@ -1916,7 +1953,20 @@ class MultiRAGClient:
         return None
 
     def _set_default_models(self, model_type: str, model_id: str) -> None:
-        payload = {"model_type": _MODEL_CAPABILITIES[model_type], "model_id": model_id}
+        capability = _MODEL_CAPABILITIES.get(model_type)
+        if capability is None:
+            print(f"Unknown model type: {model_type}")
+            return
+        payload = {"model_type": capability}
+        if model_id:
+            if re.fullmatch(r"[0-9a-f]{32}", model_id):
+                payload["model_id"] = model_id
+            else:
+                parts = model_id.split("@")
+                if len(parts) not in (2, 3) or any(not part or part != part.strip() for part in parts):
+                    print("Specify a registered ID, name@provider or name@instance@provider.")
+                    return
+                payload.update(model_name=parts[0], model_instance=parts[1] if len(parts) == 3 else "default", model_provider=parts[-1])
         response = self.http_client.request("PATCH", "models/default", json_body=payload, use_api_base=True, auth_kind="web")
         result = response.json()
         if response.status_code == 200 and result.get("code") == 0:
@@ -1949,7 +1999,7 @@ class MultiRAGClient:
             time.sleep(0.5)
 
 
-def run_command(client: MultiRAGClient, command_dict: dict):
+def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[str, Any] | None:
     command_type = command_dict["type"]
 
     match command_type:
@@ -2100,7 +2150,7 @@ def run_command(client: MultiRAGClient, command_dict: dict):
         case "import_docs_into_dataset":
             client.import_docs_into_dataset(command_dict)
         case "search_on_datasets":
-            client.search_on_datasets(command_dict)
+            return client.search_on_datasets(command_dict)
         case "parse_dataset_docs":
             client.parse_dataset_docs(command_dict)
         case "parse_dataset":
@@ -2125,7 +2175,7 @@ def _handle_meta_command(command: dict):
         print(f"Meta command '{meta_command}' with args {args}")
 
 
-def _run_benchmark(client: MultiRAGClient, command_dict: dict):
+def _run_benchmark(client: MultiRAGClient, command_dict: dict[str, Any]) -> None:
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -2135,12 +2185,12 @@ def _run_benchmark(client: MultiRAGClient, command_dict: dict):
     command["iterations"] = iterations
     command_type = command["type"]
 
-    def _count_success(response_list):
+    def _count_success(response_list: list[Response]) -> int:
         count = 0
         for resp in response_list:
             try:
                 if command_type == "ping_server":
-                    if resp.status_code == 200:
+                    if client._ping_ok(resp):
                         count += 1
                 else:
                     rj = resp.json()

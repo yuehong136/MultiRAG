@@ -1,4 +1,4 @@
-ARG MULTIRAG_DEPS_IMAGE=multirag_deps:uv0.13.10-tika3.3.0-build-only
+ARG MULTIRAG_DEPS_IMAGE=multirag_deps:uv0.13.10-tika3.3.0-stagehand3.7.2
 FROM ${MULTIRAG_DEPS_IMAGE} AS multirag_deps
 
 # Redis is compiled here so its compiler and source tree never enter base.
@@ -82,7 +82,7 @@ RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
     apt install -y pkg-config libicu74 libgdiplus && \
     apt install -y default-jdk && \
     apt install -y libatk-bridge2.0-0 && \
-    apt install -y libgtk-4-1 libnss3 xdg-utils libgbm1 && \
+    apt install -y libgtk-4-1 libnss3 xdg-utils libgbm1 libasound2t64 libxcomposite1 && \
     apt install -y libjemalloc-dev && \
     apt install -y gnupg unzip curl wget git vim less && \
     apt install -y ghostscript && \
@@ -195,14 +195,25 @@ RUN --mount=type=bind,from=multirag_deps,source=/,target=/deps \
 ENV TIKA_SERVER_JAR="file:///multirag/tika-server-standard-3.3.0.jar"
 ENV DEBIAN_FRONTEND=noninteractive
 
-# 添加Chrome和ChromeDriver依赖
-RUN --mount=type=bind,from=multirag_deps,source=/chrome-linux64-121-0-6167-85,target=/chrome-linux64.zip \
-    unzip /chrome-linux64.zip && \
-    mv chrome-linux64 /opt/chrome && \
-    ln -s /opt/chrome/chrome /usr/local/bin/
-RUN --mount=type=bind,from=multirag_deps,source=/chromedriver-linux64-121-0-6167-85,target=/chromedriver-linux64.zip \
-    unzip -j /chromedriver-linux64.zip chromedriver-linux64/chromedriver && \
-    mv chromedriver /usr/local/bin/ && \
+# Stagehand looks up its local server by Go SDK version and Linux architecture.
+ENV STAGEHAND_CHROME_PATH=/opt/chrome/chrome
+ARG TARGETARCH
+RUN --mount=type=bind,from=multirag_deps,source=/,target=/deps \
+    --mount=type=bind,source=go.mod,target=/build/go.mod \
+    set -eu; \
+    case "$TARGETARCH" in \
+        amd64) arch=x64; chrome=chrome-linux64-121-0-6167-85; driver=chromedriver-linux64-121-0-6167-85; platform=linux64 ;; \
+        arm64) arch=arm64; chrome=chrome-linux-arm64.zip; driver=chromedriver-linux-arm64.zip; platform=linux-arm64 ;; \
+        *) echo "Unsupported browser architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    sdk="$(awk '$1 == "github.com/browserbase/stagehand-go/v3" {print $2}' /build/go.mod)"; \
+    test -n "$sdk"; \
+    server="stagehand-server-v3-linux-$arch"; \
+    install -Dm755 "/deps/$server" "/root/.cache/stagehand/lib/go_${sdk#v}/$server"; \
+    unzip -q "/deps/$chrome" -d /opt; \
+    mv "/opt/chrome-$platform" /opt/chrome; \
+    ln -s "$STAGEHAND_CHROME_PATH" /usr/local/bin/chrome; \
+    unzip -jq "/deps/$driver" "chromedriver-$platform/chromedriver" -d /usr/local/bin; \
     rm -f /usr/bin/google-chrome
 
 FROM base AS builder

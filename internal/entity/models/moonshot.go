@@ -281,7 +281,7 @@ func (m *MoonshotModel) get(suffix string, api *APIConfig) (*http.Response, erro
 	return resp, nil
 }
 
-func (m *MoonshotModel) ListModels(api *APIConfig) ([]string, error) {
+func (m *MoonshotModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	resp, err := m.get(m.URLSuffix.Models, local)
@@ -293,7 +293,7 @@ func (m *MoonshotModel) ListModels(api *APIConfig) ([]string, error) {
 	if err == nil {
 		err = requestContext(local).Err()
 	}
-	return names, err
+	return ParseListModel(api, m.Name(), names, err)
 }
 
 func (m *MoonshotModel) Balance(api *APIConfig) (map[string]interface{}, error) {

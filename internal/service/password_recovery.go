@@ -35,7 +35,7 @@ type PasswordRecoveryService struct {
 }
 
 func NewPasswordRecoveryService(db *gorm.DB, client *redis.Client, smtp common.SMTPConfig) *PasswordRecoveryService {
-	return &PasswordRecoveryService{db: db, redis: client, smtp: smtp, hashPassword: NewUserService().HashPassword}
+	return &PasswordRecoveryService{db: db, redis: client, smtp: smtp, hashPassword: common.HashPassword}
 }
 
 func (s *UserService) SetPasswordRecoveryService(recovery *PasswordRecoveryService) {

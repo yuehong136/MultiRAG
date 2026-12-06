@@ -44,8 +44,8 @@ def encrypted_wecom(message: bytes, *, corp: str = "corp-test", padding: int | N
 
 
 def test_registry_only_publishes_real_managed_providers() -> None:
-    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom"}
-    for provider in ("discord", "telegram", "line", "wecom"):
+    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
+    for provider in ("discord", "telegram", "line", "wecom", "qqbot"):
         assert worker_provider(provider).name == provider
         assert provider_spec(provider).capabilities.progressive_reply is False
 
@@ -57,6 +57,7 @@ def test_registry_only_publishes_real_managed_providers() -> None:
         ("telegram", {"bot_id": "123", "bot_token": "bot-test"}),
         ("line", {"channel_id": "123", "channel_secret": "channel-test", "access_token": "access-test"}),
         ("wecom", WECOM_CREDENTIAL),
+        ("qqbot", {"app_id": "12345", "client_secret": "qq-test"}),
     ],
 )
 def test_config_secrets_are_removed_and_whole_credential_is_required(provider: str, credential: dict[str, str]) -> None:
@@ -67,7 +68,10 @@ def test_config_secrets_are_removed_and_whole_credential_is_required(provider: s
     for path in spec.secret_paths:
         key = path.rsplit(".", 1)[-1]
         assert key not in public["credential"]
-        assert secret[key] == credential[key]
+        if key in credential:
+            assert secret[key] == credential[key]
+        else:
+            assert key not in secret
     plan = worker_provider(provider).build_managed(credential=RuntimeCredential(fields=credential), public_config=public)
     assert plan.channel.channel_id == provider
     with pytest.raises(ChannelWorkerError, match="CHANNEL_RUNTIME_CONFIG_INVALID"):

@@ -43,6 +43,7 @@ def test_first_factory_initialization_is_atomic_and_failed_import_can_retry() ->
         import sys
         import threading
         from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
         from sqlalchemy.orm import Session
         from core import llm
         from api.db.services.tenant_llm_service import TenantLLMService
@@ -60,7 +61,7 @@ def test_first_factory_initialization_is_atomic_and_failed_import_can_retry() ->
                 loading.set()
                 assert release.wait(20)
             return original(name)
-        llm.importlib.import_module = import_provider
+        llm.importlib = SimpleNamespace(import_module=import_provider)
         config = {'mdl_type':'embedding', 'llm_factory':'OpenAI', 'llm_name':'text-embedding-3-small', 'api_key':'synthetic-key', 'api_base':'http://127.0.0.1:1/v1'}
         def construct():
             with Session() as db:

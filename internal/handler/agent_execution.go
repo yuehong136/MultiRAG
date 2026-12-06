@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/service"
+	"multirag/internal/utility"
 )
 
 // Agent execution uses a strict body so unsupported Python session options
 // cannot silently change meaning when a caller explicitly selects Go.
-func bindAgentRequest(c *gin.Context, target any, fields ...string) error {
+func bindAgentRequest(c *gin.Context, target any, nullable map[string]bool, fields ...string) error {
 	var object map[string]json.RawMessage
-	if err := bindExactObjectJSON(c, &object, fields...); err != nil {
+	if err := bindExactObjectJSONNullable(c, &object, nullable, fields...); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(object)
@@ -36,7 +40,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
 		return
 	}
@@ -67,7 +71,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
 		return
 	}
@@ -99,7 +103,7 @@ func (h *AgentHandler) PublishAgent(c *gin.Context) {
 	}
 	if c.Request.ContentLength != 0 {
 		var req struct{}
-		if err := bindAgentRequest(c, &req); err != nil {
+		if err := bindAgentRequest(c, &req, nil); err != nil {
 			jsonError(c, common.CodeArgumentError, "Publish accepts the saved draft only.")
 			return
 		}
@@ -124,18 +128,64 @@ func (h *AgentHandler) DeleteAgentVersion(c *gin.Context) {
 	}
 	jsonResponse(c, code, true, "success")
 }
+
+func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return service.AgentRunRequest{}, err
+	}
+	for key, values := range query {
+		if (key != "version" && key != "user_input") || len(values) != 1 {
+			return service.AgentRunRequest{}, errors.New("invalid Go run query")
+		}
+	}
+	var body struct {
+		service.AgentRunRequest
+		Query     *string `json:"query"`
+		UserInput *string `json:"user_input"`
+		Message   *string `json:"message"`
+		VersionID *string `json:"version_id"`
+	}
+	if c.Request.ContentLength != 0 || len(query) == 0 {
+		if err := bindAgentRequest(c, &body, nil, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume", "user_input", "message"); err != nil {
+			return service.AgentRunRequest{}, err
+		}
+	}
+	req := body.AgentRunRequest
+	if req.RunID != "" && (len(query) != 0 || body.Query != nil || body.UserInput != nil || body.Message != nil || body.VersionID != nil) {
+		return service.AgentRunRequest{}, errors.New("text and version are available for new runs")
+	}
+	req.Query = query.Get("user_input")
+	hasText := query.Has("user_input")
+	for _, text := range []*string{body.Query, body.UserInput, body.Message} {
+		if text == nil {
+			continue
+		}
+		if hasText {
+			return service.AgentRunRequest{}, errors.New("multiple run text fields")
+		}
+		req.Query = *text
+		hasText = true
+	}
+	if query.Has("version") {
+		req.VersionID = query.Get("version")
+		if body.VersionID != nil || strings.TrimSpace(req.VersionID) == "" {
+			return service.AgentRunRequest{}, errors.New("invalid run version fields")
+		}
+	} else if body.VersionID != nil {
+		req.VersionID = *body.VersionID
+	}
+	return req, nil
+}
+
 func (h *AgentHandler) RunAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, message)
 		return
 	}
-	if c.Request.URL.RawQuery != "" {
-		jsonError(c, common.CodeArgumentError, "Go run options belong in the JSON body.")
-		return
-	}
-	var req service.AgentRunRequest
-	if err := bindAgentRequest(c, &req, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume"); err != nil {
+	req, err := bindAgentRunRequest(c)
+	if err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid Go agent run request.")
 		return
 	}
@@ -143,15 +193,23 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 	defer cancel()
 	events, code, err := h.agentService.RunAgent(runCtx, user.ID, c.Param("agent_id"), &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		if code == common.CodeNotImplemented {
+			jsonError(c, code, "Agent DSL cannot execute.")
+		} else {
+			jsonError(c, code, err.Error())
+		}
 		return
 	}
-	c.Header("Content-Type", "text/event-stream")
+	writeAgentEventStream(c, events, false)
+}
+
+func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, done bool) {
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-store")
 	c.Header("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(c.Writer)
 	for event := range events {
-		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && err != http.ErrNotSupported {
+		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
 		raw, err := json.Marshal(event)
@@ -165,6 +223,10 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 			return
 		}
 	}
+	if done && c.Request.Context().Err() == nil {
+		_, _ = c.Writer.Write([]byte("data: [DONE]\n\n"))
+		_ = controller.Flush()
+	}
 }
 func (h *AgentHandler) CancelAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
@@ -175,7 +237,7 @@ func (h *AgentHandler) CancelAgent(c *gin.Context) {
 	var req struct {
 		RunID string `json:"run_id"`
 	}
-	if err := bindAgentRequest(c, &req, "run_id"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "run_id"); err != nil {
 		jsonError(c, common.CodeArgumentError, "run_id is required.")
 		return
 	}
@@ -185,4 +247,123 @@ func (h *AgentHandler) CancelAgent(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, code, true, "success")
+}
+
+func (h *AgentHandler) ResetAgent(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	if c.Request.ContentLength != 0 {
+		if err := bindAgentRequest(c, &struct{}{}, nil); err != nil {
+			jsonError(c, common.CodeArgumentError, "Reset accepts the saved draft only.")
+			return
+		}
+	}
+	value, code, err := h.agentService.ResetAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, code, value, "success")
+}
+
+type agentChatCompletionsRequest struct {
+	AgentID      string           `json:"agent_id"`
+	Question     string           `json:"question"`
+	Query        string           `json:"query"`
+	SessionID    string           `json:"session_id"`
+	Messages     []map[string]any `json:"messages"`
+	OpenAICompat bool             `json:"openai-compatible"`
+	Stream       bool             `json:"stream"`
+	ReturnTrace  bool             `json:"return_trace"`
+	Model        string           `json:"model"`
+	Files        agentFiles       `json:"files"`
+	Inputs       map[string]any   `json:"inputs"`
+	Release      *bool            `json:"release"`
+}
+
+// agentFiles carries the uploaded file references for a canvas run. The
+// wire shape differs by caller: the agent chat front-end posts a 1D list
+// of file dicts (`files: [{id, ...}]`, web use-send-agent-message.ts),
+// while the dataflow debug front-end wraps it one extra level
+// (`files: [[{id, ...}]]`, web use-run-dataflow.ts). Python accepts both
+// because each consumer path only sees the shape its own front-end sends:
+// the chat path iterates the 1D list directly (canvas.py get_files_async)
+// and the dataflow debug branch takes `files[0]` (agent_api.py
+// queue_dataflow call site). We normalize both to the 1D list here; for
+// the 2D shape the first inner list wins, matching Python's `files[0]`.
+type agentFiles []map[string]interface{}
+
+// UnmarshalJSON accepts both the 1D (`[{...}]`) and 2D (`[[{...}]]`)
+// wire shapes described on agentFiles and normalizes to the 1D list.
+func (f *agentFiles) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*f = nil
+		return nil
+	}
+	var oneD []map[string]interface{}
+	if err := json.Unmarshal(data, &oneD); err == nil {
+		*f = oneD
+		return nil
+	}
+	var twoD [][]map[string]interface{}
+	if err := json.Unmarshal(data, &twoD); err != nil {
+		return err
+	}
+	*f = nil
+	if len(twoD) > 0 {
+		*f = twoD[0]
+	}
+	return nil
+}
+
+func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	var req agentChatCompletionsRequest
+	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
+		jsonError(c, common.CodeArgumentError, "Invalid agent completion request.")
+		return
+	}
+	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
+	if err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+	if req.OpenAICompat && len(req.Messages) == 0 && question == "" {
+		jsonError(c, common.CodeDataError, "At least one message is required in openai-compatible mode.")
+		return
+	}
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	run := service.AgentChatRunRequest{SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
+	if req.OpenAICompat {
+		run.RequireExistingSession = req.SessionID != ""
+		if run.SessionID == "" {
+			run.SessionID = utility.GenerateToken()
+		}
+		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
+		return
+	}
+	for name, field := range req.Inputs {
+		if desc, ok := field.(map[string]any); ok {
+			if value, exists := desc["value"]; exists {
+				req.Inputs[name] = value
+			} else if _, typed := desc["type"]; typed {
+				req.Inputs[name] = nil
+			}
+		}
+	}
+	run.Inputs = req.Inputs
+	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	writeAgentEventStream(c, events, true)
 }

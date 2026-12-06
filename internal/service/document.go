@@ -21,19 +21,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"multirag/internal/engine/types"
+	"math"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/storage"
+	"multirag/internal/tokenizer"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DocumentService document service
@@ -790,4 +798,591 @@ func getMetaValueType(value interface{}) string {
 func isTimeString(s string) bool {
 	matched, _ := regexp.MatchString(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$`, s)
 	return matched
+}
+
+type UpdateDatasetDocumentRequest struct {
+	Name         *string        `json:"name"`
+	ChunkMethod  *string        `json:"chunk_method"`
+	ParserID     *string        `json:"parser_id"`
+	ChunkCount   *int64         `json:"chunk_count"`
+	TokenCount   *int64         `json:"token_count"`
+	PipelineID   *string        `json:"pipeline_id"`
+	Enabled      *int           `json:"enabled"`
+	Progress     *float64       `json:"progress"`
+	ParserConfig map[string]any `json:"parser_config"`
+	MetaFields   map[string]any `json:"meta_fields"`
+}
+
+// PATCH /api/v1/datasets/:dataset_id/documents/:document_id.
+type UpdateDatasetDocumentResponse struct {
+	ID              string                 `json:"id"`
+	Thumbnail       *string                `json:"thumbnail,omitempty"`
+	DatasetID       string                 `json:"dataset_id"`
+	ChunkMethod     string                 `json:"chunk_method"`
+	PipelineID      *string                `json:"pipeline_id,omitempty"`
+	ParserConfig    map[string]interface{} `json:"parser_config"`
+	SourceType      string                 `json:"source_type"`
+	Type            string                 `json:"type"`
+	CreatedBy       string                 `json:"created_by"`
+	Name            *string                `json:"name,omitempty"`
+	Location        *string                `json:"location,omitempty"`
+	Size            int64                  `json:"size"`
+	TokenCount      int64                  `json:"token_count"`
+	ChunkCount      int64                  `json:"chunk_count"`
+	Progress        float64                `json:"progress"`
+	ProgressMsg     *string                `json:"progress_msg,omitempty"`
+	ProcessBeginAt  *time.Time             `json:"process_begin_at,omitempty"`
+	ProcessDuration float64                `json:"process_duration"`
+	ContentHash     *string                `json:"content_hash,omitempty"`
+	MetaFields      map[string]interface{} `json:"meta_fields,omitempty"`
+	Suffix          string                 `json:"suffix"`
+	Run             string                 `json:"run"`
+	Status          *string                `json:"status,omitempty"`
+	CreateTime      *int64                 `json:"create_time,omitempty"`
+	CreateDate      *time.Time             `json:"create_date,omitempty"`
+	UpdateTime      *int64                 `json:"update_time,omitempty"`
+	UpdateDate      *time.Time             `json:"update_date,omitempty"`
+}
+
+var allowedDocumentChunkMethods = map[string]struct{}{
+	"naive":           {},
+	"manual":          {},
+	"qa":              {},
+	"table":           {},
+	"paper":           {},
+	"book":            {},
+	"laws":            {},
+	"presentation":    {},
+	"picture":         {},
+	"one":             {},
+	"knowledge_graph": {},
+	"email":           {},
+	"tag":             {},
+}
+
+func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
+	if req == nil {
+		return common.CodeDataError, errors.New("Invalid request payload")
+	}
+	if present["chunk_count"] && req.ChunkCount != nil && *req.ChunkCount != doc.ChunkNum {
+		return common.CodeDataError, errors.New("Can't change `chunk_count`.")
+	}
+	if present["token_count"] && req.TokenCount != nil && *req.TokenCount != doc.TokenNum {
+		return common.CodeDataError, errors.New("Can't change `token_count`.")
+	}
+	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9 {
+		return common.CodeDataError, errors.New("Can't change `progress`.")
+	}
+
+	if present["enabled"] {
+		if req.Enabled == nil || (*req.Enabled != 0 && *req.Enabled != 1) {
+			return common.CodeDataError, errors.New("`enabled` value invalid, only accept 0 or 1")
+		}
+	}
+
+	if present["chunk_method"] {
+		if req.ChunkMethod == nil || strings.TrimSpace(*req.ChunkMethod) == "" {
+			return common.CodeDataError, errors.New("`chunk_method` (empty string) is not valid")
+		}
+		chunkMethod := strings.TrimSpace(*req.ChunkMethod)
+		if _, ok := allowedDocumentChunkMethods[chunkMethod]; !ok {
+			return common.CodeDataError, fmt.Errorf("`chunk_method` %s doesn't exist", chunkMethod)
+		}
+		if doc.Type == "visual" || isPresentationFile(doc.Name) {
+			return common.CodeDataError, errors.New("Not supported yet!")
+		}
+	}
+	if present["parser_id"] && req.ParserID != nil {
+		parserID := strings.TrimSpace(*req.ParserID)
+		if (doc.Type == "visual" && parserID != "picture") || (isPresentationFile(doc.Name) && parserID != "presentation") {
+			return common.CodeDataError, errors.New("Not supported yet!")
+		}
+	}
+	if present["name"] && req.Name != nil {
+		if err := s.validateDocumentName(tx, doc, *req.Name); err != nil {
+			return common.CodeDataError, err
+		}
+	}
+
+	if present["meta_fields"] {
+		if err := validateMetaFields(req.MetaFields); err != nil {
+			return common.CodeDataError, err
+		}
+	}
+
+	return common.CodeSuccess, nil
+}
+
+func (s *DocumentService) validateDocumentName(tx *gorm.DB, doc *entity.Document, newName string) error {
+	if strings.TrimSpace(newName) == "" {
+		return errors.New("File name can't be empty.")
+	}
+	if len([]byte(newName)) > 255 {
+		return errors.New("File name must be 255 bytes or less.")
+	}
+
+	oldName := ""
+	if doc.Name != nil {
+		oldName = *doc.Name
+	}
+
+	if strings.ToLower(filepath.Ext(newName)) != strings.ToLower(filepath.Ext(oldName)) {
+		return errors.New("The extension of file can't be changed")
+	}
+
+	docs, err := s.documentDAO.GetByNameAndKBID(tx, newName, doc.KbID)
+	if err != nil {
+		return err
+	}
+	for _, d := range docs {
+		if d.ID != doc.ID && d.Name != nil && *d.Name == newName {
+			return errors.New("Duplicated document name in the same dataset.")
+		}
+	}
+
+	return nil
+}
+
+func isPresentationFile(name *string) bool {
+	if name == nil {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(*name))
+	return ext == ".ppt" || ext == ".pptx" || ext == ".pages"
+}
+
+func validateMetaFields(meta map[string]any) error {
+	if meta == nil {
+		return nil
+	}
+
+	for _, v := range meta {
+		switch typed := v.(type) {
+		case string, json.Number, float64, int, int64, float32:
+			continue
+		case []any:
+			for _, item := range typed {
+				switch item.(type) {
+				case string, json.Number, float64, int, int64, float32:
+					continue
+				default:
+					return fmt.Errorf("The type is not supported in list: %v", typed)
+				}
+			}
+		default:
+			return fmt.Errorf("The type is not supported: %v", v)
+		}
+	}
+
+	return nil
+}
+
+func chunkImageStorageKey(defaultBucket string, chunk map[string]interface{}) (string, bool) {
+	imgID := firstStringField(chunk, "img_id")
+	if imgID != "" {
+		prefix := defaultBucket + "-"
+		if strings.HasPrefix(imgID, prefix) && len(imgID) > len(prefix) {
+			return strings.TrimPrefix(imgID, prefix), true
+		}
+		return imgID, true
+	}
+
+	chunkID := firstStringField(chunk, "id", "_id")
+	if chunkID == "" {
+		return "", false
+	}
+	return chunkID, true
+}
+
+func firstStringField(m map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := m[key]; ok {
+			if s, ok := value.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func (s *DocumentService) toUpdateDatasetDocumentResponse(doc *entity.Document, metaFields map[string]interface{}) *UpdateDatasetDocumentResponse {
+	if metaFields == nil {
+		metaFields = map[string]interface{}{}
+	}
+	return &UpdateDatasetDocumentResponse{
+		ID:              doc.ID,
+		Thumbnail:       doc.Thumbnail,
+		DatasetID:       doc.KbID,
+		ChunkMethod:     doc.ParserID,
+		PipelineID:      doc.PipelineID,
+		ParserConfig:    map[string]interface{}(doc.ParserConfig),
+		SourceType:      doc.SourceType,
+		Type:            doc.Type,
+		CreatedBy:       doc.CreatedBy,
+		Name:            doc.Name,
+		Location:        doc.Location,
+		Size:            doc.Size,
+		TokenCount:      doc.TokenNum,
+		ChunkCount:      doc.ChunkNum,
+		Progress:        doc.Progress,
+		ProgressMsg:     doc.ProgressMsg,
+		ProcessBeginAt:  doc.ProcessBeginAt,
+		ProcessDuration: doc.ProcessDuration,
+		ContentHash:     doc.ContentHash,
+		MetaFields:      metaFields,
+		Suffix:          doc.Suffix,
+		Run:             mapDocumentRunStatus(doc.Run),
+		Status:          doc.Status,
+		CreateTime:      doc.CreateTime,
+		CreateDate:      doc.CreateDate,
+		UpdateTime:      doc.UpdateTime,
+		UpdateDate:      doc.UpdateDate,
+	}
+}
+
+// UpdateDatasetDocument locks the owning dataset before checking names and
+// composes every SQL change against the same, locked document version.
+func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
+	var response *UpdateDatasetDocumentResponse
+	code := common.CodeServerError
+	if err := ctx.Err(); err != nil {
+		return nil, code, err
+	}
+	// Keep SQL ownership locks while an accepted index or object operation
+	// drains, even for native drivers that do not observe HTTP cancellation.
+	owned := context.WithoutCancel(ctx)
+	err := s.db.WithContext(owned).Transaction(func(tx *gorm.DB) error {
+		var kb entity.Knowledgebase
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND status = ?", datasetID, userID, "1").
+			Where("EXISTS (SELECT 1 FROM t_ai_tenants t WHERE t.id = t_ai_knowledgebases.tenant_id AND t.status = '1')").
+			Take(&kb).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			code = common.CodeDataError
+			return errors.New("You don't own the dataset.")
+		}
+		if err != nil {
+			return err
+		}
+		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx, documentID, datasetID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			code = common.CodeDataError
+			return errors.New("The dataset doesn't own the document.")
+		}
+		if err != nil {
+			return err
+		}
+		if validationCode, err := s.validateDatasetDocumentUpdate(tx, doc, req, present); err != nil {
+			code = validationCode
+			return err
+		}
+		if s.docEngine == nil {
+			return errors.New("Document index unavailable.")
+		}
+		oldMeta, err := s.readPatchMetadata(ctx, &kb, doc.ID)
+		if err != nil {
+			return err
+		}
+		updates := map[string]any{}
+		renamed := present["name"] && req.Name != nil && (doc.Name == nil || *doc.Name != *req.Name)
+		if renamed {
+			if err := s.updateDocumentNameOnly(tx, doc, kb.TenantID, *req.Name); err != nil {
+				return err
+			}
+			updates["name"] = *req.Name
+		}
+		config := req.ParserConfig
+		reset := false
+		switch {
+		case present["pipeline_id"] && req.PipelineID != nil && *req.PipelineID != "":
+			updates["pipeline_id"] = *req.PipelineID
+			reset = true
+		case present["parser_id"] && req.ParserID != nil && strings.TrimSpace(*req.ParserID) != "":
+			updates["parser_id"] = strings.TrimSpace(*req.ParserID)
+			reset = true
+		case present["chunk_method"] && req.ChunkMethod != nil:
+			reset, config = s.updateChunkMethod(doc, req, present, updates)
+		}
+		if len(config) > 0 {
+			updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
+		}
+		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
+		if statusChanged {
+			updates["status"] = strconv.Itoa(*req.Enabled)
+		}
+		if reset {
+			if err := s.decrementDocumentAndKBCountersForReparse(tx, &kb, doc, updates); err != nil {
+				return err
+			}
+		}
+		if len(updates) > 0 || present["meta_fields"] {
+			now := time.Now()
+			stamp := now.UnixMilli()
+			if doc.UpdateTime != nil {
+				stamp = max(stamp, *doc.UpdateTime+1)
+			}
+			updates["update_time"], updates["update_date"] = stamp, now
+			if err := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", doc.ID, kb.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		updatedDoc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx, doc.ID, kb.ID)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		meta := oldMeta
+		if present["meta_fields"] {
+			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, req.MetaFields); err == nil {
+				meta, err = s.readPatchMetadata(owned, &kb, doc.ID)
+			}
+		}
+		if err == nil && (reset || renamed || statusChanged) {
+			err = s.updateDatasetDocumentChunks(owned, tx, &kb, doc, req, reset, renamed, statusChanged)
+		}
+		if err != nil {
+			if present["meta_fields"] {
+				// Infinity replaces its row in two operations. Restore the old
+				// metadata on an unacknowledged replacement or later failure.
+				return errors.Join(err, s.replaceDocumentMetadata(owned, &kb, doc.ID, oldMeta))
+			}
+			return err
+		}
+		response = s.toUpdateDatasetDocumentResponse(updatedDoc, meta)
+		return nil
+	})
+	if err != nil {
+		if code == common.CodeServerError {
+			return nil, code, errors.New("Unable to update dataset document.")
+		}
+		return nil, code, err
+	}
+	return response, common.CodeSuccess, nil
+}
+
+func (s *DocumentService) readPatchMetadata(ctx context.Context, kb *entity.Knowledgebase, docID string) (map[string]any, error) {
+	exists, err := s.docEngine.MetadataStoreExists(ctx, kb.TenantID)
+	if err != nil || !exists {
+		return nil, err
+	}
+	metadata := MetadataService{docEngine: s.docEngine}
+	result, err := metadata.SearchMetadataContext(ctx, kb.ID, kb.TenantID, []string{docID}, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Chunks) == 0 {
+		return nil, nil
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["kb_id"] != kb.ID || result.Chunks[0]["id"] != docID {
+		return nil, errors.New("Document metadata scope mismatch.")
+	}
+	return decodeDocumentMetadata(result.Chunks[0]["meta_fields"])
+}
+
+func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, docID string, meta map[string]any) error {
+	if len(meta) == 0 {
+		exists, err := s.docEngine.MetadataStoreExists(ctx, kb.TenantID)
+		if err != nil || !exists {
+			return err
+		}
+		_, err = s.docEngine.DeleteMetadata(ctx, map[string]any{"id": docID, "kb_id": kb.ID}, kb.TenantID)
+		return err
+	}
+	failures, err := s.docEngine.InsertMetadata(ctx, []map[string]any{{"id": docID, "kb_id": kb.ID, "meta_fields": meta}}, kb.TenantID)
+	if err != nil {
+		return err
+	}
+	if len(failures) > 0 {
+		return errors.New("Document metadata replacement failed.")
+	}
+	return nil
+}
+
+func (s *DocumentService) updateDocumentNameOnly(tx *gorm.DB, doc *entity.Document, tenantID, newName string) error {
+	files, err := readDocumentDeleteFiles(tx, tenantID, []string{doc.ID}, true)
+	if err != nil {
+		return err
+	}
+	for _, file := range files.files {
+		if err := tx.Model(&entity.File{}).Where("id = ? AND tenant_id = ?", file.ID, tenantID).Update("name", newName).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *DocumentService) updateDocumentParserConfig(doc *entity.Document, config map[string]any) entity.JSONMap {
+	merged := common.DeepMergeMaps(doc.ParserConfig, config)
+	if _, ok := config["raptor"]; !ok {
+		delete(merged, "raptor")
+	}
+	return merged
+}
+
+func (s *DocumentService) updateChunkMethod(doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool, updates map[string]any) (bool, map[string]any) {
+	method := strings.TrimSpace(*req.ChunkMethod)
+	changed := !strings.EqualFold(doc.ParserID, method)
+	if changed {
+		updates["parser_id"] = method
+	}
+	if !present["parser_config"] {
+		return changed, common.GetParserConfig(method, nil)
+	}
+	return changed, req.ParserConfig
+}
+
+func (s *DocumentService) decrementDocumentAndKBCountersForReparse(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, updates map[string]any) error {
+	updates["run"], updates["progress"], updates["progress_msg"] = string(entity.TaskStatusUnstart), 0, ""
+	updates["process_duration"], updates["token_num"], updates["chunk_num"] = 0, 0, 0
+	if doc.TokenNum == 0 && doc.ChunkNum == 0 {
+		return nil
+	}
+	if doc.TokenNum < 0 || doc.ChunkNum < 0 || kb.TokenNum < doc.TokenNum || kb.ChunkNum < doc.ChunkNum {
+		return errors.New("Dataset counters are inconsistent with the document.")
+	}
+	return tx.Model(&entity.Knowledgebase{}).Where("id = ? AND tenant_id = ?", kb.ID, kb.TenantID).Updates(map[string]any{
+		"token_num": gorm.Expr("token_num - ?", doc.TokenNum),
+		"chunk_num": gorm.Expr("chunk_num - ?", doc.ChunkNum),
+	}).Error
+}
+
+func (s *DocumentService) updateDatasetDocumentChunks(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest, reset, renamed, statusChanged bool) error {
+	cleanup := s.deletion
+	if cleanup == nil {
+		cleanup = NewDocumentDeleteService(s.db, nil, s.docEngine, storage.GetStorageFactory().GetStorage(), s.engineType)
+		if client := redisengine.Get(); client != nil {
+			cleanup.redis = client.GetClient()
+		}
+	}
+	base, err := cleanup.documentDeleteBase(kb)
+	if err != nil {
+		return err
+	}
+	exists, err := s.docEngine.ChunkStoreExists(ctx, base, kb.ID)
+	if err != nil {
+		return err
+	}
+	if !exists && doc.ChunkNum > 0 {
+		return errors.New("Document chunk store unavailable.")
+	}
+	if reset {
+		return s.resetDocumentForReparse(ctx, tx, cleanup, kb, doc, base, exists)
+	}
+	if !exists {
+		return nil
+	}
+	fields := map[string]any{}
+	if renamed {
+		title, err := tokenizer.Tokenize(*req.Name)
+		if err != nil {
+			return err
+		}
+		fine, err := tokenizer.FineGrainedTokenize(title)
+		if err != nil {
+			return err
+		}
+		fields["docnm_kwd"], fields["title_tks"], fields["title_sm_tks"] = *req.Name, title, fine
+	}
+	if statusChanged {
+		fields["available_int"] = *req.Enabled
+	}
+	return s.docEngine.UpdateChunks(ctx, map[string]any{"doc_id": doc.ID}, fields, base, kb.ID)
+}
+
+// A retry may see no chunks after a successful delete followed by a storage
+// outage. Keep the image addresses in the existing runtime store until the
+// index deletion has been verified and storage has acknowledged every removal.
+func reparseImageKey(kb *entity.Knowledgebase, docID string) string {
+	return fmt.Sprintf("document-reparse-images:%q:%q:%q", kb.TenantID, kb.ID, docID)
+}
+
+func (s *DocumentService) resetDocumentForReparse(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document, base string, exists bool) error {
+	if cleanup.redis == nil {
+		return errors.New("Document image recovery store unavailable.")
+	}
+	receipt := reparseImageKey(kb, doc.ID)
+	filter := map[string]any{"doc_id": doc.ID}
+	if exists {
+		keys := []string{}
+		if err := cleanup.walkDocumentDeleteRows(ctx, kb, filter, func(row map[string]any) error {
+			if row["doc_id"] != doc.ID || row["kb_id"] != kb.ID {
+				return errors.New("Chunk scope mismatch.")
+			}
+			key, ok := chunkImageStorageKey(kb.ID, row)
+			if !ok || !validDocumentDeleteObject(documentDeleteObject{kb.ID, key}) {
+				return errors.New("Invalid chunk image address.")
+			}
+			keys = append(keys, key)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := cleanup.redis.SAdd(ctx, receipt, keys).Err(); err != nil {
+				return err
+			}
+		}
+	}
+	keys, err := cleanup.redis.SMembers(ctx, receipt).Result()
+	if err != nil {
+		return err
+	}
+	sort.Strings(keys)
+	objects := make([]documentDeleteObject, 0, len(keys))
+	for _, key := range keys {
+		obj := documentDeleteObject{kb.ID, key}
+		if !validDocumentDeleteObject(obj) {
+			return errors.New("Invalid pending image address.")
+		}
+		if (doc.Location == nil || *doc.Location != key) && (doc.Thumbnail == nil || *doc.Thumbnail != key) {
+			objects = append(objects, obj)
+		}
+	}
+	// The dataset is already locked for rename serialization. Avoid waiting
+	// on an image producer that could itself be waiting for this dataset.
+	if err := tryLockDocumentDeleteObjects(tx, objects); err != nil {
+		return err
+	}
+	if exists {
+		if _, err := s.docEngine.DeleteChunks(ctx, filter, base, kb.ID); err != nil {
+			return err
+		}
+		if err := cleanup.walkDocumentDeleteRows(ctx, kb, filter, func(map[string]any) error { return errors.New("Document chunks remain after reparse reset.") }); err != nil {
+			return err
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := s.deleteChunkImages(ctx, tx, cleanup, kb, doc, objects); err != nil {
+		return err
+	}
+	return cleanup.redis.Del(ctx, receipt).Err()
+}
+
+func (s *DocumentService) deleteChunkImages(ctx context.Context, tx *gorm.DB, cleanup *DocumentDeleteService, kb *entity.Knowledgebase, doc *entity.Document, objects []documentDeleteObject) error {
+	// All SQL documents and files survive a reparse. Their source and
+	// thumbnail addresses must therefore remain protected, including this doc.
+	var sourceKeys []string
+	if err := tx.Table("t_ai_files f").Select("f.location").Joins("JOIN t_ai_file2documents l ON l.file_id=f.id").Where("l.document_id=? AND f.location IS NOT NULL", doc.ID).Pluck("f.location", &sourceKeys).Error; err != nil {
+		return err
+	}
+	objects = slices.DeleteFunc(objects, func(obj documentDeleteObject) bool { return slices.Contains(sourceKeys, obj.key) })
+	available, err := cleanup.unreferencedDocumentObjects(ctx, tx, kb, objects, []string{doc.ID}, nil)
+	if err != nil {
+		return err
+	}
+	remover, ok := cleanup.objects.(documentContextRemover)
+	if len(available) > 0 && !ok {
+		return errors.New("Chunk image storage unavailable.")
+	}
+	for _, obj := range available {
+		err := remover.RemoveContext(ctx, obj.bucket, obj.key, kb.TenantID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrBucketNotFound) {
+			return err
+		}
+	}
+	return nil
 }

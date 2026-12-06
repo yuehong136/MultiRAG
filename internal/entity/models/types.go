@@ -4,9 +4,11 @@ import "context"
 
 // Message carries text or OpenAI-style text/image_url content parts.
 type Message struct {
-	Role             string  `json:"role"`
-	Content          any     `json:"content"`
-	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	ToolCallID       string                   `json:"tool_call_id,omitempty"`
+	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
+	Role             string                   `json:"role"`
+	Content          any                      `json:"content"`
+	ReasoningContent *string                  `json:"reasoning_content,omitempty"`
 }
 
 // EmbeddingModel interface for embedding models
@@ -21,16 +23,26 @@ type ModelDriver interface {
 	Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error)
 	Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error)
 	// ListModels lists models supported by the configured provider instance.
-	ListModels(apiConfig *APIConfig) ([]string, error)
+	ListModels(apiConfig *APIConfig) ([]ListModelResponse, error)
 
 	Balance(apiConfig *APIConfig) (map[string]interface{}, error)
 
 	CheckConnection(apiConfig *APIConfig) error
 }
 
+type ListModelResponse struct {
+	Name         string         `json:"name"`
+	MaxTokens    *int           `json:"max_tokens"`
+	ModelTypes   []string       `json:"model_types"`
+	Thinking     *ModelThinking `json:"thinking"`
+	MaxDimension *int           `json:"max_dimension"`
+	Dimensions   []int          `json:"dimensions"`
+}
+
 type ChatResponse struct {
-	Answer           *string `json:"answer"`
-	ReasoningContent *string `json:"reasoning_content"`
+	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
+	Answer           *string                  `json:"answer"`
+	ReasoningContent *string                  `json:"reasoning_content"`
 }
 
 // URLSuffix represents the URL suffixes for different API endpoints
@@ -53,24 +65,33 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	Vision      *bool
-	Stream      *bool
-	Thinking    *bool
-	MaxTokens   *int
-	Temperature *float64
-	TopP        *float64
-	DoSample    *bool
-	Stop        *[]string
-	ModelClass  *string // Model family for provider behavior, not a capability such as chat.
-	Effort      *string
-	Verbosity   *string
+	Tools            any
+	ToolChoice       *string
+	ToolCallsResult  *[]map[string]interface{} `json:"-"`
+	FrequencyPenalty *float64
+	PresencePenalty  *float64
+	Vision           *bool
+	Stream           *bool
+	Thinking         *bool
+	MaxTokens        *int
+	Temperature      *float64
+	TopP             *float64
+	DoSample         *bool
+	Stop             *[]string
+	ModelClass       *string // Model family for provider behavior, not a capability such as chat.
+	Effort           *string
+	Verbosity        *string
 }
 
 type APIConfig struct {
 	// Context carries request cancellation; nil uses a bounded background context.
 	Context context.Context
+	// Catalog supplies request-scoped metadata for model discovery.
+	Catalog *ProviderManager `json:"-"`
 	// ModelID selects an authorized numeric tenant_llm binding in the service.
-	ModelID *int64 `json:"-"`
+	ModelID           *int64 `json:"-"`
+	RegisteredModelID string `json:"-"`
+	ModelInfo         *Model `json:"-"`
 	// ModelName is populated by service resolution, never by a provider response.
 	ModelName string `json:"-"`
 	APIKey    *string
@@ -95,4 +116,27 @@ type RerankResult struct {
 }
 type RerankResponse struct {
 	Data []RerankResult `json:"data"`
+}
+
+// IsRegisteredModelID recognizes the ID format used by tenant model registrations.
+func IsRegisteredModelID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, char := range id {
+		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+type ToolCallSession interface {
+	ToolCall(name string, arguments map[string]interface{}) (string, error)
+}
+type ToolConfig struct {
+	Tools           string          // JSON-encoded tools list
+	MaxRounds       int             // max tool-calling rounds (default: 5)
+	MaxRetries      int             // max retries on failure (default: 3)
+	ToolCallSession ToolCallSession // session that executes tool calls
 }

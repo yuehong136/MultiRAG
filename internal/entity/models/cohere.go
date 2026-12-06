@@ -267,7 +267,7 @@ func (c *CoHereModel) Rerank(name *string, query string, texts []string, api *AP
 	return rerankHTTP(c.httpClient, c.BaseURL, c.URLSuffix.Rerank, name, query, texts, api, config, nil)
 }
 
-func (c *CoHereModel) ListModels(api *APIConfig) ([]string, error) {
+func (c *CoHereModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	names := []string{}
@@ -311,7 +311,7 @@ func (c *CoHereModel) ListModels(api *APIConfig) ([]string, error) {
 			return nil, err
 		}
 		if result.Next == "" {
-			return names, nil
+			return ParseListModel(api, c.Name(), names, nil)
 		}
 		if seenTokens[result.Next] {
 			return nil, fmt.Errorf("cohere: repeated model page token")

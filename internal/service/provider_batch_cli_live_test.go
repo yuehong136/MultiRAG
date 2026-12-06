@@ -221,7 +221,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		c.Next()
 	})
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil)
 	routes.Setup(app)
 	api := support.RegisteredHTTPServer(t, app)
 	apiURL, err := url.Parse(api.URL)

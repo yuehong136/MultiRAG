@@ -71,7 +71,7 @@ func TestXunFeiCheckConnectionAndStaticDiscovery(t *testing.T) {
 	}))
 	defer fixture.Close()
 	d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "v2/chat/completions"})
-	names, err := d.ListModels(nil)
+	names, err := discoveredModelNames(d.ListModels(nil))
 	if err != nil || !reflect.DeepEqual(names, []string{"spark-x"}) || calls != 0 {
 		t.Fatal(names, err, calls)
 	}
@@ -80,7 +80,7 @@ func TestXunFeiCheckConnectionAndStaticDiscovery(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if names, err := d.ListModels(&APIConfig{Context: ctx}); !errors.Is(err, context.Canceled) || names != nil {
+	if names, err := discoveredModelNames(d.ListModels(&APIConfig{Context: ctx})); !errors.Is(err, context.Canceled) || names != nil {
 		t.Fatal(names, err)
 	}
 }

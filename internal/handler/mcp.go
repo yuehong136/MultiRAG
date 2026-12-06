@@ -20,15 +20,17 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"multirag/internal/dao"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
 	"multirag/internal/service"
 )
 
@@ -210,4 +212,97 @@ func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, code, result, "success")
+}
+
+type mcpServerResponse struct {
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	TenantID    string                 `json:"tenant_id"`
+	URL         string                 `json:"url"`
+	ServerType  string                 `json:"server_type"`
+	Description *string                `json:"description"`
+	Variables   map[string]interface{} `json:"variables"`
+	Headers     map[string]interface{} `json:"headers"`
+	CreateTime  *int64                 `json:"create_time"`
+	CreateDate  string                 `json:"create_date"`
+	UpdateTime  *int64                 `json:"update_time"`
+	UpdateDate  string                 `json:"update_date"`
+}
+
+func (h *MCPHandler) GetMCPServer(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	mcpID := c.Param("mcp_id")
+	if c.Query("mode") == "download" {
+		result, code, err := h.mcpService.ExportMCPServer(c.Request.Context(), user.ID, mcpID)
+		if err != nil {
+			mcpDetailError(c, code, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeSuccess,
+			"message": "success",
+			"data":    result,
+		})
+		return
+	}
+
+	result, code, err := h.mcpService.GetMCPServer(c.Request.Context(), user.ID, mcpID)
+	if err != nil {
+		mcpDetailError(c, code, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"message": "success",
+		"data":    newMCPServerResponse(result),
+	})
+}
+
+func mcpDetailError(c *gin.Context, code common.ErrorCode, err error) {
+	if code == common.CodeDataError {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    code,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeExceptionError,
+		"message": err.Error(),
+		"data":    nil,
+	})
+}
+
+func newMCPServerResponse(server *entity.MCPServer) *mcpServerResponse {
+	if server == nil {
+		return nil
+	}
+
+	return &mcpServerResponse{
+		ID:          server.ID,
+		Name:        server.Name,
+		TenantID:    server.TenantID,
+		URL:         server.URL,
+		ServerType:  server.ServerType,
+		Description: server.Description,
+		Variables:   map[string]interface{}(server.Variables),
+		Headers:     map[string]interface{}(server.Headers),
+		CreateTime:  server.CreateTime,
+		CreateDate:  formatMCPServerDate(server.CreateDate),
+		UpdateTime:  server.UpdateTime,
+		UpdateDate:  formatMCPServerDate(server.UpdateDate),
+	}
+}
+
+func formatMCPServerDate(date *time.Time) string {
+	if date == nil {
+		return ""
+	}
+	return date.Format("2006-01-02T15:04:05")
 }

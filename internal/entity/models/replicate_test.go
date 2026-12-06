@@ -184,7 +184,7 @@ func TestReplicateDiscoveryCancellationAndSender(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := newReplicateTestModel(srv.URL)
-	if names, err := m.ListModels(&APIConfig{APIKey: &key}); err != nil || strings.Join(names, ",") != "owner/model" {
+	if names, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: &key})); err != nil || strings.Join(names, ",") != "owner/model" {
 		t.Fatal(names, err)
 	}
 	if err := m.CheckConnection(&APIConfig{APIKey: &key}); err != nil {
@@ -197,7 +197,7 @@ func TestReplicateDiscoveryCancellationAndSender(t *testing.T) {
 	m.URLSuffix.Models = "wait"
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	if _, err := m.ListModels(&APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: &key, Context: ctx})); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("deadline lost", err)
 	}
 }

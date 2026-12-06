@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -60,7 +61,11 @@ func (m *LegacyModels) Embed(ctx context.Context, tenant string, id int64, texts
 	if e != nil {
 		return nil, e
 	}
-	bound := models.NewEmbeddingModel(driver, row.LLMName, c)
+	name, e := dao.NumericModelName(ctx, m.DB, m.Providers, &row)
+	if e != nil {
+		return nil, e
+	}
+	bound := models.NewEmbeddingModel(driver, &name, c)
 	bound.EmbeddingConfig = &models.EmbeddingConfig{Query: query}
 	data, e := bound.Embed(texts)
 	if e != nil {
@@ -94,7 +99,11 @@ func (m *LegacyModels) Rerank(ctx context.Context, tenant string, id int64, quer
 	if row.APIKey != nil {
 		key = *row.APIKey
 	}
-	return strictRerank(ctx, base, key, *row.LLMName, query, texts)
+	name, e := dao.NumericModelName(ctx, m.DB, m.Providers, &row)
+	if e != nil {
+		return nil, e
+	}
+	return strictRerank(ctx, base, key, name, query, texts)
 }
 func (m *LegacyModels) List(ctx context.Context, tenant string) ([]JSON, error) {
 	var rows []entity.TenantLLM

@@ -79,7 +79,7 @@ func TestXAIChatStreamDiscovery(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 			t.Fatal(frames, err)
 		}
-		if names, err := driver.ListModels(api); err != nil || !reflect.DeepEqual(names, []string{"grok-test"}) {
+		if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{"grok-test"}) {
 			t.Fatal(names, err)
 		}
 		if err := driver.CheckConnection(api); err != nil {

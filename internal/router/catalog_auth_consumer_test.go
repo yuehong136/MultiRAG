@@ -160,8 +160,8 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal("shipped catalog load", err)
 	}
-	if len(manager.ListAllModels()) != 9 {
-		t.Fatal("shipped catalog incomplete")
+	if got := len(manager.ListAllModels()); got != testsupport.ShippedModelCount {
+		t.Fatalf("shipped model count = %d, want %d", got, testsupport.ShippedModelCount)
 	}
 	for _, model := range manager.ListAllModels() {
 		for _, name := range append([]string{model.Name}, model.Alias...) {
@@ -219,12 +219,11 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldLicense.Status, oldLicense.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	userService := service.NewUserService()
-	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, nil, nil)
+	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, nil, nil, nil)
 	userRouter.SetModelHandler(modelHandler)
 	userEngine := gin.New()
 	userRouter.Setup(userEngine)
 	adminRouter := admin.NewRouter(admin.NewHandler(admin.NewService()))
-	adminRouter.SetModelHandler(modelHandler) // I adds this mirror of user setter.
 	adminEngine := gin.New()
 	adminRouter.Setup(adminEngine)
 	start := func(address string, h http.Handler) *httptest.Server {
@@ -269,7 +268,16 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 				want = http.StatusForbidden
 			}
 			for _, path := range []string{"/all-models", "/all-models/detail?model_name=" + url.QueryEscape("组织/a+b?")} {
-				req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+path, nil)
+				var requestBody io.Reader
+				if surface.admin {
+					if strings.Contains(path, "/detail") {
+						requestBody = strings.NewReader(`{"model_name":"组织/a+b?"}`)
+					} else {
+						requestBody = strings.NewReader("{}")
+					}
+					path = "/all-models"
+				}
+				req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+path, requestBody)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -310,13 +318,30 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		client := cli.NewMultiRAGClient(surface.mode)
 		client.HTTPClient.Host = parsed.Hostname()
 		client.HTTPClient.Port = port
-		client.HTTPClient.LoginToken = tokens[surface.identity]
+		connection := client.HTTPClient
+		execute := client.ExecuteUserCommand
+		if surface.mode == "admin" {
+			app, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: parsed.Hostname(), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Cleanup()
+			connection = app.AdminServerClient
+			execute = app.ExecuteCommand
+		}
+		connection.LoginToken = tokens[surface.identity]
 		for _, syntax := range []string{`LIST MODELS;`, `SHOW MODEL '组织/a+b?';`} {
 			command, err := cli.NewParser(syntax).Parse(surface.mode == "admin")
 			if err != nil {
 				t.Fatal("actual CLI parse")
 			}
-			result, err := client.ExecuteCommand(command)
+			result, err := execute(command)
+			if surface.mode == "admin" {
+				if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+					t.Fatalf("expected edition response, got %v", err)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal("actual CLI HTTP dispatch")
 			}
@@ -333,9 +358,9 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 				t.Fatal("unexpected actual CLI result")
 			}
 		}
-		client.HTTPClient.LoginToken = tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]]
+		connection.LoginToken = tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]]
 		denied, _ := cli.NewParser(`LIST MODELS;`).Parse(surface.mode == "admin")
-		if _, err := client.ExecuteCommand(denied); err == nil {
+		if _, err := execute(denied); err == nil {
 			t.Fatal("CLI bypassed actual mode boundary")
 		}
 	}

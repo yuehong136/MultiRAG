@@ -24,10 +24,13 @@ import (
 	"os"
 	"strings"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 )
 
 // TenantService tenant service
@@ -335,11 +338,10 @@ func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (
 		return tenant.ASRID, nil
 	case entity.ModelTypeImage2Text:
 		return tenant.Img2TxtID, nil
+	case entity.ModelTypeOCR:
+		return tenant.OCRID, nil
 	case entity.ModelTypeTTS:
-		if tenant.TTSID != nil {
-			return *tenant.TTSID, nil
-		}
-		return "", nil
+		return tenant.TTSID, nil
 	default:
 		return "", fmt.Errorf("unsupported default model type: %s", modelType)
 	}
@@ -399,6 +401,9 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 		appendModel(*ownedTenant.TTSID, "tts", "tts")
 	}
 
+	if ownedTenant.OCRID != nil {
+		appendModel(*ownedTenant.OCRID, "ocr", "ocr")
+	}
 	return result, nil
 }
 
@@ -412,36 +417,82 @@ func (s *TenantService) checkModelAvailable(tenantID, providerName, instanceName
 }
 
 // SetTenantDefaultModels validates and stores one default model selection.
-func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInstance, modelName, modelType string) error {
-	tenantInfos, err := s.tenantDAO.GetInfoByUserID(userID)
+func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInstance, modelName, modelType, modelID string) error {
+	typ, err := normalizeCustomModelType(modelType)
 	if err != nil {
 		return err
 	}
-	if len(tenantInfos) == 0 {
-		return fmt.Errorf("tenant not found")
+	columns := map[entity.ModelType]string{
+		entity.ModelTypeChat:        "llm_id",
+		entity.ModelTypeEmbedding:   "embd_id",
+		entity.ModelTypeRerank:      "rerank_id",
+		entity.ModelTypeSpeech2Text: "asr_id",
+		entity.ModelTypeImage2Text:  "img2txt_id",
+		entity.ModelTypeTTS:         "tts_id",
+		entity.ModelTypeOCR:         "ocr_id",
 	}
-
-	ownedTenant := tenantInfos[0]
-	if err = s.checkModelAvailable(ownedTenant.TenantID, modelProvider, modelInstance, modelName, modelType); err != nil {
-		return err
-	}
-
-	modelColumns := map[string]string{
-		"chat":       "llm_id",
-		"embedding":  "embd_id",
-		"rerank":     "rerank_id",
-		"asr":        "asr_id",
-		"image2text": "img2txt_id",
-		"tts":        "tts_id",
-	}
-	modelColumn, ok := modelColumns[modelType]
+	column, ok := columns[typ]
 	if !ok {
 		return fmt.Errorf("model type %s is invalid", modelType)
 	}
-
-	defaultModel := fmt.Sprintf("%s@%s@%s", modelName, modelInstance, modelProvider)
-	numericColumns := map[string]string{"chat": "tenant_llm_id", "embedding": "tenant_embd_id", "rerank": "tenant_rerank_id", "asr": "tenant_asr_id", "image2text": "tenant_img2txt_id", "tts": "tenant_tts_id"}
-	return s.tenantDAO.Update(ownedTenant.TenantID, map[string]interface{}{modelColumn: defaultModel, numericColumns[modelType]: nil})
+	if modelID != "" && !models.IsRegisteredModelID(modelID) {
+		return fmt.Errorf("invalid registered model ID")
+	}
+	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		lock := clause.Locking{Strength: "UPDATE"}
+		var owner entity.UserTenant
+		if err := tx.Clauses(lock).Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").Take(&owner).Error; err != nil {
+			return err
+		}
+		var tenant entity.Tenant
+		if err := tx.Clauses(lock).Where("id = ? AND status = ?", owner.TenantID, "1").Take(&tenant).Error; err != nil {
+			return err
+		}
+		if modelID != "" {
+			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID)
+			if err != nil {
+				return err
+			}
+			if modelProvider != "" && modelProvider != provider.ProviderName ||
+				modelInstance != "" && modelInstance != instance.InstanceName ||
+				modelName != "" && modelName != stored.ModelName {
+				return fmt.Errorf("model selection conflicts with model_id")
+			}
+			modelProvider, modelInstance, modelName = provider.ProviderName, instance.InstanceName, stored.ModelName
+			svc := s.tenantModels()
+			if svc.providerManager == nil {
+				return fmt.Errorf("provider catalog unavailable")
+			}
+			definition := svc.providerManager.FindProvider(modelProvider)
+			if definition == nil {
+				return fmt.Errorf("model provider unavailable")
+			}
+			model, err := svc.registeredModelDefinition(definition, &stored)
+			if err != nil {
+				return err
+			}
+			if _, _, _, err := svc.getModelConfigFromProviderInstance(tx.Statement.Context, definition, &instance, modelName, model, typ, nil); err != nil {
+				return err
+			}
+		} else if modelProvider != "" || modelInstance != "" || modelName != "" {
+			if err := s.checkModelAvailable(tenant.ID, modelProvider, modelInstance, modelName, modelType); err != nil {
+				return err
+			}
+		}
+		defaultModel := ""
+		if modelProvider != "" || modelInstance != "" || modelName != "" {
+			if modelProvider == "" || modelInstance == "" || modelName == "" ||
+				strings.Contains(modelProvider, "@") || strings.Contains(modelInstance, "@") || strings.Contains(modelName, "@") {
+				return fmt.Errorf("model provider, instance and name must form a valid selection")
+			}
+			defaultModel = fmt.Sprintf("%s@%s@%s", modelName, modelInstance, modelProvider)
+		}
+		updates := map[string]interface{}{column: defaultModel}
+		if typ != entity.ModelTypeOCR {
+			updates["tenant_"+column] = nil
+		}
+		return tx.Model(&tenant).Updates(updates).Error
+	})
 }
 
 // NewTenantServiceWithModels shares the authorized catalog and driver factory with

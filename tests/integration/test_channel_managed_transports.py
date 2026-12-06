@@ -9,7 +9,7 @@ import hmac
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -17,14 +17,24 @@ from typing import Any
 import pytest
 import requests
 import sqlalchemy as sa
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from redis import Redis
+from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from api.channel_capabilities import EffectiveReplyCapabilities
 from api.channel_control.secret_store import EncryptedSecret
+from api.channel_providers import provider_spec
+from api.channel_runtime.schemas import RuntimeBindingConfig
 from api.channel_runtime.tokens import derive_binding_workload_token
+from api.channels.binding_bridge import BindingBridge
 from api.channels.core.base import ChannelAction, ChannelActionResponse, IncomingMessage, MessageAdmission, MessageHandler, OutgoingMessage
+from api.channels.dingtalk import channel as dingtalk
+from api.channels.dingtalk.provider import WORKER_PROVIDER as DINGTALK
+from api.channels.execution_events import MessageCompletedEvent
 from api.channels.line.channel import LineChannel
 from api.channels.provider import ChannelWorkerError
 from api.channels.runtime_client import ChannelRuntimeClient
@@ -32,7 +42,7 @@ from api.channels.state_store import RedisChannelStateStore
 from api.channels.telegram.channel import TelegramChannel
 from api.channels.wecom.channel import WeComChannel
 from api.channels.worker import ChannelWorker
-from api.db.db_models import ChannelSecret, ChatChannel
+from api.db.db_models import ChannelBinding, ChannelSecret, ChatChannel
 from tests.support.channel_provider_http import channel_provider_http
 from tests.support.database import scratch_database
 
@@ -74,10 +84,11 @@ def runtime_headers(env: dict[str, Any], binding: str, generation: int) -> dict[
 def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dict[str, Any]) -> None:
     env = channel_http
     providers = request(env, "GET", "/chat-channels/providers")["data"]["items"]
-    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom"}
+    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
     for provider, credential in [
         ("discord", {"bot_id": "123", "bot_token": "discord-secret"}),
         ("telegram", {"bot_id": "123", "bot_token": "telegram-secret"}),
+        ("qqbot", {"app_id": "12345", "client_secret": "qq-secret"}),
         ("line", {"channel_id": "123", "channel_secret": "line-secret", "access_token": "line-access"}),
         ("wecom", {"corp_id": "corp-test", "agent_id": "1001", "corp_secret": "corp-secret", "callback_token": "callback-secret", "aes_key": "a" * 43}),
     ]:
@@ -100,6 +111,183 @@ def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dic
                 assert key not in row.config["credential"]
                 assert value not in json.dumps(read)
                 assert value not in secret.ciphertext
+
+
+def test_wecom_connection_switch_replaces_credentials_and_keeps_binding(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    webhook = {"corp_id": "corp-test", "agent_id": "1001", "corp_secret": "app-test", "callback_token": "token-test", "aes_key": "a" * 43}
+    created = create(env, "wecom", webhook, enabled=True)
+    route = f"/chat-channels/{created['id']}"
+    try:
+        binding = created["binding"]["id"]
+        original_generation = created["binding"]["generation"]
+
+        # A callback row written before the selector existed remains usable without migration.
+        with Session(env["engine"]) as legacy:
+            row = legacy.get(ChatChannel, created["id"])
+            assert row is not None
+            fields = dict(row.config["credential"])
+            del fields["connection_type"]
+            row.config = {**row.config, "credential": fields}
+            legacy.commit()
+        runtime_url = f"{env['base']}/api/v1/internal/channel-bindings/{binding}/runtime-config"
+        legacy_runtime = requests.get(runtime_url, headers=runtime_headers(env, binding, original_generation), timeout=10)
+        assert legacy_runtime.status_code == 200 and legacy_runtime.json()["credential"]["fields"] == webhook
+        assert request(env, "GET", route)["data"]["config"]["credential"] == fields
+
+        # An enabled callback cannot become an authenticated socket with the old secrets.
+        socket_config = {"connection_type": "websocket", "bot_id": "bot-test"}
+        bad = request(env, "PATCH", route, body={"config": {"credential": socket_config}})
+        assert bad["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+        assert request(env, "GET", route)["data"]["binding"]["generation"] == original_generation
+        credential = {**socket_config, "secret": "socket-test"}
+        patched = request(env, "PATCH", route, body={"config": {"credential": credential}})
+        assert patched["retcode"] == 0
+        read = request(env, "GET", route)["data"]
+        assert read["config"]["credential"] == socket_config
+        assert read["binding"]["id"] == binding and read["binding"]["generation"] > original_generation
+        assert read["binding"]["enabled"] and "socket-test" not in json.dumps(read)
+        with Session(env["engine"]) as independent:
+            row = independent.get(ChatChannel, created["id"])
+            secret = independent.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == created["id"]))
+            assert row is not None and row.config["credential"] == socket_config
+            assert secret is not None and secret.version == 2
+            encrypted = EncryptedSecret(ciphertext=secret.ciphertext, key_id=secret.key_id, version=secret.version)
+            assert asyncio.run(env["cipher"].decrypt(tenant_id=row.tenant_id, channel_id=row.id, encrypted=encrypted)) == {"secret": "socket-test"}
+
+        private = requests.get(runtime_url, headers=runtime_headers(env, binding, read["binding"]["generation"]), timeout=10)
+        assert private.status_code == 200 and private.json()["credential"]["fields"] == credential
+        stale = requests.get(runtime_url, headers=runtime_headers(env, binding, original_generation), timeout=10)
+        assert stale.status_code == 409 and "socket-test" not in stale.text
+
+        callback = f"{env['base']}/api/v1/chat-channels/callbacks/wecom/{binding}"
+        assert requests.get(callback, timeout=10).status_code == 404
+        assert requests.post(callback, data=b"", timeout=10).status_code == 404
+        other = create(env, "wecom", credential)
+        duplicate = request(env, "PATCH", f"/chat-channels/{other['id']}", body={"binding": {"target_type": "multirag.dialog", "target_id": env["dialogs"]["owner"], "enabled": True}})
+        assert duplicate["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+
+        assert request(env, "POST", route + "/disable")["retcode"] == 0
+        draft = request(env, "PATCH", route, body={"config": {"credential": {"connection_type": "webhook"}}})["data"]
+        assert draft["config"]["credential"] == {"connection_type": "webhook"} and not draft["secret"]["configured"]
+        with Session(env["engine"]) as independent:
+            assert independent.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == created["id"])) is None
+    finally:
+        request(env, "DELETE", route)
+
+
+def test_channel_status_writes_and_active_runtime_are_scoped(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    base = "/chat-channels"
+    payload = {
+        "name": "status-test",
+        "channel": "line",
+        "config": {"credential": {"channel_id": "status-test"}},
+        "binding": {"target_type": "multirag.dialog", "target_id": env["dialogs"]["owner"], "enabled": False},
+        "status": 0,
+    }
+    headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    rejected_create = requests.post(env["base"] + "/api/v1" + base, headers=headers, json={**payload, "status": 1}, timeout=10)
+    assert rejected_create.status_code == 422
+    created = request(env, "POST", base, body=payload)["data"]
+    channel, binding = created["id"], created["binding"]["id"]
+    route = f"{base}/{channel}"
+    schema = requests.get(env["base"] + "/openapi.json", timeout=10).json()["components"]["schemas"]
+    assert "status" not in schema["ChannelUpdateRequest"]["properties"]
+
+    def stored() -> tuple[int, bool, int]:
+        with Session(env["engine"]) as db:
+            row = db.get(ChatChannel, channel)
+            target = db.get(ChannelBinding, binding)
+            assert row is not None and target is not None and type(row.status) is int
+            assert row.generation == target.generation
+            return row.status, target.enabled, row.generation
+
+    def active_ids() -> set[str]:
+        from api.channel_control.repository import SqlAlchemyChannelRepository
+
+        async def list_active() -> set[str]:
+            from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+            engine = create_async_engine(env["engine"].url)
+            try:
+                async with async_sessionmaker(engine)() as db:
+                    rows = await SqlAlchemyChannelRepository(db).list_runtime_bindings()
+                    return {row.id for row, _, _ in rows}
+            finally:
+                await engine.dispose()
+
+        return asyncio.run(list_active())
+
+    assert type(created["status"]) is int and stored() == (0, False, 1)
+    assert channel not in active_ids()
+    assert request(env, "POST", route + "/enable")["data"]["error_code"] == "INVALID_CHANNEL_CONFIGURATION"
+    assert stored() == (0, False, 1)
+
+    rejected_patch = requests.patch(env["base"] + "/api/v1" + route, headers=headers, json={"status": 1, "name": "must not persist"}, timeout=10)
+    assert rejected_patch.status_code == 422 and stored() == (0, False, 1)
+    assert request(env, "GET", route)["data"]["name"] == payload["name"]
+    assert channel not in {item["id"] for item in request(env, "GET", base, actor="other")["data"]["items"]}
+    for method, action in [("POST", "/enable"), ("POST", "/disable"), ("DELETE", "")]:
+        assert request(env, method, route + action, actor="other")["retcode"] != 0
+    assert stored() == (0, False, 1)
+
+    updated = request(env, "PATCH", route, body={"name": "ready", "config": {"credential": {"channel_secret": "fake-secret", "access_token": "fake-access"}}})["data"]
+    assert updated["name"] == "ready" and updated["status"] == 0
+    before_enable = stored()[2]
+    assert request(env, "POST", route + "/enable")["data"]["status"] == 1
+    assert stored() == (1, True, before_enable + 1) and channel in active_ids()
+    assert request(env, "GET", route)["data"]["status"] == 1
+    assert request(env, "POST", route + "/disable")["data"]["status"] == 0
+    assert stored() == (0, False, before_enable + 2) and channel not in active_ids()
+    assert request(env, "DELETE", route)["data"] is True
+    with Session(env["engine"]) as db:
+        assert db.get(ChatChannel, channel) is None and db.get(ChannelBinding, binding) is None
+        assert db.scalar(select(ChannelSecret.id).where(ChannelSecret.channel_id == channel)) is None
+
+
+def test_qqbot_disable_revokes_only_its_binding_runtime(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    credential = {"app_id": "12345", "client_secret": "qq-secret"}
+    qqbot = create(env, "qqbot", credential, enabled=True)
+    other = create(env, "discord", {"bot_id": "123", "bot_token": "discord-secret"}, enabled=True)
+    qq_binding, other_binding = qqbot["binding"], other["binding"]
+
+    def desired() -> dict[str, str]:
+        response = requests.get(
+            env["base"] + "/api/v1/internal/channel-runtimes/desired",
+            headers={"Authorization": "Bearer " + env["master_token"]},
+            timeout=10,
+        )
+        assert response.status_code == 200
+        return {item["binding_id"]: item["provider"] for item in response.json()["items"]}
+
+    endpoint = f"{env['base']}/api/v1/internal/channel-bindings/{qq_binding['id']}/runtime-config"
+    headers = runtime_headers(env, qq_binding["id"], qq_binding["generation"])
+
+    def load_runtime(headers: dict[str, str]) -> requests.Response:
+        return requests.get(endpoint, headers=headers, timeout=10)
+
+    assert desired() == {qq_binding["id"]: "qqbot", other_binding["id"]: "discord"}
+    assert load_runtime(runtime_headers(env, other_binding["id"], other_binding["generation"])).status_code == 401
+    loaded = load_runtime(headers)
+    assert loaded.status_code == 200
+    assert loaded.json()["credential"]["fields"] == credential
+
+    route = f"/chat-channels/{qqbot['id']}"
+    assert request(env, "POST", route + "/disable", actor="other")["retcode"] != 0
+    forbidden_binding = {"target_type": "multirag.dialog", "target_id": env["dialogs"]["other"], "enabled": True}
+    assert request(env, "PATCH", route, body={"binding": forbidden_binding})["retcode"] != 0
+    assert desired() == {qq_binding["id"]: "qqbot", other_binding["id"]: "discord"}
+
+    disabled = request(env, "POST", route + "/disable")["data"]
+    assert disabled["binding"]["generation"] == qq_binding["generation"] + 1
+    assert desired() == {other_binding["id"]: "discord"}
+    assert load_runtime(headers).status_code == 409
+    enabled = request(env, "POST", route + "/enable")["data"]
+    assert load_runtime(headers).status_code == 409
+    latest = load_runtime(runtime_headers(env, qq_binding["id"], enabled["binding"]["generation"]))
+    assert latest.status_code == 200 and latest.json()["credential"]["fields"] == credential
 
 
 def test_line_callback_auth_scope_generation_and_bounded_queue(channel_http: dict[str, Any]) -> None:
@@ -141,7 +329,7 @@ def test_line_callback_auth_scope_generation_and_bounded_queue(channel_http: dic
         assert requests.get(endpoint, headers=runtime_headers(env, binding, next_generation), timeout=10).json() == {"items": []}
         assert requests.post(public, data=body, headers={"x-line-signature": signature}, timeout=10).status_code == 200
         assert redis.llen(next_key) == 1
-        disabled = request(env, "PATCH", f"/chat-channels/{created['id']}", body={"status": 0})
+        disabled = request(env, "POST", f"/chat-channels/{created['id']}/disable")
         assert disabled["retcode"] == 0
         assert requests.post(public, data=body, headers={"x-line-signature": signature}, timeout=10).status_code == 404
 
@@ -422,3 +610,178 @@ def test_live_inbox_private_client_and_real_worker_pressure(channel_http: dict[s
                 env["journal"].event("worker-lease-cleanup-readback", key=leader_key, absent=True)
 
     asyncio.run(exercise())
+
+
+async def test_dingtalk_stream_admission_delivery_and_reconnect(channel_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = channel_http
+    credential = {"client_id": "ding-integration", "client_secret": "synthetic-stream-secret"}
+    created = request(
+        env,
+        "POST",
+        "/chat-channels",
+        body={
+            "name": "DingTalk Stream",
+            "channel": "dingtalk",
+            "config": {"credential": credential, "robot_code": "robot"},
+            "binding": {"target_type": "multirag.dialog", "target_id": env["dialogs"]["owner"], "enabled": True, "policy": {"private_chat_only": False}},
+        },
+    )
+    assert created["retcode"] == 0
+    binding = created["data"]["binding"]
+    runtime_response = requests.get(
+        env["base"] + "/api/v1/internal/channel-bindings/" + binding["id"] + "/runtime-config",
+        headers=runtime_headers(env, binding["id"], binding["generation"]),
+        timeout=5,
+    )
+    runtime_response.raise_for_status()
+    config = RuntimeBindingConfig.model_validate(runtime_response.json())
+    plan = DINGTALK.build_managed(credential=config.credential, public_config=config.public_config)
+    channel = plan.channel
+    assert isinstance(channel, dingtalk.DingTalkChannel)
+    assert config.private_chat_only is False and provider_spec("dingtalk").capabilities.group_chat
+
+    peers: asyncio.Queue[web.WebSocketResponse] = asyncio.Queue()
+    acks: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    handshakes: list[str] = []
+    replies: list[tuple[str, str]] = []
+    execution_ids: list[str] = []
+    release = asyncio.Event()
+    executing = asyncio.Event()
+
+    class Target:
+        async def preflight(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+        async def reset(self, *, conversation_key: str) -> None:
+            raise AssertionError("This callback must not reset the conversation")
+
+        async def stream(self, *, event_id: str, question: str, **kwargs: Any) -> AsyncIterator[MessageCompletedEvent]:
+            execution_ids.append(event_id)
+            if event_id == "inflight":
+                executing.set()
+                await release.wait()
+            yield MessageCompletedEvent(session_id="controlled-session", content="answer " + question)
+
+    async def open_connection(req: web.Request) -> web.Response:
+        assert await req.json() == {"clientId": credential["client_id"], "clientSecret": credential["client_secret"], "subscriptions": [{"type": "CALLBACK", "topic": "/v1.0/im/bot/messages/get"}]}
+        return web.json_response({"endpoint": str(server.make_url("/socket?route=bot").with_scheme("ws")), "ticket": "ticket-" + str(len(handshakes))})
+
+    async def socket_handler(req: web.Request) -> web.StreamResponse:
+        assert req.query.get("route") == "bot"
+        if not handshakes:
+            assert req.query.get("ticket") == "ticket-0"
+            handshakes.append("query-rejected")
+            return web.Response(status=403)
+        ticket = req.headers.get("ticket") or req.query.get("ticket")
+        handshakes.append(ticket or "missing")
+        ws = web.WebSocketResponse()
+        await ws.prepare(req)
+        peers.put_nowait(ws)
+        async for frame in ws:
+            acks.put_nowait(json.loads(frame.data))
+        return ws
+
+    async def reply(req: web.Request) -> web.Response:
+        payload = await req.json()
+        assert payload["msgtype"] == "markdown"
+        replies.append((req.match_info["chat"], payload["markdown"]["text"]))
+        return web.json_response({"errcode": 123 if req.match_info["chat"] == "refused" else 0})
+
+    app = web.Application()
+    app.router.add_post("/v1.0/gateway/connections/open", open_connection)
+    app.router.add_get("/socket", socket_handler)
+    app.router.add_post("/reply/{chat}", reply)
+    async with TestServer(app) as server, AsyncRedis(**env["redis"], decode_responses=True) as observer:
+        monkeypatch.setattr(dingtalk, "_API_BASE", str(server.make_url("")).rstrip("/"))
+        redis = AsyncRedis(**env["redis"], decode_responses=True)
+        state = RedisChannelStateStore(redis, scope=("binding", config.binding_id))
+        leader = state._leader_key("dingtalk")
+        owned = [state._message_key(key) for key in ("inflight", "callback:retry", "refused")]
+        env["journal"].event("reserve-dingtalk-redis", leader=leader, messages=owned, gateway_port=server.port)
+        target = Target()
+        bridge = BindingBridge(
+            channel=channel,
+            executor=target,
+            state_store=state,
+            binding_id=config.binding_id,
+            allowed_sender_ids=plan.allowed_sender_ids,
+            max_question_chars=500,
+            max_answer_chars=500,
+            capabilities=EffectiveReplyCapabilities(),
+            private_chat_only=config.private_chat_only or not provider_spec("dingtalk").capabilities.group_chat,
+            provider_name="dingtalk",
+        )
+        worker = ChannelWorker(provider_name="dingtalk", channel=channel, bridge=bridge, agent_client=target, state_store=state, redis=redis, queue_size=1, worker_concurrency=1)
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker.run(stop))
+
+        async def send(peer: web.WebSocketResponse, callback: str, message: str, chat: str, content: str) -> None:
+            body = {
+                "msgId": message,
+                "conversationId": chat,
+                "conversationType": "2" if chat == "group" else "1",
+                "senderId": "person",
+                "text": {"content": content},
+                "sessionWebhook": str(server.make_url("/reply/" + chat)),
+            }
+            await peer.send_bytes(json.dumps({"specVersion": "1.0", "type": "CALLBACK", "headers": {"messageId": callback, "topic": "/v1.0/im/bot/messages/get"}, "data": json.dumps(body)}).encode())
+
+        async def ack(expected: str, data: dict[str, Any] | None = None) -> None:
+            frame = await asyncio.wait_for(acks.get(), 5)
+            assert frame["code"] == 200 and frame["message"] == "OK"
+            assert frame["headers"] == {"contentType": "application/json", "messageId": expected}
+            assert json.loads(frame["data"]) == (data if data is not None else {"response": None})
+
+        try:
+            peer = await asyncio.wait_for(peers.get(), 5)
+            await send(peer, "delivery-a", "inflight", "group", "first")
+            await ack("delivery-a")
+            await asyncio.wait_for(executing.wait(), 5)
+            assert await observer.get(owned[0]) == "processing"
+            await send(peer, "delivery-b", "inflight", "group", "first")
+            await ack("delivery-b")
+            # The first execution is held and its duplicate occupies the only queue slot.
+            await send(peer, "retry", "", "private", "second")
+            await send(peer, "barrier", "", "private", " ")
+            await ack("barrier")
+            assert await observer.get(owned[1]) is None and execution_ids == ["inflight"]
+            release.set()
+            await asyncio.wait_for(worker._queue.join(), 5)
+            assert await observer.get(owned[0]) == "replied"
+            await send(peer, "retry", "", "private", "second")
+            await ack("retry")
+            await asyncio.wait_for(worker._queue.join(), 5)
+            assert await observer.get(owned[1]) == "replied"
+            assert channel.is_connected
+            await peer.send_json({"type": "SYSTEM", "headers": {"topic": "ping", "messageId": "health"}, "data": json.dumps({"opaque": "probe"})})
+            await ack("health", {"opaque": "probe"})
+            await peer.send_json({"type": "SYSTEM", "headers": {"topic": "disconnect"}, "data": json.dumps({"reason": "refresh"})})
+            peer = await asyncio.wait_for(peers.get(), 8)
+            assert handshakes == ["query-rejected", "ticket-0", "ticket-2"]
+            assert channel._session_webhooks == {}
+            await send(peer, "delivery-c", "inflight", "group", "first")
+            await ack("delivery-c")
+            await asyncio.wait_for(worker._queue.join(), 5)
+            await send(peer, "reject", "refused", "refused", "third")
+            await ack("reject")
+            await asyncio.wait_for(worker._queue.join(), 5)
+            assert await observer.get(owned[2]) == "executed"
+            await send(peer, "reject-again", "refused", "refused", "third")
+            await ack("reject-again")
+            await asyncio.wait_for(worker._queue.join(), 5)
+            assert execution_ids == ["inflight", "callback:retry", "refused"]
+            assert replies == [("group", "answer first"), ("private", "answer second"), ("refused", "answer third")]
+            env["journal"].event("dingtalk-readback", states=await observer.mget(owned), executions=execution_ids, deliveries=replies, handshake=handshakes, retry_unacked=True)
+        finally:
+            stop.set()
+            release.set()
+            await asyncio.wait_for(task, 10)
+            assert not channel.is_connected and not channel.is_running and not channel._session_webhooks
+            assert channel._session is None and channel._ws is None
+            assert await observer.get(leader) is None
+            await observer.delete(*owned)
+            assert not await observer.exists(*owned)
+            env["journal"].event("dingtalk-cleanup", leader_absent=True, messages_absent=True, transport_closed=True)

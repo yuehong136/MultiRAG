@@ -18,15 +18,13 @@ package admin
 
 import (
 	"github.com/gin-gonic/gin"
-
-	"multirag/internal/handler"
-	"multirag/internal/service"
+	"multirag/internal/common"
+	"net/url"
 )
 
 // Router admin router
 type Router struct {
-	handler      *Handler
-	modelHandler *handler.ModelHandler
+	handler *Handler
 }
 
 // NewRouter create admin router
@@ -36,13 +34,10 @@ func NewRouter(handler *Handler) *Router {
 	}
 }
 
-// SetModelHandler binds the static catalog shared by the server and consumers.
-func (r *Router) SetModelHandler(models *handler.ModelHandler) {
-	r.modelHandler = models
-}
-
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
+	engine.UseRawPath = true
+	engine.UnescapePathValues = false
 	// Health check
 	engine.GET("/health", r.handler.Health)
 
@@ -58,6 +53,25 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// Protected routes
 		protected := admin.Group("")
 		protected.Use(r.handler.AuthMiddleware())
+		protected.Use(func(c *gin.Context) {
+			for i, param := range c.Params {
+				value := param.Value
+				var err error
+				if c.Request.URL.RawPath != "" {
+					value, err = url.PathUnescape(value)
+				}
+				if err == nil && param.Key == "username" {
+					value, err = common.DecodeEmail(value)
+				}
+				if err != nil || value == "" {
+					errorResponse(c, "invalid path parameter", 400)
+					c.Abort()
+					return
+				}
+				c.Params[i].Value = value
+			}
+			c.Next()
+		})
 		{
 			// Logout requires the auth middleware to populate the user context.
 			protected.POST("/logout", r.handler.Logout)
@@ -76,47 +90,93 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.PUT("/users/:username/activate", r.handler.UpdateUserActivateStatus)
 			protected.PUT("/users/:username/admin", r.handler.GrantAdmin)
 			protected.DELETE("/users/:username/admin", r.handler.RevokeAdmin)
-			protected.GET("/users/:username/datasets", r.handler.GetUserDatasets)
-			protected.GET("/users/:username/agents", r.handler.GetUserAgents)
 
-			// API Tokens (/keys is an alias of /tokens, aligned with ragflow naming)
-			protected.GET("/users/:username/keys", r.handler.ListUserAPITokens)
+			protected.GET("/users/:username/datasets", r.handler.ListUserDatasets)
+			protected.GET("/users/:username/agents", r.handler.ListUserAgents)
+			protected.GET("/users/:username/chats", r.handler.ListUserChats)
+			protected.GET("/users/:username/searches", r.handler.ListUserSearches)
+			protected.GET("/users/:username/models", r.handler.ListUserModels)
+			protected.GET("/users/:username/files", r.handler.ListUserFiles)
+			protected.GET("/users/:username/providers", r.handler.ListUserProviders)
+			protected.GET("/users/:username/providers/:provider_name/instances", r.handler.ListUserProviderInstances)
+			protected.GET("/users/:username/providers/:provider_name/instances/:instance_name/models", r.handler.ListUserProviderInstanceModels)
+			protected.GET("/users/:username/default-models", r.handler.ListUserDefaultModels)
+			// For enterprise edition
+			protected.GET("/users/:username/activity", r.handler.ShowUserActivity)
+			protected.GET("/users/:username/dataset", r.handler.ShowUserDatasetSummary)
+			protected.GET("/users/:username/summary", r.handler.ShowUserSummary)
+			protected.GET("/users/:username/storage", r.handler.ShowUserStorage)
+			protected.GET("/users/:username/quota", r.handler.ShowUserQuota)
+			protected.GET("/users/:username/index", r.handler.ShowUserIndex)
+			protected.PUT("/users/:username/role", r.handler.UpdateUserRole)
+			protected.GET("/users/:username/permission", r.handler.ShowUserPermission)
+			protected.GET("/users/summary", r.handler.ShowUsersSummary)
+			protected.GET("/users/activity", r.handler.ShowUsersActivity)
+			protected.GET("/users/reports", r.handler.ListUsersReports)
+			protected.GET("/users/storage", r.handler.ListUsersStorage)
+			protected.GET("/users/documents", r.handler.ListUsersDocuments)
+			protected.GET("/users/index", r.handler.ListUsersIndex)
+			protected.GET("/users/quota", r.handler.ListUsersQuota)
+			protected.GET("/users/quota/summary", r.handler.ShowUsersQuotaSummary)
+			protected.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
+			protected.PUT("/ingestion/tasks", r.handler.StopIngestionTasks)
+			protected.DELETE("/ingestion/tasks", r.handler.RemoveIngestionTasks)
+			protected.GET("/ingestion/tasks/summary", r.handler.ShowIngestionTasksSummary)
+			protected.GET("/data/summary", r.handler.ShowDataSummary)
+			protected.GET("/data/orphan", r.handler.ShowDataOrphan)
+			protected.GET("/data/storage", r.handler.ShowDataStorage)
+			protected.GET("/data/index", r.handler.ShowDataIndex)
+			protected.DELETE("/data/orphan", r.handler.PurgeOrphanData)
+			protected.DELETE("/users/:username/data", r.handler.PurgeUserData)
+			protected.DELETE("/users/data", r.handler.PurgeUsersData)
+
+			// Enterprise keys and open-source tenant tokens have separate routes.
+			protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
 			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIToken)
+			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
 			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
-			protected.DELETE("/users/:username/keys/:token", r.handler.DeleteUserAPIToken)
+			protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
 
 			// Role management
 			protected.GET("/roles", r.handler.ListRoles)
 			protected.POST("/roles", r.handler.CreateRole)
-			protected.GET("/roles/:role_name", r.handler.GetRole)
+			protected.GET("/roles/:role_name", r.handler.ShowRole)
 			protected.PUT("/roles/:role_name", r.handler.UpdateRole)
-			protected.DELETE("/roles/:role_name", r.handler.DeleteRole)
-			protected.GET("/roles/:role_name/permission", r.handler.GetRolePermission)
+			protected.DELETE("/roles/:role_name", r.handler.DropRole)
+			protected.GET("/roles/:role_name/permission", r.handler.ShowRolePermission)
 			protected.POST("/roles/:role_name/permission", r.handler.GrantRolePermission)
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
-			// User roles and permissions
-			protected.PUT("/users/:username/role", r.handler.UpdateUserRole)
-			protected.GET("/users/:username/permission", r.handler.GetUserPermission)
-
+			protected.GET("/roles/resource", r.handler.ListResources)
+			protected.GET("/system/fingerprint", r.handler.GetSystemFingerprint)
+			protected.POST("/system/license", r.handler.SetSystemLicense)
+			protected.GET("/system/license", r.handler.ShowSystemLicense)
+			protected.PUT("/system/license/config", r.handler.UpdateSystemLicenseConfig)
+			queue := protected.Group("/queue")
+			queue.GET("/", r.handler.ShowMessageQueue)
+			queue.GET("/messages", r.handler.ListMessagesFromQueue)
+			queue.PUT("/messages", r.handler.PullMessageFromQueue)
+			queue.POST("/messages", r.handler.PublishMessageToQueue)
+			protected.GET("/ingestors", r.handler.ListIngestors)
+			protected.DELETE("/ingestors", r.handler.ShutdownIngestor)
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
 			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
 			protected.GET("/services/:service_id", r.handler.GetService)
 			protected.DELETE("/services/:service_id", r.handler.ShutdownService)
 			protected.PUT("/services/:service_id", r.handler.RestartService)
+			protected.POST("/services/:service_id", r.handler.StartService)
 
 			// Variables/Settings
-			protected.GET("/variables", r.handler.GetVariables)
+			protected.GET("/variables", r.handler.ListVariables)
 			protected.PUT("/variables", r.handler.SetVariable)
 
 			// Configs
-			protected.GET("/configs", r.handler.GetConfigs)
+			protected.GET("/configs", r.handler.ListConfigs)
 
 			// Environments
-			protected.GET("/environments", r.handler.GetEnvironments)
+			protected.GET("/environments", r.handler.ListEnvironments)
 
 			// Version
 			protected.GET("/version", r.handler.GetVersion)
@@ -137,13 +197,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Log level
 			protected.GET("/log_level", r.handler.GetLogLevel)
 			protected.PUT("/log_level", r.handler.SetLogLevel)
-
-			modelHandler := r.modelHandler
-			if modelHandler == nil {
-				modelHandler = handler.NewModelHandler(service.NewModelProviderService())
-			}
-			protected.GET("/all-models", modelHandler.ListAllModels)
-			protected.GET("/all-models/detail", modelHandler.ShowModel)
+			protected.GET("/all-models", r.handler.ListModelsOrShowModel)
 
 			// provider pool route group
 			provider := protected.Group("/providers")

@@ -28,7 +28,7 @@ def test_cli_sets_and_resets_one_registered_model_default(cli_module: Any) -> No
 
     assert calls == [
         ("PATCH", "models/default", {"use_api_base": True, "auth_kind": "web", "json_body": {"model_type": "chat", "model_id": model_id}}),
-        ("PATCH", "models/default", {"use_api_base": True, "auth_kind": "web", "json_body": {"model_type": "image2text", "model_id": ""}}),
+        ("PATCH", "models/default", {"use_api_base": True, "auth_kind": "web", "json_body": {"model_type": "image2text"}}),
     ]
 
 
@@ -59,7 +59,8 @@ def test_cli_lists_registered_ids_and_manages_provider(cli_module: Any) -> None:
     client.drop_model_provider({"provider_name": "OpenAI"})
 
     assert calls == [
-        ("POST", "providers/OpenAI/instances", {"use_api_base": True, "auth_kind": "web", "json_body": {"api_key": "fixture-key", "instance_name": "default"}}),
+        ("PUT", "providers", {"use_api_base": True, "auth_kind": "web", "json_body": {"provider_name": "OpenAI"}}),
+        ("POST", "providers/OpenAI/instances", {"use_api_base": True, "auth_kind": "web", "json_body": {"api_key": "fixture-key", "instance_name": "default", "region": "default", "base_url": ""}}),
         ("GET", "models", {"use_api_base": True, "auth_kind": "web", "params": {"page": 1, "page_size": 100}}),
         ("GET", "models", {"use_api_base": True, "auth_kind": "web", "params": {"page": 2, "page_size": 100}}),
         ("GET", "models/default", {"use_api_base": True, "auth_kind": "web"}),
@@ -68,3 +69,22 @@ def test_cli_lists_registered_ids_and_manages_provider(cli_module: Any) -> None:
     assert [row["model_id"] for row in printed[0]] == [model["id"] for model in models]
     assert [row["model_types"] for row in printed[0]] == ["chat", "embedding"]
     assert printed[1] == defaults
+
+
+@pytest.mark.parametrize("reference", ["", "bare", "name@@provider", "@provider", "name@instance@provider@extra", "name@ provider"])
+def test_invalid_qualified_selection_is_never_written(cli_module: Any, reference: str) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Invalid model selection reached the mutation endpoint")
+
+    client = cli_module.MultiRAGClient(SimpleNamespace(request=unexpected), "user")
+    client.set_default_model({"model_type": "llm_id", "model_id": reference})
+
+
+def test_cli_lists_go_catalog_without_synthesizing_ids(cli_module: Any) -> None:
+    data = [{"model_name": "example", "instance_name": "default", "provider_name": "OpenAI", "model_types": ["chat"]}]
+    response = SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": data})
+    client = cli_module.MultiRAGClient(SimpleNamespace(request=lambda *args, **kwargs: response), "user")
+    tables: list[Any] = []
+    client._print_table_simple = tables.append
+    client.list_user_model_providers({})
+    assert tables == [data]

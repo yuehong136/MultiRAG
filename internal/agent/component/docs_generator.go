@@ -31,10 +31,8 @@
 package component
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"html"
 	"strings"
 	"time"
 
@@ -268,19 +266,31 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		}
 		mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	case "txt":
-		renderedStr := renderTXT(param.Content, param.HeaderText, param.FooterText, param.AddTimestamp)
-		payload = []byte(renderedStr)
+		payload = iow.WriteTXT(param.Content, iow.TXTOptions{
+			HeaderText:   param.HeaderText,
+			FooterText:   param.FooterText,
+			AddTimestamp: param.AddTimestamp,
+		})
 		mime = "text/plain; charset=utf-8"
 	case "markdown", "md":
 		// Markdown "writer" returns the original content (with optional
 		// front-matter). Round-tripping Markdown → Markdown is a no-op
 		// apart from header/footer/watermark rendering as comments.
-		renderedStr := renderMarkdown(param.Content, param.HeaderText, param.FooterText, param.AddTimestamp)
-		payload = []byte(renderedStr)
+		payload = iow.WriteMarkdown(param.Content, iow.MarkdownOptions{
+			HeaderText:   param.HeaderText,
+			FooterText:   param.FooterText,
+			AddTimestamp: param.AddTimestamp,
+		})
 		mime = "text/markdown; charset=utf-8"
 	case "html":
-		renderedStr := renderHTML(param.Content, param.HeaderText, param.FooterText, param.WatermarkText, param.AddTimestamp, param.FontSize, defaultHTMLFontFamily)
-		payload = []byte(renderedStr)
+		payload = iow.WriteHTML(param.Content, iow.HTMLOptions{
+			HeaderText:    param.HeaderText,
+			FooterText:    param.FooterText,
+			WatermarkText: param.WatermarkText,
+			AddTimestamp:  param.AddTimestamp,
+			FontSize:      param.FontSize,
+			FontFamily:    defaultHTMLFontFamily,
+		})
 		mime = "text/html; charset=utf-8"
 	}
 
@@ -388,93 +398,14 @@ func sanitizeFilename(raw, ext string) string {
 
 // renderTXT is the trivial plain-text path: header / footer / timestamp
 // are wrapped as plain text lines around the body.
-func renderTXT(content, header, footer string, addTimestamp bool) string {
-	var b bytes.Buffer
-	if header != "" {
-		b.WriteString(header)
-		b.WriteString("\n")
-	}
-	if addTimestamp {
-		b.WriteString(fmt.Sprintf("Generated: %s\n", time.Now().UTC().Format(time.RFC3339)))
-	}
-	b.WriteString("\n")
-	b.WriteString(content)
-	if footer != "" {
-		b.WriteString("\n")
-		b.WriteString(footer)
-	}
-	return b.String()
-}
 
 // renderMarkdown emits a Markdown doc with header/footer as HTML
 // comments and a YAML-ish front-matter timestamp.
-func renderMarkdown(content, header, footer string, addTimestamp bool) string {
-	var b bytes.Buffer
-	if addTimestamp {
-		b.WriteString("<!-- generated: ")
-		b.WriteString(time.Now().UTC().Format(time.RFC3339))
-		b.WriteString(" -->\n\n")
-	}
-	if header != "" {
-		b.WriteString("<!-- header: ")
-		b.WriteString(html.EscapeString(header))
-		b.WriteString(" -->\n\n")
-	}
-	b.WriteString(content)
-	if footer != "" {
-		b.WriteString("\n\n<!-- footer: ")
-		b.WriteString(html.EscapeString(footer))
-		b.WriteString(" -->\n")
-	}
-	return b.String()
-}
 
 // renderHTML is a minimal HTML5 wrapper around the body. The header
 // and footer are placed in <header> and <footer> elements; the
 // watermark, when set, becomes a CSS background-image placeholder (the
 // Phase 5 polish task can swap this for an SVG).
-func renderHTML(content, header, footer, watermark string, addTimestamp bool, fontSize int, fontFamily string) string {
-	var b bytes.Buffer
-	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
-	b.WriteString("<meta charset=\"utf-8\">\n")
-	b.WriteString("<title>")
-	if header != "" {
-		b.WriteString(html.EscapeString(header))
-	} else {
-		b.WriteString("Document")
-	}
-	b.WriteString("</title>\n")
-	b.WriteString("<style>\n")
-	fmt.Fprintf(&b, "body { font-family: %q; font-size: %dpt; line-height: 1.5; }\n", fontFamily, fontSize)
-	if watermark != "" {
-		b.WriteString("body { background-image: linear-gradient(transparent, transparent); }\n")
-		b.WriteString(".watermark { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-30deg); font-size: 96pt; color: rgba(0,0,0,0.06); pointer-events: none; z-index: -1; }\n")
-	}
-	b.WriteString("</style>\n</head>\n<body>\n")
-	if header != "" {
-		b.WriteString("<header>")
-		b.WriteString(html.EscapeString(header))
-		b.WriteString("</header>\n")
-	}
-	if watermark != "" {
-		b.WriteString("<div class=\"watermark\">")
-		b.WriteString(html.EscapeString(watermark))
-		b.WriteString("</div>\n")
-	}
-	b.WriteString("<main><pre>\n")
-	b.WriteString(html.EscapeString(content))
-	b.WriteString("\n</pre></main>\n")
-	if footer != "" {
-		b.WriteString("<footer>")
-		b.WriteString(html.EscapeString(footer))
-		b.WriteString("</footer>\n")
-	}
-	if addTimestamp {
-		fmt.Fprintf(&b, "<p><small>Generated: %s</small></p>\n", time.Now().UTC().Format(time.RFC3339))
-	}
-	b.WriteString("</body>\n</html>\n")
-	return b.String()
-}
 
 func init() {
 	Register(componentNameDocsGenerator, NewDocsGenerator)

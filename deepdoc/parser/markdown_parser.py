@@ -247,19 +247,37 @@ class MarkdownElementExtractor:
         return merged
 
     def _extract_delimited_elements(self, text: str, delimiters: str, include_meta: bool) -> list[str] | list[dict[str, Any]]:
-        sections = []
+        sections: list[tuple[str, int, int]] = []
         ranges = self._protected_ranges(text)
         protected_idx = 0
         last_end = 0
+        header_start = 0
 
         def append_section(start: int, end: int) -> None:
-            part = text[start:end]
-            if not part.strip():
+            nonlocal header_start
+            content = text[start:end].strip()
+            if not content:
                 return
-            if include_meta:
-                sections.append({"content": part.strip(), "start_line": text.count("\n", 0, start), "end_line": text.count("\n", 0, end)})
-            else:
-                sections.append(part.strip())
+            if re.fullmatch(r"#{1,6}[^\S\n]+\S[^\n]*", content):
+                sections.append((content, start, end))
+                return
+            if header_start < len(sections):
+                first, _, rest = content.partition("\n")
+                is_block = (
+                    _get_fence_marker(first)
+                    or first.startswith(("|", "<", ">"))
+                    or re.match(r"^\S+\s*\|", first)
+                    or re.fullmatch(r"!\[.*?\]\(.+\)", first)
+                    or re.match(r"^(?:[-*+]|\d+[.)]|#{1,6})\s+", first)
+                    or re.fullmatch(r"(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})", first)
+                    or (self._is_table_row(first) and self._is_table_separator_row(rest.partition("\n")[0]))
+                )
+                if not is_block:
+                    start = sections[header_start][1]
+                    content = "\n".join([*(entry[0] for entry in sections[header_start:]), content])
+                    del sections[header_start:]
+            sections.append((content, start, end))
+            header_start = len(sections)
 
         for match in re.finditer(delimiters, text):
             while protected_idx < len(ranges) and ranges[protected_idx][1] <= match.start():
@@ -269,7 +287,9 @@ class MarkdownElementExtractor:
             append_section(last_end, match.start())
             last_end = match.end()
         append_section(last_end, len(text))
-        return sections
+        if include_meta:
+            return [{"content": content, "start_line": text.count("\n", 0, start), "end_line": text.count("\n", 0, end)} for content, start, end in sections]
+        return [content for content, _, _ in sections]
 
     def extract_elements(self, delimiter: str | None = None, include_meta: bool = False) -> list[str] | list[dict[str, Any]]:
         """Extract individual elements (headers, code blocks, lists, etc.)"""

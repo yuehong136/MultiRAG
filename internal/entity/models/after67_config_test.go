@@ -375,7 +375,7 @@ func TestAfter67BodyReadCancellation(t *testing.T) {
 	d.httpClient.Transport = providerContractTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: after67CancelledBody{ctx: ctx, cancel: cancel}}, nil
 	})
-	if names, err := d.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx}); !errors.Is(err, context.Canceled) || names != nil {
+	if names, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx})); !errors.Is(err, context.Canceled) || names != nil {
 		t.Fatal(names, err)
 	}
 }

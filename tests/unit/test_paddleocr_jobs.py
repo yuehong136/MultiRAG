@@ -7,6 +7,7 @@ import pytest
 import requests
 
 import deepdoc.parser.paddleocr_parser as paddle_module
+from core.llm.ocr_model import PaddleOCROcrModel
 from deepdoc.parser.paddleocr_parser import SUPPORTED_PADDLEOCR_ALGORITHMS, AlgorithmType, PaddleOCRConfig, PaddleOCRParser
 
 
@@ -25,10 +26,10 @@ def _config(algorithm: AlgorithmType = "PaddleOCR-VL", timeout: int = 600) -> Pa
 @pytest.mark.parametrize("algorithm", SUPPORTED_PADDLEOCR_ALGORITHMS)
 def test_job_upload_poll_and_jsonl_preserve_algorithm_pages_and_credentials(algorithm: AlgorithmType, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
-    key = "ocrResults" if algorithm == "PP-OCRv5" else "layoutParsingResults"
+    key = "ocrResults" if algorithm in {"PP-OCRv5", "PP-OCRv6"} else "layoutParsingResults"
     pages = (
         [{"prunedResult": {"rec_texts": ["First"]}}, {"prunedResult": {"rec_texts": ["Second"]}}]
-        if algorithm == "PP-OCRv5"
+        if algorithm in {"PP-OCRv5", "PP-OCRv6"}
         else [{"prunedResult": {"parsing_res_list": []}}, {"prunedResult": {"parsing_res_list": []}}]
     )
     result = _response(None)
@@ -51,6 +52,8 @@ def test_job_upload_poll_and_jsonl_preserve_algorithm_pages_and_credentials(algo
 
     monkeypatch.setattr(paddle_module.requests, "post", post)
     monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.requests.Session, "get", lambda _session, url, **kwargs: get(url, **kwargs))
+    monkeypatch.setattr(paddle_module, "assert_url_is_safe", lambda _url, **_kwargs: ("storage.example", "1.1.1.1"))
     monkeypatch.setattr(paddle_module.time, "sleep", lambda _seconds: None)
     result_data = PaddleOCRParser()._send_request(b"actual-pdf", _config(algorithm), None)
     assert result_data == {key: pages}
@@ -59,7 +62,7 @@ def test_job_upload_poll_and_jsonl_preserve_algorithm_pages_and_credentials(algo
     payload = json.loads(calls[0]["data"]["optionalPayload"])
     assert "file" not in payload and "fileType" not in payload
     assert payload["useDocOrientationClassify"] is False
-    assert ("formatBlockContent" in payload) is (algorithm != "PP-OCRv5")
+    assert ("formatBlockContent" in payload) is (algorithm not in {"PP-OCRv5", "PP-OCRv6"})
     assert calls[0]["headers"]["Authorization"] == "Bearer test-token"
     assert calls[1]["url"] == "https://gateway.example/paddle/api/v2/ocr/jobs/job%2Fone?route=ocr"
     assert calls[1]["headers"] == calls[0]["headers"]
@@ -86,7 +89,10 @@ def test_job_http_error_retains_business_code_without_provider_body() -> None:
     assert "private-provider-body" not in str(caught.value)
 
 
-@pytest.mark.parametrize("body", [{"state": "failed"}, {"state": "unknown"}, {"state": []}, {}, {"state": "done"}, {"state": "done", "resultUrl": {"jsonUrl": "file:///private"}}])
+@pytest.mark.parametrize(
+    "body",
+    [{"state": "failed"}, {"state": "expired"}, {"state": "canceled"}, {"state": "unknown"}, {"state": []}, {}, {"state": "done"}, {"state": "done", "resultUrl": {"jsonUrl": "file:///private"}}],
+)
 def test_failed_or_malformed_jobs_fail_before_result_download(body: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: _response({"code": 0, "data": {"jobId": "job-one"}}))
     calls: list[str] = []
@@ -144,7 +150,32 @@ def test_result_download_transport_error_hides_signed_url(monkeypatch: pytest.Mo
         return _response({"code": 0, "data": {"state": "done", "resultJsonUrl": "https://storage.example/result"}})
 
     monkeypatch.setattr(paddle_module.requests, "get", get)
+    monkeypatch.setattr(paddle_module.requests.Session, "get", lambda _session, url, **kwargs: get(url, **kwargs))
+    monkeypatch.setattr(paddle_module, "assert_url_is_safe", lambda _url, **_kwargs: ("storage.example", "1.1.1.1"))
     with pytest.raises(RuntimeError, match="result download request failed: Timeout") as caught:
         PaddleOCRParser()._send_request(b"pdf", _config(), None)
     assert "private-signature" not in str(caught.value)
     assert caught.value.__suppress_context__
+
+
+def test_successful_job_rows_may_omit_error_code() -> None:
+    row = {"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["image"]}}]}}
+    assert PaddleOCRParser._merge_job_results(json.dumps(row), "PP-OCRv6") == row["result"]
+
+
+def test_saved_cloud_default_submits_to_official_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PADDLEOCR_BASE_URL", "https://different-provider.example")
+    monkeypatch.setenv("PADDLEOCR_ACCESS_TOKEN", "environment-key")
+    calls = []
+
+    def submit(url: str, **kwargs: Any) -> requests.Response:
+        calls.append((url, kwargs["headers"], kwargs["allow_redirects"]))
+        return _response({}, status=503)
+
+    monkeypatch.setattr(paddle_module.requests, "post", submit)
+    model = PaddleOCROcrModel({"paddleocr_access_token": "saved-key", "paddleocr_algorithm": "PaddleOCR-VL-1.6"}, "saved-model")
+    with pytest.raises(RuntimeError, match="submit failed: HTTP 503"):
+        model.parse_image("test.png", b"fixture-png")
+    assert calls == [
+        ("https://paddleocr.aistudio-app.com/api/v2/ocr/jobs", {"Authorization": "Bearer saved-key", "Client-Platform": "ragflow"}, False),
+    ]

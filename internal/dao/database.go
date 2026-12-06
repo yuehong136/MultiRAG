@@ -26,14 +26,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/utility"
+	"os"
+	"sync"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 	gormLogger "gorm.io/gorm/logger"
 
@@ -43,6 +45,7 @@ import (
 )
 
 var DB *gorm.DB
+var modelProviderManagerMu sync.Mutex
 var modelProviderManager *modelModule.ProviderManager
 
 // InitDB initialize database connection
@@ -111,6 +114,10 @@ func InitDB() error {
 		&entity.Chat{},
 		&entity.ChatSession{},
 		&entity.Task{},
+		&entity.IngestionTask{},
+		&entity.IngestionTaskLog{},
+		&entity.IngestionTasklet{},
+		&entity.IngestionTaskletLog{},
 		&entity.APIToken{},
 		&entity.API4Conversation{},
 		&entity.Knowledgebase{},
@@ -155,7 +162,7 @@ func InitDB() error {
 
 	common.Info("Database connected and migrated successfully")
 
-	modelProviderManager, err = modelModule.NewProviderManager(filepath.Join(utility.GetProjectBaseDirectory(), "configs", "models"))
+	_, err = loadModelProviderManager()
 	if err != nil {
 		return fmt.Errorf("failed to load model providers: %w", err)
 	}
@@ -186,41 +193,70 @@ func GetDB() *gorm.DB {
 
 // GetModelProviderManager get model provider manager instance
 func GetModelProviderManager() *modelModule.ProviderManager {
-	return modelProviderManager
+	manager, _ := loadModelProviderManager()
+	return manager
 }
 
-// autoMigrateSafely runs AutoMigrate and ignores duplicate index errors
-// This handles cases where indexes already exist (e.g., created by Python backend)
-func autoMigrateSafely(db *gorm.DB, model interface{}) error {
+func loadModelProviderManager() (*modelModule.ProviderManager, error) {
+	modelProviderManagerMu.Lock()
+	defer modelProviderManagerMu.Unlock()
+	if modelProviderManager != nil {
+		return modelProviderManager, nil
+	}
+	dir, err := findModelConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	modelProviderManager, err = modelModule.NewProviderManager(dir)
+	return modelProviderManager, err
+}
+
+func findModelConfigDir() (string, error) {
+	for _, root := range []string{".", "..", "../..", "../../.."} {
+		dir := filepath.Join(root, "configs", "models")
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir, nil
+		}
+	}
+	return "", errors.New("configs/models not found")
+}
+
+// autoMigrateSafely tolerates known schema drift before manual migrations.
+func autoMigrateSafely(db *gorm.DB, model any) error {
 	err := db.AutoMigrate(model)
 	if err == nil {
 		return nil
 	}
 
-	errStr := err.Error()
-	// MySQL errors
-	if strings.Contains(errStr, "Error 1061") && strings.Contains(errStr, "Duplicate key name") {
-		common.Info("Index already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	if strings.Contains(errStr, "Error 1060") && strings.Contains(errStr, "Duplicate column name") {
-		common.Info("Column already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	if strings.Contains(errStr, "Error 1050") && strings.Contains(errStr, "Table") {
-		common.Info("Table already exists, skipping", zap.String("error", errStr))
-		return nil
-	}
-	// PostgreSQL errors
-	// 42P07: duplicate_table, 42701: duplicate_column, 42P16: invalid_table_definition (e.g., column in primary key)
-	// 23502: not_null_violation (existing data has NULLs, AutoMigrate can't add NOT NULL constraint)
-	if strings.Contains(errStr, "42P07") || strings.Contains(errStr, "42701") ||
-		strings.Contains(errStr, "42P16") || strings.Contains(errStr, "23502") ||
-		strings.Contains(errStr, "already exists") {
-		common.Info("Schema conflict (will be handled by migrations), skipping", zap.String("error", errStr))
-		return nil
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1061:
+			common.Warn("Index already exists, skipping", zap.Error(err))
+			return nil
+		case 1060:
+			common.Warn("Column already exists, skipping", zap.Error(err))
+			return nil
+		case 1050:
+			common.Warn("Table already exists, skipping", zap.Error(err))
+			return nil
+		case 1091:
+			common.Warn("Index or column already dropped, skipping", zap.Error(err))
+			return nil
+		case 1138:
+			common.Warn("NULL value in existing rows, skipping migration change", zap.Error(err))
+			return nil
+		}
 	}
 
+	var postgresErr *pgconn.PgError
+	if errors.As(err, &postgresErr) {
+		switch postgresErr.Code {
+		case "42P07", "42701", "42P16", "23502":
+			common.Warn("Schema conflict (will be handled by migrations), skipping", zap.Error(err))
+			return nil
+		}
+	}
 	return err
 }
 

@@ -34,6 +34,7 @@ type Router struct {
 	systemHandler        *handler.SystemHandler
 	knowledgebaseHandler *handler.KnowledgebaseHandler
 	chunkHandler         *handler.ChunkHandler
+	openaiChatHandler    *handler.OpenAIChatHandler
 	chatHandler          *handler.ChatHandler
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
@@ -69,8 +70,10 @@ func NewRouter(
 	memoryHandler *handler.MemoryHandler,
 	providerHandler *handler.ProviderHandler,
 	taskHandler *handler.TaskHandler,
+	openaiChatHandler *handler.OpenAIChatHandler,
 ) *Router {
 	return &Router{
+		openaiChatHandler:    openaiChatHandler,
 		authHandler:          authHandler,
 		userHandler:          userHandler,
 		tenantHandler:        tenantHandler,
@@ -199,6 +202,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.POST("/api/v1/mcp/servers", r.mcpHandler.CreateMCPServer)
 		authorized.POST("/api/v1/mcp/servers/import", r.mcpHandler.ImportMCPServers)
 		authorized.POST("/api/v1/mcp/servers/:mcp_id/test", r.mcpHandler.TestMCPServer)
+		authorized.GET("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.GetMCPServer)
 		authorized.GET("/api/v1/mcp/servers/:mcp_id/tools", r.mcpHandler.GetMCPServerTools)
 		authorized.PUT("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.UpdateMCPServer)
 		authorized.DELETE("/api/v1/mcp/servers/:mcp_id", r.mcpHandler.DeleteMCPServer)
@@ -244,6 +248,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)
 			v1.PATCH("/tasks/:task_id", r.taskHandler.Update)
 			// User routes
@@ -270,10 +275,15 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// RESTful dataset routes
 			datasets := v1.Group("/datasets")
 			{
+				datasets.PATCH("/:dataset_id/documents/:document_id", r.documentHandler.UpdateDatasetDocument)
 				datasets.DELETE("/:dataset_id/documents", r.documentHandler.DeleteDocuments)
 				datasets.POST("/:dataset_id/documents/stop", r.documentHandler.StopParseDocuments)
 				datasets.GET("", r.datasetsHandler.ListDatasets)
 				datasets.GET("/:dataset_id", r.datasetsHandler.GetDataset)
+				datasets.PUT("/:dataset_id", r.datasetsHandler.UpdateDataset)
+				datasets.GET("/:dataset_id/index", r.datasetsHandler.TraceIndex)
+				datasets.POST("/:dataset_id/index", r.datasetsHandler.RunIndex)
+				datasets.POST("/:dataset_id/chunks", r.chunkHandler.Parse)
 				datasets.GET("/:dataset_id/ingestions/summary", r.datasetsHandler.GetIngestionSummary)
 				datasets.GET("/:dataset_id/metadata/config", r.datasetsHandler.GetMetadataConfig)
 				datasets.PUT("/:dataset_id/metadata/config", r.datasetsHandler.UpdateMetadataConfig)
@@ -323,7 +333,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				provider.GET("/:provider_name/instances/:instance_name", r.providerHandler.ShowProviderInstance)
 				provider.GET("/:provider_name/instances/:instance_name/balance", r.providerHandler.ShowInstanceBalance)
 				provider.POST("/:provider_name/connection", r.providerHandler.CheckConnection)
-				provider.GET("/:provider_name/instances/:instance_name/connection", r.providerHandler.CheckProviderConnection)
+				provider.GET("/:provider_name/instances/:instance_name/connection", r.providerHandler.CheckInstanceConnection)
 				provider.GET("/:provider_name/instances/:instance_name/tasks", r.providerHandler.ListTasks)
 				provider.GET("/:provider_name/instances/:instance_name/tasks/:task_id", r.providerHandler.ShowTask)
 				provider.PUT("/:provider_name/instances/:instance_name", r.providerHandler.AlterProviderInstance)
@@ -421,6 +431,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 
 			v1.DELETE("/messages/:memory_message", r.memoryHandler.ForgetMessage)
+			v1.PUT("/messages/:memory_message", r.memoryHandler.UpdateMessage)
 		}
 
 		// Knowledge base routes

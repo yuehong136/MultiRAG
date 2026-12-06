@@ -16,14 +16,17 @@
 
 import logging
 import re
+from html import escape
 from io import BytesIO
+from itertools import groupby
 from typing import Any
 
 from docx import Document
+from docx.table import Table as DocxTable
 
 from common.constants import MAXIMUM_PAGE_NUMBER, ParserType
 from core.app.naive import PARSERS, by_plaintext, resolve_pdf_parser
-from core.nlp import Node, bullets_category, docx_question_level, make_colon_as_title, rag_tokenizer, remove_contents_table, tokenize_chunks, tree_merge
+from core.nlp import BULLET_PATTERN, Node, bullets_category, docx_question_level, make_colon_as_title, rag_tokenizer, remove_contents_table, tokenize_chunks, tree_merge
 from deepdoc.parser import DocxParser, HtmlParser, PdfParser
 from deepdoc.parser.utils import get_text
 
@@ -53,20 +56,48 @@ class Docx(DocxParser):
                     pn += 1
         return [line for line in lines if line]
 
-    def __call__(self, filename: Any, binary: Any = None, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> Any:
+    @staticmethod
+    def __table_to_html(table: DocxTable) -> str:
+        html = ["<table>"]
+        for row in table.rows:
+            html.append("<tr>")
+            cells = row.cells
+            column = 0
+            while column < len(cells):
+                cell = cells[column]
+                span = cell.grid_span
+                colspan = f" colspan='{span}'" if span > 1 else ""
+                html.append(f"<td{colspan}>{escape(cell.text)}</td>")
+                column += span
+            html.append("</tr>")
+        html.append("</table>")
+        return "".join(html)
+
+    def __call__(self, filename: Any, binary: Any = None, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[str]:
         self.doc = Document(filename) if not binary else Document(BytesIO(binary))
         pn = 0
         lines = []
         level_set = set()
         bull = bullets_category([p.text for p in self.doc.paragraphs])
-        for p in self.doc.paragraphs:
+        has_tables = bool(self.doc.tables)
+        table_level = 10**6
+        unmatched_level = len(BULLET_PATTERN[bull]) + 1 if bull >= 0 else 0
+        for block in self.doc.iter_inner_content():
             if pn > to_page:
                 break
+            if isinstance(block, DocxTable):
+                lines.append((table_level, self.__table_to_html(block)))
+                continue
+
+            p = block
             question_level, p_text = docx_question_level(p, bull)
             if not p_text.strip("\n"):
                 continue
+            if has_tables and question_level == unmatched_level and not (p.style and p.style.name.startswith("Heading")):
+                question_level = 0
+            else:
+                level_set.add(question_level)
             lines.append((question_level, p_text))
-            level_set.add(question_level)
             for run in p.runs:
                 if "lastRenderedPageBreak" in run._element.xml:
                     pn += 1
@@ -77,7 +108,18 @@ class Docx(DocxParser):
         sorted_levels = sorted(level_set)
 
         h2_level = sorted_levels[1] if len(sorted_levels) > 1 else 1
-        h2_level = sorted_levels[-2] if h2_level == sorted_levels[-1] and len(sorted_levels) > 2 else h2_level
+        if has_tables and sorted_levels:
+            # Store each run of body blocks as a leaf. Otherwise a table on a parent
+            # heading is repeated in the title path of every following child.
+            heading_depth = sorted_levels[:2][-1]
+            h2_level = heading_depth + 1
+            sections = []
+            for is_body, blocks in groupby(lines, key=lambda item: not 0 < item[0] <= heading_depth):
+                if is_body:
+                    sections.append((h2_level, "\n".join(text for _, text in blocks)))
+                else:
+                    sections.extend(blocks)
+            lines = sections
 
         root = Node(level=0, depth=h2_level, texts=[])
         root.build_tree(lines)
@@ -142,6 +184,8 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             layout_recognizer = "DeepDOC" if layout_recognizer else "Plain Text"
 
         name = layout_recognizer.strip().lower()
+        if name == "opendataloader" and parser_model_name:
+            kwargs["opendataloader_llm_name"] = parser_model_name
         parser = PARSERS.get(name, by_plaintext)
         callback(0.1, "Start to parse.")
 

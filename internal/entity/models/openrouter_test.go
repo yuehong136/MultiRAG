@@ -76,29 +76,88 @@ func TestOpenRouterChatHTTP(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 				t.Fatal(frames, err)
 			}
-			if names, err := driver.ListModels(api); err != nil || !reflect.DeepEqual(names, []string{instance}) {
+			if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{instance}) {
 				t.Fatal(names, err)
 			}
 		})
 	}
 }
 
-func TestOpenRouterReasoningBody(t *testing.T) {
-	for _, test := range []struct {
+func TestOpenRouterReasoningRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
 		config *ChatConfig
 		want   any
 	}{
-		{nil, nil},
-		{&ChatConfig{Thinking: minimaxPtr(true)}, map[string]any{"enabled": true}},
-		{&ChatConfig{Effort: stringPtr("high")}, map[string]any{"effort": "high"}},
-		{&ChatConfig{Thinking: minimaxPtr(false), Effort: stringPtr("high")}, map[string]any{"enabled": false}},
+		{"omitted", nil, nil},
+		{"empty effort", &ChatConfig{Effort: stringPtr("")}, nil},
+		{"default effort", &ChatConfig{Effort: stringPtr("default")}, nil},
+		{"enabled", &ChatConfig{Thinking: new(true)}, map[string]any{"enabled": true}},
+		{"disabled", &ChatConfig{Thinking: new(false)}, map[string]any{"enabled": false}},
+		{"effort only", &ChatConfig{Effort: stringPtr("high")}, map[string]any{"effort": "high"}},
+		{"effort overrides enabled", &ChatConfig{Thinking: new(true), Effort: stringPtr("high")}, map[string]any{"effort": "high"}},
+		{"effort overrides disabled", &ChatConfig{Thinking: new(false), Effort: stringPtr("high")}, map[string]any{"effort": "high"}},
+		{"empty keeps disabled", &ChatConfig{Thinking: new(false), Effort: stringPtr("")}, map[string]any{"enabled": false}},
+		{"default keeps enabled", &ChatConfig{Thinking: new(true), Effort: stringPtr("default")}, map[string]any{"enabled": true}},
 	} {
-		for _, stream := range []bool{false, true} {
-			body, err := openRouterChatBody("m", []Message{{Role: "user", Content: "q"}}, test.config, stream)
-			if err != nil || !reflect.DeepEqual(body["reasoning"], test.want) {
-				t.Fatal(body, err)
+		t.Run(tc.name, func(t *testing.T) {
+			key := "fixture"
+			requests := make(chan map[string]any, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key {
+					t.Errorf("unexpected OpenRouter request: %s %s", r.Method, r.URL.Path)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("request JSON: %v", err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				requests <- body
+				if body["stream"] == true {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"first\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"answer","reasoning":"first"}}]}`)
+			}))
+			defer server.Close()
+			driver := NewOpenRouterModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Chat: "chat/completions", AsyncChat: "unexpected"})
+			messages := []Message{{Role: "user", Content: "q"}}
+			api := &APIConfig{APIKey: &key}
+			// OpenAI-shaped IDs must still use the OpenRouter reasoning object.
+			modelName := "gpt-5"
+			bound := NewChatModel(driver, &modelName, api)
+			if tc.config != nil {
+				bound.ModelConfig = *tc.config
 			}
-		}
+			answer, err := bound.ChatWithMessages(messages, nil)
+			if err != nil || answer.Answer == nil || *answer.Answer != "answer" {
+				t.Fatalf("chat = %v, error = %v", answer, err)
+			}
+			var frames []string
+			err = bound.ChatStreamlyWithSender(messages, nil, func(content, reasoning *string) error {
+				if reasoning != nil {
+					frames = append(frames, *reasoning)
+				}
+				if content != nil {
+					frames = append(frames, *content)
+				}
+				return nil
+			})
+			if err != nil || !reflect.DeepEqual(frames, []string{"first", "answer", "[DONE]"}) {
+				t.Fatalf("stream frames = %v, error = %v", frames, err)
+			}
+			for _, stream := range []bool{false, true} {
+				body := <-requests
+				reasoning, present := body["reasoning"]
+				_, legacyEffort := body["reasoning_effort"]
+				_, legacyThinking := body["thinking"]
+				if body["stream"] != stream || present != (tc.want != nil) || !reflect.DeepEqual(reasoning, tc.want) || legacyEffort || legacyThinking {
+					t.Errorf("stream=%t: body = %v, expected reasoning %v and no legacy keys", stream, body, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -111,7 +170,7 @@ func TestOpenRouterDiscoveryFailures(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewOpenRouterModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-			if _, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil || strings.Contains(err.Error(), "private-body") {
+			if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(err)
 			}
 		})

@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -33,6 +34,9 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
+	"multirag/internal/agent/dsl"
+	"multirag/internal/agent/sandbox"
+	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -47,8 +51,15 @@ type AgentService struct {
 	runID         func() string
 }
 
-// NewAgentService create agent service
+var agentSandboxOnce sync.Once
+
+// NewAgentService creates the service and installs the configured sandbox adapter.
 func NewAgentService() *AgentService {
+	agentSandboxOnce.Do(func() {
+		if stub, ok := agenttool.GetSandboxClient().(interface{ IsStubSandboxClient() bool }); ok && stub.IsStubSandboxClient() {
+			agenttool.SetSandboxClient(sandbox.NewManagerClient())
+		}
+	})
 	return &AgentService{
 		canvasDAO:     dao.NewUserCanvasDAO(),
 		userTenantDAO: dao.NewUserTenantDAO(),
@@ -292,6 +303,7 @@ func (s *AgentService) GetVersion(ctx context.Context, userID, canvasID, version
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read agent version.")
 	}
+	version.DSL = dsl.NormalizeForCanvas(version.DSL)
 	return version, common.CodeSuccess, nil
 }
 

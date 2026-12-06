@@ -14,17 +14,18 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.joint_services.tenant_model_service import get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type
-from api.db.model_contract import ConnectionCandidate, ModelRegistration, parse_model_id
+from api.db.model_contract import MODEL_TYPE_BITS, ConnectionCandidate, ModelRegistration, parse_model_id
 from api.db.services import provider_verification
 from common import resources, settings
+from common.constants import ActiveStatusEnum
 from tests.support.provider_instances import REAL_VERIFY_MODEL, tenant
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
@@ -412,6 +413,125 @@ def test_instances_preserve_credentials_capabilities_defaults_and_secret_project
         assert db.scalar(select(func.count()).select_from(TenantModelProvider)) == 0
         assert db.scalar(select(func.count()).select_from(TenantModelInstance)) == 0
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
+
+
+def test_batch_instance_model_types_drive_inventory_defaults_and_inference(http: tuple[Any, ...]) -> None:
+    from api.db.joint_services.tenant_model_service import resolve_model_type
+
+    client, owner, engine, _module = http
+    create(client, "first")
+    create(client, "second", models=[])
+    path = "/api/v1/providers/OpenAI/instances/first/models"
+    defaults = "/api/v1/models/default"
+    catalog = "/api/v1/providers/OpenAI/models"
+    assert client.post(path, json={"model_name": "owned/custom", "model_type": ["chat"], "max_tokens": 0, "extra": {"thinking": True}}).status_code == 200
+    before = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
+    ids = {name: row["id"] for name, row in before.items()}
+    catalog_id = ids["catalog-chat"]
+    custom_id = ids["owned/custom"]
+    assert client.patch(defaults, json={"model_type": "image2text", "model_id": catalog_id}).status_code == 200
+    assert client.patch(f"{path}/owned%2Fcustom", json={"model_id": custom_id, "status": "inactive"}).status_code == 200
+    with Session(engine) as db:
+        db.get(TenantModel, custom_id).used_tokens = 13
+        db.commit()
+
+    request = {"model_name": list(ids), "model_type": ["chat", "embedding"]}
+    for _ in range(2):
+        response = client.put(path, json=request)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"code": 0, "message": "success", "data": None}
+    inventory = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
+    assert {name: row["id"] for name, row in inventory.items()} == ids
+    assert {tuple(row["model_types"]) for row in inventory.values()} == {("chat", "embedding")}
+    assert inventory["owned/custom"]["status"] == "inactive"
+    assert client.get("/api/v1/models?active=true&model_type=image2text").json()["data"]["items"] == []
+    assert [row["id"] for row in client.get("/api/v1/models?active=true&model_type=embedding").json()["data"]["items"]] == [catalog_id]
+    assert client.get(defaults).json()["data"]["models"] == [
+        {"model_type": "image2text", "model_id": catalog_id, "model_provider": "OpenAI", "model_instance": "first", "model_name": "catalog-chat", "enable": False}
+    ]
+    assert client.patch(defaults, json={"model_type": "image2text", "model_id": catalog_id}).status_code == 400
+    assert client.patch(defaults, json={"model_type": "embedding", "model_id": catalog_id}).status_code == 200
+
+    declared = client.get(catalog).json()["data"]["items"]
+    assert client.get(path + "?supported=true").json()["data"]["items"] == declared
+    assert client.post(catalog + "/discovery", json={}).json()["data"]["items"][0]["model_types"] == ["chat", "image2text"]
+    with pytest.raises((DataError, IntegrityError)) as rejected, engine.begin() as conn:
+        conn.execute(text("UPDATE usr_ai.t_ai_tenant_models SET status = 'unsupported' WHERE id = :id"), {"id": catalog_id})
+    assert rejected.value.orig.sqlstate in {"22001", "23514"}
+    with engine.connect() as reader:
+        stored = reader.execute(
+            text("SELECT id, model_type, status FROM usr_ai.t_ai_tenant_models WHERE instance_id = :instance_id"),
+            {"instance_id": inventory["catalog-chat"]["instance_id"]},
+        ).all()
+        mask = MODEL_TYPE_BITS["chat"] | MODEL_TYPE_BITS["embedding"]
+        assert {model_id: (bits, status) for model_id, bits, status in stored} == {
+            catalog_id: (mask, ActiveStatusEnum.ACTIVE.value),
+            custom_id: (mask, ActiveStatusEnum.INACTIVE.value),
+        }
+    with Session(engine) as db:
+        row = db.get(TenantModel, custom_id)
+        assert row.model_types == ["chat", "embedding"] and row.status == "inactive" and row.used_tokens == 13
+        assert row.extra == {"max_tokens": 0, "is_tools": False, "thinking": True}
+        assert resolve_model_type(db, owner, catalog_id) == ["chat", "embedding"]
+        assert get_tenant_default_model_by_type(db, owner, "embedding")["id"] == catalog_id
+        assert get_model_config_by_id(db, catalog_id, tenant_id=owner, model_type="chat")["is_tools"] is True
+        with pytest.raises(LookupError, match="does not support"):
+            get_model_config_by_id(db, catalog_id, tenant_id=owner, model_type="image2text")
+        with pytest.raises(LookupError, match="does not support"):
+            get_tenant_default_model_by_type(db, owner, "image2text")
+
+    second_path = "/api/v1/providers/OpenAI/instances/second/models"
+    assert client.put(second_path, json={"model_name": ["catalog-chat"], "model_type": ["chat"]}).status_code == 200
+    second = {row["name"]: row for row in client.get(second_path).json()["data"]["items"]}["catalog-chat"]
+    assert second["model_types"] == ["chat"] and second["id"] != catalog_id
+    assert second["max_tokens"] == 8192 and second["is_tools"] is True
+
+    assert client.patch(f"{path}/catalog-chat", json={"status": "inactive"}).status_code == 200
+    assert client.patch(f"{path}/catalog-chat", json={"status": "active"}).status_code == 200
+    assert client.get("/api/v1/models?active=true&model_type=image2text").json()["data"]["items"] == []
+    assert client.put(path, json={"model_name": ["catalog-chat"], "model_type": ["chat", "image2text"]}).status_code == 200
+    assert next(row for row in client.get(defaults).json()["data"]["models"] if row["model_type"] == "image2text")["enable"] is True
+
+
+def test_batch_instance_model_types_reject_and_rollback_without_side_effects(http: tuple[Any, ...]) -> None:
+    from api.utils.api_utils import async_current_user
+
+    client, _owner, engine, _module = http
+    create(client)
+    path = "/api/v1/providers/OpenAI/instances/first/models"
+    assert client.post(path, json={"model_name": "custom", "model_type": ["chat"], "max_tokens": 1}).status_code == 200
+    request = {"model_name": ["custom", "catalog-chat"], "model_type": ["rerank"]}
+    openapi_path = "/api/v1/providers/{provider_name}/instances/{instance_name}/models"
+    assert "put" in client.get("/openapi.json").json()["paths"][openapi_path]
+
+    original_principal = client.app.dependency_overrides.pop(async_current_user)
+    response = client.put(path, headers={"Authorization": "Bearer invalid-token"}, json=request)
+    assert response.status_code == 401, response.text
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    client.app.dependency_overrides[async_current_user] = lambda: SimpleNamespace(id=other)
+    assert client.put(path, json=request).status_code == 404
+    client.app.dependency_overrides[async_current_user] = original_principal
+
+    assert client.put(path, json={**request, "model_name": ["custom", "missing"]}).status_code == 404
+    for invalid in (
+        {"model_name": "custom", "model_type": ["chat"]},
+        {"model_name": [], "model_type": ["chat"]},
+        {"model_name": ["custom", "custom"], "model_type": ["chat"]},
+        {"model_name": ["custom"], "model_type": []},
+        {"model_name": ["custom"], "model_type": ["image_generation"]},
+        {"model_name": ["custom"], "model_type": ["chat", "chat"]},
+    ):
+        assert client.put(path, json=invalid).status_code == 422
+
+    with engine.begin() as db:
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CHECK (model_name <> 'catalog-chat' OR model_type <> 16)"))
+    response = client.put(path, json=request)
+    assert response.status_code == 409, response.text
+    with Session(engine) as db:
+        assert {row.model_name: row.model_types for row in db.scalars(select(TenantModel))} == {"catalog-chat": ["chat", "image2text"], "custom": ["chat"]}
 
 
 def test_inactive_instances_and_models_keep_stable_order_across_pages(http: tuple[Any, ...]) -> None:
@@ -1100,6 +1220,79 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
     journal.event("listener-independent-readback", address=list(address), absent=True, thread_absent=True)
 
 
+@pytest.mark.parametrize("instance_url", ["", "https://office.test/xiaomi/v1/"])
+async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, instance_url: str) -> None:
+    import httpx
+    from openai import AsyncOpenAI
+
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.app_config import get_factory_llm_infos
+    from core.llm import ChatModel, chat
+
+    client, owner, engine, _module = http
+    default_url = "https://api.xiaomimimo.com/v1"
+    model_limits = {"mimo-v2.5": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2-flash": 262144}
+    calls: list[tuple[str, bool]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == f"{(instance_url or default_url).rstrip('/')}/chat/completions"
+        assert request.headers["Authorization"] == "Bearer fixture-xiaomi-key"
+        payload = json.loads(request.content)
+        model = payload["model"]
+        stream = payload.get("stream", False)
+        assert model in model_limits
+        assert payload["messages"][-1]["content"] in {"Reply OK", "Tell me about RAG"}
+        calls.append((model, stream))
+        result = {"id": "fixture-mimo", "created": 1, "model": model, "usage": {"total_tokens": 7}}
+        if stream:
+            chunk = {**result, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={**result, "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]},
+        )
+
+    def openai(**kwargs: Any) -> AsyncOpenAI:
+        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    monkeypatch.setattr(chat, "AsyncOpenAI", openai)
+
+    endpoint = "/api/v1/providers/Xiaomi"
+    available = client.get("/api/v1/providers?available=true&page_size=100").json()["data"]["items"]
+    assert {"name": "Xiaomi", "model_types": ["chat"], "status": "active"} in available
+    candidate = {"instance_name": "mimo", "base_url": instance_url, "api_key": "fixture-xiaomi-key"}
+    response = client.post(endpoint + "/models/discovery", json={"base_url": instance_url, "api_key": candidate["api_key"]})
+    assert response.status_code == 200, response.text
+    declared = response.json()["data"]["items"]
+    assert {model["model_name"]: model["max_tokens"] for model in declared} == model_limits
+    assert all(model["model_types"] == ["chat"] and model["features"] == ["is_tools"] and model["source"] == "static" for model in declared)
+    assert not calls
+
+    response = client.post(endpoint + "/instances", json=candidate)
+    assert response.status_code == 200 and "fixture-xiaomi-key" not in response.text, response.text
+    assert calls == [("mimo-v2.5-pro", False)]
+    assert ChatModel["Xiaomi"] is chat.Xiaomi
+    with Session(engine) as reader:
+        assert reader.scalar(select(TenantModelInstance.base_url)) == instance_url
+        rows = reader.scalars(select(TenantModel).order_by(TenantModel.model_name)).all()
+        assert {model.model_name: model.max_tokens for model in rows} == model_limits
+        for row in rows:
+            config = get_model_config_by_id(reader, row.id, tenant_id=owner, model_type="chat")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+            assert isinstance(adapter, chat.Xiaomi)
+            history = [{"role": "user", "content": "Tell me about RAG"}]
+            try:
+                assert await adapter.async_chat("", history) == ("OK", 7)
+                assert [part async for part in adapter.async_chat_streamly("", history)] == ["OK", 7]
+            finally:
+                await adapter.async_client.close()
+                adapter.client.close()
+    assert calls[1:] == [(name, stream) for name in sorted(model_limits) for stream in (False, True)]
+
+
 def test_region_catalog_effective_status_order_and_provider_key_readback(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.joint_services.tenant_model_service import resolve_model_type
 
@@ -1557,3 +1750,28 @@ def test_retired_calls_and_aliases_fail_without_writing(http: tuple[Any, ...]) -
     with Session(engine) as db:
         assert db.get(Tenant, owner).tenant_llm_id is None
         assert db.get(TenantModel, row["id"]).model_name == "catalog-chat"
+
+
+def test_named_default_resolves_only_the_selected_active_registration(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    create(client, "first")
+    create(client, "second")
+    url = "/api/v1/models/default"
+    selection = {"model_type": "chat", "model_provider": "OpenAI", "model_instance": "second", "model_name": "catalog-chat"}
+    rows = client.get("/api/v1/models").json()["data"]["items"]
+    ids = {model["instance_name"]: model["id"] for model in rows if model["name"] == "catalog-chat"}
+    assert client.patch(url, json=selection).status_code == 200
+    assert client.patch(url, json={**selection, "model_id": ids["second"]}).status_code == 200
+    for invalid, status in [
+        ({**selection, "model_id": ids["first"]}, 404),
+        ({**selection, "model_type": "embedding"}, 400),
+        ({**selection, "model_name": "catalog@chat"}, 422),
+        ({**selection, "model_instance": "second@OpenAI"}, 422),
+        ({"model_type": "chat", "model_name": "catalog-chat"}, 422),
+    ]:
+        assert client.patch(url, json=invalid).status_code == status
+        with Session(engine) as reader:
+            assert reader.get(Tenant, owner).tenant_llm_id == ids["second"]
+    assert client.patch(url, json={"model_type": "chat"}).status_code == 200
+    with Session(engine) as reader:
+        assert reader.get(Tenant, owner).tenant_llm_id is None

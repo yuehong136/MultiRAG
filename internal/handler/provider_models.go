@@ -21,9 +21,9 @@ func (h *ProviderHandler) AddCustomModel(c *gin.Context) {
 		jsonError(c, common.CodeBadRequest, "Invalid model declaration")
 		return
 	}
-	var requests []service.AddCustomModelRequest
+	var requests []service.ModelRequest
 	if batch, ok := fields["models"]; ok {
-		for _, key := range []string{"model_name", "model_type", "model_types", "max_tokens", "thinking"} {
+		for _, key := range []string{"model_name", "model_type", "model_types", "max_tokens", "max_dimension", "dimensions", "thinking"} {
 			if _, mixed := fields[key]; mixed {
 				jsonError(c, common.CodeBadRequest, "Mixed model declaration shapes")
 				return
@@ -44,12 +44,12 @@ func (h *ProviderHandler) AddCustomModel(c *gin.Context) {
 		}
 	} else {
 		raw, _ := json.Marshal(fields)
-		var request service.AddCustomModelRequest
+		var request service.ModelRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
 			jsonError(c, common.CodeBadRequest, "Invalid model declaration")
 			return
 		}
-		requests = []service.AddCustomModelRequest{request}
+		requests = []service.ModelRequest{request}
 	}
 	for i := range requests {
 		if err := prepareCustomModelRequest(&requests[i], c.Param("provider_name"), c.Param("instance_name")); err != nil {
@@ -57,7 +57,7 @@ func (h *ProviderHandler) AddCustomModel(c *gin.Context) {
 			return
 		}
 	}
-	code, err = h.modelProviderService.AddModels(c.Request.Context(), c.Param("provider_name"), c.Param("instance_name"), requests, user.ID)
+	code, err = h.modelProviderService.AddModel(c.Request.Context(), &service.AddModelRequest{ProviderName: c.Param("provider_name"), InstanceName: c.Param("instance_name"), Models: requests}, user.ID)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -69,34 +69,7 @@ func (h *ProviderHandler) AddCustomModel(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, nil, "success")
 }
 
-type DropInstanceModelsRequest struct {
-	Models []string `json:"models" binding:"required"`
-}
-
-func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
-	user, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
-		return
-	}
-	var req DropInstanceModelsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid model deletion request")
-		return
-	}
-	code, err := h.modelProviderService.DropInstanceModels(c.Param("provider_name"), c.Param("instance_name"), user.ID, req.Models)
-	if err != nil {
-		message := err.Error()
-		if code == common.CodeServerError {
-			message = "Unable to delete instance models"
-		}
-		jsonError(c, code, message)
-		return
-	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
-}
-
-func prepareCustomModelRequest(request *service.AddCustomModelRequest, provider, instance string) error {
+func prepareCustomModelRequest(request *service.ModelRequest, provider, instance string) error {
 	if request == nil || provider == "" || provider != strings.TrimSpace(provider) || instance == "" || instance != strings.TrimSpace(instance) {
 		return fmt.Errorf("provider and instance are required")
 	}

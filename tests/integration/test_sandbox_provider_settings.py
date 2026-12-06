@@ -334,8 +334,16 @@ def test_admin_sandbox_identity_strict_types_defaults_and_no_denied_effects(
     with sessions() as reader:
         assert reader.get(SystemSettings, "sandbox.provider_type").value == "local"
         assert json.loads(reader.get(SystemSettings, "sandbox.local").value)["max_artifacts"] == 0
+    before_test = snapshot()
     result = http.post(base + "/test", headers=headers["admin"], json={"provider_type": "local", "config": local})
     assert result.json()["code"] == 0 and result.json()["data"]["success"] is True, result.text
+    details = result.json()["data"]["details"]
+    assert details["exit_code"] == 0
+    assert "2 + 2 = 4" in details["stdout"]
+    assert 'JSON dump: {"test": "data", "value": 123}' in details["stdout"]
+    assert "Math.sqrt(16) = 4.0" in details["stdout"]
+    assert "TEST_PASSED" in details["stdout"]
+    assert snapshot() == before_test
     assert list((tmp_path / "runs").iterdir()) == []
     assert client.execute_code("def main(): return False").metadata["result_value"] is False
     cached = client.get_provider_manager()

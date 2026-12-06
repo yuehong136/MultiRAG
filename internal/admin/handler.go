@@ -17,16 +17,22 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/utility"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -39,6 +45,8 @@ var (
 
 // Handler admin handler
 type Handler struct {
+	catalog     *models.ProviderManager
+	pullMu      sync.Mutex
 	service     *Service
 	userService *service.UserService
 }
@@ -46,6 +54,7 @@ type Handler struct {
 // NewHandler create admin handler
 func NewHandler(svc *Service) *Handler {
 	return &Handler{
+		catalog:     dao.GetModelProviderManager(),
 		service:     svc,
 		userService: service.NewUserService(),
 	}
@@ -209,15 +218,46 @@ func (h *Handler) ListTasks(c *gin.Context) {
 	success(c, tasks, "Get all tasks")
 }
 
-// ListUsers handle list users
+// ListUsersRequest list users request
+type ListUsersRequest struct {
+	Enterprise *bool   `json:"enterprise"`
+	UserStatus *string `json:"user_status"`
+	OrderBy    *string `json:"order_by"`
+	Top        *int    `json:"top"`
+	Days       *int    `json:"days"`
+	Quota      *int    `json:"quota"`
+	Plan       *string `json:"plan"`
+}
+
+// ListUsers handles the open-source list and enterprise filter notice.
 func (h *Handler) ListUsers(c *gin.Context) {
-	users, err := h.service.ListUsers()
+	page, err := strconv.Atoi(c.DefaultQuery("page", "0"))
+	if err != nil || page < 0 {
+		errorResponse(c, "page must be nonnegative", 400)
+		return
+	}
+	size, err := strconv.Atoi(c.DefaultQuery("page_size", "0"))
+	if err != nil || size < 0 || (size > 0 && page > math.MaxInt/size) {
+		errorResponse(c, "invalid page size or offset", 400)
+		return
+	}
+	var req ListUsersRequest
+	var users []map[string]interface{}
+	err = c.ShouldBindJSON(&req)
+	switch {
+	case errors.Is(err, io.EOF):
+		users, err = h.service.ListUsers(page, size)
+	case err != nil:
+		errorResponse(c, "invalid list users request", 400)
+		return
+	default:
+		users, err = h.service.ListUsersEnterprise(page, size, req.UserStatus, req.OrderBy, req.Plan, req.Top, req.Days, req.Quota)
+	}
 	if err != nil {
 		errorResponse(c, err.Error(), 500)
 		return
 	}
-
-	success(c, users, "Get all users")
+	success(c, users, "")
 }
 
 // CreateUserHTTPRequest create user request
@@ -397,40 +437,6 @@ func (h *Handler) RevokeAdmin(c *gin.Context) {
 	successNoData(c, "Admin role revoked")
 }
 
-// GetUserDatasets handle get user datasets
-func (h *Handler) GetUserDatasets(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	datasets, err := h.service.GetUserDatasets(username)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, datasets, "")
-}
-
-// GetUserAgents handle get user agents
-func (h *Handler) GetUserAgents(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	agents, err := h.service.GetUserAgents(username)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, agents, "")
-}
-
 // ListUserAPITokens handle get user API tokens
 func (h *Handler) ListUserAPITokens(c *gin.Context) {
 	username := c.Param("username")
@@ -480,228 +486,6 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 	}
 
 	successNoData(c, "API token deleted successfully")
-}
-
-// ListRoles handle list roles
-func (h *Handler) ListRoles(c *gin.Context) {
-	roles, err := h.service.ListRoles()
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	if roles == nil {
-		roles = []map[string]interface{}{}
-	}
-
-	success(c, gin.H{
-		"roles": roles,
-		"total": len(roles),
-	}, "")
-}
-
-// CreateRoleHTTPRequest create role request
-type CreateRoleHTTPRequest struct {
-	RoleName    string `json:"role_name" binding:"required"`
-	Description string `json:"description"`
-}
-
-// CreateRole handle create role
-func (h *Handler) CreateRole(c *gin.Context) {
-	var req CreateRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	role, err := h.service.CreateRole(req.RoleName, req.Description)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// GetRole handle get role
-func (h *Handler) GetRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	role, err := h.service.GetRole(roleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// UpdateRoleHTTPRequest update role request
-type UpdateRoleHTTPRequest struct {
-	Description string `json:"description" binding:"required"`
-}
-
-// UpdateRole handle update role
-func (h *Handler) UpdateRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req UpdateRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role description is required", 400)
-		return
-	}
-
-	role, err := h.service.UpdateRole(roleName, req.Description)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, role, "")
-}
-
-// DeleteRole handle delete role
-func (h *Handler) DeleteRole(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	if err := h.service.DeleteRole(roleName); err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	successNoData(c, "")
-}
-
-// GetRolePermission handle get role permission
-func (h *Handler) GetRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	permissions, err := h.service.GetRolePermission(roleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, permissions, "")
-}
-
-// GrantRolePermissionHTTPRequest grant role permission request
-type GrantRolePermissionHTTPRequest struct {
-	Actions  []string `json:"actions" binding:"required"`
-	Resource string   `json:"resource" binding:"required"`
-}
-
-// GrantRolePermission handle grant role permission
-func (h *Handler) GrantRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req GrantRolePermissionHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Permission is required", 400)
-		return
-	}
-
-	result, err := h.service.GrantRolePermission(roleName, req.Actions, req.Resource)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// RevokeRolePermissionHTTPRequest revoke role permission request
-type RevokeRolePermissionHTTPRequest struct {
-	Actions  []string `json:"actions" binding:"required"`
-	Resource string   `json:"resource" binding:"required"`
-}
-
-// RevokeRolePermission handle revoke role permission
-func (h *Handler) RevokeRolePermission(c *gin.Context) {
-	roleName := c.Param("role_name")
-	if roleName == "" {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	var req RevokeRolePermissionHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Permission is required", 400)
-		return
-	}
-
-	result, err := h.service.RevokeRolePermission(roleName, req.Actions, req.Resource)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// UpdateUserRoleHTTPRequest update user role request
-type UpdateUserRoleHTTPRequest struct {
-	RoleName string `json:"role_name" binding:"required"`
-}
-
-// UpdateUserRole handle update user role
-func (h *Handler) UpdateUserRole(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	var req UpdateUserRoleHTTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		errorResponse(c, "Role name is required", 400)
-		return
-	}
-
-	result, err := h.service.UpdateUserRole(username, req.RoleName)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, result, "")
-}
-
-// GetUserPermission handle get user permission
-func (h *Handler) GetUserPermission(c *gin.Context) {
-	username := c.Param("username")
-	if username == "" {
-		errorResponse(c, "Username is required", 400)
-		return
-	}
-
-	permissions, err := h.service.GetUserPermission(username)
-	if err != nil {
-		errorResponse(c, err.Error(), 500)
-		return
-	}
-
-	success(c, permissions, "")
 }
 
 // GetServices handle get all services
@@ -757,6 +541,12 @@ func (h *Handler) GetService(c *gin.Context) {
 	}
 
 	if targetService == nil {
+		for _, info := range heartbeatServices(len(allConfigs)) {
+			if strconv.Itoa(info["id"].(int)) == serviceID {
+				success(c, info, "")
+				return
+			}
+		}
 		errorResponse(c, "Service not found", 404)
 		return
 	}
@@ -805,6 +595,10 @@ func (h *Handler) RestartService(c *gin.Context) {
 }
 
 func (h *Handler) ListProviders(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	keywords := ""
 	if queryKeywords := c.Query("available"); queryKeywords != "" {
 		keywords = queryKeywords
@@ -814,7 +608,7 @@ func (h *Handler) ListProviders(c *gin.Context) {
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
 		// list pool providers
-		providers, err := dao.GetModelProviderManager().ListProviders()
+		providers, err := h.catalog.ListProviders()
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code":    common.CodeNotFound,
@@ -831,17 +625,19 @@ func (h *Handler) ListProviders(c *gin.Context) {
 		return
 	}
 
-	// TODO(#16243): list providers configured by the current tenant. ragflow's
-	// upstream relies on modelProviderService.ListProvidersOfTenant, which has
-	// not been ported yet; return an empty list to avoid a missing response.
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    []any{},
-	})
+	providers, code, err := service.NewModelProviderServiceWithCatalog(h.catalog, nil).ListProvidersOfTenant(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error()})
+		return
+	}
+	success(c, providers, "")
 }
 
 func (h *Handler) ShowProvider(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -851,7 +647,7 @@ func (h *Handler) ShowProvider(c *gin.Context) {
 		return
 	}
 
-	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
+	provider, err := h.catalog.GetProviderByName(providerName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,
@@ -867,6 +663,10 @@ func (h *Handler) ShowProvider(c *gin.Context) {
 }
 
 func (h *Handler) ListModels(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -875,7 +675,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 		})
 		return
 	}
-	models, err := dao.GetModelProviderManager().ListModels(providerName)
+	models, err := h.catalog.ListModels(providerName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,
@@ -891,6 +691,10 @@ func (h *Handler) ListModels(c *gin.Context) {
 }
 
 func (h *Handler) ShowModel(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -907,7 +711,7 @@ func (h *Handler) ShowModel(c *gin.Context) {
 		})
 		return
 	}
-	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
+	model, err := h.catalog.GetModelByName(providerName, modelName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,
@@ -922,9 +726,9 @@ func (h *Handler) ShowModel(c *gin.Context) {
 	})
 }
 
-// GetVariables handle get variables
+// ListVariables handle get variables
 // Python logic: if request body is empty, list all variables; otherwise get single variable by var_name from body
-func (h *Handler) GetVariables(c *gin.Context) {
+func (h *Handler) ListVariables(c *gin.Context) {
 	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 {
 		errorResponse(c, "Use the var_name query parameter", 400)
 		return
@@ -939,7 +743,7 @@ func (h *Handler) GetVariables(c *gin.Context) {
 		}
 		variables, err = h.service.GetVariable(varName)
 	} else {
-		variables, err = h.service.GetAllVariables()
+		variables, err = h.service.ListAllVariables()
 	}
 	if err != nil {
 		if adminErr, ok := err.(*AdminException); ok {
@@ -990,10 +794,10 @@ func (h *Handler) SetVariable(c *gin.Context) {
 	successNoData(c, "Set variable successfully")
 }
 
-// GetConfigs handle get configs
+// ListConfigs handle get configs
 // Python logic: return all service configurations
-func (h *Handler) GetConfigs(c *gin.Context) {
-	configs, err := h.service.GetAllConfigs()
+func (h *Handler) ListConfigs(c *gin.Context) {
+	configs, err := h.service.ListAllConfigs()
 	if err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {
@@ -1007,10 +811,10 @@ func (h *Handler) GetConfigs(c *gin.Context) {
 	success(c, configs, "")
 }
 
-// GetEnvironments handle get environments
+// ListEnvironments handle get environments
 // Python logic: return important environment variables
-func (h *Handler) GetEnvironments(c *gin.Context) {
-	environments, err := h.service.GetAllEnvironments()
+func (h *Handler) ListEnvironments(c *gin.Context) {
+	environments, err := h.service.ListEnvironments()
 	if err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {
@@ -1283,4 +1087,317 @@ func (h *Handler) Reports(c *gin.Context) {
 	}
 
 	responseWithCode(c, message, int(http.StatusOK), errCode)
+}
+
+// decodeIngestionRequest accepts exactly one JSON object. An absent body is
+// meaningful for the unfiltered GET. A malformed filter must never fall back.
+func decodeIngestionRequest(c *gin.Context, target any) error {
+	if c.Request.URL.RawQuery != "" {
+		return errors.New("ingestion task filters belong in the JSON body")
+	}
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after ingestion task request")
+	}
+	return nil
+}
+
+func validateIngestionTaskIDs(ids []string) error {
+	if len(ids) == 0 {
+		return errors.New("task IDs are required")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("task ID must not be empty")
+		}
+	}
+	return nil
+}
+
+// An omitted filter selects the open-source operation. An explicitly supplied
+// filter must be a string so malformed input cannot select that operation.
+type ingestionTaskFilter struct {
+	value *string
+}
+
+func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &f.value); err != nil {
+		return err
+	}
+	if f.value == nil {
+		return errors.New("ingestion task filter must be a string")
+	}
+	return nil
+}
+
+type RemoveIngestionTaskRequest struct {
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
+	var req RemoveIngestionTaskRequest
+	if err := decodeIngestionRequest(c, &req); err != nil {
+		errorResponse(c, "invalid ingestion task request", 400)
+		return
+	}
+
+	if req.Email.value == nil && req.Status.value == nil {
+		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		tasks, err := h.service.RemoveIngestionTasks(req.Tasks)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+
+		success(c, tasks, "")
+	} else {
+		tasks, err := h.service.RemoveIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		success(c, tasks, "")
+	}
+}
+
+type StopIngestionTaskRequest struct {
+	Tasks  []string            `json:"tasks"`
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) StopIngestionTasks(c *gin.Context) {
+	var req StopIngestionTaskRequest
+	if err := decodeIngestionRequest(c, &req); err != nil {
+		errorResponse(c, "invalid ingestion task request", 400)
+		return
+	}
+
+	if req.Email.value == nil && req.Status.value == nil {
+		if err := validateIngestionTaskIDs(req.Tasks); err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		tasks, err := h.service.StopIngestionTasks(req.Tasks)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		var result []map[string]string
+		for _, task := range tasks {
+			result = append(result, map[string]string{
+				"task_id": task.ID,
+				"status":  task.Status,
+			})
+		}
+
+		success(c, result, "Stop tasks successfully")
+	} else {
+		tasks, err := h.service.StopIngestionTasksByCondition(req.Tasks, req.Email.value, req.Status.value)
+		if err != nil {
+			errorResponse(c, err.Error(), 400)
+			return
+		}
+		success(c, tasks, "")
+	}
+}
+
+type ListIngestionTasksRequest struct {
+	Email  ingestionTaskFilter `json:"email"`
+	Status ingestionTaskFilter `json:"status"`
+}
+
+func (h *Handler) ListIngestionTasks(c *gin.Context) {
+	var req ListIngestionTasksRequest
+	var tasks []map[string]interface{}
+	err := decodeIngestionRequest(c, &req)
+	switch {
+	case errors.Is(err, io.EOF) && c.Request.ContentLength == 0:
+		tasks, err = h.service.ListIngestionTasks()
+	case err != nil || (req.Email.value == nil && req.Status.value == nil):
+		errorResponse(c, "invalid ingestion task filter", 400)
+		return
+	default:
+		tasks, err = h.service.ListIngestionTasksByCondition(req.Email.value, req.Status.value)
+	}
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+	success(c, tasks, "")
+}
+
+func (h *Handler) ShowMessageQueue(c *gin.Context) {
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	result, err := msgQueueEngine.ShowMessageQueue()
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	success(c, result, "show message queue successfully")
+}
+
+func (h *Handler) PublishMessageToQueue(c *gin.Context) {
+	var req PublishMessageToQueueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, "message is required", 400)
+		return
+	}
+
+	taskMessage := common.TaskMessage{
+		TaskID:   req.Message,
+		TaskType: "ingestion_test",
+	}
+
+	// convert task
+	taskMessageStr, err := json.Marshal(taskMessage)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	err = msgQueueEngine.PublishTask(common.IngestionTaskSubject, taskMessageStr)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	success(c, nil, "Publish message successfully")
+}
+
+func (h *Handler) ListMessagesFromQueue(c *gin.Context) {
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	messages, err := msgQueueEngine.ListMessages("ingestion", false)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	result := make([]map[string]string, 0)
+	for _, message := range messages {
+		var taskMessage common.TaskMessage
+		err = json.Unmarshal([]byte(message["message"]), &taskMessage)
+		if err != nil {
+			errorResponse(c, "invalid queued task", 500)
+			return
+		}
+		result = append(result, map[string]string{
+			"subject": message["subject"],
+			"id":      taskMessage.TaskID,
+			"type":    taskMessage.TaskType,
+		})
+	}
+
+	success(c, result, "List messages from queue successfully")
+}
+
+func (h *Handler) PullMessageFromQueue(c *gin.Context) {
+	var req PullMessageFromQueueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, fmt.Sprintf("message count and ack_policy are required, error: %s", err.Error()), 400)
+		return
+	}
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	if req.MessageCount < 1 || req.MessageCount > 100 || (req.AckPolicy != "ACK" && req.AckPolicy != "NOACK") {
+		errorResponse(c, "expected count 1..100 and ACK or NOACK", 400)
+		return
+	}
+	h.pullMu.Lock()
+	defer h.pullMu.Unlock()
+	err := msgQueueEngine.InitConsumer(common.IngestionTaskSubject)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	messages, err := msgQueueEngine.GetMessages(req.MessageCount)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+	result := make([]map[string]string, 0, len(messages))
+	for _, handle := range messages {
+		task := handle.GetMessage()
+		row := map[string]string{"id": task.TaskID, "type": task.TaskType}
+		if req.AckPolicy == "ACK" {
+			err = handle.Ack()
+			row["ack"] = "true"
+		} else {
+			err = handle.Nack()
+			row["nack"] = "true"
+		}
+		if err != nil {
+			errorResponse(c, err.Error(), 500)
+			return
+		}
+		result = append(result, row)
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) ListIngestors(c *gin.Context) {
+	infos := GlobalServerStore.ListInfosByType(common.ServerTypeWorker)
+	rows := make([]map[string]string, 0, len(infos))
+	now := time.Now()
+	for _, info := range infos {
+		rows = append(rows, map[string]string{"name": info.ServerName, "host": info.Host, "status": heartbeatServiceStatus(info.Timestamp, now)})
+	}
+	success(c, rows, "")
+}
+
+func (h *Handler) ShutdownIngestor(c *gin.Context) {
+	errorResponse(c, "ingestor shutdown is not implemented", http.StatusNotImplemented)
+}
+
+type PublishMessageToQueueRequest struct {
+	Message string `json:"message" binding:"required"`
+}
+
+type PullMessageFromQueueRequest struct {
+	MessageCount int    `json:"message_count" binding:"required"`
+	AckPolicy    string `json:"ack_policy" binding:"required"`
+}
+
+func (h *Handler) StartService(c *gin.Context) {
+	serviceID := c.Param("service_id")
+	if serviceID == "" {
+		errorResponse(c, "Service ID is required", 400)
+		return
+	}
+
+	result, err := h.service.StartService(serviceID)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, result, "")
 }

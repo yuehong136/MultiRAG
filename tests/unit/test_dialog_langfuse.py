@@ -14,14 +14,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from langfuse import LangfuseGeneration
+from langfuse import Langfuse, LangfuseGeneration
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.services import dialog_service
+from api.db.services import dialog_service, tenant_llm_service
 from api.db.services.llm_service import LLMBundle
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import message_fit_in
@@ -193,6 +196,52 @@ def test_sync_chat_records_same_usage(tracing_chat: _Probe, db: Session, stream:
     events = list(dialog_service.chat(tracing_chat.dialog, deepcopy(_MESSAGES), db, stream=stream))
     assert events[-1]["answer"] == _DECORATED
     _assert_usage(tracing_chat)
+
+
+@pytest.mark.parametrize("session_id", [None, "fixture-session"])
+async def test_dialog_and_bundle_export_the_same_session(tracing_chat: _Probe, db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, session_id: str | None) -> None:
+    class Model:
+        async def async_chat_streamly(self, *_args: Any, **_kwargs: Any) -> AsyncIterator[str | int]:
+            yield _ANSWER
+            yield 0
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    tracer = Langfuse(public_key="pk-" + uuid4().hex, secret_key="fixture", base_url=_KEYS.host, tracer_provider=provider, span_exporter=exporter)
+    monkeypatch.setattr(dialog_service, "Langfuse", lambda **_keys: tracer)
+    monkeypatch.setattr(tenant_llm_service, "Langfuse", lambda **_keys: tracer)
+    monkeypatch.setattr(tenant_llm_service.TenantLLMService, "model_instance", lambda *_args, **_kwargs: Model())
+    get_models = dialog_service.get_detached_models
+
+    try:
+        bundle = LLMBundle(db, tracing_chat.dialog.tenant_id, {**_MODEL, "llm_factory": "Builtin"})
+        bundle.db = None
+
+        def get_models_with_bundle(db: Session, dialog: Any) -> tuple[Any, ...]:
+            kbs, embedding, reranker, _, tts = get_models(db, dialog)
+            return kbs, embedding, reranker, bundle, tts
+
+        monkeypatch.setattr(dialog_service, "get_detached_models", get_models_with_bundle)
+        answers = [event async for event in dialog_service.async_chat(tracing_chat.dialog, deepcopy(_MESSAGES), async_db, session_id=session_id, trace_user_id="user")]
+        assert answers[-1]["final"] is True
+        assert answers[-1]["answer"] == _DECORATED
+        tracer.start_observation(name="outside-chat").end()
+        tracer.flush()
+
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        dialog_span, bundle_span = spans["chat"], spans["chat_streamly"]
+        assert dialog_span.context.trace_id == bundle_span.context.trace_id
+        assert "session.id" not in spans["outside-chat"].attributes
+        if session_id is None:
+            assert "session.id" not in dialog_span.attributes
+            assert "session.id" not in bundle_span.attributes
+        else:
+            exported_id = dialog_span.attributes["session.id"]
+            assert len(exported_id) == 64
+            assert bundle_span.attributes["session.id"] == exported_id
+    finally:
+        tracer.shutdown()
+        provider.shutdown()
 
 
 @pytest.mark.parametrize("stream", [False, True])

@@ -56,12 +56,11 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/providers/"+provider+"/instances/primary/models" || r.URL.Query().Get("supported") != "true" {
 					t.Errorf("unexpected API request: %s %s", r.Method, r.URL)
 				}
-				names, err := driver.ListModels(&models.APIConfig{APIKey: &key})
+				rows, err := driver.ListModels(&models.APIConfig{APIKey: &key, Catalog: catalog})
 				if err != nil {
 					fmt.Fprint(w, `{"code":100,"message":"Provider model listing failed"}`)
 					return
 				}
-				rows := catalog.DescribeSupportedModels(provider, names)
 				if err := json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": rows}); err != nil {
 					t.Error(err)
 				}
@@ -76,7 +75,7 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, ok := response.(*CommonResponse)
-			want := []map[string]any{{"name": "model-b"}, {"name": "model-a", "max_tokens": float64(0), "max_dimension": float64(0), "model_types": []any{}, "thinking": map[string]any{"default_value": false, "clear_thinking": false}}}
+			want := []map[string]any{{"name": "model-b", "dimensions": nil, "max_dimension": nil, "max_tokens": nil, "model_types": nil, "thinking": nil}, {"name": "model-a", "dimensions": nil, "max_tokens": float64(0), "max_dimension": float64(0), "model_types": []any{}, "thinking": map[string]any{"default_value": false, "clear_thinking": false}}}
 			if !ok || !reflect.DeepEqual(result.Data, want) {
 				t.Fatalf("response = %#v", response)
 			}

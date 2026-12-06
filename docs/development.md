@@ -43,11 +43,18 @@
 
 ```bash
 make install  # uv sync --group dev --frozen
+uv run --no-sync python scripts/provision_test_assets.py  # 首次准备 OCR 启动资产
 
 docker compose -f docker/docker-compose-base.yml up -d
-uv run python -m api.multirag_server
-uv run python -m core.svr.task_executor -i 1
+docker/launch_backend_service.sh
 ```
+
+开发启动器无参时运行 Python API 和一个 worker。用 `WS=2` 增加 worker，
+或用 `multirag`、`task_executor`、`admin`、`data_sync` 与 `all` 选择进程。
+选中 API 时先引导数据库 schema，再启动子进程。单独启动其他服务时需已完成 schema 引导。
+启动器读取 MultiRAG 的本地配置及当前环境。需要从文件加载 Channel API 密钥时，仍使用
+[`scripts/run_api.example.sh`](../scripts/run_api.example.sh)。容器启动见
+[`docker/entrypoint.sh`](../docker/entrypoint.sh)。
 
 worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支持共享队列的
 `-t common`，索引、consumer 名称与 metrics 的关系见 [worker 入口](../core/svr/README.md)。
@@ -65,7 +72,7 @@ worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支
 
 ### 工具链与 native 依赖
 
-从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.25；
+从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.26.2；
 CI 使用的 patch 版本和 native 准备步骤见
 [setup-go-native](../.github/actions/setup-go-native/action.yml)。
 
@@ -95,7 +102,7 @@ prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_o
 （macOS 为 `.a`，链接 Security/CoreFoundation 等系统库）。0.1.2 的 macOS 发布动态库
 带构建机绝对安装路径，脚本使用同包静态库；缺失所需资源时直接失败。
 
-### 构建三个入口
+### 构建 Go 入口
 
 在依赖已就绪的 Linux 或 macOS 环境中，首次构建：
 
@@ -115,9 +122,10 @@ prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_o
 | `bin/server_main` | [`cmd/server_main.go`](../cmd/server_main.go) | Go API 服务 |
 | `bin/admin_server` | [`cmd/admin_server.go`](../cmd/admin_server.go) | Go 管理服务 |
 | `bin/multirag_cli` | [`cmd/multirag_cli.go`](../cmd/multirag_cli.go) | CLI 客户端 |
+| `bin/ingestor` | [`cmd/ingestor.go`](../cmd/ingestor.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
 
 `cmd/` 下有多个 `main`，应逐文件构建，不能用 `go build ./cmd` 合并编译。
-`--go` 对三个产物均检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
+`--go` 构建 API、管理服务、ingestor 和 CLI，对每个产物检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
 直接构建到自有临时目录时，使用同一组入口：
 
 ```bash
@@ -125,13 +133,20 @@ mkdir -p /absolute/path/to/owned-bin
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/server_main ./cmd/server_main.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/admin_server ./cmd/admin_server.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_cli ./cmd/multirag_cli.go
+CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 ```
 
-`./build.sh --clean` 删除当前 checkout 的三个 binary 和 native 构建目录。
+`./build.sh --cpp-test` 构建 `internal/cpp/cmake-build-release/rag_analyzer_c_test`。
+在含有 `./resource` 词典的目录下运行该程序。本地验证可使用独立工作目录中的词典副本，
+程序会在缺少 trie 缓存时生成缓存。
+
+`./build.sh --clean` 删除当前 checkout 的四个 binary 和 native 构建目录。
 仅在确认它们属于本任务时执行，避免清理共享工作目录中的他人产物。
 
-`./build.sh --run` 构建后从 `bin/` 同时启动 API 与管理服务；任一进程退出时，
-脚本停止并等待另一个自有子进程，返回先退出进程的状态。启动就绪仍需检查服务端点。
+`./build.sh --run --config /absolute/path/to/go.yaml` 构建后启动 API、管理服务和 ingestor。
+任一进程退出时，脚本停止并等待其他子进程，返回先退出进程的状态。
+私有 Go 配置需要连接独立 NATS JetStream 并设置 `task_executor.message_queue_type: nats`。
+启动就绪仍需检查服务端点。
 
 ### 本地服务与 CLI
 
@@ -141,18 +156,18 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_cli ./cmd/multira
 
 Go 服务默认从 `./configs/service_conf.yaml`、当前目录或 `/etc/multirag/` 查找配置；
 字段映射和端口变换以 [`internal/server/config.go`](../internal/server/config.go) 为准。
-管理服务支持 `--config` 指定私有配置，API 服务支持 `--port` 覆盖端口。
-确认生效配置后，在两个终端从仓库根目录分别启动：
+管理服务和 API 使用 `--config` 指定私有配置，ingestor 使用 `-f`。
+API 的 `-p` 或 `--port` 可覆盖端口。三个服务均支持 `--debug`、`-v` 和 `--version`。
+确认配置后，可从仓库根目录分别启动：
 
 ```bash
-./bin/admin_server
+./bin/admin_server --config /absolute/path/to/go.yaml
+./bin/server_main --config /absolute/path/to/go.yaml
+./bin/ingestor -f /absolute/path/to/go.yaml
 ```
 
-```bash
-./bin/server_main
-```
-
-API 服务与管理服务通过心跳通信。端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
+确需初始化超级管理员时，另给管理服务传 `--init-superuser`。
+API 和 ingestor 向管理服务报告心跳。端口由配置决定；CLI 默认地址为 `127.0.0.1:9380`，
 连接 Go 实例时应显式传入其实际端口，例如独立配置的 `9384`：
 
 ```bash
@@ -173,6 +188,15 @@ LIST DATASETS;
 读取私有连接配置（格式见 CLI `--help`）；该文件放在仓库外并设为 `0600`，不提交凭据。
 API token 与用户名/密码是两种互斥认证方式。CLI 也支持单条 SQL 命令和 Context Engine
 命令，详见 [CLI README](../internal/cli/README.md)。
+
+登录后，将 `<chat_id>` 换成当前租户的助手 ID。省略 `model` 时会使用助手已绑定的模型：
+
+```sql
+OPENAI_CHAT '<chat_id>' '总结这份手册' stream false;
+OPENAI_CHAT '<chat_id>' '出处在哪里？' stream true extra_body '{"reference":true,"reference_metadata":{"include":true,"fields":["author"]}}';
+```
+
+`OPENAI_CHAT` 使用 `POST /api/v1/openai/{chat_id}/chat/completions`。传 `extra_body.metadata_condition` 可以按文档元数据筛选检索范围，`reference` 控制响应是否附带引用。
 
 模型实例已配置且测试用户有权使用后，可以生成 embedding 或重排文档；以下模型名和
 实例名需替换为本租户实际配置。`dimension 0` 使用模型默认维度，正数必须是模型支持的

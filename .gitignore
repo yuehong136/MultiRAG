@@ -53,6 +53,7 @@ core/llm/embedding_model/models
 *.tiktoken
 chrome-linux64-121-0-6167-85
 chromedriver-linux64-121-0-6167-85
+ragflow_deps/stagehand-server-v3-linux-*
 core/res/deepdoc
 9b5ad71b2ce5302211f9c61530b329a4922fc6a4
 # Exclude hash-like temporary files like 9b5ad71b2ce5302211f9c61530b329a4922fc6a4
@@ -243,6 +244,7 @@ docs/*
 !docs/database-migration.md
 !docs/knowledge-base-guide.md
 !docs/model-provider-lifecycle.md
+!docs/release_notes.md
 !docs/knowledge-base-guide-assets/
 !docs/references/
 !docs/channel-program/
@@ -297,3 +299,7 @@ internal/cpp/cmake-build-debug/
 
 # Local test evidence (may include owned fixture payloads).
 .test-results/
+
+# Local agent tooling state.
+.omc/
+.marscode/

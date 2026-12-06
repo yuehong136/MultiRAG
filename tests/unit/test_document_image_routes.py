@@ -196,3 +196,36 @@ async def test_route_does_not_swallow_cancellation(client: Any, monkeypatch: pyt
     monkeypatch.setattr(APIRoute, "get_route_handler", lambda self: cancelled)
     with pytest.raises(asyncio.CancelledError):
         await route.get_route_handler()(Request({"type": "http"}))
+
+
+def test_retired_image_read_distinguishes_queue_age_from_a_write() -> None:
+    from copy import deepcopy
+
+    from tests.support.document_image_http import _assert_retirement_unchanged
+
+    before: dict[str, Any] = {
+        "redis": {
+            "age_sample_start_ms": 1000,
+            "age_sample_end_ms": 1001,
+            "consumers": {"readers": [{"idle": 2524, "inactive": -1}]},
+            "pending": {"readers": [{"time_since_delivered": 2524}]},
+            "dump": b"original stream",
+        }
+    }
+    after = deepcopy(before)
+    after["redis"].update(
+        age_sample_start_ms=4528,
+        age_sample_end_ms=4529,
+        consumers={"readers": [{"idle": 6052, "inactive": -1}]},
+        pending={"readers": [{"time_since_delivered": 6052}]},
+    )
+    _assert_retirement_unchanged(before, after)
+
+    # A consumer can be touched between reads and still appear older than in the first snapshot.
+    touched = deepcopy(after)
+    touched["redis"]["consumers"]["readers"][0]["idle"] = 3000
+    with pytest.raises(AssertionError):
+        _assert_retirement_unchanged(before, touched)
+    after["redis"]["dump"] = b"changed stream"
+    with pytest.raises(AssertionError):
+        _assert_retirement_unchanged(before, after)

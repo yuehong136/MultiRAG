@@ -119,13 +119,13 @@ func TestJinaTaskDiscoveryRerankHTTP(t *testing.T) {
 		}
 	}
 	response = `{"data":[{"id":"model-id","name":"Display label"}]}`
-	list, e := d.ListModels(nil)
+	list, e := discoveredModelNames(d.ListModels(nil))
 	if e != nil || !reflect.DeepEqual(list, []string{"model-id"}) {
 		t.Fatal(list, e)
 	}
 	for _, responseBody := range []string{`{}`, `{"data":null}`, `{"data":[{"name":"display"}]}`, `{"data":[1]}`, `{"error":{"message":"private-body"}}`} {
 		response = responseBody
-		if _, e := d.ListModels(nil); e == nil || strings.Contains(e.Error(), "private-body") {
+		if _, e := discoveredModelNames(d.ListModels(nil)); e == nil || strings.Contains(e.Error(), "private-body") {
 			t.Fatal(e)
 		}
 	}
@@ -153,7 +153,7 @@ func TestJinaTaskDiscoveryRerankHTTP(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, e := d.ListModels(&APIConfig{Context: ctx}); !errors.Is(e, context.Canceled) {
+	if _, e := discoveredModelNames(d.ListModels(&APIConfig{Context: ctx})); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
 	if calls.Load() != before {

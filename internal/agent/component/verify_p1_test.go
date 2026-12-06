@@ -30,7 +30,7 @@ func TestVerifyRegistration_P1(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("missing P0/P1 components: %v (have %d: %v)", missing, len(names), names)
 	}
-	for _, name := range []string{"Answer", "Retrieval", "TavilySearch", "ExeSQL", "Iteration", "IterationItem"} {
+	for _, name := range []string{"Answer", "ExeSQL", "Iteration", "IterationItem"} {
 		if _, err := New(name, nil); err == nil {
 			t.Errorf("unsupported node %s must fail at construction", name)
 		}

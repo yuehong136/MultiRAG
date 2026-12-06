@@ -18,16 +18,11 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"multirag/internal/common"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
-	"unicode/utf8"
 
 	"github.com/peterh/liner"
 	"golang.org/x/term"
@@ -87,7 +82,7 @@ type ConnectionArgs struct {
 	APIToken     string
 	UserName     string
 	Command      string   // single command to run non-interactively (empty -> REPL)
-	CommandArgs  []string // split arguments for Context Engine mode (ls/search/cat)
+	CommandArgs  []string // filesystem arguments already split by the shell
 	IsSQLMode    bool     // true -> SQL parser; false -> Context Engine command
 	OutputFormat string
 	ShowHelp     bool
@@ -315,14 +310,14 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 	// Single command to run non-interactively. Decide between SQL mode and
 	// Context Engine mode based on the leading word.
 	if len(nonFlagArgs) > 0 {
-		// Use the joined command so the "search ... ON DATASETS" disambiguation
-		// (inside looksLikeContextEngine) sees the whole command, not just the verb.
-		if isSkillCommand(nonFlagArgs[0]) || looksLikeContextEngine(strings.Join(nonFlagArgs, " ")) {
+		if looksLikeFilesystem(strings.Join(nonFlagArgs, " ")) {
 			// Context Engine command (ls/search/cat): keep the args split so the
 			// subcommand flag parser (-d/-q/-k/-t/-n) sees them, and do not append
 			// a trailing semicolon.
 			result.IsSQLMode = false
-			result.CommandArgs = nonFlagArgs
+			if len(nonFlagArgs) > 1 {
+				result.CommandArgs = nonFlagArgs
+			}
 			result.Command = strings.Join(nonFlagArgs, " ")
 		} else {
 			// SQL command. Our parser expects a trailing semicolon.
@@ -336,26 +331,6 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 	}
 
 	return result, nil
-}
-
-// looksLikeContextEngine reports whether the leading word selects a Context
-// Engine command (ls/search/cat). Everything else is treated as a SQL command.
-// Notes:
-//   - "list" is intentionally excluded so that "LIST DATASETS" stays SQL.
-//   - "search" collides with the SQL command `SEARCH '...' ON DATASETS '...'`;
-//     it is routed to SQL when that `ON DATASETS` clause is present, otherwise CE.
-func looksLikeContextEngine(input string) bool {
-	fields := strings.Fields(strings.TrimSpace(input))
-	if len(fields) == 0 {
-		return false
-	}
-	switch strings.ToLower(fields[0]) {
-	case "ls", "cat":
-		return true
-	case "search":
-		return !strings.Contains(strings.ToUpper(input), " ON DATASETS")
-	}
-	return false
 }
 
 // PrintUsage prints the CLI usage information.
@@ -374,6 +349,7 @@ Options:
   --admin, -admin        Run in admin mode
   -o/--output and --admin also work after the command.
   --help                 Show this help message
+  --version              Show the CLI release tag and source commit
 
 Mode:
   --admin, -admin        Run in admin mode (prompt: MultiRAG(admin)>)
@@ -408,23 +384,18 @@ Commands:
 
 // CLI represents the command line interface
 type CLI struct {
-	client        *MultiRAGClient
-	contextEngine *contextengine.Engine
-	prompt        string
-	running       bool
-	line          *liner.State
-	outputFormat  OutputFormat
-	args          *ConnectionArgs
-	apiServers    map[string]*MultiRAGClient
-	serverConfigs map[string]*ServerConfig
-	adminClient   *MultiRAGClient
-	adminConfig   *ServerConfig
-	activeAPI     string
-}
-
-// NewCLI creates a new CLI instance in interactive mode with default settings.
-func NewCLI() (*CLI, error) {
-	return NewCLIWithArgs(nil)
+	client            *MultiRAGClient
+	contextEngine     *contextengine.Engine
+	prompt            string
+	running           bool
+	line              *liner.State
+	outputFormat      OutputFormat
+	args              *ConnectionArgs
+	apiServers        map[string]*MultiRAGClient
+	serverConfigs     map[string]*ServerConfig
+	AdminServerClient *HTTPClient
+	adminConfig       *ServerConfig
+	activeAPI         string
 }
 
 // NewCLIWithArgs creates a new CLI instance, applying the given connection
@@ -585,7 +556,7 @@ func (c *CLI) saveHistory(path string) {
 func (c *CLI) execute(input string) (executeErr error) {
 	if credentialInput(input) {
 		defer func() {
-			if executeErr != nil {
+			if executeErr != nil && !errors.Is(executeErr, errDuplicateModelTokenLimit) {
 				var safeAuth *authError
 				if errors.As(executeErr, &safeAuth) {
 					executeErr = safeAuth
@@ -599,44 +570,6 @@ func (c *CLI) execute(input string) (executeErr error) {
 	if input == "" {
 		return nil
 	}
-	if words := parseContextEngineArgs(input); len(words) > 0 && isSkillCommand(words[0]) {
-		if c.args != nil && len(c.args.CommandArgs) > 0 {
-			words = c.args.CommandArgs
-		}
-		if strings.EqualFold(words[0], "skills") {
-			return c.executeSkills(words[1:])
-		}
-		return c.executeSkillCore(strings.ToLower(words[0]), words[1:])
-	}
-
-	// Meta commands start with a backslash.
-	if strings.HasPrefix(input, "\\") {
-		p := NewParser(input)
-		cmd, err := p.Parse(c.client.ServerType == "admin")
-		if err != nil {
-			return err
-		}
-		if cmd != nil && cmd.Type == "meta" {
-			return c.handleMetaCommand(cmd)
-		}
-		return nil
-	}
-
-	// Decide between SQL mode and Context Engine mode.
-	contextEngineMode := false
-	if c.args != nil && len(c.args.CommandArgs) > 0 {
-		// Non-interactive single command: use the mode decided at parse time.
-		contextEngineMode = !c.args.IsSQLMode
-	} else {
-		contextEngineMode = looksLikeContextEngine(input)
-	}
-
-	if contextEngineMode {
-		return c.executeContextEngine(input)
-	}
-
-	// SQL mode: parse and run through the client. The returned response renders
-	// itself in the currently selected output format.
 	p := NewParser(input)
 	cmd, err := p.Parse(c.client.ServerType == "admin")
 	if err != nil {
@@ -648,10 +581,7 @@ func (c *CLI) execute(input string) (executeErr error) {
 	if cmd.Type == "meta" {
 		return c.handleMetaCommand(cmd)
 	}
-	result, handled, err := c.executeCommon(cmd)
-	if !handled {
-		result, err = c.client.ExecuteCommand(cmd)
-	}
+	result, err := c.ExecuteCommand(cmd)
 	if result != nil {
 		result.SetOutputFormat(c.outputFormat)
 		result.PrintOut()
@@ -659,406 +589,18 @@ func (c *CLI) execute(input string) (executeErr error) {
 	return err
 }
 
-// executeContextEngine runs a Context Engine command (ls/search/cat). In
-// non-interactive mode the arguments come pre-split from ParseConnectionArgs;
-// in interactive mode the raw input line is tokenized here.
-func (c *CLI) executeContextEngine(input string) error {
-	var args []string
-	if c.args != nil && len(c.args.CommandArgs) > 0 {
-		args = c.args.CommandArgs
-	} else {
-		args = parseContextEngineArgs(input)
-	}
-
-	if len(args) == 0 {
-		return fmt.Errorf("no command provided")
-	}
-	if c.contextEngine == nil {
-		return fmt.Errorf("context engine not available")
-	}
-
-	cmdType := strings.ToLower(args[0])
-	cmdArgs := args[1:]
-
-	var ceCmd *contextengine.Command
-
-	switch cmdType {
-	case "ls", "list":
-		listOpts, err := parseListCommandArgs(cmdArgs)
-		if err != nil {
-			return err
-		}
-		if listOpts == nil {
-			// Help was printed.
-			return nil
-		}
-		ceCmd = &contextengine.Command{
-			Type: contextengine.CommandList,
-			Path: listOpts.Path,
-			Params: map[string]interface{}{
-				"limit": listOpts.Limit,
-			},
-		}
-	case "search":
-		searchOpts, err := parseSearchCommandArgs(cmdArgs)
-		if err != nil {
-			return err
-		}
-		if searchOpts == nil {
-			// Help was printed.
-			return nil
-		}
-		// Use the first directory for provider resolution; default to datasets.
-		searchPath := "datasets"
-		if len(searchOpts.Dirs) > 0 {
-			searchPath = searchOpts.Dirs[0]
-		}
-		ceCmd = &contextengine.Command{
-			Type: contextengine.CommandSearch,
-			Path: searchPath,
-			Params: map[string]interface{}{
-				"query":     searchOpts.Query,
-				"top_k":     searchOpts.TopK,
-				"threshold": searchOpts.Threshold,
-				"dirs":      searchOpts.Dirs,
-			},
-		}
-	case "cat":
-		if len(cmdArgs) == 0 {
-			return fmt.Errorf("cat requires a path argument")
-		}
-		// cat returns raw bytes rather than a *Result.
-		content, err := c.contextEngine.Cat(context.Background(), cmdArgs[0])
-		if err != nil {
-			return err
-		}
-		if len(content) == 0 {
-			fmt.Println("(empty file)")
-		} else if isBinaryContent(content) {
-			return fmt.Errorf("cannot display binary file content")
-		} else {
-			fmt.Println(string(content))
-		}
-		return nil
-	default:
-		return fmt.Errorf("unknown context engine command: %s", cmdType)
-	}
-
-	result, err := c.contextEngine.Execute(context.Background(), ceCmd)
-	if err != nil {
-		return err
-	}
-
-	// search defaults to JSON output unless plain/table was explicitly selected.
-	format := c.outputFormat
-	if ceCmd.Type == contextengine.CommandSearch && format != OutputFormatPlain && format != OutputFormatTable {
-		format = OutputFormatJSON
-	}
-	limit := 0
-	if ceCmd.Type == contextengine.CommandList {
-		if l, ok := ceCmd.Params["limit"].(int); ok {
-			limit = l
-		}
-	}
-	c.printContextEngineResult(result, ceCmd.Type, format, limit)
-	return nil
-}
-
-// parseContextEngineArgs splits an input line into arguments, honoring single
-// and double quotes so that quoted queries stay intact.
-func parseContextEngineArgs(input string) []string {
-	var args []string
-	var current strings.Builder
-	inQuote := false
-	var quoteChar rune
-
-	for _, ch := range input {
-		switch ch {
-		case '"', '\'':
-			if !inQuote {
-				inQuote = true
-				quoteChar = ch
-				if current.Len() > 0 {
-					args = append(args, current.String())
-					current.Reset()
-				}
-			} else if ch == quoteChar {
-				inQuote = false
-				args = append(args, current.String())
-				current.Reset()
-			} else {
-				current.WriteRune(ch)
-			}
-		case ' ', '\t':
-			if inQuote {
-				current.WriteRune(ch)
-			} else if current.Len() > 0 {
-				args = append(args, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteRune(ch)
-		}
-	}
-
-	if current.Len() > 0 {
-		args = append(args, current.String())
-	}
-
-	return args
-}
-
-// printContextEngineResult renders the result of an ls/search command.
-func (c *CLI) printContextEngineResult(result *contextengine.Result, cmdType contextengine.CommandType, format OutputFormat, limit int) {
-	if result == nil {
-		return
-	}
-
-	switch cmdType {
-	case contextengine.CommandList:
-		if len(result.Nodes) == 0 {
-			fmt.Println("(empty)")
-			return
-		}
-		displayCount := len(result.Nodes)
-		if limit > 0 && displayCount > limit {
-			displayCount = limit
-		}
-		if format == OutputFormatPlain {
-			for i := 0; i < displayCount; i++ {
-				node := result.Nodes[i]
-				fmt.Printf("%s %s %s %s\n", node.Name, node.Type, node.Path, node.CreatedAt.Format("2006-01-02 15:04"))
-			}
-		} else {
-			fmt.Printf("%-30s %-12s %-50s %-20s\n", "NAME", "TYPE", "PATH", "CREATED")
-			fmt.Println(strings.Repeat("-", 112))
-			for i := 0; i < displayCount; i++ {
-				node := result.Nodes[i]
-				created := node.CreatedAt.Format("2006-01-02 15:04")
-				if node.CreatedAt.IsZero() {
-					created = "-"
-				}
-				displayPath := strings.TrimPrefix(node.Path, "/")
-				fmt.Printf("%-30s %-12s %-50s %-20s\n", node.Name, node.Type, displayPath, created)
-			}
-		}
-		if limit > 0 && result.Total > limit {
-			fmt.Printf("\n... and %d more (use -n to show more)\n", result.Total-limit)
-		}
-		fmt.Printf("Total: %d\n", result.Total)
-	case contextengine.CommandSearch:
-		if len(result.Nodes) == 0 {
-			if format == OutputFormatJSON {
-				fmt.Println("[]")
-			} else {
-				fmt.Println("No results found")
-			}
-			return
-		}
-		type searchResult struct {
-			Content string  `json:"content"`
-			Path    string  `json:"path"`
-			Score   float64 `json:"score,omitempty"`
-		}
-		results := make([]searchResult, 0, len(result.Nodes))
-		for _, node := range result.Nodes {
-			content := node.Name
-			if content == "" {
-				content = "(empty)"
-			}
-			displayPath := strings.TrimPrefix(node.Path, "/")
-			var score float64
-			if s, ok := node.Metadata["similarity"].(float64); ok {
-				score = s
-			} else if s, ok := node.Metadata["_score"].(float64); ok {
-				score = s
-			}
-			results = append(results, searchResult{
-				Content: content,
-				Path:    displayPath,
-				Score:   score,
-			})
-		}
-		if format == OutputFormatJSON {
-			jsonData, err := json.MarshalIndent(results, "", "  ")
-			if err != nil {
-				fmt.Printf("Error marshaling JSON: %v\n", err)
-				return
-			}
-			fmt.Println(string(jsonData))
-		} else if format == OutputFormatPlain {
-			fmt.Printf("%-70s  %-50s  %-10s\n", "CONTENT", "PATH", "SCORE")
-			for i, sr := range results {
-				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
-				scoreStr := "-"
-				if sr.Score > 0 {
-					scoreStr = fmt.Sprintf("%.4f", sr.Score)
-				}
-				fmt.Printf("%-70s  %-50s  %-10s\n", content, displayPath, scoreStr)
-				if i >= 99 {
-					fmt.Printf("\n... and %d more results\n", result.Total-i-1)
-					break
-				}
-			}
-			fmt.Printf("\nTotal: %d\n", result.Total)
-		} else {
-			col1Width, col2Width, col3Width := 70, 50, 10
-			sep := "+" + strings.Repeat("-", col1Width+2) + "+" + strings.Repeat("-", col2Width+2) + "+" + strings.Repeat("-", col3Width+2) + "+"
-			fmt.Println(sep)
-			fmt.Printf("| %-70s | %-50s | %-10s |\n", "CONTENT", "PATH", "SCORE")
-			fmt.Println(sep)
-			for i, sr := range results {
-				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
-				scoreStr := "-"
-				if sr.Score > 0 {
-					scoreStr = fmt.Sprintf("%.4f", sr.Score)
-				}
-				fmt.Printf("| %-70s | %-50s | %-10s |\n", content, displayPath, scoreStr)
-				if i >= 99 {
-					fmt.Printf("\n... and %d more results\n", result.Total-i-1)
-					break
-				}
-			}
-			fmt.Println(sep)
-			fmt.Printf("Total: %d\n", result.Total)
-		}
-	}
-}
-
-// isBinaryContent reports whether content looks binary (has null bytes or is
-// not valid UTF-8), in which case cat refuses to print it.
-func isBinaryContent(content []byte) bool {
-	for _, b := range content {
-		if b == 0 {
-			return true
-		}
-	}
-	return !utf8.Valid(content)
-}
-
-// SearchCommandOptions holds parsed `search` options.
-type SearchCommandOptions struct {
-	Query     string
-	TopK      int
-	Threshold float64
-	Dirs      []string
-}
-
-// ListCommandOptions holds parsed `ls` options.
-type ListCommandOptions struct {
-	Path  string
-	Limit int
-}
-
-// parseSearchCommandArgs parses: search [-d dir]... -q query [-k top_k] [-t threshold]
-// A nil result with nil error means help was printed.
-func parseSearchCommandArgs(args []string) (*SearchCommandOptions, error) {
-	opts := &SearchCommandOptions{
-		TopK:      10,
-		Threshold: 0.2,
-		Dirs:      []string{},
-	}
-
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
-			printSearchHelp()
-			return nil, nil
-		}
-	}
-
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		switch arg {
-		case "-d", "--dir":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("missing value for %s flag", arg)
-			}
-			opts.Dirs = append(opts.Dirs, args[i+1])
-			i += 2
-		case "-q", "--query":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("missing value for %s flag", arg)
-			}
-			opts.Query = args[i+1]
-			i += 2
-		case "-k", "--top-k":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("missing value for %s flag", arg)
-			}
-			topK, err := strconv.Atoi(args[i+1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid top-k value: %s", args[i+1])
-			}
-			opts.TopK = topK
-			i += 2
-		case "-t", "--threshold":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("missing value for %s flag", arg)
-			}
-			threshold, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid threshold value: %s", args[i+1])
-			}
-			opts.Threshold = threshold
-			i += 2
-		default:
-			if !strings.HasPrefix(arg, "-") {
-				// Backwards-compatible positional handling: a lone trailing token
-				// is treated as the query.
-				if opts.Query == "" && i == len(args)-1 {
-					opts.Query = arg
-				} else if opts.Query == "" && i < len(args)-1 {
-					// Old "search [path] query" form: first token is a path.
-					opts.Dirs = append(opts.Dirs, arg)
-					queryParts := []string{}
-					for _, part := range args[i+1:] {
-						if !strings.HasPrefix(part, "-") {
-							queryParts = append(queryParts, part)
-						}
-					}
-					opts.Query = strings.Join(queryParts, " ")
-					i = len(args)
-					continue
-				}
-				i++
-			} else {
-				return nil, fmt.Errorf("unknown flag: %s", arg)
-			}
-		}
-	}
-
-	if opts.Query == "" {
-		return nil, fmt.Errorf("query is required (use -q or --query)")
-	}
-	if len(opts.Dirs) == 0 {
-		opts.Dirs = []string{"datasets"}
-	}
-
-	return opts, nil
-}
-
 // printSearchHelp prints help for the search command.
 func printSearchHelp() {
-	fmt.Println(`Search command usage: search [options]
+	fmt.Println(searchHelp)
+}
+
+const searchHelp = `Search command usage: search <query> [path] [-n number]
+                      search -q <query> [options]
 
 Semantic search in datasets.
 
 Options:
+  -n, --number <num>    Number of results to return (default: 10)
   -d, --dir <path>       Directory to search in (repeatable, e.g. -d datasets/kb1)
   -q, --query <query>    Search query (required)
   -k, --top-k <number>   Number of top results to return (default: 10)
@@ -1083,71 +625,7 @@ SQL dataset search (semicolon required):
     tenant_rerank_id <positive integer>, rerank_id 'model selector' (choose one)
     meta_data_filter '{...}', search_id 'saved search ID'
   DOC_IDS [] returns no chunks. Omit DOC_IDS to leave the document scope unrestricted.
-  Saved-search and knowledge-graph combinations follow the server contract.`)
-}
-
-// printListHelp prints help for the ls command.
-func printListHelp() {
-	fmt.Println(`List command usage: ls [path] [options]
-
-List contents of a path in the context filesystem.
-
-Arguments:
-  [path]                 Path to list (default: root - all providers and folders)
-                         Examples: datasets, datasets/kb1, myfolder
-
-Options:
-  -n, --limit <number>   Maximum number of items to display (default: 10)
-  -h, --help             Show this help message
-
-Examples:
-  ls                          # List root (providers and file_manager folders)
-  ls datasets                 # List all datasets
-  ls datasets/kb1             # List documents in dataset kb1
-  ls -n 5                     # List 5 items at root`)
-}
-
-// parseListCommandArgs parses: ls [path] [-n limit]
-// A nil result with nil error means help was printed.
-func parseListCommandArgs(args []string) (*ListCommandOptions, error) {
-	opts := &ListCommandOptions{
-		Path:  "", // empty path lists the root (providers and file_manager folders)
-		Limit: 10,
-	}
-
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
-			printListHelp()
-			return nil, nil
-		}
-	}
-
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		switch arg {
-		case "-n", "--limit":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("missing value for %s flag", arg)
-			}
-			limit, err := strconv.Atoi(args[i+1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid limit value: %s", args[i+1])
-			}
-			opts.Limit = limit
-			i += 2
-		default:
-			if !strings.HasPrefix(arg, "-") {
-				opts.Path = arg
-			} else {
-				return nil, fmt.Errorf("unknown flag: %s", arg)
-			}
-			i++
-		}
-	}
-
-	return opts, nil
-}
+  Saved-search and knowledge-graph combinations follow the server contract.`
 
 func (c *CLI) handleMetaCommand(cmd *Command) error {
 	command := cmd.Params["command"].(string)
@@ -1267,6 +745,7 @@ SQL Commands (User Mode):
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   SEARCH 'query' ON DATASETS 'name' [WITH option value ...];
   GET METADATA OF DATASET 'name' 'another name';
+  OPENAI_CHAT 'chat_id' 'message' [options];             - Chat with a dialog (OPENAI_CHAT -h for options)
   CHAT 'message';                                        - Chat using current model
   CHAT 'provider/instance/model' 'message';              - Chat with specified model
   CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;             - Create dataset table in doc engine
@@ -1308,7 +787,15 @@ SQL Commands (Admin Mode):
   LIST SERVICES;                                         - List services
   SHOW SERVICE <id>;                                     - Show service details
   PING;                                                  - Ping server
-  ... and many more
+  LIST CONFIGS;  LIST VARS;  LIST ENVS;
+  LIST USER 'email' DATASETS|AGENTS|CHATS|SEARCHES|MODELS|FILES|KEYS|PROVIDERS;
+  LIST USER 'email' PROVIDER 'name' INSTANCES;
+  LIST USER 'email' PROVIDER 'name' INSTANCE 'name' MODELS;
+  LIST USER 'email' DEFAULT MODELS;
+  SHOW ROLE 'name' [PERMISSION];  ALTER ROLE 'name' SET DESCRIPTION 'description';
+  GRANT 'actions' ON 'resource' TO ROLE 'name';
+  REVOKE 'actions' ON 'resource' FROM ROLE 'name';
+  START SERVICE <id>;  RESTART SERVICE <id>;  SHUTDOWN SERVICE <id>;
 
 Context Engine Commands (no quotes, no semicolon):
   ls [path] [-n limit]          - List datasets/files (default: root listing)
@@ -1330,33 +817,12 @@ func (c *CLI) Cleanup() {
 			client.HTTPClient.client.CloseIdleConnections()
 		}
 	}
-	if c.adminClient != nil && c.adminClient.HTTPClient != nil && c.adminClient.HTTPClient.client != nil {
-		c.adminClient.HTTPClient.client.CloseIdleConnections()
+	if c.AdminServerClient != nil && c.AdminServerClient.client != nil {
+		c.AdminServerClient.client.CloseIdleConnections()
 	}
 	if c.line != nil {
 		c.line.Close()
 	}
-}
-
-// RunInteractive runs the CLI in interactive mode
-func RunInteractive() error {
-	defer common.Sync()
-	cli, err := NewCLI()
-	if err != nil {
-		return fmt.Errorf("failed to create CLI: %v", err)
-	}
-
-	// Handle interrupt signal
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		cli.Cleanup()
-		common.Sync()
-		os.Exit(0)
-	}()
-
-	return cli.Run()
 }
 
 // RunSingleCommand executes a single command non-interactively and returns.
@@ -1432,4 +898,56 @@ func (c *CLI) VerifyAuth() error {
 	}
 	c.client.HTTPClient.LoginToken = token
 	return nil
+}
+
+// printOpenaiChatHelp prints help for the OPENAI_CHAT command.
+func printOpenaiChatHelp() {
+	help := `OPENAI_CHAT — hit POST /api/v1/openai/<chat_id>/chat/completions
+
+Syntax:
+  OPENAI_CHAT 'chat_id' 'message'
+       [system "..."]
+       [history "user:...;assistant:...;user:..."]
+       [history_delimiter "<char>"]
+       [model <string>]
+       [temperature <float>] [max_tokens <int>] [stream <bool>]
+       [top_p <float>] [frequency_penalty <float>] [presence_penalty <float>]
+       [extra_body <json>] ;
+
+Required positional:
+  'chat_id'   the dialog id (becomes the URL path segment)
+  'message'   the user message content
+
+Named options (any order; all optional with defaults):
+  system            '...'           override the system prompt
+  history           '...'           prior turns: user:...;assistant:...;user:...
+  history_delimiter '...'           turn separator for history (default ';')
+  model             '...'           'model' (sentinel) or composite (default 'model')
+  temperature       <float>         0..2  (default 0)
+  max_tokens        <int>           (default 0 = server/model default)
+  stream            <bool>          true|false  (default false)
+  top_p             <float>         0..1
+  frequency_penalty <float>         -2..2
+  presence_penalty  <float>         -2..2
+  extra_body        <json>          '{"reference":true,...}'
+
+Defaults:
+  model       'model'  — server resolves to the dialog's configured LLM
+  stream      false
+  temperature 0
+  history_delimiter ';'      — commas in content survive unchanged
+
+extra_body allowlist:
+  reference            bool
+  reference_metadata   { include?: bool, fields?: string[] }
+  metadata_condition   { logic?: "and"|"or", conditions?: [{key, operator, value}] }
+
+Examples:
+  OPENAI_CHAT 'cid' 'Hello, how are you?';
+  OPENAI_CHAT 'cid' 'Hello' model 'Qwen/Qwen3-8B@ling@SILICONFLOW' temperature 0.7 max_tokens 512;
+  OPENAI_CHAT 'cid' 'Hello' stream true;
+  OPENAI_CHAT 'cid' 'next' system 'You are concise.' history 'user:q1;assistant:a1';
+  OPENAI_CHAT 'cid' 'Hello' extra_body '{"reference":true,"metadata_condition":{"logic":"and","conditions":[{"key":"doc_type","operator":"is","value":"faq"}]}}';
+`
+	fmt.Println(help)
 }

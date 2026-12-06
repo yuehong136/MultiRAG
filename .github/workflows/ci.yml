@@ -34,6 +34,36 @@ jobs:
           persist-credentials: false
       - id: scope
         run: python3 scripts/ci_checks.py scope
+      - name: Select Go files from the evaluated merge
+        id: go_paths
+        if: github.event_name == 'pull_request' && steps.scope.outputs.runtime == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed="$RUNNER_TEMP/gofmt-paths"
+          git diff --name-only --diff-filter=ACMRT -z "$BASE_SHA" HEAD -- '*.go' > "$changed"
+          if [[ -s "$changed" ]]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v6
+        if: steps.go_paths.outputs.present == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check gofmt of changed Go files
+        if: steps.go_paths.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r -d '' path; do
+            formatted="$(gofmt -l "./$path")"
+            if [[ -n "$formatted" ]]; then
+              printf 'Run gofmt on %s\n' "$path"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/gofmt-paths"
+          exit "$failed"
 
   lint:
     runs-on: ubuntu-24.04
@@ -95,24 +125,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.13.10"  # 与 uv.lock 同源，见 lint job 注释
-          enable-cache: true
-          cache-dependency-glob: uv.lock
       # 全量同步：mypy 需要真实三方包的内联类型
-      # git 依赖源（gitee）偶发超时，重试兜底；命中 uv 缓存后不再走网络
-      - name: uv sync (retry)
-        run: |
-          for i in 1 2 3; do
-            uv sync --python 3.12 --group dev --frozen && exit 0
-            echo "uv sync failed (attempt $i), retrying..." >&2
-            sleep 15
-          done
-          exit 1
+      - uses: ./.github/actions/setup-python
       - run: uv run --no-sync mypy
 
   unit:
@@ -128,34 +142,32 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/setup-python
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: "0.13.10"  # 与 uv.lock 同源，见 lint job 注释
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: uv sync (retry)
-        run: |
-          for i in 1 2 3; do
-            uv sync --python ${{ matrix.python-version }} --group dev --frozen && exit 0
-            echo "uv sync failed (attempt $i), retrying..." >&2
-            sleep 15
-          done
-          exit 1
+          tokenizer: 'true'
       # rag_tokenizer/synonym 运行时需要 NLTK 语料（与 download_deps.py 清单一致）
       - name: Provision NLTK corpora
         run: uv run --no-sync python -m nltk.downloader punkt punkt_tab wordnet
       - run: uv run --no-sync pytest tests/unit -q --cov --cov-branch --cov-report=xml:coverage-unit.xml
+      - name: Export the Python Channel schema for the Go DAO test
+        if: matrix.python-version == '3.12'
+        run: uv run --no-sync python -m scripts.ci_go_channel_schema "$RUNNER_TEMP/channel.sql"
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: go-channel-schema
+          path: ${{ runner.temp }}/channel.sql
+          if-no-files-found: error
       - uses: codecov/codecov-action@v5
         if: ${{ !cancelled() && matrix.python-version == '3.12' }}
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  # Start jobs that provision infrastructure only after scope, lint and unit pass.
   integration:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     strategy:
       fail-fast: false
@@ -167,21 +179,21 @@ jobs:
       shard: ${{ matrix.shard }}
 
   consumer:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: consumer
 
   smoke:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/python-integration.yml
     with:
       lane: smoke
 
   integration-infinity:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -200,8 +212,28 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
+  integration-elasticsearch:
+    needs: [changes, lint, unit]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-python
+        with:
+          tokenizer: 'true'
+      - name: Real Elasticsearch contracts
+        run: make integration-elasticsearch
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-elasticsearch-evidence
+          path: .test-results/
+          include-hidden-files: true
+          retention-days: 14
+
   go:
-    needs: changes
+    needs: [changes, lint, unit]
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -229,6 +261,9 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           version: '0.13.10'
@@ -267,7 +302,7 @@ jobs:
           git -C resource rev-parse HEAD >> .test-results/go/toolchain.txt
           go build ./internal/...
           go vet ./internal/...
-          for command in multirag_cli server_main admin_server; do
+          for command in multirag_cli server_main admin_server ingestor; do
             go build -o ".test-results/go/bin/$command" "./cmd/$command.go"
           done
       - name: Prepare owned Go SQL regression databases
@@ -416,39 +451,55 @@ jobs:
           journal.event('ci-services-ready', identity=identity, ports=ports)
           journal.close()
           PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-channel-schema
+          path: ${{ runner.temp }}/go-channel-schema
       - name: Go race regression (live opt-ins remain explicit)
         env:
           MULTIRAG_SKILL_EMBEDDING_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_go_models_a_skills_ci?sslmode=disable
           MULTIRAG_AFTER33_G_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after33_g_ci?sslmode=disable
           MULTIRAG_AFTER33_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
           MULTIRAG_DEEPSEEK_CONFIG: ${{ runner.temp }}/go-after10bbe.json
+          MULTIRAG_DISCOVERY_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
           MULTIRAG_QWEN_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTER10BBE_S_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
           MULTIRAG_AFTERDCF_G_INFINITY_CONFIG: ${{ runner.temp }}/go-afterdcf-infinity.json
-          SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
-          AFTERFF_TESTS: '^(TestAfterFFAdminDeleteUserModelFailureRollsBackSQL|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
-          AFTER298_TEST: '^TestAfter298RoutesHTTPAndSQL$'
+          SQL_CONFIG_TESTS: '^(TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization|TestModelIDConsumersHTTPCLIAndSQL|TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL|TestChatSessionSSEDeadlineScratchPostgres|TestSkillSpaceDeleteConsumerScratchPostgres|TestSupportedDiscoveryMetadataHTTPAndSQL|TestSiliconFlowDiscoveryConsumersHTTPAndSQL)$'
+          AFTERFF_TESTS: '^(TestAfterFFAdmin(DeleteUserFencesLateProviderSQL|DeleteUserModernCredentialsSQL|DeleteUserModelFailureRollsBackSQL|NumericModelConsumersSQL|RegistrationSQL)|TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable|TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel|TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires|TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce)$'
+          ROUTER_TESTS: '^(TestAfter298RoutesHTTPAndSQL|TestCatalogActualAuthHTTPAndSQL)$'
           AFTER298_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after298_i_20261030?sslmode=disable
         run: |
           set -euo pipefail
           # Run these exact tests once, with their owned fixtures and persistent journals.
           mkdir -p .test-results/go/owned-cases
-          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$AFTER298_TEST" | tee .test-results/go/tests.jsonl
+          ingestion_tests=$(python3 scripts/run_go_ingestion_ci.py --test-pattern)
+          go test -race -count=1 -json ./internal/... -skip "$SQL_CONFIG_TESTS|$AFTERFF_TESTS|$ROUTER_TESTS|$ingestion_tests" | tee .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_MODEL_ID_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_S_CASE_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             MULTIRAG_DISCOVERY_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
-            MULTIRAG_DISCOVERY_CLI="$PWD/.test-results/go/bin/multirag_cli" \
             go test -race -count=1 -json ./internal/handler ./internal/service \
               -run "$SQL_CONFIG_TESTS" | tee -a .test-results/go/tests.jsonl
-          # These two loopback ports are reserved for this test on the hosted runner.
-          REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
+          # Both router tests run sequentially on the same two loopback ports.
+          router_reports="$PWD/.test-results/go/router-cases"
+          mkdir -m 700 "$router_reports"
+          router_rc=0
+          REQUIRE_SERVICES=1 \
+            MULTIRAG_AFTER7DD_CATALOG_DSN="$AFTER298_DSN" \
+            MULTIRAG_AFTER7DD_CATALOG_DB=multirag_after298_i_20261030 \
+            MULTIRAG_AFTER7DD_CATALOG_USER_ADDR=127.0.0.1:18963 \
+            MULTIRAG_AFTER7DD_CATALOG_ADMIN_ADDR=127.0.0.1:18964 \
             MULTIRAG_AFTER298_I_DSN="$AFTER298_DSN" \
             MULTIRAG_AFTER298_I_USER_ADDRESS=127.0.0.1:18963 \
             MULTIRAG_AFTER298_I_ADMIN_ADDRESS=127.0.0.1:18964 \
-            go test -race -count=1 -json ./internal/router \
-              -run "$AFTER298_TEST" | tee -a .test-results/go/tests.jsonl
+            python3 scripts/run_registered.py --label go-router --evidence-root "$router_reports" \
+              --input configs/all_models.json --input internal/router/catalog_auth_consumer_test.go \
+              -- env GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" \
+                go test -race -count=1 -json ./internal/router -run "$ROUTER_TESTS" || router_rc=$?
+          cat "$router_reports"/*.output | tee -a .test-results/go/tests.jsonl
+          test "$router_rc" = 0
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_AFTERFF_G_CONFIG="$RUNNER_TEMP/go-afterff.json" \
             go test -race -count=1 -json -p 1 ./internal/admin ./internal/service \
@@ -459,6 +510,27 @@ jobs:
           REQUIRE_SERVICES=1 MULTIRAG_AFTER10BBE_G_CONFIG="$RUNNER_TEMP/go-after10bbe-probe.json" \
             go test -race -tags integration -count=1 -json ./internal/service \
               -run '^TestAfter10bbeDBProbeMySQLProtocol$' | tee -a .test-results/go/tests.jsonl
+      - name: Go ingestion, registration, Channel and JetStream contracts
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+          PGUSER: ci_go
+          PGPASSWORD: '123456'
+          MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json
+          GO_CHANNEL_SCHEMA: ${{ runner.temp }}/go-channel-schema/channel.sql
+          REST_DOCUMENT_RESOURCE_DIR: ${{ github.workspace }}/.test-results/go/owned-cases
+        run: |
+          set -euo pipefail
+          nats_id=$(docker run -d --rm -p 127.0.0.1::4222 nats:2.14.2 -js)
+          trap 'docker rm -fv "$nats_id" >/dev/null' EXIT
+          export NATS_PORT
+          NATS_PORT=$(docker port "$nats_id" 4222/tcp | cut -d: -f2)
+          python3 scripts/run_go_ingestion_ci.py | tee -a .test-results/go/tests.jsonl
+          export MULTIRAG_HARNESS_NATS_SERVER="$RUNNER_TEMP/nats-server"
+          docker cp "$nats_id:/nats-server" "$MULTIRAG_HARNESS_NATS_SERVER"
+          chmod +x "$MULTIRAG_HARNESS_NATS_SERVER"
+          go test -race -count=1 -json -tags harness_nats_integration ./internal/harness/graph/checkpoint \
+            -run '^TestNATSSaverJetStream$' | tee -a .test-results/go/tests.jsonl
           python3 scripts/ci_checks.py go-audit --reports .test-results/go
       - name: Go memory service diagnostics and precise cleanup
         if: always()
@@ -546,7 +618,7 @@ jobs:
   required:
     name: ci-required
     if: always()
-    needs: [changes, lint, security, typecheck, unit, integration, integration-infinity, consumer, go, smoke]
+    needs: [changes, lint, security, typecheck, unit, integration, integration-infinity, integration-elasticsearch, consumer, go, smoke]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

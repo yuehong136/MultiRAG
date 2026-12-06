@@ -252,16 +252,10 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) (map[string]any, error) {
 	script := s.param.Script
 
-	// First pass: state-level template resolution for any {{ref}} that
-	// is a valid cpn_id@param / sys.x / env.x reference. The Python
-	// _is_jinjia2 + template.render path is more general; for P1 we
-	// only support the simple state-resolvable form.
-	if strings.Contains(script, "{{") {
-		if resolved, err := runtime.ResolveTemplate(script, state); err == nil {
-			script = resolved
-		} else {
-			return nil, fmt.Errorf("StringTransform: %w", err)
-		}
+	if resolved, err := runtime.ResolveTemplateAuto(script, state); err != nil {
+		return nil, fmt.Errorf("StringTransform: %w", err)
+	} else {
+		script = resolved
 	}
 
 	// Second pass: {{name}} placeholders → values from inputs, then state.

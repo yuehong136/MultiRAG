@@ -30,6 +30,8 @@ public:
 
     int32_t Load();
 
+    bool Empty() const { return pos_vec_.empty(); }
+
     const char* GetPOS(int32_t index) const;
 
     int32_t GetPOSIndex(const std::string& tag) const;
@@ -65,7 +67,7 @@ public:
 
     void Build();
 
-    void Load(const std::string& file_name);
+    int Load(const std::string& file_name);
 
     void Save(const std::string& file_name);
 

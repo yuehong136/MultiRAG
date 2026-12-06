@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -181,7 +182,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	// a regression cannot send the fixture credential to a public provider.
 	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
 	models := service.NewModelProviderServiceWithCatalog(catalog, nil)
-	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil)
+	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil, nil)
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(&service.FileCommitService{DB: env.DB, Store: env.Store}))
 	app := gin.New()
 	r.Setup(app)
@@ -486,8 +487,48 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			t.Fatal("public Agent publish did not independently persist its version")
 		}
 
+		// Give the saved draft distinguishable output and create a version on
+		// another canvas readable by the same owner.
+		draft := json.RawMessage(bytes.Replace(dsl, []byte("Echo"), []byte("Draft"), 1))
+		status, raw = call(t, owner, http.MethodPut, path, service.SaveAgentRequest{DSL: draft})
+		success(t, status, raw, nil)
+		if err := env.Read.QueryRow("SELECT dsl::text FROM t_ai_user_canvases WHERE id=$1", created.ID).Scan(&savedDSL); err != nil || !strings.Contains(savedDSL, "Draft {{sys.query}}") {
+			t.Fatal("draft update did not independently persist different content")
+		}
+		status, raw = call(t, owner, http.MethodPost, "/api/v1/agents", service.SaveAgentRequest{Title: &title, DSL: draft})
+		var otherCanvas struct{ ID string }
+		success(t, status, raw, &otherCanvas)
+		if otherCanvas.ID == "" || otherCanvas.ID == created.ID {
+			t.Fatal("second canvas has no distinct identity")
+		}
+		status, raw = call(t, owner, http.MethodPost, "/api/v1/agents/"+otherCanvas.ID+"/publish", nil)
+		var otherVersion struct{ ID string }
+		success(t, status, raw, &otherVersion)
+		if err := env.Read.QueryRow("SELECT user_canvas_id FROM t_ai_user_canvas_version WHERE id=$1", otherVersion.ID).Scan(&publishedCanvas); err != nil || publishedCanvas != otherCanvas.ID {
+			t.Fatal("second canvas version did not independently persist")
+		}
+		runPath := func(version string) string {
+			return path + "/run?" + url.Values{"version": {version}, "user_input": {"shared router"}}.Encode()
+		}
+
 		beforeRun, modelCalls := after22SharedSQLFingerprint(t, env.Read), providerCalls.Load()
-		status, raw = call(t, owner, http.MethodPost, path+"/run", service.AgentRunRequest{Query: "shared router", VersionID: published.ID})
+		status, _ = call(t, "", http.MethodPost, runPath(published.ID), nil)
+		if status != http.StatusUnauthorized {
+			t.Fatal("new-run aliases bypassed JWT authentication")
+		}
+		for _, unavailableVersion := range []string{"wrong", otherVersion.ID} {
+			status, raw = call(t, owner, http.MethodPost, runPath(unavailableVersion), nil)
+			var denial struct {
+				Code common.ErrorCode `json:"code"`
+			}
+			if status != http.StatusOK || json.Unmarshal(raw, &denial) != nil || denial.Code != common.CodeNotFound {
+				t.Fatalf("unavailable version returned %d %s", status, raw)
+			}
+		}
+		if len(hook.reservedKeys()) != 0 || after22SharedSQLFingerprint(t, env.Read) != beforeRun || providerCalls.Load() != modelCalls {
+			t.Fatal("denied version request changed SQL/Redis or called a provider")
+		}
+		status, raw = call(t, owner, http.MethodPost, runPath(published.ID), nil)
 		if status != http.StatusOK {
 			t.Fatal("public Agent Echo run failed before SSE")
 		}
@@ -555,6 +596,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			{http.MethodPost, "/publish", nil},
 			{http.MethodDelete, "/versions/" + published.ID, nil},
 			{http.MethodPost, "/run", service.AgentRunRequest{Query: "must not run"}},
+			{http.MethodPost, strings.TrimPrefix(runPath(published.ID), path), nil},
 			{http.MethodDelete, "/run", map[string]string{"run_id": runID}},
 		} {
 			status, raw = call(t, foreign, attempt.method, path+attempt.suffix, attempt.payload)
@@ -586,7 +628,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		if err := env.Read.QueryRow("SELECT count(*) FROM t_ai_user_canvases WHERE id=$1", created.ID).Scan(&remaining); err != nil || remaining != 0 {
 			t.Fatal("public Agent deletion was not independently committed")
 		}
-		env.Journal.Event("shared-agent-public-echo-readback", map[string]any{"canvas_id": created.ID, "version_id": published.ID, "run_id": runID, "keys": keys, "actual_JWT": true, "actual_Router_Setup": true, "actual_Redis_terminal": "succeeded", "foreign_SQL_Redis_unchanged": true, "model_called": false})
+		env.Journal.Event("shared-agent-public-echo-readback", map[string]any{"canvas_id": created.ID, "version_id": published.ID, "run_id": runID, "keys": keys, "actual_JWT": true, "actual_Router_Setup": true, "actual_Redis_terminal": "succeeded", "foreign_SQL_Redis_unchanged": true, "model_called": false, "query_aliases": true, "draft_output_distinct": true, "missing_and_cross_canvas_versions": "not_found"})
 	})
 }
 

@@ -48,7 +48,7 @@ func (d *DeepInfraModel) Embed(name *string, texts []string, api *APIConfig, con
 	return embedHTTPWithConfig(d.httpClient, d.BaseURL, d.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (d *DeepInfraModel) ListModels(api *APIConfig) ([]string, error) {
+func (d *DeepInfraModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	local.APIKey = nil
@@ -78,7 +78,7 @@ func (d *DeepInfraModel) ListModels(api *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(api, d.Name(), names, nil)
 }
 
 func (d *DeepInfraModel) Balance(api *APIConfig) (map[string]any, error) {

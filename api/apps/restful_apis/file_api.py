@@ -21,7 +21,7 @@ from io import BytesIO
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -390,15 +390,21 @@ async def download_attachment(
     ext: str = Query("markdown"),
     tenant_id: str = Depends(async_current_tenant_id),
     storage: Any = Depends(get_storage),
-):
-    """下载 message 组件输出的 attachment 文件。"""
+) -> Response:
+    """下载当前认证租户的 message 生成附件。"""
     try:
-        data = await thread_pool_exec(storage.get, tenant_id, attachment_id)
-        content_type = CONTENT_TYPE_MAP.get(ext, f"application/{ext}")
-        response = StreamingResponse(BytesIO(data), media_type=content_type)
-        apply_safe_file_response_headers(response, content_type, ext)
-        return response
+        data = await thread_pool_exec(storage.get_bytes, tenant_id, attachment_id)
+        if data is not None and not isinstance(data, bytes):
+            raise TypeError("Invalid attachment bytes")
     except SkillError as exc:
         return failure(exc.status, exc.code, exc.message)
-    except Exception as e:
-        return server_error_response(e)
+    except Exception:
+        logger.exception("Attachment storage read failed")
+        return JSONResponse(status_code=503, content={"code": RetCode.SERVER_ERROR, "message": "Attachment could not be read", "data": None})
+    if not data:
+        return JSONResponse(status_code=404, content={"code": RetCode.DATA_ERROR, "message": "Attachment not found!", "data": None})
+
+    content_type = CONTENT_TYPE_MAP.get(ext, f"application/{ext}")
+    response = StreamingResponse(BytesIO(data), media_type=content_type)
+    apply_safe_file_response_headers(response, content_type, ext)
+    return response

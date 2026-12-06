@@ -170,10 +170,11 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 			FinishReason         *string         `json:"finish_reason"`
 			ContentFilterResults json.RawMessage `json:"content_filter_results"`
 			Message              struct {
-				Content          json.RawMessage `json:"content"`
-				ReasoningContent *string         `json:"reasoning_content"`
-				Reasoning        *string         `json:"reasoning"`
-				Thinking         json.RawMessage `json:"thinking"`
+				ToolCalls        []map[string]interface{} `json:"tool_calls"`
+				Content          json.RawMessage          `json:"content"`
+				ReasoningContent *string                  `json:"reasoning_content"`
+				Reasoning        *string                  `json:"reasoning"`
+				Thinking         json.RawMessage          `json:"thinking"`
 			} `json:"message"`
 		} `json:"choices"`
 		Error json.RawMessage `json:"error"`
@@ -205,6 +206,9 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 	}
 	message := result.Choices[0].Message
+	if config != nil && config.Tools != nil && len(message.ToolCalls) > 0 {
+		return &ChatResponse{ToolCalls: message.ToolCalls}, nil
+	}
 	content, extraReasoning, err := d.decodeContent(message.Content)
 	if err != nil {
 		return nil, err
@@ -296,6 +300,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
+	toolCalls := map[int]*openAIToolDelta{}
 	extractor := &novitaThinkExtractor{}
 	emit := func(content, reasoning string) error {
 		if err := requestContext(apiConfig).Err(); err != nil {
@@ -327,6 +332,18 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 					return err
 				}
 			}
+		}
+		if len(toolCalls) > 0 && config != nil && config.ToolCallsResult != nil {
+			calls := make([]map[string]interface{}, 0, len(toolCalls))
+			for i := 0; i < len(toolCalls); i++ {
+				call := toolCalls[i]
+				if call == nil || call.ID == "" || call.Function.Name == "" {
+					return fmt.Errorf("incomplete stream tool call")
+				}
+				calls = append(calls, map[string]interface{}{"id": call.ID, "type": "function", "function": map[string]interface{}{"name": call.Function.Name, "arguments": call.Function.Arguments}})
+			}
+			*config.ToolCallsResult = calls
+			return nil
 		}
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
@@ -407,6 +424,23 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			choice.Delta = &openAIStreamDelta{}
 		}
 		delta := choice.Delta
+		if len(delta.ToolCalls) > 0 && config != nil && config.Tools != nil {
+			for _, fragment := range delta.ToolCalls {
+				if fragment.Index < 0 || fragment.Index >= 128 {
+					return fmt.Errorf("invalid tool call index")
+				}
+				current := toolCalls[fragment.Index]
+				if current == nil {
+					current = &openAIToolDelta{}
+					toolCalls[fragment.Index] = current
+				}
+				if fragment.ID != "" {
+					current.ID = fragment.ID
+				}
+				current.Function.Name += fragment.Function.Name
+				current.Function.Arguments += fragment.Function.Arguments
+			}
+		}
 		if d.thinkingAlias && (delta.Reasoning == nil || *delta.Reasoning == "") && (delta.RouterReasoning == nil || *delta.RouterReasoning == "") && len(delta.Thinking) > 0 && string(delta.Thinking) != "null" {
 			var thinking string
 			if err := json.Unmarshal(delta.Thinking, &thinking); err != nil {
@@ -457,6 +491,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			finish = event.FinishReason
 		}
 		if finish != nil && *finish != "" {
+			if len(toolCalls) > 0 {
+				return complete()
+			}
 			if d.waitForStreamEOF {
 				finished = true
 				continue
@@ -483,11 +520,20 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 	return io.ErrUnexpectedEOF
 }
 
+type openAIToolDelta struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
 type openAIStreamDelta struct {
-	Content         json.RawMessage `json:"content"`
-	Reasoning       *string         `json:"reasoning_content"`
-	RouterReasoning *string         `json:"reasoning"`
-	Thinking        json.RawMessage `json:"thinking"`
+	ToolCalls       []openAIToolDelta `json:"tool_calls"`
+	Content         json.RawMessage   `json:"content"`
+	Reasoning       *string           `json:"reasoning_content"`
+	RouterReasoning *string           `json:"reasoning"`
+	Thinking        json.RawMessage   `json:"thinking"`
 }
 
 func validateStrictChatFinish(reason *string) error {
@@ -502,7 +548,7 @@ type openAIStreamChoice struct {
 	Delta        *openAIStreamDelta `json:"delta"`
 }
 
-func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
+func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Models, local, nil)
@@ -515,7 +561,7 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
 		if err == nil {
 			err = requestContext(local).Err()
 		}
-		return names, err
+		return ParseListModel(config, d.Name(), names, err)
 	}
 	var result struct {
 		Data *[]struct {
@@ -542,7 +588,7 @@ func (d *openAIChatDriver) ListModels(config *APIConfig) ([]string, error) {
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return ParseListModel(config, d.Name(), names, nil)
 }
 
 // activeModelStream bounds inactivity even when a provider stalls within an SSE line.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,11 +31,7 @@ func registryCommand(t *testing.T, c *CLI, input string) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, handled, err := c.executeCommon(cmd)
-	if !handled {
-		return c.client.ExecuteCommand(cmd)
-	}
-	return response, err
+	return c.ExecuteCommand(cmd)
 }
 
 func registryConfigPath(t *testing.T) string {
@@ -99,12 +96,12 @@ func TestTrailingGlobalFlagsAndContextOptions(t *testing.T) {
 		}
 	}
 	for _, input := range []string{"ls -n 2", "search --help", "cat file"} {
-		if !looksLikeContextEngine(input) {
+		if !looksLikeFilesystem(input) {
 			t.Fatal(input)
 		}
 	}
-	if _, err := NewParser("ls datasets").Parse(false); err == nil {
-		t.Fatal("retired secondary CE grammar survived")
+	if cmd, err := NewParser("ls datasets").Parse(false); err != nil || cmd.Type != "file_system_command" {
+		t.Fatalf("filesystem command did not use the shared parser: %#v %v", cmd, err)
 	}
 }
 
@@ -196,7 +193,7 @@ func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.apiServers["default"].HTTPClient.APIKey = "default-key"
-	c.adminClient.HTTPClient.LoginToken = "never-persist-session"
+	c.AdminServerClient.LoginToken = "never-persist-session"
 	if _, err := registryCommand(t, c, fmt.Sprintf("SAVE CONFIG AS '%s';", path)); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +217,7 @@ func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Cleanup()
-	if restored.apiServers["b"].HTTPClient.APIKey != "api-canary" || restored.adminClient.HTTPClient.LoginToken != "" {
+	if restored.apiServers["b"].HTTPClient.APIKey != "api-canary" || restored.AdminServerClient.LoginToken != "" {
 		t.Fatal("configuration round trip")
 	}
 	args, err = ParseConnectionArgs([]string{"-f", path, "--admin", "SHOW CURRENT"})
@@ -282,7 +279,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response, err := client.ExecuteCommand(cmd); err == nil || response != nil {
+		if response, err := client.ExecuteUserCommand(cmd); err == nil || response != nil {
 			t.Fatal("invalid discovery response succeeded")
 		}
 	}
@@ -290,7 +287,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 		api := skillTestClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		client := &MultiRAGClient{HTTPClient: api, ServerType: "user"}
 		cmd, _ := NewParser(`LIST SUPPORTED MODELS FROM 'LocalAI' 'one';`).Parse(false)
-		response, err := client.ExecuteCommand(cmd)
+		response, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,23 +339,23 @@ func TestRegistryAdminReplacementClosesTransport(t *testing.T) {
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9001';`); err != nil {
 		t.Fatal(err)
 	}
-	old := c.adminClient
+	old := c.AdminServerClient
 	transport := &registryTransport{}
-	old.HTTPClient.client.Transport = transport
+	old.client.Transport = transport
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9002';`); err != nil {
 		t.Fatal(err)
 	}
-	if transport.closed != 1 || c.adminClient == old || c.adminClient.HTTPClient.Port != 9002 {
+	if transport.closed != 1 || c.AdminServerClient == old || c.AdminServerClient.Port != 9002 {
 		t.Fatal("replacement did not release previous connection transport")
 	}
-	active := c.adminClient
+	active := c.AdminServerClient
 	retained := &registryTransport{}
-	active.HTTPClient.client.Transport = retained
-	active.HTTPClient.LoginToken = "retained"
+	active.client.Transport = retained
+	active.LoginToken = "retained"
 	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9003';`); err == nil {
 		t.Fatal("replaced logged-in admin")
 	}
-	if retained.closed != 0 || c.adminClient != active || c.adminClient.HTTPClient.LoginToken != "retained" {
+	if retained.closed != 0 || c.AdminServerClient != active || c.AdminServerClient.LoginToken != "retained" {
 		t.Fatal("failed replacement changed live session or transport")
 	}
 }
@@ -385,11 +382,78 @@ func TestRegistryQuotedKeywordsHaveNoSideEffects(t *testing.T) {
 		if err := c.RunSingleCommand(input); err == nil {
 			t.Fatalf("accepted quoted keyword: %s", input)
 		}
-		if len(c.apiServers) != 1 || c.apiServers["b"] != nil || c.adminClient != nil {
+		if len(c.apiServers) != 1 || c.apiServers["b"] != nil || c.AdminServerClient != nil {
 			t.Fatal("invalid grammar changed registry")
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("invalid grammar wrote configuration")
+		}
+	}
+}
+
+func TestFilesystemCommandUsesCurrentMode(t *testing.T) {
+	c := registryCLI(t)
+	c.outputFormat = OutputFormatJSON
+	var requests atomic.Int32
+	api := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/skill-core/search" || r.Header.Get("Authorization") != "Bearer api-canary" {
+			t.Errorf("unexpected filesystem request: %s %s", r.Method, r.URL.Path)
+		}
+		var request struct {
+			Query string `json:"query"`
+			Space string `json:"space_id"`
+			Size  int    `json:"page_size"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Query != "quoted query" || request.Space != "default" || request.Size != 2 {
+			t.Errorf("unexpected search arguments: %+v, error %v", request, err)
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"skills":[{"skill_id":"fixture","name":"found","tags":["test"],"bm25_score":0.5}],"total":1}}`)
+	}))
+	host := strings.TrimPrefix(api.URL, "http://")
+	for _, setup := range []string{
+		fmt.Sprintf("ADD API SERVER 'g' HOST '%s' TOKEN 'api-canary';", host),
+		fmt.Sprintf("ADD ADMIN SERVER HOST '%s';", host),
+		"USE ADMIN;",
+	} {
+		if _, err := registryCommand(t, c, setup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := `search "quoted query" skills -n 2`
+	if result, err := registryCommand(t, c, command); err == nil || result != nil || !strings.Contains(err.Error(), "only allowed in USER mode") || requests.Load() != 0 {
+		t.Fatalf("admin filesystem command reached execution: response %v, error %v, requests %d", result, err, requests.Load())
+	}
+	if _, err := registryCommand(t, c, "USE API 'g';"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := registryCommand(t, c, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, ok := result.(*FileSystemResponse)
+	if !ok || !strings.Contains(response.Output, `"skill_id": "fixture"`) || !strings.Contains(response.Output, `"bm25_score": 0.5`) || requests.Load() != 1 {
+		t.Fatalf("unexpected API filesystem response: %#v, requests %d", result, requests.Load())
+	}
+}
+
+func TestRetrieveContextPath(t *testing.T) {
+	for _, tc := range []struct{ input, dir, limit string }{
+		{"RETRIEVE 'hello world' ./datasets/a.b/files -n 3;", "datasets/a.b/files", "3"},
+		{"RETRIEVE word .", "datasets", "10"},
+	} {
+		cmd, err := NewParser(tc.input).Parse(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := cmd.Params["search_args"].([]string)
+		if cmd.Type != "file_system_command" || args[4] != tc.dir || args[6] != tc.limit {
+			t.Fatal(cmd)
+		}
+	}
+	for _, input := range []string{"RETRIEVE word a@b", "RETRIEVE word .; another", "RETRIEVE word . -n 0"} {
+		if _, err := NewParser(input).Parse(false); err == nil {
+			t.Fatal(input)
 		}
 	}
 }

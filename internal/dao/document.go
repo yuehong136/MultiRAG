@@ -30,7 +30,7 @@ import (
 // tx must be the caller's context-bearing transaction, retained until commit.
 func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(tx *gorm.DB, documentID, datasetID string) (*entity.Document, error) {
 	var document entity.Document
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kb_id = ? AND status = ?", documentID, datasetID, "1").Take(&document).Error
+	err := tx.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kb_id = ?", documentID, datasetID).Take(&document).Error
 	if err != nil {
 		return nil, err
 	}
@@ -232,4 +232,90 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, kbID string)
 		}
 	}
 	return result, nil
+}
+
+func (dao *DocumentDAO) GetByNameAndKBID(tx *gorm.DB, name, kbID string) ([]*entity.Document, error) {
+	var docs []*entity.Document
+	err := tx.Where("name = ? AND kb_id = ?", name, kbID).Find(&docs).Error
+	return docs, err
+}
+
+// GetByKBID retrieves all documents in a knowledge base ordered by create time.
+func (dao *DocumentDAO) GetByKBID(tx *gorm.DB, kbID string) ([]*entity.Document, int64, error) {
+	var documents []*entity.Document
+	var total int64
+
+	query := tx.Model(&entity.Document{}).Where("kb_id = ?", kbID)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	err := query.Order("create_time ASC, id ASC").Find(&documents).Error
+	return documents, total, err
+}
+
+// GetChunkingConfig returns the document, dataset, and tenant fields used to
+// build a parsing task digest, mirroring DocumentService.get_chunking_config.
+func (dao *DocumentDAO) GetChunkingConfig(tx *gorm.DB, docID string) (map[string]interface{}, error) {
+	var row struct {
+		ID           string         `gorm:"column:id"`
+		KbID         string         `gorm:"column:kb_id"`
+		ParserID     string         `gorm:"column:parser_id"`
+		ParserConfig entity.JSONMap `gorm:"column:parser_config;type:jsonb"`
+		Size         int64          `gorm:"column:size"`
+		ContentHash  *string        `gorm:"column:content_hash"`
+		Language     *string        `gorm:"column:language"`
+		EmbdID       string         `gorm:"column:embd_id"`
+		TenantID     string         `gorm:"column:tenant_id"`
+		Img2TxtID    string         `gorm:"column:img2txt_id"`
+		ASRID        string         `gorm:"column:asr_id"`
+		LLMID        string         `gorm:"column:llm_id"`
+	}
+
+	err := tx.Table("t_ai_documents AS document").
+		Select(`
+			document.id,
+			document.kb_id,
+			document.parser_id,
+			document.parser_config,
+			document.size,
+			document.content_hash,
+			knowledgebase.language,
+			knowledgebase.embd_id,
+			tenant.id AS tenant_id,
+			tenant.img2txt_id,
+			tenant.asr_id,
+			tenant.llm_id
+		`).
+		Joins("JOIN t_ai_knowledgebases AS knowledgebase ON document.kb_id = knowledgebase.id").
+		Joins("JOIN t_ai_tenants AS tenant ON knowledgebase.tenant_id = tenant.id").
+		Where("document.id = ?", docID).
+		Take(&row).Error
+	if err != nil {
+		return nil, err
+	}
+
+	config := map[string]interface{}{
+		"id":            row.ID,
+		"kb_id":         row.KbID,
+		"parser_id":     row.ParserID,
+		"parser_config": row.ParserConfig,
+		"size":          row.Size,
+		"embd_id":       row.EmbdID,
+		"tenant_id":     row.TenantID,
+		"img2txt_id":    row.Img2TxtID,
+		"asr_id":        row.ASRID,
+		"llm_id":        row.LLMID,
+	}
+	if row.ContentHash != nil {
+		config["content_hash"] = *row.ContentHash
+	} else {
+		config["content_hash"] = nil
+	}
+	if row.Language != nil {
+		config["language"] = *row.Language
+	} else {
+		config["language"] = nil
+	}
+	return config, nil
 }

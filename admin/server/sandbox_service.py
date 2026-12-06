@@ -157,7 +157,21 @@ class SandboxMgr:
             instance = provider.create_instance("python")
             if instance is None:
                 raise AdminException("Provider did not create an instance.")
-            result = provider.execute_code(instance.instance_id, 'def main():\n    print("TEST_PASSED")\n    return {"ok": True}\n', "python", timeout=10)
+            test_code = """
+import json
+import math
+
+
+def main() -> dict:
+    left = 2
+    right = 2
+    print(f"2 + 2 = {left + right}")
+    print(f"JSON dump: {json.dumps({'test': 'data', 'value': 123})}")
+    print(f"Math.sqrt(16) = {math.sqrt(16)}")
+    print("TEST_PASSED")
+    return {"ok": True, "provider_test": "TEST_PASSED"}
+"""
+            result = provider.execute_code(instance.instance_id, test_code, "python", timeout=10)
         except AdminException:
             raise
         except Exception:

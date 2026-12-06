@@ -89,7 +89,11 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 	if row.MaxTokens > 0 {
 		maxTokens = int(row.MaxTokens)
 	}
-	return &skillEmbeddingModel{EmbeddingModel: models.NewEmbeddingModel(driver, row.LLMName, &models.APIConfig{APIKey: row.APIKey}), MaxTokens: maxTokens}, nil
+	name, err := dao.NumericModelName(q.Statement.Context, dao.DB, manager, &row)
+	if err != nil {
+		return nil, err
+	}
+	return &skillEmbeddingModel{EmbeddingModel: models.NewEmbeddingModel(driver, &name, &models.APIConfig{APIKey: row.APIKey}), MaxTokens: maxTokens}, nil
 }
 func (m *skillEmbeddingModel) Embed(ctx context.Context, texts []string, query bool) ([]models.EmbeddingData, error) {
 	// Keep contexts and query/document configuration local to this invocation.

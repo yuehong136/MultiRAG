@@ -6,10 +6,7 @@ declared here; nothing in ``api/channel_control`` or ``web/`` knows this file
 exists. That is the acceptance criterion for the provider work (CHN-P10): a
 frontend build made before DingTalk existed renders its form unchanged.
 
-Deliberately no transport. Receiving DingTalk messages needs a stream client
-that this project does not depend on yet, and the registry keeps the spec half
-and the transport half as separate modules precisely so one can land without
-the other. See PROGRESS.md CHN-P10 for what registration is waiting on.
+The worker transport and the credential probe are loaded by the registry.
 """
 
 from __future__ import annotations
@@ -114,11 +111,7 @@ PROVIDER_SPEC = ProviderSpec(
     form=_FORM,
     capabilities=ProviderCapabilities(
         private_chat=True,
-        # DingTalk robots do receive group messages, but this stays False until
-        # a transport exists to prove it: the worker ORs this with the admin
-        # policy and the narrower one wins, so declaring a capability we cannot
-        # serve would let an admin open group traffic to nothing.
-        group_chat=False,
+        group_chat=True,
         text=True,
         files=False,
         images=False,

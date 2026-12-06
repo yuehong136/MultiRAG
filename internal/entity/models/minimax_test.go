@@ -388,7 +388,7 @@ func TestMinimaxListModels(t *testing.T) {
 			}))
 			defer server.Close()
 			driver := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Models: "v1/models"})
-			names, err := driver.ListModels(&APIConfig{APIKey: minimaxPtr("key")})
+			names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: minimaxPtr("key")}))
 			valid := body == `{"data":[{"id":"minimax-m2.7"}]}` || body == `{"data":[]}`
 			if (err == nil) != valid {
 				t.Fatalf("names = %v, err = %v", names, err)

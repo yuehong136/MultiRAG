@@ -986,3 +986,50 @@ async def test_nonstreaming_research_does_not_emit_progress(
     ]
     assert len(events) == 1
     assert events[0]["answer"] == "<think>reason</think>Answer"
+
+
+@pytest.fixture(
+    params=[
+        ("Use {knowledge}", [], {}, "Use "),
+        ("Use {knowledge}", [], {"knowledge": "caller"}, "Use caller"),
+        ("Use {knowledge}", ["source"], {"knowledge": "caller"}, "Use \n------\nsource"),
+        ("System", ["source"], {}, "System\n------\nsource"),
+        ("System", [], {"knowledge": "caller"}, "System"),
+    ],
+)
+def knowledge_prompt_case(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    dialog_pipeline_stubs: _PipelineProbe,
+) -> dict[str, str]:
+    template, blocks, kwargs, expected = request.param
+    dialog_pipeline_stubs.dialog.prompt_config["system"] = template
+    monkeypatch.setattr(dialog_service, "kb_prompt", lambda *args: blocks)
+
+    def capture(messages: list[dict[str, Any]], budget: int) -> NoReturn:
+        assert messages[0]["content"] == expected
+        raise _GenerationReached
+
+    monkeypatch.setattr(dialog_service, "message_fit_in", capture)
+    return kwargs
+
+
+def test_chat_renders_knowledge(db: Session, dialog_pipeline_stubs: _PipelineProbe, knowledge_prompt_case: dict[str, str]) -> None:
+    with pytest.raises(_GenerationReached):
+        list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=False, **knowledge_prompt_case))
+
+
+async def test_async_chat_renders_knowledge(async_db: AsyncSession, dialog_pipeline_stubs: _PipelineProbe, knowledge_prompt_case: dict[str, str]) -> None:
+    with pytest.raises(_GenerationReached):
+        async for _ in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=False, **knowledge_prompt_case):
+            pass
+
+
+@pytest.mark.parametrize("overrides", [{}, {"citation_guidelines": "Custom guidance"}])
+def test_citation_prompt_requires_actual_source_ids(overrides: dict[str, str]) -> None:
+    from core.prompts.generator import citation_prompt
+
+    prompt = citation_prompt(overrides)
+    assert "actual chunk IDs from the provided knowledge blocks" in prompt
+    if overrides:
+        assert prompt.startswith("Custom guidance")

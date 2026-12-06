@@ -13,6 +13,8 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 | GET/PUT/DELETE | `/api/v1/agents/{agent_id}` | 读取、保存或删除 draft |
 | POST | `/api/v1/agents/{agent_id}/publish` | 原子追加当前 draft 的发布快照 |
 | DELETE | `/api/v1/agents/{agent_id}/versions/{version_id}` | 删除该 Agent 的指定快照 |
+| POST | `/api/v1/agents/{agent_id}/reset` | 重置草稿运行状态，保留节点、连线和已发布快照 |
+| POST | `/api/v1/agents/chat/completions` | 按调用者、Agent 和会话执行或恢复；支持原生事件和 OpenAI 格式 |
 | POST/DELETE | `/api/v1/agents/{agent_id}/run` | 执行、恢复或请求取消指定 run |
 
 创建要求 `title`、对象形态的 `dsl`；创建和更新接受 `description`、`permission`
@@ -31,15 +33,18 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 ```
 
 `version_id` 省略时执行当前 draft，提供时必须属于路径中的 Agent。
-执行接受有界的 v1 `components` DSL，保持节点 ID 和数值模型 ID；不做有损 v2 转换。空名称或首尾带空白的 `component_name` 会在工厂执行前拒绝。`upstream` 与 `downstream` 必须互认，未知、重复及不一致的边会拒绝。
+执行接受有界的 `components` DSL。保存和读取使用 `NormalizeForCanvas`，保留
+`obj.component_name`、用户布局、节点 ID 和精确数字，补齐缺失的编辑器图与普通手柄。
+`NormalizeForRun` 在独立副本上转换旧子节点和 Iteration 别名。空名称或首尾带空白的 `component_name` 会在工厂执行前拒绝。`upstream` 与 `downstream` 必须互认，未知、重复及不一致的边会拒绝。
 `user_id`、`state` 和内部字段不能通过 `inputs` 覆盖身份或引擎状态。
-会话 ID、`release`、OpenAI 兼容选项和 query-string 运行选项不属于此接口。
+显式 run 支持 `user_input` 和 `version` 查询参数。chat/completions 接受 `agent_id`、`session_id`、`query` 或最后一条 user 消息。有发布快照时优先使用快照。Redis 记录会话与运行的关联。
 
-执行返回 SSE，每帧为 `data: <JSON>\n\n`，包含 `event`、`run_id` 和可选 `data`：
+执行返回 SSE，每帧为 `data: <JSON>\n\n`，带有 `event`、`run_id`、`task_id`、`session_id`、本次响应的 `message_id`、Unix 秒时间戳 `created_at` 和可选 `data`。
 
 - `workflow_started`：实际运行开始。
-- `message`：终端 Message 节点的真实文本，含 `content`、`component_id`。
-- `waiting_for_user`：真实 Eino 中断，含 `interrupt_id`、`input_spec`。
+- `message`：终端 Message 节点的真实文本，含 `content`、`component_id`，启用音频时带 `audio` 或 `audio_error`。
+- `node_started`、`node_finished` 记录组件的执行。终端 Message 发送内容后还会发送 `message_end`。
+- `waiting_for_user` 携带 `interrupt_id` 和 `input_spec`。若同时等待多个表单，`interrupts` 按中断 ID 提供各自的输入定义，按项执行的表单还携带 `item_index`。
 - `workflow_finished`、`error` 或 `cancelled`：本次执行的终态。
 
 恢复请求必须使用等待事件返回的 ID：
@@ -48,7 +53,11 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 {"run_id":"32-hex-id","interrupt_id":"returned-interrupt-id","resume":{"answer":"value"}}
 ```
 
-普通恢复值作为 opaque `user_input` 传给后续节点；没有完整的字段级表单验证。声明文件类型会在 Native 编译阶段拒绝。
+UserFillUp 在首次执行时等待明确提交的表单。Canvas 恢复会将命名字段映射到节点输出，file 字段传递原始描述符。直接调用组件级 Invoke 解析文件字段仍返回未实现错误。
+
+Agent 聊天请求的顶层 `files` 接受一维描述符列表和二维列表的第一组。服务校验上传者、服务端描述符和对象，按顺序将文本或图像 data URL 写入 `sys.files`。恢复沿用首次执行的附件。文本、UTF-8 标记文件和可用的 Office 解析器受支持；PDF 解析在此 Go 入口返回未实现。
+
+同一路由设置 `openai-compatible: true` 时，非流式返回 `chat.completion`，流式返回 `chat.completion.chunk`。以 Agent ID 作为响应模型标识，使用会话 ID 关联后续请求。问题按 `question`、`query`、最后一条 user 消息的文本顺序选择。成功流以 `stop` 和 `[DONE]` 收尾。等待、取消和失败各自给出终止原因，等待中的流可以用同一会话继续。首次兼容调用省略会话 ID，后续使用 Go 已绑定到当前调用者和 Agent 的会话。
 
 恢复仅接受这些字段。认证 actor、路径 Agent 和中断 ID 必须同时匹配；不能用共享
 Canvas 的权限接管另一 actor 的 run。恢复使用首次执行保存的 DSL 和输入，不重读新 draft。
@@ -73,17 +82,17 @@ UserFillUp 通过 Eino 原生 interrupt/resume 恢复，已完成的前驱不会
 
 ## 明确的能力边界
 
-引擎支持确定性 DAG、显式 Loop 和顶层 UserFillUp。通用循环、Switch/Categorize 控制流节点、
-Loop 内 UserFillUp 以及多个同时中断当前会拒绝，防止漏执行或执行错误分支。
+引擎支持 DAG、Switch/Categorize 分支、Loop 和 Parallel 子图。编辑器保存的 Iteration 在运行副本中展开为 Parallel。每项在独立状态上运行，按输入顺序汇总输出。子图可以嵌套，Loop 支持 ExitLoop，UserFillUp 可在子图中暂停和恢复。无效拓扑和通用循环在编译阶段报错。
 
-未实现的 Answer、Retrieval、TavilySearch、ExeSQL 组件和 Iteration 组件不会注册成空成功。
-工具侧未实现的 AkShare、CodeExec、Jin10、Retrieval、Wencai 同样会明确报错。
-LLM、Generate、Agent 的调用还受模型 bridge 的实际能力限制。
+Retrieval、TavilySearch、ExeSQL 使用实际工具适配器。Retrieval 由 Go 服务接入经过
+鉴权的数据集关键词检索，混合检索和 GraphRAG 属于后续接线。CodeExec 工具可独立验证，
+Canvas 的 CodeExec 使用配置的隔离沙箱，按节点声明验证输出类型。Browser 使用 Canvas 所属租户的兼容聊天模型进行结构化提取。AkShare、Jin10、Wencai 的未支持路径会报告错误。
+LLM 支持已授权模型、Top P、历史窗口、有限重试和 JSON 顶层字段校验。
+模型桥接的工具调用、多模态及额外模板参数按实际能力报告错误。
 
-DocsGenerator 的 DOCX/文本输出是实际字节，不返回伪下载 URI。PDF 缺少已配置字体时
-明确不可用；产物尚未自动上传到对象存储或加入现有下载接口。文件表单、会话创建和
-对话持久化、记忆保存、引用生成、Webhook/日志查询没有通过这个执行入口交付。
-已有会话读取、规范化及删除的独立合同保持不变。
+DocsGenerator 生成 DOCX 和文本格式的真实字节。PDF 需要可用字体和对应渲染支持。
+产物尚未接入对象存储和下载流程。Go 运行入口支持 SSE 文本和受控音频结果。
+字段级文件内容解析、生产会话持久化、记忆写入、Webhook 及日志查询仍由既有 Python 路径承载。
 
 HTTP 工具与 Invoke/Browser 使用有界响应、超时、公共地址校验和 DNS pinning，
 禁止代理与重定向。SQL 工具使用只读事务，保留字面量并拒绝非查询语句。

@@ -91,19 +91,15 @@ func (m *ModelProviderService) ListTenantModels(ctx context.Context, user string
 			if stored.ProviderID != instance.ProviderID {
 				return nil, fmt.Errorf("model binding provider mismatch")
 			}
-			if stored.Status != "active" || stored.Extra == "" || stored.Extra == "{}" {
+			if stored.Status != "active" {
 				delete(models, stored.ModelName)
 				continue
 			}
-			extra, err := decodeCustomModelExtra(stored.Extra)
+			model, err := m.registeredModelDefinition(definition, stored)
 			if err != nil {
 				return nil, err
 			}
-			types, err := normalizeCustomModelTypes(stored.ModelType, extra.ModelTypes)
-			if err != nil {
-				return nil, err
-			}
-			models[stored.ModelName] = types
+			models[stored.ModelName] = model.ModelTypes
 		}
 		names := make([]string, 0, len(models))
 		for name := range models {
@@ -167,7 +163,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 		return nil, err
 	}
 	result := make([]ModelItem, 0, 6)
-	for _, kind := range []string{"chat", "embedding", "rerank", "asr", "image2text", "tts"} {
+	for _, kind := range []string{"chat", "embedding", "rerank", "asr", "image2text", "tts", "ocr"} {
 		id := tenantDefaultBindingID(&tenant, entity.ModelType(kind))
 		responseKind := kind
 		if kind == "chat" {

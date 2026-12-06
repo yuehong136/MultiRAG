@@ -25,7 +25,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/service"
 	"multirag/internal/utility"
 )
 
@@ -73,7 +72,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	active, access := "1", "active-admin-session"
-	hash, err := service.NewUserService().HashPassword("variable-password")
+	hash, err := common.HashPassword("variable-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +97,16 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	defer httpServer.Close()
 	address, _ := url.Parse(httpServer.URL)
 	port, _ := strconv.Atoi(address.Port())
-	client := cli.NewMultiRAGClient("admin")
-	client.HTTPClient.Host = address.Hostname()
-	client.HTTPClient.Port = port
+	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: address.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Cleanup)
 	token, err := utility.SignUserJWT("vars-admin@example.invalid", server.GetSecretKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.HTTPClient.LoginToken = token
+	client.AdminServerClient.LoginToken = token
 	snapshot := func() string {
 		t.Helper()
 		var raw string
@@ -154,7 +155,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	if err != nil || len(result.(*cli.CommonResponse).Data) != 3 {
 		t.Fatal("prefix query failed", err)
 	}
-	cmd := cli.NewCommand("show_variable")
+	cmd := cli.NewCommand("admin_show_variable")
 	cmd.Params["var_name"] = "literal_%"
 	result, err = client.ExecuteCommand(cmd)
 	if err != nil || len(result.(*cli.CommonResponse).Data) != 1 {

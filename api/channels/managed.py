@@ -30,7 +30,11 @@ class ManagedWorkerProvider:
 
     def build_managed(self, *, credential: RuntimeCredential, public_config: Mapping[str, object]) -> ManagedChannelPlan:
         spec = provider_spec(self.name)
-        fields = {path.rsplit(".", 1)[-1]: credential.value(path.rsplit(".", 1)[-1]) for path in spec.credential_paths}
+        fields: dict[str, str] = {}
+        for field in spec.form.active_fields({"credential": credential.fields}):
+            if field.path in spec.credential_paths:
+                key = field.path.rsplit(".", 1)[-1]
+                fields[key] = credential.value(key) or (field.default if isinstance(field.default, str) else "")
         if any(not value for value in fields.values()):
             raise ChannelWorkerError("CHANNEL_RUNTIME_CONFIG_INVALID")
         # Revalidate the decrypted whole credential. A malformed legacy row

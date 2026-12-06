@@ -20,6 +20,7 @@ class ListOperationsParam(ComponentParamBase):
         self.n = 0
         self.strict = False
         self.sort_method = "asc"
+        self.sort_by = ""
         self.filter = {"operator": "=", "value": ""}
         self.outputs = {"result": {"value": [], "type": "Array of ?"}, "first": {"value": "", "type": "?"}, "last": {"value": "", "type": "?"}}
 
@@ -170,11 +171,11 @@ class ListOperations(ComponentBase, ABC):
         first = items[0]
 
         if isinstance(first, dict):
-            outputs = sorted(
-                items,
-                key=lambda x: self._hashable(x),
-                reverse=reverse,
-            )
+            fields = [key.strip() for key in (self._param.sort_by or "").split(",") if key.strip()]
+            if fields:
+                outputs = sorted(items, key=lambda row: tuple(row.get(key) for key in fields), reverse=reverse)
+            else:
+                outputs = sorted(items, key=self._hashable, reverse=reverse)
         else:
             outputs = sorted(items, reverse=reverse)
 

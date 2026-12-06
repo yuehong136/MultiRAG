@@ -206,7 +206,7 @@ func readPasswordFallback() (string, error) {
 
 // ==================== Model provider pool ====================
 
-func (c *MultiRAGClient) ListAvailableProviders(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonAvailableProvidersCommand(cmd *Command) (ResponseIf, error) {
 	endPoint := "/providers?available=true"
 	if c.ServerType == "admin" {
 		endPoint = "/admin/providers?available=true"
@@ -233,7 +233,7 @@ func (c *MultiRAGClient) ListAvailableProviders(cmd *Command) (ResponseIf, error
 	return &result, nil
 }
 
-func (c *MultiRAGClient) ShowProvider(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, error) {
 	providerName, ok := cmd.Params["provider_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("provider_name not provided")
@@ -241,7 +241,7 @@ func (c *MultiRAGClient) ShowProvider(cmd *Command) (ResponseIf, error) {
 
 	endPoint := fmt.Sprintf("/providers/%s", providerName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s", providerName)
+		endPoint = fmt.Sprintf("/admin/providers/%s", url.PathEscape(providerName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
@@ -265,7 +265,7 @@ func (c *MultiRAGClient) ShowProvider(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-func (c *MultiRAGClient) ListModels(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonListModelsCommand(cmd *Command) (ResponseIf, error) {
 	providerName, ok := cmd.Params["provider_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("provider_name not provided")
@@ -273,7 +273,7 @@ func (c *MultiRAGClient) ListModels(cmd *Command) (ResponseIf, error) {
 
 	endPoint := fmt.Sprintf("/providers/%s/models", providerName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s/models", providerName)
+		endPoint = fmt.Sprintf("/admin/providers/%s/models", url.PathEscape(providerName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
@@ -338,7 +338,7 @@ func (c *MultiRAGClient) ListSupportedModels(cmd *Command) (ResponseIf, error) {
 	return &CommonResponse{Data: rows}, nil
 }
 
-func (c *MultiRAGClient) ShowModel(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
 	providerName, ok := cmd.Params["provider_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("provider_name not provided")
@@ -350,7 +350,7 @@ func (c *MultiRAGClient) ShowModel(cmd *Command) (ResponseIf, error) {
 
 	endPoint := fmt.Sprintf("/providers/%s/models/%s", providerName, modelName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s/models/%s", providerName, modelName)
+		endPoint = fmt.Sprintf("/admin/providers/%s/models/%s", url.PathEscape(providerName), url.PathEscape(modelName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
@@ -445,6 +445,27 @@ func (c *MultiRAGClient) ListDefaultModels(cmd *Command) (ResponseIf, error) {
 
 // ListAllModels reads static metadata, independent of tenant instances.
 func (c *MultiRAGClient) ListAllModels(cmd *Command) (ResponseIf, error) {
+	if c.ServerType == "admin" {
+		payload := map[string]interface{}{}
+		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
+		if err != nil {
+			return nil, err
+		}
+		if err = checkResponse("catalog", resp, true); err != nil {
+			return nil, err
+		}
+		result, err := decodeAdminRows(cmd, resp, err)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range result.(*CommonResponse).Data {
+			if !validCatalogModel(row) {
+				return nil, fmt.Errorf("invalid catalog model")
+			}
+		}
+		return result, nil
+	}
+
 	body, err := c.catalogRequest("/all-models")
 	if err != nil {
 		return nil, err
@@ -465,7 +486,30 @@ func (c *MultiRAGClient) ListAllModels(cmd *Command) (ResponseIf, error) {
 	return &CommonResponse{Data: rows}, nil
 }
 
-func (c *MultiRAGClient) ShowCatalogModel(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonShowModel(cmd *Command) (ResponseIf, error) {
+	if c.ServerType == "admin" {
+		name, ok := cmd.Params["model_name"].(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("model_name required")
+		}
+		payload := map[string]interface{}{"model_name": name}
+		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
+		if err != nil {
+			return nil, err
+		}
+		if err = checkResponse("catalog", resp, true); err != nil {
+			return nil, err
+		}
+		result, err := decodeAdminObject(cmd, resp, err)
+		if err != nil {
+			return nil, err
+		}
+		if !validCatalogModel(result.(*CommonDataResponse).Data) {
+			return nil, fmt.Errorf("invalid catalog detail")
+		}
+		return result, nil
+	}
+
 	name, ok := cmd.Params["model_name"].(string)
 	if !ok || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("model_name required")

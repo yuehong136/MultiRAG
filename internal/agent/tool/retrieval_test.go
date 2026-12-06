@@ -44,8 +44,8 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	if !got.Stub {
 		t.Errorf("Stub = false, want true")
 	}
-	if !strings.Contains(got.Error, "Phase 5 wiring") {
-		t.Errorf("Error = %q, want to mention 'Phase 5 wiring'", got.Error)
+	if !strings.Contains(got.Error, "service not registered") {
+		t.Errorf("Error = %q, want to mention 'service not registered'", got.Error)
 	}
 }
 

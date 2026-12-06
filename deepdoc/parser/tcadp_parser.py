@@ -200,7 +200,8 @@ class TencentCloudAPIClient:
 
 class TCADPParser(RAGFlowPdfParser):
     def __init__(self, secret_id: str = None, secret_key: str = None, region: str = "ap-guangzhou", table_result_type: str = None, markdown_image_response_type: str = None):
-        super().__init__()
+        # The cloud parser does not use DeepDOC's local OCR and layout models.
+        self.outlines = []
 
         # First initialize logger
         self.logger = logging.getLogger(self.__class__.__name__)
@@ -315,7 +316,7 @@ class TCADPParser(RAGFlowPdfParser):
 
         return results
 
-    def _parse_content_to_sections(self, content_data: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    def _parse_content_to_sections(self, content_data: list[dict[str, Any]], parse_method: str = "raw") -> list[tuple[str, ...]]:
         """Convert parsing results to sections format"""
         sections = []
 
@@ -349,9 +350,11 @@ class TCADPParser(RAGFlowPdfParser):
                 section_text = content
 
             if section_text.strip():
-                # Generate position tag (simplified version)
-                position_tag = "@@1\t0.0\t1000.0\t0.0\t100.0##"
-                sections.append((section_text, position_tag))
+                # TCADP's text fallback supplies no page coordinates.
+                if parse_method in {"manual", "pipeline"}:
+                    sections.append((section_text, content_type, ""))
+                else:
+                    sections.append((section_text, content_type if parse_method == "paper" else ""))
 
         return sections
 
@@ -374,7 +377,7 @@ class TCADPParser(RAGFlowPdfParser):
                                 table_html += f"    <{tag}>{cell}</{tag}>\n"
                             table_html += "  </tr>\n"
                         table_html += "</table>"
-                        tables.append(table_html)
+                        tables.append(((None, table_html), []))
 
         return tables
 
@@ -390,7 +393,8 @@ class TCADPParser(RAGFlowPdfParser):
         file_end_page: int | None = 1000,
         delete_output: bool | None = True,
         max_retries: int | None = 1,
-    ) -> tuple:
+        parse_method: str = "raw",
+    ) -> tuple[list[tuple[str, ...]], list[Any]]:
         """Parse PDF document"""
 
         self.outlines = extract_pdf_outlines(binary if binary else filepath)
@@ -500,7 +504,7 @@ class TCADPParser(RAGFlowPdfParser):
                 callback(0.9, f"[TCADP] Extracted {len(content_data)} content blocks")
 
             # Convert to sections and tables format
-            sections = self._parse_content_to_sections(content_data)
+            sections = self._parse_content_to_sections(content_data, parse_method)
             tables = self._parse_content_to_tables(content_data)
 
             self.logger.info(f"[TCADP] Parsing completed: {len(sections)} sections, {len(tables)} tables")

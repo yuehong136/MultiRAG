@@ -1,0 +1,155 @@
+package dao
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"multirag/internal/common"
+	"multirag/internal/entity"
+	"multirag/internal/server"
+)
+
+func TestUserEmailMigration(t *testing.T) {
+	path := os.Getenv("MULTIRAG_GO_EMAIL_MIGRATION_CONFIG")
+	if path == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("owned SQL fixture required")
+		}
+		t.Skip("requires owned SQL fixture")
+	}
+	if err := server.FromConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.GetConfig().Database
+	if cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
+		t.Fatal("unowned database")
+	}
+	if err := common.Init("warn"); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := mysql.Open(fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", cfg.Username, cfg.Password, cfg.Host, cfg.Port, cfg.Database))
+	if IsPostgres() {
+		dsn, err := PostgresDSN(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		driver = postgres.Open(dsn)
+	}
+	db, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if err := db.Exec(stmt, args...).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	user := &entity.User{}
+	if err := autoMigrateSafely(db, user); err != nil {
+		t.Fatal(err)
+	}
+	const index = "idx_user_email_unique"
+	if err := migrateAddUniqueEmail(db); err != nil || !db.Migrator().HasIndex(user, index) {
+		t.Fatalf("email unique index missing: %v", err)
+	}
+	const insert = "INSERT INTO t_ai_users (id,nickname,email) VALUES (?,?,?)"
+	const email = "migration@fixture.invalid"
+	exec(insert, "seed", "seed", email)
+
+	if err := autoMigrateSafely(db, user); err != nil {
+		t.Fatal("migration with existing index failed", err)
+	}
+	if err := migrateAddUniqueEmail(db); err != nil {
+		t.Fatal("existing unique index was rejected", err)
+	}
+	err = db.Exec(insert, "duplicate", "second", email).Error
+	var mysqlErr *mysqldriver.MySQLError
+	var postgresErr *pgconn.PgError
+	isDuplicate := func(err error) bool {
+		return (errors.As(err, &mysqlErr) && mysqlErr.Number == 1062) ||
+			(errors.As(err, &postgresErr) && postgresErr.Code == "23505")
+	}
+	if !isDuplicate(err) {
+		t.Fatalf("database did not reject duplicate email: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow("SELECT count(*) FROM t_ai_users").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("duplicate SQL attempt left %d rows: %v", count, err)
+	}
+	if err := db.Migrator().DropIndex(user, index); err != nil {
+		t.Fatal(err)
+	}
+	exec("CREATE INDEX idx_user_email_unique ON t_ai_users(email)")
+	if err := migrateAddUniqueEmail(db); err == nil || !strings.Contains(err.Error(), "does not enforce email uniqueness") {
+		t.Fatalf("nonunique replacement index was accepted: %v", err)
+	}
+	if err := db.Migrator().DropIndex(user, index); err != nil {
+		t.Fatal(err)
+	}
+	exec(insert, "historic-duplicate", "historic", email)
+	if err := autoMigrateSafely(db, user); !isDuplicate(err) {
+		t.Fatalf("duplicate historical data error was swallowed: %v", err)
+	}
+	if err := migrateAddUniqueEmail(db); !isDuplicate(err) {
+		t.Fatalf("manual index creation hid the unique violation: %v", err)
+	}
+	if err := pool.QueryRow("SELECT count(*) FROM t_ai_users").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("failed uniqueness migration rewrote historical rows: count=%d err=%v", count, err)
+	}
+
+	if !IsPostgres() {
+		err := autoMigrateSafely(db, &entity.FileCommit{})
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1064 {
+			t.Fatalf("unexpected MySQL DDL error was swallowed: %v", err)
+		}
+		return
+	}
+	type FixtureSchemaDrift struct {
+		ID int
+	}
+	exec(`CREATE FUNCTION fixture_migration_error() RETURNS event_trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		RAISE EXCEPTION USING ERRCODE = current_setting('multirag.fixture_sqlstate'),
+			MESSAGE = 'fixture relation already exists';
+	END
+	$$`)
+	exec(`CREATE EVENT TRIGGER fixture_migration_error ON ddl_command_end
+		WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION fixture_migration_error()`)
+	defer db.Exec("DROP EVENT TRIGGER fixture_migration_error")
+	for _, state := range []string{"42P07", "42501"} {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SELECT set_config('multirag.fixture_sqlstate', ?, true)", state).Error; err != nil {
+				return err
+			}
+			err := autoMigrateSafely(tx, &FixtureSchemaDrift{})
+			if state == "42P07" && err != nil {
+				t.Errorf("known schema drift should warn and allow later migrations: %v", err)
+			}
+			if state == "42501" && (!errors.As(err, &postgresErr) || postgresErr.Code != state) {
+				t.Errorf("unexpected PostgreSQL permission error was swallowed: %v", err)
+			}
+			return errors.New("rollback fixture DDL")
+		})
+		if err == nil || err.Error() != "rollback fixture DDL" {
+			t.Fatal(err)
+		}
+	}
+}

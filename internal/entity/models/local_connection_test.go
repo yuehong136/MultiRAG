@@ -23,7 +23,7 @@ func TestLocalConnectionDiscoveryHTTP(t *testing.T) {
 					t.Errorf("invalid auth: %q", auth)
 				}
 				if provider == "ollama" {
-					fmt.Fprint(w, `{"models":[{"name":"loaded"}]}`)
+					fmt.Fprint(w, `{"models":[{"model":" loaded "},{"name":""}]}`)
 				} else {
 					fmt.Fprint(w, `{"data":[{"id":"loaded"}]}`)
 				}
@@ -37,7 +37,7 @@ func TestLocalConnectionDiscoveryHTTP(t *testing.T) {
 				if err := driver.CheckConnection(api); err != nil {
 					t.Fatal(err)
 				}
-				names, err := driver.ListModels(api)
+				names, err := discoveredModelNames(driver.ListModels(api))
 				if err != nil || !reflect.DeepEqual(names, []string{"loaded"}) {
 					t.Fatal(names, err)
 				}
@@ -60,7 +60,7 @@ func TestLocalConnectionDiscoveryHTTP(t *testing.T) {
 
 func TestLocalConnectionRejectsInvalidDiscoveryHTTP(t *testing.T) {
 	for _, provider := range []string{"ollama", "LM-Studio", "vllm"} {
-		for _, body := range []string{`{}`, `{"error":"bad key"}`, `{"data":[{"id":""}],"models":[{"name":""}]}`, `invalid`} {
+		for _, body := range []string{`{}`, `{"error":"bad key"}`, `{"data":[{"id":""}],"models":[{"name":42}]}`, `invalid`} {
 			t.Run(provider+body, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer server.Close()

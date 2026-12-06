@@ -71,10 +71,10 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if code, err := svc.CreateProviderInstance("ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if names, err := svc.ListSupportedModelsWithContext(t.Context(), "ollama", instance, "ollama-owner"); err != nil || (len(names) != 1 || names[0].Name != "qwen3") {
+		if names, err := svc.ListSupportedModels(t.Context(), "ollama", instance, "ollama-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "qwen3") {
 			t.Fatal(names, err)
 		}
 		if _, err := svc.CheckProviderConnection("ollama", instance, "ollama-owner"); err != nil {

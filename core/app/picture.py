@@ -15,15 +15,25 @@
 #
 import asyncio
 import io
+import logging
 import re
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 from PIL import Image
 
 from api.db.db_models import db_connection
-from api.db.joint_services.tenant_model_service import get_tenant_default_model_by_type
+from api.db.joint_services.tenant_model_service import (
+    get_model_config_by_type_and_name,
+    get_ocr_model_reference,
+    get_tenant_default_model_by_type,
+    resolve_parser_reference,
+)
+from api.db.model_contract import parse_model_id
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
+from common.exceptions import TaskCanceledException
 from common.string_utils import clean_markdown_block
 from core.nlp import attach_media_context, rag_tokenizer, tokenize
 from deepdoc.vision import OCR
@@ -34,7 +44,8 @@ ocr = OCR()
 VIDEO_EXTS = [".mp4", ".mov", ".avi", ".flv", ".mpeg", ".mpg", ".webm", ".wmv", ".3gp", ".3gpp", ".mkv"]
 
 
-def chunk(filename, binary, tenant_id, lang, callback=None, **kwargs):
+def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Callable[..., None] | None = None, **kwargs: Any) -> list[dict[str, Any]]:
+    callback = callback or (lambda *_args, **_kwargs: None)
     doc = {
         "docnm_kwd": filename,
         "title_tks": rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename)),
@@ -44,8 +55,10 @@ def chunk(filename, binary, tenant_id, lang, callback=None, **kwargs):
     parser_config = kwargs.get("parser_config", {}) or {}
     image_ctx = max(0, int(parser_config.get("image_context_size", 0) or 0))
 
+    video = filename.lower().endswith(tuple(VIDEO_EXTS))
+    paddle_text = "" if video else _try_paddleocr_image(filename, binary, tenant_id, parser_config, callback)
     with db_connection() as db:
-        if any(filename.lower().endswith(ext) for ext in VIDEO_EXTS):
+        if video:
             try:
                 doc.update({"doc_type_kwd": "video"})
                 model_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT)
@@ -66,8 +79,10 @@ def chunk(filename, binary, tenant_id, lang, callback=None, **kwargs):
                     "doc_type_kwd": "image",
                 }
             )
-            bxs = ocr(np.array(img))
-            txt = "\n".join([t[0] for _, t in bxs if t[0]])
+            txt = paddle_text
+            if not txt:
+                bxs = ocr(np.array(img))
+                txt = "\n".join(t[0] for _, t in bxs if t[0])
             callback(0.4, "Finish OCR: (%s ...)" % txt[:12])
             if (eng and len(txt.split()) > 32) or len(txt) > 32:
                 tokenize(doc, txt, eng)
@@ -90,6 +105,33 @@ def chunk(filename, binary, tenant_id, lang, callback=None, **kwargs):
                 callback(prog=-1, msg=str(e))
 
     return []
+
+
+def _try_paddleocr_image(filename: str, binary: bytes, tenant_id: str, parser_config: dict[str, Any], callback: Callable[[float, str], None]) -> str:
+    """Use the tenant's selected PaddleOCR model before local OCR."""
+    reference = parser_config.get("layout_recognize")
+    if not isinstance(reference, str) or not tenant_id or (reference.lower() != "paddleocr" and parse_model_id(reference) is None):
+        return ""
+    try:
+        with db_connection() as db:
+            if reference.lower() == "paddleocr":
+                model_id = get_ocr_model_reference(db, tenant_id, "PaddleOCR")
+            else:
+                provider, model_id = resolve_parser_reference(db, tenant_id, reference)
+                if provider != "PaddleOCR":
+                    return ""
+            if not model_id:
+                return ""
+            config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, model_id)
+            parser = LLMBundle(db, tenant_id, config).mdl
+            db.commit()
+        # The picture chunk owns the remaining progress and fallback.
+        return parser.parse_image(filename, binary, callback=lambda progress, message: callback(progress * 0.4, message))
+    except TaskCanceledException:
+        raise
+    except (LookupError, RuntimeError, ValueError, OSError) as exc:
+        logging.warning("[PaddleOCR] image OCR failed; using local OCR (%s)", type(exc).__name__)
+        return ""
 
 
 MIN_IMAGE_DIMENSION = 10  # 视觉模型要求图像宽高至少为10像素

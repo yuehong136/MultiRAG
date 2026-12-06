@@ -114,9 +114,8 @@ func TestCompile_NativeInterruptResumePreservesState(t *testing.T) {
 
 func TestCompile_RejectsUnavailableGraphSemantics(t *testing.T) {
 	tests := map[string]*Canvas{
-		"cycle":  {Components: map[string]CanvasComponent{"a": {Obj: CanvasComponentObj{ComponentName: "Begin"}, Upstream: []string{"b"}, Downstream: []string{"b"}}, "b": {Obj: CanvasComponentObj{ComponentName: "Message"}, Upstream: []string{"a"}, Downstream: []string{"a"}}}},
-		"branch": {Components: map[string]CanvasComponent{"a": {Obj: CanvasComponentObj{ComponentName: "Switch"}, Downstream: []string{"b", "c"}}, "b": {Obj: CanvasComponentObj{ComponentName: "Message"}, Upstream: []string{"a"}}, "c": {Obj: CanvasComponentObj{ComponentName: "Message"}, Upstream: []string{"a"}}}},
-		"exit":   {Components: map[string]CanvasComponent{"a": {Obj: CanvasComponentObj{ComponentName: "ExitLoop"}}}},
+		"cycle": {Components: map[string]CanvasComponent{"a": {Obj: CanvasComponentObj{ComponentName: "Begin"}, Upstream: []string{"b"}, Downstream: []string{"b"}}, "b": {Obj: CanvasComponentObj{ComponentName: "Message"}, Upstream: []string{"a"}, Downstream: []string{"a"}}}},
+		"exit":  {Components: map[string]CanvasComponent{"a": {Obj: CanvasComponentObj{ComponentName: "ExitLoop"}}}},
 	}
 	for name, c := range tests {
 		t.Run(name, func(t *testing.T) {

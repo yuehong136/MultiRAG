@@ -82,3 +82,7 @@ def test_vision_parser_preserves_selected_page_numbers(monkeypatch: Any) -> None
     assert len(sections) == 2
     assert sections[0][1].startswith("@@301\t")
     assert sections[1][1].startswith("@@302\t")
+    for original_page, (_, tag) in enumerate(sections, start=300):
+        image, positions = parser.crop(tag, ZM=0.25, need_position=True)
+        assert image is not None
+        assert positions == [(original_page, 0.0, 72.0, 0.0, 72.0)]

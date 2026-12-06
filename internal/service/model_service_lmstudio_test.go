@@ -97,7 +97,7 @@ func TestLMStudioConfiguredInstanceHTTPIsolation(t *testing.T) {
 				t.Fatal(frames, err)
 			}
 			names, err := driver.ListModels(api)
-			if err != nil || !reflect.DeepEqual(names, []string{test.name}) || calls.Load() != 3 {
+			if err != nil || (len(names) != 1 || names[0].Name != test.name) || calls.Load() != 3 {
 				t.Fatal(names, err, calls.Load())
 			}
 			if len(provider.URL) != 0 || len(provider.ModelDriver.(*models.LMStudioModel).BaseURL) != 0 {

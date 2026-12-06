@@ -14,20 +14,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CORE_SHARDS = 4
-RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "consumer", "go", "smoke"})
+RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "integration-elasticsearch", "consumer", "go", "smoke"})
 # These tests require separate owned HTTP/SQL harnesses; ordinary skips are errors.
 GO_LIVE_OPT_INS = {
     "admin": {
         "TestAdminVariablesCLIHTTPAndSQL",
-        "TestAfterFFAdminDeleteUserFencesLateProviderSQL",
-        "TestAfterFFAdminDeleteUserModernCredentialsSQL",
-        "TestAfterFFAdminNumericModelConsumersSQL",
-        "TestAfterFFAdminRegistrationSQL",
     },
     "router": {
         "TestAfter1eGMCPAndOAuth",
         "TestAfter53GHTTPAndSQL",
-        "TestCatalogActualAuthHTTPAndSQL",
         "TestAfter7fbAPIHTTPAndSQL",
         "TestAfter98RouterContractsJWTAPIAndSQL",
         "TestAfterFFDocumentsJWTHTTPAndSQL",
@@ -135,7 +130,6 @@ GO_LIVE_OPT_INS = {
         "TestModelBindingScratchPostgres",
         "TestProviderBatchCLIHTTPAndSQL",
         "TestProviderFixesHTTPCLIAndSQL",
-        "TestRegistrationCatalogZeroASR",
     },
     "service/nlp": {
         "TestRetrievalScratchPostgresInfinity",
@@ -150,16 +144,34 @@ GO_LIVE_OPT_INS = {
 
 GO_REQUIRED_TESTS = frozenset(
     {
+        "multirag/internal/admin::TestAdminIngestionCLIExecutable",
+        "multirag/internal/admin::TestAdminIngestionOperationsIntegration",
+        "multirag/internal/admin::TestAdminIngestionSummaryIntegration",
+        "multirag/internal/admin::TestAdminStatisticsIntegration",
+        "multirag/internal/handler::TestGetMCPServerHTTP",
+        "multirag/internal/handler::TestUpdateDatasetDocumentHTTP",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL",
+        "multirag/internal/admin::TestAfterFFAdminDeleteUserFencesLateProviderSQL",
+        "multirag/internal/admin::TestAfterFFAdminDeleteUserModernCredentialsSQL",
+        "multirag/internal/admin::TestAfterFFAdminNumericModelConsumersSQL",
+        "multirag/internal/admin::TestAfterFFAdminRegistrationSQL",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/t_ai_user_tenants",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/tenant_model",
         "multirag/internal/admin::TestAfterFFAdminDeleteUserModelFailureRollsBackSQL/tenant_model_instance",
+        "multirag/internal/dao::TestChatChannelDAOOnPythonSchema",
+        "multirag/internal/dao::TestUserEmailMigration",
         "multirag/internal/handler::TestChatSessionSSEDeadlineScratchPostgres",
+        "multirag/internal/handler::TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL",
+        "multirag/internal/handler::TestRegistrationOCRAndTTSDefaults",
+        "multirag/internal/harness/graph/checkpoint::TestNATSSaverJetStream",
+        "multirag/internal/ingestion::TestIngestorJetStreamRedelivery",
+        "multirag/internal/service::TestRegistrationCatalogZeroASR",
         "multirag/internal/handler::TestModelIDConsumersHTTPCLIAndSQL",
         "multirag/internal/handler::TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization",
         "multirag/internal/handler::TestSkillSpaceDeleteConsumerScratchPostgres",
         "multirag/internal/handler::TestSupportedDiscoveryMetadataHTTPAndSQL",
         "multirag/internal/router::TestAfter298RoutesHTTPAndSQL",
+        "multirag/internal/router::TestCatalogActualAuthHTTPAndSQL",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/empty-file",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/file",

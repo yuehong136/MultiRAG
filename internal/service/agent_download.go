@@ -23,38 +23,44 @@ func (s *FileService) DownloadAgentFile(ctx context.Context, userID, fileID stri
 }
 
 func downloadAgentFile(ctx context.Context, userID, fileID string, store storage.Storage) ([]byte, error) {
+	_, data, err := readAgentUpload(ctx, userID, fileID, store)
+	return data, err
+}
+
+func readAgentUpload(ctx context.Context, userID, fileID string, store storage.Storage) (AgentUploadDescriptor, []byte, error) {
+	var metadata AgentUploadDescriptor
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return metadata, nil, err
 	}
 	if userID == "" || !runtimeUploadID.MatchString(fileID) {
-		return nil, ErrAgentFileUnavailable
+		return metadata, nil, ErrAgentFileUnavailable
 	}
 	checker, ok := store.(agentUploadObjectChecker)
 	if !ok || store == nil {
-		return nil, fmt.Errorf("runtime upload storage is unavailable")
+		return metadata, nil, fmt.Errorf("runtime upload storage is unavailable")
 	}
 	reader, ok := store.(storage.ContextReader)
 	if !ok {
-		return nil, fmt.Errorf("runtime upload storage cannot read with cancellation")
+		return metadata, nil, fmt.Errorf("runtime upload storage cannot read with cancellation")
 	}
 	bucket := userID + "-downloads"
 	for _, key := range []string{fileID + ".upload.json", fileID} {
 		exists, err := checker.ObjectExistsContext(ctx, bucket, key)
 		if err != nil {
-			return nil, fmt.Errorf("check runtime upload: %w", err)
+			return metadata, nil, fmt.Errorf("check runtime upload: %w", err)
 		}
 		if !exists {
-			return nil, ErrAgentFileUnavailable
+			return metadata, nil, ErrAgentFileUnavailable
 		}
 	}
 	raw, err := reader.GetContext(ctx, bucket, fileID+".upload.json")
 	if errors.Is(err, storage.ErrNotFound) {
-		return nil, ErrAgentFileUnavailable
+		return metadata, nil, ErrAgentFileUnavailable
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read runtime upload descriptor: %w", err)
+		return metadata, nil, fmt.Errorf("read runtime upload descriptor: %w", err)
 	}
 	// Pointer fields distinguish missing metadata from legitimate zero values.
 	var descriptor struct {
@@ -68,23 +74,24 @@ func downloadAgentFile(ctx context.Context, userID, fileID string, store storage
 		Preview   any      `json:"preview_url"`
 	}
 	if err := json.Unmarshal(raw, &descriptor); err != nil || descriptor.ID != fileID || descriptor.CreatedBy != userID || descriptor.Name == nil || descriptor.MIMEType == nil || descriptor.Extension == nil || descriptor.Size == nil || *descriptor.Size < 0 || descriptor.CreatedAt == nil || descriptor.Preview != nil {
-		return nil, ErrAgentFileUnavailable
+		return metadata, nil, ErrAgentFileUnavailable
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return metadata, nil, err
 	}
 	blob, err := reader.GetContext(ctx, bucket, fileID)
 	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrBucketNotFound) {
-		return nil, ErrAgentFileUnavailable
+		return metadata, nil, ErrAgentFileUnavailable
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read runtime upload: %w", err)
+		return metadata, nil, fmt.Errorf("read runtime upload: %w", err)
 	}
 	if int64(len(blob)) != *descriptor.Size {
-		return nil, fmt.Errorf("runtime upload size does not match its descriptor")
+		return metadata, nil, fmt.Errorf("runtime upload size does not match its descriptor")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return metadata, nil, err
 	}
-	return blob, nil
+	metadata = AgentUploadDescriptor{ID: descriptor.ID, Name: *descriptor.Name, CreatedBy: descriptor.CreatedBy, MIMEType: *descriptor.MIMEType, Size: *descriptor.Size, CreatedAt: *descriptor.CreatedAt, Extension: *descriptor.Extension}
+	return metadata, blob, nil
 }

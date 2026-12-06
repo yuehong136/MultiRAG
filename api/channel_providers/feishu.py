@@ -107,6 +107,7 @@ _FORM = ProviderForm(
         ),
         FormField(
             path="domain",
+            submit_path="credential.domain",
             kind="select",
             label="Domain",
             i18n_key="channel.fields.domain",

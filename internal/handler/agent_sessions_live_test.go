@@ -191,7 +191,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	before := snapshot()
 	gin.SetMode(gin.TestMode)
 	routes := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
 	journal.Event("reserve-listener", map[string]any{"network": "tcp4", "address": cfg.Listen, "pid": os.Getpid()})
 	listener, err := net.Listen("tcp4", cfg.Listen)
 	if err != nil {

@@ -161,7 +161,17 @@ def split_config(spec: ProviderSpec, config: BaseModel) -> tuple[dict[str, Any],
 
     public = _drop_nulls(dumped)
     _ensure_parents(public, spec)
+    _discard_inactive(spec, public, plaintext)
     return public, plaintext or None
+
+
+def _discard_inactive(spec: ProviderSpec, public: dict[str, Any], plaintext: dict[str, str]) -> None:
+    active = {field.path for field in spec.form.active_fields(public)}
+    for field in spec.form.fields:
+        if field.path not in active:
+            _pop_path(public, field.path)
+            if field.secret:
+                plaintext.pop(_leaf(field.path), None)
 
 
 def merge_config_patch(
@@ -201,6 +211,7 @@ def merge_config_patch(
             _write_path(public, path, normalized)
             changed = True
 
+    _discard_inactive(spec, public, plaintext)
     return public, plaintext or None, changed
 
 
@@ -214,7 +225,7 @@ def missing_required_fields(spec: ProviderSpec, public_config: Any, *, configure
     """
 
     missing: list[str] = []
-    for field in spec.form.fields:
+    for field in spec.form.active_fields(public_config):
         if not field.required:
             continue
         if field.secret:
@@ -222,6 +233,10 @@ def missing_required_fields(spec: ProviderSpec, public_config: Any, *, configure
                 missing.append(field.path)
             continue
         value = _read_path(public_config, field.path)
+        if value is None and field.submit_path:
+            value = _read_path(public_config, field.submit_path)
+        if value is None and field.default is not None and any(field.path in (other.visible_when or {}) for other in spec.form.fields):
+            continue
         if value is None or value == "" or value == []:
             missing.append(field.path)
     return missing

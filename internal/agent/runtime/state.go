@@ -34,6 +34,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,6 +276,28 @@ func (s *CanvasState) Snapshot() map[string]map[string]any {
 	return out
 }
 
+// SnapshotNamespaces returns shallow copies of the non-Outputs state
+// namespaces that components may read/write directly via GetVar /
+// writeVar, namely sys.*, env.*, and the iteration/global aliases.
+func (s *CanvasState) SnapshotNamespaces() (sys map[string]any, env map[string]any, globals map[string]any) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	sys = make(map[string]any, len(s.Sys))
+	for k, v := range s.Sys {
+		sys[k] = v
+	}
+	env = make(map[string]any, len(s.Env))
+	for k, v := range s.Env {
+		env[k] = v
+	}
+	globals = make(map[string]any, len(s.Globals))
+	for k, v := range s.Globals {
+		globals[k] = v
+	}
+	return sys, env, globals
+}
+
 // RecordOutput stores payload under Outputs[cpnID][bucket]. Used by the
 // StatePostHandler to persist a node's result so downstream nodes can
 // resolve {{cpnID@bucket.x}} references against it.
@@ -391,6 +414,146 @@ func step(cur any, key string) any {
 	default:
 		return nil
 	}
+}
+
+// HistorySnapshot returns an independent copy for request assembly.
+func (s *CanvasState) HistorySnapshot() []map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneValue(s.History).([]map[string]any)
+}
+
+// AppendHistory records a conversation entry under the state lock.
+func (s *CanvasState) AppendHistory(role, content string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.History = append(s.History, map[string]any{"role": role, "content": content})
+}
+
+// GetRetrievalChunks returns a snapshot of the chunks recorded in
+// state.Retrieval["chunks"]. The Retrieval map is the canvas-level
+// aggregate that the Retrieval tool populates during the ReAct loop;
+// the post-stream citation-grounding call reads it back to
+// build the prompts.CitationSource list.
+//
+// The function returns nil when the state has no chunks recorded
+// (a non-retrieval canvas, or no tool call has populated the field
+// yet). The returned slice is a fresh copy so callers can range
+// over it without holding the lock.
+func (s *CanvasState) GetRetrievalChunks() []map[string]any {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw, ok := s.Retrieval["chunks"]
+	if !ok {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, cloneValue(m).(map[string]any))
+	}
+	return out
+}
+
+// GetRetrievalReference returns the run-level reference payload consumed by
+// the agent chat stream. It mirrors Python canvas.py's message_end.reference
+// shape while keeping doc_aggs as a list for the current Go frontend path.
+func (s *CanvasState) GetRetrievalReference() map[string]any {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.Retrieval) == 0 {
+		return nil
+	}
+
+	chunks := copyRetrievalList(s.Retrieval["chunks"])
+	docAggs := copyRetrievalDocAggs(s.Retrieval["doc_aggs"])
+	if len(chunks) == 0 && len(docAggs) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"chunks":   chunks,
+		"doc_aggs": docAggs,
+		"total":    len(chunks),
+	}
+}
+
+func copyRetrievalList(value any) []any {
+	switch list := value.(type) {
+	case []any:
+		out := make([]any, len(list))
+		copy(out, list)
+		return out
+	case []map[string]any:
+		out := make([]any, 0, len(list))
+		for _, item := range list {
+			out = append(out, item)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func copyRetrievalDocAggs(value any) []any {
+	switch aggs := value.(type) {
+	case []any:
+		out := make([]any, len(aggs))
+		copy(out, aggs)
+		return out
+	case []map[string]any:
+		out := make([]any, 0, len(aggs))
+		for _, item := range aggs {
+			out = append(out, item)
+		}
+		return out
+	case map[string]any:
+		keys := make([]string, 0, len(aggs))
+		for key := range aggs {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		out := make([]any, 0, len(keys))
+		for _, key := range keys {
+			out = append(out, aggs[key])
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// SetRetrievalChunks records the supplied chunks into
+// state.Retrieval["chunks"]. Existing entries are replaced
+// (last-writer-wins) so a multi-tool canvas reflects the most
+// recent retrieval pass when the Agent's grounding call reads the
+// state.
+func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Retrieval == nil {
+		s.Retrieval = make(map[string]any)
+	}
+	asAny := make([]any, 0, len(chunks))
+	for _, c := range chunks {
+		asAny = append(asAny, cloneValue(c))
+	}
+	s.Retrieval["chunks"] = asAny
 }
 
 // SetSys writes a system variable without exposing the shared map.

@@ -54,7 +54,7 @@ func TestAliyunRegionResolutionAcrossOperations(t *testing.T) {
 		"stream": func(config *APIConfig) error {
 			return model.ChatStreamlyWithSender("qwen", []Message{{Role: "user", Content: "q"}}, config, nil, func(*string, *string) error { return nil })
 		},
-		"list":  func(config *APIConfig) error { _, err := model.ListModels(config); return err },
+		"list":  func(config *APIConfig) error { _, err := discoveredModelNames(model.ListModels(config)); return err },
 		"check": model.CheckConnection,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestAliyunRegionResolutionAcrossOperations(t *testing.T) {
 		})
 	}
 	missing := NewAliyunModel(nil, URLSuffix{Models: "models"})
-	if _, err := missing.ListModels(&APIConfig{APIKey: &key}); err == nil || !strings.Contains(err.Error(), "no base URL") {
+	if _, err := discoveredModelNames(missing.ListModels(&APIConfig{APIKey: &key})); err == nil || !strings.Contains(err.Error(), "no base URL") {
 		t.Fatalf("missing default error = %v", err)
 	}
 }

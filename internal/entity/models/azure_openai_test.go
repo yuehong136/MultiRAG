@@ -158,7 +158,7 @@ func TestAzureOpenAIRealModelDiscoveryContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Models: "models"})
-	names, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key")})
+	names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")}))
 	if err != nil || len(names) != 1 || names[0] != "base-model-id" || obsolete.Load() != 0 {
 		t.Fatal(names, err)
 	}
@@ -166,7 +166,7 @@ func TestAzureOpenAIRealModelDiscoveryContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Models: "deployments"})
-	if _, err := old.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil || obsolete.Load() != 1 {
+	if _, err := discoveredModelNames(old.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || obsolete.Load() != 1 {
 		t.Fatal("obsolete endpoint silently succeeded", err)
 	}
 }

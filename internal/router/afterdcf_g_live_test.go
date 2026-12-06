@@ -198,7 +198,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	users.SetPasswordRecoveryService(service.NewPasswordRecoveryService(f.DB, f.Redis, common.SMTPConfig{MailServer: smtpHost, MailPort: smtpPort, MailFromAddress: "no-reply@example.test", TimeoutSeconds: 2}))
 	gin.SetMode(gin.TestMode)
 	app := gin.New()
-	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil)
 	r.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	config := server.GetConfig()
@@ -479,7 +479,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	}
 
 	var password, session string
-	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !users.VerifyPassword(password, "new plain password") || session != p+"session" {
+	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !common.VerifyPassword("new plain password", password) || session != p+"session" {
 		t.Fatal("reset SQL/session readback")
 	}
 	if status, _ := doES(t.Context(), "DELETE", "/"+index, nil); status != 200 {

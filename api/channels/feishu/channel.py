@@ -29,6 +29,8 @@ from datetime import UTC, datetime
 from importlib import import_module
 from typing import Any, Protocol, runtime_checkable
 
+from websockets.exceptions import ConnectionClosedOK
+
 from ..core.base import (
     Channel,
     ChannelAction,
@@ -152,6 +154,13 @@ class _FeishuSDK(Protocol):
     def response_code(self, response: Any) -> Any: ...
 
 
+class _LarkWsThreadLoop:
+    """Resolve the SDK's module-level loop through the calling thread."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio.get_event_loop(), name)
+
+
 class _LarkOapiSDK:
     """Lazy lark-oapi adapter so importing channels keeps the SDK optional."""
 
@@ -216,9 +225,11 @@ class _LarkOapiSDK:
         return builder.build()
 
     def bind_ws_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        # lark-oapi 1.x stores this loop at module scope. MultiRAG's first MVP
-        # therefore intentionally supports one Feishu account per process.
-        self._ws_module.loop = loop
+        # lark-oapi calls this global from both Client.start() and the
+        # receive coroutine. Resolve it on each call so another instance
+        # starting or stopping in its own thread cannot retarget either one.
+        assert loop is asyncio.get_event_loop()
+        self._ws_module.loop = _LarkWsThreadLoop()
 
     def build_ws_client(
         self,
@@ -252,7 +263,7 @@ class _LarkOapiSDK:
         kwargs: dict[str, Any] = {
             "domain": self._domain(account.domain),
             "event_handler": handler,
-            "auto_reconnect": True,
+            "auto_reconnect": False,
         }
         log_level = self._log_level()
         if log_level is not None:
@@ -498,7 +509,7 @@ class FeishuChannel(Channel):
     @property
     def is_running(self) -> bool:
         thread = self._ws_thread
-        return bool(thread and thread.is_alive() and not self._thread_finished.is_set() and not self._stopping.is_set())
+        return bool(thread and thread.is_alive() and not self._thread_finished.is_set() and not self._stopping.is_set() and self._connection_ready())
 
     async def start(self) -> None:
         if self.is_running:
@@ -565,8 +576,8 @@ class FeishuChannel(Channel):
         asyncio.set_event_loop(loop)
         loop.set_exception_handler(self._handle_loop_exception)
         self._ws_loop = loop
-        self._sdk.bind_ws_loop(loop)
         try:
+            self._sdk.bind_ws_loop(loop)
             self._ws_client = self._sdk.build_ws_client(
                 self.account,
                 self._on_message_receive,
@@ -624,10 +635,8 @@ class FeishuChannel(Channel):
         loop: asyncio.AbstractEventLoop,
         context: dict[str, Any],
     ) -> None:
-        if self._stopping.is_set():
-            return
         exception = context.get("exception")
-        if exception is not None and exception.__class__.__name__ == "ConnectionClosedOK":
+        if isinstance(exception, ConnectionClosedOK) or (self._stopping.is_set() and isinstance(exception, asyncio.CancelledError)):
             return
         LOGGER.error(
             "channel_event=ws_loop_error channel=feishu account_id_hash=%s result=failed error_code=FEISHU_WS_LOOP_ERROR",

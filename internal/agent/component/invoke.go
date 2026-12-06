@@ -25,8 +25,10 @@ import (
 	"net/url"
 	"strings"
 
-	"multirag/internal/agent/runtime"
 	"time"
+
+	"golang.org/x/net/html"
+	"multirag/internal/agent/runtime"
 
 	agenttool "multirag/internal/agent/tool"
 )
@@ -69,14 +71,19 @@ type InvokeComponent struct {
 	defaults map[string]any
 }
 
-var invokeKeys = []string{"method", "url", "body", "headers", "timeout", "proxy", "content_type"}
+var invokeKeys = []string{"method", "url", "body", "headers", "timeout", "proxy", "content_type", "datatype", "clean_html"}
 
 func validateInvokeOptions(values map[string]any) error {
-	for _, key := range []string{"method", "url", "body", "proxy", "content_type"} {
+	for _, key := range []string{"method", "url", "body", "proxy", "content_type", "datatype"} {
 		if value, present := values[key]; present {
 			if _, ok := value.(string); !ok {
 				return &ParamError{Field: key, Reason: "must be a string"}
 			}
+		}
+	}
+	if raw, ok := values["clean_html"]; ok {
+		if _, ok := raw.(bool); !ok {
+			return &ParamError{Field: "clean_html", Reason: "must be a boolean"}
 		}
 	}
 	if method, ok := values["method"].(string); ok && !runtime.VarRefPattern.MatchString(method) {
@@ -228,7 +235,32 @@ func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 			outHeaders[key] = values[0]
 		}
 	}
-	return map[string]any{"status": resp.StatusCode, "body": string(payload), "headers": outHeaders}, nil
+
+	bodyStr := string(payload)
+
+	// Clean HTML from response body when clean_html input is set.
+	if cleanHTML, _ := inputs["clean_html"].(bool); cleanHTML {
+		bodyStr = stripHTMLTags(bodyStr)
+	}
+
+	// Parse body according to the requested datatype.
+	datatype, _ := inputs["datatype"].(string)
+	if datatype == "" {
+		// Infer from Content-Type header.
+		ct := resp.Header.Get("Content-Type")
+		if strings.Contains(ct, "application/json") {
+			datatype = "json"
+		} else {
+			datatype = "text"
+		}
+	}
+
+	return map[string]any{
+		"status":   resp.StatusCode,
+		"body":     bodyStr,
+		"headers":  outHeaders,
+		"datatype": datatype,
+	}, nil
 }
 func (i *InvokeComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
 	out, err := i.Invoke(ctx, inputs)
@@ -241,9 +273,35 @@ func (i *InvokeComponent) Stream(ctx context.Context, inputs map[string]any) (<-
 	return ch, nil
 }
 func (i *InvokeComponent) Inputs() map[string]string {
-	return map[string]string{"method": "GET, POST, PUT or DELETE", "url": "Public HTTP(S) URL; redirects and proxies are disabled", "body": "Request body", "headers": "String request headers", "timeout": "Maximum 30 seconds", "content_type": "Request Content-Type"}
+	return map[string]string{"method": "GET, POST, PUT or DELETE", "url": "Public HTTP(S) URL; redirects and proxies are disabled", "body": "Request body", "headers": "String request headers", "timeout": "Maximum 30 seconds", "content_type": "Request Content-Type", "clean_html": "Strip markup from the response text", "datatype": "Requested response datatype"}
 }
 func (i *InvokeComponent) Outputs() map[string]string {
-	return map[string]string{"status": "HTTP status code", "body": "Response body, maximum 8 MiB", "headers": "Response headers"}
+	return map[string]string{"status": "HTTP status code", "body": "Response body, maximum 8 MiB", "headers": "Response headers", "datatype": "Requested or inferred response datatype"}
 }
 func init() { Register(componentNameInvoke, NewInvokeComponent) }
+
+func stripHTMLTags(s string) string {
+	var text strings.Builder
+	tokens := html.NewTokenizer(strings.NewReader(s))
+	hidden := ""
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return strings.TrimSpace(text.String())
+		case html.StartTagToken:
+			name, _ := tokens.TagName()
+			if tag := string(name); tag == "script" || tag == "style" {
+				hidden = tag
+			}
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+			if string(name) == hidden {
+				hidden = ""
+			}
+		case html.TextToken:
+			if hidden == "" {
+				text.Write(tokens.Text())
+			}
+		}
+	}
+}

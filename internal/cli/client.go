@@ -89,87 +89,6 @@ func NewMultiRAGClient(serverType string) *MultiRAGClient {
 	return client
 }
 
-// ExecuteCommand dispatches a parsed command to the admin or user executor
-// based on the client's server type. Command functions return a ResponseIf
-// which the caller renders via PrintOut.
-func (c *MultiRAGClient) ExecuteCommand(cmd *Command) (ResponseIf, error) {
-	switch c.ServerType {
-	case "admin":
-		return c.ExecuteAdminCommand(cmd)
-	case "user":
-		return c.ExecuteUserCommand(cmd)
-	default:
-		return nil, fmt.Errorf("invalid server type: %s", c.ServerType)
-	}
-}
-
-// ExecuteAdminCommand executes a command in admin mode.
-func (c *MultiRAGClient) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
-	switch cmd.Type {
-	case "login_user":
-		return nil, c.LoginUser(cmd)
-	case "logout":
-		return c.Logout()
-	case "ping_server":
-		return c.PingServer(cmd)
-	case "show_version":
-		return c.ShowAdminVersion(cmd)
-	case "benchmark":
-		return c.RunBenchmark(cmd)
-	case "show_current_user":
-		return c.ShowCurrentUser(cmd)
-	case "list_admin_tasks":
-		return c.ListAdminTasks(cmd)
-	case "list_variables":
-		return c.ListVariables(cmd)
-	case "show_variable":
-		return c.ShowVariable(cmd)
-	case "set_variable":
-		return c.SetVariable(cmd)
-	case "list_users":
-		return c.ListUsers(cmd)
-	case "list_datasets":
-		return c.ListDatasets(cmd)
-	case "grant_admin":
-		return c.GrantAdmin(cmd)
-	case "revoke_admin":
-		return c.RevokeAdmin(cmd)
-	case "create_user":
-		return c.CreateUser(cmd)
-	case "activate_user":
-		return c.ActivateUser(cmd)
-	case "alter_user":
-		return c.AlterUserPassword(cmd)
-	case "drop_user":
-		return c.DropUser(cmd)
-	case "generate_token":
-		return c.GenerateAdminToken(cmd)
-	case "list_tokens":
-		return c.ListAdminTokens(cmd)
-	case "drop_token":
-		return c.DropAdminToken(cmd)
-	case "list_available_providers":
-		return c.ListAvailableProviders(cmd)
-	case "show_provider":
-		return c.ShowProvider(cmd)
-	case "list_all_models":
-		return c.ListAllModels(cmd)
-	case "show_catalog_model":
-		return c.ShowCatalogModel(cmd)
-	case "list_provider_models":
-		return c.ListModels(cmd)
-	case "list_supported_models":
-		return c.ListSupportedModels(cmd)
-	case "list_instance_models":
-		return c.ListInstanceModels(cmd)
-	case "show_model":
-		return c.ShowModel(cmd)
-	// TODO: Implement other admin commands
-	default:
-		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
-	}
-}
-
 // ExecuteUserCommand executes a command in user mode.
 func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
@@ -188,8 +107,6 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.ListConfigs(cmd)
 	case "set_log_level":
 		return c.SetLogLevel(cmd)
-	case "benchmark":
-		return c.RunBenchmark(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
 	case "list_user_datasets":
@@ -206,21 +123,21 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "drop_token":
 		return c.DropToken(cmd)
 	case "list_available_providers":
-		return c.ListAvailableProviders(cmd)
+		return c.CommonAvailableProvidersCommand(cmd)
 	case "show_provider":
-		return c.ShowProvider(cmd)
+		return c.CommonShowProviderCommand(cmd)
 	case "list_all_models":
 		return c.ListAllModels(cmd)
 	case "show_catalog_model":
-		return c.ShowCatalogModel(cmd)
+		return c.CommonShowModel(cmd)
 	case "list_provider_models":
-		return c.ListModels(cmd)
+		return c.CommonListModelsCommand(cmd)
 	case "list_supported_models":
 		return c.ListSupportedModels(cmd)
 	case "list_instance_models":
 		return c.ListInstanceModels(cmd)
 	case "show_model":
-		return c.ShowModel(cmd)
+		return c.CommonShowProviderModelCommand(cmd)
 	// Provider commands
 	case "add_provider":
 		return c.AddProvider(cmd)
@@ -248,9 +165,9 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "drop_provider_instance":
 		return c.DropProviderInstance(cmd)
 	case "enable_model":
-		return c.EnableOrDisableModel(cmd, "enable")
+		return c.EnableOrDisableModel(cmd, "active")
 	case "disable_model":
-		return c.EnableOrDisableModel(cmd, "disable")
+		return c.EnableOrDisableModel(cmd, "inactive")
 	case "add_custom_model":
 		return c.AddCustomModel(cmd)
 	case "embed_user_text":
@@ -268,7 +185,7 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "user_chunk_command", "user_explain_chunk_command":
 		return c.LocalChunkCommand(cmd)
 	case "user_parse_local_file_command":
-		return c.LocalParseCommand(cmd)
+		return c.UserParseLocalFile(cmd)
 	case "parse_file_user_command":
 		return c.ParseFileCommand(cmd)
 	case "list_tasks_user_command":

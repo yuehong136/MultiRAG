@@ -50,7 +50,7 @@ func TestVoyageContracts(t *testing.T) {
 		t.Fatalf("%v %v", result, err)
 	}
 	before := calls.Load()
-	if _, err := d.ListModels(api); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := discoveredModelNames(d.ListModels(api)); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
 	if err := d.CheckConnection(api); !errors.Is(err, ErrUnsupportedCapability) {

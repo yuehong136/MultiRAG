@@ -62,6 +62,23 @@ def test_non_table_pipe_text_still_obeys_delimiters() -> None:
     assert MarkdownElementExtractor("A|B").extract_elements("`|`") == ["A", "B"]
 
 
+@pytest.mark.parametrize("pipe_row", ["A | B", "A|B", "| A | B"])
+def test_lone_header_keeps_pipe_row_and_its_line_range_separate(pipe_row: str) -> None:
+    source = f"## Options\n{pipe_row}\nNext paragraph"
+    extractor = MarkdownElementExtractor(source)
+    assert extractor.extract_elements("`\n`") == source.splitlines()
+    assert extractor.extract_elements("`\n`", include_meta=True) == [
+        {"content": "## Options", "start_line": 0, "end_line": 0},
+        {"content": pipe_row, "start_line": 1, "end_line": 1},
+        {"content": "Next paragraph", "start_line": 2, "end_line": 2},
+    ]
+
+
+def test_lone_header_attaches_prose_with_an_inline_pipe() -> None:
+    source = "## Options\nUse either | as a separator"
+    assert MarkdownElementExtractor(source).extract_elements("`\n`", include_meta=True) == [{"content": source, "start_line": 0, "end_line": 1}]
+
+
 def test_html_matching_does_not_cross_fence_boundaries() -> None:
     fence = "```html\n<table>\n````"
     source = f"Before\n{fence}\nOutside one\nOutside two\n</table>\nAfter"
@@ -115,3 +132,22 @@ def test_naive_chunk_preserves_whole_table_at_zero_chunk_limit(monkeypatch: pyte
     assert chunks[0]["content_with_weight"] == ("<table>\n<thead>\n<tr>\n<th>Name</th>\n<th>Value</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td>1</td>\n</tr>\n</tbody>\n</table>")
     assert [chunk["content_with_weight"] for chunk in chunks[1:]] == ["Before", table, "After"]
     assert all(chunk["content_ltks"] for chunk in chunks)
+
+
+@pytest.mark.parametrize("heading", ["## One", "# One\n## Two"])
+def test_lone_delimited_headers_keep_body_and_full_line_range(heading: str) -> None:
+    source = heading + "\n\nParagraph\nAnother\n## Tail\n### Last"
+    sections = MarkdownElementExtractor(source).extract_elements("`\n`", include_meta=True)
+    end = heading.count("\n") + 2
+    assert sections == [
+        {"content": heading + "\nParagraph", "start_line": 0, "end_line": end},
+        {"content": "Another", "start_line": end + 1, "end_line": end + 1},
+        {"content": "## Tail", "start_line": end + 2, "end_line": end + 2},
+        {"content": "### Last", "start_line": end + 3, "end_line": end + 3},
+    ]
+    assert MarkdownElementExtractor(source).extract_elements("`\n`") == [s["content"] for s in sections]
+
+
+@pytest.mark.parametrize("block", ["~~~txt\n# Example\n~~~", "First name | Value\n--- | ---", "<table><tr><td>A</td></tr></table>", "- item", "12. item", "> quote", "---"])
+def test_lone_headers_preserve_structural_boundaries(block: str) -> None:
+    assert MarkdownElementExtractor("# First\n## Second\n" + block).extract_elements("`\n`") == ["# First", "## Second", block]

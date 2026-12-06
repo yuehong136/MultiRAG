@@ -63,7 +63,7 @@ func TestHuggingFaceDiscoveryHTTP(t *testing.T) {
 	d := NewHuggingFaceModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Models: "models"})
 	key := "fixture"
 	api := &APIConfig{APIKey: &key}
-	names, err := d.ListModels(api)
+	names, err := discoveredModelNames(d.ListModels(api))
 	if err != nil || !reflect.DeepEqual(names, []string{"org/m"}) {
 		t.Fatal(names, err)
 	}

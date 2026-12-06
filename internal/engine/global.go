@@ -18,7 +18,6 @@ package engine
 
 import (
 	"fmt"
-	"multirag/internal/server"
 	"sync"
 
 	"go.uber.org/zap"
@@ -27,12 +26,16 @@ import (
 	"multirag/internal/engine/elasticsearch"
 	"multirag/internal/engine/infinity"
 	"multirag/internal/engine/milvus"
+	"multirag/internal/engine/nats"
+	"multirag/internal/server"
+	"multirag/internal/tokenizer"
 )
 
 var (
-	globalEngine DocEngine
-	engineType   EngineType
-	once         sync.Once
+	messageQueueEngine MessageQueue
+	globalEngine       DocEngine
+	engineType         EngineType
+	once               sync.Once
 )
 
 // Init initializes document engine
@@ -40,6 +43,7 @@ func Init(cfg *server.DocEngineConfig) error {
 	var initErr error
 	once.Do(func() {
 		engineType = EngineType(cfg.Type)
+		tokenizer.RegisterEngineType(func() string { return string(GetEngineType()) })
 		var err error
 		switch engineType {
 		case EngineElasticsearch:
@@ -76,5 +80,25 @@ func Close() error {
 	if globalEngine != nil {
 		return globalEngine.Close()
 	}
+	return nil
+}
+
+func GetMessageQueueEngine() MessageQueue {
+	return messageQueueEngine
+}
+
+func InitMessageQueueEngine(messageQueueType string) error {
+	if messageQueueType != "nats" {
+		return fmt.Errorf("unsupported message queue type: %s", messageQueueType)
+	}
+	config := server.GetConfig().Nats
+	if config.Host == "" || config.Port < 1 || config.Port > 65535 {
+		return fmt.Errorf("invalid NATS host or port")
+	}
+	queue := nats.NewNatsEngine(config.Host, config.Port)
+	if err := queue.Init(); err != nil {
+		return err
+	}
+	messageQueueEngine = queue
 	return nil
 }

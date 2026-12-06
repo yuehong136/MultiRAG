@@ -25,6 +25,7 @@ type AskRequest struct {
 // AnswerFrame is a cumulative visible answer with a separate reasoning channel.
 // References always describe markers in Answer; the final frame is authoritative.
 type AnswerFrame struct {
+	Audio            []byte                 `json:"audio_binary,omitempty"`
 	Answer           string                 `json:"answer"`
 	ReasoningContent string                 `json:"reasoning_content,omitempty"`
 	Reference        map[string]interface{} `json:"reference"`

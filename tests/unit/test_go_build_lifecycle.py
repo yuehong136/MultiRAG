@@ -1,4 +1,4 @@
-"""The Go launcher starts both built binaries and reaps its own sibling."""
+"""The Go launcher starts the three built services and reaps its own children."""
 
 import os
 import shlex
@@ -9,28 +9,22 @@ import pytest
 
 from tests.support.resource_journal import ResourceJournal
 
+SERVICES = ("admin", "ingestor", "api")
 
-@pytest.mark.parametrize("first", ["admin", "api"])
+
+@pytest.mark.parametrize("first", SERVICES)
 def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, first: str) -> None:
     journal = ResourceJournal("go-build-launcher")
     binaries: dict[str, Path] = {}
-    for name in ("admin", "api"):
+    for name in SERVICES:
         path = tmp_path / name
         binaries[name] = path
         journal.event("reserve-file", path=str(path), purpose="controlled Go launcher child")
         pid_file = shlex.quote(str(tmp_path / (name + ".pid")))
         record_pid = f'printf "%s\\n" "$$" > {pid_file}\n'
         if name == first:
-            sibling = "api" if first == "admin" else "admin"
-            sibling_pid_file = shlex.quote(str(tmp_path / (sibling + ".pid")))
-            action = (
-                record_pid + "for ((attempt=0; attempt<100; attempt++)); do\n"
-                f"  if [ -s {sibling_pid_file} ]; then exit 7; fi\n"
-                "  sleep 0.02\n"
-                "done\n"
-                f"echo 'Timed out waiting for {sibling} PID readiness' >&2\n"
-                "exit 8\n"
-            )
+            ready = " && ".join(f"[ -s {shlex.quote(str(tmp_path / (peer + '.pid')))} ]" for peer in SERVICES if peer != first)
+            action = record_pid + f"for ((attempt=0; attempt<100; attempt++)); do\n  if {ready}; then exit 7; fi\n  sleep 0.02\ndone\necho 'Timed out waiting for sibling PIDs' >&2\nexit 8\n"
         else:
             action = "trap 'exit 0' TERM\n" + record_pid + "while true; do sleep 0.1; done\n"
         path.write_text("#!/bin/bash\n" + action)
@@ -39,14 +33,17 @@ def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, fir
     command = [
         "bash",
         "-c",
-        f"source {shlex.quote(str(build))}\nADMIN_SERVER_BINARY={shlex.quote(str(binaries['admin']))}\nMultiRAG_SERVER_BINARY={shlex.quote(str(binaries['api']))}\nrun",
+        f"source {shlex.quote(str(build))}\n"
+        f"ADMIN_SERVER_BINARY={shlex.quote(str(binaries['admin']))}\n"
+        f"INGESTOR_BINARY={shlex.quote(str(binaries['ingestor']))}\n"
+        f"MultiRAG_SERVER_BINARY={shlex.quote(str(binaries['api']))}\nrun",
     ]
     journal.event("reserve-process", command=command, cwd=str(tmp_path), group="inherited registered runner group")
     process = subprocess.Popen(command, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     journal.event("spawned", pid=process.pid, pgid=os.getpgid(process.pid))
     stdout, stderr = process.communicate(timeout=5)
     assert process.returncode == 7, (stdout, stderr)
-    for name in ("admin", "api"):
+    for name in SERVICES:
         pid = int((tmp_path / (name + ".pid")).read_text())
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)

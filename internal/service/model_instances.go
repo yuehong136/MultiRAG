@@ -15,7 +15,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/utility"
 )
 
 var (
@@ -94,9 +93,11 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 }
 
 type customModelExtra struct {
-	MaxTokens  int      `json:"max_tokens"`
-	Thinking   *bool    `json:"thinking,omitempty"`
-	ModelTypes []string `json:"model_types,omitempty"`
+	MaxTokens    int      `json:"max_tokens"`
+	MaxDimension int      `json:"max_dimension"`
+	Dimensions   []int    `json:"dimensions"`
+	Thinking     *bool    `json:"thinking,omitempty"`
+	ModelTypes   []string `json:"model_types,omitempty"`
 }
 
 func decodeCustomModelExtra(raw string) (*customModelExtra, error) {
@@ -128,130 +129,30 @@ func normalizeCustomModelType(raw string) (entity.ModelType, error) {
 var errCustomModelExists = errors.New("model already exists")
 var errProviderInstanceExists = errors.New("provider instance already exists")
 
-type AddCustomModelRequest struct {
-	ProviderName string   `json:"provider_name"`
-	InstanceName string   `json:"instance_name"`
-	ModelName    string   `json:"model_name" binding:"required"`
-	ModelType    string   `json:"model_type"`
-	ModelTypes   []string `json:"model_types"`
-	MaxTokens    int      `json:"max_tokens"`
-	Thinking     *bool    `json:"thinking"`
-}
-
-// UnmarshalJSON distinguishes a legal zero token limit from a missing value.
-func (r *AddCustomModelRequest) UnmarshalJSON(data []byte) error {
-	type declaration AddCustomModelRequest
-	var payload struct {
-		*declaration
-		MaxTokens *int `json:"max_tokens"`
-	}
-	payload.declaration = (*declaration)(r)
-	// The wire declaration must not reinterpret explicit null inventories or
-	// duplicate fields as an omitted capability list.
-	fields, err := strictJSONObject(data)
-	if err != nil {
-		return fmt.Errorf("invalid model declaration")
-	}
-	for _, key := range []string{"model_name", "model_type", "model_types", "provider_name", "instance_name"} {
-		if raw, exists := fields[key]; exists && strings.TrimSpace(string(raw)) == "null" {
-			return fmt.Errorf("invalid model declaration")
-		}
-	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return fmt.Errorf("invalid model declaration")
-	}
-	if payload.MaxTokens == nil {
-		return fmt.Errorf("max_tokens is required")
-	}
-	r.MaxTokens = *payload.MaxTokens
-	return nil
-}
-
 // AddCustomModel remains the single-declaration entry used by the CLI consumer.
-func (m *ModelProviderService) AddCustomModel(request *AddCustomModelRequest, userID string) (common.ErrorCode, error) {
+func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID string) (common.ErrorCode, error) {
 	if request == nil {
 		return common.CodeBadRequest, fmt.Errorf("request is required")
 	}
-	return m.AddModels(context.Background(), request.ProviderName, request.InstanceName, []AddCustomModelRequest{*request}, userID)
+	return m.AddModel(context.Background(), &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
 }
 
-// AddModels declares the complete batch atomically under the owned instance lock.
-func (m *ModelProviderService) AddModels(ctx context.Context, providerName, instanceName string, requests []AddCustomModelRequest, userID string) (common.ErrorCode, error) {
-	if providerName == "" || providerName != strings.TrimSpace(providerName) || instanceName == "" || instanceName != strings.TrimSpace(instanceName) || strings.Contains(instanceName, "@") || len(requests) == 0 || len(requests) > 100 {
-		return common.CodeBadRequest, fmt.Errorf("valid provider, instance and 1 to 100 models are required")
-	}
-	modelsToCreate := make([]entity.TenantModel, 0, len(requests))
-	seen := make(map[string]bool, len(requests))
-	for _, request := range requests {
-		if request.ProviderName != "" && request.ProviderName != providerName || request.InstanceName != "" && request.InstanceName != instanceName {
-			return common.CodeBadRequest, fmt.Errorf("model declaration does not match route")
-		}
-		types, err := normalizeCustomModelTypes(request.ModelType, request.ModelTypes)
-		if err != nil || request.MaxTokens < 0 || strings.TrimSpace(request.ModelName) == "" || request.ModelName != strings.TrimSpace(request.ModelName) || strings.Contains(request.ModelName, "@") || seen[request.ModelName] {
-			return common.CodeBadRequest, fmt.Errorf("valid unique model names, types and nonnegative max_tokens are required")
-		}
-		if request.Thinking != nil && !slices.Contains(types, string(entity.ModelTypeChat)) && !slices.Contains(types, string(entity.ModelTypeImage2Text)) {
-			return common.CodeBadRequest, fmt.Errorf("thinking requires chat or image2text")
-		}
-		seen[request.ModelName] = true
-		extra, err := json.Marshal(customModelExtra{MaxTokens: request.MaxTokens, Thinking: request.Thinking, ModelTypes: types})
-		if err != nil {
-			return common.CodeServerError, err
-		}
-		id := utility.GenerateToken()
-		modelsToCreate = append(modelsToCreate, entity.TenantModel{ID: id, ModelName: request.ModelName, ModelType: types[0], Status: "active", Extra: string(extra)})
-	}
-	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var owner entity.UserTenant
-		if err := tx.Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").First(&owner).Error; err != nil {
-			return err
-		}
-		var provider entity.TenantModelProvider
-		if err := tx.Where("tenant_id = ? AND provider_name = ?", owner.TenantID, providerName).First(&provider).Error; err != nil {
-			return err
-		}
-		var instance entity.TenantModelInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
-			return err
-		}
-		if instance.Status != "active" {
-			return errModelInstanceDisabled
-		}
-		if m.providerManager.FindProvider(providerName) == nil {
-			return gorm.ErrRecordNotFound
-		}
-		for i := range modelsToCreate {
-			model := &modelsToCreate[i]
-			if _, err := m.providerManager.GetModelByName(providerName, model.ModelName); err == nil {
-				return errCustomModelExists
-			}
-			var count int64
-			if err := tx.Model(&entity.TenantModel{}).Where("provider_id = ? AND instance_id = ? AND model_name = ?", provider.ID, instance.ID, model.ModelName).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return errCustomModelExists
-			}
-			model.ProviderID, model.InstanceID = provider.ID, instance.ID
-		}
-		return tx.Create(&modelsToCreate).Error
-	})
-	if errors.Is(err, errCustomModelExists) {
-		return common.CodeConflict, err
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return common.CodeNotFound, fmt.Errorf("provider instance not found")
-	}
-	if errors.Is(err, errModelInstanceDisabled) {
-		return common.CodeDataError, err
-	}
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	return common.CodeSuccess, nil
-}
 func (m *ModelProviderService) instanceModelDefinition(provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
 	return m.instanceModelDefinitionWithContext(context.Background(), provider, providerID, instanceID, name)
+}
+
+func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider, name string) (*models.Model, error) {
+	model, err := m.providerManager.GetModelByName(provider.Name, name)
+	if err != nil {
+		return nil, err
+	}
+	if canonical, err := m.providerManager.GetModelByNameOrAlias(name); err == nil {
+		definition := *model
+		definition.MaxDimension = canonical.MaxDimension
+		definition.Dimensions = canonical.Dimensions
+		return &definition, nil
+	}
+	return model, nil
 }
 
 func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Context, provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
@@ -260,31 +161,50 @@ func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Co
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
-		return m.providerManager.GetModelByName(provider.Name, name)
+		return m.catalogModelDefinition(provider, name)
 	}
+	return m.registeredModelDefinition(provider, stored)
+}
+
+func (m *ModelProviderService) registeredModelDefinition(provider *models.Provider, stored *entity.TenantModel) (*models.Model, error) {
 	if stored.Status != "active" {
 		return nil, errModelDisabled
 	}
-	// Old rows are catalog disable markers regardless of their legacy status value.
+	definition, _ := m.catalogModelDefinition(provider, stored.ModelName)
+	// Status-only catalog rows inherit all capabilities. Older custom rows
+	// without Extra retain the single capability stored in model_type.
 	if stored.Extra == "" || stored.Extra == "{}" {
-		return nil, errModelDisabled
+		if definition != nil {
+			return definition, nil
+		}
+		types, err := normalizeCustomModelTypes(stored.ModelType, nil)
+		if err != nil {
+			return nil, err
+		}
+		class := provider.Class
+		return &models.Model{Name: stored.ModelName, Class: &class, ModelTypes: types, ModelTypeMap: map[string]bool{types[0]: true}}, nil
 	}
-	extra, err := decodeCustomModelExtra(stored.Extra)
-	if err != nil {
-		return nil, err
+	if definition == nil {
+		class := provider.Class
+		definition = &models.Model{Name: stored.ModelName, Class: &class}
 	}
-	types, err := normalizeCustomModelTypes(stored.ModelType, extra.ModelTypes)
-	if err != nil {
-		return nil, err
-	}
-	class := provider.Class
-	model := &models.Model{Name: name, MaxTokens: extra.MaxTokens, ModelTypes: types, Class: &class}
-	if extra.Thinking != nil {
-		model.Thinking = &models.ModelThinking{DefaultValue: *extra.Thinking}
-	}
-	return model, nil
+	return modelInfoWithTenantExtra(definition, stored)
 }
+
 func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName, modelName, userID string, apiConfig *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
+	if apiConfig != nil && apiConfig.RegisteredModelID != "" {
+		driver, resolved, code, err := m.userInferenceModel(providerName, instanceName, modelName, userID, entity.ModelTypeChat, apiConfig)
+		if err != nil {
+			return nil, code, err
+		}
+		name := resolved.ModelName
+		bound := models.NewChatModel(driver, &name, resolved)
+		if config != nil {
+			bound.ModelConfig = *config
+		}
+		applyModelChatDefaults(resolved.ModelInfo, &bound.ModelConfig)
+		return bound, common.CodeSuccess, nil
+	}
 	if apiConfig != nil && apiConfig.ModelID != nil {
 		if providerName != "" || instanceName != "" || modelName != "" || *apiConfig.ModelID <= 0 {
 			return nil, common.CodeBadRequest, fmt.Errorf("select a positive model_id exclusively")

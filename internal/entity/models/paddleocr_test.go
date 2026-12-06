@@ -8,9 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +23,7 @@ func TestPaddleOCRJobHTTPContract(t *testing.T) {
 			key := strings.Repeat("t", 21)
 			var polls atomic.Int32
 			var base string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/result" {
 					if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 						t.Error("job credentials leaked into result download")
@@ -32,8 +32,8 @@ func TestPaddleOCRJobHTTPContract(t *testing.T) {
 					fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["line two","line three"]}}]}}`)
 					return
 				}
-				if r.Header.Get("Authorization") != "Bearer "+key {
-					t.Error("PaddleOCR job key lost")
+				if r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("Client-Platform") != "ragflow" {
+					t.Error("PaddleOCR job headers lost")
 				}
 				switch r.URL.Path {
 				case "/api/v2/ocr/jobs":
@@ -74,7 +74,6 @@ func TestPaddleOCRJobHTTPContract(t *testing.T) {
 					w.WriteHeader(404)
 				}
 			}))
-			defer srv.Close()
 			base = srv.URL
 			d := NewPaddleOCRModel(map[string]string{"default": srv.URL + "/api"}, URLSuffix{OCR: "v2/ocr/jobs"})
 			d.pollInterval = time.Millisecond
@@ -93,11 +92,11 @@ func TestPaddleOCRJobHTTPContract(t *testing.T) {
 }
 
 func TestPaddleOCRStrictJobFailures(t *testing.T) {
-	for _, failure := range []string{"submit-http", "submit-json", "submit-provider", "missing-job", "unsafe-job", "poll-http", "poll-json", "unknown-state", "failed-state", "missing-url", "result-http", "result-json", "result-empty", "result-null", "truncated"} {
+	for _, failure := range []string{"submit-http", "submit-json", "submit-provider", "missing-job", "unsafe-job", "poll-http", "poll-json", "unknown-state", "failed-state", "expired-state", "canceled-state", "missing-url", "result-http", "result-json", "result-empty", "result-null", "truncated"} {
 		t.Run(failure, func(t *testing.T) {
 			name, key := "PP-OCRv5", "controlled-key"
 			base := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/jobs":
 					switch failure {
@@ -125,6 +124,10 @@ func TestPaddleOCRStrictJobFailures(t *testing.T) {
 						fmt.Fprint(w, `{"data":{"state":"unknown"}}`)
 					case "failed-state":
 						fmt.Fprint(w, `{"data":{"state":"failed","errorMsg":"private-body"}}`)
+					case "expired-state":
+						fmt.Fprint(w, `{"data":{"state":"expired"}}`)
+					case "canceled-state":
+						fmt.Fprint(w, `{"data":{"state":"canceled"}}`)
 					case "missing-url":
 						fmt.Fprint(w, `{"data":{"state":"done"}}`)
 					default:
@@ -148,7 +151,6 @@ func TestPaddleOCRStrictJobFailures(t *testing.T) {
 					w.WriteHeader(404)
 				}
 			}))
-			defer srv.Close()
 			base = srv.URL
 			d := NewPaddleOCRModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "jobs"})
 			if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), "private-body") || strings.Contains(err.Error(), key) {
@@ -160,14 +162,13 @@ func TestPaddleOCRStrictJobFailures(t *testing.T) {
 
 func TestPaddleOCRBoundedPollingAndConfiguration(t *testing.T) {
 	name, key := "PP-OCRv5", "controlled-key"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			fmt.Fprint(w, `{"data":{"jobId":"job"}}`)
 		} else {
 			fmt.Fprint(w, `{"data":{"state":"pending"}}`)
 		}
 	}))
-	defer srv.Close()
 	d := NewPaddleOCRModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "jobs"})
 	d.pollInterval = time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -209,10 +210,9 @@ func TestPaddleOCRDownloadBoundaryAndJSONL(t *testing.T) {
 		t.Fatal("large valid JSONL truncated", err)
 	}
 	var destinationCalls atomic.Int32
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { destinationCalls.Add(1) }))
-	defer destination.Close()
+	destination := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { destinationCalls.Add(1) }))
 	var providerURL string
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("result redirect leaked credentials")
 		}
@@ -226,7 +226,6 @@ func TestPaddleOCRDownloadBoundaryAndJSONL(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["recognized"]}}]}}`)
 	}))
-	defer provider.Close()
 	providerURL = provider.URL
 	key := "do-not-forward-key"
 	driver := NewPaddleOCRModel(map[string]string{"default": provider.URL}, URLSuffix{OCR: "jobs"})
@@ -253,5 +252,76 @@ func TestPaddleOCRDownloadBoundaryAndJSONL(t *testing.T) {
 	}
 	if !paddlePublicIP(net.ParseIP("8.8.8.8")) {
 		t.Fatal("public result IP rejected")
+	}
+}
+
+func TestPaddleOCRImageImmediatePollingAndBackoff(t *testing.T) {
+	var polls []time.Time
+	var mu sync.Mutex
+	var baseURL string
+	name := "PP-OCRv6"
+	credential := `{"paddleocr_base_url":"PLACEHOLDER","paddleocr_access_token":"test-token","paddleocr_algorithm":"PP-OCRv6"}`
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/ocr/jobs":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Error(err)
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
+			file, part, err := r.FormFile("file")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer file.Close()
+			if part.Header.Get("Content-Type") != "image/png" || !strings.HasSuffix(part.Filename, ".png") || r.FormValue("model") != name {
+				t.Error("invalid image multipart")
+			}
+			if strings.Contains(r.FormValue("optionalPayload"), "useChartRecognition") {
+				t.Error("layout-only options sent to PP-OCRv6")
+			}
+			polls = append(polls, time.Now())
+			fmt.Fprint(w, `{"code":0,"data":{"jobId":"job"}}`)
+		case "/api/v2/ocr/jobs/job":
+			if r.Header.Get("Client-Platform") != "ragflow" || r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("missing job credentials or client platform")
+			}
+			polls = append(polls, time.Now())
+			if len(polls) < 4 {
+				fmt.Fprint(w, `{"data":{"state":"running"}}`)
+			} else {
+				fmt.Fprintf(w, `{"data":{"state":"done","resultJsonUrl":%q}}`, baseURL+"/result")
+			}
+		case "/result":
+			if r.Header.Get("Authorization") != "" || r.Header.Get("Client-Platform") != "" {
+				t.Error("job headers leaked into download")
+			}
+			fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["  image text  "]}}]}}`)
+		default:
+			t.Error("unexpected path", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	baseURL = srv.URL
+	credential = strings.ReplaceAll(credential, "PLACEHOLDER", baseURL)
+	d := NewPaddleOCRModel(map[string]string{"default": paddleOCRBaseURL}, URLSuffix{OCR: "api/v2/ocr/jobs"})
+	d.pollInterval = 80 * time.Millisecond
+	png := []byte("\x89PNG\r\n\x1a\n")
+	result, err := d.OCRFile(&name, png, &APIConfig{APIKey: &credential}, nil)
+	if err != nil || *result.Text != "image text" {
+		t.Fatal("image OCR failed", result, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(polls) != 4 || polls[1].Sub(polls[0]) >= 80*time.Millisecond || polls[2].Sub(polls[1]) < 120*time.Millisecond || polls[3].Sub(polls[2]) < 180*time.Millisecond {
+		t.Fatal("unexpected polling timeline", polls)
+	}
+	key := "test-token"
+	endpoint, _, err := d.jobConfig(name, &APIConfig{APIKey: &key})
+	if err != nil || endpoint != paddleOCRBaseURL+paddleOCRJobsPath {
+		t.Fatal("wrong default endpoint", endpoint, err)
 	}
 }

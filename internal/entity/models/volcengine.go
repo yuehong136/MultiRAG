@@ -206,7 +206,7 @@ func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, api
 	}
 	return io.ErrUnexpectedEOF
 }
-func (v *VolcEngine) ListModels(config *APIConfig) ([]string, error) {
+func (v *VolcEngine) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
 	suffix := strings.Trim(strings.TrimSpace(v.URLSuffix.Models), "/")
@@ -221,7 +221,7 @@ func (v *VolcEngine) ListModels(config *APIConfig) ([]string, error) {
 	if err == nil {
 		err = requestContext(local).Err()
 	}
-	return names, err
+	return ParseListModel(config, v.Name(), names, err)
 }
 
 func (v *VolcEngine) CheckConnection(config *APIConfig) error {

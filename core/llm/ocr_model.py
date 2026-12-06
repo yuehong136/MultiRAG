@@ -18,11 +18,12 @@ import logging
 import os
 from collections.abc import Callable
 from io import BytesIO
+from os import PathLike
 from typing import Any, cast
 
 from deepdoc.parser.mineru_parser import MinerUParser
 from deepdoc.parser.opendataloader_parser import OpenDataLoaderParser
-from deepdoc.parser.paddleocr_parser import AlgorithmType, PaddleOCRParser, ParseResult
+from deepdoc.parser.paddleocr_parser import SUPPORTED_PADDLEOCR_ALGORITHMS, AlgorithmType, PaddleOCRParser, ParseResult
 
 
 class Base:
@@ -111,9 +112,29 @@ class PaddleOCROcrModel(Base, PaddleOCRParser):
             # lower-case keys (UI), upper-case PADDLEOCR_* (env auto-provision), env vars
             return config.get(key, config.get(env_key, os.environ.get(env_key, default)))
 
-        self.paddleocr_api_url = _resolve_config("paddleocr_api_url", "PADDLEOCR_API_URL", "")
-        self.paddleocr_algorithm = _resolve_config("paddleocr_algorithm", "PADDLEOCR_ALGORITHM", "PaddleOCR-VL")
-        self.paddleocr_access_token = _resolve_config("paddleocr_access_token", "PADDLEOCR_ACCESS_TOKEN", None)
+        stored_url = config.get("paddleocr_api_url") or config.get("PADDLEOCR_API_URL")
+        stored_base = config.get("paddleocr_base_url") or config.get("PADDLEOCR_BASE_URL")
+        # Explicit instance endpoint, then saved cloud base or legacy endpoint,
+        # then deployment defaults. A saved custom endpoint gets its own token.
+        instance_url = kwargs.get("base_url")
+        if instance_url:
+            self.paddleocr_base_url = ""
+            self.paddleocr_api_url = instance_url
+        elif stored_base or stored_url:
+            self.paddleocr_base_url = stored_base or ""
+            self.paddleocr_api_url = stored_url or ""
+        elif not raw_config:
+            self.paddleocr_base_url = os.getenv("PADDLEOCR_BASE_URL", "")
+            self.paddleocr_api_url = os.getenv("PADDLEOCR_API_URL", "")
+        else:
+            self.paddleocr_base_url = self.paddleocr_api_url = ""
+        self.paddleocr_algorithm = config.get(
+            "paddleocr_algorithm",
+            config.get("PADDLEOCR_ALGORITHM", model_name if model_name in SUPPORTED_PADDLEOCR_ALGORITHMS else os.getenv("PADDLEOCR_ALGORITHM", "PaddleOCR-VL")),
+        )
+        self.paddleocr_access_token = config.get("paddleocr_access_token", config.get("PADDLEOCR_ACCESS_TOKEN"))
+        if not raw_config and not instance_url:
+            self.paddleocr_access_token = os.getenv("PADDLEOCR_ACCESS_TOKEN")
 
         timeout = _resolve_config("paddleocr_timeout", "PADDLEOCR_TIMEOUT", 600)
         if isinstance(timeout, bool) or not isinstance(timeout, (str, int)):
@@ -126,6 +147,7 @@ class PaddleOCROcrModel(Base, PaddleOCRParser):
 
         PaddleOCRParser.__init__(
             self,
+            base_url=self.paddleocr_base_url,
             api_url=self.paddleocr_api_url,
             access_token=self.paddleocr_access_token,
             algorithm=cast(AlgorithmType, self.paddleocr_algorithm),
@@ -150,6 +172,18 @@ class PaddleOCROcrModel(Base, PaddleOCRParser):
 
         sections, tables = PaddleOCRParser.parse_pdf(self, filepath=filepath, binary=binary, callback=callback, parse_method=parse_method, **kwargs)
         return sections, tables
+
+    def parse_image(
+        self,
+        filepath: str | PathLike[str],
+        binary: BytesIO | bytes | None = None,
+        callback: Callable[[float, str], None] | None = None,
+        **kwargs: Any,
+    ) -> str:
+        ok, reason = self.check_available()
+        if not ok:
+            raise RuntimeError(f"PaddleOCR server not accessible: {reason}")
+        return PaddleOCRParser.parse_image(self, filepath=filepath, binary=binary, callback=callback, **kwargs)
 
 
 class OpenDataLoaderOcrModel(Base, OpenDataLoaderParser):

@@ -20,18 +20,20 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"multirag/internal/common"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
+
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/tokenizer"
-
-	"go.uber.org/zap"
 )
 
 // RetrievalService provides retrieval search functionality
@@ -976,11 +978,93 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 	return &filtered, nil
 }
 
-// buildIndexNames creates index names for the given tenant IDs
+// buildIndexNames creates index names for the given tenant IDs.
+// Each tenantID may be a comma-separated list.
 func buildIndexNames(tenantIDs []string) []string {
-	indexNames := make([]string, len(tenantIDs))
-	for i, tenantID := range tenantIDs {
-		indexNames[i] = fmt.Sprintf("multirag_%s", tenantID)
+	var indexNames []string
+	for _, tid := range tenantIDs {
+		for _, part := range strings.Split(tid, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				indexNames = append(indexNames, fmt.Sprintf("multirag_%s", part))
+			}
+		}
 	}
 	return indexNames
+}
+
+// FetchChunkVectors returns q_{dim}_vec for the given chunk IDs.
+// Missing or wrong-dimension chunks get a zero vector.
+func (s *RetrievalService) FetchChunkVectors(ctx context.Context, chunkIDs []string, tenantIDs []string, kbIDs []string, dim int) (map[string][]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if dim <= 0 || dim > 65536 || len(chunkIDs) > 10000 || len(chunkIDs) > (1<<24)/dim {
+		return nil, fmt.Errorf("invalid vector request size")
+	}
+	out := make(map[string][]float64, len(chunkIDs))
+	if len(chunkIDs) == 0 {
+		return out, nil
+	}
+	indexes := buildIndexNames(tenantIDs)
+	if len(indexes) == 0 || len(kbIDs) == 0 || slices.Contains(kbIDs, "") || s.docEngine == nil {
+		return nil, fmt.Errorf("citation vector lookup requires an engine and dataset scope")
+	}
+	for _, id := range chunkIDs {
+		if id == "" {
+			return nil, fmt.Errorf("empty chunk ID")
+		}
+		out[id] = make([]float64, dim)
+	}
+	field := getVectorColumnName(dim)
+	result, err := s.docEngine.Search(ctx, &types.SearchRequest{IndexNames: indexes, KbIDs: kbIDs, Limit: len(chunkIDs),
+		SelectFields: []string{"id", "kb_id", field}, Filter: map[string]interface{}{"id": chunkIDs}})
+	if err != nil {
+		return nil, fmt.Errorf("fetch chunk vectors: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("missing vector search result")
+	}
+	seen := make(map[string]bool, len(result.Chunks))
+	for _, row := range result.Chunks {
+		id := chunkScalar(row["id"])
+		if _, ok := out[id]; !ok || seen[id] || !slices.Contains(kbIDs, chunkScalar(row["kb_id"])) {
+			return nil, fmt.Errorf("ambiguous or out-of-scope chunk vector")
+		}
+		seen[id] = true
+		var vector []float64
+		switch v := row[field].(type) {
+		case []float64:
+			vector = v
+		case []float32:
+			for _, n := range v {
+				vector = append(vector, float64(n))
+			}
+		case []interface{}:
+			for _, n := range v {
+				f, ok := toFloat64(n)
+				if !ok {
+					vector = nil
+					break
+				}
+				vector = append(vector, f)
+			}
+		case string:
+			for _, part := range strings.Split(v, "\t") {
+				f, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+				if err != nil {
+					vector = nil
+					break
+				}
+				vector = append(vector, f)
+			}
+		}
+		if len(vector) == dim {
+			copy(out[id], vector)
+		}
+	}
+	return out, nil
 }

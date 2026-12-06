@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -33,19 +34,16 @@ func isSkillCommand(word string) bool {
 	return false
 }
 
-func (c *CLI) executeSkillCore(command string, args []string) error {
-	if c.client.ServerType == "admin" {
-		return fmt.Errorf("Skills commands require user mode")
-	}
+func (c *CLI) executeSkillCore(command string, args []string, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	client := &skillCoreClient{client: c.client.HTTPClient, ctx: ctx}
 	provider := contextengine.NewSkillProvider(client)
 	if command == "install-skill" || command == "uninstall-skill" {
-		return runSkillPackageCommand(ctx, provider, command, args)
+		return runSkillPackageCommand(ctx, provider, command, args, output)
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Println(skillCoreUsage)
+		fmt.Fprintln(output, skillCoreUsage)
 		return nil
 	}
 	verb, args := args[0], args[1:]
@@ -138,13 +136,13 @@ func (c *CLI) executeSkillCore(command string, args []string) error {
 	if err = json.Unmarshal(response.Body, &envelope); err != nil {
 		return err
 	}
-	fmt.Println(string(envelope.Data))
+	fmt.Fprintln(output, string(envelope.Data))
 	return nil
 }
 
-func runSkillPackageCommand(ctx context.Context, provider *contextengine.SkillProvider, command string, args []string) error {
+func runSkillPackageCommand(ctx context.Context, provider *contextengine.SkillProvider, command string, args []string, output io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Println(skillCoreUsage)
+		fmt.Fprintln(output, skillCoreUsage)
 		return nil
 	}
 	if command == "uninstall-skill" {
@@ -154,7 +152,7 @@ func runSkillPackageCommand(ctx context.Context, provider *contextengine.SkillPr
 		if err := provider.Uninstall(ctx, args[0], args[1]); err != nil {
 			return err
 		}
-		fmt.Println(`{"uninstalled":true}`)
+		fmt.Fprintln(output, `{"uninstalled":true}`)
 		return nil
 	}
 	if len(args) < 2 {
@@ -178,6 +176,6 @@ func runSkillPackageCommand(ctx context.Context, provider *contextengine.SkillPr
 	if err := provider.UploadSkill(ctx, directory, version, space, nil, name); err != nil {
 		return err
 	}
-	fmt.Println(`{"installed":true,"indexed":true}`)
+	fmt.Fprintln(output, `{"installed":true,"indexed":true}`)
 	return nil
 }

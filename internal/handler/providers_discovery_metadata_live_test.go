@@ -297,7 +297,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil)
 	routes.Setup(app)
 	api := discoveryMetadataServer(t, j, "application", app)
 	snapshot := func() string {
@@ -351,7 +351,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			if rows[0].Name != "namespace/raw" || rows[1].Name != "unknown" || rows[2].Name != "zero" || rows[0].MaxTokens == nil || *rows[0].MaxTokens != 8192 || rows[0].MaxDimension == nil || *rows[0].MaxDimension != 128 || rows[0].Thinking == nil || rows[0].Thinking.DefaultValue || rows[0].ModelTypes == nil || len(*rows[0].ModelTypes) != 2 || rows[1].MaxTokens != nil || rows[1].ModelTypes != nil || rows[2].MaxTokens == nil || *rows[2].MaxTokens != 0 || rows[2].ModelTypes == nil || len(*rows[2].ModelTypes) != 0 {
 				t.Fatalf("typed metadata: %s", body)
 			}
-			if bytes.Contains(body, []byte("model_name")) || bytes.Contains(body, []byte("vendor")) || !bytes.Contains(body, []byte(`{"name":"unknown"}`)) {
+			if bytes.Contains(body, []byte("model_name")) || bytes.Contains(body, []byte("vendor")) || !bytes.Contains(body, []byte(`{"dimensions":null,"max_dimension":null,"max_tokens":null,"model_types":null,"name":"unknown","thinking":null}`)) {
 				t.Fatalf("legacy/remote ID/unknown fields: %s", body)
 			}
 		}
@@ -377,7 +377,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	rows, err := svc.ListSupportedModelsWithContext(ctx, "Gitee", "slow", "owner")
+	rows, err := svc.ListSupportedModels(ctx, "Gitee", "slow", "owner")
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) || rows != nil {
 		t.Fatalf("timeout partial result: %v %v", rows, err)
@@ -417,7 +417,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("HTTP cancel not propagated upstream")
 	}
-	if got, err := svc.ListSupportedModelsWithContext(ctx, "Gitee", "one", "owner"); !errors.Is(err, context.Canceled) || got != nil {
+	if got, err := svc.ListSupportedModels(ctx, "Gitee", "one", "owner"); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatal("pre-cancel result", got, err)
 	}
 	if snapshot() != before {
@@ -477,7 +477,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), binary, command...)
 		cmd.Dir = t.TempDir()
 		output, err := cmd.CombinedOutput()
-		if err != nil || !bytes.Contains(output, []byte(`"name": "namespace/raw"`)) || !bytes.Contains(output, []byte(`"max_tokens": 0`)) || bytes.Contains(output, []byte("model_name")) {
+		if err != nil || bytes.Count(output, []byte(`"name": "namespace/raw"`)) != 1 || bytes.Count(output, []byte(`"name": "unknown"`)) != 1 || bytes.Count(output, []byte(`"name": "zero"`)) != 1 || !bytes.Contains(output, []byte(`"max_tokens": 0`)) || bytes.Contains(output, []byte("model_name")) {
 			t.Fatalf("CLI discovery: %v %s", err, output)
 		}
 		j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "typedMetadata": true})

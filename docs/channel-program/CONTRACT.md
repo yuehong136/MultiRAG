@@ -1,6 +1,6 @@
 # Channel 前后端契约
 
-> **契约版本**：`channel-api/v1` · **最后变更**：2026-11-09 · **变更提交**：见文末变更日志
+> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-06 · **变更提交**：见文末变更日志
 >
 > 本文件是 channel 前后端接口的**唯一真源**。前端仓不得保存第二份契约描述。
 > 契约变更 = 改本文件 + 在本文件末尾的变更日志追加一行
@@ -374,6 +374,10 @@ path、公开管理员面与 rollout deferred，所以 EIM-I8 继续 `🔵`。
 
 同形，但**不带 `channel`**（`:40` 断言 `'channel' in payload.connection === false`），
 且 `binding.enabled` 透传当前值。
+创建请求的顶层 `status` 可省略，显式提供时仅接受 `0`。PATCH 仅从绑定配置更新绑定，
+并拒绝顶层 `status`。单独开启或停用渠道时，调用 `POST /{id}/enable` 或 `POST /{id}/disable`。
+启用需要有效的执行目标与完整的凭据，连接自检继续由 `POST /{id}/verify` 单独提供。
+
 
 ### 2.3 凭据写入语义（**铁律，不可回退**）
 
@@ -519,7 +523,7 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
         "placeholder": "cli_xxxxxxxxxxxxxxxx" },
       { "path": "credential.app_secret", "kind": "password",    "label": "App Secret",
         "i18n_key": "channel.fields.app_secret", "required": true, "secret": true },
-      { "path": "domain",                "kind": "select",      "label": "Domain",
+      { "path": "domain", "submit_path": "credential.domain", "kind": "select",      "label": "Domain",
         "required": true, "default": "feishu",
         "options": [ { "value": "feishu", "label": "Feishu (mainland)" },
                      { "value": "lark",   "label": "Lark (international)" } ] },
@@ -542,13 +546,15 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 3. **`secret: true` 的字段留空 = 保持不变**，不是清空。服务端永不回显密钥，所以
    「空」与「未改」在线格上不可区分，只能这么定义。
 4. **前端按 `fields` 顺序渲染**，不排序、不解析 `$ref`、不求值任何 JSON Schema 关键字。
-5. **提交时按 `path` 重组嵌套 config**，所以前端不需要知道任何 provider 的形状。
+5. **提交时按 `submit_path` 或默认的 `path` 重组 config**。飞书读取公开 `domain`，同时接受嵌套的 `credential.domain`。新建默认值为 `feishu`。
 6. **`form.version` 只在破坏性变更时 bump**（CHN-X2 定死）。加字段、加 kind、加 option
    **不 bump**——未知 kind 已经渲染成 disabled、未知键本来就被忽略，加法零协调成本。
    bump 的含义是反过来的那半边：**不认识这个版本的客户端必须拒绝渲染，不许猜**。
    前端 `SUPPORTED_FORM_VERSION` 就是这条的执行者，把这种 manifest 丢进与「缺 form」
    同一条降级路径（横幅 + 禁用新建，列表/启停/删除照常）。所以 bump 一次 = 一次强制的
    跨仓部署顺序，别为了「更规范」而 bump。
+
+7. **条件字段使用 `form.version=2`**。`visible_when` 把控制字段的点号路径映射到字符串，所有条件相等时才展示、校验和提交该字段。未存连接方式的旧企业微信绑定按 `webhook` 渲染。同一模式的空密钥保持原值，切换模式时仅保留新模式的凭证。
 
 服务端有四条一致性测试把 `form` 与 `config_model` 绑在一起
 （`tests/unit/test_channel_provider_spec.py`）：每个 `path` 必须是模型真实接受的字段、
@@ -601,6 +607,7 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 
 | 日期 | 版本 | 变更 | 提交 |
 |---|---|---|---|
+| 2026-12-01 | v1 | CHN-X25：公开配置 PATCH 拒绝顶层 `status`，创建兼容 Web 的显式 `0`。当前 Web 创建、编辑和启停载荷均符合这一形状。直接调用方从顶层状态写入切到专用启停端点。 | 本次提交（未部署） |
 | 2026-08-25 | v1（private interaction result opt-in 扩展，不 bump public wire） | EIM-L4 / CHN-X24：completed opt-in envelope producer 从严格四键 v1 升为严格六键 v2，新增有界 title 和最多 8 个唯一 label/value 字段；Host 保留精确 v1 只读兼容，畸形/额外/raw 结果仍 generic。飞书 v2 结果用无控件 Card JSON 2.0 绿色字段卡整卡替换。of_mcp 同批提供显式、write-disabled 的 Ecology contract simulator，仅供本地真实 P3/U14/U15 飞书纵切，不是 authority 或 rollout。源码门禁 of_mcp **607 passed / 2 skipped**；MR focused **109 passed**、verify **2846 passed**、MCP compatibility **22/22**；live 证据待重新发布后补记 | 本次双仓提交（未部署） |
 | 2026-08-24 | v1（仅进程内 composition，不 bump） | 完成 EIM-I8 / CHN-X22 default-disabled durable reconciliation slice，并以 `4a266c46` 收口恢复与节流：本地 linked/active/近期活跃候选、durable account checkpoint/target、锁后 DB clock、事务外 uncached probe；前台 credential 仍只接受 HEALTHY，reconciliation 专用 seam 仅允许 HEALTHY/DEGRADED；claim 在 provider I/O 前写入 DB-clock per-account probe reservation（默认 1s），跨副本不会只依赖进程内 limiter。二次 `NOT_FOUND`、退避、health/circuit 均只单调推进。admin snapshot 的 repr-hidden stable opaque `account_ref` 是 domain-separated SHA-256 对 tenant ID + 随机 provider account ID 取 128-bit 截断的诊断引用，不是 authority，且不返回 raw checkpoint/account ID、provider tenant/natural key/employee ID。无 Channel public/private wire 或 capability 变化，无 public admin route/rollout；CHN-X22 本地代码 `✅`，EIM-I8 因 fast path/admin/rollout deferred 仍 `🔵`。洁净树 `make verify` **2817 passed**；现有服务 integration **226 passed / 1 个既有 MinIO `SignatureDoesNotMatch`**，隔离匹配凭据 MinIO 全量 **227 passed**；MCP compatibility **22/22**；I8 初始安全 diff scan 覆盖 **15/15** production/migration surfaces、**0 findings**，恢复节流 follow-up 独立终审无 P0/P1；`uv lock --check`、diff-check 全绿 | MultiRAG `d02261a6` + `4a266c46`（未部署） |
 | 2026-08-24 | v1（private interaction 行为兼容，不 bump） | EIM-L2 / CHN-X20 modern correction：MCP `2026-07-28` 的首次 `end<=start` 从 initial request id/state 切换到独立 correction id/state；连续无效可重复返回该 correction form，Host 每个持久化 revision 使用 fresh one-time response nonce；legacy 仍 terminal failed。未改变 callback/ACK/delivery wire、七字段/p2p/preview-only 边界，invalid 路径 OA 零调用。of_mcp `f9bda8d` verify **584 passed / 2 skipped**、security scan **0 findings** | of_mcp `f9bda8d`（未部署） |
@@ -628,3 +635,6 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 | 2026-08-25 | v1（private capability additive，不 bump） | CHN-U18 在既有 generation-scoped preflight 增加 `interaction_delivery=true`。它只证明该 API/worker 版本能消费 U15 durable outbox，不镜像默认关闭且携密钥的 producer 配置；worker 不再读取该配置或要求 payload key。旧 API 缺字段、404/超时/非法响应仍默认 false。发布可恢复为 migration + 新 API disabled → 新 worker 取得 consumer 能力 → API producer enabled，不再存在先产 form、后启 worker 的空窗 | 本次提交 |
 
 | 2026-11-09 | v1（provider/endpoint additive，不 bump） | CHN-P15 注册 Discord、Telegram、LINE、WeCom；管理表单仍为 v1，原私有 DTO 不变。新增 API 统一 callback listener 与派生 workload token 保护的 generation-scoped inbox peek/ack；地址、字段、容量、失败与发布规则见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。多 secret merge-patch 保留未提交的 secret。真实厂商与生产 rollout 尚未验收 | 本次提交 |
+| 2026-12-02 | v1（provider 加法） | CHN-P16 增加 `qqbot` manifest，使用现有 `text`、`password`、`string_list` 控件。App ID 是公开配置，Client Secret 由现有密钥库封存。管理与私有运行时字段沿用现有 v1。操作边界见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
+| 2026-12-05 | v1（WeCom form v2） | CHN-P17 增加企业微信长连接与条件字段，飞书表单支持域名写入别名。WebSocket 重新订阅期间上报 starting，853000 和被替换事件抑制本代次重启。凭证、停机与回调合同见 [managed 文本渠道](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
+| 2026-12-06 | v1（能力值更新） | CHN-P18 的钉钉 manifest 声明 `capabilities.group_chat=true`。绑定仍默认 `private_chat_only=true`，管理员显式关闭后才处理来自群聊的消息。 |

@@ -152,7 +152,7 @@ func TestProviderKeyExecute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(cmd)
+	result, err := client.ExecuteUserCommand(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestProviderKeyExecute(t *testing.T) {
 		t.Fatal("probe did not return safe standard success")
 	}
 	for i := 0; i < 6; i++ {
-		result, err = client.ExecuteCommand(cmd)
+		result, err = client.ExecuteUserCommand(cmd)
 		if err == nil || result != nil || strings.Contains(err.Error(), secret) {
 			t.Fatalf("failure %d was successful or leaked key", i)
 		}
@@ -170,7 +170,7 @@ func TestProviderKeyExecute(t *testing.T) {
 		t.Fatalf("calls %d", calls)
 	}
 	client.HTTPClient.LoginToken = ""
-	if _, err := client.ExecuteCommand(cmd); err == nil {
+	if _, err := client.ExecuteUserCommand(cmd); err == nil {
 		t.Fatal("probe without auth accepted")
 	}
 	client.HTTPClient.APIKey = "fixture"
@@ -181,7 +181,7 @@ func TestProviderKeyExecute(t *testing.T) {
 	client.ServerType = "user"
 	for _, value := range []any{nil, 1, true} {
 		cmd.Params["api_key"] = value
-		if _, err := client.ExecuteCommand(cmd); err == nil {
+		if _, err := client.ExecuteUserCommand(cmd); err == nil {
 			t.Fatal("non-string key accepted")
 		}
 	}

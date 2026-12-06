@@ -17,7 +17,7 @@ func TestGoogleDiscoveryChecksKeysWithoutHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr("")}, {APIKey: stringPtr(" \t\n ")}} {
-		if names, err := driver.ListModels(api); err == nil || names != nil {
+		if names, err := discoveredModelNames(driver.ListModels(api)); err == nil || names != nil {
 			t.Fatalf("invalid key accepted: %v %v", names, err)
 		}
 		if err := driver.CheckConnection(api); err == nil {
@@ -77,7 +77,7 @@ func TestGoogleDiscoveryCancellationReachesLaterPage(t *testing.T) {
 	driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	done := make(chan error, 1)
 	go func() {
-		names, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx})
+		names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx}))
 		if names != nil {
 			t.Error("partial listing returned after cancellation")
 		}
@@ -130,7 +130,7 @@ func TestGoogleDiscoveryRejectsMalformedResponses(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
-			names, err := driver.ListModels(&APIConfig{APIKey: stringPtr("fixture-key")})
+			names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("fixture-key")}))
 			if names != nil || err == nil || strings.Contains(err.Error(), "fixture-key") || strings.Contains(err.Error(), "private error") {
 				t.Fatalf("bad listing succeeded or leaked: %v %v", names, err)
 			}
@@ -146,7 +146,7 @@ func TestGoogleDiscoveryAcceptsExplicitEmptyInventory(t *testing.T) {
 	defer server.Close()
 	driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	api := &APIConfig{APIKey: stringPtr("fixture-key")}
-	if names, err := driver.ListModels(api); err != nil || names == nil || len(names) != 0 {
+	if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || names == nil || len(names) != 0 {
 		t.Fatalf("valid empty inventory: %v %v", names, err)
 	}
 	if err := driver.CheckConnection(api); err != nil {

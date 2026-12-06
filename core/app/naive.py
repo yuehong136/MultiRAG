@@ -17,7 +17,7 @@
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import reduce
 from io import BytesIO
 from timeit import default_timer as timer
@@ -41,6 +41,7 @@ from common.text_utils import normalize_arabic_presentation_forms
 from common.token_utils import num_tokens_from_string
 from core.nlp import (
     append_context2table_image4pdf,
+    attach_media_context,
     concat_img,
     doc_tokenize_chunks_with_images,
     find_codec,
@@ -56,6 +57,7 @@ from core.utils.file_utils import extract_embed_file, extract_html, extract_link
 from deepdoc.parser import DocxParser, EpubParser, ExcelParser, HtmlParser, JsonParser, MarkdownElementExtractor, MarkdownParser, PdfParser, TxtParser
 from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.figure_parser import VisionFigureParser, vision_figure_parser_docx_wrapper_naive, vision_figure_parser_pdf_wrapper
+from deepdoc.parser.mineru_parser import MinerUParser
 from deepdoc.parser.pdf_parser import PlainParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
 
@@ -164,11 +166,13 @@ def by_mineru(
                     callback=callback,
                     parse_method=parse_method,
                     lang=lang,
+                    page_from=from_page,
+                    page_to=min(to_page, MAXIMUM_PAGE_NUMBER),
                     **kwargs,
                 )
                 return sections, tables, pdf_parser
             except Exception as e:
-                logging.error(f"Failed to parse pdf via LLMBundle MinerU ({mineru_llm_name}): {e}")
+                raise RuntimeError(f"Failed to parse PDF with MinerU ({mineru_llm_name})") from e
 
     if callback:
         callback(-1, "MinerU not found.")
@@ -192,6 +196,8 @@ def by_docling(filename: Any, binary: Any = None, from_page: int = 0, to_page: i
         delete_output=bool(int(os.environ.get("DOCLING_DELETE_OUTPUT", 1))),
         docling_server_url=os.environ.get("DOCLING_SERVER_URL", ""),
         parse_method=parse_method,
+        page_from=from_page,
+        page_to=to_page,
     )
     return sections, tables, pdf_parser
 
@@ -209,7 +215,7 @@ def by_opendataloader(
     tenant_id: str | None = None,
     **kwargs: Any,
 ) -> tuple[Any, Any, Any]:
-    del from_page, to_page, pdf_cls
+    del pdf_cls
     if tenant_id:
         if not opendataloader_llm_name:
             try:
@@ -233,6 +239,8 @@ def by_opendataloader(
                     binary=binary,
                     callback=callback,
                     parse_method=parse_method,
+                    page_from=from_page,
+                    page_to=to_page,
                     **parse_options,
                 )
                 return sections, tables, pdf_parser
@@ -248,10 +256,20 @@ def by_tcadp(filename: Any, binary: Any = None, from_page: int = 0, to_page: int
     tcadp_parser = TCADPParser()
 
     if not tcadp_parser.check_installation():
-        callback(-1, "TCADP parser not available. Please check Tencent Cloud API configuration.")
+        if callback:
+            callback(-1, "TCADP parser not available. Please check Tencent Cloud API configuration.")
         return None, None, tcadp_parser
 
-    sections, tables = tcadp_parser.parse_pdf(filepath=filename, binary=binary, callback=callback, output_dir=os.environ.get("TCADP_OUTPUT_DIR", ""), file_type="PDF")
+    sections, tables = tcadp_parser.parse_pdf(
+        filepath=filename,
+        binary=binary,
+        callback=callback,
+        output_dir=os.environ.get("TCADP_OUTPUT_DIR", ""),
+        file_type="PDF",
+        file_start_page=from_page + 1,
+        file_end_page=1000 if to_page == MAXIMUM_PAGE_NUMBER else to_page,
+        parse_method=kwargs.get("parse_method", "raw"),
+    )
     return sections, tables, tcadp_parser
 
 
@@ -291,6 +309,8 @@ def by_paddleocr(
                         binary=binary,
                         callback=callback,
                         parse_method=parse_method,
+                        from_page=from_page,
+                        to_page=to_page,
                         **kwargs,
                     )
                     return sections, tables, pdf_parser
@@ -649,6 +669,9 @@ class Pdf(PdfParser):
             return [(b["text"], self._line_tag(b, zoomin)) for b in self.boxes], tbls
 
 
+MAX_IMAGE_REDIRECTS = 5
+
+
 class Markdown(MarkdownParser):
     def md_to_html(self, sections):
         if not sections:
@@ -717,10 +740,13 @@ class Markdown(MarkdownParser):
 
         return urls
 
-    def load_images_from_urls(self, urls, cache=None):
+    def load_images_from_urls(self, urls: Iterable[str], cache: dict[str, Image.Image | None] | None = None) -> tuple[list[Image.Image], dict[str, Image.Image | None]]:
         from pathlib import Path
+        from urllib.parse import urljoin
 
         import requests
+
+        from common.ssrf_guard import assert_url_is_safe, pin_dns
 
         cache = cache or {}
         images = []
@@ -732,9 +758,28 @@ class Markdown(MarkdownParser):
             img_obj = None
             try:
                 if url.startswith(("http://", "https://")):
-                    response = requests.get(url, stream=True, timeout=30)
-                    if response.status_code == 200 and response.headers.get("Content-Type", "").startswith("image/"):
-                        img_obj = Image.open(BytesIO(response.content)).convert("RGB")
+                    current_url = url
+                    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+                        with requests.Session() as session:
+                            session.trust_env = False
+                            request = session.prepare_request(requests.Request("GET", current_url))
+                            assert request.url is not None
+                            hostname, ip = assert_url_is_safe(request.url)
+                            # The adapter sends one hop without ambient proxies or Session.send's redirect-body read.
+                            with pin_dns(hostname, ip):
+                                response = session.get_adapter(request.url).send(request, stream=True, timeout=30)
+                            with response:
+                                if response.status_code in (301, 302, 303, 307, 308):
+                                    location = response.headers.get("Location")
+                                    if location:
+                                        if hop == MAX_IMAGE_REDIRECTS:
+                                            raise ValueError(f"Exceeded {MAX_IMAGE_REDIRECTS} redirects fetching a Markdown image.")
+                                        current_url = urljoin(request.url, location)
+                                        continue
+                                if response.status_code == 200 and response.headers.get("Content-Type", "").startswith("image/"):
+                                    with Image.open(BytesIO(response.content)) as image:
+                                        img_obj = image.convert("RGB")
+                                break
                 else:
                     local_path = Path(url)
                     if local_path.exists():
@@ -911,13 +956,15 @@ def chunk(
             opendataloader_llm_name = parser_model_name
 
         if parser_config.get("analyze_hyperlink", False) and is_root:
-            urls = extract_links_from_pdf(binary)
+            urls = extract_links_from_pdf(binary, from_page=from_page, to_page=to_page)
 
         if isinstance(layout_recognizer, bool):
             layout_recognizer = "DeepDOC" if layout_recognizer else "Plain Text"
 
         name = layout_recognizer.strip().lower()
         parser = PARSERS.get(name, by_plaintext)
+        if name == "mineru":
+            kwargs.setdefault("parse_method", "naive")
         callback(0.1, "Start to parse.")
 
         sections, tables, pdf_parser = parser(
@@ -938,8 +985,9 @@ def chunk(
         if not sections and not tables:
             return []
 
-        if table_context_size or image_context_size:
-            tables = append_context2table_image4pdf(sections, tables, image_context_size)
+        if name != "mineru" and (table_context_size or image_context_size):
+            section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr"} else 0
+            tables = append_context2table_image4pdf(sections, tables, image_context_size, section_page_offset=section_page_offset)
 
         if name in ["tcadp", "docling", "mineru", "paddleocr", "opendataloader"]:
             if int(parser_config.get("chunk_token_num", 0)) <= 0:
@@ -1149,6 +1197,9 @@ def chunk(
             chunks = naive_merge(sections, int(parser_config.get("chunk_token_num", 128)), parser_config.get("delimiter", "\n!?。；！？"), overlapped_percent)
 
             res.extend(tokenize_chunks(chunks, doc, is_english, pdf_parser, child_delimiters_pattern=child_deli))
+
+    if isinstance(pdf_parser, MinerUParser) and (table_context_size or image_context_size):
+        attach_media_context(res, table_context_size, image_context_size)
 
     if urls and parser_config.get("analyze_hyperlink", False) and is_root:
         for index, url in enumerate(urls):

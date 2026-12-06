@@ -72,7 +72,7 @@ class HttpClient:
         files: Any = None,
         params: dict[str, Any] | None = None,
         stream: bool = False,
-        iterations: int = 1,
+        iterations: int | None = None,
     ) -> requests.Response | dict:
         url = self.build_url(path, use_api_base=use_api_base)
         merged_headers = self._headers(auth_kind, headers)
@@ -95,7 +95,7 @@ class HttpClient:
             case _:
                 raise ValueError(f"Invalid HTTP method: {method}")
 
-        if iterations > 1:
+        if iterations is not None:
             response_list = []
             total_duration = 0.0
             for _ in range(iterations):

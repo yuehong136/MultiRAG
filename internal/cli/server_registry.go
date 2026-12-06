@@ -85,7 +85,7 @@ func (c *CLI) initServers() error {
 		}
 	}
 	if current.ServerType == "admin" {
-		c.adminClient, c.adminConfig = current, defaultConfig
+		c.AdminServerClient, c.adminConfig = current.HTTPClient, defaultConfig
 		defaultConfig = &ServerConfig{Host: "127.0.0.1:9380"}
 		if c.args != nil && c.args.Config != nil {
 			config := c.args.Config
@@ -116,7 +116,7 @@ func (c *CLI) initServers() error {
 			if err != nil {
 				return err
 			}
-			c.adminClient, c.adminConfig = client, &config
+			c.AdminServerClient, c.adminConfig = client.HTTPClient, &config
 		}
 	}
 	c.serverConfigs["default"] = defaultConfig
@@ -151,9 +151,13 @@ func (c *CLI) selectServer(mode, name string) error {
 	var client *MultiRAGClient
 	switch mode {
 	case "admin":
-		client = c.adminClient
-		if c.adminConfig == nil {
+		if c.adminConfig == nil || c.AdminServerClient == nil {
 			return fmt.Errorf("admin server is not configured")
+		}
+		if c.client != nil && c.client.ServerType == "admin" && c.client.HTTPClient == c.AdminServerClient {
+			client = c.client
+		} else {
+			client = &MultiRAGClient{ServerType: "admin", HTTPClient: c.AdminServerClient, PublicKeyFile: c.adminConfig.PublicKeyFile}
 		}
 	case "user":
 		client = c.apiServers[name]
@@ -189,23 +193,42 @@ func (c *CLI) selectServer(mode, name string) error {
 	return nil
 }
 
-func serverInfo(name string, config *ServerConfig, client *MultiRAGClient) map[string]interface{} {
+func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[string]interface{} {
 	data := map[string]interface{}{"server": name, "configured": config != nil}
 	if config == nil || client == nil {
 		return data
 	}
-	data["host"] = net.JoinHostPort(client.HTTPClient.Host, strconv.Itoa(client.HTTPClient.Port))
+	data["host"] = net.JoinHostPort(client.Host, strconv.Itoa(client.Port))
 	data["user_name"] = config.UserName
 	data["password_configured"] = config.Password != ""
-	data["api_token_configured"] = client.HTTPClient.APIKey != ""
-	data["logged_in"] = client.HTTPClient.LoginToken != ""
+	data["api_token_configured"] = client.APIKey != ""
+	data["logged_in"] = client.LoginToken != ""
 	return data
+}
+
+// ShowCommonCurrent returns the selected connection and output settings.
+func (c *CLI) CommonShowCurrent(cmd *Command) (ResponseIf, error) {
+	if c.apiServers == nil {
+		if err := c.initServers(); err != nil {
+			return nil, err
+		}
+	}
+	config := c.serverConfigs[c.activeAPI]
+	name := c.activeAPI
+	if c.client.ServerType == "admin" {
+		config = c.adminConfig
+		name = "admin"
+	}
+	data := serverInfo(name, config, c.client.HTTPClient)
+	data["mode"] = c.client.ServerType
+	data["output"] = c.outputFormat
+	return &CommonDataResponse{Data: data}, nil
 }
 
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "show_current", "save_config", "login_admin", "use_api_server", "use_admin_server":
+	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "login_admin", "use_api_server", "use_admin_server":
 	default:
 		return nil, false, nil
 	}
@@ -229,24 +252,13 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 			return nil, true, fmt.Errorf("LOGIN ADMIN requires admin mode")
 		}
 		return nil, true, c.client.LoginUser(cmd)
-	case "show_current":
-		config := c.serverConfigs[c.activeAPI]
-		name = c.activeAPI
-		if c.client.ServerType == "admin" {
-			config = c.adminConfig
-			name = "admin"
-		}
-		data := serverInfo(name, config, c.client)
-		data["mode"] = c.client.ServerType
-		data["output"] = c.outputFormat
-		return &CommonDataResponse{Data: data}, true, nil
 	case "show_admin_server":
-		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.adminClient)}, true, nil
+		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":
 		if c.apiServers[name] == nil {
 			return nil, true, fmt.Errorf("API server does not exist")
 		}
-		return &CommonDataResponse{Data: serverInfo(name, c.serverConfigs[name], c.apiServers[name])}, true, nil
+		return &CommonDataResponse{Data: serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient)}, true, nil
 	case "list_api_server":
 		names := make([]string, 0, len(c.apiServers))
 		for name := range c.apiServers {
@@ -255,7 +267,7 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		sort.Strings(names)
 		rows := make([]map[string]interface{}, 0, len(names))
 		for _, name := range names {
-			rows = append(rows, serverInfo(name, c.serverConfigs[name], c.apiServers[name]))
+			rows = append(rows, serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient))
 		}
 		return &CommonResponse{Data: rows}, true, nil
 	case "add_api_server", "add_admin_server":
@@ -273,13 +285,13 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 			return nil, true, err
 		}
 		if kind == "admin" {
-			if c.adminClient != nil && c.adminClient.HTTPClient.LoginToken != "" {
+			if c.AdminServerClient != nil && c.AdminServerClient.LoginToken != "" {
 				return nil, true, fmt.Errorf("logout before replacing admin server")
 			}
-			if c.adminClient != nil {
-				c.adminClient.HTTPClient.client.CloseIdleConnections()
+			if c.AdminServerClient != nil {
+				c.AdminServerClient.client.CloseIdleConnections()
 			}
-			c.adminClient, c.adminConfig = client, config
+			c.AdminServerClient, c.adminConfig = client.HTTPClient, config
 			if c.client.ServerType == "admin" {
 				if err := c.selectMode("admin"); err != nil {
 					return nil, true, err
@@ -300,14 +312,14 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		delete(c.apiServers, name)
 		delete(c.serverConfigs, name)
 	case "delete_admin_server":
-		if c.adminClient == nil {
+		if c.AdminServerClient == nil {
 			return nil, true, fmt.Errorf("admin server is not configured")
 		}
-		if c.client.ServerType == "admin" || c.adminClient.HTTPClient.LoginToken != "" {
+		if c.client.ServerType == "admin" || c.AdminServerClient.LoginToken != "" {
 			return nil, true, fmt.Errorf("leave admin mode and logout before deletion")
 		}
-		c.adminClient.HTTPClient.client.CloseIdleConnections()
-		c.adminClient = nil
+		c.AdminServerClient.client.CloseIdleConnections()
+		c.AdminServerClient = nil
 		c.adminConfig = nil
 	case "save_config":
 		path, _ := cmd.Params["path"].(string)
@@ -351,9 +363,9 @@ func (c *CLI) saveServerConfig(path string) error {
 			config.APIServers[name] = &item
 		}
 	}
-	if c.adminClient != nil {
+	if c.AdminServerClient != nil {
 		item := *c.adminConfig
-		item.Host = net.JoinHostPort(c.adminClient.HTTPClient.Host, strconv.Itoa(c.adminClient.HTTPClient.Port))
+		item.Host = net.JoinHostPort(c.AdminServerClient.Host, strconv.Itoa(c.AdminServerClient.Port))
 		config.AdminServer = &item
 	}
 	data, err := yaml.Marshal(config)

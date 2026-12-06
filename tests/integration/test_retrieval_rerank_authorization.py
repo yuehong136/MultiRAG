@@ -330,6 +330,39 @@ def test_registered_http_scope_and_zero_denial_side_effects(rerank_api: dict[str
     (env["evidence"] / "http-cases.json").write_text(json.dumps(checks, indent=2))
 
 
+def test_sdk_rerank_reference_precedence(rerank_api: dict[str, Any]) -> None:
+    env = rerank_api
+    url = f"{env['base']}/api/v1/retrieval"
+    headers = {"Authorization": f"Bearer {env['token']}"}
+    valid_id = env["model_ids"]["caller"]
+    foreign_id = env["model_ids"]["foreign"]
+    body = {"dataset_ids": [env["ids"]["own"]], "question": "q"}
+    previous = snapshot(env["engine"])
+
+    cases = [
+        ({"tenant_rerank_id": valid_id, "rerank_id": foreign_id}, 200, 0, valid_id),
+        ({"tenant_rerank_id": foreign_id, "rerank_id": valid_id}, 200, 109, None),
+        ({"tenant_rerank_id": None, "rerank_id": valid_id}, 200, 0, valid_id),
+        ({"rerank_id": "rerank@OpenAI"}, 200, 100, None),
+        ({"rerank_id": 1}, 422, 422, None),
+        ({"tenant_rerank_id": 1, "rerank_id": valid_id}, 422, 422, None),
+        ({"tenant_rerank_id": None, "rerank_id": ""}, 200, 0, None),
+    ]
+    for fields, status, code, model_id in cases:
+        env["fetch"].reset_mock()
+        payload = {**body, **fields}
+        record_http_input(env["journal"], "POST", url, payload, headers)
+        response = requests.post(url, headers=headers, json=payload, timeout=30)
+        assert response.status_code == status, response.text
+        assert (response.status_code if status == 422 else business_code(response.json())) == code, response.text
+        if code:
+            env["fetch"].assert_not_called()
+        else:
+            reranker = env["fetch"].call_args.kwargs["rerank_mdl"]
+            assert (reranker.model_config["id"] if reranker is not None else None) == model_id
+    assert not env["writes"] and snapshot(env["engine"]) == previous
+
+
 def test_sql_empty_scope_and_intersection_never_decode_foreign_credentials(rerank_api: dict[str, Any]) -> None:
     env = rerank_api
     with Session(env["engine"]) as db:

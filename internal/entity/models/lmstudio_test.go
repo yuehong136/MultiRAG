@@ -183,7 +183,7 @@ func TestLMStudioListModelsHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			driver := NewLMStudioModel(map[string]string{"default": server.URL + "/v1/"}, URLSuffix{Models: "models"})
-			names, err := driver.ListModels(nil)
+			names, err := discoveredModelNames(driver.ListModels(nil))
 			if (err == nil) != test.valid {
 				t.Fatal(names, err)
 			}
@@ -237,7 +237,7 @@ func TestLMStudioCancelAndSenderFailure(t *testing.T) {
 				if mode == "cancel normal" {
 					_, err = driver.ChatWithMessages("m", history, api, nil)
 				} else {
-					_, err = driver.ListModels(api)
+					_, err = discoveredModelNames(driver.ListModels(api))
 				}
 			}
 			want := error(context.Canceled)
@@ -311,7 +311,7 @@ func TestLMStudioInputIsolationAndUnsupported(t *testing.T) {
 		t.Fatal("nil model accepted")
 	}
 	region := "missing"
-	if _, err := driver.ListModels(&APIConfig{Region: &region}); err == nil {
+	if _, err := discoveredModelNames(driver.ListModels(&APIConfig{Region: &region})); err == nil {
 		t.Fatal("unknown region accepted")
 	}
 	if _, err := NewLMStudioModel(nil, URLSuffix{Models: "models"}).ListModels(nil); err == nil {
@@ -354,7 +354,7 @@ func TestLMStudioPerCallTimeouts(t *testing.T) {
 	if _, err := driver.ChatWithMessages("m", history, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := driver.ListModels(nil); err != nil {
+	if _, err := discoveredModelNames(driver.ListModels(nil)); err != nil {
 		t.Fatal(err)
 	}
 	for _, ctx := range contexts {

@@ -49,6 +49,7 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 			address, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(address.Port())
 			client := NewMultiRAGClient("user")
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = address.Hostname()
 			client.HTTPClient.Port = port
 			client.HTTPClient.LoginToken = "owned-session"
@@ -57,7 +58,7 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 			cmd.Params["question"] = "question"
 			switch mode {
 			case "normal":
-				result, err := client.ExecuteCommand(cmd)
+				result, err := app.ExecuteCommand(cmd)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -67,7 +68,7 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 				}
 			case "native":
 				cmd.Params["iterations"] = 3
-				result, err := client.ExecuteCommand(cmd)
+				result, err := app.ExecuteCommand(cmd)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -85,7 +86,7 @@ func TestDatasetSearchRESTContract(t *testing.T) {
 				benchmark.Params["concurrency"] = 2
 				benchmark.Params["iterations"] = 3
 				benchmark.Params["command"] = cmd
-				if _, err := client.ExecuteCommand(benchmark); err != nil {
+				if _, err := app.ExecuteCommand(benchmark); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -111,16 +112,17 @@ func TestDatasetSearchRejectsBusinessFailure(t *testing.T) {
 			address, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(address.Port())
 			client := NewMultiRAGClient("user")
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = address.Hostname()
 			client.HTTPClient.Port = port
 			cmd := NewCommand("search_on_datasets")
 			cmd.Params["datasets"] = "a"
 			cmd.Params["question"] = "question"
-			if _, err := client.ExecuteCommand(cmd); err == nil {
+			if _, err := app.ExecuteCommand(cmd); err == nil {
 				t.Fatal("business failure accepted")
 			}
 			cmd.Params["iterations"] = 2
-			result, err := client.ExecuteCommand(cmd)
+			result, err := app.ExecuteCommand(cmd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,6 +155,7 @@ func TestDatasetSearchSingleIterationBenchmark(t *testing.T) {
 			address, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(address.Port())
 			client := NewMultiRAGClient("user")
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = address.Hostname()
 			client.HTTPClient.Port = port
 			nested := NewCommand("search_on_datasets")
@@ -169,7 +172,7 @@ func TestDatasetSearchSingleIterationBenchmark(t *testing.T) {
 			old := os.Stdout
 			os.Stdout = writer
 			defer func() { os.Stdout = old }()
-			_, runErr := client.RunBenchmark(benchmark)
+			_, runErr := app.RunBenchmark(benchmark)
 			writer.Close()
 			os.Stdout = old
 			output, readErr := io.ReadAll(reader)

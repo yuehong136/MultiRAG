@@ -1,0 +1,200 @@
+package handler
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/server"
+	"multirag/internal/service"
+)
+
+func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
+	configPath := os.Getenv("MULTIRAG_GO_REGISTRATION_CONFIG")
+	if configPath == "" {
+		if os.Getenv("REQUIRE_SERVICES") == "1" {
+			t.Fatal("owned SQL fixture required")
+		}
+		t.Skip("requires owned SQL fixture")
+	}
+	t.Chdir(filepath.Join("..", ".."))
+	if err := common.Init("warn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.FromConfigFile(configPath); err != nil {
+		t.Fatal(err)
+	}
+	oldSecret := server.GetSecretKey()
+	server.GetConfig().Server.SecretKey = "isolated-registration-fixture-signing-key"
+	if err := server.InitVariables(nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.SetSecretKey(oldSecret) })
+	cfg := server.GetConfig().Database
+	if cfg.Driver != "postgres" || cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
+		t.Fatal("unowned database")
+	}
+	if err := dao.InitDB(); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := dao.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	dsn, err := dao.PostgresDSN(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	query := read.QueryRow
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := read.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := func() [7]int {
+		t.Helper()
+		tables := []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_files", "tenant_model_provider", "tenant_model_instance", "tenant_model"}
+		var counts [7]int
+		for i, name := range tables {
+			if err := query("SELECT count(*) FROM " + name).Scan(&counts[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return counts
+	}
+
+	privatePEM, err := os.ReadFile("configs/private.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(privatePEM)
+	if block == nil {
+		t.Fatal("fixture RSA key absent")
+	}
+	der := block.Bytes
+	if x509.IsEncryptedPEMBlock(block) {
+		der, err = x509.DecryptPEMBlock(block, []byte("Welcome"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := x509.ParsePKCS1PrivateKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := rsa.EncryptPKCS1v15(rand.Reader, &key.PublicKey, []byte(base64.StdEncoding.EncodeToString([]byte("registration-fixture-password"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.POST("/api/v1/users", NewUserHandler(service.NewUserService()).Register)
+	register := func(email string) common.ErrorCode {
+		t.Helper()
+		body, err := json.Marshal(service.RegisterRequest{
+			Email: email, Nickname: "fixture", Password: base64.StdEncoding.EncodeToString(encrypted),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var result struct {
+			Code    common.ErrorCode
+			Message string
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); rec.Code != http.StatusOK || err != nil {
+			t.Fatalf("registration HTTP=%d decode=%v", rec.Code, err)
+		}
+		if result.Code != common.CodeSuccess {
+			t.Logf("registration code %d: %s", result.Code, result.Message)
+		}
+		return result.Code
+	}
+	readDefaults := func(email, tts, ocr string) string {
+		t.Helper()
+		var id, gotTTS, gotOCR string
+		err := query("SELECT u.id, t.tts_id, t.ocr_id FROM t_ai_users u JOIN t_ai_tenants t ON t.id=u.id WHERE u.email=$1", email).Scan(&id, &gotTTS, &gotOCR)
+		if err != nil || gotTTS != tts || gotOCR != ocr {
+			t.Fatalf("SQL readback TTS=%q OCR=%q: %v", gotTTS, gotOCR, err)
+		}
+		return id
+	}
+
+	const email = "media-defaults@fixture.invalid"
+	const tts = "tts-1@default-tts@OpenAI"
+	const ocr = "mistral-ocr-2512@default-ocr@Mistral"
+	if code := register(email); code != common.CodeSuccess {
+		t.Fatalf("registration failed: %v", code)
+	}
+	id := readDefaults(email, tts, ocr)
+	tenants := service.NewTenantService()
+	for modelType, want := range map[entity.ModelType]string{entity.ModelTypeTTS: tts, entity.ModelTypeOCR: ocr} {
+		got, err := tenants.GetDefaultModelName(id, modelType)
+		if err != nil || got != want {
+			t.Fatalf("%s default = %q: %v", modelType, got, err)
+		}
+		name := strings.Split(want, "@")[0]
+		_, _, model, active, err := tenants.GetModelInfo(id, want, string(modelType))
+		if err != nil || !active || model == nil || *model != name {
+			t.Fatalf("%s configured provider instance did not resolve: %v", modelType, err)
+		}
+	}
+	if got, err := tenants.ListTenantDefaultModels(id); err != nil || len(got) != 2 {
+		t.Fatalf("default model list returned %d entries: %v", len(got), err)
+	}
+	before := snapshot()
+	if code := register(email); code != common.CodeOperatingError || before != snapshot() {
+		t.Fatalf("duplicate registration returned %v or left rows", code)
+	}
+
+	exec("ALTER TABLE t_ai_files ADD CONSTRAINT registration_reject_root CHECK (name <> '/') NOT VALID")
+	if code := register("late-failure@fixture.invalid"); code != common.CodeServerError || before != snapshot() {
+		t.Fatalf("late SQL failure returned %v or left rows", code)
+	}
+	exec("ALTER TABLE t_ai_files DROP CONSTRAINT registration_reject_root")
+
+	unsetConfig := filepath.Join(t.TempDir(), "no-defaults.yaml")
+	if err := os.WriteFile(unsetConfig, []byte("authentication:\n  enable_register: true\nserver:\n  secret_key: isolated-registration-fixture-key\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.FromConfigFile(unsetConfig); err != nil {
+		t.Fatal(err)
+	}
+	const unsetEmail = "unset-media@fixture.invalid"
+	if code := register(unsetEmail); code != common.CodeSuccess {
+		t.Fatalf("registration without defaults: %v", code)
+	}
+	id = readDefaults(unsetEmail, "", "")
+	exec("UPDATE t_ai_tenants SET tts_id=NULL, ocr_id=NULL WHERE tts_id='' AND ocr_id=''")
+	for _, kind := range []entity.ModelType{entity.ModelTypeTTS, entity.ModelTypeOCR} {
+		if name, err := tenants.GetDefaultModelName(id, kind); name != "" || err != nil {
+			t.Fatalf("legacy NULL default returned %q: %v", name, err)
+		}
+	}
+	readDefaults(email, tts, ocr)
+}

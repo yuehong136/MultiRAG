@@ -7,6 +7,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.channel_runtime.schemas import GENERATION_TERMINAL_ERRORS
 from api.db.db_models import (
     ChannelBinding,
     ChannelRuntimeStatus,
@@ -195,6 +196,14 @@ class SqlAlchemyChannelRepository:
             .where(
                 ChatChannel.status == 1,
                 ChannelBinding.enabled.is_(True),
+                ~select(ChannelRuntimeStatus.id)
+                .where(
+                    ChannelRuntimeStatus.binding_id == ChannelBinding.id,
+                    ChannelRuntimeStatus.observed_generation == ChannelBinding.generation,
+                    ChannelRuntimeStatus.state == "error",
+                    ChannelRuntimeStatus.last_error_code.in_(GENERATION_TERMINAL_ERRORS),
+                )
+                .exists(),
             )
             .order_by(ChannelBinding.id)
         )

@@ -20,7 +20,7 @@ func TestAdminVariableGrammarAndMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NewMultiRAGClient("user").ExecuteCommand(cmd); err == nil {
+		if _, err := NewMultiRAGClient("user").ExecuteUserCommand(cmd); err == nil {
 			t.Fatal("user mode accepted admin variable command")
 		}
 	}
@@ -47,6 +47,7 @@ func TestAdminVariablesQueryAndAcknowledgement(t *testing.T) {
 			address, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(address.Port())
 			client := NewMultiRAGClient("admin")
+			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = address.Hostname()
 			client.HTTPClient.Port = port
 			client.HTTPClient.LoginToken = "owned-admin"
@@ -54,7 +55,7 @@ func TestAdminVariablesQueryAndAcknowledgement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.ExecuteCommand(cmd)
+			_, err = app.ExecuteCommand(cmd)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("error=%v wanted=%v", err, tc.wantError)
 			}

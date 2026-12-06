@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -16,11 +15,8 @@ func TestQwenCatalogMetadataAndAliases(t *testing.T) {
 	if err := pm.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	qwen, deepSeek := 0, 0
+	qwen := 0
 	for _, model := range pm.ListAllModels() {
-		if strings.HasPrefix(model.Name, "deepseek-") {
-			deepSeek++
-		}
 		if !strings.HasPrefix(model.Name, "qwen/") {
 			continue
 		}
@@ -41,12 +37,9 @@ func TestQwenCatalogMetadataAndAliases(t *testing.T) {
 				}
 			}
 		}
-		if slices.Contains(model.ModelTypes, "asr") || slices.Contains(model.ModelTypes, "vision") {
-			t.Fatalf("catalog type aliases were not normalized: %q %v", model.Name, model.ModelTypes)
-		}
 	}
-	if qwen != 627 || deepSeek != 70 || len(pm.ListAllModels()) != 2042 {
-		t.Fatalf("catalog models: Qwen=%d DeepSeek=%d total=%d", qwen, deepSeek, len(pm.ListAllModels()))
+	if qwen != 632 {
+		t.Fatalf("Qwen catalog entries = %d, want 632", qwen)
 	}
 	for _, tc := range []struct {
 		alias, canonical  string
@@ -54,14 +47,14 @@ func TestQwenCatalogMetadataAndAliases(t *testing.T) {
 		types             []string
 		thinking          bool
 	}{
-		{"Qwen/Qwen3.6-27B", "qwen/qwen3.6-27b", 262144, 0, []string{"chat", "image2text", "video_understanding"}, true},
+		{"Qwen/Qwen3.6-27B", "qwen/qwen3.6-27b", 262144, 0, []string{"chat", "image2text", "vision", "video_understanding", "video_generation"}, true},
 		{"QWEN3-4B-THINKING-2507", "qwen/qwen3-4b-thinking-2507", 262144, 0, []string{"chat"}, true},
 		{"Qwen/QwQ-32B", "qwen/qwq-32b", 131072, 0, []string{"chat"}, true},
 		{"Qwen3-Embedding-0.6B", "qwen/qwen3-embedding-0.6b", 32768, 1024, []string{"embedding"}, false},
 		{"Qwen3-Embedding-4B", "qwen/qwen3-embedding-4b", 32768, 2560, []string{"embedding"}, false},
 		{"Qwen3-Embedding-8B", "qwen/qwen3-embedding-8b", 32768, 4096, []string{"embedding"}, false},
 		{"Qwen3-Reranker-8B", "qwen/qwen3-reranker-8b", 32768, 0, []string{"rerank"}, false},
-		{"qwen3-asr-1.7b", "qwen/qwen3-asr-1.7b", 65536, 0, []string{"speech2text"}, false},
+		{"qwen3-asr-1.7b", "qwen/qwen3-asr-1.7b", 65536, 0, []string{"asr", "speech2text"}, false},
 		{"Qwen/Qwen3-TTS-12Hz-1.7B-Base", "qwen/qwen3-tts-12hz-1.7b-base", 65536, 0, []string{"tts"}, false},
 		{"qwen-tokenizer", "qwen/qwen-tokenizer", 0, 0, []string{"tokenizer"}, false},
 	} {
@@ -77,7 +70,7 @@ func TestQwenCatalogMetadataAndAliases(t *testing.T) {
 		}
 	}
 	glm, err := pm.GetModelByNameOrAlias("GLM-4.5V")
-	if err != nil || glm.Name != "zai-org/glm-4.5v" || !reflect.DeepEqual(glm.ModelTypes, []string{"chat", "image2text"}) {
+	if err != nil || glm.Name != "zai-org/GLM-4.5V" || !reflect.DeepEqual(glm.ModelTypes, []string{"chat", "image2text", "vision"}) {
 		t.Fatalf("existing vision type mapping changed: %#v %v", glm, err)
 	}
 }

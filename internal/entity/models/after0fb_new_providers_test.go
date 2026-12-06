@@ -161,7 +161,7 @@ func TestAfter0fbNewProviderWire(t *testing.T) {
 			for _, raw := range []string{`{"data":[]}`, `{"data":[{"id":"served"}]}`, `{}`, `{"data":null}`, `{"data":[{}]}`, `{"data":[{"id":null}]}`, `{"data":[{"id":42}]}`, `{"data":[{"id":" padded "}]}`, `{"data":[{"id":"same"},{"id":"same"}]}`, `{"data":[{"id":"ok"},null]}`, `{"error":"private-provider-body","data":[]}`} {
 				response = raw
 				valid := raw == `{"data":[]}` || raw == `{"data":[{"id":"served"}]}`
-				_, err := d.ListModels(api)
+				_, err := discoveredModelNames(d.ListModels(api))
 				if valid != (err == nil) {
 					t.Fatal(raw, err)
 				}
@@ -182,11 +182,11 @@ func TestAfter0fbNewProviderWire(t *testing.T) {
 			if _, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: 42}}, api, nil); err == nil {
 				t.Fatal("invalid message")
 			}
-			if _, err := d.ListModels(&APIConfig{APIKey: &key, Region: &missing}); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: &key, Region: &missing})); err == nil {
 				t.Fatal("missing region")
 			}
 			if provider != "ModelScope" {
-				if _, err := d.ListModels(&APIConfig{}); err == nil {
+				if _, err := discoveredModelNames(d.ListModels(&APIConfig{})); err == nil {
 					t.Fatal("missing key")
 				}
 			}

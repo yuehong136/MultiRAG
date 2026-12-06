@@ -145,6 +145,12 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 			fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
 		case "/v1/embeddings":
 			fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0,1]}]}`)
+		case "/v1/audio/speech":
+			if body["model"] != "m-tts" || body["input"] != "hello" {
+				t.Error("registered speech selector changed", body)
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			fmt.Fprint(w, "audio")
 		case "/v1/rerank":
 			fmt.Fprint(w, `{"results":[{"index":0,"relevance_score":0}]}`)
 		default:
@@ -170,6 +176,16 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	}
 	if err := db.Create(&entity.TenantModel{ID: "modern-model", ProviderID: "modern-provider", InstanceID: "modern-instance", ModelName: "modern-chat", ModelType: "chat", Status: "active", Extra: `{"max_tokens":0,"model_types":["chat"]}`}).Error; err != nil {
 		t.Fatal(err)
+	}
+	const ttsID = "54cf7fa31a8214ee32a2f01ef9e071ab"
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: "registered-openai", TenantID: "owner", ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "registered-openai-instance", ProviderID: "registered-openai", InstanceName: "m-speech", Status: "active", APIKey: key, Extra: modernExtra},
+		&entity.TenantModel{ID: ttsID, ProviderID: "registered-openai", InstanceID: "registered-openai-instance", ModelName: "m-tts", ModelType: "tts", Status: "active", Extra: `{"max_tokens":0,"model_types":["tts"]}`},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	local := entity.TenantLLM{ID: 106, TenantID: "owner", LLMFactory: "Ollama", LLMName: ptrString("local-chat"), ModelType: &chat, APIBase: &base, Status: "1"}
 	if err := db.Create(&local).Error; err != nil {
@@ -218,6 +234,18 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		return res.StatusCode, string(data)
+	}
+	registeredSpeech := fmt.Sprintf(`{"model_id":%q,"text":"hello","voice":"alloy"}`, ttsID)
+	for _, selection := range []string{registeredSpeech, `{"provider_name":"OpenAI","instance_name":"m-speech","model_name":"m-tts","text":"hello","voice":"alloy"}`} {
+		_, data := request("POST", "/api/v1/audio/speech", selection, "owner")
+		if !strings.Contains(data, `"code":0`) {
+			t.Fatal("registered speech inference failed", data)
+		}
+	}
+	beforeForeign := calls.Load()
+	_, deniedSpeech := request("POST", "/api/v1/audio/speech", registeredSpeech, "other")
+	if strings.Contains(deniedSpeech, `"code":0`) || calls.Load() != beforeForeign {
+		t.Fatal("foreign registered speech reached provider", deniedSpeech)
 	}
 	for _, id := range []int{0, -1, 102, 103, 104, 999} {
 		before := calls.Load()
@@ -284,7 +312,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(input, err)
 		}
-		result, err := client.ExecuteCommand(cmd)
+		result, err := client.ExecuteUserCommand(cmd)
 		if err != nil || result == nil {
 			t.Fatal("CLI execution", input, err)
 		}

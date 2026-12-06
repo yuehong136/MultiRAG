@@ -34,7 +34,7 @@ type BenchmarkResult struct {
 
 // RunBenchmark runs a benchmark with the given concurrency and iterations.
 // Results are printed inline by the runner, so it returns a nil ResponseIf.
-func (c *MultiRAGClient) RunBenchmark(cmd *Command) (ResponseIf, error) {
+func (c *CLI) RunBenchmark(cmd *Command) (ResponseIf, error) {
 	concurrency, ok := cmd.Params["concurrency"].(int)
 	if !ok {
 		concurrency = 1
@@ -60,11 +60,11 @@ func (c *MultiRAGClient) RunBenchmark(cmd *Command) (ResponseIf, error) {
 	if concurrency == 1 {
 		return nil, c.runBenchmarkSingle(concurrency, iterations, nestedCmd)
 	}
-	return nil, c.runBenchmarkConcurrent(concurrency, iterations, nestedCmd)
+	return nil, c.client.runBenchmarkConcurrent(concurrency, iterations, nestedCmd)
 }
 
 // runBenchmarkSingle runs benchmark with single concurrency (sequential execution)
-func (c *MultiRAGClient) runBenchmarkSingle(concurrency, iterations int, nestedCmd *Command) error {
+func (c *CLI) runBenchmarkSingle(concurrency, iterations int, nestedCmd *Command) error {
 	commandType := nestedCmd.Type
 
 	startTime := time.Now()
@@ -74,12 +74,12 @@ func (c *MultiRAGClient) runBenchmarkSingle(concurrency, iterations int, nestedC
 
 	// Search benchmarks always retain the real response, including one iteration.
 	if commandType == "search_on_datasets" {
-		payload, err := c.searchPayload(nestedCmd)
+		payload, err := c.client.searchPayload(nestedCmd)
 		if err != nil {
 			return err
 		}
 		nestedCmd.Params["search_payload"] = payload
-		responseList = c.executeBenchmarkSilent(nestedCmd, iterations)
+		responseList = c.client.executeBenchmarkSilent(nestedCmd, iterations)
 		supportsNative = true
 	}
 
@@ -235,9 +235,6 @@ func (c *MultiRAGClient) executeBenchmarkSilent(cmd *Command, iterations int) []
 			resp, err = c.HTTPClient.Request("GET", c.pingPath(), "web", nil, nil)
 		case "list_user_datasets":
 			resp, err = c.HTTPClient.Request("GET", "/datasets", "web", nil, nil)
-		case "list_datasets":
-			userName, _ := cmd.Params["user_name"].(string)
-			resp, err = c.HTTPClient.Request("GET", fmt.Sprintf("/admin/users/%s/datasets", userName), "admin", nil, nil)
 		case "search_on_datasets":
 			payload, ok := cmd.Params["search_payload"].(map[string]interface{})
 			if !ok {
@@ -270,7 +267,7 @@ func isSuccess(resp *Response, commandType string) bool {
 	switch commandType {
 	case "ping_server":
 		return pingResponseOK(resp)
-	case "list_user_datasets", "list_datasets", "search_on_datasets":
+	case "list_user_datasets", "search_on_datasets":
 		// Check status code and JSON response code for dataset commands
 		if resp.StatusCode != 200 {
 			return false

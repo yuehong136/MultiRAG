@@ -26,6 +26,7 @@ from api.channel_control.secret_store import EncryptedSecret, SecretStore, Secre
 from api.channel_control.verification_throttle import VERIFICATION_THROTTLE, VerificationThrottle
 from api.channel_providers import ProviderSpec, provider_spec, resolve_path
 from api.channel_providers.functions import ProviderConfigInvalid, merge_config_patch, missing_required_fields, split_config, validate_config
+from api.channel_runtime.schemas import GENERATION_TERMINAL_ERRORS
 from api.channels.verification import ChannelCredentialRejected, ChannelVerificationUnavailable, credential_verifier
 from api.db.db_models import ChannelBinding, ChannelRuntimeStatus, ChannelSecret, ChatChannel, IdentityProviderAccount
 from common.app_config import get_app_config
@@ -321,10 +322,7 @@ class ChannelControlService:
             binding_request = ChannelBindingUpsertRequest(
                 target_type="multirag.dialog",
                 target_id=request.chat_id,
-                enabled=request.status == 1,
             )
-        elif binding_request is not None and request.status == 1 and not binding_request.enabled:
-            binding_request = binding_request.model_copy(update={"enabled": True})
 
         encrypted: EncryptedSecret | None = None
         try:
@@ -403,11 +401,19 @@ class ChannelControlService:
             if request.name is not None:
                 channel.name = request.name
             if next_public_config is not None:
+                replace_secrets = False
+                if config_changed and secret is not None and spec.form.active_fields(channel.config) != spec.form.active_fields(next_public_config):
+                    # Credentials from another connection mode cannot authorize this one.
+                    if plaintext is None:
+                        await self._repository.delete(secret)
+                        secret = None
+                    else:
+                        replace_secrets = True
                 if config_changed:
                     channel.config = next_public_config
                     runtime_changed = True
                 if plaintext is not None:
-                    if secret is not None and len(spec.secret_paths) > 1:
+                    if secret is not None and len(spec.secret_paths) > 1 and not replace_secrets:
                         # A merge-patch may rotate only one of several secrets.
                         # Replacing the whole envelope silently discarded the
                         # others, which was invisible with one-secret providers.
@@ -481,17 +487,6 @@ class ChannelControlService:
                     channel.status = int(binding.enabled)
                     runtime_changed = True
                     binding_generation_advanced = True
-
-            desired_enabled = request.status == 1 if request.status is not None else None
-            if desired_enabled is not None:
-                if binding is None and desired_enabled:
-                    raise InvalidChannelConfiguration("A channel binding is required before enabling the channel.")
-                if binding is not None and binding.enabled != desired_enabled:
-                    binding.enabled = desired_enabled
-                    binding.generation += 1
-                    binding_generation_advanced = True
-                    runtime_changed = True
-                channel.status = int(desired_enabled)
 
             if runtime_changed:
                 channel.generation += 1
@@ -748,6 +743,10 @@ class ChannelControlService:
         runtime = await self.load_runtime_binding(binding_id)
         if expected_generation is not None and runtime.generation != expected_generation:
             raise InvalidChannelConfiguration("The channel binding generation is stale.")
+        if runtime.provider == "wecom" and resolve_path(runtime.public_config, "credential.connection_type") == "websocket":
+            status = await self._repository.get_runtime(binding_id)
+            if status is not None and status.observed_generation == runtime.generation and status.state == "error" and status.last_error_code in GENERATION_TERMINAL_ERRORS:
+                raise InvalidChannelConfiguration("The channel binding needs a configuration update.")
         credentials, has_stored_secret = await self._whole_credential(
             tenant_id=runtime.tenant_id,
             channel_id=runtime.channel_id,
@@ -802,6 +801,9 @@ class ChannelControlService:
                 )
                 self._repository.add(runtime)
             else:
+                if runtime.observed_generation == observed_generation and runtime.state == "error" and runtime.last_error_code in GENERATION_TERMINAL_ERRORS:
+                    if state != "error" or last_error_code != runtime.last_error_code:
+                        raise InvalidChannelConfiguration("The channel binding needs a configuration update.")
                 runtime.observed_generation = observed_generation
                 runtime.state = state
                 runtime.runner_id = runner_id
@@ -1140,7 +1142,7 @@ class ChannelControlService:
                 public_config=_sanitize_public_config(channel.config),
                 encrypted=EncryptedSecret(ciphertext=secret.ciphertext, key_id=secret.key_id, version=secret.version),
             )
-            missing_secrets = [field.label for field in spec.form.fields if field.required and field.secret and not credentials.get(field.path.rsplit(".", 1)[-1])]
+            missing_secrets = [field.label for field in spec.form.active_fields(channel.config) if field.required and field.secret and not credentials.get(field.path.rsplit(".", 1)[-1])]
             if missing_secrets:
                 raise InvalidChannelConfiguration(f"{', '.join(missing_secrets)} must be set before enabling the channel.")
 

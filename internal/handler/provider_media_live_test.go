@@ -268,7 +268,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	serve := func(name string, svc *service.ModelProviderService) *httptest.Server {
 		app := gin.New()
 		app.Use(gin.Recovery())
-		r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil)
+		r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil)
 		r.Setup(app)
 		api := newOwnedOptInHTTPServer(t, name, app)
 		t.Log("owned-http-resource", api.URL)
@@ -551,7 +551,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.ExecuteCommand(cmd); err != nil {
+		if _, err := client.ExecuteUserCommand(cmd); err != nil {
 			t.Fatal("CLI command failed", err)
 		}
 		output, err := runCLI(parsed.Host, syntax)

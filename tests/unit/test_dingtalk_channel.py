@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from api.channel_runtime.schemas import RuntimeCredential
-from api.channels.dingtalk.channel import DingTalkAccount, DingTalkChannel, _with_ticket
+from api.channels.core.base import IncomingMessage
+from api.channels.dingtalk.channel import DingTalkAccount, DingTalkChannel
 from api.channels.dingtalk.provider import WORKER_PROVIDER
 from api.channels.provider import ChannelWorkerError
 from common.app_config import AppConfig
@@ -27,6 +28,10 @@ def _channel() -> DingTalkChannel:
             client_secret="secret-aaaa-bbbb-cccc",
         )
     )
+
+
+def _ack(message_id: str) -> dict[str, Any]:
+    return {"code": 200, "headers": {"messageId": message_id, "contentType": "application/json"}, "message": "OK", "data": '{"response": null}'}
 
 
 def _callback(**overrides: Any) -> str:
@@ -48,7 +53,7 @@ async def test_a_callback_becomes_one_normalized_message() -> None:
     seen: list[Any] = []
     channel.set_message_handler(lambda message: _record(seen, message))
 
-    await channel._handle_payload(_callback())
+    await channel._handle_ws_payload(_callback())
 
     assert len(seen) == 1
     message = seen[0]
@@ -68,7 +73,7 @@ async def test_a_group_conversation_is_labelled_as_one() -> None:
     seen: list[Any] = []
     channel.set_message_handler(lambda message: _record(seen, message))
 
-    await channel._handle_payload(_callback(conversationType="2"))
+    await channel._handle_ws_payload(_callback(conversationType="2"))
 
     assert seen[0].chat_type == "group"
 
@@ -78,18 +83,14 @@ async def test_a_group_conversation_is_labelled_as_one() -> None:
     "overrides",
     [
         {"text": {"content": "   "}},
+        {"conversationType": "unexpected"},
         {"senderStaffId": "", "senderId": "", "userId": ""},
-        {"conversationId": "", "openConversationId": "", "chatId": ""},
+        {"conversationId": "", "openConversationId": "", "chatId": "", "msgId": ""},
     ],
-    ids=["blank-text", "no-sender", "no-conversation"],
+    ids=["blank-text", "unknown-chat-type", "no-sender", "no-conversation"],
 )
 async def test_an_unanswerable_callback_is_dropped_but_still_acked(overrides: dict[str, Any]) -> None:
-    """An unacked callback is redelivered forever.
-
-    Dropping a message we cannot answer without acking it would turn one
-    unusable payload into an endless redelivery loop, which is worse than the
-    lost reply it was trying to avoid.
-    """
+    """An ignored callback gets a receipt without invoking the target."""
 
     channel = _channel()
     seen: list[Any] = []
@@ -97,10 +98,10 @@ async def test_an_unanswerable_callback_is_dropped_but_still_acked(overrides: di
     acked: list[dict[str, Any]] = []
     channel._ws = _FakeWebSocket(acked)
 
-    await channel._handle_payload(_callback(**overrides))
+    await channel._handle_ws_payload(_callback(**overrides))
 
     assert seen == []
-    assert acked == [{"messageId": "callback-aaaa", "response": {"success": True}}]
+    assert acked == [_ack("callback-aaaa")]
 
 
 @pytest.mark.asyncio
@@ -110,10 +111,10 @@ async def test_the_reply_target_comes_from_the_message_not_from_a_chat_id() -> N
     channel = _channel()
     channel.set_message_handler(lambda message: _record([], message))
 
-    # Nothing heard yet: a reply has nowhere to go and must not raise.
-    await channel.send(_outgoing("cid-aaaa", "answer"))
+    with pytest.raises(ChannelWorkerError, match="CHANNEL_SESSION_WEBHOOK_UNKNOWN"):
+        await channel.send(_outgoing("cid-aaaa", "answer"))
 
-    await channel._handle_payload(_callback())
+    await channel._handle_ws_payload(_callback())
     assert channel._session_webhooks["cid-aaaa"].startswith("https://oapi.dingtalk.com/")
 
 
@@ -123,20 +124,20 @@ async def test_a_malformed_envelope_never_reaches_the_handler() -> None:
     seen: list[Any] = []
     channel.set_message_handler(lambda message: _record(seen, message))
 
-    await channel._handle_payload("")
-    await channel._handle_payload(json.dumps(["not", "an", "object"]))
-    await channel._handle_payload(json.dumps({"data": json.dumps(["still", "not"])}))
+    await channel._handle_ws_payload("")
+    await channel._handle_ws_payload(json.dumps(["not", "an", "object"]))
+    await channel._handle_ws_payload(json.dumps({"data": json.dumps(["still", "not"])}))
 
     assert seen == []
 
 
 def test_the_ticket_survives_an_endpoint_that_already_has_a_query() -> None:
-    assert _with_ticket("wss://host/connect", "t-aaaa") == "wss://host/connect?ticket=t-aaaa"
+    assert DingTalkChannel._build_ws_url("wss://host/connect", "t-aaaa") == "wss://host/connect?ticket=t-aaaa"
     # The endpoint DingTalk returns has been observed carrying its own query;
     # rebuilding the URL naively would drop it.
-    assert _with_ticket("wss://host/connect?a=1", "t-aaaa") == "wss://host/connect?a=1&ticket=t-aaaa"
+    assert DingTalkChannel._build_ws_url("wss://host/connect?a=1", "t-aaaa") == "wss://host/connect?a=1&ticket=t-aaaa"
     # An endpoint that already carries a ticket keeps its own.
-    assert _with_ticket("wss://host/connect?ticket=own", "t-aaaa") == "wss://host/connect?ticket=own"
+    assert DingTalkChannel._build_ws_url("wss://host/connect?ticket=own", "t-aaaa") == "wss://host/connect?ticket=own"
 
 
 def test_the_worker_descriptor_reads_only_the_generic_credential() -> None:
@@ -203,3 +204,57 @@ class _FakeWebSocket:
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         self._sink.append(payload)
+
+
+@pytest.mark.parametrize(
+    ("envelope", "extra", "expected_id", "expected_ack"),
+    [
+        ({"headers": {"messageId": "delivery-1"}}, {"msgId": "native"}, "native", "delivery-1"),
+        ({"msgId": "outer-native", "messageId": "outer-delivery"}, {}, "outer-native", "outer-delivery"),
+        ({}, {"msgId": "native"}, "native", "native"),
+        ({"messageId": "outer-delivery"}, {"messageId": "inner-delivery"}, "callback:outer-delivery", "outer-delivery"),
+        ({}, {"messageId": "inner-delivery"}, "callback:inner-delivery", "inner-delivery"),
+    ],
+)
+async def test_callback_identity_and_ack(envelope: dict[str, Any], extra: dict[str, str], expected_id: str, expected_ack: str) -> None:
+    channel = _channel()
+    seen: list[Any] = []
+    acked: list[dict[str, Any]] = []
+    channel._ws = _FakeWebSocket(acked)
+    channel.set_message_handler(lambda message: _record(seen, message))
+
+    await channel._handle_ws_payload(json.dumps({**envelope, "data": {"chatId": "chat", "conversationType": "1", "senderId": "user", "content": "question", **extra}}))
+
+    assert [message.message_id for message in seen] == [expected_id]
+    assert acked == [_ack(expected_ack)]
+
+
+async def test_idless_callback_has_stable_content_and_time_identity() -> None:
+    channel = _channel()
+    seen: list[Any] = []
+    channel.set_message_handler(lambda message: _record(seen, message))
+    body = {"openConversationId": "room", "conversationType": "1", "senderId": "user", "content": {"recognition": " question "}, "eventTime": 123}
+    for patch in ({}, {}, {"eventTime": 124}, {"senderId": "other"}, {"openConversationId": "other"}, {"content": "other"}):
+        await channel._handle_ws_payload(json.dumps({"data": {**body, **patch}}))
+    ids = [message.message_id for message in seen]
+    assert ids[0].startswith("fallback:") and ids[0] == ids[1]
+    assert len(set(ids)) == 5
+    no_delivery_id = {"msgId": "one-message-chat", "senderId": "user", "text": "hello", "conversationType": "1"}
+    await channel._handle_ws_payload(json.dumps({"data": no_delivery_id}))
+    assert seen[-1].chat_id == "one-message-chat"
+
+
+async def test_callback_retries_when_admission_raises() -> None:
+    channel = _channel()
+    acked: list[dict[str, Any]] = []
+    channel._ws = _FakeWebSocket(acked)
+
+    async def reject(message: IncomingMessage) -> None:
+        raise RuntimeError("temporary ingress failure")
+
+    channel.set_message_handler(reject)
+    await channel._handle_ws_payload(_callback())
+    assert acked == []
+    channel.set_message_handler(lambda message: _record([], message))
+    await channel._handle_ws_payload(_callback())
+    assert acked == [_ack("callback-aaaa")]

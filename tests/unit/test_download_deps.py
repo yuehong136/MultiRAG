@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-import download_deps
+from ragflow_deps import download_deps
 
 
 def test_get_urls_pin_expected_uv_release() -> None:
@@ -23,7 +23,7 @@ def test_download_file_replaces_invalid_cached_uv(
     filename = "uv-x86_64-unknown-linux-gnu.tar.gz"
     expected_content = b"pinned uv test archive"
     expected_sha256 = hashlib.sha256(expected_content).hexdigest()
-    monkeypatch.setitem(download_deps.UV_ARCHIVE_SHA256, filename, expected_sha256)
+    monkeypatch.setitem(download_deps.ARTIFACT_SHA256, filename, expected_sha256)
     monkeypatch.chdir(tmp_path)
     Path(filename).write_bytes(b"stale uv archive")
 
@@ -59,3 +59,13 @@ def test_download_runtime_models_uses_mount_ready_flat_layout(
     download_deps.download_runtime_models(tmp_path)
 
     assert downloads == [(repository_id, tmp_path / repository_id.rsplit("/", maxsplit=1)[-1]) for repository_id in download_deps.RUNTIME_MODEL_REPOSITORIES]
+
+
+def test_model_dir_stays_relative_to_caller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    downloads: list[Path] = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(download_deps, "download_runtime_models", downloads.append)
+
+    download_deps.main(["--runtime-models-only", "--runtime-model-dir", "models"])
+
+    assert downloads == [tmp_path / "models"]

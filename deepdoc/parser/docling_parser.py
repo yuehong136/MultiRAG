@@ -19,6 +19,7 @@ import base64
 import logging
 import os
 import re
+import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum
@@ -46,7 +47,7 @@ except Exception:
         pass
 
 
-from deepdoc.parser.utils import extract_pdf_outlines
+from deepdoc.parser.utils import extract_pdf_outlines, slice_pdf_pages
 
 
 class DoclingContentType(str, Enum):
@@ -199,7 +200,7 @@ class DoclingParser(RAGFlowPdfParser):
             crop0 = img0.crop((x0, y0, x1, y1))
             imgs.append(crop0)
             if 0 < ii < len(poss) - 1:
-                positions.append((pns[0] + self.page_from, x0, x1, y0, y1))
+                positions.append((pns[0] + self.page_from, float(x0), float(x1), float(y0), float(y1)))
             remain_bottom = bottom - img0.size[1]
             for pn in pns[1:]:
                 if remain_bottom <= 0:
@@ -209,7 +210,7 @@ class DoclingParser(RAGFlowPdfParser):
                 cimgp = page.crop((x0, y0, x1, y1))
                 imgs.append(cimgp)
                 if 0 < ii < len(poss) - 1:
-                    positions.append((pn + self.page_from, x0, x1, y0, y1))
+                    positions.append((pn + self.page_from, float(x0), float(x1), float(y0), float(y1)))
                 remain_bottom -= page.size[1]
 
         if not imgs:
@@ -271,7 +272,7 @@ class DoclingParser(RAGFlowPdfParser):
         if not getattr(self, "page_images", None):
             return None, ""
 
-        idx = (page_no - 1) - getattr(self, "page_from", 0)
+        idx = page_no - 1
         if idx < 0 or idx >= len(self.page_images):
             return None, ""
 
@@ -292,7 +293,7 @@ class DoclingParser(RAGFlowPdfParser):
         except Exception:
             return None, ""
 
-        pos = (page_no - 1 if page_no > 0 else 0, x0, x1, y0, y1)
+        pos = (self.page_from + idx, x0, x1, y0, y1)
         return crop, [pos]
 
     def _transfer_to_tables(self, doc):
@@ -555,8 +556,16 @@ class DoclingParser(RAGFlowPdfParser):
         parse_method: str = "raw",
         docling_server_url: str | None = None,
         request_timeout: int | None = None,
-    ):
-        self.outlines = extract_pdf_outlines(binary if binary is not None else filepath)
+        page_from: int = 0,
+        page_to: int = MAXIMUM_PAGE_NUMBER,
+    ) -> tuple[list[tuple[str, ...]], list[Any]]:
+        source = binary if binary is not None else filepath
+        self.outlines = extract_pdf_outlines(source)
+        if page_from or page_to != MAXIMUM_PAGE_NUMBER:
+            selected_pdf = slice_pdf_pages(source, page_from, page_to)
+            if selected_pdf is not None:
+                binary = selected_pdf
+        self.page_from = page_from
 
         if not self.check_installation(docling_server_url=docling_server_url):
             raise RuntimeError("Docling not available, please install `docling`")
@@ -576,7 +585,8 @@ class DoclingParser(RAGFlowPdfParser):
             tmpdir = Path(output_dir) if output_dir else Path.cwd() / ".docling_tmp"
             tmpdir.mkdir(parents=True, exist_ok=True)
             name = Path(filepath).name or "input.pdf"
-            tmp_pdf = tmpdir / name
+            with tempfile.NamedTemporaryFile(prefix=f"{Path(name).stem}-", suffix=".pdf", dir=tmpdir, delete=False) as temporary:
+                tmp_pdf = Path(temporary.name)
             with open(tmp_pdf, "wb") as f:
                 if isinstance(binary, (bytes, bytearray)):
                     f.write(binary)
@@ -588,35 +598,25 @@ class DoclingParser(RAGFlowPdfParser):
             if not src_path.exists():
                 raise FileNotFoundError(f"PDF not found: {src_path}")
 
-        if callback:
-            callback(0.1, f"[Docling] Converting: {src_path}")
-
         try:
+            if callback:
+                callback(0.1, f"[Docling] Converting: {src_path}")
             self.__images__(str(src_path), zoomin=1)
-        except Exception as e:
-            self.logger.warning(f"[Docling] render pages failed: {e}")
+            self.page_from = page_from
 
-        conv = DocumentConverter()
-        conv_res = conv.convert(str(src_path))
-        doc = conv_res.document
-        if callback:
-            callback(0.7, f"[Docling] Parsed doc: {getattr(doc, 'num_pages', 'n/a')} pages")
+            conv = DocumentConverter()
+            doc = conv.convert(str(src_path)).document
+            if callback:
+                callback(0.7, f"[Docling] Parsed doc: {getattr(doc, 'num_pages', 'n/a')} pages")
 
-        sections = self._transfer_to_sections(doc, parse_method=parse_method)
-        tables = self._transfer_to_tables(doc)
-
-        if callback:
-            callback(0.95, f"[Docling] Sections: {len(sections)}, Tables: {len(tables)}")
-
-        if binary is not None and delete_output:
-            try:
-                Path(src_path).unlink(missing_ok=True)
-            except Exception:
-                pass
-
-        if callback:
-            callback(1.0, "[Docling] Done.")
-        return sections, tables
+            sections = self._transfer_to_sections(doc, parse_method=parse_method)
+            tables = self._transfer_to_tables(doc)
+            if callback:
+                callback(1.0, f"[Docling] Done. Sections: {len(sections)}, Tables: {len(tables)}")
+            return sections, tables
+        finally:
+            if binary is not None and delete_output:
+                src_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -5,16 +5,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"multirag/internal/common"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/skills"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +25,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"multirag/internal/agent/audio"
+	"multirag/internal/agent/component"
+	"multirag/internal/agent/tool"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
@@ -38,6 +44,9 @@ func printHelp() {
 	fmt.Fprintf(os.Stderr, "MultiRAG Server - Enterprise-grade RAG engine based on deep document understanding\n\n")
 	fmt.Fprintf(os.Stderr, "Options:\n")
 	fmt.Fprintf(os.Stderr, "  -p, --port int\tServer port (overrides config file)\n")
+	fmt.Fprintln(os.Stderr, "  --config string  Path to configuration file")
+	fmt.Fprintln(os.Stderr, "  -v, --version    Print version information and exit")
+	fmt.Fprintln(os.Stderr, "  --debug          Enable debug-level logging")
 	fmt.Fprintf(os.Stderr, "  -h, --help   \tShow this help message and exit\n")
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
 	fmt.Fprintf(os.Stderr, "  %s           # Start server with config file port\n", os.Args[0])
@@ -50,11 +59,22 @@ func main() {
 	var portFlag int
 	flag.IntVar(&portFlag, "port", 0, "Server port (overrides config file)")
 	flag.IntVar(&portFlag, "p", 0, "Server port (shorthand, overrides config file)")
+	var debugFlag bool
+	flag.BoolVar(&debugFlag, "debug", false, "Enable debug-level logging")
+	var versionFlag bool
+	flag.BoolVar(&versionFlag, "version", false, "Print version information and exit")
+	flag.BoolVar(&versionFlag, "v", false, "Print version information and exit")
+
+	configPath := flag.String("config", "", "Path to configuration file")
 
 	// Custom help message
 	flag.Usage = printHelp
 
 	flag.Parse()
+	if versionFlag {
+		fmt.Printf("MultiRAG version: %s\n", utility.GetMultiRAGVersion())
+		return
+	}
 
 	// Initialize logger with default level
 	if err := common.Init("info"); err != nil {
@@ -65,7 +85,7 @@ func main() {
 	server.SetLogger(common.Logger)
 
 	// Initialize configuration
-	if err := server.Init(""); err != nil {
+	if err := server.Init(*configPath); err != nil {
 		common.Fatal("Failed to initialize config", zap.Error(err))
 	}
 
@@ -78,6 +98,10 @@ func main() {
 
 	if config.Server.Port == 0 {
 		common.Fatal("Server port is not configured. Please specify via --port flag or config file.")
+	}
+
+	if debugFlag {
+		config.Log.Level = "debug"
 	}
 
 	// Update the shared level without replacing captured loggers
@@ -188,6 +212,7 @@ func startServer(config *server.Config) {
 	chunkHandler := handler.NewChunkHandler(chunkService, userService)
 	chatHandler := handler.NewChatHandler(chatService, userService)
 	chatSessionHandler := handler.NewChatSessionHandler(chatSessionService, userService)
+	openaiChatHandler := handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chatSessionService.ChatPipelineService))
 	connectorHandler := handler.NewConnectorHandler(connectorService, userService)
 	searchHandler := handler.NewSearchHandler(searchService, userService)
 	fileHandler := handler.NewFileHandler(fileService, userService)
@@ -197,6 +222,10 @@ func startServer(config *server.Config) {
 	searchbotHandler := handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(modelProviderService), chunkService, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	store := engine.Get()
+	if store != nil {
+		tool.SetRetrievalService(tool.NewNLPRetrievalAdapterFromDeps(store))
+	}
+	configureTTSSynthesizer(modelProviderService, tenantService)
 	difyHandler := handler.NewDifyRetrievalHandler(handler.DifyRetrievalDependencies{
 		Datasets: dao.NewKnowledgebaseDAO(), Models: service.NewDifyModelBindings(modelProviderService),
 		Metadata: service.NewMetadataService(), Retrieval: nlp.NewRetrievalService(store), Documents: dao.NewDocumentDAO(),
@@ -207,7 +236,7 @@ func startServer(config *server.Config) {
 	})
 
 	// Initialize router
-	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler)
+	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler)
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(service.NewFileCommitService()))
@@ -244,7 +273,7 @@ func startServer(config *server.Config) {
 	defer stopSkills()
 
 	// Create HTTP server
-	addr := fmt.Sprintf(":%d", config.Server.Port)
+	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: ginEngine,
@@ -298,6 +327,7 @@ func startServer(config *server.Config) {
 	// Wait for interrupt signal to gracefully shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	defer signal.Stop(quit)
 	sig := <-quit
 
 	common.Info(fmt.Sprintf("Receives %s signal to shutdown server", strings.ToUpper(sig.String())))
@@ -308,7 +338,47 @@ func startServer(config *server.Config) {
 	defer cancel()
 
 	// Shutdown server
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := shutdownServer(ctx, srv); err != nil {
 		common.Fatal("Server forced to shutdown", zap.Error(err))
 	}
+}
+
+// shutdownServer stops accepting HTTP requests and cancels browser sessions
+// during the drain so active handlers can return before the shutdown deadline.
+func shutdownServer(ctx context.Context, srv *http.Server) error {
+	closer, ok := component.DefaultRuntime.(io.Closer)
+	if !ok {
+		return srv.Shutdown(ctx)
+	}
+	stopped := make(chan error, 1)
+	srv.RegisterOnShutdown(func() { stopped <- closer.Close() })
+	httpErr := srv.Shutdown(ctx)
+	select {
+	case closeErr := <-stopped:
+		return errors.Join(httpErr, closeErr)
+	case <-ctx.Done():
+		return errors.Join(httpErr, ctx.Err())
+	}
+}
+
+// configureTTSSynthesizer uses the authenticated actor's enabled TTS binding.
+func configureTTSSynthesizer(provider *service.ModelProviderService, tenants *service.TenantService) {
+	audio.SetModelProviderSynthesizer(audio.NewTTSDispatchFunc(provider, func(ctx context.Context, actorID string) (string, error) {
+		items, err := tenants.ListTenantDefaultModelsWithContext(ctx, actorID)
+		if err != nil {
+			return "", err
+		}
+		for _, item := range items {
+			if item.ModelType != "tts" || !item.Enable {
+				continue
+			}
+			if item.ModelID != nil && *item.ModelID > 0 {
+				return strconv.FormatInt(*item.ModelID, 10), nil
+			}
+			if item.ModelName != nil && item.ModelInstance != nil && item.ModelProvider != nil {
+				return strings.Join([]string{*item.ModelName, *item.ModelInstance, *item.ModelProvider}, "@"), nil
+			}
+		}
+		return "", audio.ErrTTSEngineNotConfigured
+	}))
 }

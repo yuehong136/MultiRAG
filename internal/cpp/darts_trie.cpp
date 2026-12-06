@@ -43,6 +43,9 @@ int32_t POSTable::Load() {
         x.second = index++;
         pos_vec_.push_back(x.first);
     }
+    if (from.bad()) {
+        return -1;
+    }
     table_size_ = static_cast<int32_t>(pos_vec_.size());
     return 0;
     // return Status::OK();
@@ -81,7 +84,7 @@ void DartsTrie::Build() {
     buffer_.clear();
 }
 
-void DartsTrie::Load(const std::string &file_name) { darts_->open(file_name.c_str()); }
+int DartsTrie::Load(const std::string &file_name) { return darts_->open(file_name.c_str()); }
 
 void DartsTrie::Save(const std::string &file_name) { darts_->save(file_name.c_str()); }
 

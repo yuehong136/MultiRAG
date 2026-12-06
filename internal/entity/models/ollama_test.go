@@ -5,11 +5,55 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
 )
+
+func TestOllamaListModels(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		status  int
+		want    []string
+		wantErr bool
+	}{
+		{name: "mixed", body: `{"models":[{"name":" qwen3:latest ","model":"ignored"},{"model":" phi3:mini "},{"name":" ","model":" fallback "},{},{"name":" ","model":"\t"},null]}`, want: []string{"qwen3:latest", "phi3:mini", "fallback"}},
+		{name: "empty", body: `{"models":[]}`, want: []string{}},
+		{name: "blank only", body: `{"models":[{},{"name":" "}]}`, want: []string{}},
+		{name: "missing models", body: `{}`, wantErr: true},
+		{name: "null models", body: `{"models":null}`, wantErr: true},
+		{name: "malformed model", body: `{"models":[{"model":42}]}`, wantErr: true},
+		{name: "duplicate normalized name", body: `{"models":[{"name":" model "},{"model":"model"}]}`, wantErr: true},
+		{name: "provider error", body: `{"models":[],"error":"unavailable"}`, wantErr: true},
+		{name: "HTTP error", status: http.StatusInternalServerError, body: "unavailable", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || len(body) != 0 || r.Method != http.MethodGet || r.URL.Path != "/api/tags" {
+					t.Errorf("expected empty GET /api/tags, got %s %s body %q, error %v", r.Method, r.URL.Path, body, err)
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			driver := NewOllamaModel(map[string]string{"default": server.URL + "/"}, URLSuffix{Models: "api/tags"})
+			got, err := discoveredModelNames(driver.ListModels(nil))
+			if (err != nil) != tc.wantErr || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("names = %#v, error = %v, want %#v, error = %t", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+	driver := NewOllamaModel(nil, URLSuffix{Models: "api/tags"})
+	if _, err := driver.ListModels(nil); err == nil {
+		t.Fatal("missing base URL accepted")
+	}
+}
 
 func TestOllamaChatDiscoveryAndStreaming(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +113,7 @@ func TestOllamaChatDiscoveryAndStreaming(t *testing.T) {
 	if !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 		t.Fatal(frames)
 	}
-	if names, err := driver.ListModels(nil); err != nil || !reflect.DeepEqual(names, []string{"qwen3:latest"}) {
+	if names, err := discoveredModelNames(driver.ListModels(nil)); err != nil || !reflect.DeepEqual(names, []string{"qwen3:latest"}) {
 		t.Fatal(names, err)
 	}
 	if err := driver.CheckConnection(nil); err != nil {
@@ -101,7 +145,7 @@ func TestOllamaFailureContracts(t *testing.T) {
 		if err == nil || done {
 			t.Error("bad stream succeeded", err)
 		}
-		if _, err := driver.ListModels(nil); err == nil {
+		if _, err := discoveredModelNames(driver.ListModels(nil)); err == nil {
 			t.Error("bad models accepted")
 		}
 		server.Close()

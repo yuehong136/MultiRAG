@@ -64,8 +64,9 @@ def get_svr_queue_name(priority: int) -> str:
     return f"{SVR_QUEUE_NAME}_{priority}"
 
 
-def get_svr_queue_names():
-    return [get_svr_queue_name(priority) for priority in [1, 0]]
+def get_svr_queue_names() -> list[str]:
+    # Go dataset requests use the worker protocol's common and resume streams.
+    return [get_svr_queue_name(1), get_svr_queue_name(0), "te.0.common", "te.0.resume"]
 
 
 # ---------------------------------------------------------------------------

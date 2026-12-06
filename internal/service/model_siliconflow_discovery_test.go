@@ -116,8 +116,8 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	rows, err := svc.ListSupportedModelsWithContext(t.Context(), "SiliconFlow", "primary", "owner")
-	if err != nil || !reflect.DeepEqual(rows, expected) {
+	rows, err := svc.ListSupportedModels(t.Context(), "SiliconFlow", "primary", "owner")
+	if err != nil || !sameDiscoveryRows(t, rows, expected) {
 		t.Fatal("driver to service lost owned-ID metadata", rows, expected, err)
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -141,7 +141,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := client.ExecuteCommand(command)
+	result, err := client.ExecuteUserCommand(command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,15 +155,15 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		t.Fatal("REST/CLI changed metadata or discovery IDs", string(encoded))
 	}
 	remoteBefore := calls.Load()
-	if result, err := svc.ListSupportedModelsWithContext(t.Context(), "SiliconFlow", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
+	if result, err := svc.ListSupportedModels(t.Context(), "SiliconFlow", "primary", "foreign"); err == nil || result != nil || calls.Load() != remoteBefore {
 		t.Fatal("foreign user reached provider")
 	}
 	mode.Store(1)
-	if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+	if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 		t.Fatal("invalid provider response returned partial CLI success")
 	}
 	mode.Store(2)
-	empty, err := svc.ListSupportedModelsWithContext(t.Context(), "SiliconFlow", "primary", "owner")
+	empty, err := svc.ListSupportedModels(t.Context(), "SiliconFlow", "primary", "owner")
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Fatal("empty inventory is not []", empty, err)
 	}

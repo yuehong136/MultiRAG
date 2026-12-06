@@ -36,7 +36,7 @@ func TestHunyuanDiscoveryRawIDsAndFailures(t *testing.T) {
 			}))
 			driver := NewHunyuanModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Models: "models"})
 			api := &APIConfig{APIKey: stringPtr(" key ")}
-			got, err := driver.ListModels(api)
+			got, err := discoveredModelNames(driver.ListModels(api))
 			if tc.valid && (err != nil || !reflect.DeepEqual(got, tc.want)) || !tc.valid && (err == nil || got != nil || strings.Contains(err.Error(), "private-body")) {
 				t.Fatalf("discovery=%v error=%v", got, err)
 			}
@@ -55,13 +55,13 @@ func TestHunyuanDiscoveryPreflightHasNoHTTP(t *testing.T) {
 	}))
 	driver := NewHunyuanModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}, {APIKey: stringPtr("key"), Region: stringPtr("unknown")}} {
-		if rows, err := driver.ListModels(api); err == nil || rows != nil {
+		if rows, err := discoveredModelNames(driver.ListModels(api)); err == nil || rows != nil {
 			t.Fatal("invalid discovery configuration accepted")
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if rows, err := driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx}); !errors.Is(err, context.Canceled) || rows != nil {
+	if rows, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Context: ctx})); !errors.Is(err, context.Canceled) || rows != nil {
 		t.Fatal("cancelled discovery accepted", rows, err)
 	}
 	if calls.Load() != 0 {

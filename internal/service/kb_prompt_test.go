@@ -17,7 +17,7 @@ func TestAfter10bbeKnowledgeBudgetAndProjection(t *testing.T) {
 	if err != nil || len(selected) != 1 {
 		t.Fatal(first, err)
 	}
-	if !json.Valid([]byte(first)) || !strings.Contains(first, `9007199254740993`) || strings.Contains(first, `"vector":`) || strings.Contains(first, "secret_engine") {
+	if !strings.Contains(first, "ID: one\n") || !strings.Contains(first, "└── Content:\n完整文本") || !strings.Contains(first, `9007199254740993`) || strings.Contains(first, `"vector":`) || strings.Contains(first, "secret_engine") {
 		t.Fatal(first)
 	}
 	again, _, _ := buildKnowledgePrompt(chunks, 10000, func(text string) (int, error) { return len(text), nil })

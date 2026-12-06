@@ -53,27 +53,27 @@ func TestMetadataDeleteCLIRequiresAcknowledgment(t *testing.T) {
 	client.HTTPClient.Port = port
 	client.HTTPClient.APIKey = "owned"
 	command, _ := NewParser(`DELETE METADATA OF DOCUMENT 'd' KEYS '["a"]';`).Parse(false)
-	if _, err := client.ExecuteCommand(command); err != nil {
+	if _, err := client.ExecuteUserCommand(command); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{`{}`, `{"code":0}`, `{"code":0,"data":false}`, `{"code":0,"data":null}`, `{"code":0,"retcode":1,"data":true}`, `{"code":500,"data":true}`} {
 		response = bad
-		if result, err := client.ExecuteCommand(command); err == nil || result != nil {
+		if result, err := client.ExecuteUserCommand(command); err == nil || result != nil {
 			t.Fatal("false success", bad, result, err)
 		}
 	}
 	set, _ := NewParser(`SET METADATA OF DOCUMENT 'd' TO '{"zero":0}';`).Parse(false)
 	response = `{"code":0,"data":true}`
-	if _, err := client.ExecuteCommand(set); err != nil {
+	if _, err := client.ExecuteUserCommand(set); err != nil {
 		t.Fatal(err)
 	}
 	response = `{"code":0,"data":false}`
-	if _, err := client.ExecuteCommand(set); err == nil {
+	if _, err := client.ExecuteUserCommand(set); err == nil {
 		t.Fatal("set metadata false success")
 	}
 	before := calls
 	command.Params["keys"] = "[]"
-	if _, err := client.ExecuteCommand(command); err == nil || calls != before {
+	if _, err := client.ExecuteUserCommand(command); err == nil || calls != before {
 		t.Fatal("invalid selection reached HTTP")
 	}
 }

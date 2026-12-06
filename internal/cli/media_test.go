@@ -53,7 +53,7 @@ func TestMediaCLIRejectsFailedOrMalformedResponse(t *testing.T) {
 		c.HTTPClient.Port = port
 		c.HTTPClient.APIKey = "controlled"
 		cmd, _ := NewParser(`TTS WITH "a@b@c" TEXT "hello";`).Parse(false)
-		if _, err := c.ExecuteCommand(cmd); err == nil {
+		if _, err := c.ExecuteUserCommand(cmd); err == nil {
 			t.Error("false success", raw)
 		}
 		server.Close()
@@ -168,7 +168,7 @@ func TestOCRURLParserAndClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ExecuteCommand(cmd); err != nil {
+	if _, err := client.ExecuteUserCommand(cmd); err != nil {
 		t.Fatal(err)
 	}
 	for _, input := range []string{`OCR WITH "a@b@c" URL "https://example.com/x" FILE "x";`, `OCR WITH "a@b@c" URL;`, `OCR WITH "a@b@c" URL "https://example.com/x" extra;`} {

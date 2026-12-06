@@ -206,7 +206,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(beforeAdmin.Status, beforeAdmin.Reason) })
 	app := gin.New()
 	svc := service.NewModelProviderService()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil).Setup(app)
 	foundNew := false
 	for _, route := range app.Routes() {
 		for _, retired := range []string{"/v1/llm/my_llms", "/v1/llm/factories", "/v1/llm/list", "/v1/llm/set_api_key"} {
@@ -453,7 +453,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("CLI URL-only instance parse failed")
 	}
-	if _, err := consumer.ExecuteCommand(createCommand); err != nil {
+	if _, err := consumer.ExecuteUserCommand(createCommand); err != nil {
 		t.Fatal("CLI URL-only instance creation failed")
 	}
 	var defaultExtra string
@@ -494,7 +494,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("CLI zero declaration parse failed")
 	}
-	response, err := consumer.ExecuteCommand(command)
+	response, err := consumer.ExecuteUserCommand(command)
 	if err != nil || response == nil {
 		t.Fatal("actual single-model CLI consumer failed")
 	}
@@ -504,7 +504,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if json.Unmarshal([]byte(raw), &extra) != nil || extra.MaxTokens != 0 || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text"}) {
 		t.Fatal("CLI zero or capability payload changed")
 	}
-	if _, err := consumer.ExecuteCommand(command); err == nil {
+	if _, err := consumer.ExecuteUserCommand(command); err == nil {
 		t.Fatal("CLI ignored duplicate business error")
 	}
 	var afterExtra string

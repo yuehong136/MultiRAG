@@ -89,6 +89,15 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired undeclared capability")
 	}
+	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", "{}").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+		t.Fatalf("active single-type legacy row: %v", err)
+	}
+	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+		t.Fatal("legacy row acquired embedding")
+	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", raw).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +108,56 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "other-instance", ProviderID: "other-provider", InstanceName: "local-0", APIKey: "other-fixture", Status: "active", Extra: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("other declaration %d %v", code, err)
 	}
+	var firstID, secondID string
+	for i, id := range []*string{&firstID, &secondID} {
+		instance := []string{"local-0", "local-1"}[i]
+		err := db.QueryRow(`SELECT m.id FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id
+			JOIN tenant_model_provider p ON p.id=m.provider_id WHERE i.instance_name=$1 AND p.tenant_id='owner-tenant' AND m.model_name='Qwen/custom'`, instance).Scan(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertModelState := func(id, want string) {
+		t.Helper()
+		var state string
+		if err := db.QueryRow("SELECT status FROM tenant_model WHERE id=$1", id).Scan(&state); err != nil || want != state {
+			t.Fatalf("model status readback %q, want %q: %v", state, want, err)
+		}
+	}
+	check("PATCH", path+"/Qwen/custom", "owner", map[string]interface{}{"model_id": firstID, "status": "inactive"}, common.CodeSuccess)
+	check("PATCH", path+"/", "owner", map[string]interface{}{"model_id": secondID, "status": "inactive"}, common.CodeNotFound)
+	check("PATCH", path+"/wrong", "owner", map[string]interface{}{"model_id": firstID, "status": "active"}, common.CodeBadRequest)
+	check("PATCH", path+"/", "other", map[string]interface{}{"model_id": firstID, "status": "active"}, common.CodeNotFound)
+	assertModelState(firstID, "inactive")
+	assertModelState(secondID, "active")
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{firstID, secondID}}, common.CodeNotFound)
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{firstID}, "models": []string{"missing"}}, common.CodeNotFound)
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{firstID, " "}}, common.CodeBadRequest)
+	assertModelState(firstID, "inactive")
+	assertModelState(secondID, "active")
+	// Suppress the UPDATE in PostgreSQL so the DAO returns zero affected rows.
+	if _, err := db.Exec(`CREATE FUNCTION skip_status() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+		CREATE TRIGGER skip_status BEFORE UPDATE OF status ON tenant_model FOR EACH ROW EXECUTE FUNCTION skip_status()`); err != nil {
+		t.Fatal(err)
+	}
+	check("PATCH", path+"/", "owner", map[string]interface{}{"model_id": firstID, "status": "active"}, common.CodeNotFound)
+	assertModelState(firstID, "inactive")
+	if _, err := db.Exec("DROP TRIGGER skip_status ON tenant_model; DROP FUNCTION skip_status()"); err != nil {
+		t.Fatal(err)
+	}
+	check("PATCH", path+"/", "owner", map[string]interface{}{"model_id": firstID, "status": "active"}, common.CodeSuccess)
+	assertModelState(firstID, "active")
 	before := count("tenant_model", "owner-tenant")
-	for _, names := range [][]string{nil, {}, {""}, {" "}} {
+	for _, names := range [][]string{nil, {}} {
+		status, result := request("DELETE", path, "owner", map[string]interface{}{"models": names})
+		if status != http.StatusBadRequest || result["code"] != float64(common.CodeBadRequest) {
+			t.Fatalf("empty model selection: %d %v", status, result)
+		}
+	}
+	for _, names := range [][]string{{""}, {" "}} {
 		check("DELETE", path, "owner", map[string]interface{}{"models": names}, common.CodeBadRequest)
 	}
 	status, _ := request("DELETE", path, "", map[string]interface{}{"models": []string{"multi"}})
@@ -117,9 +171,15 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	}
 	check("POST", path, "owner", map[string]interface{}{"model_name": "z-fail", "model_type": "chat", "max_tokens": 1024}, common.CodeSuccess)
 	// Inject a real SQL failure after the first delete, requiring transaction rollback.
-	if _, err := db.Exec(`CREATE FUNCTION fail_model_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.model_name='z-fail' THEN RAISE EXCEPTION 'secret-delete'; END IF; RETURN OLD; END $$; CREATE TRIGGER fail_model_delete BEFORE DELETE ON tenant_model FOR EACH ROW EXECUTE FUNCTION fail_model_delete()`); err != nil {
+	if _, err := db.Exec(`CREATE FUNCTION fail_model_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.id=(SELECT max(id) FROM tenant_model WHERE model_name IN ('multi','z-fail') AND instance_id=OLD.instance_id) THEN RAISE EXCEPTION 'secret-delete'; END IF; RETURN OLD; END $$; CREATE TRIGGER fail_model_delete BEFORE DELETE ON tenant_model FOR EACH ROW EXECUTE FUNCTION fail_model_delete()`); err != nil {
 		t.Fatal(err)
 	}
+	var multiID string
+	if err := db.QueryRow(`SELECT m.id FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE m.model_name='multi' AND p.tenant_id='owner-tenant'`).Scan(&multiID); err != nil {
+		t.Fatal(err)
+	}
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{multiID}, "models": []string{"z-fail"}}, common.CodeServerError)
+	assertModelState(multiID, "active")
 	check("DELETE", path, "owner", map[string]interface{}{"models": []string{"multi", "z-fail"}}, common.CodeServerError)
 	if count("tenant_model", "owner-tenant") != before+1 {
 		t.Fatal("SQL failure partially committed")
@@ -127,7 +187,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if _, err := db.Exec(`DROP TRIGGER fail_model_delete ON tenant_model; DROP FUNCTION fail_model_delete()`); err != nil {
 		t.Fatal(err)
 	}
-	check("DELETE", path, "owner", map[string]interface{}{"models": []string{"multi", "multi", "z-fail"}}, common.CodeSuccess)
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{multiID}, "models": []string{"multi", "multi", "z-fail"}}, common.CodeSuccess)
 	if count("tenant_model", "owner-tenant") != before-1 || count("tenant_model", "other-tenant") != 1 {
 		t.Fatal("deletion scope or duplicate handling failed")
 	}
@@ -135,6 +195,13 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 		t.Fatal("deleted declaration still resolves")
 	}
 	check("DELETE", path, "owner", map[string]interface{}{"models": []string{"multi"}}, common.CodeNotFound)
+	check("DELETE", path, "owner", map[string]interface{}{"model_ids": []string{firstID}}, common.CodeSuccess)
+	var deleted int
+	if err := db.QueryRow("SELECT count(*) FROM tenant_model WHERE id=$1", firstID).Scan(&deleted); err != nil || deleted != 0 {
+		t.Fatalf("ID delete count %d: %v", deleted, err)
+	}
+	assertModelState(secondID, "active")
+	t.Log("independent SQL readback: same-name sibling is active, deleted ID count is 0, rejected mixed selectors and late SQL failure preserved all matching rows")
 	// Instance cleanup is one transaction including children and all selected instances.
 	route := "/api/v1/providers/vllm/instances"
 	before = count("tenant_model", "owner-tenant")
@@ -144,6 +211,12 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	}
 	if _, err := db.Exec(`CREATE FUNCTION fail_instance_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.instance_name='local-1' THEN RAISE EXCEPTION 'secret-delete'; END IF; RETURN OLD; END $$; CREATE TRIGGER fail_instance_delete BEFORE DELETE ON tenant_model_instance FOR EACH ROW EXECUTE FUNCTION fail_instance_delete()`); err != nil {
 		t.Fatal(err)
+	}
+	// A delete trigger on local-1 would fail if any write preceded the complete missing-name check.
+	status, missing := request("DELETE", route, "owner", map[string]interface{}{"instances": []string{"local-1", "missing-a", "missing-b"}})
+	msg, _ := missing["message"].(string)
+	if status != 200 || missing["code"] != float64(common.CodeNotFound) || !strings.Contains(msg, "missing-a") || !strings.Contains(msg, "missing-b") {
+		t.Fatalf("incomplete instance preflight: %d %v", status, missing)
 	}
 	check("DELETE", route, "owner", map[string]interface{}{"instances": []string{"local-0", "local-1"}}, common.CodeServerError)
 	if count("tenant_model", "owner-tenant") != before || count("tenant_model_instance", "owner-tenant") != 2 {
@@ -156,6 +229,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if count("tenant_model", "owner-tenant") != 0 || count("tenant_model_instance", "owner-tenant") != 0 || count("tenant_model", "other-tenant") != 1 || count("tenant_model_instance", "other-tenant") != 1 {
 		t.Fatal("orphan models or cross-tenant deletion")
 	}
+	t.Log("instance readback: 0 owned model/instance rows after success, 1 model and 1 instance in the other tenant; both missing names reported before the delete trigger")
 }
 
 func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService, db *sql.DB) {
@@ -171,10 +245,10 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if err := dao.DB.Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "disable"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "", "inactive"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
-	if code, err := svc.DropInstanceModels("Google", "catalog", "owner", []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
+	if code, err := svc.DropInstanceModels("Google", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
 		t.Fatalf("catalog marker deletion %d %v", code, err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", "gemini-2.5-flash@catalog@Google"); err == nil {
@@ -198,12 +272,12 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	started := make(chan struct{}, 3)
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AddCustomModel(&service.AddCustomModelRequest{ProviderName: "Google", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
+		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Google", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "disable")
+		code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "", "inactive")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {

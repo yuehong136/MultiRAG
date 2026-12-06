@@ -277,7 +277,7 @@ func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIC
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, suffix, modelName, texts, apiConfig, embeddingConfig)
 }
 
-func (m *DeepSeekModel) ListModels(apiConfig *APIConfig) ([]string, error) {
+func (m *DeepSeekModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -310,7 +310,7 @@ func (m *DeepSeekModel) ListModels(apiConfig *APIConfig) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return names, requestContext(apiConfig).Err()
+	return ParseListModel(apiConfig, m.Name(), names, requestContext(apiConfig).Err())
 }
 
 type deepSeekBalanceResponse struct {

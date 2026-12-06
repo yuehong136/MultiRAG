@@ -117,7 +117,7 @@ func TestAfter2836NewChatStrictDiscovery(t *testing.T) {
 				driver := p.driver(srv.URL)
 				api := &APIConfig{APIKey: stringPtr("key")}
 				valid := raw == `{"data":[{"id":"served"}]}` || raw == `{"data":[]}`
-				result, err := driver.ListModels(api)
+				result, err := discoveredModelNames(driver.ListModels(api))
 				if valid != (err == nil) || valid && result == nil || err != nil && strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(result, err)
 				}
@@ -249,7 +249,7 @@ func TestAfter2836NewChatCredentialsFailuresAndRedirect(t *testing.T) {
 			if _, err := driver.ChatWithMessages("served", []Message{{Role: "user", Content: "hi"}}, nil, nil); err == nil {
 				t.Fatal("missing key accepted")
 			}
-			if _, err := driver.ListModels(nil); err == nil {
+			if _, err := discoveredModelNames(driver.ListModels(nil)); err == nil {
 				t.Fatal("missing discovery key accepted")
 			}
 			api := &APIConfig{APIKey: stringPtr("key")}

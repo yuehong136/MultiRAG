@@ -128,7 +128,7 @@ def doc_store_exists(collection_name: str, kb_id: str = "") -> bool:
     return bool(settings.docStoreConn.index_exist(collection_name, kb_id))
 
 
-def _normalize_pipeline_output_chunks(output: dict) -> tuple[list[dict], int]:
+def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     embedding_token_consumption = output.get("embedding_token_consumption", 0)
 
     if "chunks" in output:
@@ -146,7 +146,12 @@ def _normalize_pipeline_output_chunks(output: dict) -> tuple[list[dict], int]:
 
     if not chunks or not isinstance(chunks, list):
         return [], embedding_token_consumption
-    return copy.deepcopy(chunks), embedding_token_consumption
+    normalized = copy.deepcopy(chunks)
+    for chunk in normalized:
+        if isinstance(chunk, dict) and chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
+            # The extractor exposes `toc` to pipeline consumers. Indexes use `content_with_weight`.
+            chunk.pop("toc", None)
+    return normalized, embedding_token_consumption
 
 
 FACTORY = {
@@ -337,6 +342,18 @@ async def collect(db: Session) -> tuple[Any, Any]:
     canceled = False
     task_type = msg.get("task_type", "")
 
+    if dataset_id := msg.get("dataset_commit_id"):
+        # The producer publishes while holding this dataset row FOR UPDATE.
+        # Wait for its commit before admitting the task (or ACK its rollback).
+        from api.db.db_models import Document, Knowledgebase
+
+        db.execute(select(Knowledgebase.id).where(Knowledgebase.id == dataset_id).with_for_update(read=True)).first()
+        belongs = db.scalar(select(Task.id).join(Document, Task.doc_id == Document.id).where(Task.id == msg["id"], Document.kb_id == dataset_id))
+        db.commit()
+        if belongs is None:
+            redis_msg.ack()
+            return None, None
+
     # A worker can die after committing its result but before XACK. Reading a
     # completed document task through get_task() would reset progress and run
     # parsing/index writes again. Preserve the committed result on redelivery.
@@ -365,6 +382,9 @@ async def collect(db: Session) -> tuple[Any, Any]:
                 task["doc_id"] = msg["doc_id"]  # 保持使用fake_doc_id
                 task["doc_ids"] = msg.get("doc_ids", []) or []  # 文档列表
                 logging.info(f"Task {msg['id']}: merged DB config with Redis message (doc_id={task['doc_id']}, doc_ids count={len(task['doc_ids'])})")
+            elif dataset_id:
+                redis_msg.ack()
+                return None, None
             else:
                 # 数据库获取失败，使用Redis消息（已包含必要字段）
                 logging.warning(f"Task {msg['id']}: failed to get from DB, using Redis message data")
@@ -632,6 +652,11 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         # traceback.print_exc()
         raise
 
+    def parse_progress(prog: float | int | None = None, msg: str = "Processing...") -> None:
+        # Parsers can report 100% for their own stage. The task must remain
+        # writable while storing previews and indexing the resulting chunks.
+        progress_callback(prog=min(prog, 0.7) if prog is not None else None, msg=msg)
+
     try:
         async with chunk_limiter:
             cks = await thread_pool_exec(
@@ -641,7 +666,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 from_page=task["from_page"],
                 to_page=task["to_page"],
                 lang=task_language,
-                callback=progress_callback,
+                callback=parse_progress,
                 kb_id=task["kb_id"],
                 parser_config=merge_table_parser_config_from_kb(task),
                 tenant_id=task["tenant_id"],

@@ -19,7 +19,7 @@ if(APPLE)
 else()
     set(PCRE2_LIB libpcre2-8.a)
     set(TOKENIZER_CXX_LIB stdc++)
-    set(TOKENIZER_MATH_LIB libm.a)
+    set(TOKENIZER_MATH_LIB m)
 endif()
 message(STATUS "PCRE2 static library: ${PCRE2_LIB}")
 

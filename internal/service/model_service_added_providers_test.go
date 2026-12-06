@@ -82,7 +82,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					case "models":
 						fmt.Fprint(w, `{"data":[{"id":"chat-model"}]}`)
 					case "model":
-						fmt.Fprint(w, `{"items":[{"_id":"voice-id","title":"Voice"}]}`)
+						fmt.Fprint(w, `{"items":[{"_id":"voice-id","title":"  Voice "},{},{"_id":" fallback-id ","title":" "}]}`)
 					case "wallet/self/api-credit":
 						fmt.Fprint(w, `{"credit":0}`)
 					default:
@@ -114,7 +114,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 				}
 				if providerName == "FishAudio" {
 					names, err := driver.ListModels(api)
-					if err != nil || !reflect.DeepEqual(names, []string{"Voice"}) {
+					if err != nil || (len(names) != 2 || names[0].Name != "Voice" || names[1].Name != "fallback-id") {
 						t.Fatal(names, err)
 					}
 					balance, err := driver.Balance(api)

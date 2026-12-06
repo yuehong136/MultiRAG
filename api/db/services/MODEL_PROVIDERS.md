@@ -40,6 +40,17 @@ uses the model name path within the instance and can confirm the expected
 `model_id` in the body. The direct model-create POST uses `model_type` as its
 capability array and `extra.is_tools` for the tool flag.
 
+PUT on the instance `/models` collection takes
+`{"model_name":["model-a","model-b"],"model_type":["chat","image2text"]}`.
+It replaces the capabilities of every named model in one transaction. An unknown
+name rejects the entire request. Naming a regional catalog model explicitly can
+register it in the selected instance. Existing rows retain their ID, metadata and
+status. A default for a removed capability stays configured with `enable: false`
+and fails capability checks at inference. Restoring the capability restores that
+default for an active model. Provider catalog, `supported=true` and provider-level
+discovery continue to advertise candidate capabilities. Instance and tenant model
+inventories report the saved capabilities.
+
 Scoped inventories keep the MultiRAG paginated response and controlled
 candidate/discovery workflow. The Go permission/membership subsystem, model
 groups, scoring and decision adapters are outside this Python model contract.

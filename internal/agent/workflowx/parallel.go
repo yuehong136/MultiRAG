@@ -70,6 +70,7 @@ type parallelOptions struct {
 	runOpts             []compose.Option
 	checkpointBuilder   func(nodeKey string, index int) string
 	enableSubCheckpoint bool
+	contextBuilder      func(ctx context.Context, item any, index int) (context.Context, error)
 }
 
 // WithParallelMaxConcurrency caps the number of per-item sub-workflow
@@ -142,6 +143,19 @@ func WithParallelCheckpointIDBuilder(b func(nodeKey string, index int) string) P
 func WithParallelEnableSubCheckpoint(enable bool) ParallelOption {
 	return func(o *parallelOptions) {
 		o.enableSubCheckpoint = enable
+	}
+}
+
+// WithParallelContextBuilder decorates the per-item sub-workflow
+// context before Invoke. This lets callers attach item-scoped runtime
+// state without changing the outer []I -> []O parallel API.
+func WithParallelContextBuilder(
+	b func(ctx context.Context, item any, index int) (context.Context, error),
+) ParallelOption {
+	return func(o *parallelOptions) {
+		if b != nil {
+			o.contextBuilder = b
+		}
 	}
 }
 
@@ -593,10 +607,7 @@ type parallelTaskResult struct {
 //   - maxConcurrency <= 1: strictly sequential, no goroutines
 //     spawned (matches plan §"Concurrency policy" and the P0
 //     acceptance criterion "no goroutine spawns for 0 or 1").
-//   - maxConcurrency > 1: bounded fan-out via a buffered channel
-//     semaphore of size maxConcurrency. The first item runs on
-//     the main goroutine; subsequent items run in worker
-//     goroutines that acquire the semaphore before invoking.
+//   - maxConcurrency > 1: a bounded worker pool processes all eligible indices.
 //
 // Per-item panics are recovered and surfaced as a normal error
 // wrapped with "item %d:" so the outer lambda never crashes.
@@ -630,6 +641,14 @@ func runParallelFanout[I, O any](
 
 		// Bridge store wiring for this item.
 		subCtx = withParallelBridgeState(subCtx, bridgeState)
+		if options.contextBuilder != nil {
+			var err error
+			subCtx, err = options.contextBuilder(subCtx, items[idx], idx)
+			if err != nil {
+				resultCh <- parallelTaskResult{index: idx, err: err}
+				return
+			}
+		}
 
 		invokeOpts := make([]compose.Option, 0, len(options.runOpts)+1)
 		if options.enableSubCheckpoint && cpID != "" {
@@ -660,26 +679,27 @@ func runParallelFanout[I, O any](
 		return resultCh
 	}
 
-	// Concurrent path. Use a buffered channel semaphore.
-	sem := make(chan struct{}, options.maxConcurrency)
+	// A fixed worker pool lets the first item overlap its siblings and bounds goroutines.
+	jobs := make(chan int)
 	var wg sync.WaitGroup
-	for i, idx := range indices {
+	for range min(len(indices), options.maxConcurrency) {
 		wg.Add(1)
-		idx := idx
-		if i == 0 {
-			// First task runs on the main goroutine.
-			runOne(idx)
-			wg.Done()
-			continue
-		}
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			runOne(idx)
+			for idx := range jobs {
+				if err := ctx.Err(); err != nil {
+					resultCh <- parallelTaskResult{index: idx, err: err}
+					continue
+				}
+				runOne(idx)
+			}
 		}()
 	}
 	go func() {
+		for _, idx := range indices {
+			jobs <- idx
+		}
+		close(jobs)
 		wg.Wait()
 		close(resultCh)
 	}()

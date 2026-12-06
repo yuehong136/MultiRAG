@@ -26,12 +26,30 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pkoukk/tiktoken-go"
 	"go.uber.org/zap"
 
 	rag "multirag/internal/binding"
 	"multirag/internal/common"
-	"multirag/internal/engine"
 )
+
+// The document engine installs its provider at startup, avoiding an import
+// cycle with the Elasticsearch SQL tokenizer.
+var configuredEngine atomic.Pointer[func() string]
+
+func engineTypeProvider() string {
+	if get := configuredEngine.Load(); get != nil {
+		return (*get)()
+	}
+	return ""
+}
+func RegisterEngineType(get func() string) {
+	if get == nil {
+		configuredEngine.Store(nil)
+		return
+	}
+	configuredEngine.Store(&get)
+}
 
 // PoolConfig configures the elastic analyzer pool
 type PoolConfig struct {
@@ -437,7 +455,7 @@ func withAnalyzerResult[T any](fn func(*rag.Analyzer) (T, error)) (T, error) {
 // Tokenize tokenizes the text and returns a space-separated string of tokens
 // Example: "hello world" -> "hello world"
 func Tokenize(text string) (string, error) {
-	if engine.GetEngineType() == engine.EngineInfinity {
+	if engineTypeProvider() == "infinity" {
 		return text, nil
 	}
 	return withAnalyzerResult(func(a *rag.Analyzer) (string, error) {
@@ -472,7 +490,7 @@ func SetFineGrained(fineGrained bool) {
 // Input: space-separated tokens (e.g., "hello world 测试")
 // Output: space-separated fine-grained tokens (e.g., "hello world 测 试")
 func FineGrainedTokenize(tokens string) (string, error) {
-	if engine.GetEngineType() == engine.EngineInfinity {
+	if engineTypeProvider() == "infinity" {
 		return tokens, nil
 	}
 	return withAnalyzerResult(func(a *rag.Analyzer) (string, error) {
@@ -507,4 +525,33 @@ func GetTermTag(term string) string {
 		return a.GetTermTag(term), nil
 	})
 	return result
+}
+
+var cl100kEncoder struct {
+	sync.Once
+	enc *tiktoken.Tiktoken
+	err error
+}
+
+func getCL100KEncoder() (*tiktoken.Tiktoken, error) {
+	cl100kEncoder.Do(func() {
+		cl100kEncoder.enc, cl100kEncoder.err = tiktoken.GetEncoding("cl100k_base")
+	})
+	return cl100kEncoder.enc, cl100kEncoder.err
+}
+
+// NumTokensFromString returns the number of tokens in s using the cl100k_base
+// BPE encoding
+func NumTokensFromString(s string) int {
+	if s == "" {
+		return 0
+	}
+	enc, err := getCL100KEncoder()
+	if err != nil {
+		// Fail closed: avoid dangerous undercounting when encoder is unavailable.
+		// A conservative byte-length estimate errs on the side of over-counting,
+		// which is safer for budget enforcement than returning zero.
+		return len([]byte(s))
+	}
+	return len(enc.Encode(s, nil, nil))
 }

@@ -49,7 +49,7 @@ func TestMoonshotStrictGETResponses(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer srv.Close()
 			m := NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
-			if result, err := m.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil || result != nil {
+			if result, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || result != nil {
 				t.Fatal(result, err)
 			}
 		})
@@ -66,7 +66,7 @@ func TestMoonshotStrictGETResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models", Balance: "balance"})
-	if result, err := m.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")}); err != nil || result == nil || len(result) != 0 {
+	if result, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || result == nil || len(result) != 0 {
 		t.Fatal(result, err)
 	}
 	if result, err := m.Balance(&APIConfig{APIKey: stringPtr("key")}); err != nil || result["balance"] != float64(0) {

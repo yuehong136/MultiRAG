@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"multirag/internal/tokenizer"
 )
 
 func finiteKGScore(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
@@ -171,9 +173,8 @@ func SortAndTrimRelations(relations map[Edge]*KGRelation, topN int) []ScoredRela
 	return result[:min(topN, len(result))]
 }
 
-// NumTokensFromString is a byte-count budget approximation, rounded up at four
-// bytes per unit. It is not a model tokenizer and does not enforce model limits.
-func NumTokensFromString(value string) int { return len(value)/4 + (len(value)%4+3)/4 }
+// NumTokensFromString counts the same model tokens as the chat pipeline.
+func NumTokensFromString(value string) int { return tokenizer.NumTokensFromString(value) }
 
 func kgCSVRecord(fields []string) string {
 	var output strings.Builder
@@ -189,17 +190,12 @@ func formatKGCSV(header string, rows [][]string, maxToken int) (string, int) {
 	}
 	var output strings.Builder
 	for _, row := range rows {
-		headerSize := 0
-		if output.Len() == 0 {
-			headerSize = len(header)
-		}
 		record := kgCSVRecord(row)
-		size := output.Len() + headerSize + len(record)
-		if size/4+(size%4+3)/4 > maxToken {
-			break
+		if output.Len() == 0 {
+			record = header + record
 		}
-		if headerSize != 0 {
-			output.WriteString(header)
+		if NumTokensFromString(output.String()+record) > maxToken {
+			break
 		}
 		output.WriteString(record)
 	}
@@ -228,7 +224,7 @@ func FormatRelationsToCSV(relations []ScoredRelation, maxToken int) (string, int
 	return formatKGCSV("---- Relations ----\nFrom Entity,To Entity,Score,Description\n", rows, maxToken)
 }
 
-// BuildKGContent gives entities first use of the shared approximate budget.
+// BuildKGContent gives entities first use of the shared token budget.
 func BuildKGContent(entities []ScoredEntity, relations []ScoredRelation, maxToken int) string {
 	entityCSV, remaining := FormatEntitiesToCSV(entities, maxToken)
 	relationCSV, _ := FormatRelationsToCSV(relations, remaining)

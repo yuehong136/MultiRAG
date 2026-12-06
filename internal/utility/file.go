@@ -22,13 +22,22 @@ import (
 	"strings"
 )
 
+type FileType string
+
 const (
-	FileTypePDF    = "pdf"
-	FileTypeDOC    = "doc"
-	FileTypeVISUAL = "visual"
-	FileTypeAURAL  = "aural"
-	FileTypeFOLDER = "folder"
-	FileTypeOTHER  = "other"
+	FileTypePDF      FileType = "pdf"
+	FileTypeDOC      FileType = "doc"
+	FileTypeDOCX     FileType = "docx"
+	FileTypePPT      FileType = "ppt"
+	FileTypePPTX     FileType = "pptx"
+	FileTypeXLS      FileType = "xls"
+	FileTypeXLSX     FileType = "xlsx"
+	FileTypeHTML     FileType = "html"
+	FileTypeMarkdown FileType = "md"
+	FileTypeVISUAL   FileType = "visual"
+	FileTypeAURAL    FileType = "aural"
+	FileTypeFOLDER   FileType = "folder"
+	FileTypeOTHER    FileType = "other"
 )
 
 var (
@@ -47,14 +56,39 @@ func normalizeFilename(filename string) (string, bool) {
 	return strings.ToLower(base), true
 }
 
+func GetFileType(filename string) FileType {
+	switch GetFileExtension(filename) {
+	case "pdf":
+		return FileTypePDF
+	case "xls":
+		return FileTypeXLS
+	case "xlsx":
+		return FileTypeXLSX
+	case "doc":
+		return FileTypeDOC
+	case "docx":
+		return FileTypeDOCX
+	case "ppt":
+		return FileTypePPT
+	case "pptx":
+		return FileTypePPTX
+	case "html", "htm":
+		return FileTypeHTML
+	case "md":
+		return FileTypeMarkdown
+	default:
+		return FileTypeOTHER
+	}
+}
+
 func FilenameType(filename string) string {
 	normalized, ok := normalizeFilename(filename)
 	if !ok {
-		return FileTypeOTHER
+		return string(FileTypeOTHER)
 	}
 
 	if matched, _ := regexp.MatchString(`.*\.pdf$`, normalized); matched {
-		return FileTypePDF
+		return string(FileTypePDF)
 	}
 
 	docExtensions := []string{
@@ -65,7 +99,7 @@ func FilenameType(filename string) string {
 	}
 	for _, ext := range docExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
-			return FileTypeDOC
+			return string(FileTypeDOC)
 		}
 	}
 
@@ -74,7 +108,7 @@ func FilenameType(filename string) string {
 	}
 	for _, ext := range audioExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
-			return FileTypeAURAL
+			return string(FileTypeAURAL)
 		}
 	}
 
@@ -86,11 +120,11 @@ func FilenameType(filename string) string {
 	}
 	for _, ext := range visualExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
-			return FileTypeVISUAL
+			return string(FileTypeVISUAL)
 		}
 	}
 
-	return FileTypeOTHER
+	return string(FileTypeOTHER)
 }
 
 func SanitizeFilename(filename string) string {
@@ -238,7 +272,7 @@ func GetContentType(ext string, fileType string) string {
 		return contentType
 	}
 	fallbackPrefix := "application"
-	if fileType == FileTypeVISUAL {
+	if fileType == string(FileTypeVISUAL) {
 		fallbackPrefix = "image"
 	}
 	return fallbackPrefix + "/" + normalizedExt

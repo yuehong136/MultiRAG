@@ -181,9 +181,9 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Helper()
 		key := "owned-delete-fixture-" + f.prefix + "-" + label
 		cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ChatModel: server.ModelConfig{Factory: "Groq", Name: "llama-3.3-70b-versatile", APIKey: key + "-chat", BaseURL: "https://owned.invalid/v1"}, EmbeddingModel: server.ModelConfig{Factory: "SiliconFlow", Name: "Qwen/Qwen3-Embedding-0.6B", APIKey: key + "-embedding", BaseURL: "https://owned.invalid/v1"}, ASRModel: server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: key + "-asr", BaseURL: "https://owned.invalid/v1"}}
-		result, err := f.service.CreateUser(email, "owned-password!", "user")
+		result, err := f.service.CreateUser(email, encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
-			t.Fatal("actual admin registration failed")
+			t.Fatal("actual admin registration failed", err)
 		}
 		id, ok := result["id"].(string)
 		if !ok || id == "" {

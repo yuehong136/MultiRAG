@@ -114,7 +114,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil)
 	routes.Setup(app)
 	api := after775Server(t, "application", app)
 
@@ -418,7 +418,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST MODELS FROM 'FuturMix' %q;`, instance), true, p.chat)
 					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM 'FuturMix' %q;`, instance), false, "")
 					runCLI(t, "after4776-g-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM 'FuturMix';`, instance), false, "")
-					if _, err := svc.ListSupportedModelsWithContext(t.Context(), "FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+					if _, err := svc.ListSupportedModels(t.Context(), "FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("dynamic discovery must be explicit unsupported", err)
 					}
 					if _, err := svc.CheckProviderConnection("FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {

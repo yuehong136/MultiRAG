@@ -158,46 +158,9 @@ func safeStorageAddress(bucket, key string) bool {
 }
 
 func (s *DocumentFileService) readDocument(ctx context.Context, doc *entity.Document) (*DocumentFile, error) {
-	var links []entity.File2Document
-	if err := s.db.WithContext(ctx).Where("document_id=?", doc.ID).Limit(2).Find(&links).Error; err != nil {
+	bucket, key, err := s.getDocumentStorageAddress(ctx, doc)
+	if err != nil {
 		return nil, err
-	}
-	if len(links) > 1 {
-		return nil, ErrDocumentFileUnavailable
-	}
-	bucket, key := doc.KbID, ""
-	if doc.Location != nil {
-		key = *doc.Location
-	}
-	if len(links) == 1 {
-		if links[0].FileID == nil {
-			return nil, ErrDocumentFileUnavailable
-		}
-		var file entity.File
-		err := s.db.WithContext(ctx).Where("id=?", *links[0].FileID).Take(&file).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrDocumentFileUnavailable
-		}
-		if err != nil {
-			return nil, err
-		}
-		if file.SourceType == "" || file.SourceType == "local" {
-			var folder entity.File
-			err = s.db.WithContext(ctx).Where("id=? AND tenant_id=? AND type=?", file.ParentID, file.TenantID, "folder").Take(&folder).Error
-			if file.TenantID == "" || errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, ErrDocumentFileUnavailable
-			}
-			if err != nil {
-				return nil, err
-			}
-			bucket, key = folder.ID, ""
-			if file.Location != nil {
-				key = *file.Location
-			}
-		}
-	}
-	if !safeStorageAddress(bucket, key) {
-		return nil, ErrDocumentFileUnavailable
 	}
 	data, err := s.readObject(ctx, bucket, key)
 	if err != nil {
@@ -282,4 +245,49 @@ func (s *DocumentFileService) GetDocumentArtifact(ctx context.Context, userID, f
 
 func sameArtifactSession(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func (s *DocumentFileService) getDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
+	var links []entity.File2Document
+	if err := s.db.WithContext(ctx).Where("document_id=?", doc.ID).Limit(2).Find(&links).Error; err != nil {
+		return "", "", err
+	}
+	if len(links) > 1 {
+		return "", "", ErrDocumentFileUnavailable
+	}
+	bucket, key := doc.KbID, ""
+	if doc.Location != nil {
+		key = *doc.Location
+	}
+	if len(links) == 1 {
+		if links[0].FileID == nil {
+			return "", "", ErrDocumentFileUnavailable
+		}
+		var file entity.File
+		err := s.db.WithContext(ctx).Where("id=?", *links[0].FileID).Take(&file).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", ErrDocumentFileUnavailable
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if file.SourceType == "" || file.SourceType == "local" {
+			var folder entity.File
+			err = s.db.WithContext(ctx).Where("id=? AND tenant_id=? AND type=?", file.ParentID, file.TenantID, "folder").Take(&folder).Error
+			if file.TenantID == "" || errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", "", ErrDocumentFileUnavailable
+			}
+			if err != nil {
+				return "", "", err
+			}
+			bucket, key = folder.ID, ""
+			if file.Location != nil {
+				key = *file.Location
+			}
+		}
+	}
+	if !safeStorageAddress(bucket, key) {
+		return "", "", ErrDocumentFileUnavailable
+	}
+	return bucket, key, nil
 }

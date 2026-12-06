@@ -24,10 +24,30 @@ import (
 	"multirag/internal/utility"
 )
 
+func printHelp() {
+	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\nMultiRAG Admin Server\n\n", os.Args[0])
+	fmt.Fprintln(os.Stderr, "  --config string   Path to configuration file")
+	fmt.Fprintln(os.Stderr, "  -v, --version     Print version information and exit")
+	fmt.Fprintln(os.Stderr, "  --debug           Enable debug-level logging")
+	fmt.Fprintln(os.Stderr, "  --init-superuser  Initialize superuser account")
+	fmt.Fprintln(os.Stderr, "  -h, --help        Show this help message and exit")
+}
+
 func main() {
 	var configPath string
 	flag.StringVar(&configPath, "config", "", "Path to configuration file")
+	var debugFlag bool
+	flag.BoolVar(&debugFlag, "debug", false, "Enable debug-level logging")
+	var versionFlag bool
+	flag.BoolVar(&versionFlag, "version", false, "Print version information and exit")
+	flag.BoolVar(&versionFlag, "v", false, "Print version information and exit")
+	initSuperuser := flag.Bool("init-superuser", false, "Initialize superuser account")
+	flag.Usage = printHelp
 	flag.Parse()
+	if versionFlag {
+		fmt.Printf("MultiRAG version: %s\n", utility.GetMultiRAGVersion())
+		return
+	}
 
 	// Initialize logger
 	if err := common.Init("info"); err != nil {
@@ -45,6 +65,10 @@ func main() {
 	}
 
 	cfg := server.GetConfig()
+
+	if debugFlag {
+		cfg.Log.Level = "debug"
+	}
 
 	// Update the shared level without replacing captured loggers
 	if cfg.Log.Level != "" && cfg.Log.Level != "info" {
@@ -85,6 +109,13 @@ func main() {
 	}
 	defer redisengine.Close()
 
+	// The admin server can still serve reads when the ingestion queue is unavailable.
+	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
+		common.Warn("Ingestion message queue unavailable", zap.Error(err))
+	} else {
+		defer engine.GetMessageQueueEngine().Close()
+	}
+
 	// Initialize server variables (runtime variables that can change during operation)
 	// This must be done after Cache is initialized
 	if err := server.InitVariables(redisengine.Get()); err != nil {
@@ -94,9 +125,10 @@ func main() {
 	adminService := admin.NewService()
 	adminHandler := admin.NewHandler(adminService)
 
-	// Initialize default admin user
-	if err := adminService.InitDefaultAdmin(); err != nil {
-		common.Error("Failed to initialize default admin user", err)
+	if *initSuperuser {
+		if err := adminService.InitDefaultAdmin(); err != nil {
+			common.Fatal("Failed to initialize default admin user", zap.Error(err))
+		}
 	}
 
 	// Initialize router

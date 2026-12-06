@@ -18,7 +18,7 @@ from redis.asyncio import Redis
 
 from api.channel_capabilities import ChannelRuntimeCapabilities
 from api.channel_providers import provider_spec
-from api.channel_runtime.schemas import RuntimeState
+from api.channel_runtime.schemas import GENERATION_TERMINAL_ERRORS, WORKER_EXIT_WAIT_FOR_UPDATE, RuntimeState
 from api.channels.agent_bridge import FeishuAgentBridge, MultiRAGAgentClient
 from api.channels.binding_bridge import BindingBridge, InteractionPresenter
 from api.channels.callback import CallbackChannel
@@ -605,8 +605,10 @@ class ChannelWorker:
                 # protocol, which every provider implements over its own
                 # transport. A code naming one of them would be wrong on the
                 # first channel that is not a Feishu websocket.
-                LOGGER.error("channel_event=transport_stopped result=failed error_code=CHANNEL_TRANSPORT_STOPPED")
-                self._request_stop("CHANNEL_TRANSPORT_STOPPED")
+                terminal = getattr(self._channel, "terminal_error", None)
+                error_code = terminal if terminal in GENERATION_TERMINAL_ERRORS else "CHANNEL_TRANSPORT_STOPPED"
+                LOGGER.error("channel_event=transport_stopped result=failed error_code=%s", error_code)
+                self._request_stop(error_code)
                 return
             await asyncio.sleep(_CHANNEL_MONITOR_INTERVAL_SECONDS)
 
@@ -901,20 +903,27 @@ async def _runtime_heartbeat(
     interval_seconds: int,
 ) -> None:
     connected_at = None
+    changed = getattr(channel, "connection_changed", None)
     while True:
-        if channel.is_running:
-            if connected_at is None:
-                connected_at = datetime.now(UTC)
+        if changed is not None:
+            changed.clear()
+        running = channel.is_running
+        if running:
+            connected = getattr(channel, "is_connected", True)
+            connected_at = (connected_at or datetime.now(UTC)) if connected else None
             await _safe_runtime_report(
                 runtime_client,
                 binding_id=binding_id,
                 generation=generation,
-                state="connected",
+                state="connected" if connected else "starting",
                 connected_at=connected_at,
             )
-            await asyncio.sleep(interval_seconds)
+        delay = interval_seconds if running else 0.2
+        if changed is None:
+            await asyncio.sleep(delay)
         else:
-            await asyncio.sleep(0.2)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), timeout=delay)
 
 
 async def _safe_runtime_report(
@@ -1025,7 +1034,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except ChannelWorkerError as exc:
         LOGGER.error("channel_event=worker_failed result=failed error_code=%s", exc)
-        return 1
+        return WORKER_EXIT_WAIT_FOR_UPDATE if str(exc) in GENERATION_TERMINAL_ERRORS else 1
     except Exception:
         LOGGER.error("channel_event=worker_failed result=failed error_code=UNEXPECTED_WORKER_FAILURE")
         return 1

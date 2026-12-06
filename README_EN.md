@@ -199,7 +199,7 @@ The application image does not bundle runtime embedding / rerank models. `MULTIR
 Prepare models from the repository root:
 
 ```bash
-uv run --script download_deps.py \
+uv run --script ragflow_deps/download_deps.py \
   --runtime-models-only --runtime-model-dir ./models
 ```
 
@@ -217,7 +217,7 @@ Python **`>=3.12,<3.14`** is supported. The required uv range is declared in [`p
 
 ```bash
 uv sync --python 3.12 --group dev --frozen
-uv run --script download_deps.py
+uv run --script ragflow_deps/download_deps.py
 
 # Start development dependencies; match the retrieval engine to DOC_ENGINE
 export DOC_ENGINE=milvus

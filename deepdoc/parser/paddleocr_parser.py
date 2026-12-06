@@ -15,24 +15,28 @@
 import base64
 import json
 import logging
+import mimetypes
 import os
 import re
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, fields
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Literal, get_type_hints
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import numpy as np
 import pdfplumber
 import requests
 from PIL import Image
 from pydantic import TypeAdapter, ValidationError
+from pypdf import PdfReader, PdfWriter
 
-from common.constants import MAXIMUM_PAGE_NUMBER
+from common.constants import MAXIMUM_PAGE_NUMBER, PADDLEOCR_DEFAULT_BASE_URL
+from common.ssrf_guard import assert_url_is_safe, pin_dns
 
 try:
     from deepdoc.parser.pdf_parser import RAGFlowPdfParser
@@ -44,8 +48,10 @@ except Exception:
 
 from deepdoc.parser.utils import extract_pdf_outlines
 
-AlgorithmType = Literal["PaddleOCR-VL", "PP-OCRv5", "PP-StructureV3", "PaddleOCR-VL-1.5"]
-SUPPORTED_PADDLEOCR_ALGORITHMS: tuple[AlgorithmType, ...] = ("PaddleOCR-VL", "PP-OCRv5", "PP-StructureV3", "PaddleOCR-VL-1.5")
+AlgorithmType = Literal["PaddleOCR-VL", "PaddleOCR-VL-1.6", "PP-OCRv5", "PP-OCRv6", "PP-StructureV3", "PaddleOCR-VL-1.5"]
+SUPPORTED_PADDLEOCR_ALGORITHMS: tuple[AlgorithmType, ...] = ("PaddleOCR-VL-1.6", "PaddleOCR-VL-1.5", "PaddleOCR-VL", "PP-OCRv6", "PP-OCRv5", "PP-StructureV3")
+_TEXT_ALGORITHMS = {"PP-OCRv5", "PP-OCRv6"}
+_JOBS_PATH = "/api/v2/ocr/jobs"
 SectionTuple = tuple[str, ...]
 TableTuple = tuple[str, ...]
 ParseResult = tuple[list[SectionTuple], list[TableTuple]]
@@ -157,7 +163,7 @@ class PaddleOCRStructureConfig(PaddleOCRTextConfig):
 def _algorithm_config_type(algorithm: str) -> type[PaddleOCRVLConfig] | type[PaddleOCRTextConfig]:
     if algorithm not in SUPPORTED_PADDLEOCR_ALGORITHMS:
         raise ValueError(f"Unsupported algorithm: {algorithm}")
-    if algorithm == "PP-OCRv5":
+    if algorithm in _TEXT_ALGORITHMS:
         return PaddleOCRTextConfig
     if algorithm == "PP-StructureV3":
         return PaddleOCRStructureConfig
@@ -174,7 +180,7 @@ def _api_field_name(name: str) -> str:
 
 
 def _uses_job_api(api_url: str) -> bool:
-    return urlsplit(api_url).path.rstrip("/").endswith("/api/v2/ocr/jobs")
+    return urlsplit(api_url).path.rstrip("/").endswith(_JOBS_PATH)
 
 
 def _validated_inference_result(response_data: Any) -> dict[str, Any]:
@@ -187,6 +193,7 @@ def _validated_inference_result(response_data: Any) -> dict[str, Any]:
 class PaddleOCRConfig:
     """Main configuration for PaddleOCR parser."""
 
+    base_url: str = ""
     api_url: str = ""
     access_token: str | None = None
     algorithm: AlgorithmType = "PaddleOCR-VL"
@@ -212,14 +219,21 @@ class PaddleOCRConfig:
                 TypeAdapter(hints[name]).validate_python(value, strict=True)
             except ValidationError as exc:
                 raise ValueError(f"PaddleOCR {name} has an invalid type") from exc
-        if not isinstance(self.api_url, str) or (self.access_token is not None and not isinstance(self.access_token, str)):
-            raise ValueError("PaddleOCR api_url and access_token must be strings")
-        if self.api_url:
-            parsed_url = urlsplit(self.api_url)
-            if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
-                raise ValueError("PaddleOCR api_url must be an HTTP or HTTPS URL")
-            if _uses_job_api(self.api_url) and not (self.access_token and self.access_token.strip()):
-                raise ValueError("PaddleOCR Job API requires an access token")
+        if not isinstance(self.base_url, str) or not isinstance(self.api_url, str) or (self.access_token is not None and not isinstance(self.access_token, str)):
+            raise ValueError("PaddleOCR endpoints and access token must be strings")
+        explicit_base = self.base_url.strip()
+        explicit_endpoint = explicit_base or self.api_url.strip()
+        self.api_url = explicit_endpoint or PADDLEOCR_DEFAULT_BASE_URL
+        parsed_url = urlsplit(self.api_url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username is not None or parsed_url.fragment:
+            raise ValueError("PaddleOCR endpoint must be an HTTP or HTTPS URL without user info or a fragment")
+        path = parsed_url.path.rstrip("/")
+        # Existing explicit synchronous endpoints keep their wire contract.
+        if not path.endswith(_JOBS_PATH) and (explicit_base or path in {"", "/api"} or parsed_url.hostname == urlsplit(PADDLEOCR_DEFAULT_BASE_URL).hostname):
+            path = f"{path.removesuffix('/api')}{_JOBS_PATH}"
+        self.api_url = urlunsplit(parsed_url._replace(path=path))
+        if explicit_endpoint and _uses_job_api(self.api_url) and not (self.access_token and self.access_token.strip()):
+            raise ValueError("PaddleOCR Job API requires an access token")
         if any(not isinstance(value, bool) for value in (self.prettify_markdown, self.show_formula_number, self.visualize)):
             raise ValueError("PaddleOCR Markdown and visualize settings must be booleans")
         self.algorithm_config = defaults | {name: value for name, value in self.algorithm_config.items() if value is not None}
@@ -305,6 +319,8 @@ class PaddleOCRParser(RAGFlowPdfParser):
         "PP-StructureV3": {f.name: _api_field_name(f.name) for f in fields(PaddleOCRStructureConfig)},
     }
     _ALGORITHM_FIELD_MAPPINGS["PaddleOCR-VL-1.5"] = _ALGORITHM_FIELD_MAPPINGS["PaddleOCR-VL"]
+    _ALGORITHM_FIELD_MAPPINGS["PaddleOCR-VL-1.6"] = _ALGORITHM_FIELD_MAPPINGS["PaddleOCR-VL"]
+    _ALGORITHM_FIELD_MAPPINGS["PP-OCRv6"] = _ALGORITHM_FIELD_MAPPINGS["PP-OCRv5"]
 
     def __init__(
         self,
@@ -312,29 +328,28 @@ class PaddleOCRParser(RAGFlowPdfParser):
         access_token: str | None = None,
         algorithm: AlgorithmType = "PaddleOCR-VL",
         *,
+        base_url: str | None = None,
         request_timeout: int = 600,
         algorithm_config: dict[str, Any] | None = None,
     ) -> None:
         """Initialize PaddleOCR parser."""
         # Remote OCR does not use DeepDOC's local OCR/layout/table models.
         config = PaddleOCRConfig.from_kwargs(
+            base_url=base_url or (os.getenv("PADDLEOCR_BASE_URL", "") if api_url is None else ""),
             api_url=api_url if api_url is not None else os.getenv("PADDLEOCR_API_URL", ""),
-            access_token=access_token if access_token is not None else os.getenv("PADDLEOCR_ACCESS_TOKEN"),
+            access_token=access_token if api_url is not None or base_url is not None or access_token is not None else os.getenv("PADDLEOCR_ACCESS_TOKEN"),
             algorithm=algorithm,
             request_timeout=request_timeout,
             algorithm_config=algorithm_config,
         )
 
         self.outlines = []
-        self.api_url = config.api_url.rstrip("/")
+        self.api_url = config.api_url
         self.access_token = config.access_token
         self.algorithm = algorithm
         self.request_timeout = request_timeout
         self.algorithm_config = config.algorithm_config
         self.logger = logging.getLogger(self.__class__.__name__)
-
-        # Force PDF file type
-        self.file_type = 0
 
         # Initialize page images for cropping
         self.page_images: list[Image.Image] = []
@@ -343,10 +358,8 @@ class PaddleOCRParser(RAGFlowPdfParser):
     # Public methods
     def check_installation(self) -> tuple[bool, str]:
         """Check if the parser is properly installed and configured."""
-        if not self.api_url:
-            return False, "[PaddleOCR] API URL not configured"
-
-        # This checks configuration only; inference is verified when parsing.
+        if _uses_job_api(self.api_url) and not (self.access_token and self.access_token.strip()):
+            return False, "[PaddleOCR] Job API requires an access token"
 
         return True, ""
 
@@ -357,7 +370,10 @@ class PaddleOCRParser(RAGFlowPdfParser):
         callback: Callable[[float, str], None] | None = None,
         *,
         parse_method: str = "raw",
+        base_url: str | None = None,
         api_url: str | None = None,
+        from_page: int = 0,
+        to_page: int = MAXIMUM_PAGE_NUMBER,
         access_token: str | None = None,
         algorithm: AlgorithmType | None = None,
         request_timeout: int | None = None,
@@ -370,10 +386,10 @@ class PaddleOCRParser(RAGFlowPdfParser):
     ) -> ParseResult:
         """Parse PDF document using PaddleOCR API."""
         self.outlines = extract_pdf_outlines(binary if binary is not None else filepath)
-        # Create configuration - pass all kwargs to capture VL config parameters
         config_dict = {
+            "base_url": base_url or "",
             "api_url": api_url if api_url is not None else self.api_url,
-            "access_token": access_token if access_token is not None else self.access_token,
+            "access_token": access_token if access_token is not None else (self.access_token if not (base_url or api_url) else None),
             "algorithm": algorithm if algorithm is not None else self.algorithm,
             "request_timeout": request_timeout if request_timeout is not None else self.request_timeout,
         }
@@ -388,21 +404,22 @@ class PaddleOCRParser(RAGFlowPdfParser):
         config_dict["algorithm_config"] = algorithm_config if algorithm_config is not None else (self.algorithm_config if config_dict["algorithm"] == self.algorithm else {})
 
         cfg = PaddleOCRConfig.from_dict(config_dict)
-
-        if not cfg.api_url:
-            raise RuntimeError("[PaddleOCR] API URL missing")
-
-        # Prepare file data and generate page images for cropping
         data_bytes = self._prepare_file_data(filepath, binary)
+        if from_page < 0 or to_page <= from_page:
+            raise ValueError("[PaddleOCR] invalid PDF page range")
+        if from_page or to_page < MAXIMUM_PAGE_NUMBER:
+            source = PdfReader(BytesIO(data_bytes))
+            end = min(to_page, len(source.pages))
+            if from_page >= end:
+                raise ValueError("[PaddleOCR] PDF page range starts after the last page")
+            if from_page or end < len(source.pages):
+                with PdfWriter() as writer, BytesIO() as selection:
+                    writer.append(source, pages=(from_page, end), import_outline=False)
+                    writer.write(selection)
+                    data_bytes = selection.getvalue()
 
-        # Generate page images for cropping functionality
-        input_source = filepath if binary is None else binary
-        try:
-            self.__images__(input_source, callback=callback)
-        except Exception as e:
-            self.logger.warning(f"[PaddleOCR] Failed to generate page images for cropping: {e}")
-
-        # Build and send request
+        self.__images__(data_bytes, callback=callback)
+        self.page_from = from_page
         result = self._send_request(data_bytes, cfg, callback)
 
         # Process response
@@ -415,6 +432,51 @@ class PaddleOCRParser(RAGFlowPdfParser):
             callback(1.0, f"[PaddleOCR] done, tables: {len(tables)}")
 
         return sections, tables
+
+    def parse_image(
+        self,
+        filepath: str | PathLike[str],
+        binary: BytesIO | bytes | None = None,
+        callback: Callable[[float, str], None] | None = None,
+        *,
+        base_url: str | None = None,
+        api_url: str | None = None,
+        access_token: str | None = None,
+        algorithm: AlgorithmType | None = None,
+        request_timeout: int | None = None,
+        prettify_markdown: bool | None = None,
+        show_formula_number: bool | None = None,
+        visualize: bool | None = None,
+        additional_params: dict[str, Any] | None = None,
+        algorithm_config: dict[str, Any] | None = None,
+    ) -> str:
+        """Parse image bytes or a file using the same OCR service as PDFs."""
+        config = PaddleOCRConfig.from_dict(
+            {
+                "base_url": base_url or "",
+                "api_url": api_url if api_url is not None else self.api_url,
+                "access_token": access_token if access_token is not None else (self.access_token if not (base_url or api_url) else None),
+                "algorithm": algorithm or self.algorithm,
+                "request_timeout": request_timeout if request_timeout is not None else self.request_timeout,
+                **({"prettify_markdown": prettify_markdown} if prettify_markdown is not None else {}),
+                **({"show_formula_number": show_formula_number} if show_formula_number is not None else {}),
+                **({"visualize": visualize} if visualize is not None else {}),
+                **({"additional_params": additional_params} if additional_params is not None else {}),
+                "algorithm_config": algorithm_config if algorithm_config is not None else (self.algorithm_config if algorithm in {None, self.algorithm} else {}),
+            }
+        )
+        data = self._prepare_file_data(filepath, binary)
+        filename = Path(filepath).name
+        content_type = mimetypes.guess_type(filename)[0]
+        if not content_type or not content_type.startswith("image/"):
+            with Image.open(BytesIO(data)) as image:
+                content_type = image.get_format_mimetype() or "application/octet-stream"
+                filename = f"image.{(image.format or 'bin').lower()}"
+        result = self._send_request(data, config, callback, filename=filename, content_type=content_type, file_type=1)
+        texts = [text for block, _ in self._transfer_to_sections(result, config.algorithm, "raw") if (text := block.strip())]
+        if callback:
+            callback(0.9, f"[PaddleOCR] image done, blocks: {len(texts)}")
+        return "\n".join(texts)
 
     def _prepare_file_data(self, filepath: str | PathLike[str], binary: BytesIO | bytes | None) -> bytes:
         """Prepare file data for API request."""
@@ -430,12 +492,9 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
         return source_path.read_bytes()
 
-    def _build_payload(self, data: bytes, file_type: int, config: PaddleOCRConfig) -> dict[str, Any]:
+    def _build_payload(self, config: PaddleOCRConfig) -> dict[str, Any]:
         """Build payload for API request."""
-        payload: dict[str, Any] = {
-            "file": base64.b64encode(data).decode("ascii"),
-            "fileType": file_type,
-        }
+        payload: dict[str, Any] = {}
 
         # Add common parameters
         for param_key, param_value in [
@@ -443,7 +502,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
             ("show_formula_number", config.show_formula_number),
             ("visualize", config.visualize),
         ]:
-            if config.algorithm == "PP-OCRv5" and param_key != "visualize":
+            if config.algorithm in _TEXT_ALGORITHMS and param_key != "visualize":
                 continue
             if param_value is not None:
                 api_param = self._COMMON_FIELD_MAPPING[param_key]
@@ -462,12 +521,21 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
         return payload
 
-    def _send_request(self, data: bytes, config: PaddleOCRConfig, callback: Callable[[float, str], None] | None) -> dict[str, Any]:
-        """Send request to PaddleOCR API and parse response."""
+    def _send_request(
+        self,
+        data: bytes,
+        config: PaddleOCRConfig,
+        callback: Callable[[float, str], None] | None,
+        *,
+        filename: str = "document.pdf",
+        content_type: str = "application/pdf",
+        file_type: int = 0,
+    ) -> dict[str, Any]:
+        """Send to a cloud job or an explicitly configured synchronous endpoint."""
         if _uses_job_api(config.api_url):
-            return self._send_job_request(data, config, callback)
-        # Build payload
-        payload = self._build_payload(data, self.file_type, config)
+            return self._send_job_request(data, config, callback, filename=filename, content_type=content_type)
+        payload = self._build_payload(config)
+        payload.update(file=base64.b64encode(data).decode("ascii"), fileType=file_type)
 
         # Prepare headers
         headers = {"Content-Type": "application/json", "Client-Platform": "ragflow"}
@@ -480,8 +548,9 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
         # Send request
         try:
-            resp = requests.post(config.api_url, json=payload, headers=headers, timeout=config.request_timeout)
-            resp.raise_for_status()
+            resp = requests.post(config.api_url, json=payload, headers=headers, timeout=config.request_timeout, allow_redirects=False)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
         except Exception as exc:
             if callback:
                 callback(-1, f"[PaddleOCR] request failed: {exc}")
@@ -506,7 +575,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
     @staticmethod
     def _job_data(response: requests.Response, phase: str) -> dict[str, Any]:
-        if response.status_code != 200:
+        if response.status_code != 200 and not (phase == "submit" and response.status_code == 202):
             try:
                 error = response.json()
             except ValueError:
@@ -518,24 +587,39 @@ class PaddleOCRParser(RAGFlowPdfParser):
             envelope = response.json()
         except ValueError as exc:
             raise RuntimeError(f"[PaddleOCR] {phase} response is not JSON") from exc
-        if not isinstance(envelope, dict) or type(envelope.get("code")) is not int or not isinstance(envelope.get("data"), dict):
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("data"), dict):
             raise RuntimeError(f"[PaddleOCR] invalid {phase} response")
-        if envelope["code"] != 0:
-            raise RuntimeError(f"[PaddleOCR] {phase} failed: API code {envelope['code']}")
+        code = envelope.get("code", 0)
+        if type(code) is not int:
+            raise RuntimeError(f"[PaddleOCR] invalid {phase} response")
+        if code != 0:
+            raise RuntimeError(f"[PaddleOCR] {phase} failed: API code {code}")
         return envelope["data"]
 
     @staticmethod
     def _merge_job_results(jsonl: str, algorithm: AlgorithmType) -> dict[str, Any]:
-        result_key = "ocrResults" if algorithm == "PP-OCRv5" else "layoutParsingResults"
+        preferred_key = "ocrResults" if algorithm in _TEXT_ALGORITHMS else "layoutParsingResults"
         pages: list[dict[str, Any]] = []
         records = 0
+        result_key = preferred_key
         for line in jsonl.splitlines():
             if not line.strip():
                 continue
             try:
-                result = _validated_inference_result(json.loads(line))
+                record = json.loads(line)
             except ValueError as exc:
                 raise RuntimeError("[PaddleOCR] result is not valid JSONL") from exc
+            if not isinstance(record, dict) or not isinstance(record.get("result"), dict):
+                raise RuntimeError("[PaddleOCR] invalid job result JSONL")
+            for name in ("errorCode", "code"):
+                code = record.get(name, 0)
+                if type(code) is not int or code != 0:
+                    raise RuntimeError("[PaddleOCR] job result contains a provider error")
+            if record.get("error") is not None:
+                raise RuntimeError("[PaddleOCR] job result contains a provider error")
+            result = record["result"]
+            if not records and preferred_key == "layoutParsingResults" and not result.get(preferred_key) and result.get("ocrResults"):
+                result_key = "ocrResults"
             batch = result.get(result_key)
             if not isinstance(batch, list):
                 raise RuntimeError(f"[PaddleOCR] job result missing {result_key} array")
@@ -545,7 +629,9 @@ class PaddleOCRParser(RAGFlowPdfParser):
             raise RuntimeError("[PaddleOCR] empty job result JSONL")
         return {result_key: pages}
 
-    def _send_job_request(self, data: bytes, config: PaddleOCRConfig, callback: Callable[[float, str], None] | None) -> dict[str, Any]:
+    def _send_job_request(self, data: bytes, config: PaddleOCRConfig, callback: Callable[[float, str], None] | None, *, filename: str, content_type: str) -> dict[str, Any]:
+        if not config.access_token:
+            raise ValueError("[PaddleOCR] Job API requires an access token")
         deadline = time.monotonic() + config.request_timeout
 
         def remaining() -> float:
@@ -554,9 +640,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
                 raise RuntimeError(f"[PaddleOCR] job timed out after {config.request_timeout}s")
             return seconds
 
-        payload = self._build_payload(b"", self.file_type, config)
-        payload.pop("file")
-        payload.pop("fileType")
+        payload = self._build_payload(config)
         headers = {"Authorization": f"Bearer {config.access_token}", "Client-Platform": "ragflow"}
         if callback:
             callback(0.1, "[PaddleOCR] submitting job")
@@ -565,13 +649,14 @@ class PaddleOCRParser(RAGFlowPdfParser):
                 config.api_url,
                 headers=headers,
                 data={"model": config.algorithm, "optionalPayload": json.dumps(payload)},
-                files={"file": ("document.pdf", data, "application/pdf")},
+                files={"file": (filename, data, content_type)},
                 timeout=remaining(),
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise RuntimeError(f"[PaddleOCR] job submission request failed: {type(exc).__name__}") from None
         job_id = self._job_data(response, "submit").get("jobId")
-        if not isinstance(job_id, str) or not job_id:
+        if not isinstance(job_id, str) or not job_id or job_id in {".", ".."}:
             raise RuntimeError("[PaddleOCR] submit response missing jobId")
         parsed_url = urlsplit(config.api_url)
         poll_url = urlunsplit(parsed_url._replace(path=parsed_url.path.rstrip("/") + "/" + quote(job_id, safe="")))
@@ -580,40 +665,70 @@ class PaddleOCRParser(RAGFlowPdfParser):
         interval = 3.0
         while True:
             try:
-                response = requests.get(poll_url, headers=headers, timeout=remaining())
+                response = requests.get(poll_url, headers=headers, timeout=remaining(), allow_redirects=False)
             except requests.RequestException as exc:
                 raise RuntimeError(f"[PaddleOCR] job status request failed: {type(exc).__name__}") from None
             status = self._job_data(response, "poll")
             state = status.get("state")
             if state == "done":
                 break
-            if state == "failed":
-                raise RuntimeError("[PaddleOCR] inference job failed")
-            if not isinstance(state, str) or state not in {"pending", "running"}:
+            if not isinstance(state, str):
+                raise RuntimeError("[PaddleOCR] invalid job state")
+            if state in {"failed", "expired", "canceled", "cancelled"}:
+                raise RuntimeError(f"[PaddleOCR] inference job {state}")
+            if state not in {"pending", "running"}:
                 raise RuntimeError("[PaddleOCR] invalid job state")
             time.sleep(min(interval, remaining()))
+            if callback:
+                callback(0.2, "[PaddleOCR] waiting for job")
             interval = min(interval * 1.5, 15.0)
         result_urls = status.get("resultUrl")
         result_url = status.get("resultJsonUrl") or (result_urls.get("jsonUrl") if isinstance(result_urls, dict) else None)
-        if not isinstance(result_url, str) or urlsplit(result_url).scheme not in {"http", "https"} or not urlsplit(result_url).hostname:
+        if not isinstance(result_url, str) or not result_url:
             raise RuntimeError("[PaddleOCR] done job missing valid result URL")
         if callback:
             callback(0.7, "[PaddleOCR] downloading job result")
-        try:
-            # Result links may point to object storage; never forward the API token.
-            response = requests.get(result_url, timeout=remaining())
-            if response.status_code != 200:
-                raise RuntimeError(f"[PaddleOCR] result download failed: HTTP {response.status_code}")
-        except requests.RequestException as exc:
-            raise RuntimeError(f"[PaddleOCR] result download request failed: {type(exc).__name__}") from None
-        return self._merge_job_results(response.text, config.algorithm)
+        content = self._download_job_result(config.api_url, result_url, remaining)
+        if callback:
+            callback(0.8, "[PaddleOCR] result received")
+        return self._merge_job_results(content, config.algorithm)
+
+    @staticmethod
+    def _download_job_result(endpoint: str, result_url: str, remaining: Callable[[], float]) -> str:
+        base = urlsplit(endpoint)
+        current_url = result_url
+        with requests.Session() as session:
+            # Avoid forwarding ambient proxy, netrc and cookie credentials to storage.
+            session.trust_env = False
+            for hop in range(4):
+                try:
+                    target = urlsplit(current_url)
+                    if target.scheme not in {"http", "https"} or not target.hostname or target.username is not None or target.fragment or len(current_url) > 8192:
+                        raise ValueError("invalid URL")
+                    trusted = (target.scheme, target.netloc.lower()) == (base.scheme, base.netloc.lower())
+                    pin = nullcontext() if trusted else pin_dns(*assert_url_is_safe(current_url, allowed_schemes={"https"}))
+                except ValueError:
+                    raise RuntimeError("[PaddleOCR] unsafe result URL") from None
+                try:
+                    session.cookies.clear()
+                    with pin, session.get(current_url, timeout=remaining(), allow_redirects=False) as response:
+                        if response.is_redirect and hop < 3:
+                            current_url = urljoin(current_url, response.headers["Location"])
+                            continue
+                        if response.status_code != 200:
+                            raise RuntimeError(f"[PaddleOCR] result download failed: HTTP {response.status_code}")
+                        return response.text
+                except requests.RequestException as exc:
+                    raise RuntimeError(f"[PaddleOCR] result download request failed: {type(exc).__name__}") from None
+        raise RuntimeError("[PaddleOCR] result redirect limit exceeded")
 
     def _transfer_to_sections(self, result: dict[str, Any], algorithm: AlgorithmType, parse_method: str) -> list[SectionTuple]:
         """Convert API response to section tuples."""
         sections: list[SectionTuple] = []
 
         _algorithm_defaults(algorithm)
-        result_key = "ocrResults" if algorithm == "PP-OCRv5" else "layoutParsingResults"
+        use_ocr = algorithm in _TEXT_ALGORITHMS or (not result.get("layoutParsingResults") and isinstance(result.get("ocrResults"), list))
+        result_key = "ocrResults" if use_ocr else "layoutParsingResults"
         page_results = result.get(result_key)
         if not isinstance(page_results, list):
             raise ValueError(f"[PaddleOCR] {algorithm} response missing {result_key} array")
@@ -622,7 +737,7 @@ class PaddleOCRParser(RAGFlowPdfParser):
             if not isinstance(page_result, dict) or not isinstance(page_result.get("prunedResult"), dict):
                 raise ValueError(f"[PaddleOCR] invalid {result_key} page result")
             pruned_result = page_result["prunedResult"]
-            if algorithm == "PP-OCRv5":
+            if result_key == "ocrResults":
                 blocks = self._ocr_blocks(pruned_result)
             else:
                 blocks = pruned_result.get("parsing_res_list")
@@ -632,12 +747,9 @@ class PaddleOCRParser(RAGFlowPdfParser):
             for block in blocks:
                 if not isinstance(block, dict) or not isinstance(block.get("block_content"), str):
                     raise ValueError("[PaddleOCR] invalid text block")
-                block_content = block.get("block_content", "").strip()
+                block_content = _remove_images_from_markdown(block["block_content"]).strip()
                 if not block_content:
                     continue
-
-                # Remove images
-                block_content = _remove_images_from_markdown(block_content)
 
                 label = block.get("block_label", "")
                 block_bbox = block.get("block_bbox", [0, 0, 0, 0])

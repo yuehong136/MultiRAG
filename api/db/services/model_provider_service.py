@@ -8,7 +8,18 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
-from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS, ConnectionCandidate, DiscoveredModel, DiscoveryInput, InstanceInput, InstancePatch, ModelRegistration, parse_model_id
+from api.db.model_contract import (
+    DEFAULT_MODEL_FIELDS,
+    MODEL_TYPE_BITS,
+    ConnectionCandidate,
+    DiscoveredModel,
+    DiscoveryInput,
+    InstanceInput,
+    InstanceModelTypesInput,
+    InstancePatch,
+    ModelRegistration,
+    parse_model_id,
+)
 from api.db.provider_catalog import provider_order, provider_transport, public_factories, regional_provider
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
@@ -207,6 +218,39 @@ async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instan
     return model_projection(model, instance, provider)
 
 
+async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstanceModelTypesInput) -> None:
+    """Replace the effective capabilities of each named model in one transaction."""
+    await lock_owner(db, tenant_id)
+    provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    rows = await db.scalars(select(TenantModel).where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id, TenantModel.model_name.in_(request.model_name)))
+    registered = {model.model_name: model for model in rows}
+    missing = set(request.model_name) - registered.keys()
+    declarations = {}
+    if missing:
+        region = provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2]
+        declarations = {model.model_name: model for model in catalog(provider.provider_name, region) if model.model_name in missing}
+        if missing - declarations.keys():
+            raise LookupError("Model not found")
+
+    mask = sum(MODEL_TYPE_BITS[capability] for capability in request.model_type)
+    for name in request.model_name:
+        if name in registered:
+            registered[name].model_type = mask
+        else:
+            declaration = declarations[name]
+            db.add(
+                TenantModel(
+                    provider_id=provider.id,
+                    instance_id=instance.id,
+                    model_name=name,
+                    model_type=mask,
+                    status="active",
+                    extra={"max_tokens": declaration.max_tokens, "is_tools": declaration.is_tools},
+                )
+            )
+    await db.flush()
+
+
 def validate_key(provider_name: str, api_key: str) -> None:
     # Local servers and parser adapters may carry empty credentials. All other
     # structured provider envelopes are retained verbatim, without key echo.
@@ -380,14 +424,20 @@ async def delete_instances(db: AsyncSession, tenant_id: str, provider_name: str,
         await db.delete(instance)
 
 
-async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str) -> None:
+async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
     field = DEFAULT_MODEL_FIELDS[model_type]
-    if model_id:
-        query = model_records().where(TenantModelProvider.tenant_id == tenant_id, TenantModel.id == model_id)
+    if model_id or model_name:
+        query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
+        if model_id:
+            query = query.where(TenantModel.id == model_id)
+        for value, column in ((model_provider, TenantModelProvider.provider_name), (model_instance, TenantModelInstance.instance_name), (model_name, TenantModel.model_name)):
+            if value:
+                query = query.where(column == value)
         row = (await db.execute(query)).one_or_none()
         if row is None:
             raise LookupError("Model not found")
+        model_id = row[0].id
         try:
             model_config(*row, capability=model_type)
         except LookupError as exc:

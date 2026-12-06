@@ -83,7 +83,7 @@ func TestAfterf9ChatHTTP(t *testing.T) {
 			if err != nil || output != "answer[DONE]" || reason != "thought" {
 				t.Fatal(output, reason, err)
 			}
-			names, err := d.ListModels(api)
+			names, err := discoveredModelNames(d.ListModels(api))
 			if err != nil || !reflect.DeepEqual(names, []string{"served"}) {
 				t.Fatal(names, err)
 			}
