@@ -1023,3 +1023,13 @@ async def test_async_chat_renders_knowledge(async_db: AsyncSession, dialog_pipel
     with pytest.raises(_GenerationReached):
         async for _ in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=False, **knowledge_prompt_case):
             pass
+
+
+@pytest.mark.parametrize("overrides", [{}, {"citation_guidelines": "Custom guidance"}])
+def test_citation_prompt_requires_actual_source_ids(overrides: dict[str, str]) -> None:
+    from core.prompts.generator import citation_prompt
+
+    prompt = citation_prompt(overrides)
+    assert "actual chunk IDs from the provided knowledge blocks" in prompt
+    if overrides:
+        assert prompt.startswith("Custom guidance")

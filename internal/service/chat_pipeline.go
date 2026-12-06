@@ -2,21 +2,26 @@ package service
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"maps"
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/service/nlp"
-	"regexp"
-	"sort"
-	"strings"
-	"time"
+	"multirag/internal/tokenizer"
 )
 
 type ChatPipelineService struct {
@@ -27,80 +32,175 @@ type ChatPipelineService struct {
 // AsyncChat runs generation in the caller's request context. A synchronous
 // sender provides backpressure and propagates disconnects before session writes.
 func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (AnswerFrame, error) {
-	if len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
+	if dialog == nil || len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
 		return AnswerFrame{}, ErrRetrievalArgument
 	}
 	timer := common.NewTimer()
 	timer.Start()
-	tracer := LangfuseClientFromTenant(ctx, dialog.TenantID, userID, dialog.ID, dialog.LLMID)
+	tracer := LangfuseClientFromTenant(ctx, dialog.TenantID)
 	if tracer != nil {
 		id := uuid.NewString()
 		started := time.Now().UTC()
 		_ = tracer.PostTrace(ctx, LangfuseTrace{ID: id, Name: "chat", UserID: userID, SessionID: dialog.ID, Timestamp: started.Format(time.RFC3339Nano)})
 		defer func() {
-			_ = tracer.PostGeneration(ctx, LangfuseGeneration{ID: uuid.NewString(), TraceID: id, Name: "chat", Model: dialog.LLMID, StartTime: started.Format(time.RFC3339Nano), EndTime: time.Now().UTC().Format(time.RFC3339Nano)})
+			_ = tracer.PostGeneration(ctx, LangfuseGeneration{ID: uuid.NewString(), TraceID: id, Name: "chat", Model: dialog.LLMID, StartTime: started.Format(time.RFC3339Nano), EndTime: time.Now().UTC().Format(time.RFC3339Nano), Metadata: map[string]interface{}{"timing": timer.Report()}})
 			stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_ = tracer.Shutdown(stop)
 		}()
 	}
 	timer.Enter(common.PhaseRetrieval)
-	knowledge, err := s.completionKnowledge(ctx, userID, dialog, messages, config)
+	knowledge, err := s.completionKnowledge(ctx, userID, dialog, messages, config, sender)
 	if err != nil {
 		return AnswerFrame{}, err
 	}
 	timer.Exit(common.PhaseRetrieval)
 	if knowledge.sql != nil {
-		return *knowledge.sql, nil
+		return s.attachSpeech(ctx, dialog, *knowledge.sql)
 	}
+	timer.Enter(common.PhaseGenerateAnswer)
+	defer timer.Exit(common.PhaseGenerateAnswer)
 	var answer, reasoning string
 	if knowledge.emptyAnswer != nil {
 		answer = *knowledge.emptyAnswer
-	} else if sender != nil {
-		model, err := s.completionModel(ctx, dialog)
-		if err != nil {
-			return AnswerFrame{}, err
-		}
-		if ts, ok := config["toolcall_session"].(models.ToolCallSession); ok && config["tools"] != nil {
-			model.BindTools(ts, config["tools"])
-		}
-		answer, reasoning, err = streamVisibleAnswer(ctx, model, knowledge.history, s.buildGenConf(dialog, config), knowledge.chunks, knowledge.citations, func(f AnswerFrame) error {
-			return sender(withoutNoAnswerCitations(f, knowledge.noAnswer))
-		})
-		if err != nil {
-			return AnswerFrame{}, err
-		}
 	} else {
-		model, err := s.completionModel(ctx, dialog)
-		if err != nil {
-			return AnswerFrame{}, err
+		model := knowledge.model
+		if model == nil {
+			model, err = s.completionModel(ctx, dialog)
+			if err != nil {
+				return AnswerFrame{}, err
+			}
 		}
 		if ts, ok := config["toolcall_session"].(models.ToolCallSession); ok && config["tools"] != nil {
 			model.BindTools(ts, config["tools"])
 		}
-		response, err := model.ChatWithMessages(knowledge.history, s.buildGenConf(dialog, config))
+
+		settings := s.buildGenConf(dialog, config)
+		history, err := fitChatHistory(knowledge.history, model, settings)
 		if err != nil {
 			return AnswerFrame{}, err
 		}
-		if response == nil || response.Answer == nil {
-			return AnswerFrame{}, ErrNoVisibleAnswer
-		}
-		var parser ThinkStreamState
-		answer, reasoning = parser.Feed(*response.Answer)
-		parser.Finish()
-		if response.ReasoningContent != nil {
-			reasoning = *response.ReasoningContent + reasoning
-		}
-		if strings.TrimSpace(answer) == "" {
-			return AnswerFrame{}, ErrNoVisibleAnswer
+		if sender != nil {
+			answer, reasoning, err = streamVisibleAnswer(ctx, model, history, settings, knowledge.chunks, knowledge.citations, func(f AnswerFrame) error {
+				f.ReasoningContent = knowledge.researchProgress + f.ReasoningContent
+				return sender(withoutNoAnswerCitations(f, knowledge.noAnswer))
+			})
+			if err != nil {
+				return AnswerFrame{}, err
+			}
+		} else {
+			response, err := model.ChatWithMessages(history, settings)
+			if err != nil {
+				return AnswerFrame{}, err
+			}
+			if response == nil || response.Answer == nil {
+				return AnswerFrame{}, ErrNoVisibleAnswer
+			}
+			var parser ThinkStreamState
+			answer, reasoning = parser.Feed(*response.Answer)
+			parser.Finish()
+			if response.ReasoningContent != nil {
+				reasoning = *response.ReasoningContent + reasoning
+			}
+			if strings.TrimSpace(answer) == "" {
+				return AnswerFrame{}, ErrNoVisibleAnswer
+			}
 		}
 	}
 	answer, refs, err := s.finalizeCompletion(ctx, userID, knowledge, answer)
 	if err != nil {
 		return AnswerFrame{}, err
 	}
-	return AnswerFrame{Answer: answer, ReasoningContent: reasoning, Reference: refs}, nil
+	return s.attachSpeech(ctx, dialog, AnswerFrame{Answer: answer, ReasoningContent: knowledge.researchProgress + reasoning, Reference: refs})
 }
+
+// attachSpeech uses the configured dialog owner's TTS binding. A missing optional
+// voice keeps the answer usable; request cancellation still propagates.
+func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.Chat, frame AnswerFrame) (AnswerFrame, error) {
+	enabled, _ := dialog.PromptConfig["tts"].(bool)
+	if !enabled || frame.Answer == "" {
+		return frame, ctx.Err()
+	}
+	driver, name, api, err := s.modelProviderService.getModelConfigWithContext(ctx, dialog.TenantID, "", entity.ModelTypeTTS)
+	if err != nil {
+		return frame, ctx.Err()
+	}
+	speech, ok := driver.(models.TTSDriver)
+	if !ok {
+		return frame, ctx.Err()
+	}
+	text := strings.Join(strings.FieldsFunc(frame.Answer, func(r rune) bool { return r < 32 || r == 127 || r >= 0x1f300 && r <= 0x1faff }), " ")
+	chars := []rune(text)
+	if len(chars) > 500 {
+		text = string(chars[:500])
+	}
+	local := models.APIConfig{}
+	if api != nil {
+		local = *api
+	}
+	local.Context = ctx
+	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"})
+	if err != nil {
+		common.Warn("Optional speech synthesis failed", zap.Error(err))
+	} else if out != nil {
+		frame.Audio = out.Audio
+	}
+	return frame, ctx.Err()
+}
+
+// fitChatHistory preserves the configured system message and latest user turn,
+// including its image parts. Drop older complete turns when the bound model
+// declares a context window, and reserve room for the generated answer.
+func fitChatHistory(history []models.Message, model *models.ChatModel, settings map[string]interface{}) ([]models.Message, error) {
+	limit := model.ModelConfig.MaxTokens
+	if limit == nil || *limit <= 0 {
+		return history, nil
+	}
+	budget := *limit - *limit/20
+	tokenCount := func(message models.Message) int {
+		// The text extractor skips base64 image bytes and retains all text parts.
+		return 4 + tokenizer.NumTokensFromString(completionQuestion(message.Content))
+	}
+	start := 0
+	used := 0
+	if history[0].Role == "system" {
+		used = tokenCount(history[0])
+		start++
+	}
+	keep := len(history)
+	for i := len(history) - 1; i >= start; i-- {
+		n := tokenCount(history[i])
+		if used+n > budget {
+			break
+		}
+		used += n
+		keep = i
+	}
+	if keep == len(history) {
+		return nil, fmt.Errorf("%w: prompt exceeds the model context window", ErrRetrievalArgument)
+	}
+	for keep > start && keep < len(history)-1 && history[keep].Role != "user" {
+		used -= tokenCount(history[keep])
+		keep++
+	}
+	remaining := *limit - used
+	// Preserve typed/JSON-number inputs and let the model validate malformed settings.
+	if raw, ok := settings["max_tokens"]; ok {
+		data, err := json.Marshal(raw)
+		var requested int
+		if err == nil && json.Unmarshal(data, &requested) == nil && requested > remaining {
+			settings["max_tokens"] = remaining
+		}
+	} else {
+		settings["max_tokens"] = remaining
+	}
+	if keep == start {
+		return history, nil
+	}
+	out := append([]models.Message{}, history[:start]...)
+	return append(out, history[keep:]...), nil
+}
+
 func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entity.Chat) (*models.ChatModel, error) {
 	var model *models.ChatModel
 	var err error
@@ -133,7 +233,7 @@ func (s *ChatPipelineService) buildSystemPrompt(dialog *entity.Chat) string {
 }
 
 // processMessages processes messages and handles attachments
-func (s *ChatPipelineService) processMessages(messages []map[string]interface{}, dialog *entity.Chat) []map[string]interface{} {
+func (s *ChatPipelineService) processMessages(messages []map[string]interface{}) []map[string]interface{} {
 	// Process each message
 	processed := make([]map[string]interface{}, len(messages))
 	for i, msg := range messages {
@@ -157,7 +257,6 @@ var legacyCitationMarkers = regexp.MustCompile(`##\d+\$\$`)
 
 func (s *ChatPipelineService) cleanContent(content string) string {
 	// Remove ##N$$ markers
-	// This is a simplified version - full implementation would use regex
 	return legacyCitationMarkers.ReplaceAllString(content, "")
 }
 
@@ -215,16 +314,18 @@ func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[strin
 }
 
 type completionKnowledge struct {
-	sql         *AnswerFrame
-	history     []models.Message
-	chunks      []SourcedChunk
-	retrieval   *RetrievalTestResponse
-	citations   bool
-	emptyAnswer *string
-	noAnswer    string
+	model            *models.ChatModel
+	researchProgress string
+	sql              *AnswerFrame
+	history          []models.Message
+	chunks           []SourcedChunk
+	retrieval        *RetrievalTestResponse
+	citations        bool
+	emptyAnswer      *string
+	noAnswer         string
 }
 
-func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}) (*completionKnowledge, error) {
+func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (*completionKnowledge, error) {
 	if files := messages[len(messages)-1]["files"]; files != nil {
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
@@ -255,9 +356,40 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 	}
 	template := s.buildSystemPrompt(dialog)
+	retrieveKnowledge := len(dialog.KBIDs) > 0 || s.shouldUseWebSearch(dialog, config["internet"])
+	if parameters, present := dialog.PromptConfig["parameters"]; present {
+		retrieveKnowledge = len(dialog.KBIDs) > 0 && strings.Contains(template, "{knowledge}")
+		entries, ok := parameters.([]interface{})
+		if !ok && parameters != nil {
+			return nil, ErrRetrievalArgument
+		}
+		for _, entry := range entries {
+			param, ok := entry.(map[string]interface{})
+			if !ok {
+				return nil, ErrRetrievalArgument
+			}
+			key, _ := param["key"].(string)
+			if key == "" {
+				return nil, ErrRetrievalArgument
+			}
+			if key == "knowledge" {
+				retrieveKnowledge = true
+				continue
+			}
+			value, exists := config[key]
+			if !exists {
+				optional, _ := param["optional"].(bool)
+				if !optional {
+					return nil, fmt.Errorf("%w: missing prompt parameter %s", ErrRetrievalArgument, key)
+				}
+				value = " "
+			}
+			template = strings.ReplaceAll(template, "{"+key+"}", fmt.Sprint(value))
+		}
+	}
 	supplied, _ := config["knowledge"].(string)
 	system := strings.ReplaceAll(template, "{knowledge}", supplied)
-	history, err := s.modelMessages(s.processMessages(messages, dialog), system)
+	history, err := s.modelMessages(s.processMessages(messages), system)
 	if err != nil {
 		return nil, err
 	}
@@ -313,14 +445,23 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	fieldMap := make(map[string]interface{})
 	for _, id := range kbIDs {
 		kb, err := s.chunks.kbDAO.GetReadableByID(ctx, id, actor)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrDatasetAccessDenied
+		}
 		if err != nil {
 			return nil, err
+		}
+		if _, err := searchbotTenant(ctx, kb.TenantID); err != nil {
+			return nil, ErrDatasetAccessDenied
 		}
 		kbs = append(kbs, kb)
 		fields, _ := kb.ParserConfig["field_map"].(map[string]interface{})
 		for key, value := range fields {
 			fieldMap[key] = value
 		}
+	}
+	if !retrieveKnowledge {
+		return knowledge, nil
 	}
 	if condition, ok := config["metadata_condition"].(map[string]interface{}); ok && len(condition) > 0 {
 		metadata, err := NewMetadataService().GetFlattedMetaByKBsContext(ctx, kbIDs)
@@ -362,6 +503,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			answer, _ := row["answer"].(string)
 			refs, _ := row["reference"].(map[string]interface{})
 			if !citations {
+				answer = legacyCitationMarkers.ReplaceAllString(answer, "")
 				refs = answerReference(nil)
 			}
 			knowledge.sql = &AnswerFrame{Answer: answer, Reference: refs}
@@ -406,6 +548,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	web := s.shouldUseWebSearch(dialog, config["internet"])
 	var result *RetrievalTestResponse
+	var embedding *models.EmbeddingModel
+	var recordEmbedding sync.Once
 	retrieve := func(ctx context.Context, query string) (*nlp.RetrievalResult, error) {
 		if len(kbIDs) == 0 {
 			return &nlp.RetrievalResult{}, nil
@@ -419,6 +563,9 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		if res == nil {
 			return nil, fmt.Errorf("chat retrieval returned no result")
 		}
+		if res.embedding != nil {
+			recordEmbedding.Do(func() { embedding = res.embedding })
+		}
 		return &nlp.RetrievalResult{Chunks: res.Chunks, DocAggs: res.DocAggs, Total: res.Total}, nil
 	}
 	if reasoning, _ := dialog.PromptConfig["reasoning"].(bool); reasoning {
@@ -428,10 +575,32 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 		dr := NewDeepResearcher(model, dialog.PromptConfig, retrieve, web)
 		info := map[string]interface{}{"chunks": []map[string]interface{}{}, "total": int64(0), "doc_aggs": []interface{}{}}
-		if err := dr.Research(ctx, info, req.Question, req.Question, nil); err != nil {
+		researchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var progress func(string)
+		var sendErr error
+		if sender != nil {
+			var mu sync.Mutex
+			progress = func(message string) {
+				mu.Lock()
+				defer mu.Unlock()
+				if sendErr != nil {
+					return
+				}
+				knowledge.researchProgress += message + "\n"
+				if sendErr = sender(AnswerFrame{ReasoningContent: knowledge.researchProgress}); sendErr != nil {
+					cancel()
+				}
+			}
+		}
+		err = dr.Research(researchCtx, info, req.Question, req.Question, progress)
+		if sendErr != nil {
+			return nil, sendErr
+		}
+		if err != nil {
 			return nil, err
 		}
-		result = &RetrievalTestResponse{Chunks: chunksFromKBInfos(info)}
+		result = &RetrievalTestResponse{Chunks: chunksFromKBInfos(info), embedding: embedding}
 	} else {
 		result = &RetrievalTestResponse{}
 		if len(kbIDs) > 0 {
@@ -464,11 +633,31 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			result.Chunks = append(result.Chunks, chunksFromKBInfos(info)...)
 		}
 	}
+	include, fields, err := completionReferenceMetadata(dialog.PromptConfig, config)
+	if err != nil {
+		return nil, err
+	}
+	if include {
+		result.Chunks, err = NewMetadataService().EnrichChunksWithDocMetadata(ctx, result.Chunks, actor, fields)
+		if err != nil {
+			return nil, err
+		}
+	}
 	chunks, err := NewSourcedChunks(result.Chunks)
 	if err != nil {
 		return nil, err
 	}
-	budget, err := answerKnowledgeBudget(DefaultAskTokenBudget, history)
+	window := DefaultAskTokenBudget
+	if len(chunks) > 0 {
+		knowledge.model, err = s.completionModel(ctx, dialog)
+		if err != nil {
+			return nil, err
+		}
+		if limit := knowledge.model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
+			window = *limit
+		}
+	}
+	budget, err := answerKnowledgeBudget(window, history)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +690,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	if knowledge.citations && len(selected) > 0 {
 		system += "\nUse [ID:chunk_id] with actual chunk IDs from the provided knowledge blocks."
 	}
-	knowledge.history, err = s.modelMessages(s.processMessages(messages, dialog), system)
+	knowledge.history, err = s.modelMessages(s.processMessages(messages), system)
 	return knowledge, err
 }
 
@@ -511,6 +700,11 @@ func (s *ChatPipelineService) finalizeCompletion(ctx context.Context, actor stri
 		return answer, answerReference(nil), ctx.Err()
 	}
 	citations := knowledge.citations && !isNoAnswer(answer, knowledge.noAnswer)
+	if citations && knowledge.retrieval.embedding == nil {
+		// Web-only results have no dataset embedding binding. Retain explicit source IDs.
+		clean, referenced := cleanAnswerCitations(answer, knowledge.chunks, true)
+		return clean, answerReference(referenced), ctx.Err()
+	}
 	return s.chunks.finalizeCitations(ctx, actor, answer, knowledge.chunks, knowledge.retrieval, citations)
 }
 
@@ -729,7 +923,7 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	if fieldMap == nil || len(fieldMap) == 0 {
+	if len(fieldMap) == 0 {
 		// No structured schema → SQL retrieval doesn't apply.
 		return nil, nil
 	}
@@ -739,12 +933,12 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	// Entry log. Mirrors `logging.debug(f"use_sql: Question: {question}")`
-	// at dialog_service.py:934.
-
 	// Build the table name. Infinity: multirag_{tenant}_{kb_id} (one per
 	// KB). ES: multirag_{tenant} (kb_id in WHERE).
 	tableName := chatTableName(kbs[0].TenantID, kbs, string(s.chunks.engineType))
+	if tableName == "" {
+		return nil, ErrRetrievalArgument
+	}
 
 	// Build engine-specific prompts. Mirrors the three-way dispatch
 	// at dialog_service.py:1031-1105.
@@ -758,14 +952,13 @@ func (s *ChatPipelineService) useSQL(
 	var sqlText string
 	if overrideSQL != "" {
 		sqlText = normalizeSQL(overrideSQL)
-		common.Debug("SQL retrieval: using row-count override",
-			zap.String("sql", sqlText))
+		common.Debug("SQL retrieval: using row-count override")
 	} else {
 		var sqlErr error
 		sqlText, sqlErr = generateSQL(ctx, chatModel, sysPrompt, userPrompt)
 		if sqlErr != nil {
 			common.Warn("SQL retrieval: LLM generation failed", zap.Error(sqlErr))
-			return nil, nil
+			return nil, sqlErr
 		}
 	}
 
@@ -785,7 +978,7 @@ func (s *ChatPipelineService) useSQL(
 	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDStrings(kbs), "json")
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
-			zap.String("sql", sqlText), zap.Error(execErr))
+			zap.Error(execErr))
 		repaired, repairErr := repairSQLForExecutionError(
 			ctx, chatModel, sysPrompt, tableName, question, execErr.Error(), engineName, fieldMap,
 		)
@@ -795,7 +988,10 @@ func (s *ChatPipelineService) useSQL(
 		// Re-apply the kb filter after the LLM-driven repair.
 		if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
 			repaired = filtered
+		} else {
+			return nil, ErrRetrievalArgument
 		}
+		sqlText = repaired
 		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
 		if execErr != nil {
 			return nil, fmt.Errorf("execute repaired retrieval query: %w", execErr)
@@ -815,8 +1011,7 @@ func (s *ChatPipelineService) useSQL(
 	// best-effort answer (matches Python's `returning best-effort
 	// answer` log at line 1221).
 	if !isAggregateSQL(sqlText) && !hasSourceColumns(rows) {
-		common.Debug("SQL retrieval: result missing source columns; attempting repair",
-			zap.String("sql", sqlText))
+		common.Debug("SQL retrieval: result missing source columns; attempting repair")
 		expectedCol := expectedDocNameColumn(engineName)
 		repaired, repairErr := repairSQLForMissingColumns(
 			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, fieldMap,
@@ -868,9 +1063,9 @@ func chatTableName(tenantID string, kbs []*entity.Knowledgebase, engineName stri
 
 	if engineName == "infinity" && len(kbs) == 1 {
 		if !isValidUUID(kbs[0].ID) {
-			common.Warn("chatTableName: invalid kb_id; falling back to base index",
+			common.Warn("chatTableName: invalid Infinity dataset ID",
 				zap.String("kb_id", kbs[0].ID))
-			return "multirag_" + tenantID
+			return ""
 		}
 		return fmt.Sprintf("multirag_%s_%s", tenantID, kbs[0].ID)
 	}
@@ -1704,8 +1899,7 @@ func (s *ChatPipelineService) buildSQLReference(
 	}
 
 	// Non-aggregate, no source columns: best-effort empty refs.
-	common.Debug("SQL retrieval: non-aggregate SQL missing source columns; returning best-effort answer",
-		zap.String("sql", originalSQL))
+	common.Debug("SQL retrieval: non-aggregate SQL missing source columns; returning best-effort answer")
 	return answer, ref
 }
 

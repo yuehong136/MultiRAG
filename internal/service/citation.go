@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -12,6 +13,34 @@ import (
 )
 
 var answerCitationRE = regexp.MustCompile(`\[ID:([^\]\r\n]+)\]`)
+
+var alternateCitationRE = regexp.MustCompile(`(?:\(\s*ID\s*[:： ]*\s*([0-9٠-٩۰-۹]+)\s*\)|【\s*ID\s*[:： ]*\s*([0-9٠-٩۰-۹]+)\s*】|\[\s*ID\s*[:： ]*\s*([0-9٠-٩۰-۹]+)\s*\])`)
+
+// Numeric presentation variants still have to identify a source in the prompt.
+// Only the explicit legacy ##N$$ format denotes a position in the source list.
+func normalizeChatCitations(answer string, chunks []SourcedChunk) string {
+	answer = alternateCitationRE.ReplaceAllStringFunc(answer, func(match string) string {
+		groups := alternateCitationRE.FindStringSubmatch(match)
+		digits := strings.Join(groups[1:], "")
+		id := strings.Map(func(r rune) rune {
+			switch {
+			case r >= '٠' && r <= '٩':
+				return '0' + r - '٠'
+			case r >= '۰' && r <= '۹':
+				return '0' + r - '۰'
+			}
+			return r
+		}, digits)
+		return "[ID:" + id + "]"
+	})
+	return legacyCitationMarkers.ReplaceAllStringFunc(answer, func(match string) string {
+		n, err := strconv.Atoi(match[2 : len(match)-2])
+		if err != nil || n < 0 || n >= len(chunks) {
+			return ""
+		}
+		return "[ID:" + chunks[n].ID + "]"
+	})
+}
 
 type citationSpan struct{ start, end int }
 
@@ -55,6 +84,7 @@ func citationSpans(answer string) []citationSpan {
 // cleanAnswerCitations retains only IDs actually present in the prompt. Pending
 // prefixes are held back from cumulative stream snapshots until complete.
 func cleanAnswerCitations(answer string, chunks []SourcedChunk, enabled bool) (string, []SourcedChunk) {
+	answer = normalizeChatCitations(answer, chunks)
 	allowed := map[string]bool{}
 	used := map[string]bool{}
 	for _, chunk := range chunks {

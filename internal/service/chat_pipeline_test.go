@@ -2,12 +2,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"multirag/internal/engine"
-	"multirag/internal/entity"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"multirag/internal/engine"
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/server"
 )
 
 func TestNormalizeSQL_StripsThinkBlocks(t *testing.T) {
@@ -844,7 +850,45 @@ func TestBuildSQLReference_ISOTimestampStripped(t *testing.T) {
 	}
 }
 
-// --- BuildChatConfig unit tests (moved from openai_chat_test.go) ---
-
-// TestBuildChatConfig_RequestOverrides pins down the merge order:
-// dialog.LLMSetting is the base; request fields override.
+func TestChatSQLCountUsesAuthorizedPhysicalTable(t *testing.T) {
+	kb := &entity.Knowledgebase{ID: "11111111111111111111111111111111", TenantID: "22222222222222222222222222222222"}
+	for _, engineType := range []server.EngineType{"elasticsearch", "infinity"} {
+		t.Run(string(engineType), func(t *testing.T) {
+			var rows []map[string]interface{}
+			expected := "multirag_" + kb.TenantID
+			if engineType == "infinity" {
+				expected += "_" + kb.ID
+			}
+			driver := &sqlFakeEngine{runSQL: func(ctx context.Context, table, query string, ids []string) ([]map[string]interface{}, error) {
+				if table != expected || !strings.Contains(strings.ToLower(query), "count(") || len(ids) != 1 || ids[0] != kb.ID {
+					t.Errorf("unexpected scope: %q %q %v", table, query, ids)
+				}
+				return rows, nil
+			}}
+			pipeline := &ChatPipelineService{chunks: &ChunkService{docEngine: driver, engineType: engineType}}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "SELECT COUNT(*) AS rows FROM " + expected}}}})
+			}))
+			defer peer.Close()
+			name, key := "sql-test", "test"
+			model := models.NewChatModel(models.NewOpenAIModel(map[string]string{"default": peer.URL}, models.URLSuffix{Chat: "chat"}), &name, &models.APIConfig{APIKey: &key, Context: t.Context()})
+			run := func() (map[string]interface{}, error) {
+				return pipeline.useSQL(t.Context(), &entity.Chat{TenantID: "dialog-owner"}, []*entity.Knowledgebase{kb}, "How many rows are in the table?", model, map[string]interface{}{"name": "name"}, true)
+			}
+			if out, err := run(); err != nil || out != nil {
+				t.Fatal("empty SQL must fall back", out, err)
+			}
+			rows = []map[string]interface{}{{"count": 7}}
+			if out, err := run(); err != nil || out["answer"] != "7" {
+				t.Fatal("SQL count", out, err)
+			}
+		})
+	}
+}
+func TestChatCitationNamesActualSources(t *testing.T) {
+	chunks := []SourcedChunk{{ID: "manual"}, {ID: "12"}}
+	clean, refs := cleanAnswerCitations("See ##0$$ 【ID：۱۲】 [ID:91] (ID: ٤)", chunks, true)
+	if clean != "See [ID:manual] [ID:12]  " || len(refs) != 2 || refs[0].ID != "manual" || refs[1].ID != "12" {
+		t.Fatal(clean, refs)
+	}
+}

@@ -19,29 +19,26 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-
-	"gorm.io/gorm"
 )
-
-type langfuseCtxKeyType struct{}
-
-var langfuseCtxKey = langfuseCtxKeyType{}
 
 // LangfuseClientFromTenant returns a tracing client for the given tenant,
 // or nil if Langfuse is not configured. Failures to look up credentials
 // are non-fatal; Langfuse is observability, not a chat path requirement.
-func LangfuseClientFromTenant(ctx context.Context, tenantID, userID, chatID, modelName string) *LangfuseClient {
+func LangfuseClientFromTenant(ctx context.Context, tenantID string) *LangfuseClient {
 	if tenantID == "" {
 		return nil
 	}
@@ -91,7 +88,7 @@ type LangfuseClient struct {
 // and starts a background worker. Call Shutdown to drain pending events.
 func NewLangfuseClient(host, publicKey, secretKey string) *LangfuseClient {
 	c := &LangfuseClient{
-		Host:      host,
+		Host:      strings.TrimRight(host, "/"),
 		PublicKey: publicKey,
 		SecretKey: secretKey,
 		HTTP:      &http.Client{Timeout: 2 * time.Second},
@@ -153,7 +150,7 @@ func (c *LangfuseClient) PostTrace(ctx context.Context, t LangfuseTrace) error {
 	if err != nil {
 		return err
 	}
-	return c.enqueue("traces", body)
+	return c.enqueue(ctx, "trace-create", body)
 }
 
 func (c *LangfuseClient) PostSpan(ctx context.Context, s LangfuseSpan) error {
@@ -161,7 +158,7 @@ func (c *LangfuseClient) PostSpan(ctx context.Context, s LangfuseSpan) error {
 	if err != nil {
 		return err
 	}
-	return c.enqueue("observations", body)
+	return c.enqueue(ctx, "span-create", body)
 }
 
 func (c *LangfuseClient) PostGeneration(ctx context.Context, g LangfuseGeneration) error {
@@ -169,26 +166,25 @@ func (c *LangfuseClient) PostGeneration(ctx context.Context, g LangfuseGeneratio
 	if err != nil {
 		return err
 	}
-	return c.enqueue("observations", body)
+	return c.enqueue(ctx, "generation-create", body)
 }
 
-func (c *LangfuseClient) enqueue(kind string, body []byte) error {
-	if c == nil {
-		return fmt.Errorf("nil langfuse client")
+func (c *LangfuseClient) enqueue(ctx context.Context, kind string, body json.RawMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	envelope := struct {
-		Kind string `json:"kind"`
-		Body []byte `json:"body"`
-	}{Kind: kind, Body: body}
-	env, err := json.Marshal(envelope)
+	event := map[string]any{"id": uuid.NewString(), "type": kind, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "body": body}
+	data, err := json.Marshal(map[string]any{"batch": []any{event}})
 	if err != nil {
 		return err
 	}
 	select {
-	case c.events <- env:
+	case c.events <- data:
 		return nil
+	case <-c.stop:
+		return fmt.Errorf("trace client is closed")
 	default:
-		return nil
+		return fmt.Errorf("trace buffer is full")
 	}
 }
 
@@ -217,21 +213,12 @@ func (c *LangfuseClient) worker() {
 }
 
 func (c *LangfuseClient) post(ctx context.Context, envelope []byte) {
-	var env struct {
-		Kind string          `json:"kind"`
-		Body json.RawMessage `json:"body"`
-	}
-	if err := json.Unmarshal(envelope, &env); err != nil {
-		return
-	}
-	url := c.Host + "/api/public/" + env.Kind
-	auth := basicAuth(c.PublicKey, c.SecretKey)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(env.Body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Host+"/api/public/ingestion", bytes.NewReader(envelope))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", auth)
+	req.SetBasicAuth(c.PublicKey, c.SecretKey)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return
@@ -251,8 +238,4 @@ func (c *LangfuseClient) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func basicAuth(public, secret string) string {
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(public+":"+secret))
 }

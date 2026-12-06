@@ -300,7 +300,11 @@ func (s *ChatSessionService) Completion(ctx context.Context, userID string, conv
 			return nil, err
 		}
 	}
-	return map[string]interface{}{"answer": answer, "reasoning_content": reasoning, "reference": refs, "final": true, "id": messageID, "session_id": session.ID}, nil
+	data := map[string]interface{}{"answer": answer, "reasoning_content": reasoning, "reference": refs, "final": true, "id": messageID, "session_id": session.ID}
+	if frame.Audio != nil {
+		data["audio_binary"] = frame.Audio
+	}
+	return data, nil
 }
 
 // CompletionStream keeps all provider and sender calls synchronous. A failed
@@ -332,7 +336,11 @@ func (s *ChatSessionService) CompletionStream(ctx context.Context, userID string
 		return ctx.Err()
 	}
 	sendFrame := func(frame AnswerFrame) error {
-		return sendData(map[string]interface{}{"answer": frame.Answer, "reasoning_content": frame.ReasoningContent, "reference": frame.Reference, "final": frame.Final, "conversation_id": session.ID, "message_id": messageID})
+		data := map[string]interface{}{"answer": frame.Answer, "reasoning_content": frame.ReasoningContent, "reference": frame.Reference, "final": frame.Final, "conversation_id": session.ID, "message_id": messageID}
+		if frame.Audio != nil {
+			data["audio_binary"] = frame.Audio
+		}
+		return sendData(data)
 	}
 	frame, err := s.AsyncChat(ctx, userID, dialog, messages, config, sendFrame)
 	if err != nil {
