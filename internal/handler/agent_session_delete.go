@@ -13,8 +13,12 @@ import (
 // bindExactObjectJSON also rejects case-folded aliases such as ids/IDS. The Go
 // struct decoder otherwise accepts both and silently overwrites the first value.
 func bindExactObjectJSON(c *gin.Context, target any, fields ...string) error {
+	return bindExactObjectJSONNullable(c, target, nil, fields...)
+}
+
+func bindExactObjectJSONNullable(c *gin.Context, target any, nullable map[string]bool, fields ...string) error {
 	var object map[string]json.RawMessage
-	if err := bindObjectJSON(c, &object); err != nil {
+	if err := bindObjectJSONNullable(c, &object, nullable); err != nil {
 		return err
 	}
 	allowed := make(map[string]bool, len(fields))

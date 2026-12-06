@@ -18,9 +18,9 @@ import (
 
 // Agent execution uses a strict body so unsupported Python session options
 // cannot silently change meaning when a caller explicitly selects Go.
-func bindAgentRequest(c *gin.Context, target any, fields ...string) error {
+func bindAgentRequest(c *gin.Context, target any, nullable map[string]bool, fields ...string) error {
 	var object map[string]json.RawMessage
-	if err := bindExactObjectJSON(c, &object, fields...); err != nil {
+	if err := bindExactObjectJSONNullable(c, &object, nullable, fields...); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(object)
@@ -40,7 +40,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
 		return
 	}
@@ -71,7 +71,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
 		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
 		return
 	}
@@ -103,7 +103,7 @@ func (h *AgentHandler) PublishAgent(c *gin.Context) {
 	}
 	if c.Request.ContentLength != 0 {
 		var req struct{}
-		if err := bindAgentRequest(c, &req); err != nil {
+		if err := bindAgentRequest(c, &req, nil); err != nil {
 			jsonError(c, common.CodeArgumentError, "Publish accepts the saved draft only.")
 			return
 		}
@@ -147,7 +147,7 @@ func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
 		VersionID *string `json:"version_id"`
 	}
 	if c.Request.ContentLength != 0 || len(query) == 0 {
-		if err := bindAgentRequest(c, &body, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume", "user_input", "message"); err != nil {
+		if err := bindAgentRequest(c, &body, nil, "query", "inputs", "version_id", "run_id", "interrupt_id", "resume", "user_input", "message"); err != nil {
 			return service.AgentRunRequest{}, err
 		}
 	}
@@ -204,12 +204,12 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 }
 
 func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, done bool) {
-	c.Header("Content-Type", "text/event-stream")
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-store")
 	c.Header("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(c.Writer)
 	for event := range events {
-		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && err != http.ErrNotSupported {
+		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
 		raw, err := json.Marshal(event)
@@ -237,7 +237,7 @@ func (h *AgentHandler) CancelAgent(c *gin.Context) {
 	var req struct {
 		RunID string `json:"run_id"`
 	}
-	if err := bindAgentRequest(c, &req, "run_id"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "run_id"); err != nil {
 		jsonError(c, common.CodeArgumentError, "run_id is required.")
 		return
 	}
@@ -256,7 +256,7 @@ func (h *AgentHandler) ResetAgent(c *gin.Context) {
 		return
 	}
 	if c.Request.ContentLength != 0 {
-		if err := bindAgentRequest(c, &struct{}{}); err != nil {
+		if err := bindAgentRequest(c, &struct{}{}, nil); err != nil {
 			jsonError(c, common.CodeArgumentError, "Reset accepts the saved draft only.")
 			return
 		}
@@ -326,7 +326,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		return
 	}
 	var req agentChatCompletionsRequest
-	if err := bindAgentRequest(c, &req, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
+	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
 		jsonError(c, common.CodeArgumentError, "Invalid agent completion request.")
 		return
 	}
