@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"multirag/internal/common"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
@@ -25,7 +26,7 @@ import (
 	"go.uber.org/zap"
 
 	"multirag/internal/agent/audio"
-	_ "multirag/internal/agent/component" // Register the graph component factories at startup.
+	"multirag/internal/agent/component"
 	"multirag/internal/agent/tool"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -326,6 +327,7 @@ func startServer(config *server.Config) {
 	// Wait for interrupt signal to gracefully shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	defer signal.Stop(quit)
 	sig := <-quit
 
 	common.Info(fmt.Sprintf("Receives %s signal to shutdown server", strings.ToUpper(sig.String())))
@@ -336,8 +338,26 @@ func startServer(config *server.Config) {
 	defer cancel()
 
 	// Shutdown server
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := shutdownServer(ctx, srv); err != nil {
 		common.Fatal("Server forced to shutdown", zap.Error(err))
+	}
+}
+
+// shutdownServer stops accepting HTTP requests and cancels browser sessions
+// during the drain so active handlers can return before the shutdown deadline.
+func shutdownServer(ctx context.Context, srv *http.Server) error {
+	closer, ok := component.DefaultRuntime.(io.Closer)
+	if !ok {
+		return srv.Shutdown(ctx)
+	}
+	stopped := make(chan error, 1)
+	srv.RegisterOnShutdown(func() { stopped <- closer.Close() })
+	httpErr := srv.Shutdown(ctx)
+	select {
+	case closeErr := <-stopped:
+		return errors.Join(httpErr, closeErr)
+	case <-ctx.Done():
+		return errors.Join(httpErr, ctx.Err())
 	}
 }
 
