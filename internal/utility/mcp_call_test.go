@@ -62,14 +62,17 @@ func TestCallToolStreamableHTTP(t *testing.T) {
 			defer cancel()
 			var mu sync.Mutex
 			var events []string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			record := func(event string) {
 				mu.Lock()
 				defer mu.Unlock()
+				events = append(events, event)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer test-token" {
 					t.Error("missing authorization header")
 				}
 				if r.Method == http.MethodDelete {
-					events = append(events, "DELETE")
+					record("DELETE")
 					if r.Header.Get("Mcp-Session-Id") != "session-1" {
 						t.Error("missing cleanup session id")
 					}
@@ -89,7 +92,7 @@ func TestCallToolStreamableHTTP(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				events = append(events, req.Method)
+				record(req.Method)
 				if req.Method != "initialize" && (r.Header.Get("Mcp-Session-Id") != "session-1" || r.Header.Get("Mcp-Protocol-Version") != mcpProtocolVersion) {
 					t.Error("missing negotiated session or protocol")
 				}
@@ -105,7 +108,13 @@ func TestCallToolStreamableHTTP(t *testing.T) {
 						t.Errorf("wrong wire args: %+v", req.Params)
 					}
 					if tc.cancelAtCall {
+						// Leave the call unanswered until the client hangs up. Any reply
+						// written here, even an empty 200, is a complete response that
+						// can reach the client before it observes the cancellation and
+						// is then reported as a protocol error instead.
+						_, _ = io.Copy(io.Discard, r.Body)
 						cancel()
+						<-r.Context().Done()
 						return
 					}
 					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":`+tc.result+`}`)

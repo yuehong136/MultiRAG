@@ -551,6 +551,12 @@ func TestCancelContextKey(t *testing.T) {
 
 // ---- Workflow Cancel Tests ----
 
+// workflowCancelGuard bounds a run that hangs; nothing on a passing path waits
+// for it. It has to outlast scheduler stalls: under heavy CPU contention a test
+// process has gone unscheduled for over a second between its two parallel
+// children reaching their completion hooks.
+const workflowCancelGuard = 30 * time.Second
+
 func TestWithCancel_SequentialAgent(t *testing.T) {
 	testCancelRunningWorkflow(t, func(ctx context.Context, agents []Agent) (ResumableAgent, error) {
 		return NewSequential(ctx, &SequentialConfig{Name: "seq", Description: "test", SubAgents: agents})
@@ -586,7 +592,7 @@ func testCancelRunningWorkflow(t *testing.T, newWorkflow func(context.Context, [
 	first.name = "first"
 	second := NewReActAgent(&ReActConfig[*schema.Message]{Model: secondModel})
 	second.name = "second"
-	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, stop := context.WithTimeout(t.Context(), workflowCancelGuard)
 	defer stop()
 	workflow, err := newWorkflow(ctx, []Agent{first, second})
 	if err != nil {
@@ -640,7 +646,7 @@ func TestWithCancel_ParallelAgent(t *testing.T) {
 	a1.name = "p1"
 	a2 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m2, Middlewares: []TypedReActMiddleware[*schema.Message]{barrier}})
 	a2.name = "p2"
-	ctx, stop := context.WithTimeout(t.Context(), time.Second)
+	ctx, stop := context.WithTimeout(t.Context(), workflowCancelGuard)
 	defer stop()
 	wf, err := NewParallel(ctx, &ParallelConfig{Name: "par", Description: "test", SubAgents: []Agent{a1, a2}})
 	if err != nil {
