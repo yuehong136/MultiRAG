@@ -1206,7 +1206,7 @@ func (s *ChunkService) parseTaskDigest(doc *entity.Document, fromPage, toPage in
 	hasher.WriteString(doc.ID)
 	hasher.WriteString(strconv.FormatInt(fromPage, 10))
 	hasher.WriteString(strconv.FormatInt(toPage, 10))
-	return fmt.Sprintf("%x", hasher.Sum64())
+	return fmt.Sprintf("%016x", hasher.Sum64())
 }
 
 func parseTaskMessage(task *entity.Task) map[string]interface{} {
