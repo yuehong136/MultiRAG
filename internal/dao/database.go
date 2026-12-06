@@ -31,7 +31,8 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/utility"
+	"os"
+	"sync"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -44,6 +45,7 @@ import (
 )
 
 var DB *gorm.DB
+var modelProviderManagerMu sync.Mutex
 var modelProviderManager *modelModule.ProviderManager
 
 // InitDB initialize database connection
@@ -160,7 +162,7 @@ func InitDB() error {
 
 	common.Info("Database connected and migrated successfully")
 
-	modelProviderManager, err = modelModule.NewProviderManager(filepath.Join(utility.GetProjectBaseDirectory(), "configs", "models"))
+	_, err = loadModelProviderManager()
 	if err != nil {
 		return fmt.Errorf("failed to load model providers: %w", err)
 	}
@@ -191,7 +193,32 @@ func GetDB() *gorm.DB {
 
 // GetModelProviderManager get model provider manager instance
 func GetModelProviderManager() *modelModule.ProviderManager {
-	return modelProviderManager
+	manager, _ := loadModelProviderManager()
+	return manager
+}
+
+func loadModelProviderManager() (*modelModule.ProviderManager, error) {
+	modelProviderManagerMu.Lock()
+	defer modelProviderManagerMu.Unlock()
+	if modelProviderManager != nil {
+		return modelProviderManager, nil
+	}
+	dir, err := findModelConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	modelProviderManager, err = modelModule.NewProviderManager(dir)
+	return modelProviderManager, err
+}
+
+func findModelConfigDir() (string, error) {
+	for _, root := range []string{".", "..", "../..", "../../.."} {
+		dir := filepath.Join(root, "configs", "models")
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir, nil
+		}
+	}
+	return "", errors.New("configs/models not found")
 }
 
 // autoMigrateSafely tolerates known schema drift before manual migrations.

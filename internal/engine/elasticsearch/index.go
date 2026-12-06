@@ -68,6 +68,15 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	}
 	fields := map[string]interface{}{}
 	remove := map[string]interface{}{}
+	// A string remove operand deletes the entire field (dataset pagerank).
+	if field, ok := newValue["remove"].(string); ok {
+		if len(newValue) != 1 || field != "pagerank_fea" {
+			return fmt.Errorf("invalid field removal")
+		}
+		script := map[string]interface{}{"lang": "painless", "source": "ctx._source.remove(params.field)", "params": map[string]interface{}{"field": field}}
+		_, err = e.byQuery(ctx, base, query, script, true)
+		return err
+	}
 	for k, v := range newValue {
 		if k == "remove" {
 			var ok bool
