@@ -277,7 +277,7 @@ func TestAfter98RouterContractsJWTAPIAndSQL(t *testing.T) {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	base := after98RouterServer(t, journal, "actual-Router.Setup", app)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)

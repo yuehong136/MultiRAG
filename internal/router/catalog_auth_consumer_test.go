@@ -219,7 +219,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldLicense.Status, oldLicense.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	userService := service.NewUserService()
-	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, nil, nil)
+	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, nil, nil, nil)
 	userRouter.SetModelHandler(modelHandler)
 	userEngine := gin.New()
 	userRouter.Setup(userEngine)

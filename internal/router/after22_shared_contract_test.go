@@ -182,7 +182,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	// a regression cannot send the fixture credential to a public provider.
 	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
 	models := service.NewModelProviderServiceWithCatalog(catalog, nil)
-	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil)
+	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil, nil)
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(&service.FileCommitService{DB: env.DB, Store: env.Store}))
 	app := gin.New()
 	r.Setup(app)

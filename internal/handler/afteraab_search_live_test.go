@@ -500,7 +500,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	priorAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned afteraab search acceptance")
 	t.Cleanup(func() { local.SetAdminStatus(priorAdmin.Status, priorAdmin.Reason) })
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService(), counter), nil, nil, chunks, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService(), counter), nil, nil, chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if searchbot {
 		routes.SetSearchbotHandler(handler.NewSearchbotHandler(service.NewSearchbotService(service.NewModelProviderService()), service.NewChunkService(counter)))
 	}

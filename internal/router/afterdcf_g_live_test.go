@@ -198,7 +198,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	users.SetPasswordRecoveryService(service.NewPasswordRecoveryService(f.DB, f.Redis, common.SMTPConfig{MailServer: smtpHost, MailPort: smtpPort, MailFromAddress: "no-reply@example.test", TimeoutSeconds: 2}))
 	gin.SetMode(gin.TestMode)
 	app := gin.New()
-	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil)
 	r.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	config := server.GetConfig()

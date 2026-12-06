@@ -134,7 +134,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	}
 	graph := &failingHandlerGraph{}
 	app := gin.New()
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService(), graph), nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), service.NewUserService()), nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService(), graph), nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), service.NewUserService()), nil, nil, nil, nil)
 	appRouter.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	request := func(method, path, actor string, status int, code common.ErrorCode, message string, payload ...string) {
