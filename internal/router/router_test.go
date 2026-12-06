@@ -12,14 +12,17 @@ import (
 	"gorm.io/gorm/logger"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
+	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -149,4 +152,79 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	}
 	foreign := newDatasetHTTPTest(t)
 	foreign.request(t, "PUT", f.kb, `{"name":"foreign"}`, foreign.owner, 200, false)
+}
+
+func initDatasetQueue(t *testing.T) *redisengine.RedisClient {
+	t.Helper()
+	port, err := strconv.Atoi(os.Getenv("MULTIRAG_DATASET_REDIS_PORT"))
+	if err != nil {
+		t.Fatal("isolated dataset Redis port required")
+	}
+	db, err := strconv.Atoi(os.Getenv("MULTIRAG_DATASET_REDIS_DB"))
+	if err != nil {
+		t.Fatal("isolated dataset Redis database required")
+	}
+	if err := redisengine.Init(&server.RedisConfig{Host: "127.0.0.1", Port: port, DB: db}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { redisengine.Close() })
+	return redisengine.Get()
+}
+
+func TestDatasetIndexHTTPQueue(t *testing.T) {
+	f := newDatasetHTTPTest(t)
+	redis := initDatasetQueue(t).GetClient()
+	ctx := t.Context()
+	path := f.kb + "/index?type="
+	if data := f.request(t, "GET", path+"graph", "", f.owner, 200, true)["data"].(map[string]any); len(data) != 0 {
+		t.Fatal(data)
+	}
+	f.request(t, "POST", path+"other", "", f.owner, 200, false)
+	f.request(t, "POST", path+"graph", "", f.owner, 200, false)
+	active := "1"
+	a := int64(21)
+	b := int64(19)
+	late := strings.ReplaceAll(uuid.NewString(), "-", "")
+	early := strings.ReplaceAll(uuid.NewString(), "-", "")
+	f.add(t, &entity.Document{ID: late, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Status: &active, BaseModel: entity.BaseModel{CreateTime: &a}},
+		&entity.Document{ID: early, KbID: f.kb, CreatedBy: f.owner, ParserID: "book", ParserConfig: entity.JSONMap{"pages": []any{1, 2}}, Status: &active, BaseModel: entity.BaseModel{CreateTime: &b}})
+	// Reserve only an empty scratch key for the wrong-type publication test.
+	ok, err := redis.SetNX(ctx, "te.0.common", "unavailable", 0).Result()
+	if err != nil || !ok {
+		t.Fatal("requires fresh isolated redis database", err)
+	}
+	f.request(t, "POST", path+"raptor", "", f.owner, 200, false)
+	var count int
+	var pointer sql.NullString
+	if err := f.reader.QueryRow("select raptor_task_id,(select count(*) from t_ai_tasks where doc_id=$2) from t_ai_knowledgebases where id=$1", f.kb, early).Scan(&pointer, &count); err != nil || count != 0 || pointer.Valid {
+		t.Fatal(count, pointer, err)
+	}
+	if err := redis.Del(ctx, "te.0.common").Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"raptor", "graph", "mindmap"} {
+		id := f.request(t, "POST", path+kind, "", f.owner, 200, true)["data"].(map[string]any)["task_id"].(string)
+		data := f.request(t, "GET", path+kind, "", f.owner, 200, true)["data"].(map[string]any)
+		if data["id"] != id || data["doc_id"] != early || data["from_page"] != float64(100000000) {
+			t.Fatal(data)
+		}
+		f.request(t, "POST", path+kind, "", f.owner, 200, false)
+		var digest string
+		if err := f.reader.QueryRow("select digest from t_ai_tasks where id=$1 and doc_id=$2", id, early).Scan(&digest); err != nil || len(digest) != 16 {
+			t.Fatal(digest, err)
+		}
+		entries, err := redis.XRevRangeN(ctx, "te.0.common", "+", "-", 1).Result()
+		if err != nil || len(entries) != 1 {
+			t.Fatal(entries, err)
+		}
+		var msg map[string]any
+		if err = json.Unmarshal([]byte(entries[0].Values["message"].(string)), &msg); err != nil {
+			t.Fatal(err)
+		}
+		ids := msg["doc_ids"].([]any)
+		if msg["id"] != id || msg["doc_id"] != "graph_raptor_x" || msg["digest"] != digest || len(ids) != 2 || ids[0] != early || ids[1] != late {
+			t.Fatal(msg)
+		}
+		t.Logf("queue task=%s type=%s dataset=%s document=%s digest=%s", id, kind, f.kb, early, digest)
+	}
 }

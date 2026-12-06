@@ -342,6 +342,18 @@ async def collect(db: Session) -> tuple[Any, Any]:
     canceled = False
     task_type = msg.get("task_type", "")
 
+    if dataset_id := msg.get("dataset_commit_id"):
+        # The producer publishes while holding this dataset row FOR UPDATE.
+        # Wait for its commit before admitting the task (or ACK its rollback).
+        from api.db.db_models import Document, Knowledgebase
+
+        db.execute(select(Knowledgebase.id).where(Knowledgebase.id == dataset_id).with_for_update(read=True)).first()
+        belongs = db.scalar(select(Task.id).join(Document, Task.doc_id == Document.id).where(Task.id == msg["id"], Document.kb_id == dataset_id))
+        db.commit()
+        if belongs is None:
+            redis_msg.ack()
+            return None, None
+
     # A worker can die after committing its result but before XACK. Reading a
     # completed document task through get_task() would reset progress and run
     # parsing/index writes again. Preserve the committed result on redelivery.
@@ -370,6 +382,9 @@ async def collect(db: Session) -> tuple[Any, Any]:
                 task["doc_id"] = msg["doc_id"]  # 保持使用fake_doc_id
                 task["doc_ids"] = msg.get("doc_ids", []) or []  # 文档列表
                 logging.info(f"Task {msg['id']}: merged DB config with Redis message (doc_id={task['doc_id']}, doc_ids count={len(task['doc_ids'])})")
+            elif dataset_id:
+                redis_msg.ack()
+                return None, None
             else:
                 # 数据库获取失败，使用Redis消息（已包含必要字段）
                 logging.warning(f"Task {msg['id']}: failed to get from DB, using Redis message data")

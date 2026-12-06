@@ -21,14 +21,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cespare/xxhash/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -403,4 +407,213 @@ func (s *DatasetsService) datasetUpdateFields(ctx context.Context, req UpdateDat
 		updates["parser_config"] = entity.JSONMap(common.GetParserConfig(parser, nil))
 	}
 	return updates, nil
+}
+
+func (s *DatasetsService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {
+	if len(docIDs) == 0 {
+		docIDs = make([]string, 0)
+	}
+	if taskType != "graphrag" && taskType != "raptor" && taskType != "mindmap" {
+		return nil, nil, errors.New("type should be graphrag, raptor or mindmap")
+	}
+
+	chunkingConfig, err := s.documentDAO.GetChunkingConfig(tx, sampleDoc.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	hasher := xxhash.New()
+	keys := make([]string, 0, len(chunkingConfig))
+	for key := range chunkingConfig {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		_, _ = hasher.Write([]byte(key))
+		_, _ = hasher.Write([]byte{0})
+		v, mErr := json.Marshal(chunkingConfig[key])
+		if mErr != nil {
+			return nil, nil, mErr
+		}
+		_, _ = hasher.Write(v)
+		_, _ = hasher.Write([]byte{0})
+	}
+
+	taskID := common.GenerateUUID()
+	beginAt := time.Now().Truncate(time.Second)
+	progressMsg := beginAt.Format("15:04:05") + " created task " + taskType
+
+	for _, field := range []interface{}{taskDocID, maximumTaskPageNumber, maximumTaskPageNumber, taskType} {
+		_, _ = hasher.Write([]byte(fmt.Sprint(field)))
+	}
+	digest := fmt.Sprintf("%016x", hasher.Sum64())
+	task := &entity.Task{
+		ID:          taskID,
+		DocID:       taskDocID,
+		FromPage:    maximumTaskPageNumber,
+		ToPage:      maximumTaskPageNumber,
+		TaskType:    taskType,
+		ProgressMsg: &progressMsg,
+		BeginAt:     &beginAt,
+		Digest:      &digest,
+	}
+
+	queueMessage := map[string]interface{}{
+		"id":                taskID,
+		"doc_id":            queueDocID,
+		"from_page":         maximumTaskPageNumber,
+		"to_page":           maximumTaskPageNumber,
+		"task_type":         taskType,
+		"progress_msg":      progressMsg,
+		"begin_at":          beginAt.Format("2006-01-02 15:04:05"),
+		"digest":            digest,
+		"doc_ids":           docIDs,
+		"dataset_commit_id": sampleDoc.KbID,
+	}
+
+	return task, queueMessage, nil
+}
+
+func datasetIndexTaskIDColumn(indexType string) string {
+	switch indexType {
+	case "graph":
+		return "graphrag_task_id"
+	case "raptor":
+		return "raptor_task_id"
+	case "mindmap":
+		return "mindmap_task_id"
+	default:
+		return ""
+	}
+}
+
+func datasetIndexTaskID(kb *entity.Knowledgebase, indexType string) string {
+	if kb == nil {
+		return ""
+	}
+	switch indexType {
+	case "graph":
+		if kb.GraphragTaskID != nil {
+			return *kb.GraphragTaskID
+		}
+	case "raptor":
+		if kb.RaptorTaskID != nil {
+			return *kb.RaptorTaskID
+		}
+	case "mindmap":
+		if kb.MindmapTaskID != nil {
+			return *kb.MindmapTaskID
+		}
+	}
+	return ""
+}
+
+const graphRaptorQueueDocID = "graph_raptor_x"
+const maximumTaskPageNumber = int64(100000000)
+
+var indexTypeToTaskType = map[string]string{"graph": "graphrag", "raptor": "raptor", "mindmap": "mindmap"}
+
+func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, indexType string) (map[string]any, common.ErrorCode, error) {
+	kind, ok := indexTypeToTaskType[indexType]
+	if !ok {
+		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
+	}
+	code := common.CodeServerError
+	var taskID string
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		kb, err := authorizeDocumentDelete(tx, datasetID, userID, true)
+		if err != nil {
+			return err
+		}
+		existing := datasetIndexTaskID(kb, indexType)
+		if existing != "" {
+			var old entity.Task
+			err := tx.Where("id=?", existing).Take(&old).Error
+			if err == nil && old.Progress != 1 && old.Progress != -1 {
+				code = common.CodeDataError
+				return fmt.Errorf("Task %s is already running", existing)
+			}
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		redis := redisengine.Get()
+		if redis == nil {
+			return errors.New("Redis unavailable")
+		}
+		if indexType == "graph" {
+			active, err := redis.GetClient().Exists(ctx, "graphrag:writer:"+kb.TenantID+":"+kb.ID).Result()
+			if err != nil {
+				return err
+			}
+			if active != 0 {
+				code = common.CodeDataError
+				return errors.New("GraphRAG writer is still active")
+			}
+		}
+		docs, _, err := s.documentDAO.GetByKBID(tx, kb.ID)
+		if err != nil {
+			return err
+		}
+		if len(docs) == 0 {
+			code = common.CodeDataError
+			return fmt.Errorf("No documents in Dataset %s", kb.ID)
+		}
+		ids := make([]string, len(docs))
+		for i, doc := range docs {
+			ids[i] = doc.ID
+		}
+		task, payload, err := s.newRaptorOrGraphRagTask(tx, docs[0], kind, docs[0].ID, graphRaptorQueueDocID, ids)
+		if err != nil {
+			return err
+		}
+		if err = tx.Create(task).Error; err != nil {
+			return err
+		}
+		if err = tx.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Update(datasetIndexTaskIDColumn(indexType), task.ID).Error; err != nil {
+			return err
+		}
+		// The Redis consumer waits on the dataset lock and checks the committed task.
+		if !redis.QueueProduct("te.0.common", payload) {
+			return errors.New("Redis queue unavailable")
+		}
+		taskID = task.ID
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrDocumentDeleteForbidden) {
+			return nil, common.CodeDataError, ErrDatasetAccessDenied
+		}
+		if code == common.CodeServerError {
+			return nil, code, errors.New("Failed to submit dataset index task")
+		}
+		return nil, code, err
+	}
+	return map[string]any{"task_id": taskID}, common.CodeSuccess, nil
+}
+
+func (s *DatasetsService) TraceIndex(ctx context.Context, datasetID, userID, indexType string) (*entity.Task, common.ErrorCode, error) {
+	if _, ok := indexTypeToTaskType[indexType]; !ok {
+		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeDataError, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	id := datasetIndexTaskID(kb, indexType)
+	if id == "" {
+		return nil, common.CodeSuccess, nil
+	}
+	var task entity.Task
+	err = dao.DB.WithContext(ctx).Where("id=? AND task_type=?", id, indexTypeToTaskType[indexType]).Take(&task).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeSuccess, nil
+	}
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	return &task, common.CodeSuccess, nil
 }
