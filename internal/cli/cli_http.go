@@ -30,6 +30,13 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 	case "admin":
 		return c.ExecuteAdminCommand(cmd)
 	case "user":
+		switch cmd.Type {
+		case "openai_chat":
+			return c.OpenaiChat(cmd)
+		case "openai_chat_help":
+			printOpenaiChatHelp()
+			return nil, nil
+		}
 		if cmd.Type == "show_current" {
 			return c.ShowCommonCurrent(cmd)
 		}

@@ -85,6 +85,7 @@ const (
 	TokenDefault
 	TokenChats
 	TokenChat
+	TokenOpenaiChat
 	TokenStream
 	TokenFiles
 	TokenAs

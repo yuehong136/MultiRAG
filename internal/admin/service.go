@@ -986,7 +986,7 @@ func (s *Service) ListServices() ([]map[string]interface{}, error) {
 	}
 
 	id := len(result)
-	serverList := GlobalServerStatusStore.GetAllStatuses()
+	serverList := GlobalServerStore.ListInfos()
 	now := time.Now()
 	for _, serverStatus := range serverList {
 		serverItem := make(map[string]interface{})
@@ -1638,7 +1638,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 		Timestamp:  message.Timestamp,
 		Ext:        message.Ext,
 	}
-	GlobalServerStatusStore.UpdateStatus(message.ServerName, status)
+	GlobalServerStore.UpdateServerInfo(message.ServerName, status)
 	return common.CodeLicenseValid, ""
 }
 

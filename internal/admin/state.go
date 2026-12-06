@@ -6,19 +6,22 @@ import (
 	"time"
 )
 
-// ServerStatusStore is a thread-safe global server status storage
-type ServerStatusStore struct {
+// ServerStore is a thread-safe global server status storage
+type ServerStore struct {
 	mu      sync.RWMutex
 	servers map[string]*common.BaseMessage // key: server_id
 }
 
-// GlobalServerStatusStore is the global instance
-var GlobalServerStatusStore = &ServerStatusStore{
+// GlobalServerStore is the global instance
+var GlobalServerStore = &ServerStore{
 	servers: make(map[string]*common.BaseMessage),
 }
 
-// UpdateStatus updates or adds a server status
-func (s *ServerStatusStore) UpdateStatus(serverName string, status *common.BaseMessage) {
+// UpdateServerInfo updates or adds a server status
+func (s *ServerStore) UpdateServerInfo(serverName string, status *common.BaseMessage) {
+	if status.ServerType != common.ServerTypeAPI && status.ServerType != common.ServerTypeWorker {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Use receipt time, including its monotonic clock, for liveness. A remote
@@ -29,8 +32,8 @@ func (s *ServerStatusStore) UpdateStatus(serverName string, status *common.BaseM
 	s.servers[serverName] = &snapshot
 }
 
-// GetStatus gets a single server status
-func (s *ServerStatusStore) GetStatus(serverName string) (*common.BaseMessage, bool) {
+// GetServerInfo gets a single server status
+func (s *ServerStore) GetServerInfo(serverName string) (*common.BaseMessage, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	status, ok := s.servers[serverName]
@@ -41,8 +44,8 @@ func (s *ServerStatusStore) GetStatus(serverName string) (*common.BaseMessage, b
 	return &snapshot, true
 }
 
-// GetAllStatuses gets all server statuses
-func (s *ServerStatusStore) GetAllStatuses() []*common.BaseMessage {
+// ListInfos gets all server statuses
+func (s *ServerStore) ListInfos() []*common.BaseMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]*common.BaseMessage, 0, len(s.servers))
@@ -53,8 +56,8 @@ func (s *ServerStatusStore) GetAllStatuses() []*common.BaseMessage {
 	return result
 }
 
-// GetStatusesByType gets server statuses by type
-func (s *ServerStatusStore) GetStatusesByType(serverType common.ServerType) []*common.BaseMessage {
+// ListInfosByType gets server statuses by type
+func (s *ServerStore) ListInfosByType(serverType common.ServerType) []*common.BaseMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]*common.BaseMessage, 0)
@@ -68,14 +71,14 @@ func (s *ServerStatusStore) GetStatusesByType(serverType common.ServerType) []*c
 }
 
 // RemoveStatus removes a server status
-func (s *ServerStatusStore) RemoveStatus(serverID string) {
+func (s *ServerStore) RemoveStatus(serverID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.servers, serverID)
 }
 
 // CleanupStaleStatuses cleans up servers that haven't reported for a specified duration
-func (s *ServerStatusStore) CleanupStaleStatuses(maxAge time.Duration) {
+func (s *ServerStore) CleanupStaleStatuses(maxAge time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()

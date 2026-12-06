@@ -18,6 +18,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -168,7 +169,6 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 	if err != nil {
 		return nil, err
 	}
-	duration := time.Since(start).Seconds()
 	defer resp.Body.Close()
 
 	var responseReader io.Reader = resp.Body
@@ -184,7 +184,7 @@ func (c *HTTPClient) request(method, path, authKind string, headers map[string]s
 		return nil, fmt.Errorf("HTTP response exceeds %d bytes", maxBytes)
 	}
 	return &Response{
-		Duration:   duration,
+		Duration:   time.Since(start).Seconds(),
 		StatusCode: resp.StatusCode,
 		Body:       respBody,
 		Headers:    resp.Header.Clone(),
@@ -282,6 +282,10 @@ func (c *HTTPClient) RequestJSON(method, path string, authKind string, headers m
 
 // RequestStream makes an HTTP request for SSE streaming and returns the response body reader
 func (c *HTTPClient) RequestStream(method, path string, authKind string, headers map[string]string, jsonBody map[string]interface{}) (io.ReadCloser, error) {
+	return c.requestStreamContext(context.Background(), method, path, authKind, headers, jsonBody)
+}
+
+func (c *HTTPClient) requestStreamContext(ctx context.Context, method, path string, authKind string, headers map[string]string, jsonBody map[string]interface{}) (io.ReadCloser, error) {
 	url := c.BuildURL(path)
 	mergedHeaders := c.Headers(authKind, headers)
 
@@ -303,7 +307,7 @@ func (c *HTTPClient) RequestStream(method, path string, authKind string, headers
 	}
 	mergedHeaders["Accept"] = "text/event-stream"
 
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}
