@@ -46,6 +46,22 @@ import (
 
 const componentNameListOperations = "ListOperations"
 
+// coerceBool mirrors Python's _is_strict accept-list. Bools pass through;
+// the strings "1", "true", "yes", "on" (any case) are accepted; everything
+// else is false. Mirrors agent/component/list_operations.py:79-82.
+func coerceBool(v any) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	return false
+}
+
 // listOperationsParam is the static configuration.
 type listOperationsParam struct {
 	Query      string         `json:"query"`
@@ -53,6 +69,7 @@ type listOperationsParam struct {
 	N          int            `json:"n"`
 	Strict     bool           `json:"strict"`
 	SortMethod string         `json:"sort_method"`
+	SortBy     []string       `json:"sort_by"`
 	Filter     map[string]any `json:"filter"`
 }
 
@@ -66,6 +83,7 @@ func (p *listOperationsParam) Update(conf map[string]any) error {
 	if p.Operations == "" {
 		p.Operations = "nth"
 	}
+	p.Operations = normalizeListOperationName(p.Operations)
 	p.N = 0
 	if raw, present := conf["n"]; present {
 		value, err := toInt(raw)
@@ -74,19 +92,29 @@ func (p *listOperationsParam) Update(conf map[string]any) error {
 		}
 		p.N = value
 	}
-	if s, ok := conf["strict"].(bool); ok {
-		p.Strict = s
+	if v, ok := conf["strict"]; ok {
+		p.Strict = coerceBool(v)
 	}
 	p.SortMethod, _ = conf["sort_method"].(string)
 	if p.SortMethod == "" {
 		p.SortMethod = "asc"
 	}
+	p.SortBy = parseSortByFieldList(conf["sort_by"])
 	if f, ok := conf["filter"].(map[string]any); ok {
 		p.Filter = f
 	} else {
 		p.Filter = map[string]any{}
 	}
 	return nil
+}
+
+func normalizeListOperationName(op string) string {
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "topn":
+		return "head"
+	default:
+		return op
+	}
 }
 
 // Check validates the param.
@@ -117,12 +145,69 @@ func (p *listOperationsParam) AsDict() map[string]any {
 		"n":           p.N,
 		"strict":      p.Strict,
 		"sort_method": p.SortMethod,
+		"sort_by":     p.SortBy,
 		"filter":      p.Filter,
 	}
 }
 
+// parseSortByFieldList normalises the DSL `sort_by` field. The DSL
+// takes a comma-separated string ("score" or "score,title") and the
+// Python param layer accepts the same shape (see
+// agent/component/list_operations.py:_sort). A nil/empty/whitespace
+// input collapses to nil so opSort can fall back to the legacy
+// hashableKey behaviour (sort by the lexicographically first field).
+func parseSortByFieldList(v any) []string {
+	if v == nil {
+		return nil
+	}
+	var raw string
+	switch x := v.(type) {
+	case string:
+		raw = x
+	case []any:
+		// Tolerate the JSON-array form some editors emit: ["score"].
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, strings.TrimSpace(s))
+			}
+		}
+		return parts
+	case []string:
+		parts := make([]string, 0, len(x))
+		for _, s := range x {
+			if s = strings.TrimSpace(s); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return parts
+	default:
+		return nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // toInt accepts exact integral JSON numbers and strict legacy integer strings.
 func toInt(value any) (int, error) {
+	if b, ok := value.(bool); ok {
+		if b {
+			return 1, nil
+		}
+		return 0, nil
+	}
 	if text, ok := value.(string); ok {
 		n, err := strconv.Atoi(text)
 		return n, err
@@ -169,17 +254,17 @@ func (l *ListOperationsComponent) Name() string { return l.name }
 // outputs["result"], with outputs["first"] / outputs["last"] set to
 // the first / last element of the result (or nil for an empty result).
 func (l *ListOperationsComponent) Invoke(ctx context.Context, _ map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
-	if err != nil {
-		return nil, fmt.Errorf("ListOperations: %w", err)
+	state, _, serr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if serr != nil {
+		return nil, fmt.Errorf("ListOperations: %w", serr)
 	}
 	if state == nil {
 		return nil, fmt.Errorf("ListOperations: nil canvas state")
 	}
 
-	raw, err := state.GetVar(l.param.Query)
-	if err != nil {
-		return nil, fmt.Errorf("ListOperations: query %q: %w", l.param.Query, err)
+	raw, serr := state.GetVar(l.param.Query)
+	if serr != nil {
+		return nil, fmt.Errorf("ListOperations: query %q: %w", l.param.Query, serr)
 	}
 	items, ok := raw.([]any)
 	if !ok {
@@ -196,7 +281,7 @@ func (l *ListOperationsComponent) Invoke(ctx context.Context, _ map[string]any) 
 			valid = n >= -len(items)
 		}
 		if !valid {
-			return nil, &ParamError{Field: "n", Reason: "outside the input list range"}
+			return nil, &ParamError{Field: "n", Reason: "strict mode: outside the input list range"}
 		}
 	}
 	var out []any
@@ -213,6 +298,8 @@ func (l *ListOperationsComponent) Invoke(ctx context.Context, _ map[string]any) 
 		out = l.opSort(items)
 	case "drop_duplicates":
 		out = l.opDropDuplicates(items)
+	default:
+		return nil, fmt.Errorf("ListOperations: unsupported operation %q", l.param.Operations)
 	}
 
 	first, last := any(nil), any(nil)
@@ -239,9 +326,19 @@ func (l *ListOperationsComponent) Stream(ctx context.Context, inputs map[string]
 	return ch, nil
 }
 
-// Inputs returns an empty surface — all config is in the param.
+// Inputs returns the public parameter surface (declared so the editor
+// can render per-input hints). All values map to the static DSL param
+// unless overridden via the orchestrator's input map.
 func (l *ListOperationsComponent) Inputs() map[string]string {
-	return map[string]string{}
+	return map[string]string{
+		"query":       "List reference or data to operate on. Overrides the static DSL param.",
+		"operations":  "Operation: nth, head, tail, filter, sort, drop_duplicates. Overrides DSL param.",
+		"n":           "N value for nth/head/tail operations. Overrides DSL param.",
+		"strict":      "When true, index-out-of-range is fatal. Accepts bool or '1'/'true'/'yes'/'on' (case-insensitive). Default false.",
+		"sort_method": "Sort direction: 'asc' or 'desc'. Overrides DSL param.",
+		"sort_by":     "Comma-separated list of map keys to sort by (primary, tiebreak, ...). Empty/missing falls back to lexicographically first key. Overrides DSL param.",
+		"filter":      "Filter spec: {operator, value}. Operator is one of: =, ≠, contains, start with, end with. Overrides DSL param.",
+	}
 }
 
 // Outputs returns the transformed list plus head/tail scalars.
@@ -345,6 +442,12 @@ func (l *ListOperationsComponent) opFilter(items []any) []any {
 // opSort: stable sort; for dict items, use hashable key. Reverse on
 // sort_method == "desc". The Python implementation uses sorted() which
 // is stable; Go's sort.SliceStable preserves that.
+//
+// When SortBy is set, the sort key is the tuple (item[k1], item[k2],
+// ...) for each map element (primary = first listed field, tiebreak =
+// subsequent fields). When SortBy is empty, the comparator falls back
+// to the full hashableKey — equivalent to the lexicographically first
+// field, matching the pre-sort_by behaviour.
 func (l *ListOperationsComponent) opSort(items []any) []any {
 	if len(items) == 0 {
 		return []any{}
@@ -352,8 +455,22 @@ func (l *ListOperationsComponent) opSort(items []any) []any {
 	reverse := strings.EqualFold(l.param.SortMethod, "desc")
 	cp := append([]any{}, items...)
 	if _, isMap := cp[0].(map[string]any); isMap {
+		var keyFn func(any) any
+		if len(l.param.SortBy) > 0 {
+			fields := l.param.SortBy
+			keyFn = func(x any) any {
+				m, _ := x.(map[string]any)
+				out := make([]any, 0, len(fields))
+				for _, k := range fields {
+					out = append(out, m[k])
+				}
+				return out
+			}
+		} else {
+			keyFn = hashableKey
+		}
 		sort.SliceStable(cp, func(i, j int) bool {
-			ki, kj := hashableKey(cp[i]), hashableKey(cp[j])
+			ki, kj := keyFn(cp[i]), keyFn(cp[j])
 			if reverse {
 				return lessKey(kj, ki)
 			}
@@ -404,9 +521,18 @@ func dedupKey(v any) string {
 }
 
 // normValue is the Python _norm helper: "" for nil, else str(v).
+// Bools are rendered as "True" / "False" (Python's str() output) so
+// filter `=` comparisons match the Python DSL contract. Mirrors
+// agent/component/list_operations.py:151-153.
 func normValue(v any) string {
 	if v == nil {
 		return ""
+	}
+	if b, ok := v.(bool); ok {
+		if b {
+			return "True"
+		}
+		return "False"
 	}
 	return fmt.Sprintf("%v", v)
 }

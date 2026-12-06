@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -460,10 +461,209 @@ var (
 var _ einotool.InvokableTool = (*agenttool.TavilyTool)(nil)
 
 func init() {
+	Register("CodeExec", newCodeExecComponent)
 	Register("Retrieval", newRetrievalComponent)
 	Register("SearchMyDataset", newRetrievalComponent)
 	Register("search_my_dataset", newRetrievalComponent)
 	Register("search_my_dateset", newRetrievalComponent)
 	Register("TavilySearch", newTavilySearchComponent)
 	Register("ExeSQL", newExeSQLComponent)
+}
+
+type codeExecComponent struct {
+	inner   *agenttool.CodeExecTool
+	params  map[string]any
+	outputs map[string]any
+}
+
+func newCodeExecComponent(params map[string]any) (Component, error) {
+	outputs, _ := params["outputs"].(map[string]any)
+	return &codeExecComponent{inner: agenttool.NewCodeExecTool(), params: maps.Clone(params), outputs: maps.Clone(outputs)}, nil
+}
+
+func (c *codeExecComponent) Name() string { return "CodeExec" }
+
+func (c *codeExecComponent) Inputs() map[string]string {
+	return map[string]string{
+		"lang":      "Programming language: python/python3/javascript/nodejs.",
+		"script":    "Code to execute. Should define main(...).",
+		"arguments": "Arguments passed to main(...) as keyword args / object fields.",
+		"timeout":   "Optional per-execution timeout in seconds.",
+	}
+}
+
+func (c *codeExecComponent) Outputs() map[string]string {
+	return map[string]string{
+		"result":      "The main(...) return value rendered as the legacy CodeExec result field.",
+		"content":     "Raw CodeExec tool content field.",
+		"_ERROR":      "Execution or sandbox error message.",
+		"actual_type": "Runtime type inferred by the sandbox bridge.",
+		"stdout":      "Captured stdout.",
+		"stderr":      "Captured stderr.",
+		"exit_code":   "Process exit code.",
+	}
+}
+
+func (c *codeExecComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	call := make(map[string]any)
+	for _, key := range []string{"lang", "language", "script", "code", "timeout"} {
+		if v, ok := c.params[key]; ok {
+			call[key] = v
+		}
+	}
+	if args, ok := c.params["arguments"].(map[string]any); ok {
+		call["arguments"] = resolveCodeExecArguments(args, inputs)
+	}
+	raw, err := json.Marshal(call)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.inner.InvokableRun(ctx, string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("canvas: CodeExec: %w", err)
+	}
+	decoded, err := parseToolEnvelope(response)
+	if err != nil {
+		return nil, err
+	}
+	if c.outputs != nil {
+		applyCodeExecBusinessOutputs(decoded, c.outputs)
+	} else {
+		decoded["result"] = resolveCodeExecBusinessResult(decoded)
+	}
+	if msg, _ := decoded["_ERROR"].(string); msg != "" {
+		return decoded, fmt.Errorf("canvas: CodeExec: %s", msg)
+	}
+	return decoded, nil
+}
+func (c *codeExecComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	value, err := c.Invoke(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan map[string]any, 1)
+	ch <- value
+	close(ch)
+	return ch, nil
+}
+func applyCodeExecBusinessOutputs(decoded map[string]any, outputs map[string]any) {
+	if decoded == nil {
+		return
+	}
+	rawResult := resolveCodeExecBusinessResult(decoded)
+	if existingErr, _ := decoded["_ERROR"].(string); strings.TrimSpace(existingErr) != "" {
+		for name := range outputs {
+			if isCodeExecSystemOutput(name) {
+				continue
+			}
+			decoded[name] = nil
+		}
+		if _, ok := decoded["actual_type"]; !ok {
+			decoded["actual_type"] = agenttool.InferCodeExecActualType(rawResult)
+		}
+		if _, ok := decoded["content"]; !ok {
+			decoded["content"] = agenttool.RenderCodeExecCanonicalContent(rawResult)
+		}
+		return
+	}
+	contract, err := agenttool.BuildCodeExecContract(outputs, rawResult)
+	if err != nil {
+		for name := range outputs {
+			if isCodeExecSystemOutput(name) {
+				continue
+			}
+			decoded[name] = nil
+		}
+		decoded["actual_type"] = agenttool.InferCodeExecActualType(rawResult)
+		decoded["_ERROR"] = err.Error()
+		if _, ok := decoded["content"]; !ok {
+			decoded["content"] = agenttool.RenderCodeExecCanonicalContent(rawResult)
+		}
+		return
+	}
+
+	decoded["_ERROR"] = ""
+	decoded["actual_type"] = contract.ActualType
+	decoded["content"] = contract.Content
+	decoded[contract.BusinessOutput] = contract.Value
+}
+
+func resolveCodeExecBusinessResult(decoded map[string]any) any {
+	if decoded == nil {
+		return nil
+	}
+	if rawResult, ok := decoded["raw_result"]; ok {
+		return rawResult
+	}
+	content, _ := decoded["content"].(string)
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(content), &parsed); err == nil {
+		return parsed
+	}
+	return content
+}
+
+func isCodeExecSystemOutput(name string) bool {
+	switch name {
+	case "content", "actual_type", "attachments", "_ERROR", "_ARTIFACTS", "_ATTACHMENT_CONTENT", "raw_result", "_created_time", "_elapsed_time":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveCodeExecArguments(args map[string]any, merged map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		out[k] = resolveCodeExecArgumentValue(v, merged)
+	}
+	return out
+}
+
+func resolveCodeExecArgumentValue(v any, merged map[string]any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return resolveCodeExecArguments(x, merged)
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, item := range x {
+			out = append(out, resolveCodeExecArgumentValue(item, merged))
+		}
+		return out
+	case string:
+		if resolved, ok := lookupCodeExecArgumentRef(x, merged); ok {
+			return resolved
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func lookupCodeExecArgumentRef(ref string, merged map[string]any) (any, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, false
+	}
+	at := strings.Index(ref, "@")
+	if at <= 0 || at >= len(ref)-1 {
+		return nil, false
+	}
+	cpnID := ref[:at]
+	param := ref[at+1:]
+
+	stateByNode, _ := merged["state"].(map[string]map[string]any)
+	if bucket, ok := stateByNode[cpnID]; ok {
+		if v, ok := bucket[param]; ok {
+			return v, true
+		}
+	}
+	return nil, false
 }

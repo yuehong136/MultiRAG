@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/dsl"
@@ -41,6 +42,12 @@ func decodeExecutableCanvas(raw json.RawMessage) (*canvas.Canvas, error) {
 }
 
 func decodeCanvasFromDSL(object map[string]any) (*canvas.Canvas, error) {
+	// Python persists an empty retrieval list after reset. Go materializes its
+	// aggregate as a map while running, leaving the editor representation intact.
+	if list, ok := object["retrieval"].([]any); ok && len(list) == 0 {
+		object = maps.Clone(object)
+		object["retrieval"] = map[string]any{}
+	}
 	raw, err := json.Marshal(object)
 	if err != nil {
 		return nil, fmt.Errorf("Invalid agent DSL.")
@@ -54,5 +61,6 @@ func decodeCanvasFromDSL(object map[string]any) (*canvas.Canvas, error) {
 	if graph.Version > 1 {
 		return nil, fmt.Errorf("Unsupported agent DSL version.")
 	}
+	graph.NodeParents = dsl.NodeParents(object)
 	return &graph, nil
 }

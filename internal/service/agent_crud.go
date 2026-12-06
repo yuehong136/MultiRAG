@@ -240,3 +240,20 @@ func (s *AgentService) DeleteVersion(ctx context.Context, actorID, canvasID, ver
 		return tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", row.ID, actorID).Update("release", row.Release && remaining > 0).Error
 	})
 }
+
+// ResetAgent updates the locked draft without appending a published version.
+func (s *AgentService) ResetAgent(ctx context.Context, actorID, canvasID string) (entity.JSONMap, common.ErrorCode, error) {
+	var result entity.JSONMap
+	code, err := s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
+		draft, err := decodeAgentDSL(row.DSL)
+		if err != nil {
+			return err
+		}
+		result = dsl.ResetForCanvas(draft)
+		return tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", row.ID, actorID).Updates(map[string]any{"dsl": result, "release": false}).Error
+	})
+	if err != nil {
+		return nil, code, err
+	}
+	return result, code, nil
+}

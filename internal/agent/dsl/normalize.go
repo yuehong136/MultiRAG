@@ -584,7 +584,7 @@ func foldLegacyLoopVariants(dsl map[string]any) {
 
 	// Build parent-of map from graph.nodes. parentId is a React-Flow
 	// node-level field (verified in testdata/all.json:309).
-	childOf := buildParentMap(dsl)
+	childOf := NodeParents(dsl)
 
 	// (1) Walk every component, drop legacy children, append their
 	// downstream to the parent's downstream.
@@ -679,19 +679,19 @@ func foldLegacyLoopVariants(dsl map[string]any) {
 	}
 }
 
-// buildParentMap scans graph.nodes for React-Flow's parentId field and
-// returns id → parentID. Returns an empty map if graph or nodes is
-// missing.
-func buildParentMap(dsl map[string]any) map[string]string {
+// NodeParents reads component parent_id as well as React Flow's parentId.
+// The saved editor graph takes precedence when both are present.
+func NodeParents(dsl map[string]any) map[string]string {
 	out := map[string]string{}
+	comps, _ := dsl["components"].(map[string]any)
+	for id, raw := range comps {
+		comp, _ := raw.(map[string]any)
+		if parent, _ := comp["parent_id"].(string); id != "" && parent != "" {
+			out[id] = parent
+		}
+	}
 	graph, _ := dsl["graph"].(map[string]any)
-	if graph == nil {
-		return out
-	}
 	nodes, _ := graph["nodes"].([]any)
-	if len(nodes) == 0 {
-		return out
-	}
 	for _, n := range nodes {
 		nm, _ := n.(map[string]any)
 		if nm == nil {

@@ -199,6 +199,10 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 		}
 		return
 	}
+	writeAgentEventStream(c, events, false)
+}
+
+func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, done bool) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache, no-store")
 	c.Header("X-Accel-Buffering", "no")
@@ -217,6 +221,10 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 		if err = controller.Flush(); err != nil {
 			return
 		}
+	}
+	if done && c.Request.Context().Err() == nil {
+		_, _ = c.Writer.Write([]byte("data: [DONE]\n\n"))
+		_ = controller.Flush()
 	}
 }
 func (h *AgentHandler) CancelAgent(c *gin.Context) {
@@ -238,4 +246,69 @@ func (h *AgentHandler) CancelAgent(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, code, true, "success")
+}
+
+func (h *AgentHandler) ResetAgent(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	if c.Request.ContentLength != 0 {
+		if err := bindAgentRequest(c, &struct{}{}); err != nil {
+			jsonError(c, common.CodeArgumentError, "Reset accepts the saved draft only.")
+			return
+		}
+	}
+	value, code, err := h.agentService.ResetAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, code, value, "success")
+}
+
+func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	var req struct {
+		AgentID   string `json:"agent_id"`
+		Query     string `json:"query"`
+		SessionID string `json:"session_id"`
+		Messages  []struct {
+			Role    string
+			Content string
+		} `json:"messages"`
+		OpenAI      bool   `json:"openai-compatible"`
+		Stream      bool   `json:"stream"`
+		ReturnTrace bool   `json:"return_trace"`
+		Model       string `json:"model"`
+	}
+	if err := bindAgentRequest(c, &req, "agent_id", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model"); err != nil || req.AgentID == "" {
+		jsonError(c, common.CodeArgumentError, "Invalid agent completion request.")
+		return
+	}
+	if req.OpenAI {
+		jsonError(c, common.CodeNotImplemented, "OpenAI-compatible agent completions are unavailable.")
+		return
+	}
+	if req.Query == "" {
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if req.Messages[i].Role == "user" && req.Messages[i].Content != "" {
+				req.Query = req.Messages[i].Content
+				break
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, req.SessionID, req.Query)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	writeAgentEventStream(c, events, true)
 }

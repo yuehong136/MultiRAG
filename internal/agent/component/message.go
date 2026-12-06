@@ -152,13 +152,14 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	if text == "" {
 		text = m.text
 	}
-	resolved, err := runtime.ResolveTemplateAuto(text, state)
-	if err != nil {
-		// ResolveTemplate surfaces unresolved references as errors, but
-		// the partial output (with empty-string substitutions) is still
-		// returned so the SSE consumer can choose to log it. Match
-		// the existing canvas package's contract here.
-		return nil, fmt.Errorf("Message: template resolve: %w", err)
+	var resolved string
+	if runtime.ContainsJinjaSyntax(text) {
+		resolved, err = runtime.ResolveTemplateJinja(text, state)
+		if err != nil {
+			return nil, fmt.Errorf("Message: template resolve: %w", err)
+		}
+	} else {
+		resolved = runtime.ResolveTemplateForDisplay(text, state)
 	}
 
 	format := m.outputFormat(inputs)

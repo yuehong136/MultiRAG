@@ -200,7 +200,7 @@ GPU、TEI、Sandbox、Channel、HTTPS 与 Linux 内核参数等配置见 [Docker
 从仓库根目录准备模型：
 
 ```bash
-uv run --script download_deps.py \
+uv run --script ragflow_deps/download_deps.py \
   --runtime-models-only --runtime-model-dir ./models
 ```
 
@@ -218,7 +218,7 @@ Python 支持范围为 **`>=3.12,<3.14`**；uv 版本范围以 [`pyproject.toml`
 
 ```bash
 uv sync --python 3.12 --group dev --frozen
-uv run --script download_deps.py
+uv run --script ragflow_deps/download_deps.py
 
 # 只启动开发依赖；检索引擎需与 DOC_ENGINE 一致
 export DOC_ENGINE=milvus
