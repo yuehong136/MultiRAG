@@ -336,3 +336,25 @@ func TestChatMetadataConditionAndReferenceDataset(t *testing.T) {
 		t.Fatal(attached)
 	}
 }
+
+func TestTOCTiesAndInvalidScoresKeepReferenceIdentity(t *testing.T) {
+	chunks := []map[string]interface{}{
+		{"doc_id": "shared", "kb_id": "first", "similarity": 0.3}, {"doc_id": "shared", "kb_id": "second", "similarity": 0.4}, {"doc_id": "other", "kb_id": "first", "similarity": 0.6},
+	}
+	id, owners := topDocFromChunks(chunks)
+	if id != "other" || owners["shared"] != "second" {
+		t.Fatal(id, owners)
+	}
+	calls := 0
+	driver := &searchbotTestDriver{chat: func(_ string, _ *models.APIConfig, _ []models.Message, _ *models.ChatConfig) (*models.ChatResponse, error) {
+		calls++
+		answer := `[{"level":1,"title":"unrelated","score":5}]`
+		return &models.ChatResponse{Answer: &answer}, nil
+	}}
+	name := "fixture"
+	enhancer := NewTOCEnhancer(nil, models.NewChatModel(driver, &name, nil), nil, nil, "q", 2)
+	scores, err := enhancer.scoreEntries(t.Context(), []tocEntry{{Level: 1, Title: "Chapter", IDs: []string{"keep"}}}, 2)
+	if err == nil || len(scores) != 0 || calls != 2 {
+		t.Fatal("model scores changed reference identity", scores, err, calls)
+	}
+}

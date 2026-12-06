@@ -102,7 +102,7 @@ func (e *elasticsearchEngine) RunSQL(ctx context.Context, tableName string, sqlT
 	}
 
 	common.Debug("ESConnection.sql get sql", zap.String("sql", sqlText))
-	scoped, err := types.ScopedSelect(whitespaceRe.ReplaceAllString(strings.ReplaceAll(sqlText, "%", ""), " "), tableName, kbIDs, false, nil)
+	scoped, err := types.ScopedSelect(whitespaceRe.ReplaceAllString(strings.ReplaceAll(sqlText, "%", ""), " "), tableName, kbIDs, "", nil)
 	if err != nil {
 		return nil, err
 	}

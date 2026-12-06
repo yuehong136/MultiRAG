@@ -328,7 +328,7 @@ func (e *TOCEnhancer) Enhance(ctx context.Context, kbinfos map[string]interface{
 	chunksRaw = updated
 	id2idx := map[string]int{}
 	for i, cm := range chunksRaw {
-		if cid, ok := cm["chunk_id"].(string); ok && cid != "" && cm["doc_id"] == topDocID && referenceKBID(cm["kb_id"]) == kbID {
+		if cid, ok := cm["chunk_id"].(string); ok && cid != "" && cm["doc_id"] == topDocID && extractKBID(cm) == kbID {
 			id2idx[cid] = i
 		}
 	}
@@ -377,38 +377,40 @@ func (e *TOCEnhancer) Enhance(ctx context.Context, kbinfos map[string]interface{
 
 // topDocFromChunks picks the doc_id with the highest accumulated similarity.
 func topDocFromChunks(chunks []map[string]interface{}) (string, map[string]string) {
-	ranks := map[string]float64{}
-	docID2KBID := map[string]string{}
-	for _, cm := range chunks {
-		docID, _ := cm["doc_id"].(string)
-		kbID := extractKBID(cm)
-		sim, _ := cm["similarity"].(float64)
-		if docID == "" {
+	type document struct{ id, kb string }
+	ranks := map[document]float64{}
+	for _, chunk := range chunks {
+		id, _ := chunk["doc_id"].(string)
+		kb := extractKBID(chunk)
+		if id == "" || kb == "" {
 			continue
 		}
-		ranks[docID] += sim
-		if _, seen := docID2KBID[docID]; !seen && kbID != "" {
-			docID2KBID[docID] = kbID
-		}
+		ranks[document{id, kb}] += getFloat(chunk, "similarity")
 	}
 	if len(ranks) == 0 {
 		return "", nil
 	}
-	type kv struct {
-		k string
-		v float64
+	docs := make([]document, 0, len(ranks))
+	for doc := range ranks {
+		docs = append(docs, doc)
 	}
-	pairs := make([]kv, 0, len(ranks))
-	for k, v := range ranks {
-		pairs = append(pairs, kv{k, v})
-	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].v == pairs[j].v {
-			return pairs[i].k < pairs[j].k
+	sort.Slice(docs, func(i, j int) bool {
+		a, b := docs[i], docs[j]
+		if ranks[a] != ranks[b] {
+			return ranks[a] > ranks[b]
 		}
-		return pairs[i].v > pairs[j].v
+		if a.id != b.id {
+			return a.id < b.id
+		}
+		return a.kb < b.kb
 	})
-	return pairs[0].k, docID2KBID
+	owners := make(map[string]string, len(docs))
+	for _, doc := range docs {
+		if _, exists := owners[doc.id]; !exists {
+			owners[doc.id] = doc.kb
+		}
+	}
+	return docs[0].id, owners
 }
 
 // parseTOCEntries flattens TOC entries across all TOC chunks.
@@ -526,7 +528,15 @@ func (e *TOCEnhancer) scoreEntries(ctx context.Context, entries []tocEntry, limi
 			continue
 		}
 		lastErr = ""
-		break
+		for i, score := range scores {
+			if score.Title != entries[i].Title || score.Level != int(entries[i].Level) || !slices.Contains([]float64{-1, 0, 1, 3, 5}, score.Score) {
+				lastErr = "score must match the input title, level and scoring scale"
+				break
+			}
+		}
+		if lastErr == "" {
+			break
+		}
 	}
 	if lastErr != "" {
 		return nil, fmt.Errorf("toc scoring: parse failed after retries: %s", lastErr)
