@@ -80,7 +80,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		code       int
 	}{
 		{"SHOW CURRENT", "admin", 0},
-		{"SHOW ROLE staff", "not implemented", 1},
+		{"SHOW ROLE 'staff'", "enterprise edition", 1},
 		{"LIST USERS", "member@example.invalid", 0},
 		{"SHOW USER 'member@example.invalid'", "member@example.invalid", 0},
 		{"SHOW TASKS SUMMARY", "Show ingestion tasks summary", 1},

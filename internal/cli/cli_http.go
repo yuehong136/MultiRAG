@@ -38,7 +38,7 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 			return nil, nil
 		}
 		if cmd.Type == "show_current" {
-			return c.ShowCommonCurrent(cmd)
+			return c.CommonShowCurrent(cmd)
 		}
 		if cmd.Type == "benchmark" {
 			return c.RunBenchmark(cmd)
@@ -60,7 +60,7 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_show_version_command":
 		return c.AdminShowVersionCommand(cmd)
 	case "show_current":
-		return c.ShowCommonCurrent(cmd)
+		return c.CommonShowCurrent(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
 	case "show_current_user":
@@ -73,8 +73,6 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.ShowVariable(cmd)
 	case "set_variable":
 		return c.client.SetVariable(cmd)
-	case "list_datasets":
-		return c.client.ListDatasets(cmd)
 	case "grant_admin":
 		return c.client.GrantAdmin(cmd)
 	case "revoke_admin":
@@ -95,22 +93,22 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.DropAdminToken(cmd)
 	case "list_available_providers":
 		return c.client.ListAvailableProviders(cmd)
-	case "show_provider":
-		return c.client.ShowProvider(cmd)
-	case "list_all_models":
+	case "admin_show_provider":
+		return c.client.CommonShowProviderCommand(cmd)
+	case "admin_list_all_models":
 		return c.client.ListAllModels(cmd)
-	case "show_catalog_model":
-		return c.client.ShowCatalogModel(cmd)
-	case "list_provider_models":
-		return c.client.ListModels(cmd)
+	case "admin_show_model":
+		return c.client.CommonShowModel(cmd)
+	case "admin_list_provider_models":
+		return c.client.CommonListModelsCommand(cmd)
 	case "list_supported_models":
 		return c.client.ListSupportedModels(cmd)
 	case "list_instance_models":
 		return c.client.ListInstanceModels(cmd)
-	case "show_model":
-		return c.client.ShowModel(cmd)
+	case "admin_show_provider_model":
+		return c.client.CommonShowProviderModelCommand(cmd)
 	case "admin_show_user_info_command":
-		return c.AdminShowUserInfoCommand(cmd)
+		return c.AdminShowUserCommand(cmd)
 	case "admin_show_user_activity_command":
 		return c.AdminShowUserActivityCommand(cmd)
 	case "admin_show_user_summary_command":
@@ -151,8 +149,8 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminPurgeUsersCommand(cmd)
 	case "admin_list_roles_command":
 		return c.AdminListRolesCommand(cmd)
-	case "show_role":
-		return c.ShowRole(cmd)
+	case "admin_show_role":
+		return c.AdminShowRoleCommand(cmd)
 	case "admin_create_role_command":
 		return c.AdminCreateRoleCommand(cmd)
 	case "drop_role":
@@ -220,6 +218,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.UserShowMessageQueueCommand(cmd)
 	case "admin_list_ingestors":
 		return c.ListAdminIngestors(cmd)
+	case "admin_list_services":
+		return c.AdminListServicesCommand(cmd)
+	case "admin_show_service":
+		return c.AdminShowService(cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

@@ -207,7 +207,7 @@ func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[strin
 }
 
 // ShowCommonCurrent returns the selected connection and output settings.
-func (c *CLI) ShowCommonCurrent(cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowCurrent(cmd *Command) (ResponseIf, error) {
 	if c.apiServers == nil {
 		if err := c.initServers(); err != nil {
 			return nil, err

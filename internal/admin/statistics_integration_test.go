@@ -173,9 +173,9 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
-	for _, command := range []string{"LIST ROLES;", "SHOW ROLE staff;", "CREATE ROLE 'staff';", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
+	for _, command := range []string{"LIST ROLES;", "SHOW ROLE 'staff';", "CREATE ROLE 'staff';", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
 		_, err = f.command(t, command)
-		if err == nil || !strings.Contains(err.Error(), "not implemented") {
+		if err == nil || !(strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "enterprise edition")) {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}

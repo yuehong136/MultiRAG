@@ -36,9 +36,16 @@ func (s *Service) CreateRole(roleName, description string) (map[string]interface
 	return nil, errRoleUnavailable
 }
 
-// GetRole get role details
-func (s *Service) GetRole(roleName string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+// ShowRole get role details
+func (s *Service) ShowRole(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "show_role",
+		"role_name": roleName,
+		"error":     "'show role' is implemented in enterprise edition",
+	}
+
+	return result, nil
+
 }
 
 // UpdateRole update role
@@ -757,4 +764,21 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 	}
 
 	return result, nil
+}
+
+func (s *Service) ListAllModels() ([]map[string]interface{}, error) {
+	return []map[string]interface{}{
+		{
+			"command": "list_all_models",
+			"error":   "'list all models' is implemented in enterprise edition",
+		},
+	}, nil
+}
+
+func (s *Service) GetModelByModelName(modelName string) (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"command":    "get_model_by_model_name",
+		"model_name": modelName,
+		"error":      "'get model by model name' is implemented in enterprise edition",
+	}, nil
 }

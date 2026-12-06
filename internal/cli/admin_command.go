@@ -509,7 +509,7 @@ func (c *CLI) hasAdminSession() bool {
 	return c.client != nil && c.client.ServerType == "admin" && c.AdminServerClient != nil && c.AdminServerClient.LoginToken != ""
 }
 
-func (c *CLI) AdminShowUserInfoCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowUserCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
@@ -884,7 +884,7 @@ func (c *CLI) AdminListRolesCommand(cmd *Command) (ResponseIf, error) {
 	return decodeAdminObject(cmd, resp, err)
 }
 
-func (c *CLI) ShowRole(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AdminShowRoleCommand(cmd *Command) (ResponseIf, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
 	}
@@ -1473,4 +1473,40 @@ func (c *CLI) ListAdminIngestors(cmd *Command) (ResponseIf, error) {
 
 	result.Duration = resp.Duration
 	return &result, nil
+}
+
+func (c *CLI) AdminListServicesCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", "/admin/services", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminShowService(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	serviceIndex, ok := cmd.Params["number"].(int)
+	if !ok {
+		return nil, fmt.Errorf("service index required")
+	}
+
+	// Check for benchmark iterations
+	iterations := 1
+	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
+		iterations = val
+	}
+
+	endPoint := fmt.Sprintf("/admin/services/%d", serviceIndex)
+
+	if iterations > 1 {
+		// Benchmark mode - return raw result for benchmark stats
+		return c.AdminServerClient.RequestWithIterations("GET", endPoint, "admin", nil, nil, iterations)
+	}
+
+	resp, err := c.AdminServerClient.Request("GET", endPoint, "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
 }

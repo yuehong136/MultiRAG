@@ -20,15 +20,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"net/url"
-
-	"multirag/internal/handler"
-	"multirag/internal/service"
 )
 
 // Router admin router
 type Router struct {
-	handler      *Handler
-	modelHandler *handler.ModelHandler
+	handler *Handler
 }
 
 // NewRouter create admin router
@@ -36,11 +32,6 @@ func NewRouter(handler *Handler) *Router {
 	return &Router{
 		handler: handler,
 	}
-}
-
-// SetModelHandler binds the static catalog shared by the server and consumers.
-func (r *Router) SetModelHandler(models *handler.ModelHandler) {
-	r.modelHandler = models
 }
 
 // Setup setup routes
@@ -146,7 +137,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Role management
 			protected.GET("/roles", r.handler.ListRoles)
 			protected.POST("/roles", r.handler.CreateRole)
-			protected.GET("/roles/:role_name", r.handler.GetRole)
+			protected.GET("/roles/:role_name", r.handler.ShowRole)
 			protected.PUT("/roles/:role_name", r.handler.UpdateRole)
 			protected.DELETE("/roles/:role_name", r.handler.DeleteRole)
 			protected.GET("/roles/:role_name/permission", r.handler.GetRolePermission)
@@ -201,13 +192,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Log level
 			protected.GET("/log_level", r.handler.GetLogLevel)
 			protected.PUT("/log_level", r.handler.SetLogLevel)
-
-			modelHandler := r.modelHandler
-			if modelHandler == nil {
-				modelHandler = handler.NewModelHandler(service.NewModelProviderService())
-			}
-			protected.GET("/all-models", modelHandler.ListAllModels)
-			protected.GET("/all-models/detail", modelHandler.ShowModel)
+			protected.GET("/all-models", r.handler.ListModelsOrShowModel)
 
 			// provider pool route group
 			provider := protected.Group("/providers")
