@@ -202,6 +202,8 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 
 // CompletionRequest completion request
 type CompletionRequest struct {
+	Knowledge        *string                  `json:"knowledge"`
+	Internet         any                      `json:"internet"`
 	ConversationID   string                   `json:"conversation_id" binding:"required"`
 	Messages         []map[string]interface{} `json:"messages" binding:"required"`
 	LLMID            string                   `json:"llm_id,omitempty"`
@@ -243,6 +245,12 @@ func (h *ChatSessionHandler) Completion(c *gin.Context) {
 
 	// Build chat model config
 	chatModelConfig := make(map[string]interface{})
+	if req.Knowledge != nil {
+		chatModelConfig["knowledge"] = *req.Knowledge
+	}
+	if req.Internet != nil {
+		chatModelConfig["internet"] = req.Internet
+	}
 	if req.Temperature != nil {
 		chatModelConfig["temperature"] = *req.Temperature
 	}

@@ -18,14 +18,18 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
+	"multirag/internal/ingestion/parser"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -1084,4 +1088,65 @@ func (s *FileService) GetStorageAddress(fileID string) (*StorageAddress, error) 
 		Bucket: doc.KbID,
 		Name:   *doc.Location,
 	}, nil
+}
+
+// GetFileContents resolves stored file IDs for the authenticated caller before reading any blobs.
+func (s *FileService) GetFileContents(ctx context.Context, actor string, files []map[string]interface{}, raw bool) (texts, images []string, err error) {
+	checked := make([]*entity.File, 0, len(files))
+	for _, item := range files {
+		id, ok := item["id"].(string)
+		if !ok || id == "" {
+			return nil, nil, fmt.Errorf("invalid attachment ID")
+		}
+		f, err := s.GetFileContent(actor, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if f.Location == nil || *f.Location == "" {
+			return nil, nil, fmt.Errorf("attachment has no storage location")
+		}
+		checked = append(checked, f)
+	}
+	reader, ok := storage.GetStorageFactory().GetStorage().(storage.ContextReader)
+	if !ok {
+		return nil, nil, fmt.Errorf("attachment storage unavailable")
+	}
+	for _, f := range checked {
+		data, err := reader.GetContext(ctx, f.ParentID, *f.Location, f.TenantID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if utility.FilenameType(f.Name) == string(utility.FileTypeVISUAL) {
+			if raw {
+				images = append(images, string(data))
+			} else {
+				media := mime.TypeByExtension(filepath.Ext(f.Name))
+				if !strings.HasPrefix(media, "image/") {
+					return nil, nil, fmt.Errorf("unsupported image type")
+				}
+				images = append(images, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
+			}
+		} else {
+			content, err := parseFileContent(f.Name, data)
+			if err != nil {
+				return nil, nil, err
+			}
+			texts = append(texts, content)
+		}
+	}
+	return texts, images, nil
+}
+func parseFileContent(filename string, data []byte) (string, error) {
+	kind := utility.GetFileType(filename)
+	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
+		return string(data), nil
+	}
+	fp, err := parser.GetParser(kind, map[string]string{"lib_type": "office_oxide"})
+	if err != nil {
+		return "", err
+	}
+	if err := fp.Parse(filename, data); err != nil {
+		return "", err
+	}
+	return fp.String(), nil
 }
