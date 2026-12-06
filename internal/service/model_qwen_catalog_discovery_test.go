@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/admin"
 	"multirag/internal/cli"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -163,28 +164,41 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		c.Next()
 	})
 	h := handler.NewModelHandler(svc)
-	for _, prefix := range []string{"/api/v1", "/api/v1/admin"} {
-		app.GET(prefix+"/all-models", h.ListAllModels)
-		app.GET(prefix+"/all-models/detail", h.ShowModel)
-	}
+	app.GET("/api/v1/all-models", h.ListAllModels)
+	app.GET("/api/v1/all-models/detail", h.ShowModel)
+	app.GET("/api/v1/admin/all-models", admin.NewHandler(admin.NewService()).ListModelsOrShowModel)
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", handler.NewProviderHandler(nil, svc).ListInstanceModels)
 	api := deepSeekDiscoveryServer(t, j, "qwen-application", app)
 	u, _ := url.Parse(api.URL)
 	port, _ := strconv.Atoi(u.Port())
+	t.Setenv("HOME", t.TempDir())
 	for _, mode := range []string{"user", "admin"} {
 		client := cli.NewMultiRAGClient(mode)
 		client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-qwen-owner"
+		execute := client.ExecuteUserCommand
+		if mode == "admin" {
+			application, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: u.Hostname(), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(application.Cleanup)
+			application.AdminServerClient.LoginToken = "fixture-qwen-owner"
+			execute = application.ExecuteCommand
+		}
 		command, err := cli.NewParser(`LIST MODELS;`).Parse(mode == "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := client.ExecuteUserCommand(command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		list, ok := result.(*cli.CommonResponse)
-		if !ok || len(list.Data) != testsupport.ShippedModelCount {
-			t.Fatalf("%s CLI catalog cardinality: %T", mode, result)
+		result, err := execute(command)
+		if mode == "admin" {
+			if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+				t.Fatalf("admin LIST MODELS: %v", err)
+			}
+		} else {
+			list, ok := result.(*cli.CommonResponse)
+			if err != nil || !ok || len(list.Data) != testsupport.ShippedModelCount {
+				t.Fatalf("user LIST MODELS: %T, %v", result, err)
+			}
 		}
 		for _, tc := range []struct {
 			alias, name string
@@ -207,7 +221,13 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			shown, err := client.ExecuteUserCommand(show)
+			shown, err := execute(show)
+			if mode == "admin" {
+				if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+					t.Fatalf("admin SHOW MODEL %q: %v", tc.alias, err)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,5 +292,5 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("catalog, discovery, success or failure changed SQL inventory/bindings")
 	}
-	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userAdminListShow": true, "registeredModelResolved": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
+	j.Event("qwen-consumer-contract", map[string]any{"models": len(catalog), "inventoryRows": len(expected), "knownAliasesAndCapabilities": true, "rawIDsAndOrderPreserved": true, "SQLUnchanged": true, "snapshotBefore": before, "snapshotAfter": snapshot(), "cliParserClient": true, "userCatalogListShow": true, "adminCatalogEditionReadback": true, "registeredModelResolved": true, "identityBoundary": "controlled route middleware", "providerBoundary": "controlled HTTP inventory only"})
 }
