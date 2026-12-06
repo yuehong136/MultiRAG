@@ -1769,6 +1769,7 @@ func (p *Parser) parseListAvailableProviders() (*Command, error) {
 		return nil, fmt.Errorf("expected PROVIDERS")
 	}
 
+	p.nextToken() // consume PROVIDERS
 	return NewCommand("admin_list_available_providers"), nil
 }
 

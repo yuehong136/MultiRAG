@@ -241,7 +241,7 @@ func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, er
 
 	endPoint := fmt.Sprintf("/providers/%s", providerName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s", providerName)
+		endPoint = fmt.Sprintf("/admin/providers/%s", url.PathEscape(providerName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
@@ -273,7 +273,7 @@ func (c *MultiRAGClient) CommonListModelsCommand(cmd *Command) (ResponseIf, erro
 
 	endPoint := fmt.Sprintf("/providers/%s/models", providerName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s/models", providerName)
+		endPoint = fmt.Sprintf("/admin/providers/%s/models", url.PathEscape(providerName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
@@ -350,7 +350,7 @@ func (c *MultiRAGClient) CommonShowProviderModelCommand(cmd *Command) (ResponseI
 
 	endPoint := fmt.Sprintf("/providers/%s/models/%s", providerName, modelName)
 	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s/models/%s", providerName, modelName)
+		endPoint = fmt.Sprintf("/admin/providers/%s/models/%s", url.PathEscape(providerName), url.PathEscape(modelName))
 	}
 
 	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)

@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"multirag/internal/engine"
+	"multirag/internal/entity/models"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,27 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		}
 	}
 	f := newAdminFixture(t)
+	catalog, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handler.catalog = catalog
+	if err = f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	active := "1"
+	if err = f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []entity.TenantModelProvider{{ID: "one", TenantID: "owned", ProviderName: "OpenAI"}, {ID: "two", TenantID: "other", ProviderName: "OpenRouter"}} {
+		if err = f.db.Create(&provider).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := f.request(t, "GET", "/providers/", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" {
+		t.Fatal("configured providers not tenant scoped", data)
+	}
 	root := t.TempDir()
 	t.Chdir(root)
 	if err := os.Mkdir("configs", 0700); err != nil {
@@ -138,6 +160,10 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"LIST USER 'member@example.invalid' PROVIDER 'p' INSTANCES", "enterprise edition", 1},
 		{"LIST USER 'member@example.invalid' PROVIDER 'p' INSTANCE 'i' MODELS", "enterprise edition", 1},
 		{"LIST USER 'member@example.invalid' DEFAULT MODELS", "enterprise edition", 1},
+		{"LIST AVAILABLE PROVIDERS", "OpenRouter", 0},
+		{"SHOW PROVIDER 'OpenRouter'", "OpenRouter", 0},
+		{"LIST PROVIDER 'OpenRouter' MODELS", "google/gemma-4-31b-it", 0},
+		{"SHOW PROVIDER 'OpenRouter' MODEL 'google/gemma-4-31b-it'", "google/gemma-4-31b-it", 0},
 		{"LIST MODELS", "enterprise edition", 1},
 		{"SHOW MODEL 'org/name'", "enterprise edition", 1},
 		{"LIST RESOURCES", "enterprise edition", 1},

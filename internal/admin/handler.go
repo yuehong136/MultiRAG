@@ -25,6 +25,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/utility"
@@ -44,6 +45,7 @@ var (
 
 // Handler admin handler
 type Handler struct {
+	catalog     *models.ProviderManager
 	pullMu      sync.Mutex
 	service     *Service
 	userService *service.UserService
@@ -52,6 +54,7 @@ type Handler struct {
 // NewHandler create admin handler
 func NewHandler(svc *Service) *Handler {
 	return &Handler{
+		catalog:     dao.GetModelProviderManager(),
 		service:     svc,
 		userService: service.NewUserService(),
 	}
@@ -592,6 +595,10 @@ func (h *Handler) RestartService(c *gin.Context) {
 }
 
 func (h *Handler) ListProviders(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	keywords := ""
 	if queryKeywords := c.Query("available"); queryKeywords != "" {
 		keywords = queryKeywords
@@ -601,7 +608,7 @@ func (h *Handler) ListProviders(c *gin.Context) {
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
 		// list pool providers
-		providers, err := dao.GetModelProviderManager().ListProviders()
+		providers, err := h.catalog.ListProviders()
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code":    common.CodeNotFound,
@@ -618,17 +625,19 @@ func (h *Handler) ListProviders(c *gin.Context) {
 		return
 	}
 
-	// TODO(#16243): list providers configured by the current tenant. ragflow's
-	// upstream relies on modelProviderService.ListProvidersOfTenant, which has
-	// not been ported yet; return an empty list to avoid a missing response.
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    []any{},
-	})
+	providers, code, err := service.NewModelProviderServiceWithCatalog(h.catalog, nil).ListProvidersOfTenant(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error()})
+		return
+	}
+	success(c, providers, "")
 }
 
 func (h *Handler) ShowProvider(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -638,7 +647,7 @@ func (h *Handler) ShowProvider(c *gin.Context) {
 		return
 	}
 
-	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
+	provider, err := h.catalog.GetProviderByName(providerName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,
@@ -654,6 +663,10 @@ func (h *Handler) ShowProvider(c *gin.Context) {
 }
 
 func (h *Handler) ListModels(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -662,7 +675,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 		})
 		return
 	}
-	models, err := dao.GetModelProviderManager().ListModels(providerName)
+	models, err := h.catalog.ListModels(providerName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,
@@ -678,6 +691,10 @@ func (h *Handler) ListModels(c *gin.Context) {
 }
 
 func (h *Handler) ShowModel(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	providerName := c.Param("provider_name")
 	if providerName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -694,7 +711,7 @@ func (h *Handler) ShowModel(c *gin.Context) {
 		})
 		return
 	}
-	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
+	model, err := h.catalog.GetModelByName(providerName, modelName)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeNotFound,

@@ -31,6 +31,7 @@ import (
 )
 
 type adminFixture struct {
+	handler        *Handler
 	db             *gorm.DB
 	reader         *sql.DB
 	client         *cli.CLI
@@ -84,7 +85,8 @@ func newAdminFixture(t *testing.T) *adminFixture {
 		}
 	}
 	app := gin.New()
-	NewRouter(NewHandler(NewService())).Setup(app)
+	h := NewHandler(NewService())
+	NewRouter(h).Setup(app)
 	httpServer := httptest.NewServer(app)
 	t.Cleanup(httpServer.Close)
 	addr, _ := url.Parse(httpServer.URL)
@@ -96,7 +98,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	t.Cleanup(client.Cleanup)
 	client.AdminServerClient.LoginToken = tokens["admin"]
 	t.Logf("database=%s schema=%s", cfg.Database, schema)
-	return &adminFixture{db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
+	return &adminFixture{handler: h, db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
 }
 
 func (f *adminFixture) command(t *testing.T, text string) (cli.ResponseIf, error) {
