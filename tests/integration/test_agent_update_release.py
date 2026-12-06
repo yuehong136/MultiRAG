@@ -6,11 +6,13 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+import requests
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -34,6 +36,40 @@ from tests.support.agent_update_release import (
 )
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.smoke import smoke_command
+
+
+def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) -> None:
+    env = release_api
+    url = f"{env['base']}/api/v1/agents"
+    dsl = message_dsl("original")
+
+    def create(title: str, category: str = "agent_canvas", owner: int = 0) -> dict[str, Any]:
+        response = requests.post(url, headers={"Authorization": f"Bearer {env['jwts'][owner]}"}, json={"title": title, "canvas_category": category, "dsl": dsl}, timeout=30)
+        response.raise_for_status()
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(create, ["  Résumé  ", "résumé"]))
+    successes = [claim for claim in claims if claim["retcode"] == 0]
+    assert len(successes) == 1
+    assert any("already exists" in claim["retmsg"] for claim in claims if claim["retcode"] != 0)
+    agent_id = successes[0]["data"]["id"]
+    assert read_state(env, agent_id)["title"] in {"Résumé", "résumé"}
+    update(env, agent_id, {"title": "  RÉSUMÉ  "})
+    assert read_state(env, agent_id)["title"] == "RÉSUMÉ"
+    pipeline = create("résumé", "dataflow_canvas")
+    assert pipeline["retcode"] == 0 and create("résumé", owner=1)["retcode"] == 0
+    other = create("Other")["data"]["id"]
+    for target, patch in [(other, {"title": "  résumé "}), (agent_id, {"canvas_category": "dataflow_canvas"})]:
+        before = read_state(env, target)
+        response = env["client"].put(f"{url}/{target}", json={**patch, "release": True, "dsl": message_dsl("rejected")}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] != 0 and "already exists" in response.json()["retmsg"]
+        assert read_state(env, target) == before
+    update(env, other, {"title": " Moved ", "canvas_category": "dataflow_canvas"})
+    with Session(env["engine"]) as db:
+        assert db.execute(sa.select(UserCanvas.title, UserCanvas.canvas_category).where(UserCanvas.id == other)).one() == ("Moved", "dataflow_canvas")
+        assert db.get(UserCanvas, agent_id).canvas_category == "agent_canvas"
+        assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id.in_(env["owners"]))) == 4
 
 
 def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
