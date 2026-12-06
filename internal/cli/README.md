@@ -11,7 +11,7 @@ This is the Go implementation of the MultiRAG command-line interface, compatible
 - Multiple output formats: table (default), plain, json
 - Support for all major commands:
   - User management: LOGIN, LOGOUT, REGISTER, CREATE USER, DROP USER, LIST USERS, etc.
-  - Service management: LIST SERVICES, SHOW SERVICE, STARTUP/SHUTDOWN/RESTART SERVICE
+  - Service management: LIST SERVICES, SHOW SERVICE, START/SHUTDOWN/RESTART SERVICE (edition capability reported by the server)
   - Role management: CREATE ROLE, DROP ROLE, LIST ROLES, GRANT/REVOKE PERMISSION
   - Dataset management via Context Engine: `ls`, `search`, `cat`
   - Model management: SET/RESET DEFAULT LLM/VLM/EMBEDDING/etc.

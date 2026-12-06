@@ -24,16 +24,28 @@ import (
 	"multirag/internal/entity"
 )
 
-var errRoleUnavailable = errors.New("role management is not implemented in the open-source edition")
-
 // ListRoles list all roles
 func (s *Service) ListRoles() ([]map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := []map[string]interface{}{
+		{
+			"command": "list_roles",
+			"error":   "'list roles' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
 }
 
 // CreateRole create a new role
 func (s *Service) CreateRole(roleName, description string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":     "create_role",
+		"role_name":   roleName,
+		"description": description,
+		"error":       "'create role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // ShowRole get role details
@@ -50,27 +62,62 @@ func (s *Service) ShowRole(roleName string) (map[string]interface{}, error) {
 
 // UpdateRole update role
 func (s *Service) UpdateRole(roleName, description string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":     "update_role",
+		"role_name":   roleName,
+		"description": description,
+		"error":       "'update role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // DropRole delete role
-func (s *Service) DropRole(roleName string) error {
-	return errRoleUnavailable
+func (s *Service) DropRole(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "drop_role",
+		"role_name": roleName,
+		"error":     "'drop role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
-// GetRolePermission get role permissions
-func (s *Service) GetRolePermission(roleName string) ([]map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+// ShowRolePermission get role permissions
+func (s *Service) ShowRolePermission(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "show_role_permission",
+		"role_name": roleName,
+		"error":     "'show role permissions' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // GrantRolePermission grant permission to role
 func (s *Service) GrantRolePermission(roleName string, actions []string, resource string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":   "grant_role_permission",
+		"role_name": roleName,
+		"actions":   actions,
+		"resource":  resource,
+		"error":     "'grant role permission' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // RevokeRolePermission revoke permission from role
 func (s *Service) RevokeRolePermission(roleName string, actions []string, resource string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":   "revoke_role_permission",
+		"role_name": roleName,
+		"actions":   actions,
+		"resource":  resource,
+		"error":     "'revoke role permission' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // ShowUserActivity show user activity for enterprise edition
@@ -713,7 +760,7 @@ func (s *Service) UpdateSystemLicenseConfig(timeRecordSaveInterval, timeRecordTa
 	return result, nil
 }
 
-func (s *Service) CreateUserAPIKey(username string) (map[string]interface{}, error) {
+func (s *Service) GenerateUserAPIKey(username string) (map[string]interface{}, error) {
 
 	user, err := s.enterpriseUser(username)
 	if err != nil {

@@ -29,7 +29,7 @@ import (
 func (h *Handler) ListRoles(c *gin.Context) {
 	roles, err := h.service.ListRoles()
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -37,10 +37,7 @@ func (h *Handler) ListRoles(c *gin.Context) {
 		roles = []map[string]interface{}{}
 	}
 
-	success(c, gin.H{
-		"roles": roles,
-		"total": len(roles),
-	}, "")
+	success(c, roles, "")
 }
 
 // CreateRoleHTTPRequest create role request
@@ -59,7 +56,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 
 	role, err := h.service.CreateRole(req.RoleName, req.Description)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -104,7 +101,7 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 
 	role, err := h.service.UpdateRole(roleName, req.Description)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -119,25 +116,26 @@ func (h *Handler) DropRole(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.DropRole(roleName); err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+	role, err := h.service.DropRole(roleName)
+	if err != nil {
+		errorResponse(c, "Role not found", 404)
 		return
 	}
 
-	successNoData(c, "")
+	success(c, role, "")
 }
 
-// GetRolePermission handle get role permission
-func (h *Handler) GetRolePermission(c *gin.Context) {
+// ShowRolePermission handle get role permission
+func (h *Handler) ShowRolePermission(c *gin.Context) {
 	roleName := c.Param("role_name")
 	if roleName == "" {
 		errorResponse(c, "Role name is required", 400)
 		return
 	}
 
-	permissions, err := h.service.GetRolePermission(roleName)
+	permissions, err := h.service.ShowRolePermission(roleName)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -166,7 +164,7 @@ func (h *Handler) GrantRolePermission(c *gin.Context) {
 
 	result, err := h.service.GrantRolePermission(roleName, req.Actions, req.Resource)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -195,7 +193,7 @@ func (h *Handler) RevokeRolePermission(c *gin.Context) {
 
 	result, err := h.service.RevokeRolePermission(roleName, req.Actions, req.Resource)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -937,10 +935,10 @@ func (h *Handler) UpdateSystemLicenseConfig(c *gin.Context) {
 	success(c, result, "System license config updated successfully")
 }
 
-func (h *Handler) CreateUserAPIKey(c *gin.Context) {
+func (h *Handler) GenerateUserAPIKey(c *gin.Context) {
 	username := c.Param("username")
 
-	apiKey, err := h.service.CreateUserAPIKey(username)
+	apiKey, err := h.service.GenerateUserAPIKey(username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			errorResponse(c, err.Error(), 404)

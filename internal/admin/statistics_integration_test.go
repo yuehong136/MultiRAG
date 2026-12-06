@@ -173,7 +173,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
-	for _, command := range []string{"LIST ROLES;", "SHOW ROLE 'staff';", "CREATE ROLE 'staff';", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
+	for _, command := range []string{"LIST ROLES;", "SHOW ROLE 'staff';", "CREATE ROLE 'staff';", "ALTER ROLE 'staff' SET DESCRIPTION 'x';", "DROP ROLE 'staff';", "GRANT 'read' ON 'docs' TO ROLE 'staff';", "REVOKE 'read' ON 'docs' FROM ROLE 'staff';"} {
 		_, err = f.command(t, command)
 		if err == nil || !(strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "enterprise edition")) {
 			t.Fatalf("%s: %v", command, err)
@@ -182,7 +182,7 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	if _, err := cli.NewParser("ALTER USER 'member@example.invalid' SET ROLE staff;").Parse(true); err == nil {
 		t.Fatal("retired role assignment accepted")
 	}
-	f.request(t, "GET", "/roles/staff/permission", "", token, 501)
+	f.request(t, "GET", "/roles/staff/permission", "", token, 200)
 	for _, route := range []struct{ path, body string }{{"reports", "{}"}, {"storage", ""}, {"index", ""}, {"documents", ""}, {"quota", "{}"}} {
 		result := f.request(t, "GET", "/users/"+route.path+"?page=2&page_size=3&top=4", route.body, token, 200)
 		data := result["data"].(map[string]any)

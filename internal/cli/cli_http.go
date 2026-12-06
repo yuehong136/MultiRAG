@@ -73,10 +73,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.AdminShowVariable(cmd)
 	case "set_variable":
 		return c.client.SetVariable(cmd)
-	case "grant_admin":
-		return c.client.GrantAdmin(cmd)
-	case "revoke_admin":
-		return c.client.RevokeAdmin(cmd)
+	case "admin_grant_user_admin":
+		return c.client.AdminGrantUserAdminCommand(cmd)
+	case "admin_revoke_user_admin":
+		return c.client.AdminRevokeUserAdminCommand(cmd)
 	case "admin_create_user":
 		return c.client.AdminCreateUserCommand(cmd)
 	case "admin_activate_user":
@@ -85,8 +85,6 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.AdminAlterUserPassword(cmd)
 	case "admin_drop_user":
 		return c.client.AdminDropUserCommand(cmd)
-	case "generate_token":
-		return c.client.GenerateAdminToken(cmd)
 	case "admin_list_available_providers":
 		return c.client.CommonAvailableProvidersCommand(cmd)
 	case "admin_show_provider":
@@ -153,10 +151,10 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminDropRoleCommand(cmd)
 	case "admin_alter_role":
 		return c.AdminAlterRole(cmd)
-	case "grant_permission":
-		return c.GrantPermission(cmd)
-	case "revoke_permission":
-		return c.RevokePermission(cmd)
+	case "admin_grant_role_permission":
+		return c.AdminGrantRolePermissionCommand(cmd)
+	case "admin_revoke_role_permission":
+		return c.AdminRevokeRolePermissionCommand(cmd)
 	case "admin_show_tasks_summary":
 		return c.AdminShowTasksSummaryCommand(cmd)
 	case "list_admin_ingestion_tasks":
@@ -228,6 +226,16 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminListConfigsCommand(cmd)
 	case "admin_list_environments":
 		return c.AdminListEnvironmentsCommand(cmd)
+	case "admin_start_service":
+		return c.AdminStartServiceCommand(cmd)
+	case "admin_restart_service":
+		return c.AdminRestartServiceCommand(cmd)
+	case "admin_shutdown_service":
+		return c.AdminShutdownServiceCommand(cmd)
+	case "admin_show_role_permission":
+		return c.AdminShowRolePermissionCommand(cmd)
+	case "admin_shutdown_ingestor_command":
+		return c.AdminShutdownIngestor(cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

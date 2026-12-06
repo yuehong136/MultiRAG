@@ -512,6 +512,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenNoACK, Value: ident}
 	case "INGESTORS":
 		return Token{Type: TokenIngestors, Value: ident}
+	case "START":
+		return Token{Type: TokenStart, Value: ident}
+	case "INGESTOR":
+		return Token{Type: TokenIngestor, Value: ident}
 	case "LOG":
 		return Token{Type: TokenLog, Value: ident}
 	case "LEVEL":

@@ -538,6 +538,12 @@ func (h *Handler) GetService(c *gin.Context) {
 	}
 
 	if targetService == nil {
+		for _, info := range heartbeatServices(len(allConfigs)) {
+			if strconv.Itoa(info["id"].(int)) == serviceID {
+				success(c, info, "")
+				return
+			}
+		}
 		errorResponse(c, "Service not found", 404)
 		return
 	}
@@ -1361,4 +1367,20 @@ type PublishMessageToQueueRequest struct {
 type PullMessageFromQueueRequest struct {
 	MessageCount int    `json:"message_count" binding:"required"`
 	AckPolicy    string `json:"ack_policy" binding:"required"`
+}
+
+func (h *Handler) StartService(c *gin.Context) {
+	serviceID := c.Param("service_id")
+	if serviceID == "" {
+		errorResponse(c, "Service ID is required", 400)
+		return
+	}
+
+	result, err := h.service.StartService(serviceID)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, result, "")
 }

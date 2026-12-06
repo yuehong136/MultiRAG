@@ -159,6 +159,8 @@ const (
 	TokenPull
 	TokenNoACK
 	TokenIngestors
+	TokenStart
+	TokenIngestor
 	TokenLog
 	TokenLevel
 	TokenDebug

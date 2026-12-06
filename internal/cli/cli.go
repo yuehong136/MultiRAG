@@ -787,7 +787,15 @@ SQL Commands (Admin Mode):
   LIST SERVICES;                                         - List services
   SHOW SERVICE <id>;                                     - Show service details
   PING;                                                  - Ping server
-  ... and many more
+  LIST CONFIGS;  LIST VARS;  LIST ENVS;
+  LIST USER 'email' DATASETS|AGENTS|CHATS|SEARCHES|MODELS|FILES|KEYS|PROVIDERS;
+  LIST USER 'email' PROVIDER 'name' INSTANCES;
+  LIST USER 'email' PROVIDER 'name' INSTANCE 'name' MODELS;
+  LIST USER 'email' DEFAULT MODELS;
+  SHOW ROLE 'name' [PERMISSION];  ALTER ROLE 'name' SET DESCRIPTION 'description';
+  GRANT 'actions' ON 'resource' TO ROLE 'name';
+  REVOKE 'actions' ON 'resource' FROM ROLE 'name';
+  START SERVICE <id>;  RESTART SERVICE <id>;  SHUTDOWN SERVICE <id>;
 
 Context Engine Commands (no quotes, no semicolon):
   ls [path] [-n limit]          - List datasets/files (default: root listing)

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -954,8 +955,9 @@ func (s *Service) DeleteUserAPIToken(username, key string) error {
 func (s *Service) ListServices() ([]map[string]interface{}, error) {
 	allConfigs := server.GetAllConfigs()
 
-	var result []map[string]interface{}
-	for _, configDict := range allConfigs {
+	result := make([]map[string]interface{}, 0)
+	for _, config := range allConfigs {
+		configDict := maps.Clone(config)
 		serviceType := configDict["service_type"]
 		if serviceType != "multirag_server" {
 			// Get service details to check status
@@ -969,26 +971,12 @@ func (s *Service) ListServices() ([]map[string]interface{}, error) {
 			} else {
 				configDict["status"] = "timeout"
 			}
-			result = append(result, configDict)
+			result = append(result, publicServiceConfig(configDict))
 		}
 
 	}
 
-	id := len(result)
-	serverList := GlobalServerStore.ListInfos()
-	now := time.Now()
-	for _, serverStatus := range serverList {
-		serverItem := make(map[string]interface{})
-		serverItem["name"] = serverStatus.ServerName
-		serverItem["service_type"] = serverStatus.ServerType
-		serverItem["id"] = id
-		id++
-		serverItem["host"] = serverStatus.Host
-		serverItem["port"] = serverStatus.Port
-		serverItem["status"] = heartbeatServiceStatus(serverStatus.Timestamp, now)
-		result = append(result, serverItem)
-	}
-	return result, nil
+	return append(result, heartbeatServices(len(allConfigs))...), nil
 }
 
 // GetServicesByType get services by type
@@ -1006,6 +994,17 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 	case "meta_data":
 		return s.getMySQLStatus(name)
 	case "message_queue":
+		if name == "nats" {
+			queue := engine.GetMessageQueueEngine()
+			if queue == nil {
+				return map[string]interface{}{"service_name": name, "status": "unknown", "message": "NATS queue not initialized"}, nil
+			}
+			stats, err := queue.ShowMessageQueue()
+			if err != nil {
+				return map[string]interface{}{"service_name": name, "status": "unknown", "message": err.Error()}, nil
+			}
+			return map[string]interface{}{"service_name": name, "status": "alive", "queue": stats}, nil
+		}
 		return s.getRedisInfo(name)
 	case "retrieval":
 		// Check the extra.retrieval_type to determine which retrieval service
@@ -1336,19 +1335,19 @@ func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, e
 
 // ShutdownService shutdown service
 func (s *Service) ShutdownService(serviceID string) (map[string]interface{}, error) {
-	// TODO: Implement with proper service manager
 	return map[string]interface{}{
+		"command":    "shutdown service",
 		"service_id": serviceID,
-		"status":     "shutdown",
+		"error":      "shutdown service not implemented",
 	}, nil
 }
 
 // RestartService restart service
 func (s *Service) RestartService(serviceID string) (map[string]interface{}, error) {
-	// TODO: Implement with proper service manager
 	return map[string]interface{}{
+		"command":    "restart service",
 		"service_id": serviceID,
-		"status":     "restarted",
+		"error":      "command 'restart service' isn't implemented",
 	}, nil
 }
 
@@ -1496,11 +1495,12 @@ func (s *Service) SetVariable(varName, varValue string) error {
 // ListAllConfigs get all configs
 // Returns all service configurations from the config file
 func (s *Service) ListAllConfigs() ([]map[string]interface{}, error) {
-	result := server.GetAllConfigs()
-	if result == nil {
-		result = []map[string]interface{}{}
+	configs := server.GetAllConfigs()
+	rows := make([]map[string]interface{}, 0, len(configs))
+	for _, config := range configs {
+		rows = append(rows, publicServiceConfig(config))
 	}
-	return result, nil
+	return rows, nil
 }
 
 // Environment methods
@@ -1808,4 +1808,51 @@ func (s *Service) StopIngestionTasks(tasks []string) ([]*entity.IngestionTask, e
 		result = append(result, task)
 	}
 	return result, nil
+}
+
+func (s *Service) StartService(serviceID string) (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"command":    "start service",
+		"service_id": serviceID,
+		"error":      "command 'start service' isn't implemented",
+	}, nil
+}
+
+func publicServiceConfig(config map[string]interface{}) map[string]interface{} {
+	result := make(map[string]interface{})
+	for _, key := range []string{"id", "name", "host", "port", "service_type", "status"} {
+		if val, ok := config[key]; ok {
+			result[key] = val
+		}
+	}
+	if extra, ok := config["extra"].(map[string]interface{}); ok {
+		visible := make(map[string]interface{})
+		for _, key := range []string{"database", "db_name", "message_queue_type", "meta_type", "mq_type", "retrieval_type", "store_type"} {
+			if val, ok := extra[key]; ok {
+				visible[key] = val
+			}
+		}
+		result["extra"] = visible
+	}
+	return result
+}
+
+func heartbeatServices(firstID int) []map[string]interface{} {
+	result := make([]map[string]interface{}, 0)
+	id := firstID
+	serverList := GlobalServerStore.ListInfos()
+	sort.Slice(serverList, func(i, j int) bool { return serverList[i].ServerName < serverList[j].ServerName })
+	now := time.Now()
+	for _, serverStatus := range serverList {
+		serverItem := make(map[string]interface{})
+		serverItem["name"] = serverStatus.ServerName
+		serverItem["service_type"] = serverStatus.ServerType
+		serverItem["id"] = id
+		id++
+		serverItem["host"] = serverStatus.Host
+		serverItem["port"] = serverStatus.Port
+		serverItem["status"] = heartbeatServiceStatus(serverStatus.Timestamp, now)
+		result = append(result, serverItem)
+	}
+	return result
 }

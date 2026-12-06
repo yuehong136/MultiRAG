@@ -133,7 +133,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Enterprise keys and open-source tenant tokens have separate routes.
 			protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
 			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/keys", r.handler.CreateUserAPIKey)
+			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
 			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
 			protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
@@ -144,7 +144,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/roles/:role_name", r.handler.ShowRole)
 			protected.PUT("/roles/:role_name", r.handler.UpdateRole)
 			protected.DELETE("/roles/:role_name", r.handler.DropRole)
-			protected.GET("/roles/:role_name/permission", r.handler.GetRolePermission)
+			protected.GET("/roles/:role_name/permission", r.handler.ShowRolePermission)
 			protected.POST("/roles/:role_name/permission", r.handler.GrantRolePermission)
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
@@ -166,6 +166,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/services/:service_id", r.handler.GetService)
 			protected.DELETE("/services/:service_id", r.handler.ShutdownService)
 			protected.PUT("/services/:service_id", r.handler.RestartService)
+			protected.POST("/services/:service_id", r.handler.StartService)
 
 			// Variables/Settings
 			protected.GET("/variables", r.handler.ListVariables)
