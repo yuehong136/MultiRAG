@@ -8,36 +8,7 @@
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
 
-// exesql_trino_stub.go — minimal implementations of the Trino DSN
-// helpers referenced by exesql_trino_test.go. The real
-// implementation lands when the trino driver integration moves
-// from "registered via self-register" to "explicit DSN
-// construction" — a follow-up tracked under the design doc
-// Future Work.
-//
-// What this file provides:
-//
-//   - trinoDSN(exesqlConnParams) string
-//     Constructs a Trino DSN with the format
-//     `http(s)://<user>[:<password>]@<host>:<port>?catalog=<cat>&schema=<sch>`
-//     (matches what trino-go-client v0.333.0 expects).
-//
-//   - splitTrinoCatalogSchema(db string) (cat, sch string)
-//     Splits a `<db>` argument into a Trino `(catalog, schema)` pair.
-//     Python `exesql.py:167-176` five quirks are honoured:
-//     1. empty password over TLS is preferred (do not embed it)
-//     2. TRINO_USE_TLS=1 flips the scheme to https
-//     3. default port is 8080 when zero
-//     4. empty username → "ragflow"
-//     5. catalog[.schema] parsing: first dot/slash is the
-//     catalog separator, remainder (if any) is the schema
-//
-// These implementations are intentionally minimal — they satisfy
-// the test contract (splitTrinoCatalogSchema, DSN prefix) without
-// claiming feature parity with the Python side. The "happy path"
-// DSN shape test (TestExeSQL_TrinoDSN_HappyPath_BasicShape) uses
-// these to validate the wiring; richer provider-specific behaviour
-// (auth plugins, custom certs, …) is out of scope.
+// Trino DSN construction. The frozen module set has no registered Trino driver.
 package tool
 
 import (
