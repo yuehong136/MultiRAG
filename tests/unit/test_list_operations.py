@@ -201,6 +201,8 @@ def test_non_list_input_keeps_type_error(component: Callable[..., Any], value: A
         ("sort", {"sort_method": "desc"}, [3, 1, 2], [3, 2, 1]),
         ("sort", {"sort_method": "asc"}, [{"a": 2, "z": 0}, {"a": 1, "z": 9}], [{"a": 1, "z": 9}, {"a": 2, "z": 0}]),
         ("sort", {"sort_method": "desc"}, [{"a": 2, "z": 0}, {"a": 1, "z": 9}], [{"a": 2, "z": 0}, {"a": 1, "z": 9}]),
+        ("sort", {"sort_by": " z, a, "}, [{"z": 1, "a": 3}, {"z": 0, "a": 4}, {"z": 1, "a": 2}], [{"z": 0, "a": 4}, {"z": 1, "a": 2}, {"z": 1, "a": 3}]),
+        ("sort", {"sort_by": "z", "sort_method": "desc"}, [{"z": 1, "a": 3}, {"z": 0, "a": 4}, {"z": 1, "a": 2}], [{"z": 1, "a": 3}, {"z": 1, "a": 2}, {"z": 0, "a": 4}]),
         ("drop_duplicates", {}, [2, 1, 2, 3, 1], [2, 1, 3]),
         ("drop_duplicates", {}, [{"a": [1]}, {"a": [1]}, {"a": [2]}], [{"a": [1]}, {"a": [2]}]),
     ],
