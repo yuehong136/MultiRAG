@@ -231,7 +231,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 	}
 
-	if err := wireWorkflowTerminals(wf, terminals, "", true); err != nil {
+	if err := wireWorkflowTerminals(wf, terminals, "", ""); err != nil {
 		return nil, err
 	}
 
@@ -267,7 +267,7 @@ func wireWorkflowTerminals(
 	wf *compose.Workflow[map[string]any, map[string]any],
 	terminals []string,
 	fallback string,
-	useFieldMapping bool,
+	groupID string,
 ) error {
 	sort.Strings(terminals)
 	if len(terminals) == 0 {
@@ -278,7 +278,7 @@ func wireWorkflowTerminals(
 	}
 
 	addEndInput := func(nodeID string) {
-		if useFieldMapping {
+		if groupID == "" {
 			wf.End().AddInput(nodeID, compose.ToField(nodeID))
 			return
 		}
@@ -297,15 +297,23 @@ func wireWorkflowTerminals(
 	// branch actually produced output, instead of the outer workflow's
 	// dependency-based merge node that would incorrectly wait for every
 	// terminal to execute in the same run.
-	if !useFieldMapping {
+	if groupID != "" {
 		gatherNode := wf.AddLambdaNode(
 			terminalMergeNodeID,
 			compose.InvokableLambda[map[string]any, map[string]any](
 				func(_ context.Context, in map[string]any) (map[string]any, error) {
+					var first map[string]any
 					for _, terminalID := range terminals {
-						if v, ok := in[terminalID].(map[string]any); ok && v != nil {
-							return v, nil
+						value, _ := in[terminalID].(map[string]any)
+						if value["__exit_loop__"] == groupID {
+							return value, nil
 						}
+						if first == nil {
+							first = value
+						}
+					}
+					if first != nil {
+						return first, nil
 					}
 					return in, nil
 				},

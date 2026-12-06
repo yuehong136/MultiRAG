@@ -345,7 +345,7 @@ func buildSubWorkflow(
 		}
 		terminals = append(terminals, cpnID)
 	}
-	if err := wireWorkflowTerminals(sub, terminals, loopInitKey, false); err != nil {
+	if err := wireWorkflowTerminals(sub, terminals, loopInitKey, loopID); err != nil {
 		return nil, err
 	}
 
