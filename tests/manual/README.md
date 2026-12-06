@@ -31,14 +31,21 @@ PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_clients.py --out
 Codex 的搜索是 Responses API 的托管工具，由上游执行：`--live --scenario search --client codex` 问一个要上网才知道的问题，
 以调用记录里记到的搜索次数判断上游确实搜了（通义要用 qwen3.5 系列的模型）。
 
+Codex 另有一个 `bridge` 变体（`--client codex --variant bridge`）：它调用脚本上游里唯一没有 Responses 接口的模型 `chat-only`，
+网关把它的 Responses 请求转成 chat completion、把应答转回事件流（`api/model_gateway/responses_bridge.py`）。除了 Codex 的常规场景，
+它还跑 chat completions 上游特有的两种情况：不带 `index` 的并行工具调用，和把带工具调用的一轮写成 `stop`。
+
 `--scenario full` 和 `--scenario toolong` 是对话过长的两种情形：前者让脚本里的模型报告上下文快满了，看客户端是否提前压缩；
 后者让上游在第一个工具结果之后以「输入过长」拒绝，看客户端能否压缩后答完。实测的客户端行为记在 `docs/model-gateway/README.md` 第 4 节。
 
 `/v1/responses` 对 Open Responses 规范的验收是另一个脚本：在本进程起网关（真实上游，`MODEL_GATEWAY_LIVE_*`），对它运行规范自己的验收套件。
-套件不入库，取得方式和运行器（bun，或 `--runner "npx tsx"`）见脚本开头；只跑其中的 HTTP 测试，属于上游的结果会单独标出：
+套件不入库，取得方式和运行器（bun、`--runner "npx tsx"`，或 Node 24 起的 `--runner node`，后者不用装任何东西）见脚本开头；
+只跑其中的 HTTP 测试，属于上游的结果会单独标出。上游没有 Responses 接口的模型（通义里 qwen3.5 系列之外的都是）自动走桥，
+输出的 `upstream_apis` 写明实际调的是上游的哪个接口；`--scripted` 不要 Key，用只会说 chat completions 的替身验桥拼出来的形状：
 
 ```bash
 PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_open_responses.py --suite <套件的检出目录>
+PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_open_responses.py --suite <套件的检出目录> --scripted --runner node
 ```
 
 模型网关数据面的套接字上限也是一个脚本。Windows 上数据面的事件循环用 `select()`，一次最多 512 个套接字，

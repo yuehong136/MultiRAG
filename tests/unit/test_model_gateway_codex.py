@@ -77,6 +77,19 @@ def test_codex_is_served_a_catalog_built_from_its_own_release() -> None:
     assert namesake["base_instructions"] == STAND_IN_INSTRUCTIONS and namesake["apply_patch_tool_type"] is None
 
 
+def test_the_catalog_lists_only_models_that_answer_the_responses_api() -> None:
+    """Codex speaks Responses: every OpenAI-protocol chat model answers it, a model on the Anthropic protocol does not."""
+    models = [
+        PublicModel("deepseek-chat", 1700000000, provider="DeepSeek"),
+        PublicModel("claude-native", 1700000000, provider="Anthropic"),
+        PublicModel("qwen-max", 1700000000, provider="Tongyi-Qianwen"),
+    ]
+
+    listed = codex.catalog(models, Release("Instructions.\n", {}))["models"]
+
+    assert [(entry["slug"], entry["priority"]) for entry in listed] == [("deepseek-chat", 0), ("qwen-max", 1)]
+
+
 @pytest.mark.parametrize("query", ["?client_version=0.0.1", "?client_version=latest", "?client_version=../../etc", ""])
 def test_there_is_no_catalog_when_the_release_cannot_be_read(query: str) -> None:
     """Codex then goes on with the defaults it has for a model it does not know."""

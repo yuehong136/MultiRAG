@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, codex, errors, installers, overload, web_search
+from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
@@ -62,6 +62,12 @@ def _request_headers(request: Request) -> dict[str, str]:
 def _error_response(request: Request, error: GatewayError) -> JSONResponse:
     content = anthropic.gateway_error_body(error, request_id_of(request)) if _speaks_anthropic(request) else error.body()
     return JSONResponse(status_code=error.status_code, content=content, headers={**error.headers, **_request_headers(request)})
+
+
+async def _warm_up() -> None:
+    """Load what turns a Messages and a Responses request into a chat completion; the second import is the short one."""
+    await anthropic.warm_up()
+    await responses_bridge.warm_up()
 
 
 def create_app(
@@ -121,8 +127,8 @@ def create_app(
             if settings.health_check_interval_seconds > 0 and isinstance(gateway_store, HealthStore):
                 checker = HealthChecker(client, gateway_store, relay.router, interval_seconds=settings.health_check_interval_seconds, timeout_seconds=settings.health_check_timeout_seconds)
                 checks = asyncio.create_task(checker.run_forever(), name="model-gateway-health-checks")
-            # LiteLLM's adapter behind /v1/messages takes seconds to import; do it before the first request.
-            warm = asyncio.create_task(anthropic.warm_up(), name="model-gateway-messages-adapter") if settings.messages_api_warm_up else None
+            # LiteLLM's translations behind /v1/messages and /v1/responses take seconds to import; do it before the first request.
+            warm = asyncio.create_task(_warm_up(), name="model-gateway-messages-adapter") if settings.messages_api_warm_up else None
             prices: asyncio.Task[None] | None = None
             refresher = refresher_of(settings)
             if refresher is not None:
@@ -203,7 +209,7 @@ def create_app(
 
     @app.post("/v1/responses")
     async def responses(request: Request) -> Response:
-        """OpenAI's Responses API, relayed to chat models whose service offers it."""
+        """OpenAI's Responses API: relayed to chat models whose service offers it, sent as a chat completion to the others."""
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="responses", model_type="chat")
 

@@ -286,6 +286,8 @@ internal/cpp/cmake-build-debug/
 # Exclude hash-like temporary files
 *[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*
 !configs/alembic/versions/*.py
+# The tool lists of the model gateway's client corpus are named by a digest of their content.
+!tests/fixtures/model_gateway/clients/*/tools-*.json
 internal/cpp/cmake-build-release/
 internal/cpp/cmake-build-debug/
 # mypy daemon 状态文件（PostToolUse 钩子产生）。

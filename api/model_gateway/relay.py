@@ -8,6 +8,11 @@ The one exception is the Responses API's response object, which is given the
 fields its specification requires where a service left them out (see
 ``open_responses``).
 
+A caller may also speak another protocol than the model's service: a Messages
+request for a service without the Messages API, or a Responses request for one
+without the Responses API, goes out as a chat completion and its answer is
+turned back (see ``anthropic`` and ``responses_bridge``).
+
 A public name may have several deployments. The router orders them; a failed
 call moves on to the next one while nothing has been sent to the caller, up
 to ``num_retries`` times. The answer of the last deployment tried is the
@@ -31,13 +36,14 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, open_responses, rerank, web_search
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, open_responses, rerank, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import Limiter, QuotaSpent, Subject, nano_usd
 from api.model_gateway.redis_state import RedisCooldowns
+from api.model_gateway.responses_bridge import Bridge
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import (
@@ -339,8 +345,8 @@ class _Opened:
 
     response: httpx.Response
     caller_asked_for_usage: bool
-    # What the answer has to be turned back from, when the request was a Messages request sent as a chat completion.
-    translation: Translation | None
+    # What the answer has to be turned back from, when the request was a Messages or a Responses request sent as a chat completion.
+    translation: Translation | Bridge | None
     dialect: str
     # A stream that was read ahead: what was read, and where to read on.
     head: bytes = b""
@@ -393,6 +399,8 @@ class Relay:
         self._without_messages: set[str] = set()
         # Whether each deployment's service runs the Responses API's web search tool for it, once an answer has shown.
         self._hosted_search: dict[str, bool] = {}
+        # Deployments whose service turned out to have no Responses API for them; they are asked over chat completions.
+        self._without_responses: set[str] = set()
 
     async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None, compact: bool = False) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format.
@@ -431,12 +439,20 @@ class Relay:
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
             if entry.endpoint == RESPONSES:
-                # Responses requests are relayed, never rebuilt: only services that offer the API can answer them.
-                deployments = [item for item in deployments if item.upstream.responses]
+                # A Responses request is relayed to a service that has the API and sent as a chat completion to one
+                # that has not (see ``responses_bridge``). Nothing here turns it into a Messages request.
+                deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
                 if not deployments:
-                    raise errors.invalid_request(
-                        f"The model '{model_name}' is not served on /v1/responses: its service does not offer the Responses API.", param="model", code="model_endpoint_mismatch"
-                    )
+                    raise errors.invalid_request(f"The model '{model_name}' speaks the Anthropic protocol. Call it on /v1/messages.", param="model", code="model_endpoint_mismatch")
+                kept = None if compact else responses_bridge.stored_state(payload)
+                if compact or kept is not None:
+                    # Shortening a conversation, and whatever a request refers to by an id, is the service's own:
+                    # only a deployment that has the API can answer.
+                    deployments = [item for item in deployments if self._has_responses(item)]
+                if not deployments and kept is not None:
+                    raise errors.invalid_request(responses_bridge.stateless_only(model_name, kept), param=kept.partition("[")[0], code="stored_responses_unavailable")
+                if not deployments:
+                    raise errors.compaction_unavailable(model_name)
             elif not messages_api and model_type == "chat":
                 # An Anthropic-protocol model takes Messages requests only; nothing here turns a chat completion into one.
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
@@ -532,9 +548,10 @@ class Relay:
             return await self._relay_failure(opened.response, opened.response.headers.get("content-type", "application/json"), entry, started, opened.translation, opened.dialect)
         # The Messages format reports usage in its last events, so the usage chunk is always needed.
         asked_for_usage = opened.caller_asked_for_usage or opened.translation is not None
-        # A response object is completed from the request it answers; a compacted conversation is not one.
+        # A response object is completed from the request it answers; a compacted conversation is not one, and an
+        # answer the bridge builds is complete as it is built.
         complete: Callable[[dict[str, Any]], bool] | None = None
-        if entry.endpoint == RESPONSES and not compact:
+        if entry.endpoint == RESPONSES and not compact and opened.translation is None:
 
             def complete(response: dict[str, Any]) -> bool:
                 return open_responses.complete(response, payload)
@@ -551,11 +568,15 @@ class Relay:
         goes to a deployment's own Messages API when its service has one, as
         it is; only a deployment without one is sent the request's
         chat-completion form, which is built when the first such deployment is tried.
+        A Responses request is handled the same way, and its deployments
+        that have the Responses API are tried before the others.
 
         The answer comes back with its status line in and its body unread; a
         refusal no other deployment may be tried after comes back the same way.
         """
         translation: Translation | None = None
+        bridge: Bridge | None = None
+        responses_api = entry.endpoint == RESPONSES and not compact
         if self._cooldowns is not None and len(deployments) > 1:
             for model_id in await self._cooldowns.resting([item.model_id for item in deployments]):
                 self._router.rest(model_id)
@@ -566,6 +587,10 @@ class Relay:
             else None
         )
         plan = self._router.plan(deployments, preferred=await self._affinity.preferred(conversation) if conversation is not None else None)
+        if responses_api:
+            # The API itself before its translation: hosted tools, stored responses and the service's own reasoning
+            # items exist only there. Among deployments of one kind the router's order stands.
+            plan = sorted(plan, key=lambda item: not self._has_responses(item))
         deadline = started + self._settings.total_timeout_seconds
         calls_left = 1 + self._settings.num_retries
         refusal: GatewayError | None = None
@@ -590,13 +615,15 @@ class Relay:
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
             surface = resolved.upstream.messages_surface() if messages_api and resolved.model_id not in self._without_messages else None
+            # Whether the Responses request goes out as a chat completion, and whether that is being found out now.
+            bridging, probing = responses_api and not self._has_responses(resolved), False
             failure: GatewayError | None = None
-            # At most twice: on the service's Messages API, then over chat completions when it has none for this model.
+            # At most twice: on the service's own API for the caller's protocol, then over chat completions when it has none for this model.
             while True:
                 target = replace(resolved, upstream=surface) if surface is not None else resolved
                 dialect = target.upstream.dialect
                 # What this deployment's answer has to be turned back from, if anything.
-                translating: Translation | None = None
+                translating: Translation | Bridge | None = None
                 if messages_api and dialect != ANTHROPIC:
                     if translation is None:
                         try:
@@ -604,9 +631,16 @@ class Relay:
                         except ValueError as error:
                             raise errors.invalid_request(str(error), code="invalid_messages_request") from None
                     translating = translation
+                elif bridging:
+                    if bridge is None:
+                        try:
+                            bridge = await responses_bridge.translate_request(payload)
+                        except ValueError as error:
+                            raise errors.invalid_request(str(error), code="invalid_responses_request") from None
+                    translating = bridge
                 body = translating.body if translating is not None else payload
                 # OpenAI runs the Responses API's web search tool; whether another service does shows in its answer.
-                searching = entry.endpoint == RESPONSES and not compact and resolved.upstream.factory != "OpenAI" and _declares_hosted_search(payload)
+                searching = responses_api and not bridging and resolved.upstream.factory != "OpenAI" and _declares_hosted_search(payload)
                 head, rest = b"", None
                 try:
                     response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
@@ -635,6 +669,14 @@ class Relay:
                     self._without_messages.add(resolved.model_id)
                     surface = None
                     continue
+                if responses_api and not bridging and response.status_code in (404, 405) and responses_bridge.stored_state(payload) is None:
+                    # The service has no Responses API after all: the same deployment is asked over chat completions.
+                    await response.aclose()
+                    bridging = probing = True
+                    continue
+                if probing and response.status_code < 400:
+                    # Its chat completions answered where its Responses API was missing; that is how it is asked from now on.
+                    self._without_responses.add(resolved.model_id)
                 break
             if failure is not None:
                 status = STATUS_TIMEOUT if failure.code == "upstream_timeout" else STATUS_UNREACHABLE
@@ -646,7 +688,7 @@ class Relay:
                 continue
             if response.status_code >= 400:
                 # A server without the Responses API says so with 404 or 405; that is no fault of the deployment.
-                if not (entry.endpoint == RESPONSES and response.status_code in (404, 405)):
+                if not (entry.endpoint == RESPONSES and translating is None and response.status_code in (404, 405)):
                     await self._failed(resolved, response.status_code, len(plan))
                 entry.attempts.append(_attempt(resolved, response.status_code, None, attempt_started))
                 if may_retry and is_retryable(response.status_code):
@@ -665,6 +707,10 @@ class Relay:
         # Only deployments at their limit were left.
         assert refusal is not None
         raise refusal
+
+    def _has_responses(self, resolved: ResolvedModel) -> bool:
+        """Whether a deployment's service takes Responses requests for it, as far as is known."""
+        return resolved.upstream.responses and resolved.model_id not in self._without_responses
 
     # -- a turn with web searches run here ---------------------------------------------------------------------------
 
@@ -844,13 +890,15 @@ class Relay:
     ) -> tuple[httpx.Response, bool]:
         """Call one deployment and return its response once the status line is in.
 
-        ``translated`` marks a chat completion the gateway built from a Messages request, ``compact`` a request
-        for the Responses API's ``/compact``.
+        ``translated`` marks a chat completion the gateway built from a Messages or a Responses request,
+        ``compact`` a request for the Responses API's ``/compact``.
         """
         upstream = resolved.upstream
         body = dict(payload)
         body["model"] = upstream.model_name
-        if entry.endpoint == RESPONSES and self._hosted_search.get(resolved.model_id) is False and _declares_hosted_search(body):
+        # What goes out is a Responses request only when it was not rebuilt.
+        responses = entry.endpoint == RESPONSES and not translated
+        if responses and self._hosted_search.get(resolved.model_id) is False and _declares_hosted_search(body):
             # The service said it cannot run the tool for this model; the model answers without searching.
             _without_hosted_search(body)
         if translated:
@@ -861,7 +909,6 @@ class Relay:
                 body[name] = limit
         caller_asked_for_usage = True
         native = upstream.dialect == ANTHROPIC
-        responses = entry.endpoint == RESPONSES
         # A Responses stream always ends with the usage; only chat completions have to be asked for it.
         if resolved.model_type == "chat" and entry.stream and not native and not responses:
             options = body.get("stream_options")
@@ -898,7 +945,7 @@ class Relay:
         entry: RequestLogEntry,
         started: float,
         deadline: float,
-        translation: Translation | None = None,
+        translation: Translation | Bridge | None = None,
         dialect: str = "",
         complete: Callable[[dict[str, Any]], bool] | None = None,
         head: bytes = b"",
@@ -910,8 +957,10 @@ class Relay:
         stream that was read ahead.
         """
         content_type = response.headers.get("content-type", "application/json")
+        # What the upstream speaks: a rebuilt request is answered by a chat completion, whatever the caller's endpoint.
+        responses = entry.endpoint == RESPONSES and translation is None
         if "text/event-stream" in content_type:
-            style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if entry.endpoint == RESPONSES else ""
+            style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if responses else ""
             tap = AnthropicUsageTap() if style == ANTHROPIC else ResponsesUsageTap(complete) if style == RESPONSES else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
             events = self._stream(response, tap, entry, started, deadline, style=style, head=head, following=rest)
             return StreamingResponse(
@@ -932,7 +981,7 @@ class Relay:
         body = bytes(raw)
         try:
             answer = json.loads(raw)
-            entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if entry.endpoint == RESPONSES else usage_from_payload(answer)
+            entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if responses else usage_from_payload(answer)
             if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):
                 body = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeDecodeError):
@@ -948,7 +997,7 @@ class Relay:
         await self._finish(entry, started)
         return Response(content=body, status_code=response.status_code, media_type=content_type, headers={REQUEST_ID_HEADER: entry.id})
 
-    async def _relay_failure(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, translation: Translation | None = None, dialect: str = "") -> Response:
+    async def _relay_failure(self, response: httpx.Response, content_type: str, entry: RequestLogEntry, started: float, translation: Translation | Bridge | None = None, dialect: str = "") -> Response:
         status = response.status_code
         try:
             raw = bytearray()
@@ -982,8 +1031,9 @@ class Relay:
         headers = {REQUEST_ID_HEADER: entry.id}
         if "retry-after" in response.headers:
             headers["retry-after"] = response.headers["retry-after"]
-        if translation is not None:
+        if isinstance(translation, Translation):
             return Response(content=anthropic.upstream_error_body(status, bytes(raw), entry.id), status_code=status, media_type="application/json", headers=headers)
+        # A chat-completions service words its refusals in the envelope a Responses caller reads as well.
         return Response(content=bytes(raw), status_code=status, media_type=content_type, headers=headers)
 
     async def _stream(

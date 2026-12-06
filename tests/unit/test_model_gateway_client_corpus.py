@@ -22,6 +22,9 @@ CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "model_gateway" / "c
 FILES = sorted(path for path in CORPUS.glob("*/*.json") if not path.name.startswith("tools-"))
 CLAUDE_CODE = [path for path in FILES if path.parent.name.startswith("claude-code-")]
 CODEX = [path for path in FILES if path.parent.name.startswith("codex-")]
+# Codex calling a model whose service has no Responses API: the gateway asks it over chat completions.
+CODEX_BRIDGED = [path for path in CODEX if path.stem.startswith("bridge-")]
+CODEX_RELAYED = [path for path in CODEX if path not in CODEX_BRIDGED]
 _FORWARDED = ("anthropic-version", "anthropic-beta", "user-agent", "content-type", "accept")
 
 
@@ -60,7 +63,7 @@ def _upstream_bodies(path: Path) -> list[tuple[dict[str, Any], dict[str, Any]]]:
 
 
 def test_the_corpus_is_there() -> None:
-    assert CLAUDE_CODE and CODEX
+    assert CLAUDE_CODE and CODEX_RELAYED and CODEX_BRIDGED
 
 
 @pytest.mark.parametrize("path", FILES, ids=_identifier)
@@ -95,10 +98,37 @@ def test_cache_marks_do_not_reach_an_openai_upstream(path: Path) -> None:
         assert '"cache_control"' in json.dumps(sent) and '"cache_control"' not in json.dumps(received)
 
 
-@pytest.mark.parametrize("path", CODEX, ids=_identifier)
+@pytest.mark.parametrize("path", CODEX_RELAYED, ids=_identifier)
 def test_codex_requests_are_passed_through_with_only_the_model_renamed(path: Path) -> None:
     for sent, received in _upstream_bodies(path):
         assert received == {**sent, "model": "scripted-upstream"}
+
+
+@pytest.mark.parametrize("path", CODEX_BRIDGED, ids=_identifier)
+def test_codex_requests_for_a_model_without_the_responses_api_reach_the_upstream_as_chat_completions(path: Path) -> None:
+    requests = [request for request in _load(path) if request["method"] == "POST"]
+    _answers, upstream = _replay(requests)
+
+    assert [exchange.path for exchange in upstream] == ["/v1/chat/completions"] * len(requests)
+    for request, exchange in zip(requests, upstream, strict=True):
+        sent, received = request["body"], exchange.body
+        messages = received["messages"]
+        roles = [message["role"] for message in messages]
+        assert (received["model"], received["stream"], received["stream_options"]) == ("scripted-upstream", True, {"include_usage": True})
+        # Codex writes its instructions as developer turns; a chat-completions service gets one system message.
+        assert {item["role"] for item in sent["input"] if item["type"] == "message"} >= {"developer", "user"}
+        assert roles[0] == "system" and roles.count("system") == 1 and "developer" not in roles
+        names = [tool["function"]["name"] for tool in received.get("tools", [])]
+        declared = {tool["type"] for tool in sent["tools"]}
+        if names:
+            # Functions as they are, a namespace's members under its name, and no tool only a Responses service runs.
+            assert declared >= {"function", "namespace", "web_search"} and {tool["type"] for tool in received["tools"]} == {"function"}
+            assert "exec_command" in names and "multi_agent_v1__spawn_agent" in names and not any("web_search" in name for name in names)
+        called = [call["id"] for message in messages if message["role"] == "assistant" for call in message.get("tool_calls") or []]
+        assert [message["tool_call_id"] for message in messages if message["role"] == "tool"] == called
+        assert called == [item["call_id"] for item in sent["input"] if item["type"] == "function_call"]
+        # Nothing of the Responses API is left for the service to refuse.
+        assert not {"input", "instructions", "store", "include", "prompt_cache_key", "client_metadata", "reasoning", "max_output_tokens"} & set(received)
 
 
 def test_model_discovery_gets_anthropics_page() -> None:
@@ -260,7 +290,7 @@ def test_a_turn_that_calls_tools_stops_for_them_whatever_the_service_called_its_
 
 def test_a_broken_responses_stream_ends_with_response_failed() -> None:
     """Codex ignores a bare error event and reports only a closed stream; from response.failed it shows the reason."""
-    request = _load(CODEX[0])[0]
+    request = _load(CODEX_RELAYED[0])[0]
     request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[[gw:cut]]"}]}]
 
     (answer,), _upstream = _replay([request])
@@ -271,7 +301,7 @@ def test_a_broken_responses_stream_ends_with_response_failed() -> None:
 
 
 def test_an_input_too_long_refusal_reaches_codex_under_the_code_it_acts_on() -> None:
-    request = _load(CODEX[0])[0]
+    request = _load(CODEX_RELAYED[0])[0]
     for marker, code in (("[[gw:overflow-range]]", "context_length_exceeded"), ("[[gw:overflow]]", "context_length_exceeded")):
         request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": marker}]}]
 
@@ -279,3 +309,83 @@ def test_an_input_too_long_refusal_reaches_codex_under_the_code_it_acts_on() -> 
 
         assert answer.status_code == 400 and answer.json()["error"]["code"] == code
         assert "input length" in answer.json()["error"]["message"] or "context length" in answer.json()["error"]["message"]
+
+
+# -- through the bridge: what real Codex sends a model without the Responses API, and gets back ------------------------
+
+
+def _bridged(name: str) -> list[dict[str, Any]]:
+    (path,) = [path for path in CODEX_BRIDGED if path.stem == f"bridge-{name}"]
+    return [request for request in _load(path) if request["method"] == "POST"]
+
+
+def _events(answer: httpx.Response) -> list[dict[str, Any]]:
+    return [json.loads(line[5:]) for line in answer.text.splitlines() if line.startswith("data:")]
+
+
+def test_the_reasoning_effort_the_catalog_made_codex_send_reaches_the_upstream() -> None:
+    (request,) = _bridged("text")
+
+    _answers, upstream = _replay([request])
+
+    assert request["body"]["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert upstream[0].body["reasoning_effort"] == "medium"
+
+
+def test_codex_sends_the_thinking_of_a_tool_turn_back_and_the_upstream_gets_it_as_reasoning_content() -> None:
+    first, second = _bridged("think")
+
+    _answers, upstream = _replay([first, second])
+
+    # The reasoning item came back from Codex with the summary the gateway gave it.
+    (reasoning,) = [item for item in second["body"]["input"] if item["type"] == "reasoning"]
+    assert [part["type"] for part in reasoning["summary"]] == ["summary_text"]
+    (assistant,) = [message for message in upstream[1].body["messages"] if message["role"] == "assistant"]
+    assert assistant["reasoning_content"] and [call["function"]["name"] for call in assistant["tool_calls"]] == ["exec_command"]
+
+
+@pytest.mark.parametrize("scenario", ["parallel", "parallel-noindex"])
+def test_two_tool_calls_of_one_turn_go_back_as_one_assistant_message_with_both_results_after_it(scenario: str) -> None:
+    _first, second = _bridged(scenario)
+
+    _answers, upstream = _replay([second])
+
+    roles = [message["role"] for message in upstream[0].body["messages"]]
+    assert roles[-3:] == ["assistant", "tool", "tool"]
+    assert len(upstream[0].body["messages"][-3]["tool_calls"]) == 2
+
+
+def test_a_bridged_answer_reaches_codex_as_a_responses_stream() -> None:
+    (request,) = _bridged("text")
+
+    (answer,), _upstream = _replay([request])
+
+    events = _events(answer)
+    kinds = [event["type"] for event in events]
+    assert kinds[:2] == ["response.created", "response.in_progress"] and kinds[-1] == "response.completed"
+    assert [event["sequence_number"] for event in events] == list(range(len(events)))
+    final = events[-1]["response"]
+    assert (final["model"], final["status"], final["store"]) == ("chat-only", "completed", False)
+    assert final["output"][0]["content"][0]["text"] == "ok"
+    # The scripted service reports 1,000 of its 1,200 input tokens as read from its cache.
+    assert final["usage"]["input_tokens_details"] == {"cached_tokens": 1000}
+
+
+def test_a_broken_bridged_stream_ends_with_response_failed() -> None:
+    (request,) = _bridged("text")
+    request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[[gw:cut]]"}]}]
+
+    (answer,), _upstream = _replay([request])
+
+    events = _events(answer)
+    assert [event["type"] for event in events].count("response.failed") == 1 and events[-1]["type"] == "response.failed"
+    assert events[-1]["response"]["error"] == {"code": "server_error", "message": "The model service could not be reached."}
+
+
+def test_an_input_too_long_refusal_of_a_chat_service_reaches_codex_under_the_code_it_acts_on() -> None:
+    (request,) = _bridged("text")
+    request["body"]["input"] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[[gw:overflow-range]]"}]}]
+
+    (answer,), _upstream = _replay([request])
+
+    assert answer.status_code == 400 and answer.json()["error"]["code"] == "context_length_exceeded"

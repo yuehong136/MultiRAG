@@ -1,0 +1,537 @@
+[
+ {
+  "description": "<3225 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "description": {
+     "description": "<42 chars>",
+     "type": "string"
+    },
+    "effort": {
+     "description": "<341 chars>",
+     "enum": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "type": "string"
+    },
+    "isolation": {
+     "description": "<221 chars>",
+     "enum": [
+      "worktree",
+      "remote"
+     ],
+     "type": "string"
+    },
+    "model": {
+     "description": "<358 chars>",
+     "enum": [
+      "sonnet",
+      "opus",
+      "haiku",
+      "fable"
+     ],
+     "type": "string"
+    },
+    "prompt": {
+     "description": "<33 chars>",
+     "type": "string"
+    },
+    "run_in_background": {
+     "description": "<286 chars>",
+     "type": "boolean"
+    },
+    "subagent_type": {
+     "description": "<50 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "description",
+    "prompt"
+   ],
+   "type": "object"
+  },
+  "name": "Agent"
+ },
+ {
+  "description": "<360 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "file_path": {
+     "description": "<39 chars>",
+     "type": "string"
+    },
+    "new_string": {
+     "description": "<63 chars>",
+     "type": "string"
+    },
+    "old_string": {
+     "description": "<19 chars>",
+     "type": "string"
+    },
+    "replace_all": {
+     "default": false,
+     "description": "<53 chars>",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "file_path",
+    "old_string",
+    "new_string"
+   ],
+   "type": "object"
+  },
+  "name": "Edit"
+ },
+ {
+  "description": "<140 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "<268 chars>",
+     "type": "string"
+    },
+    "pattern": {
+     "description": "<39 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "pattern"
+   ],
+   "type": "object"
+  },
+  "name": "Glob"
+ },
+ {
+  "description": "<477 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "-A": {
+     "description": "<101 chars>",
+     "type": "number"
+    },
+    "-B": {
+     "description": "<102 chars>",
+     "type": "number"
+    },
+    "-C": {
+     "description": "<18 chars>",
+     "type": "number"
+    },
+    "-i": {
+     "description": "<31 chars>",
+     "type": "boolean"
+    },
+    "-n": {
+     "description": "<106 chars>",
+     "type": "boolean"
+    },
+    "-o": {
+     "description": "<187 chars>",
+     "type": "boolean"
+    },
+    "context": {
+     "description": "<112 chars>",
+     "type": "number"
+    },
+    "glob": {
+     "description": "<76 chars>",
+     "type": "string"
+    },
+    "head_limit": {
+     "description": "<303 chars>",
+     "type": "number"
+    },
+    "multiline": {
+     "description": "<118 chars>",
+     "type": "boolean"
+    },
+    "offset": {
+     "description": "<140 chars>",
+     "type": "number"
+    },
+    "output_mode": {
+     "description": "<246 chars>",
+     "enum": [
+      "content",
+      "files_with_matches",
+      "count"
+     ],
+     "type": "string"
+    },
+    "path": {
+     "description": "<80 chars>",
+     "type": "string"
+    },
+    "pattern": {
+     "description": "<61 chars>",
+     "type": "string"
+    },
+    "type": {
+     "description": "<125 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "pattern"
+   ],
+   "type": "object"
+  },
+  "name": "Grep"
+ },
+ {
+  "description": "<1433 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "channel": {
+     "description": "<41 chars>",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "cursor": {
+     "description": "<96 chars>",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "q": {
+     "description": "<41 chars>",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "ListAgents"
+ },
+ {
+  "description": "<8327 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "command": {
+     "description": "<33 chars>",
+     "type": "string"
+    },
+    "dangerouslyDisableSandbox": {
+     "description": "<90 chars>",
+     "type": "boolean"
+    },
+    "description": {
+     "description": "<69 chars>",
+     "type": "string"
+    },
+    "run_in_background": {
+     "description": "<181 chars>",
+     "type": "boolean"
+    },
+    "timeout": {
+     "description": "<70 chars>",
+     "type": "number"
+    }
+   },
+   "required": [
+    "command"
+   ],
+   "type": "object"
+  },
+  "name": "PowerShell"
+ },
+ {
+  "description": "<790 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "allow_large": {
+     "description": "<281 chars>",
+     "type": "boolean"
+    },
+    "file_path": {
+     "description": "<37 chars>",
+     "type": "string"
+    },
+    "limit": {
+     "description": "<83 chars>",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991,
+     "type": "integer"
+    },
+    "offset": {
+     "description": "<92 chars>",
+     "maximum": 9007199254740991,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "pages": {
+     "description": "<113 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "file_path"
+   ],
+   "type": "object"
+  },
+  "name": "Read"
+ },
+ {
+  "description": "<574 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "findings": {
+     "description": "<60 chars>",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "category": {
+        "description": "<110 chars>",
+        "maxLength": 40,
+        "type": "string"
+       },
+       "failure_scenario": {
+        "description": "<42 chars>",
+        "type": "string"
+       },
+       "file": {
+        "description": "<48 chars>",
+        "type": "string"
+       },
+       "line": {
+        "description": "<37 chars>",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+       },
+       "outcome": {
+        "description": "<78 chars>",
+        "enum": [
+         "fixed",
+         "skipped",
+         "no_change_needed"
+        ],
+        "type": "string"
+       },
+       "severity": {
+        "description": "<166 chars>",
+        "enum": [
+         "important",
+         "pre_existing",
+         "nit"
+        ],
+        "type": "string"
+       },
+       "short_summary": {
+        "description": "<96 chars>",
+        "maxLength": 60,
+        "type": "string"
+       },
+       "summary": {
+        "description": "<23 chars>",
+        "type": "string"
+       },
+       "verdict": {
+        "description": "<57 chars>",
+        "enum": [
+         "CONFIRMED",
+         "PLAUSIBLE"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "file",
+       "summary",
+       "failure_scenario"
+      ],
+      "type": "object"
+     },
+     "maxItems": 32,
+     "type": "array"
+    },
+    "level": {
+     "description": "<30 chars>",
+     "enum": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "findings"
+   ],
+   "type": "object"
+  },
+  "name": "ReportFindings"
+ },
+ {
+  "description": "<3396 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "delaySeconds": {
+     "description": "<98 chars>",
+     "type": "number"
+    },
+    "noop": {
+     "description": "<307 chars>",
+     "type": "boolean"
+    },
+    "prompt": {
+     "description": "<355 chars>",
+     "type": "string"
+    },
+    "reason": {
+     "description": "<136 chars>",
+     "type": "string"
+    },
+    "stop": {
+     "description": "<154 chars>",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "ScheduleWakeup"
+ },
+ {
+  "description": "<1417 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "args": {
+     "description": "<32 chars>",
+     "type": "string"
+    },
+    "skill": {
+     "description": "<71 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "skill"
+   ],
+   "type": "object"
+  },
+  "name": "Skill"
+ },
+ {
+  "description": "<952 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "max_results": {
+     "default": 5,
+     "description": "<48 chars>",
+     "type": "number"
+    },
+    "query": {
+     "description": "<99 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "ToolSearch"
+ },
+ {
+  "description": "<3496 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "args": {
+     "description": "<280 chars>"
+    },
+    "description": {
+     "description": "<68 chars>",
+     "type": "string"
+    },
+    "name": {
+     "description": "<105 chars>",
+     "type": "string"
+    },
+    "resumeFromRunId": {
+     "description": "<568 chars>",
+     "pattern": "^wf_[a-z0-9-]{6,}$",
+     "type": "string"
+    },
+    "script": {
+     "description": "<207 chars>",
+     "maxLength": 524288,
+     "type": "string"
+    },
+    "scriptPath": {
+     "description": "<329 chars>",
+     "type": "string"
+    },
+    "title": {
+     "description": "<62 chars>",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "Workflow"
+ },
+ {
+  "defer_loading": true,
+  "description": "<83 chars>",
+  "input_schema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "DeferredToolPlaceholder"
+ },
+ {
+  "description": "<240 chars>",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "content": {
+     "description": "<32 chars>",
+     "type": "string"
+    },
+    "file_path": {
+     "description": "<71 chars>",
+     "type": "string"
+    }
+   },
+   "required": [
+    "file_path",
+    "content"
+   ],
+   "type": "object"
+  },
+  "name": "Write"
+ }
+]
