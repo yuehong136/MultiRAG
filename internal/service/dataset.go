@@ -202,7 +202,7 @@ func (s *DatasetsService) UpdateDataset(ctx context.Context, datasetID, tenantID
 	}
 	var result map[string]any
 	code := common.CodeServerError
-	var oldRank *int64
+	var rankWriteAttempted bool
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// A tenant lock serializes colliding renames across different datasets.
 		var tenant entity.Tenant
@@ -268,14 +268,24 @@ func (s *DatasetsService) UpdateDataset(ctx context.Context, datasetID, tenantID
 			if store == nil {
 				return errors.New("document engine unavailable")
 			}
-			oldRank = &kb.Pagerank
+			rankWriteAttempted = true
 			return updateDatasetPagerank(ctx, store, kb.TenantID, kb.ID, *req.Pagerank)
 		}
 		return nil
 	})
 	if err != nil {
-		if oldRank != nil {
-			if undo := updateDatasetPagerank(context.WithoutCancel(ctx), store, tenantID, datasetID, *oldRank); undo != nil {
+		if rankWriteAttempted {
+			// Resolve ambiguous commits and concurrent updates from the persisted
+			// SQL value, keeping the dataset locked until ES agrees.
+			restoreCtx := context.WithoutCancel(ctx)
+			undo := dao.DB.WithContext(restoreCtx).Transaction(func(tx *gorm.DB) error {
+				var kb entity.Knowledgebase
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "pagerank").Where("id=? AND tenant_id=?", datasetID, tenantID).Take(&kb).Error; err != nil {
+					return err
+				}
+				return updateDatasetPagerank(restoreCtx, store, tenantID, datasetID, kb.Pagerank)
+			})
+			if undo != nil {
 				return nil, common.CodeServerError, errors.New("Failed to restore dataset pagerank")
 			}
 		}
