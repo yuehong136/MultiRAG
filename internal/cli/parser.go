@@ -160,6 +160,10 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseShutdownCommand()
 	case TokenRestart:
 		return p.parseRestartCommand()
+	case TokenCheck:
+		return p.parseAdminCheckCommand()
+	case TokenMessageQueue:
+		return p.parseMessageQueueCommand()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

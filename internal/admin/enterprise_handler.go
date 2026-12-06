@@ -868,3 +868,137 @@ func (h *Handler) ListUserFiles(c *gin.Context) {
 
 	success(c, files, "")
 }
+
+func (h *Handler) ListResources(c *gin.Context) {
+	resources, err := h.service.ListResources()
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, resources, "")
+}
+
+func (h *Handler) GetSystemFingerprint(c *gin.Context) {
+	fingerprint, err := h.service.GetSystemFingerprint()
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, fingerprint, "")
+}
+
+func (h *Handler) SetSystemLicense(c *gin.Context) {
+	var req SetSystemLicenseRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	err := h.service.SetSystemLicense(req.License)
+	if err != nil {
+		errorResponse(c, err.Error(), 501)
+		return
+	}
+	success(c, nil, "System license set successfully")
+}
+
+func (h *Handler) ShowSystemLicense(c *gin.Context) {
+	check, ok := c.GetQuery("check")
+	if !ok {
+		check = "false"
+	}
+	checkFlag, err := strconv.ParseBool(check)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	systemLicense, err := h.service.ShowSystemLicense(checkFlag)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+
+	success(c, systemLicense, "")
+}
+
+func (h *Handler) UpdateSystemLicenseConfig(c *gin.Context) {
+	var req SetSystemLicenseConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	result, err := h.service.UpdateSystemLicenseConfig(req.TimeRecordSaveInterval, req.TimeRecordTaskDuration)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+	success(c, result, "System license config updated successfully")
+}
+
+func (h *Handler) CreateUserAPIKey(c *gin.Context) {
+	username := c.Param("username")
+
+	apiKey, err := h.service.CreateUserAPIKey(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, apiKey, "API key generated successfully")
+}
+
+func (h *Handler) ListUserAPIKeys(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	result, err := h.service.ListUserAPIKeys(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, result, "API keys listed successfully")
+}
+
+func (h *Handler) DeleteUserAPIKey(c *gin.Context) {
+	username := c.Param("username")
+	key := c.Param("key")
+	if username == "" || key == "" {
+		errorResponse(c, "Username and key are required", 400)
+		return
+	}
+
+	result, err := h.service.DeleteUserAPIKey(username, key)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, result, "API key deleted successfully")
+}
+
+type SetSystemLicenseRequest struct {
+	License string `json:"license" binding:"required"`
+}
+
+type SetSystemLicenseConfigRequest struct {
+	TimeRecordSaveInterval int64 `json:"value1" binding:"required"`
+	TimeRecordTaskDuration int64 `json:"value2" binding:"required"`
+}

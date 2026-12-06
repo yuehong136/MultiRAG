@@ -24,12 +24,14 @@ import (
 	"math"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/utility"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -42,6 +44,7 @@ var (
 
 // Handler admin handler
 type Handler struct {
+	pullMu      sync.Mutex
 	service     *Service
 	userService *service.UserService
 }
@@ -1208,4 +1211,154 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 		return
 	}
 	success(c, tasks, "")
+}
+
+func (h *Handler) ShowMessageQueue(c *gin.Context) {
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	result, err := msgQueueEngine.ShowMessageQueue()
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	success(c, result, "show message queue successfully")
+}
+
+func (h *Handler) PublishMessageToQueue(c *gin.Context) {
+	var req PublishMessageToQueueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, "message is required", 400)
+		return
+	}
+
+	taskMessage := common.TaskMessage{
+		TaskID:   req.Message,
+		TaskType: "ingestion_test",
+	}
+
+	// convert task
+	taskMessageStr, err := json.Marshal(taskMessage)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	err = msgQueueEngine.PublishTask(common.IngestionTaskSubject, taskMessageStr)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+
+	success(c, nil, "Publish message successfully")
+}
+
+func (h *Handler) ListMessagesFromQueue(c *gin.Context) {
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	messages, err := msgQueueEngine.ListMessages("ingestion", false)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	result := make([]map[string]string, 0)
+	for _, message := range messages {
+		var taskMessage common.TaskMessage
+		err = json.Unmarshal([]byte(message["message"]), &taskMessage)
+		if err != nil {
+			errorResponse(c, "invalid queued task", 500)
+			return
+		}
+		result = append(result, map[string]string{
+			"subject": message["subject"],
+			"id":      taskMessage.TaskID,
+			"type":    taskMessage.TaskType,
+		})
+	}
+
+	success(c, result, "List messages from queue successfully")
+}
+
+func (h *Handler) PullMessageFromQueue(c *gin.Context) {
+	var req PullMessageFromQueueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		errorResponse(c, fmt.Sprintf("message count and ack_policy are required, error: %s", err.Error()), 400)
+		return
+	}
+
+	msgQueueEngine := engine.GetMessageQueueEngine()
+	if msgQueueEngine == nil {
+		errorResponse(c, "message queue unavailable", 503)
+		return
+	}
+	if req.MessageCount < 1 || req.MessageCount > 100 || (req.AckPolicy != "ACK" && req.AckPolicy != "NOACK") {
+		errorResponse(c, "expected count 1..100 and ACK or NOACK", 400)
+		return
+	}
+	h.pullMu.Lock()
+	defer h.pullMu.Unlock()
+	err := msgQueueEngine.InitConsumer(common.IngestionTaskSubject)
+	if err != nil {
+		errorResponse(c, err.Error(), 400)
+		return
+	}
+	messages, err := msgQueueEngine.GetMessages(req.MessageCount)
+	if err != nil {
+		errorResponse(c, err.Error(), 500)
+		return
+	}
+	result := make([]map[string]string, 0, len(messages))
+	for _, handle := range messages {
+		task := handle.GetMessage()
+		row := map[string]string{"id": task.TaskID, "type": task.TaskType}
+		if req.AckPolicy == "ACK" {
+			err = handle.Ack()
+			row["ack"] = "true"
+		} else {
+			err = handle.Nack()
+			row["nack"] = "true"
+		}
+		if err != nil {
+			errorResponse(c, err.Error(), 500)
+			return
+		}
+		result = append(result, row)
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) ListIngestors(c *gin.Context) {
+	infos := GlobalServerStore.ListInfosByType(common.ServerTypeWorker)
+	rows := make([]map[string]string, 0, len(infos))
+	now := time.Now()
+	for _, info := range infos {
+		rows = append(rows, map[string]string{"name": info.ServerName, "host": info.Host, "status": heartbeatServiceStatus(info.Timestamp, now)})
+	}
+	success(c, rows, "")
+}
+
+func (h *Handler) ShutdownIngestor(c *gin.Context) {
+	errorResponse(c, "ingestor shutdown is not implemented", http.StatusNotImplemented)
+}
+
+type PublishMessageToQueueRequest struct {
+	Message string `json:"message" binding:"required"`
+}
+
+type PullMessageFromQueueRequest struct {
+	MessageCount int    `json:"message_count" binding:"required"`
+	AckPolicy    string `json:"ack_policy" binding:"required"`
 }

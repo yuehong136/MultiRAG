@@ -151,6 +151,14 @@ const (
 	TokenImage
 	TokenVideo
 	TokenAudio
+	TokenLicense
+	TokenFingerprint
+	TokenMessageQueue
+	TokenPending
+	TokenPublish
+	TokenPull
+	TokenNoACK
+	TokenIngestors
 	TokenLog
 	TokenLevel
 	TokenDebug
