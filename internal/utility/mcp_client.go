@@ -238,9 +238,9 @@ func fetchMCPTools(ctx context.Context, opts FetchOptions, client *http.Client) 
 			return nil, ErrMCPConnection
 		}
 		stream := newMCPSSEReader(res.Body)
-		data, err := readMCPSSEEndpoint(stream)
+		data, err := readMCPSSEEndpoint(ctx, stream)
 		if err != nil {
-			return nil, ErrMCPProtocol
+			return nil, err
 		}
 		base, _ := url.Parse(opts.URL)
 		target, err := url.Parse(string(data))
@@ -263,7 +263,7 @@ func fetchMCPTools(ctx context.Context, opts FetchOptions, client *http.Client) 
 			if err != nil {
 				return nil, mcpConnectionError(ctx)
 			}
-			_, readErr := readMCPBody(response.Body)
+			_, readErr := readMCPBody(ctx, response.Body)
 			response.Body.Close()
 			if response.StatusCode < 200 || response.StatusCode >= 300 || readErr != nil {
 				return nil, ErrMCPConnection
@@ -271,7 +271,7 @@ func fetchMCPTools(ctx context.Context, opts FetchOptions, client *http.Client) 
 			if request.ID == nil {
 				return nil, nil
 			}
-			return readMCPSSEReply(stream, *request.ID)
+			return readMCPSSEReply(ctx, stream, *request.ID)
 		}
 	} else {
 		return nil, errors.New("Unsupported MCP server type.")
@@ -374,9 +374,22 @@ func mcpConnectionError(ctx context.Context) error {
 	return ErrMCPConnection
 }
 
-func readMCPBody(body io.Reader) ([]byte, error) {
+// mcpReadError classifies a response that could not be read to its end. Once
+// the caller's context has ended, that is why the read failed, and the caller
+// is told so rather than that the server answered with something invalid.
+func mcpReadError(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return ErrMCPProtocol
+}
+
+func readMCPBody(ctx context.Context, body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, mcpMaxResponse+1))
-	if err != nil || len(data) > mcpMaxResponse {
+	if err != nil {
+		return nil, mcpReadError(ctx)
+	}
+	if len(data) > mcpMaxResponse {
 		return nil, ErrMCPProtocol
 	}
 	return data, nil
@@ -415,18 +428,18 @@ func mcpStreamableSend(ctx context.Context, client *http.Client, endpoint, sessi
 		return nil, newSession, ErrMCPConnection
 	}
 	if payload.ID == nil {
-		_, err := readMCPBody(res.Body)
+		_, err := readMCPBody(ctx, res.Body)
 		return nil, newSession, err
 	}
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if media == "text/event-stream" {
-		result, err := readMCPSSEReply(newMCPSSEReader(res.Body), *payload.ID)
+		result, err := readMCPSSEReply(ctx, newMCPSSEReader(res.Body), *payload.ID)
 		return result, newSession, err
 	}
 	if media != "application/json" {
 		return nil, newSession, ErrMCPProtocol
 	}
-	data, err := readMCPBody(res.Body)
+	data, err := readMCPBody(ctx, res.Body)
 	if err != nil {
 		return nil, newSession, err
 	}
@@ -449,7 +462,7 @@ func newMCPSSEReader(reader io.Reader) *mcpSSEReader {
 	scanner.Buffer(make([]byte, 4096), mcpMaxResponse)
 	return &mcpSSEReader{scanner: scanner}
 }
-func (s *mcpSSEReader) next() (string, []byte, error) {
+func (s *mcpSSEReader) next(ctx context.Context) (string, []byte, error) {
 	event := ""
 	data := []byte{}
 	for s.scanner.Scan() {
@@ -483,14 +496,17 @@ func (s *mcpSSEReader) next() (string, []byte, error) {
 			}
 		}
 	}
+	if s.scanner.Err() != nil {
+		return "", nil, mcpReadError(ctx)
+	}
 	return "", nil, ErrMCPProtocol
 }
 
 // Named heartbeat events may precede the endpoint. Only protocol messages are
 // parsed; their malformed envelopes must not be hidden as keepalive traffic.
-func readMCPSSEEndpoint(stream *mcpSSEReader) ([]byte, error) {
+func readMCPSSEEndpoint(ctx context.Context, stream *mcpSSEReader) ([]byte, error) {
 	for count := 0; count < 128; count++ {
-		event, data, err := stream.next()
+		event, data, err := stream.next(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -513,9 +529,9 @@ func readMCPSSEEndpoint(stream *mcpSSEReader) ([]byte, error) {
 	return nil, ErrMCPProtocol
 }
 
-func readMCPSSEReply(stream *mcpSSEReader, id int) (json.RawMessage, error) {
+func readMCPSSEReply(ctx context.Context, stream *mcpSSEReader, id int) (json.RawMessage, error) {
 	for count := 0; count < 128; count++ {
-		event, data, err := stream.next()
+		event, data, err := stream.next(ctx)
 		if err != nil {
 			return nil, err
 		}
