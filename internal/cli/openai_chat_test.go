@@ -25,3 +25,17 @@ func TestOpenAIChatGrammar(t *testing.T) {
 		t.Fatal("accepted in admin mode")
 	}
 }
+
+func TestOpenAIChatSplitThinkTags(t *testing.T) {
+	var f chatThinkFilter
+	parts := []string{"\nfirst<thi", "nk>inner</thi", "nk> next <"}
+	want := []string{"first", "", " next "}
+	for i, part := range parts {
+		if got := f.consume(part, false); got != want[i] {
+			t.Fatalf("delta %d: %q", i, got)
+		}
+	}
+	if got := f.consume("", true); got != "<" {
+		t.Fatal(got)
+	}
+}
