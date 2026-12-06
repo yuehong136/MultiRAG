@@ -999,3 +999,22 @@ func valueEqual(a, b any) bool {
 	}
 	return a == b
 }
+
+func TestGroupedExitWinsOverAnotherReadyTerminal(t *testing.T) {
+	graph := &Canvas{Components: map[string]CanvasComponent{
+		"loop":      {Obj: CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{"maximum_loop_count": 2}}, Downstream: []string{"done"}},
+		"a-message": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "iteration"}}},
+		"z-exit":    {Obj: CanvasComponentObj{ComponentName: "ExitLoop"}},
+		"done":      {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "completed"}}, Upstream: []string{"loop"}},
+	}, NodeParents: map[string]string{"a-message": "loop", "z-exit": "loop"}}
+	state := NewCanvasState("exit", "group")
+	ctx := WithState(t.Context(), state)
+	compiled, err := Compile(ctx, graph, WithCheckPointStore(&memoryCheckpoints{entries: map[string][]byte{}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := Run(ctx, compiled, graph, state, "exit", nil)
+	if result.Status != "succeeded" || len(result.Messages) != 1 || result.Messages[0]["content"] != "completed" {
+		t.Fatalf("loop did not exit: %+v", result)
+	}
+}
