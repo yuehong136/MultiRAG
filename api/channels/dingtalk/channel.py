@@ -22,14 +22,15 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiohttp
 
-from api.channels.core.base import Channel, IncomingMessage, OutgoingMessage
+from api.channels.core.base import Channel, IncomingMessage, MessageAdmission, OutgoingMessage
+from api.channels.provider import ChannelWorkerError
 
 LOGGER = logging.getLogger(__name__)
 
 _API_BASE = "https://api.dingtalk.com"
 _OPEN_CONNECTION_PATH = "/v1.0/gateway/connections/open"
 # The only topic this bot subscribes to. Widening it means widening what
-# `_handle_payload` is prepared to parse, so it is not a configuration knob.
+# `_handle_ws_payload` is prepared to parse, so it is not a configuration knob.
 _BOT_MESSAGE_TOPIC = "/v1.0/im/bot/messages/get"
 _WS_HEARTBEAT_SECONDS = 30
 _RECONNECT_BACKOFF_SECONDS = 3
@@ -67,6 +68,7 @@ class DingTalkChannel(Channel):
     """DingTalk stream transport for one application account."""
 
     channel_id = "dingtalk"
+    retryable_ingress = True
 
     def __init__(self, account: DingTalkAccount) -> None:
         super().__init__()
@@ -84,6 +86,10 @@ class DingTalkChannel(Channel):
     @property
     def is_running(self) -> bool:
         return bool(self._stream_task and not self._stream_task.done() and not self._stopping)
+
+    @property
+    def is_connected(self) -> bool:
+        return self.is_running and self._ws is not None and not self._ws.closed
 
     async def start(self) -> None:
         if self.is_running:
@@ -105,8 +111,7 @@ class DingTalkChannel(Channel):
         task, self._stream_task = self._stream_task, None
         if task is not None and not task.done():
             task.cancel()
-            with _suppressed("stream_task_cancel_failed", self.account_id):
-                await task
+            await asyncio.gather(task, return_exceptions=True)
         session, self._session = self._session, None
         if session is not None and not session.closed:
             with _suppressed("session_close_failed", self.account_id):
@@ -116,36 +121,20 @@ class DingTalkChannel(Channel):
     async def send(self, message: OutgoingMessage) -> None:
         webhook = self._session_webhooks.get(message.chat_id)
         if not webhook:
-            # Not an error worth failing the binding over: a stream bot can only
-            # answer where it was spoken to, and a restart empties this cache.
-            LOGGER.warning(
-                "channel_event=reply_dropped channel=%s account_id_hash=%s chat_id_hash=%s result=dropped error_code=SESSION_WEBHOOK_UNKNOWN",
-                self.channel_id,
-                _short_hash(self.account_id),
-                _short_hash(message.chat_id),
-            )
-            return
+            raise ChannelWorkerError("CHANNEL_SESSION_WEBHOOK_UNKNOWN")
 
         session = await self._ensure_session()
         payload = {"msgtype": "markdown", "markdown": {"title": "MultiRAG", "text": message.content}}
         try:
-            async with session.post(webhook, json=payload, timeout=aiohttp.ClientTimeout(total=_REPLY_TIMEOUT_SECONDS)) as response:
-                if response.status >= 400:
-                    # The body can quote the request, so it is counted, not logged.
-                    LOGGER.error(
-                        "channel_event=reply_failed channel=%s account_id_hash=%s chat_id_hash=%s status=%s result=failed error_code=REPLY_REJECTED",
-                        self.channel_id,
-                        _short_hash(self.account_id),
-                        _short_hash(message.chat_id),
-                        response.status,
-                    )
-        except Exception:
-            LOGGER.error(
-                "channel_event=reply_failed channel=%s account_id_hash=%s chat_id_hash=%s result=failed error_code=REPLY_TRANSPORT_FAILURE",
-                self.channel_id,
-                _short_hash(self.account_id),
-                _short_hash(message.chat_id),
-            )
+            async with session.post(webhook, json=payload, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=_REPLY_TIMEOUT_SECONDS)) as response:
+                if response.status != 200:
+                    raise ChannelWorkerError("CHANNEL_PROVIDER_HTTP_REJECTED")
+                result = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            # Provider errors can contain the webhook URL or echoed credentials.
+            raise ChannelWorkerError("CHANNEL_PROVIDER_REQUEST_FAILED") from None
+        if not isinstance(result, dict) or type(result.get("errcode")) is not int or result["errcode"] != 0:
+            raise ChannelWorkerError("CHANNEL_PROVIDER_REQUEST_REJECTED")
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -159,10 +148,9 @@ class DingTalkChannel(Channel):
                 # A ticket authorises one connection, and a reconnect gets a new
                 # one; the webhook cache is dropped with it because the old
                 # entries belong to a session DingTalk has already forgotten.
-                self._session_webhooks.clear()
                 endpoint, ticket = await self._open_connection()
                 session = await self._ensure_session()
-                websocket = await self._connect(session, endpoint, ticket)
+                websocket = await self._connect_websocket(session, endpoint, ticket)
                 self._ws = websocket
                 LOGGER.info(
                     "channel_event=stream_connected channel=%s account_id_hash=%s result=ok",
@@ -180,6 +168,7 @@ class DingTalkChannel(Channel):
                     _short_hash(self.account_id),
                 )
             finally:
+                self._session_webhooks.clear()
                 websocket, self._ws = self._ws, None
                 if websocket is not None and not websocket.closed:
                     with _suppressed("websocket_close_failed", self.account_id):
@@ -200,7 +189,7 @@ class DingTalkChannel(Channel):
             else:
                 return
             try:
-                await self._handle_payload(raw)
+                await self._handle_ws_payload(raw)
             except Exception:
                 # One malformed callback must not drop the connection; the
                 # runtime monitor only reacts to the transport actually stopping.
@@ -241,21 +230,16 @@ class DingTalkChannel(Channel):
             raise RuntimeError("connections/open response is missing endpoint or ticket")
         return endpoint, ticket
 
-    async def _connect(
+    async def _connect_websocket(
         self,
         session: aiohttp.ClientSession,
         endpoint: str,
         ticket: str,
     ) -> aiohttp.ClientWebSocketResponse:
-        """Open the websocket, ticket in the query string.
-
-        A header fallback follows because the endpoint DingTalk hands back has
-        been observed already carrying its own query, and this is the one part
-        of the protocol we cannot exercise without a live tenant.
-        """
+        """Try the ticket query first and preserve existing endpoint parameters."""
 
         attempts: tuple[tuple[str, str, dict[str, str]], ...] = (
-            ("query", _with_ticket(endpoint, ticket), {}),
+            ("query", self._build_ws_url(endpoint, ticket), {}),
             ("header", endpoint, {"ticket": ticket}),
         )
         last_error: Exception | None = None
@@ -272,7 +256,7 @@ class DingTalkChannel(Channel):
                 )
         raise last_error if last_error is not None else RuntimeError("websocket connect failed")
 
-    async def _handle_payload(self, raw: str) -> None:
+    async def _handle_ws_payload(self, raw: str) -> None:
         if not raw:
             return
         envelope = json.loads(raw)
@@ -287,30 +271,40 @@ class DingTalkChannel(Channel):
         if not isinstance(body, dict):
             return
 
-        chat_id = _first_str(body, "conversationId", "openConversationId", "chatId")
+        msg_id = _first_str(body, "msgId") or _first_str(envelope, "msgId")
+        callback_id = _first_str(headers, "messageId") or _first_str(envelope, "messageId") or _first_str(body, "messageId")
+        ack_id = callback_id or msg_id
+        topic = _first_str(headers, "topic")
+        frame_type = _first_str(envelope, "type")
+        if frame_type == "SYSTEM":
+            if topic == "ping":
+                await self._ack_callback(ack_id, data=body)
+            elif topic == "disconnect" and self._ws is not None:
+                await self._ws.close()
+            return
+        if frame_type and (frame_type != "CALLBACK" or topic != _BOT_MESSAGE_TOPIC):
+            return
+        chat_id = _first_str(body, "conversationId", "openConversationId", "chatId") or msg_id
         sender_id = _first_str(body, "senderStaffId", "senderId", "userId")
-        content = _extract_text(body)
-        webhook = _first_str(body, "sessionWebhook") or _first_str(envelope, "sessionWebhook")
-        if webhook and chat_id:
-            self._session_webhooks[chat_id] = webhook
-
-        # Ack before dispatching, and regardless of whether we will answer:
-        # an unacked callback is redelivered, which for a message we chose to
-        # ignore means an endless redelivery loop rather than a lost reply.
-        await self._ack(_first_str(headers, "messageId") or _first_str(body, "messageId"))
-
-        if not chat_id or not sender_id or not content.strip():
+        content = self._extract_text(body)
+        chat_type = str(body.get("conversationType", ""))
+        if not chat_id or not sender_id or not content.strip() or chat_type not in {"1", "2"}:
+            await self._ack_callback(ack_id)
             return
 
-        await self._dispatch(
+        webhook = _first_str(body, "sessionWebhook") or _first_str(envelope, "sessionWebhook")
+        if webhook:
+            self._session_webhooks[chat_id] = webhook
+        message_id = self._build_dedup_key(msg_id, callback_id, body, envelope, chat_id, sender_id, content)
+        admission = await self._dispatch(
             IncomingMessage(
                 channel=self.channel_id,
                 account_id=self.account_id,
                 chat_id=chat_id,
                 # "1" is a one-to-one chat, "2" a group. Normalised to the same
                 # vocabulary the bridge's policy check already speaks.
-                chat_type="p2p" if _first_str(body, "conversationType") == "1" else "group",
-                message_id=_first_str(body, "msgId"),
+                chat_type="p2p" if chat_type == "1" else "group",
+                message_id=message_id,
                 sender_id=sender_id,
                 content=content,
                 raw=body,
@@ -320,40 +314,62 @@ class DingTalkChannel(Channel):
             )
         )
 
-    async def _ack(self, message_id: str) -> None:
+        if admission is not MessageAdmission.RETRY:
+            await self._ack_callback(ack_id)
+
+    @staticmethod
+    def _build_dedup_key(msg_id: str, callback_id: str, body: dict[str, Any], envelope: dict[str, Any], chat_id: str, sender_id: str, content: str) -> str:
+        # Preserve native IDs already claimed by deployed workers.
+        if msg_id:
+            return msg_id
+        if callback_id:
+            return f"callback:{callback_id}"
+        times = (body.get("eventTime"), envelope.get("eventTime"), body.get("timestamp"), envelope.get("timestamp"), body.get("createAt"))
+        timestamp = next((str(value) for value in times if value is not None and value != ""), "")
+        parts = json.dumps([chat_id, sender_id, timestamp, content.strip()], ensure_ascii=False)
+        return "fallback:" + hashlib.sha256(parts.encode("utf-8")).hexdigest()
+
+    async def _ack_callback(self, message_id: str, *, data: dict[str, Any] | None = None) -> None:
         websocket = self._ws
         if not message_id or websocket is None or websocket.closed:
             return
         with _suppressed("callback_ack_failed", self.account_id):
-            await websocket.send_json({"messageId": message_id, "response": {"success": True}})
+            await websocket.send_json(
+                {
+                    "code": 200,
+                    "headers": {"contentType": "application/json", "messageId": message_id},
+                    "message": "OK",
+                    "data": json.dumps(data if data is not None else {"response": None}),
+                }
+            )
 
+    @staticmethod
+    def _extract_text(body: dict[str, Any]) -> str:
+        """Pull the user's text out of the shapes this topic delivers."""
 
-def _extract_text(body: dict[str, Any]) -> str:
-    """Pull the user's text out of the shapes this topic delivers."""
-
-    text = body.get("text")
-    if isinstance(text, dict):
-        content = text.get("content")
+        text = body.get("text")
+        if isinstance(text, dict):
+            content = text.get("content")
+            if isinstance(content, str):
+                return content
+        if isinstance(text, str):
+            return text
+        content = body.get("content")
+        if isinstance(content, dict):
+            for key in ("text", "content", "recognition"):
+                value = content.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
         if isinstance(content, str):
             return content
-    if isinstance(text, str):
-        return text
-    content = body.get("content")
-    if isinstance(content, dict):
-        for key in ("text", "content", "recognition"):
-            value = content.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-    if isinstance(content, str):
-        return content
-    return ""
+        return ""
 
-
-def _with_ticket(endpoint: str, ticket: str) -> str:
-    parts = urlsplit(endpoint)
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    query.setdefault("ticket", ticket)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    @staticmethod
+    def _build_ws_url(endpoint: str, ticket: str) -> str:
+        parts = urlsplit(endpoint)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query.setdefault("ticket", ticket)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
 class _suppressed:

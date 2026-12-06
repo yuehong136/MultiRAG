@@ -142,7 +142,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P7 | WEB | 删客户端兜底 manifest 与飞书编译分支。**半态修复写在这个 PR 内部**：`listProviders()` 丢弃缺 `form` 的 manifest | ✅ | CHN-P5、CHN-P6、**CHN-P2 已部署** | `form-model.ts:71-142`、`index.tsx:44-47` |
 | CHN-P8 | MR | `RuntimeCredential.fields` — **emit 半步**，同时保留 legacy 字段对 | ✅ | **CHN-P4 已部署** | `channel_runtime_api.py:72-81` |
 | CHN-P9 | MR | `ChannelProvider` 改注册表驱动；`config` 改 `dict[str, Any]` 在 service 层按 `channel` 判别后二次校验。**这是 CHN-S2 的 emit 闸门** | ✅ | **CHN-S2 已部署**、CHN-P1、CHN-P3、**CHN-P8 已部署** | `channel_control/schemas.py:10,99-136,172-188` |
-| CHN-P10 | MR | **钉钉 provider**（`credential.client_id` + `credential.client_secret`）。零前端改动的验收 PR | ✅ | CHN-P9 | 新 spec + transport |
+| CHN-P10 | MR | **钉钉 provider**（`credential.client_id` + `credential.client_secret`）。零前端改动的验收 PR | ✅ | CHN-P9 | `api/channel_providers/dingtalk.py`、`api/channels/dingtalk/channel.py` |
 | CHN-P13 | MR+WEB | provider **可发现性**：manifest 加 `description` / `description_i18n_key`；前端把「一个新建按钮 + 抽屉里的下拉」改成「已接入 / 可接入」两段，可接入是服务端驱动的卡片画廊 | ✅ | CHN-P10 | `channel_providers/spec.py`、`web:components/provider-gallery.tsx` |
 | CHN-P11 | MR | 删除 legacy `RuntimeCredential.app_id/app_secret`（删字段三步的第三步）。`value()` 的 `legacy` 参数一并删，飞书 provider 的回退随之消失 | ✅ | CHN-P8 已浸泡 | `api/channel_runtime/schemas.py`、`channel_runtime_api.py:110-116`、`feishu/provider.py:81-85` |
 | CHN-P12 | — | ⏸ 交互式配对（QR / OAuth）。**不做**，但 `FormField.kind` 保持开放联合、前端渲染未知 kind 为 disabled，就是它的全部留缝成本 | ⏸ | — | — |
@@ -150,6 +150,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P15 | MR | 新增 Discord/Telegram/LINE/WeCom managed 文本 transport，API 统一接收签名回调，tenant/binding/generation 隔离有界 inbox；复用凭据加密、独立 worker、Dialog/Canvas 授权与历史事务 | ✅ 本地实现及验收，未部署 | 既有 P1–P13 / X13 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_channel_managed_transports.py`；真实供应商待验收 |
 | CHN-P16 | MR+WEB | 注册 QQ Bot managed 文本渠道，复用 binding、凭据与 manifest | ✅ | CHN-P15 | `api/channels/qqbot/channel.py`、`api/channel_providers/qqbot.py`、[managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md) |
 | CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
+| CHN-P18 | MR+WEB | 钉钉 Stream 回调确认、消息身份、群聊和会话回复 | ✅ 本地验收 | CHN-P10、CHN-P13 | `test_dingtalk_channel.py`、`test_dingtalk_stream_admission_delivery_and_reconnect` |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -434,6 +435,7 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 | CHN-P15 | ✅ 本机验收 | CHN-P15 | ✅ W 本机验收 | ARCH-6 | 后端先 | manifest/form v1 加法，当前客户端通用渲染；先部署新 API，再重启认识新增 registry 的 supervisor/worker。无生产 rollout |
 | CHN-P16 | ✅ 本机 | CHN-P16 | ✅ 本机 | ARCH-6 | 后端先 | API 发布 v1 manifest 后，重启认识注册项的 supervisor；现有 Web 可渲染，候选 Web 补中英文案。真实 QQ 联调与生产发布待验收。 |
 | CHN-P17 | ✅ 本机 | CHN-P17 | ✅ 本机 | ARCH-6 | 同批 | 更新 Web 与 worker 后再开放长连接配置。旧 Web 会过滤企业微信 v2 manifest。 |
+| CHN-P18 | ✅ 本机 | CHN-P18 | ✅ 本机 | ARCH-6 | 后端先 | 现有 Web 消费钉钉 manifest，绑定默认仅私聊。管理员关闭仅私聊后，新 worker 可执行群消息。 |
 | CHN-U1 | ✅ | CHN-U2 | ✅ | ARCH-6 | 后端先 | 前端可先落地（无 `error_code` 时回落到今天的通用文案），后端补齐后自动变准 |
 | — | — | CHN-U3 | ✅ | ARCH-6 | 无依赖 | 服务端从今天起就只发 6 个状态，前端删幽灵条目不需要等后端 |
 | — | — | CHN-U6 | ✅ | SEC-4 | 无依赖 | 刻意做成纯前端，见阶段 U 的说明 |
@@ -1045,3 +1047,4 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-12-02 | CHN-U21 实际 SDK Client 在两个线程启动，第二实例启动与第一实例停机后仍各自在正确循环投递，两个线程退出且事件循环关闭。回放旧 SDK 模块变量覆盖行为时用例稳定发现投递串线。绑定目标、租户、generation 继续由当前执行入口校验。本次提交；真实飞书联调待验收。 | Codex |
 | 2026-12-02 | CHN-P16 受控网关验证 QQ 四类收发、Identify/Resume/重连与停机排空。隔离数据库验证七种 manifest、QQ 单独停用、旧代次拒绝与密钥封存。Web 接入和 SQL 独立读回见 ARCH-6。对应本次提交；真实厂商、生产与远程 CI 待验收。 | Codex |
 | 2026-12-05 | CHN-P17 受控 WebSocket 覆盖订阅确认、心跳、重连、事件收发与关闭。独立 worker 与 supervisor 验证临时掉线、同代永久失败和更新后恢复。真实 HTTP、PostgreSQL 和 Redis 回归旧回调，独立解密读回验证模式切换。飞书双实例 SDK 测试覆盖断线可见性与关停。Web 在浏览器完成新建、编辑和刷新。 | 本次提交（本地候选） | Codex |
+| 2026-12-06 | CHN-P18。受控网关经实际 worker 核对票据、回调确认、队列满后再次投递、执行中和完成后重复消息、回复拒绝、心跳与重连。独立 Redis 连接核对 processing、replied、executed 和停机释放租约。浏览器在中英文表单保存并重开，独立 SQL 读回配置与密钥版本。真实钉钉租户和生产发布待验。 | 本次提交 | Codex |
