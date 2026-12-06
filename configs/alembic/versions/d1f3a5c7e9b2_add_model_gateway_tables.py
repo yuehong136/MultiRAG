@@ -18,6 +18,9 @@ branch_labels: str | None = None
 depends_on: str | None = None
 SCHEMA = "usr_ai"
 _LIMITS_CHECK = "(rpm_limit IS NULL OR rpm_limit > 0) AND (tpm_limit IS NULL OR tpm_limit > 0) AND (max_parallel_requests IS NULL OR max_parallel_requests > 0)"
+# What revision 7c4e1f9a2b6d takes from a key: its one quota, held in two columns under one check.
+_REPLACED_QUOTA_COLUMNS = frozenset({"token_quota", "quota_period"})
+_REPLACED_QUOTA_CHECK = "ck_gateway_keys_quota"
 
 
 def _timestamps(*, index: bool = True) -> list[sa.Column[Any]]:
@@ -122,10 +125,13 @@ def _validate(bind: sa.Connection, table: sa.Table) -> None:
     """Accept a table created model-first only when it matches this revision."""
     inspector = sa.inspect(bind)
     columns = {column["name"]: column for column in inspector.get_columns(table.name, schema=SCHEMA)}
-    # A table created from a newer model already has the columns later revisions add.
-    if not set(table.columns.keys()) <= set(columns):
+    # A table created from a newer model already has the columns later revisions add, and holds a key's quotas in
+    # ``quotas``: revision 7c4e1f9a2b6d puts that column in place of this revision's two columns and their check.
+    replaced = _REPLACED_QUOTA_COLUMNS if "quotas" in columns and not _REPLACED_QUOTA_COLUMNS & columns.keys() else frozenset()
+    expected = [column for column in table.columns if column.name not in replaced]
+    if not {column.name for column in expected} <= columns.keys():
         raise RuntimeError(f"Incompatible model gateway columns: {table.name}")
-    for column in table.columns:
+    for column in expected:
         actual = columns[column.name]
         if actual["type"].compile(dialect=bind.dialect) != column.type.compile(dialect=bind.dialect) or actual["nullable"] != column.nullable:
             raise RuntimeError(f"Incompatible model gateway column: {table.name}.{column.name}")
@@ -136,7 +142,7 @@ def _validate(bind: sa.Connection, table: sa.Table) -> None:
     for constraint in table.constraints:
         if isinstance(constraint, sa.UniqueConstraint) and tuple(column.name for column in constraint.columns) not in actual_unique:
             raise RuntimeError(f"Missing model gateway unique constraint: {table.name}")
-        if isinstance(constraint, sa.CheckConstraint) and constraint.name not in actual_checks:
+        if isinstance(constraint, sa.CheckConstraint) and constraint.name not in actual_checks and not (replaced and constraint.name == _REPLACED_QUOTA_CHECK):
             raise RuntimeError(f"Missing model gateway check constraint: {table.name}.{constraint.name}")
     actual_indexes = {(tuple(index["column_names"]), bool(index["unique"])) for index in inspector.get_indexes(table.name, schema=SCHEMA)}
     if any((tuple(column.name for column in index.columns), bool(index.unique)) not in actual_indexes for index in table.indexes):
