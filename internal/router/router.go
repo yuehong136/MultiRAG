@@ -34,6 +34,7 @@ type Router struct {
 	systemHandler        *handler.SystemHandler
 	knowledgebaseHandler *handler.KnowledgebaseHandler
 	chunkHandler         *handler.ChunkHandler
+	openaiChatHandler    *handler.OpenAIChatHandler
 	chatHandler          *handler.ChatHandler
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
@@ -69,8 +70,10 @@ func NewRouter(
 	memoryHandler *handler.MemoryHandler,
 	providerHandler *handler.ProviderHandler,
 	taskHandler *handler.TaskHandler,
+	openaiChatHandler *handler.OpenAIChatHandler,
 ) *Router {
 	return &Router{
+		openaiChatHandler:    openaiChatHandler,
 		authHandler:          authHandler,
 		userHandler:          userHandler,
 		tenantHandler:        tenantHandler,
@@ -245,6 +248,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)
 			v1.PATCH("/tasks/:task_id", r.taskHandler.Update)
 			// User routes

@@ -492,7 +492,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, nil)
 	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(provider), chunks, ask))
 	routes.Setup(app)
 	base := after10bbeServer(t, j, "actual-Router.Setup-JWT", app)

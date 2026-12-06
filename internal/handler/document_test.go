@@ -119,7 +119,7 @@ func newDatasetAPIFixture(t *testing.T) *datasetAPIFixture {
 func (f *datasetAPIFixture) serve(t *testing.T, documents *service.DocumentService) {
 	t.Helper()
 	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	f.api = httptest.NewServer(app)
 	t.Cleanup(f.api.Close)
 }

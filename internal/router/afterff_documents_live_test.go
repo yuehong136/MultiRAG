@@ -276,7 +276,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	documents := service.NewDocumentService(index)
 	documents.SetDocumentDeleteService(service.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
 	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	found := false
 	for _, route := range app.Routes() {
 		if route.Method == http.MethodDelete && route.Path == "/api/v1/documents/:id" {

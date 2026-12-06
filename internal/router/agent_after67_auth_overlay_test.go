@@ -328,7 +328,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	// Use the real public constructor and the actual Setup fallback AgentHandler.
-	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r.Setup(engine)
 	for _, expected := range []string{"GET /api/v1/agents/:agent_id/versions", "GET /api/v1/agents/:agent_id/versions/:version_id", "POST /api/v1/agents/:agent_id/upload"} {
 		registered := 0

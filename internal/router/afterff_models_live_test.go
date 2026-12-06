@@ -206,7 +206,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(beforeAdmin.Status, beforeAdmin.Reason) })
 	app := gin.New()
 	svc := service.NewModelProviderService()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil).Setup(app)
 	foundNew := false
 	for _, route := range app.Routes() {
 		for _, retired := range []string{"/v1/llm/my_llms", "/v1/llm/factories", "/v1/llm/list", "/v1/llm/set_api_key"} {
