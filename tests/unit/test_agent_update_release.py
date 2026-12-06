@@ -39,14 +39,19 @@ def test_update_release_rejects_ambiguous_values(value: Any) -> None:
 def test_update_preserves_metadata_and_saves_release_only(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], release: bool, snapshot: bool) -> None:
     canvas = UserCanvas(id="agent-1", user_id="owner", title="original", canvas_category="agent_canvas", dsl={}, release=True)
     calls: list[dict[str, Any]] = []
+    title_claims: list[Any] = []
     with Session() as db:
         monkeypatch.setattr(db, "scalar", lambda stmt: canvas)
+        # A new title is claimed under an advisory lock, then compared with the owner's other titles; this session has no database.
+        monkeypatch.setattr(db, "execute", lambda stmt: None)
+        monkeypatch.setattr(db, "scalars", lambda stmt: title_claims.append(stmt) or [])
         monkeypatch.setattr(agent_api.UserCanvasVersionService, "save_or_replace_latest", lambda db, **kwargs: calls.append(kwargs) or (None, True))
         monkeypatch.setattr(agent_api.CanvasReplicaService, "replace_for_set", lambda **kwargs: True)
         result = agent_api.update_agent("agent-1", agent_api.UpdateAgentRequest(**payload), db, SimpleNamespace(id="owner", nickname="owner"))
     assert json.loads(result.body) == {"retcode": 0, "retmsg": "success", "data": True}
     assert canvas.release is release
     assert bool(calls) is snapshot
+    assert bool(title_claims) is ("title" in payload)
     if snapshot:
         assert calls[0]["release"] is release and calls[0]["commit"] is False
     if "title" in payload:
