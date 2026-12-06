@@ -178,7 +178,7 @@ func TestLoadFieldMapping_ParsesAliases(t *testing.T) {
 	}
 
 	// Set MULTIRAG_CONF_DIR to the temp dir's parent so loadFieldMapping
-	// finds the file at <base>/conf/<filename>.
+	// finds the file at <base>/configs/<filename>.
 	os.Setenv("MULTIRAG_CONF_DIR", dir)
 	defer os.Unsetenv("MULTIRAG_CONF_DIR")
 

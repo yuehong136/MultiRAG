@@ -97,15 +97,13 @@ func loadFieldMapping(mappingFileName string) (aliasToActual map[string]string, 
 	return aliasToActual, actualToFirstAlias, nil
 }
 
-// projectBaseDir returns the project root. Honors MULTIRAG_CONF_DIR and
-// RAG_DEPLOY_BASE env vars; falls back to working directory.
+// projectBaseDir resolves the configured repository root or the server working directory.
 func projectBaseDir() string {
 	if v := os.Getenv("MULTIRAG_CONF_DIR"); v != "" {
 		return v
 	}
 
-	// Fall back to the repository root. The Go engine package lives at
-	// internal/engine/infinity/; the repo root is three levels up.
+	// Server bundles keep configs/ beside the executable in the working directory.
 	wd, err := os.Getwd()
 	if err != nil {
 		return "."
@@ -232,7 +230,10 @@ func (e *infinityEngine) RunSQL(ctx context.Context, tableName string, sqlText s
 	if err != nil {
 		return nil, fmt.Errorf("infinity RunSQL: %w", err)
 	}
-	sqlText, err = types.ScopedSelect(sqlText, tableName, kbIDs, true, aliasMap)
+	if err := validateStoreName(e.client.dbName); err != nil {
+		return nil, fmt.Errorf("invalid Infinity SQL database: %w", err)
+	}
+	sqlText, err = types.ScopedSelect(sqlText, tableName, kbIDs, e.client.dbName, aliasMap)
 	if err != nil {
 		return nil, err
 	}
