@@ -3,6 +3,7 @@
 package router
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"github.com/gin-gonic/gin"
@@ -12,12 +13,14 @@ import (
 	"gorm.io/gorm/logger"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
+	"multirag/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,7 +37,7 @@ type datasetHTTPTest struct {
 	owner, kb string
 }
 
-func newDatasetHTTPTest(t *testing.T) *datasetHTTPTest {
+func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTest {
 	t.Helper()
 	raw := os.Getenv("MULTIRAG_DATASET_TEST_DSN")
 	if raw == "" {
@@ -59,7 +62,7 @@ func newDatasetHTTPTest(t *testing.T) *datasetHTTPTest {
 	old := dao.DB
 	dao.DB = appDB
 	t.Cleanup(func() { dao.DB = old })
-	if err := appDB.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
+	if err := appDB.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.File{}, &entity.File2Document{}, &entity.TenantLLM{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := sql.Open("pgx", raw)
@@ -75,7 +78,7 @@ func newDatasetHTTPTest(t *testing.T) *datasetHTTPTest {
 	t.Cleanup(func() { local.SetAdminStatus(state.Status, state.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService()), chunkHandler: handler.NewChunkHandler(service.NewChunkService(), service.NewUserService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService(), stores...), chunkHandler: handler.NewChunkHandler(service.NewChunkService(stores...), service.NewUserService())}).Setup(app)
 	live := httptest.NewServer(app)
 	t.Cleanup(live.Close)
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -226,5 +229,128 @@ func TestDatasetIndexHTTPQueue(t *testing.T) {
 			t.Fatal(msg)
 		}
 		t.Logf("queue task=%s type=%s dataset=%s document=%s digest=%s", id, kind, f.kb, early, digest)
+	}
+}
+
+type parseEmptyIndex struct{ engine.DocEngine }
+
+func (parseEmptyIndex) ChunkStoreExists(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+type parseSources struct {
+	storage.Storage
+	objects map[string][]byte
+}
+
+func (s parseSources) Get(bucket, key string, _ ...string) ([]byte, error) {
+	blob, ok := s.objects[bucket+"/"+key]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	return blob, nil
+}
+func TestDocumentParseHTTPQueue(t *testing.T) {
+	f := newDatasetHTTPTest(t, parseEmptyIndex{})
+	redis := initDatasetQueue(t).GetClient()
+	ctx := t.Context()
+	makeID := func() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+	active := "1"
+	finished := "3"
+	fixture := func(kb, parser, typ, name string) string {
+		id := makeID()
+		f.add(t, &entity.Document{ID: id, KbID: kb, CreatedBy: f.owner, ParserID: parser, Type: typ, Name: &name, Location: &name, Run: &finished, Status: &active, ParserConfig: entity.JSONMap{"task_page_size": 2}})
+		return id
+	}
+	pdf := fixture(f.kb, "naive", "pdf", "brief.pdf")
+	table := fixture(f.kb, "table", "txt", "table.csv")
+	resume := fixture(f.kb, "resume", "txt", "cv.txt")
+	otherKB := makeID()
+	f.add(t, &entity.Knowledgebase{ID: otherKB, TenantID: f.owner, CreatedBy: f.owner, Name: "other", Status: &active})
+	foreign := fixture(otherKB, "naive", "txt", "other.txt")
+	oldTask := makeID()
+	indexTask := makeID()
+	f.add(t, &entity.Task{ID: oldTask, DocID: pdf, Progress: 1}, &entity.Task{ID: indexTask, DocID: pdf, TaskType: "raptor", Progress: 1})
+	store := storage.GetStorageFactory()
+	prev := store.GetStorage()
+	objects := map[string][]byte{f.kb + "/brief.pdf": []byte(strings.Repeat("/Type /Page ", 3)), f.kb + "/table.csv": []byte(strings.Repeat("a,b\n", 3001))}
+	store.SetStorage(parseSources{objects: objects})
+	t.Cleanup(func() { store.SetStorage(prev) })
+	body := func(ids ...string) string {
+		b, err := json.Marshal(map[string]any{"document_ids": ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	path := f.kb + "/chunks"
+	f.request(t, "POST", path, body(pdf), "", 401, false)
+	f.request(t, "POST", path, "{}", f.owner, 200, false)
+	f.request(t, "POST", path, `{"document_ids":7}`, f.owner, 400, false)
+	f.request(t, "POST", path, body(pdf, foreign), f.owner, 200, false)
+	f.request(t, "POST", path, body(""), f.owner, 200, false)
+	f.request(t, "POST", path, body(makeID()), f.owner, 200, false)
+	f.request(t, "POST", makeID()+"/chunks", body(pdf), f.owner, 200, false)
+	if err := f.db.Model(&entity.Document{}).Where("id=?", pdf).Update("token_num", 7).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Update("token_num", 11).Error; err != nil {
+		t.Fatal(err)
+	}
+	ok, err := redis.SetNX(ctx, "te.0.resume", "fail publication", 0).Result()
+	if err != nil || !ok {
+		t.Fatal("fresh Redis database required", err)
+	}
+	f.request(t, "POST", path, body(pdf, table, resume), f.owner, 200, false)
+	var count, docTokens, kbTokens, okIndexCount int
+	var run string
+	if err := f.reader.QueryRow("select d.run,d.token_num,k.token_num,(select count(*) from t_ai_tasks where id=$2) from t_ai_documents d join t_ai_knowledgebases k on k.id=d.kb_id where d.id=$1", pdf, oldTask).Scan(&run, &docTokens, &kbTokens, &count); err != nil || run != finished || count != 1 || docTokens != 7 || kbTokens != 11 {
+		t.Fatal(run, docTokens, kbTokens, count, err)
+	}
+	if n, err := redis.XLen(ctx, "te.0.common").Result(); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if err := redis.Del(ctx, "te.0.resume").Err(); err != nil {
+		t.Fatal(err)
+	}
+	data := f.request(t, "POST", path, body(pdf, table, resume, pdf), f.owner, 200, true)["data"].(map[string]any)
+	if data["success_count"] != float64(3) || len(data["errors"].([]any)) != 1 {
+		t.Fatal(data)
+	}
+	f.request(t, "POST", path, body(pdf), f.owner, 200, false)
+	if err := f.reader.QueryRow("select d.run,d.token_num,k.token_num,(select count(*) from t_ai_tasks where id=$2),(select count(*) from t_ai_tasks where id=$3) from t_ai_documents d join t_ai_knowledgebases k on k.id=d.kb_id where d.id=$1", pdf, oldTask, indexTask).Scan(&run, &docTokens, &kbTokens, &count, &okIndexCount); err != nil || run != string(entity.TaskStatusRunning) || count != 0 || okIndexCount != 1 || docTokens != 0 || kbTokens != 4 {
+		t.Fatal(run, docTokens, kbTokens, count, okIndexCount, err)
+	}
+	want := map[string][][2]int64{pdf: {{0, 2}, {2, 3}}, table: {{0, 3000}, {3000, 3001}}, resume: {{0, 100000000}}}
+	for id, ranges := range want {
+		rows, err := dao.NewTaskDAO().GetByDocID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [][2]int64
+		for _, row := range rows {
+			if row.TaskType != "" {
+				continue
+			}
+			if row.Digest == nil || len(*row.Digest) != 16 {
+				t.Fatal(row)
+			}
+			got = append(got, [2]int64{row.FromPage, row.ToPage})
+		}
+		if len(got) != len(ranges) {
+			t.Fatal(id, got, ranges)
+		}
+		for i, pages := range ranges {
+			if got[i] != pages {
+				t.Fatal(id, got, ranges)
+			}
+		}
+		t.Logf("dataset %s doc %s parse ranges %v", f.kb, id, got)
+	}
+	for stream, n := range map[string]int64{"te.0.common": 4, "te.0.resume": 1} {
+		got, err := redis.XLen(ctx, stream).Result()
+		if err != nil || got != n {
+			t.Fatal(stream, got, err)
+		}
 	}
 }

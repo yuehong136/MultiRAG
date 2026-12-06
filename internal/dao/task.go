@@ -17,6 +17,8 @@
 package dao
 
 import (
+	"context"
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -62,5 +64,18 @@ func (dao *TaskDAO) DeleteByTenantID(tenantID string) (int64, error) {
 func (dao *TaskDAO) GetAllTasks() ([]*entity.Task, error) {
 	tasks := make([]*entity.Task, 0)
 	err := DB.Find(&tasks).Error
+	return tasks, err
+}
+
+func (d *TaskDAO) CreateMany(tx *gorm.DB, tasks []*entity.Task) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	return tx.CreateInBatches(tasks, 200).Error
+}
+
+func (d *TaskDAO) GetByDocID(ctx context.Context, id string) ([]*entity.Task, error) {
+	var tasks []*entity.Task
+	err := DB.WithContext(ctx).Where("doc_id=?", id).Order("from_page ASC,create_time ASC,id ASC").Find(&tasks).Error
 	return tasks, err
 }
