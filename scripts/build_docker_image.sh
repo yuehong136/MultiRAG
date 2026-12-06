@@ -68,6 +68,9 @@ echo "[4/4] Verifying uv and the external-model contract"
 docker run --rm --entrypoint uv "${MULTIRAG_IMAGE}" --version
 docker run --rm --entrypoint bash "${MULTIRAG_IMAGE}" -c '
   set -eu
+  "$STAGEHAND_CHROME_PATH" --version
+  chromedriver --version
+  test -x /root/.cache/stagehand/lib/go_*/stagehand-server-v3-linux-*
   test -x /usr/local/redis/bin/redis-server
   /usr/local/redis/bin/redis-server --version
   pkg-config --exists jemalloc

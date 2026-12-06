@@ -82,7 +82,7 @@ RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
     apt install -y pkg-config libicu74 libgdiplus && \
     apt install -y default-jdk && \
     apt install -y libatk-bridge2.0-0 && \
-    apt install -y libgtk-4-1 libnss3 xdg-utils libgbm1 && \
+    apt install -y libgtk-4-1 libnss3 xdg-utils libgbm1 libasound2t64 libxcomposite1 && \
     apt install -y libjemalloc-dev && \
     apt install -y gnupg unzip curl wget git vim less && \
     apt install -y ghostscript && \
