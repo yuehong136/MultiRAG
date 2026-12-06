@@ -531,6 +531,13 @@ func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, index
 	code := common.CodeServerError
 	var taskID string
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Some older datasets contain a progress document for the virtual queue
+		// ID. Lock it before the dataset, matching document parse/delete order.
+		var marker entity.Document
+		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND kb_id=?", graphRaptorQueueDocID, datasetID).Take(&marker).Error
+		if found != nil && !errors.Is(found, gorm.ErrRecordNotFound) {
+			return found
+		}
 		kb, err := authorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
@@ -580,6 +587,11 @@ func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, index
 		if err = tx.Create(task).Error; err != nil {
 			return err
 		}
+		if marker.ID != "" {
+			if err := tx.Model(&entity.Document{}).Where("id=? AND kb_id=?", marker.ID, datasetID).Updates(map[string]any{"progress_msg": "Task is queued...", "process_begin_at": task.BeginAt}).Error; err != nil {
+				return err
+			}
+		}
 		if err = tx.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Update(datasetIndexTaskIDColumn(indexType), task.ID).Error; err != nil {
 			return err
 		}
@@ -618,7 +630,9 @@ func (s *DatasetsService) TraceIndex(ctx context.Context, datasetID, userID, ind
 		return nil, common.CodeSuccess, nil
 	}
 	var task entity.Task
-	err = dao.DB.WithContext(ctx).Where("id=? AND task_type=?", id, indexTypeToTaskType[indexType]).Take(&task).Error
+	err = dao.DB.WithContext(ctx).Model(&entity.Task{}).
+		Joins("JOIN t_ai_documents AS doc ON doc.id=t_ai_tasks.doc_id").
+		Where("t_ai_tasks.id=? AND t_ai_tasks.task_type=? AND doc.kb_id=?", id, indexTypeToTaskType[indexType], datasetID).Take(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeSuccess, nil
 	}
