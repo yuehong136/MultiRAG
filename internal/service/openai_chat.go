@@ -54,7 +54,7 @@ type OpenAIChatService struct {
 }
 
 func NewOpenAIChatService(pipeline *ChatPipelineService) *OpenAIChatService {
-	return &OpenAIChatService{pipeline: pipeline, metadata: NewMetadataService()}
+	return &OpenAIChatService{pipeline: pipeline, metadata: pipeline.metadataService()}
 }
 
 func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID string, req *OpenAIChatRequest) {
