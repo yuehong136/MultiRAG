@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -199,5 +200,94 @@ func TestStagehandRuntimeCloseCancelsActiveSession(t *testing.T) {
 	wg.Wait()
 	if err := <-out; !errors.Is(err, context.Canceled) || closed.Load() != 1 || ended.Load() != 1 {
 		t.Fatal(err, closed.Load(), ended.Load())
+	}
+}
+
+func TestStagehandRuntimeTaskProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		steps       int
+		wantSteps   int
+		baseURL     string
+		customPaths bool
+		response    string
+		wantErr     bool
+	}{
+		{"default", 0, 30, "", false, `{"success":true,"data":{"result":{"success":true,"completed":true,"message":"fixture result"}}}`, false},
+		{"custom", 2, 2, " http://model.invalid/v1 ", true, `{"success":true,"data":{"result":{"success":true,"completed":true,"message":"fixture result"}}}`, false},
+		{"unsuccessful", -1, 30, "   ", false, `{"success":true,"data":{"result":{"success":false,"completed":false,"message":"test-synthetic-key"}}}`, true},
+		{"transport envelope", 1, 1, "", false, `{"success":false}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := RunTaskRequest{TenantID: "test-tenant", LLMID: "fixture binding", ModelName: "openai/fixture", BaseURL: tc.baseURL, APIKey: "test-synthetic-key", Instruction: "Read the local receipt.", MaxSteps: tc.steps}
+			if tc.customPaths {
+				req.DownloadsPath = t.TempDir()
+				req.UserDataDir = t.TempDir()
+				req.PreserveUserDataDir = true
+				headless := false
+				req.Headless = &headless
+			}
+			var sequence []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if r.URL.Path != "/v1/sessions/fixed/end" {
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+						http.Error(w, "bad request", 400)
+						return
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				sequence = append(sequence, r.URL.Path)
+				switch r.URL.Path {
+				case "/v1/sessions/start":
+					browser, _ := body["browser"].(map[string]any)
+					launch, _ := browser["launchOptions"].(map[string]any)
+					if body["modelName"] != req.ModelName || browser["type"] != "local" || launch["headless"] != !tc.customPaths || launch["chromiumSandbox"] != true || launch["acceptDownloads"] != tc.customPaths {
+						t.Error("incorrect local session options", launch)
+					}
+					if tc.customPaths {
+						if launch["downloadsPath"] != req.DownloadsPath || launch["userDataDir"] != req.UserDataDir || launch["preserveUserDataDir"] != true {
+							t.Error("missing explicit isolated directories")
+						}
+					} else if launch["downloadsPath"] != nil || launch["userDataDir"] != nil || launch["preserveUserDataDir"] != nil {
+						t.Error("unexpected directory override")
+					}
+					fmt.Fprint(w, `{"success":true,"data":{"sessionId":"fixed"}}`)
+				case "/v1/sessions/fixed/agentExecute":
+					agent, _ := body["agentConfig"].(map[string]any)
+					model, _ := agent["model"].(map[string]any)
+					opts, _ := body["executeOptions"].(map[string]any)
+					baseURL, present := model["baseURL"]
+					wantBase := strings.TrimSpace(tc.baseURL)
+					if model["modelName"] != req.ModelName || model["provider"] != "openai" || model["apiKey"] != req.APIKey || present != (wantBase != "") || present && baseURL != wantBase || opts["maxSteps"] != float64(tc.wantSteps) || opts["instruction"] != req.Instruction {
+						t.Error("incorrect agent model binding, instruction or step limit")
+					}
+					fmt.Fprint(w, tc.response)
+				case "/v1/sessions/fixed/end":
+					fmt.Fprint(w, `{"success":true}`)
+				default:
+					t.Error("unexpected endpoint", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			rt := newStagehandRuntime(time.Hour, 1, time.Hour)
+			defer rt.Close()
+			rt.start = func(context.Context, BrowserModel) (*stagehandClientEntry, error) {
+				return &stagehandClientEntry{sessions: stagehand.NewSessionService(option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), close: func() {}}, nil
+			}
+			out, err := rt.RunTask(t.Context(), req)
+			if tc.wantErr {
+				if err == nil || strings.Contains(err.Error(), req.APIKey) || out != "" {
+					t.Error("missing or unredacted task failure")
+				}
+			} else if err != nil || out != "fixture result" {
+				t.Fatalf("unexpected result %q, err=%v", out, err)
+			}
+			if strings.Join(sequence, ",") != "/v1/sessions/start,/v1/sessions/fixed/agentExecute,/v1/sessions/fixed/end" {
+				t.Fatalf("session sequence %v", sequence)
+			}
+		})
 	}
 }

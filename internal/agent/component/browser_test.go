@@ -16,6 +16,10 @@ type browserExtractFunc func(context.Context, RunExtractRequest) (string, error)
 func (f browserExtractFunc) RunExtract(ctx context.Context, r RunExtractRequest) (string, error) {
 	return f(ctx, r)
 }
+func (browserExtractFunc) RunTask(context.Context, RunTaskRequest) (string, error) {
+	return "", errors.New("unexpected multi-step task on Canvas Browser")
+}
+
 func browserTestContext(t *testing.T) context.Context {
 	state := runtime.NewCanvasState("run", "canvas")
 	state.SetSys("query", "title")

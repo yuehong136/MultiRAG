@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +45,20 @@ type RunExtractRequest struct {
 	Schema                map[string]any
 }
 
+// RunTaskRequest is used by trusted Go callers for a multi-step session.
+// ModelName is provider-qualified. Optional paths belong to the caller's
+// isolated browser workspace and are never read from Canvas Browser inputs.
+type RunTaskRequest struct {
+	TenantID, LLMID, ModelName, BaseURL, APIKey string
+	Instruction                                 string
+	MaxSteps                                    int
+	Headless                                    *bool
+	DownloadsPath, UserDataDir                  string
+	PreserveUserDataDir                         bool
+}
+
 type StagehandInvoker interface {
+	RunTask(context.Context, RunTaskRequest) (string, error)
 	RunExtract(context.Context, RunExtractRequest) (string, error)
 }
 
@@ -330,10 +344,19 @@ func startStagehandClient(ctx context.Context, m BrowserModel) (*stagehandClient
 	}
 }
 
-func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest) (out string, err error) {
-	if req.TenantID == "" || req.ModelName == "" || req.APIKey == "" || req.Instruction == "" || len(req.Schema) == 0 {
-		return "", errors.New("stagehand: missing tenant, model, instruction or schema")
+func browserLaunchOptions(headless *bool) stagehand.SessionStartParamsBrowserLaunchOptions {
+	launch := stagehand.SessionStartParamsBrowserLaunchOptions{
+		Headless:        stagehand.Bool(headless == nil || *headless),
+		AcceptDownloads: stagehand.Bool(false),
+		ChromiumSandbox: stagehand.Bool(true),
 	}
+	if path := os.Getenv("STAGEHAND_CHROME_PATH"); path != "" {
+		launch.ExecutablePath = stagehand.String(path)
+	}
+	return launch
+}
+
+func (r *stagehandRuntime) withSession(ctx context.Context, model BrowserModel, launch stagehand.SessionStartParamsBrowserLaunchOptions, timeout time.Duration, run func(context.Context, *stagehand.SessionService, string) (string, error)) (out string, err error) {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -342,23 +365,17 @@ func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest
 	r.runs.Add(1)
 	r.mu.Unlock()
 	defer r.runs.Done()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stop := context.AfterFunc(r.lifetime, cancel)
 	defer stop()
-	entry, release, err := r.clientFor(ctx, req.BrowserModel)
+	entry, release, err := r.clientFor(ctx, model)
 	if err != nil {
 		return "", err
 	}
 	discard := false
 	defer func() { release(discard) }()
-	headless := req.Headless == nil || *req.Headless
-	launch := stagehand.SessionStartParamsBrowserLaunchOptions{Headless: stagehand.Bool(headless), AcceptDownloads: stagehand.Bool(false), ChromiumSandbox: stagehand.Bool(true)}
-	if path := os.Getenv("STAGEHAND_CHROME_PATH"); path != "" {
-		launch.ExecutablePath = stagehand.String(path)
-	}
-	model := "openai/" + req.ModelName
-	start, err := entry.sessions.Start(ctx, stagehand.SessionStartParams{ModelName: model, Browser: stagehand.SessionStartParamsBrowser{Type: "local", LaunchOptions: launch}})
+	start, err := entry.sessions.Start(ctx, stagehand.SessionStartParams{ModelName: model.ModelName, Browser: stagehand.SessionStartParamsBrowser{Type: "local", LaunchOptions: launch}})
 	if err != nil || start == nil || !start.Success || start.Data.SessionID == "" {
 		discard = true
 		return "", stagehandError(ctx, "start", err)
@@ -374,23 +391,72 @@ func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest
 			err = errors.Join(err, stagehandError(cleanup, "end", e))
 		}
 	}()
-	if req.PageText != "" {
-		page := "data:text/plain;charset=utf-8;base64," + base64.StdEncoding.EncodeToString([]byte(req.PageText))
-		v, e := entry.sessions.Navigate(ctx, id, stagehand.SessionNavigateParams{URL: page})
-		if e != nil || v == nil || !v.Success {
-			return "", stagehandError(ctx, "navigate", e)
+	return run(ctx, &entry.sessions, id)
+}
+
+func (r *stagehandRuntime) RunExtract(ctx context.Context, req RunExtractRequest) (string, error) {
+	if req.TenantID == "" || req.ModelName == "" || req.APIKey == "" || req.Instruction == "" || len(req.Schema) == 0 {
+		return "", errors.New("stagehand: missing tenant, model, instruction or schema")
+	}
+	model := req.BrowserModel
+	model.ModelName = "openai/" + model.ModelName
+	return r.withSession(ctx, model, browserLaunchOptions(req.Headless), 30*time.Second, func(ctx context.Context, sessions *stagehand.SessionService, id string) (string, error) {
+		if req.PageText != "" {
+			page := "data:text/plain;charset=utf-8;base64," + base64.StdEncoding.EncodeToString([]byte(req.PageText))
+			v, e := sessions.Navigate(ctx, id, stagehand.SessionNavigateParams{URL: page})
+			if e != nil || v == nil || !v.Success {
+				return "", stagehandError(ctx, "navigate", e)
+			}
+		}
+		binding := &stagehand.SessionExtractParamsOptionsModelGenericModelConfigObject{ModelName: model.ModelName, APIKey: stagehand.String(req.APIKey)}
+		if model.BaseURL != "" {
+			binding.BaseURL = stagehand.String(model.BaseURL)
+		}
+		result, err := sessions.Extract(ctx, id, stagehand.SessionExtractParams{Instruction: stagehand.String(req.Instruction), Schema: req.Schema, Options: stagehand.SessionExtractParamsOptions{Model: stagehand.SessionExtractParamsOptionsModelUnion{OfSessionExtractsOptionsModelGenericModelConfigObject: binding}}})
+		if err != nil || result == nil || !result.Success {
+			return "", stagehandError(ctx, "extract", err)
+		}
+		data, err := json.Marshal(result.Data.Result)
+		return string(data), err
+	})
+}
+
+func (r *stagehandRuntime) RunTask(ctx context.Context, req RunTaskRequest) (string, error) {
+	if req.TenantID == "" || req.ModelName == "" || req.APIKey == "" || req.Instruction == "" {
+		return "", errors.New("stagehand: missing tenant, model, key or task instruction")
+	}
+	launch := browserLaunchOptions(req.Headless)
+	if req.DownloadsPath != "" {
+		launch.DownloadsPath = stagehand.String(req.DownloadsPath)
+		launch.AcceptDownloads = stagehand.Bool(true)
+	}
+	if req.UserDataDir != "" {
+		launch.UserDataDir = stagehand.String(req.UserDataDir)
+		if req.PreserveUserDataDir {
+			launch.PreserveUserDataDir = stagehand.Bool(true)
 		}
 	}
-	binding := &stagehand.SessionExtractParamsOptionsModelGenericModelConfigObject{ModelName: model, APIKey: stagehand.String(req.APIKey)}
-	if req.BaseURL != "" {
-		binding.BaseURL = stagehand.String(req.BaseURL)
-	}
-	result, err := entry.sessions.Extract(ctx, id, stagehand.SessionExtractParams{Instruction: stagehand.String(req.Instruction), Schema: req.Schema, Options: stagehand.SessionExtractParamsOptions{Model: stagehand.SessionExtractParamsOptionsModelUnion{OfSessionExtractsOptionsModelGenericModelConfigObject: binding}}})
-	if err != nil || result == nil || !result.Success {
-		return "", stagehandError(ctx, "extract", err)
-	}
-	data, err := json.Marshal(result.Data.Result)
-	return string(data), err
+	model := BrowserModel{TenantID: req.TenantID, ModelName: req.ModelName, BaseURL: strings.TrimSpace(req.BaseURL), APIKey: req.APIKey}
+	return r.withSession(ctx, model, launch, 5*time.Minute, func(ctx context.Context, sessions *stagehand.SessionService, id string) (string, error) {
+		binding := &stagehand.SessionExecuteParamsAgentConfigModelGenericModelConfigObject{ModelName: model.ModelName, APIKey: stagehand.String(model.APIKey), Provider: "openai"}
+		if model.BaseURL != "" {
+			binding.BaseURL = stagehand.String(model.BaseURL)
+		}
+		steps := req.MaxSteps
+		if steps <= 0 {
+			steps = 30
+		}
+		result, err := sessions.Execute(ctx, id, stagehand.SessionExecuteParams{
+			AgentConfig: stagehand.SessionExecuteParamsAgentConfig{Model: stagehand.SessionExecuteParamsAgentConfigModelUnion{
+				OfSessionExecutesAgentConfigModelGenericModelConfigObject: binding,
+			}},
+			ExecuteOptions: stagehand.SessionExecuteParamsExecuteOptions{Instruction: req.Instruction, MaxSteps: stagehand.Float(float64(steps))},
+		})
+		if err != nil || result == nil || !result.Success || !result.Data.Result.Success {
+			return "", stagehandError(ctx, "execute", err)
+		}
+		return result.Data.Result.Message, nil
+	})
 }
 
 // SDK response bodies can echo the model configuration. Only report the
