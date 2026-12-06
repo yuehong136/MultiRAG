@@ -151,7 +151,7 @@ type AgentRunEvent struct {
 	SessionID string         `json:"session_id"`
 	CreatedAt int64          `json:"created_at"`
 	RunID     string         `json:"run_id"`
-	Data      map[string]any `json:"data,omitempty"`
+	Data      map[string]any `json:"data"`
 }
 
 type agentExecutionRecord struct {
@@ -378,6 +378,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		}()
 		messageID := strings.ReplaceAll(uuid.NewString(), "-", "")
 		emit := func(event string, data map[string]any) {
+			if data == nil {
+				data = map[string]any{}
+			}
 			timer := time.NewTimer(time.Second)
 			defer timer.Stop()
 			select {

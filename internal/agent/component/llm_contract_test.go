@@ -172,3 +172,15 @@ func TestLLM_ThinkingAndContentReachDownstreamMessage(t *testing.T) {
 		t.Fatalf("terminal content=%v error=%v", content, err)
 	}
 }
+
+func TestLLM_PenaltiesReachConfiguredInvoker(t *testing.T) {
+	node, err := New("LLM", map[string]any{"llm_id": "tenant-model", "user_prompt": "entry", "frequency_penalty": 0.6, "presence_penalty": 0.3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubInvoker{resp: &ChatInvokeResponse{Content: "ok"}}
+	_, err = node.Invoke(WithChatInvoker(t.Context(), stub), map[string]any{"presence_penalty": 0.0})
+	if err != nil || stub.captured == nil || stub.captured.PresencePenalty == nil || *stub.captured.PresencePenalty != 0 || stub.captured.FrequencyPenalty == nil || *stub.captured.FrequencyPenalty != 0.6 {
+		t.Fatal("sampling settings lost", err)
+	}
+}

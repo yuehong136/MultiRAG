@@ -59,6 +59,8 @@ type LLMParam struct {
 	// driver's built-in default URL.
 	BaseURL                  string
 	TopP                     *float64
+	PresencePenalty          *float64
+	FrequencyPenalty         *float64
 	Cite                     bool
 	MessageHistoryWindowSize int
 	OutputStructure          map[string]any
@@ -103,14 +105,16 @@ type ChatInvoker interface {
 // dispatch a chat call. Driver / APIKey / ModelName are kept here so the
 // invoker can wire the right provider without the component caring.
 type ChatInvokeRequest struct {
-	Driver      string
-	ModelName   string
-	APIKey      string
-	BaseURL     string
-	Messages    []schema.Message
-	Temperature *float64
-	MaxTokens   *int
-	TopP        *float64
+	Driver           string
+	ModelName        string
+	APIKey           string
+	BaseURL          string
+	Messages         []schema.Message
+	Temperature      *float64
+	MaxTokens        *int
+	TopP             *float64
+	PresencePenalty  *float64
+	FrequencyPenalty *float64
 }
 
 // ChatInvokeResponse mirrors what the LLM component writes to its outputs.
@@ -311,6 +315,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	request := ChatInvokeRequest{
 		ModelName: p.ModelID, Messages: msgs,
 		Temperature: p.Temperature, TopP: p.TopP, MaxTokens: p.MaxTokens,
+		PresencePenalty: p.PresencePenalty, FrequencyPenalty: p.FrequencyPenalty,
 	}
 	resp, err := inv.Invoke(ctx, request)
 	if err != nil {
@@ -377,18 +382,20 @@ func (c *LLMComponent) Stream(ctx context.Context, inputs map[string]any) (<-cha
 // Inputs returns parameter metadata for tooling.
 func (c *LLMComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":         "Authorized tenant model ID",
-		"system_prompt":    "Optional system prompt prepended to the conversation",
-		"user_prompt":      "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
-		"temperature":      "Sampling temperature (0.0-2.0). Optional.",
-		"top_p":            "Optional nucleus sampling cutoff between 0 and 1.",
-		"visual_files":     "Inline image data URIs for an authorized model that accepts images.",
-		"cite":             "Append citation instructions to the system prompt. Defaults to true.",
-		"output_structure": "Expected top-level JSON keys.",
-		"max_tokens":       "Maximum tokens to generate. Optional.",
-		"json_output":      "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
-		"driver":           "Provider driver name (openai, anthropic, …). Resolved by the authorized tenant model.",
-		"api_key":          "Unsupported: credentials come from saved tenant models.",
+		"model_id":          "Authorized tenant model ID",
+		"system_prompt":     "Optional system prompt prepended to the conversation",
+		"user_prompt":       "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
+		"temperature":       "Sampling temperature (0.0-2.0). Optional.",
+		"top_p":             "Optional nucleus sampling cutoff between 0 and 1.",
+		"presence_penalty":  "Presence penalty supplied to the configured chat invoker.",
+		"frequency_penalty": "Frequency penalty supplied to the configured chat invoker.",
+		"visual_files":      "Inline image data URIs for an authorized model that accepts images.",
+		"cite":              "Append citation instructions to the system prompt. Defaults to true.",
+		"output_structure":  "Expected top-level JSON keys.",
+		"max_tokens":        "Maximum tokens to generate. Optional.",
+		"json_output":       "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
+		"driver":            "Provider driver name (openai, anthropic, …). Resolved by the authorized tenant model.",
+		"api_key":           "Unsupported: credentials come from saved tenant models.",
 	}
 }
 
@@ -572,6 +579,12 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 	if value, ok := floatFrom(inputs, "top_p"); ok {
 		p.TopP = &value
 	}
+	if v, ok := floatFrom(inputs, "presence_penalty"); ok {
+		p.PresencePenalty = &v
+	}
+	if v, ok := floatFrom(inputs, "frequency_penalty"); ok {
+		p.FrequencyPenalty = &v
+	}
 	if value, ok := boolFrom(inputs, "cite"); ok {
 		p.Cite = value
 	}
@@ -698,6 +711,14 @@ func resolvePrompt(ctx context.Context, text string) (string, error) {
 }
 
 func validateLLMOptions(inputs map[string]any) error {
+	for _, field := range []string{"presence_penalty", "frequency_penalty"} {
+		if raw := inputs[field]; raw != nil {
+			v, ok := floatFrom(inputs, field)
+			if !ok || v < -2 || v > 2 {
+				return &ParamError{Field: field, Reason: "must be a finite number between -2 and 2"}
+			}
+		}
+	}
 	if _, present := inputs["temperature"]; present {
 		value, ok := floatFrom(inputs, "temperature")
 		if !ok || value < 0 || value > 2 {
