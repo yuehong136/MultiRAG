@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap"
 
 	"multirag/internal/agent/audio"
+	_ "multirag/internal/agent/component" // Register the graph component factories at startup.
 	"multirag/internal/agent/tool"
 	"multirag/internal/dao"
 	"multirag/internal/engine"

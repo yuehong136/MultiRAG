@@ -41,7 +41,7 @@ func TestReasoningFamilyProviderConsumers(t *testing.T) {
 					if body["model"] != tt.model || body["stream"] != false {
 						t.Error("model or stream changed", body["model"], body["stream"])
 					}
-					assertFamilyThinkingRequest(t, body, tt.thinking)
+					assertFamilyThinkingRequest(t, provider, body, tt.thinking)
 					message := map[string]any{"content": content}
 					if tt.structured {
 						message["reasoning_content"] = "structured"
@@ -84,7 +84,7 @@ func TestReasoningFamilyProvidersStreamThinkingFalse(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				assertFamilyThinkingRequest(t, body, false)
+				assertFamilyThinkingRequest(t, provider, body, false)
 				if body["stream"] != true {
 					t.Error("stream flag missing")
 				}
@@ -118,8 +118,15 @@ func TestReasoningFamilyProvidersStreamThinkingFalse(t *testing.T) {
 	}
 }
 
-func assertFamilyThinkingRequest(t *testing.T, body map[string]any, enabled bool) {
+func assertFamilyThinkingRequest(t *testing.T, provider string, body map[string]any, enabled bool) {
 	t.Helper()
+	if provider == "SiliconFlow" {
+		if body["enable_thinking"] != enabled {
+			t.Errorf("enable_thinking = %v, want %v", body["enable_thinking"], enabled)
+		}
+		return
+	}
+
 	thinking, ok := body["thinking"].(map[string]any)
 	want := "disabled"
 	if enabled {

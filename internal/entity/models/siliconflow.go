@@ -96,19 +96,10 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 		reqBody["stop"] = *chatModelConfig.Stop
 	}
 
-	if strings.Contains(strings.ToLower(modelName), "qwen3") && chatModelConfig.Thinking == nil {
-		reqBody["enable_thinking"] = false
-	}
 	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
+		reqBody["enable_thinking"] = *chatModelConfig.Thinking
+	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
+		reqBody["enable_thinking"] = false
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -202,19 +193,10 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		reqBody["stop"] = *chatModelConfig.Stop
 	}
 
-	if strings.Contains(strings.ToLower(modelName), "qwen3") && chatModelConfig.Thinking == nil {
-		reqBody["enable_thinking"] = false
-	}
 	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
+		reqBody["enable_thinking"] = *chatModelConfig.Thinking
+	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
+		reqBody["enable_thinking"] = false
 	}
 
 	jsonData, err := json.Marshal(reqBody)
