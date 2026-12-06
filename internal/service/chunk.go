@@ -1652,6 +1652,11 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 				if len(missing) == 0 {
 					return nil
 				}
+				if restorer, ok := s.docEngine.(interface {
+					RestoreChunkHistory(context.Context, []map[string]any, string, string) error
+				}); ok {
+					return restorer.RestoreChunkHistory(restoreCtx, missing, base, datasetID)
+				}
 				failed, err := s.docEngine.InsertChunks(restoreCtx, missing, base, datasetID)
 				if err == nil && len(failed) > 0 {
 					return errors.New("partial document history restore")
@@ -1700,7 +1705,7 @@ func (s *ChunkService) parseChunkHistory(ctx context.Context, base, kb string, i
 			// ES decorates search hits with transport metadata.
 			clean := make(map[string]any, len(row))
 			for k, v := range row {
-				if !strings.HasPrefix(k, "_") {
+				if !strings.HasPrefix(k, "_") || k == "_id" && s.engineType == server.EngineElasticsearch {
 					clean[k] = v
 				}
 			}
