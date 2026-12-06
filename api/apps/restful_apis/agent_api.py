@@ -23,7 +23,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -311,8 +311,19 @@ def rm(agent_id: str, db: Session = Depends(get_db), user=Depends(manager)):
     return get_json_result(data=True)
 
 
+def _agent_title_exists(db: Session, owner_id: str, category: str, title: str, exclude_id: str | None = None) -> bool:
+    # A new name has no row to lock. Serialize claims on that name through the insert/update commit.
+    normalized = title.strip().lower()
+    lock_scope = json.dumps(["agent-title", owner_id, category, normalized])
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(lock_scope, 0))))
+    titles = select(UserCanvas.title).where(UserCanvas.user_id == owner_id, UserCanvas.canvas_category == category)
+    if exclude_id is not None:
+        titles = titles.where(UserCanvas.id != exclude_id)
+    return any(existing is not None and existing.strip().lower() == normalized for existing in db.scalars(titles))
+
+
 @router.post("/agents", summary="保存Canvas", response_description="成功保存Canvas")
-def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user=Depends(manager)):
+def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:
     """
     创建或更新Canvas配置
 
@@ -383,7 +394,7 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user=De
 
     req["user_id"] = user.id
     req["title"] = req["title"].strip()
-    if UserCanvasService.query(db, user_id=user.id, title=req["title"], canvas_category=cate):
+    if _agent_title_exists(db, user.id, cate, req["title"]):
         return get_data_error_result(retmsg=f"{req['title']} already exists.")
     req["id"] = get_uuid()
     if not UserCanvasService.save(db, **req):
@@ -438,6 +449,8 @@ def update_agent(
 
         title = updates.get("title", current.title) or ""
         category = updates.get("canvas_category", current.canvas_category)
+        if ("title" in updates or "canvas_category" in updates) and _agent_title_exists(db, user.id, category, title, exclude_id=agent_id):
+            return get_data_error_result(retmsg=f"{title} already exists.")
         if save_snapshot:
             updates.setdefault("release", False)
             dsl = CanvasReplicaService.normalize_dsl(updates.get("dsl", current.dsl))
