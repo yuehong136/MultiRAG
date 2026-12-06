@@ -19,9 +19,9 @@ package infinity
 import (
 	"context"
 	"fmt"
+	"net"
 	"reflect"
 	"strconv"
-	"strings"
 	"time"
 
 	infinity "github.com/infiniflow/infinity-go-sdk"
@@ -32,8 +32,11 @@ import (
 
 // infinityClient Infinity SDK client wrapper
 type infinityClient struct {
-	conn   *infinity.InfinityConnection
-	dbName string
+	conn            *infinity.InfinityConnection
+	dbName          string
+	hostURI         string
+	postgresPort    int
+	mappingFileName string
 }
 
 // NewInfinityClient creates a new Infinity client using the SDK
@@ -43,13 +46,15 @@ func NewInfinityClient(cfg *server.InfinityConfig) (*infinityClient, error) {
 	port := 23817
 
 	if cfg.URI != "" {
-		parts := strings.Split(cfg.URI, ":")
-		if len(parts) == 2 {
-			host = parts[0]
-			if p, err := strconv.Atoi(parts[1]); err == nil {
-				port = p
-			}
+		addr, service, err := net.SplitHostPort(cfg.URI)
+		if err != nil || addr == "" {
+			return nil, fmt.Errorf("invalid Infinity Thrift address %q", cfg.URI)
 		}
+		port, err = strconv.Atoi(service)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid Infinity Thrift port %q", service)
+		}
+		host = addr
 	}
 
 	// Retry connecting for up to 120 seconds (24 attempts * 5 seconds)
@@ -70,8 +75,11 @@ func NewInfinityClient(cfg *server.InfinityConfig) (*infinityClient, error) {
 	}
 
 	return &infinityClient{
-		conn:   conn,
-		dbName: cfg.DBName,
+		conn:            conn,
+		dbName:          cfg.DBName,
+		hostURI:         net.JoinHostPort(host, strconv.Itoa(port)),
+		postgresPort:    cfg.PostgresPort,
+		mappingFileName: cfg.MappingFileName,
 	}, nil
 }
 

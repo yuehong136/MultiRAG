@@ -81,6 +81,12 @@ func ParseAndConvert(condition map[string]interface{}) *MetaFilterInput {
 		}
 		key, keyOK := item["name"].(string)
 		operator, operatorOK := item["comparison_operator"].(string)
+		if key == "" {
+			key, keyOK = item["key"].(string)
+		}
+		if operator == "" {
+			operator, operatorOK = item["operator"].(string)
+		}
 		input.invalid = input.invalid || !keyOK || !operatorOK
 		input.Conditions = append(input.Conditions, MetaCondition{Key: key, Operator: NormalizeOperator(operator), Value: item["value"]})
 	}

@@ -511,3 +511,10 @@ func ParseAllLengthPrefixedJSON(data []byte) []map[string]interface{} {
 	}
 	return results
 }
+
+func extractKBID(chunk map[string]interface{}) string {
+	if id := referenceKBID(chunk["kb_id"]); id != "" {
+		return id
+	}
+	return referenceKBID(chunk["dataset_id"])
+}

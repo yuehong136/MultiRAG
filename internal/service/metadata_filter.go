@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kaptinlin/jsonrepair"
 	"go.uber.org/zap"
 
 	"multirag/internal/common"
@@ -146,6 +147,13 @@ func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaDa
 
 	// Parse JSON
 	var envelope map[string]json.RawMessage
+	if !json.Valid([]byte(responseStr)) {
+		repaired, err := jsonrepair.Repair(responseStr)
+		if err != nil {
+			return nil, fmt.Errorf("repair generated metadata filter: %w", err)
+		}
+		responseStr = repaired
+	}
 	if err := json.Unmarshal([]byte(responseStr), &envelope); err != nil || envelope == nil {
 		return nil, fmt.Errorf("generated metadata filter must be an object")
 	}
@@ -506,4 +514,18 @@ func semiAutoMetadata(selection interface{}, metadata common.MetaData) (common.M
 		selected[key] = metadata[key]
 	}
 	return selected, constraints, true
+}
+
+// MetadataConditionToDocIDs returns an empty selection only for an absent filter.
+// A filter with no matching documents uses the chat pipeline's no-match sentinel.
+func MetadataConditionToDocIDs(metadata common.MetaData, condition map[string]interface{}) string {
+	input := common.ParseAndConvert(condition)
+	if input == nil {
+		return ""
+	}
+	ids := common.MetaFilter(metadata, input)
+	if len(ids) == 0 {
+		return "-999"
+	}
+	return strings.Join(ids, ",")
 }

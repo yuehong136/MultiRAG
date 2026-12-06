@@ -64,6 +64,9 @@ type DocEngine interface {
 	GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string
 	GetDocIDs(chunks []map[string]interface{}) []string
 
+	// RunSQL executes a read-only query within the authorized chunk store.
+	RunSQL(ctx context.Context, tableName, sqlText string, kbIDs []string, format string) ([]map[string]interface{}, error)
+
 	// Health check
 	Ping(ctx context.Context) error
 	Close() error

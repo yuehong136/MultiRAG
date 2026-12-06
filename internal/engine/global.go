@@ -18,7 +18,6 @@ package engine
 
 import (
 	"fmt"
-	"multirag/internal/server"
 	"sync"
 
 	"go.uber.org/zap"
@@ -28,6 +27,8 @@ import (
 	"multirag/internal/engine/infinity"
 	"multirag/internal/engine/milvus"
 	"multirag/internal/engine/nats"
+	"multirag/internal/server"
+	"multirag/internal/tokenizer"
 )
 
 var (
@@ -42,6 +43,7 @@ func Init(cfg *server.DocEngineConfig) error {
 	var initErr error
 	once.Do(func() {
 		engineType = EngineType(cfg.Type)
+		tokenizer.RegisterEngineType(func() string { return string(GetEngineType()) })
 		var err error
 		switch engineType {
 		case EngineElasticsearch:

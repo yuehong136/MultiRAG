@@ -37,7 +37,7 @@ func referenceKBID(value interface{}) string {
 func CollectDocIDsByKB(chunks []map[string]interface{}) KBDocIDsMap {
 	sets := make(map[string]map[string]bool)
 	for _, chunk := range chunks {
-		kb := referenceKBID(chunk["kb_id"])
+		kb := extractKBID(chunk)
 		doc, _ := chunk["doc_id"].(string)
 		if kb == "" || doc == "" {
 			continue
@@ -100,7 +100,7 @@ func AttachDocMetaToChunks(chunks []map[string]interface{}, metadata DocMetaMap,
 		copy := cloneMetadataValue(chunk).(map[string]interface{})
 		delete(copy, "document_metadata")
 		doc, _ := chunk["doc_id"].(string)
-		values := metadata[referenceKBID(chunk["kb_id"])][doc]
+		values := metadata[extractKBID(chunk)][doc]
 		attached := make(map[string]interface{})
 		for key, value := range values {
 			if fields == nil || selected[key] {
