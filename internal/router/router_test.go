@@ -11,9 +11,11 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"io"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/elasticsearch"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
@@ -25,6 +27,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -353,4 +356,155 @@ func TestDocumentParseHTTPQueue(t *testing.T) {
 			t.Fatal(stream, got, err)
 		}
 	}
+}
+
+func TestDatasetUpdateAccessAndModelBindings(t *testing.T) {
+	f := newDatasetHTTPTest(t)
+	foreign := newDatasetHTTPTest(t)
+	foreign.add(t, &entity.Connector{ID: foreign.kb, TenantID: foreign.owner, Name: "Other feed", Config: entity.JSONMap{}})
+	f.request(t, "PUT", f.kb, `{"name":"bad","connectors":[{"id":"`+foreign.kb+`"}]}`, f.owner, 200, false)
+	for _, bad := range []string{"{}", `{"name":"  "}`, `{"connectors":[{"id":" "}]}`, `{"pagerank":101}`} {
+		f.request(t, "PUT", f.kb, bad, f.owner, 200, false)
+	}
+	f.request(t, "PUT", "missing", `{"name":"missing"}`, f.owner, 200, false)
+	f.request(t, "PUT", foreign.kb, `{"name":"foreign"}`, f.owner, 200, false)
+	kind, name, key := "embedding", "text-embedding-3-small", "scratch"
+	binding := &entity.TenantLLM{TenantID: f.owner, LLMName: &name, LLMFactory: "OpenAI", Status: "1", APIKey: &key, ModelType: &kind}
+	selector := name + "@OpenAI"
+	f.add(t, binding)
+	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Updates(map[string]any{"embd_id": selector, "tenant_embd_id": binding.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	data := f.request(t, "PUT", f.kb, `{"embedding_model":"`+selector+`","pipeline_id":"ABCDEF0123456789ABCDEF0123456789"}`, f.owner, 200, true)["data"].(map[string]any)
+	if data["embedding_model"] != selector || data["pipeline_id"] != "abcdef0123456789abcdef0123456789" || len(data["connectors"].([]any)) != 0 || data["name"] != "original" || data["tenant_id"] != f.owner {
+		t.Fatal(data)
+	}
+	var id sql.NullInt64
+	var current string
+	read := func() {
+		t.Helper()
+		if err := f.reader.QueryRow("select tenant_embd_id,embd_id from t_ai_knowledgebases where id=$1", f.kb).Scan(&id, &current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if !id.Valid || id.Int64 != binding.ID || current != selector {
+		t.Fatal(id, current)
+	}
+	f.add(t, &entity.TenantModelProvider{ID: f.kb, TenantID: f.owner, ProviderName: "OpenAI"}, &entity.TenantModelInstance{ID: f.kb, ProviderID: f.kb, InstanceName: "scratch", APIKey: "unused", Status: "active"})
+	next := name + "@scratch@OpenAI"
+	f.request(t, "PUT", f.kb, `{"embedding_model":"`+next+`"}`, f.owner, 200, true)
+	read()
+	if id.Valid || current != next {
+		t.Fatal(id, current)
+	}
+}
+
+type datasetESFixture struct {
+	*datasetHTTPTest
+	base   string
+	client *http.Client
+}
+
+func newDatasetESFixture(t *testing.T) *datasetESFixture {
+	t.Helper()
+	endpoint := os.Getenv("MULTIRAG_DATASET_TEST_ES")
+	if endpoint == "" && os.Getenv("REQUIRE_SERVICES") != "1" {
+		t.Skip("requires scratch Elasticsearch")
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" {
+		t.Fatal("requires loopback scratch Elasticsearch")
+	}
+	conf := filepath.Join(t.TempDir(), "engine.yaml")
+	if err := os.WriteFile(conf, []byte("doc_engine:\n  type: elasticsearch\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.FromConfigFile(conf); err != nil {
+		t.Fatal(err)
+	}
+	store, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	f := newDatasetHTTPTest(t, store)
+	es := &datasetESFixture{f, endpoint + "/multirag_" + f.owner, f.http.Client()}
+	es.call(t, "PUT", "", `{"settings":{"number_of_replicas":0},"mappings":{"properties":{"id":{"type":"keyword"},"doc_id":{"type":"keyword"},"kb_id":{"type":"keyword"},"available_int":{"type":"integer"},"pagerank_fea":{"type":"rank_feature"},"q_2_vec":{"type":"dense_vector","dims":2}}}}`, 200)
+	t.Cleanup(func() { es.call(t, "DELETE", "", "", 200) })
+	return es
+}
+func (f *datasetESFixture) call(t *testing.T, method, path, body string, status int) map[string]any {
+	t.Helper()
+	req, err := http.NewRequest(method, f.base+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != status {
+		t.Fatalf("%s %s: %d %s %v", method, path, res.StatusCode, raw, err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// Fail at PostgreSQL COMMIT, after the external write, for this fixture alone.
+func (f *datasetHTTPTest) failDatasetCommit(t *testing.T) func() {
+	t.Helper()
+	fn := "k_fail_" + f.kb
+	ddl := "CREATE FUNCTION " + fn + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'isolated commit failure'; END $$"
+	if err := f.db.Exec(ddl).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Exec("CREATE CONSTRAINT TRIGGER " + fn + " AFTER UPDATE ON t_ai_knowledgebases DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.id = '" + f.kb + "') EXECUTE FUNCTION " + fn + "()").Error; err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := f.db.Exec("DROP TRIGGER IF EXISTS " + fn + " ON t_ai_knowledgebases").Error; err != nil {
+			t.Error(err)
+		}
+		if err := f.db.Exec("DROP FUNCTION IF EXISTS " + fn + "()").Error; err != nil {
+			t.Error(err)
+		}
+	}
+}
+func TestUpdateDatasetPagerankElasticsearch(t *testing.T) {
+	f := newDatasetESFixture(t)
+	f.call(t, "PUT", "/_doc/selected?refresh=true", `{"id":"x","kb_id":"`+f.kb+`"}`, 201)
+	f.call(t, "PUT", "/_doc/sibling?refresh=true", `{"id":"y","kb_id":"sibling","pagerank_fea":9}`, 201)
+	verify := func(want int) {
+		t.Helper()
+		var rank int
+		if err := f.reader.QueryRow("select pagerank from t_ai_knowledgebases where id=$1", f.kb).Scan(&rank); err != nil || rank != want {
+			t.Fatal(rank, err)
+		}
+		source := f.call(t, "GET", "/_source/selected", "", 200)
+		v, ok := source["pagerank_fea"]
+		if (want == 0 && ok) || (want != 0 && v != float64(want)) {
+			t.Fatal(source, want)
+		}
+		if sibling := f.call(t, "GET", "/_source/sibling", "", 200)["pagerank_fea"]; sibling != float64(9) {
+			t.Fatal(sibling)
+		}
+		t.Logf("dataset %s: independent SQL + ES rank=%d, sibling=9", f.kb, want)
+	}
+	f.request(t, "PUT", f.kb, `{"pagerank":5}`, f.owner, 200, true)
+	verify(5)
+	func() {
+		undo := f.failDatasetCommit(t)
+		defer undo()
+		f.request(t, "PUT", f.kb, `{"pagerank":17}`, f.owner, 200, false)
+		verify(5)
+	}()
+	f.request(t, "PUT", f.kb, `{"pagerank":0}`, f.owner, 200, true)
+	verify(0)
 }
