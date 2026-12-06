@@ -324,10 +324,8 @@ func (p *SelfManagedProvider) ExecuteCode(
 
 	// Prefer the server-side result when present; fall back to
 	// the client-side extract.
-	if raw.Result != nil {
-		if v, ok := raw.Result["present"].(bool); ok && v {
-			structured = raw.Result
-		}
+	if len(raw.Result) > 0 {
+		structured = raw.Result
 	}
 
 	metadata := map[string]any{

@@ -414,3 +414,26 @@ func handleRun(t *testing.T, w http.ResponseWriter, _ *http.Request, stdout, std
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
 }
+
+func TestSelfManaged_ServerResultOverridesStdoutMarker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(200)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "ok", "stdout": "__RAGFLOW_RESULT__{\"present\":true,\"value\":99}", "result": map[string]any{"present": false}})
+	}))
+	defer srv.Close()
+	p := newSelfManagedProviderFromConfig(map[string]any{"EXECUTOR_MANAGER_URL": srv.URL})
+	if err := p.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.ExecuteCode(t.Context(), nil, "def main(): return None", "python", 3, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := res.Metadata["structured_result"].(map[string]any)
+	if v["present"] != false || len(v) != 1 {
+		t.Fatalf("manager result changed: %v", v)
+	}
+}

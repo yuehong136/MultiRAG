@@ -71,7 +71,7 @@ import (
 //   - ErrExeSQLNoCredentials: the tool has no db_type/host/etc. set
 //     (caller forgot to wire the connection params).
 //   - ErrExeSQLUnsupportedDB: db_type is one we have not ported yet
-//     (trino, IBM DB2).
+//     (IBM DB2).
 var (
 	ErrExeSQLNotSelect = errors.New(
 		"ExeSQL: only SELECT statements are allowed; " +
@@ -81,7 +81,7 @@ var (
 		"ExeSQL: connection params not configured (db_type/host/port/database/username/password)",
 	)
 	ErrExeSQLUnsupportedDB = errors.New(
-		"ExeSQL: db_type not yet supported in Go port (trino, IBM DB2 are pending)",
+		"ExeSQL: db_type not yet supported in Go port (IBM DB2 is pending)",
 	)
 )
 
@@ -446,7 +446,7 @@ func exesqlDriverAndDSN(c exesqlConnParams) (driver, dsn string, err error) {
 		u.RawQuery = q.Encode()
 		return "sqlserver", u.String(), nil
 	case "trino":
-		return "", "", fmt.Errorf("%w: trino", ErrExeSQLUnsupportedDB)
+		return "trino", trinoDSN(c), nil
 	case "ibm db2":
 		return "", "", fmt.Errorf("%w: ibm db2", ErrExeSQLUnsupportedDB)
 	default:

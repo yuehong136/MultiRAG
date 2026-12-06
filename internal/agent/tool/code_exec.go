@@ -67,6 +67,7 @@ type codeExecArgs struct {
 // Attachments are surfaced for the model and downstream component
 // consumption (e.g. Message component's artifact markdown formatter).
 type codeExecResult struct {
+	RawResult   any              `json:"raw_result"`
 	Content     string           `json:"content,omitempty"`
 	ActualType  string           `json:"actual_type,omitempty"`
 	Stub        bool             `json:"stub,omitempty"`
@@ -115,7 +116,12 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	if argumentsInJSON == "" {
 		return codeExecStubResult("arguments are required"), errors.New("code_exec: empty arguments")
 	}
-	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(argumentsInJSON))
+	decoder.UseNumber()
+	if !json.Valid([]byte(argumentsInJSON)) {
+		return codeExecStubResult("invalid JSON"), errors.New("code_exec: invalid JSON")
+	}
+	if err := decoder.Decode(&args); err != nil {
 		return codeExecStubResult("invalid JSON: " + err.Error()),
 			fmt.Errorf("code_exec: parse arguments: %w", err)
 	}
@@ -158,29 +164,13 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	return out, nil
 }
 
-// codeExecResultJSON serializes a SandboxResponse into the envelope
-// the eino tool contract returns. Field mapping mirrors the Python
-// tool's `code_exec.py:385-490` `_process_execution_result`:
-//
-//   - Stdout / Stderr / ExitCode: stream directly through.
-//   - Returned → Content (the model's natural "what did main() give
-//     us back" field).
-//   - StructuredResult["actual_type"] → ActualType (Python
-//     `infer_actual_type` surface for downstream Message component).
-//   - Metadata["artifacts"] → Artifacts (the model AND the Message
-//     component's `_ARTIFACTS` collector both consume this; we
-//     surface it as `_ARTIFACTS` to match the Python envelope).
-//   - Metadata["attachments"] → Attachments (rendered into
-//     downstream Markdown by Message via the same path the Agent
-//     tool artifact markdown uses).
-//
-// Artifact bodies are excluded from the model-facing envelope.
+// codeExecResultJSON emits the typed return value and printable content while
+// excluding inline artifact bodies from the model-facing envelope.
 func codeExecResultJSON(r *SandboxResponse) (string, error) {
 	if r == nil {
 		return "", errors.New("code_exec: sandbox returned no response")
 	}
 	out := codeExecResult{
-		Content:  r.Returned,
 		ExitCode: r.ExitCode,
 		Stdout:   r.Stdout,
 		Stderr:   r.Stderr,
@@ -188,14 +178,18 @@ func codeExecResultJSON(r *SandboxResponse) (string, error) {
 	if r.ExitCode != 0 {
 		out.Error = fmt.Sprintf("sandbox exited with status %d", r.ExitCode)
 	}
-	if r.StructuredResult != nil {
-		if v, ok := r.StructuredResult["actual_type"].(string); ok {
-			out.ActualType = v
-		}
-	}
+
 	if r.Metadata != nil {
 		out.Artifacts = extractArtifactList(r.Metadata, "artifacts")
 		out.Attachments = extractArtifactList(r.Metadata, "attachments")
+	}
+	value, stdoutFallback := resolveCodeExecResultValue(r)
+	if stdoutFallback && strings.TrimSpace(r.Stderr) != "" && strings.TrimSpace(r.Stdout) == "" && len(out.Artifacts) == 0 {
+		out.Error = r.Stderr
+	} else {
+		out.RawResult = NormalizeCodeExecOutputValue(value)
+		out.ActualType = InferCodeExecActualType(out.RawResult)
+		out.Content = RenderCodeExecCanonicalContent(out.RawResult)
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -238,6 +232,29 @@ func codeExecStubResult(msg string) string {
 		return fmt.Sprintf(`{"_ERROR":"code_exec: marshal stub: %s","stub":true}`, err)
 	}
 	return string(b)
+}
+
+func resolveCodeExecResultValue(r *SandboxResponse) (any, bool) {
+	if r.StructuredResult != nil {
+		if present, _ := r.StructuredResult["present"].(bool); present {
+			return r.StructuredResult["value"], false
+		}
+	}
+	return deserializeCodeExecStdout(r.Stdout), true
+}
+
+func deserializeCodeExecStdout(stdout string) any {
+	text := strings.TrimSpace(stdout)
+	if text == "" {
+		return ""
+	}
+	var decoded any
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	if json.Valid([]byte(text)) && decoder.Decode(&decoded) == nil {
+		return decoded
+	}
+	return text
 }
 
 // normalizeCodeExecLang accepts the model's literal "language" or the

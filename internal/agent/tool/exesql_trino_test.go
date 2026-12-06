@@ -162,15 +162,18 @@ func TestExeSQL_TrinoDSN_DefaultPort(t *testing.T) {
 	}
 }
 
-func TestExeSQL_TrinoFailsBeforeDial(t *testing.T) {
+func TestExeSQL_TrinoUsesConfiguredDialer(t *testing.T) {
+	dialErr := errors.New("controlled driver error")
 	tool := NewExeSQLTool(exesqlConnParams{
 		DBType: "trino", Host: "h", Port: 8080, Username: "u", Database: "catalog.tiny",
-	}).WithExeSQLDialer(func(string, string) (*sql.DB, error) {
-		t.Fatal("unsupported Trino config reached database dialer")
-		return nil, nil
+	}).WithExeSQLDialer(func(driver, dsn string) (*sql.DB, error) {
+		if driver != "trino" || !strings.Contains(dsn, "catalog=catalog") {
+			t.Fatalf("unexpected Trino route %s", driver)
+		}
+		return nil, dialErr
 	})
 	out, err := tool.InvokableRun(context.Background(), `{"sql":"SELECT id FROM catalog.tiny.users"}`)
-	if !errors.Is(err, ErrExeSQLUnsupportedDB) || strings.Contains(out, "rows") {
+	if !errors.Is(err, dialErr) || strings.Contains(out, "rows") {
 		t.Fatalf("unsupported driver result %q (%v)", out, err)
 	}
 }

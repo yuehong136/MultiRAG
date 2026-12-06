@@ -42,9 +42,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"time"
-
-	"multirag/internal/agent/tool"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -136,87 +133,6 @@ func (m *ProviderManager) InitFromEnv(ctx context.Context) error {
 	}
 	m.SetProvider(p)
 	return nil
-}
-
-// ManagerClient executes a CodeExec call in a provisioned provider instance.
-type ManagerClient struct {
-	manager *ProviderManager
-}
-
-func NewManagerClient(manager *ProviderManager) *ManagerClient {
-	return &ManagerClient{manager: manager}
-}
-
-func (c *ManagerClient) ExecuteCode(ctx context.Context, req tool.SandboxRequest) (response *tool.SandboxResponse, err error) {
-	if c.manager == nil {
-		return nil, tool.ErrSandboxNotWired
-	}
-	provider := c.manager.Provider()
-	if provider == nil {
-		return nil, tool.ErrSandboxNotWired
-	}
-	switch provider.ProviderType() {
-	case ProviderLocal, ProviderSSH:
-		return nil, errors.New("sandbox: direct host execution is unavailable to Canvas")
-	case ProviderAliyun:
-		return nil, ErrAliyunExecuteUnavailable
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	language := normalizeLanguage(req.Lang)
-	if language == "" {
-		return nil, errors.New("sandbox: unsupported language")
-	}
-	timeout := req.Timeout
-	if timeout == 0 {
-		timeout = 30
-	}
-	if _, err := validateTimeout(timeout); err != nil {
-		return nil, err
-	}
-
-	instance, err := provider.CreateInstance(ctx, language)
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: create instance: %w", err)
-	}
-	if instance == nil || instance.InstanceID == "" {
-		return nil, errors.New("sandbox: provider did not return an instance")
-	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if destroyErr := provider.DestroyInstance(cleanup, instance); destroyErr != nil {
-			response = nil
-			err = errors.Join(err, fmt.Errorf("sandbox: destroy instance: %w", destroyErr))
-		}
-	}()
-	result, err := provider.ExecuteCode(ctx, instance, req.Script, language, timeout, req.Arguments)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, errors.New("sandbox: provider did not return a result")
-	}
-
-	structured, _ := result.Metadata["structured_result"].(map[string]any)
-	returned := result.Stdout
-	if value, ok := structured["value"]; ok && structured["present"] == true {
-		if text, ok := value.(string); ok {
-			returned = text
-		} else {
-			data, err := json.Marshal(value)
-			if err != nil {
-				return nil, fmt.Errorf("sandbox: encode structured result: %w", err)
-			}
-			returned = string(data)
-		}
-	}
-	return &tool.SandboxResponse{Stdout: result.Stdout, Stderr: result.Stderr, ExitCode: result.ExitCode,
-		Returned: returned, StructuredResult: structured, Metadata: result.Metadata}, nil
 }
 
 // SystemSetting is the minimal row shape LoadFromSettings needs
