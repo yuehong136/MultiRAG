@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import socket
 import sys
 import threading
@@ -181,7 +182,9 @@ def test_a_flood_of_refusals_is_one_log_line_per_interval(caplog):
         gate.refused += 1
         gate._warn()
 
-    assert [record.args for record in caplog.records] == [(1, 1), (1, 5)]
+    # The message, not record.args: the application's masking filter formats a record and empties its args.
+    notices = [re.search(r"limit of (\d+) caller connections; (\d+) refused", record.getMessage()) for record in caplog.records]
+    assert [notice and notice.groups() for notice in notices] == [("1", "1"), ("1", "5")]
 
 
 def test_the_server_gets_the_gate_wherever_a_limit_applies():
