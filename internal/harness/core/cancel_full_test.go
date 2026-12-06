@@ -23,21 +23,6 @@ func assertHasCancelError(t *testing.T, events []*AgentEvent) {
 	t.Fatal("expected CancelError in events")
 }
 
-func drainAndAssertCancelError(t *testing.T, iter *AsyncIterator[*AgentEvent]) {
-	t.Helper()
-	for {
-		ev, ok := iter.Next()
-		if !ok {
-			break
-		}
-		var ce *CancelError
-		if ev.Err != nil && errors.As(ev.Err, &ce) {
-			return
-		}
-	}
-	t.Fatal("expected CancelError in event stream")
-}
-
 func drainEventsAndAssertCancelError(t *testing.T, iter *AsyncIterator[*AgentEvent]) []*AgentEvent {
 	t.Helper()
 	var events []*AgentEvent
@@ -567,43 +552,67 @@ func TestCancelContextKey(t *testing.T) {
 // ---- Workflow Cancel Tests ----
 
 func TestWithCancel_SequentialAgent(t *testing.T) {
-	m1 := &mockModel{}
-	m1.addResp("A1")
-	m2 := &mockModel{}
-	m2.addResp("A2")
-	a1 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m1})
-	a1.name = "s1"
-	a2 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m2})
-	a2.name = "s2"
-	ctx := context.Background()
-	wf, err := NewSequential(ctx, &SequentialConfig{Name: "seq", Description: "test", SubAgents: []Agent{a1, a2}})
-	if err != nil {
-		t.Fatalf("NewSequential: %v", err)
-	}
-	opt, cancel := WithCancel()
-	iter := wf.Run(ctx, &AgentInput{Messages: []Message{schema.UserMessage("run")}}, opt)
-	cancel()
-	drainAndAssertCancelError(t, iter)
+	testCancelRunningWorkflow(t, func(ctx context.Context, agents []Agent) (ResumableAgent, error) {
+		return NewSequential(ctx, &SequentialConfig{Name: "seq", Description: "test", SubAgents: agents})
+	})
 }
 
 func TestWithCancel_LoopAgent(t *testing.T) {
-	m1 := &mockModel{}
-	m1.addResp("L1")
-	m2 := &mockModel{}
-	m2.addResp("L2")
-	a1 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m1})
-	a1.name = "l1"
-	a2 := NewReActAgent(&ReActConfig[*schema.Message]{Model: m2})
-	a2.name = "l2"
-	ctx := context.Background()
-	wf, err := NewLoop(ctx, &LoopConfig{Name: "loop", Description: "test", SubAgents: []Agent{a1, a2}, MaxIterations: 5})
+	testCancelRunningWorkflow(t, func(ctx context.Context, agents []Agent) (ResumableAgent, error) {
+		return NewLoop(ctx, &LoopConfig{Name: "loop", Description: "test", SubAgents: agents, MaxIterations: 5})
+	})
+}
+
+func testCancelRunningWorkflow(t *testing.T, newWorkflow func(context.Context, []Agent) (ResumableAgent, error)) {
+	t.Helper()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	barrier := &testMiddleware{
+		afterAgent: func(ctx context.Context, _ *ReActAgentState) (context.Context, error) {
+			close(started)
+			select {
+			case <-release:
+				return ctx, nil
+			case <-ctx.Done():
+				return ctx, ctx.Err()
+			}
+		},
+	}
+	firstModel := &mockModel{}
+	firstModel.addResp("first response")
+	secondModel := &mockModel{}
+	secondModel.addResp("second response")
+	first := NewReActAgent(&ReActConfig[*schema.Message]{Model: firstModel, Middlewares: []TypedReActMiddleware[*schema.Message]{barrier}})
+	first.name = "first"
+	second := NewReActAgent(&ReActConfig[*schema.Message]{Model: secondModel})
+	second.name = "second"
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	workflow, err := newWorkflow(ctx, []Agent{first, second})
 	if err != nil {
-		t.Fatalf("NewLoop: %v", err)
+		t.Fatal(err)
 	}
 	opt, cancel := WithCancel()
-	iter := wf.Run(ctx, &AgentInput{Messages: []Message{schema.UserMessage("run")}}, opt)
-	cancel()
-	drainAndAssertCancelError(t, iter)
+	iter := workflow.Run(ctx, &AgentInput{Messages: []Message{schema.UserMessage("run")}}, opt)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first child did not reach its completion hook")
+	}
+	handle, accepted := cancel()
+	close(release)
+	if !accepted {
+		t.Fatal("expected cancellation while the first child was running")
+	}
+	drainEventsAndAssertCancelError(t, iter)
+	if err := handle.Wait(); err != nil {
+		t.Fatalf("cancellation was not handled: %v", err)
+	}
+	secondModel.mu.Lock()
+	defer secondModel.mu.Unlock()
+	if secondModel.callCount != 0 {
+		t.Fatal("second model was called after cancellation")
+	}
 }
 
 func TestWithCancel_ParallelAgent(t *testing.T) {
