@@ -115,7 +115,11 @@ func (s *SwitchComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 			case 1:
 				return map[string]any{"_next": targets[0]}, nil
 			default:
-				return map[string]any{"_next": targets}, nil
+				ids := make([]any, len(targets))
+				for j, id := range targets {
+					ids[j] = id
+				}
+				return map[string]any{"_next": ids}, nil
 			}
 		}
 	}

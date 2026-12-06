@@ -73,3 +73,37 @@ func TestExeSQL_V1DSLExactNumbersReachToolDecoder(t *testing.T) {
 		}
 	}
 }
+
+type canvasSandboxFixture func(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error)
+
+func (f canvasSandboxFixture) ExecuteCode(ctx context.Context, req agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return f(ctx, req)
+}
+
+func TestCodeExecUsesDeclaredProgramAndOutputType(t *testing.T) {
+	old := agenttool.GetSandboxClient()
+	t.Cleanup(func() { agenttool.SetSandboxClient(old) })
+	const program = "def main(x): return x"
+	agenttool.SetSandboxClient(canvasSandboxFixture(func(ctx context.Context, req agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+		if req.Script != program || req.Arguments["x"] != "fixture" {
+			t.Fatalf("incorrect declared program or resolved argument")
+		}
+		return &agenttool.SandboxResponse{StructuredResult: map[string]any{"present": true, "value": "fixture"}}, nil
+	}))
+	params := map[string]any{"lang": "python", "script": program, "arguments": map[string]any{"x": "source@answer"}}
+	inputs := map[string]any{"script": "unconfigured", "state": map[string]map[string]any{"source": {"answer": "fixture"}}}
+	for _, kind := range []string{"String", "Integer"} {
+		params["outputs"] = map[string]any{"answer": map[string]any{"type": kind}}
+		node, err := New("CodeExec", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := node.Invoke(t.Context(), inputs)
+		if kind == "String" && (err != nil || out["answer"] != "fixture" || out["actual_type"] != "String") {
+			t.Fatalf("typed result: %v, %v", out, err)
+		}
+		if kind == "Integer" && (err == nil || out["answer"] != nil) {
+			t.Fatalf("bad type accepted: %v", out)
+		}
+	}
+}

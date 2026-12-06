@@ -13,6 +13,8 @@ import (
 	"github.com/cloudwego/eino/compose"
 )
 
+const terminalMergeNodeID = "__canvas_terminal_merge__"
+
 func isLegacyNoOp(name string) bool {
 	return legacyNoOpNames[strings.ToLower(name)]
 }
@@ -99,32 +101,33 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		return nil, fmt.Errorf("canvas: cyclic DSL is not supported; use an explicit Loop or UserFillUp node")
 	}
 
-	loopMembers := make(map[string]bool)
-	loopNodes := make(map[string]*compose.WorkflowNode)
-	for cpnID, comp := range c.Components {
-		if !strings.EqualFold(comp.Obj.ComponentName, "Loop") {
+	macroMembers := make(map[string]bool)
+	macroNodes := make(map[string]*compose.WorkflowNode)
+	for id := range c.Components {
+		seen := map[string]bool{id: true}
+		for parent := c.NodeParents[id]; parent != ""; parent = c.NodeParents[parent] {
+			if seen[parent] {
+				return nil, fmt.Errorf("canvas: cyclic node grouping at %q", parent)
+			}
+			seen[parent] = true
+			if isMacro(c.Components[parent].Obj.ComponentName) {
+				macroMembers[id] = true
+			}
+		}
+	}
+	for id, comp := range c.Components {
+		if macroMembers[id] || !isMacro(comp.Obj.ComponentName) {
 			continue
 		}
-		exp, err := buildLoopExpansion(ctx, c, cpnID)
+		node, members, err := addMacroNode(ctx, wf, c, id)
 		if err != nil {
 			return nil, err
 		}
-		var opts []workflowx.LoopOption
-		if exp.MaxIters > 0 {
-			opts = append(opts, workflowx.WithLoopMaxIterations(exp.MaxIters))
-		}
-		node, err := workflowx.AddLoopNode[map[string]any](
-			ctx, wf, cpnID, exp.Sub, exp.ShouldQuit, opts...,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("canvas: install loop %q: %w", cpnID, err)
-		}
-		loopNodes[cpnID] = node
-		for m := range exp.Members {
-			loopMembers[m] = true
+		macroNodes[id] = node
+		for child := range members {
+			macroMembers[child] = true
 		}
 	}
-
 	type pendingEdge struct {
 		cpn string
 		up  string
@@ -132,16 +135,16 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 	pending := make([]pendingEdge, 0, 4*len(c.Components))
 	nodes := make(map[string]*compose.WorkflowNode, len(c.Components))
 	for cpnID := range c.Components {
-		if _, isLoop := loopNodes[cpnID]; isLoop {
+		// Macro cpns are already registered in the pre-pass. We
+		// still need to record their upstream edges so Pass 2 can wire
+		// `upstream -> macro`.
+		if _, isMacro := macroNodes[cpnID]; isMacro {
 			for _, up := range c.Components[cpnID].Upstream {
 				pending = append(pending, pendingEdge{cpn: cpnID, up: up})
 			}
 			continue
 		}
-		if loopMembers[cpnID] {
-			if isBranchableControl(c.Components[cpnID].Obj.ComponentName) {
-				return nil, fmt.Errorf("canvas: conditional routing inside Loop at %q: %w", cpnID, runtime.ErrNotImplemented)
-			}
+		if macroMembers[cpnID] {
 			continue
 		}
 		name := c.Components[cpnID].Obj.ComponentName
@@ -152,7 +155,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if err != nil {
 			return nil, err
 		}
-		lambda := compose.InvokableLambda[map[string]any, map[string]any](body)
+		lambda := compose.InvokableLambda[map[string]any, map[string]any](withNodeEvents(cpnID, name, body))
 		node := wf.AddLambdaNode(cpnID, lambda,
 			compose.WithStatePreHandler[map[string]any, *CanvasState](statePre),
 			compose.WithStatePostHandler[map[string]any, *CanvasState](statePost),
@@ -168,7 +171,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if n, ok := nodes[id]; ok {
 			return n
 		}
-		if n, ok := loopNodes[id]; ok {
+		if n, ok := macroNodes[id]; ok {
 			return n
 		}
 		return nil
@@ -197,38 +200,140 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			cpnNode.AddDependency(e.up)
 		}
 	}
-	wireMultiBranches(wf, c, loopMembers)
-
+	wireMultiBranches(wf, c, macroMembers)
+	terminals := make([]string, 0, len(c.Components))
 	for cpnID, comp := range c.Components {
-		if node, isLoop := loopNodes[cpnID]; isLoop {
+		if node, isMacro := macroNodes[cpnID]; isMacro {
 			if len(comp.Upstream) == 0 && !first[cpnID] {
 				node.AddInput(compose.START)
 			}
 			hasOuterDownstream := false
 			for _, down := range comp.Downstream {
-				if loopMembers[down] {
+				if macroMembers[down] {
 					continue
 				}
 				hasOuterDownstream = true
 				break
 			}
 			if !hasOuterDownstream {
-				wf.End().AddInput(cpnID, compose.ToField(cpnID))
+				terminals = append(terminals, cpnID)
 			}
 			continue
 		}
-		if loopMembers[cpnID] {
+		if macroMembers[cpnID] {
 			continue
 		}
 		if len(comp.Upstream) == 0 {
 			nodes[cpnID].AddInput(compose.START)
 		}
 		if len(comp.Downstream) == 0 {
-			wf.End().AddInput(cpnID, compose.ToField(cpnID))
+			terminals = append(terminals, cpnID)
 		}
 	}
 
+	if err := wireWorkflowTerminals(wf, terminals, "", true); err != nil {
+		return nil, err
+	}
+
 	return wf, nil
+}
+
+func isMacro(name string) bool {
+	return strings.EqualFold(name, "Loop") || strings.EqualFold(name, "Parallel")
+}
+
+func addMacroNode(ctx context.Context, wf *compose.Workflow[map[string]any, map[string]any], c *Canvas, id string) (*compose.WorkflowNode, map[string]bool, error) {
+	if strings.EqualFold(c.Components[id].Obj.ComponentName, "Loop") {
+		exp, err := buildLoopExpansion(ctx, c, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		var opts []workflowx.LoopOption
+		if exp.MaxIters > 0 {
+			opts = append(opts, workflowx.WithLoopMaxIterations(exp.MaxIters))
+		}
+		node, err := workflowx.AddLoopNode(ctx, wf, id, exp.Sub, exp.ShouldQuit, opts...)
+		return node, exp.Members, err
+	}
+	exp, err := buildParallelExpansion(ctx, c, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	node := wf.AddGraphNode(id, exp.Graph, compose.WithNodeName(id))
+	return node, exp.Members, nil
+}
+
+func wireWorkflowTerminals(
+	wf *compose.Workflow[map[string]any, map[string]any],
+	terminals []string,
+	fallback string,
+	useFieldMapping bool,
+) error {
+	sort.Strings(terminals)
+	if len(terminals) == 0 {
+		if fallback == "" {
+			return fmt.Errorf("canvas: end node not set")
+		}
+		terminals = []string{fallback}
+	}
+
+	addEndInput := func(nodeID string) {
+		if useFieldMapping {
+			wf.End().AddInput(nodeID, compose.ToField(nodeID))
+			return
+		}
+		wf.End().AddInput(nodeID)
+	}
+
+	if len(terminals) == 1 {
+		addEndInput(terminals[0])
+		return nil
+	}
+
+	// Sub-workflows wire END without field mappings. These multi-terminal
+	// shapes commonly come from mutually exclusive branches (for example a
+	// loop body Switch choosing either continue or exit). We therefore
+	// create a small field-mapped gather node that forwards whichever
+	// branch actually produced output, instead of the outer workflow's
+	// dependency-based merge node that would incorrectly wait for every
+	// terminal to execute in the same run.
+	if !useFieldMapping {
+		gatherNode := wf.AddLambdaNode(
+			terminalMergeNodeID,
+			compose.InvokableLambda[map[string]any, map[string]any](
+				func(_ context.Context, in map[string]any) (map[string]any, error) {
+					for _, terminalID := range terminals {
+						if v, ok := in[terminalID].(map[string]any); ok && v != nil {
+							return v, nil
+						}
+					}
+					return in, nil
+				},
+			),
+			compose.WithNodeName(terminalMergeNodeID),
+		)
+		for _, terminalID := range terminals {
+			gatherNode.AddInput(terminalID, compose.ToField(terminalID))
+		}
+		addEndInput(terminalMergeNodeID)
+		return nil
+	}
+
+	mergeNode := wf.AddLambdaNode(
+		terminalMergeNodeID,
+		compose.InvokableLambda[map[string]any, map[string]any](
+			func(_ context.Context, in map[string]any) (map[string]any, error) {
+				return in, nil
+			},
+		),
+		compose.WithNodeName(terminalMergeNodeID),
+	)
+	mergeNode.AddInput(terminals[0])
+	for _, terminalID := range terminals[1:] {
+		mergeNode.AddDependency(terminalID)
+	}
+	addEndInput(terminalMergeNodeID)
+	return nil
 }
 
 func snapshotOutputs(src map[string]map[string]any) map[string]map[string]any {
@@ -292,6 +397,9 @@ func validateCanvasAdjacency(c *Canvas) (*Canvas, error) {
 	for _, id := range ids {
 		comp := c.Components[id]
 		for _, up := range comp.Upstream {
+			if parent := c.NodeParents[id]; parent == up && isMacro(c.Components[up].Obj.ComponentName) && (strings.EqualFold(comp.Obj.ComponentName, "LoopItem") || strings.EqualFold(comp.Obj.ComponentName, "IterationItem")) {
+				continue
+			}
 			if !downstreamSets[up][id] {
 				return nil, fmt.Errorf("canvas: edge %q -> %q is not reciprocal (missing downstream)", up, id)
 			}

@@ -140,3 +140,49 @@ func TestCategorize_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want Categorize", c.Name())
 	}
 }
+func TestCategorize_RoutesToSelectedCategoryHandle(t *testing.T) {
+	stub := &stubInvoker{resp: &ChatInvokeResponse{Content: "Retrieval", Model: "stub"}}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{
+		ModelID:         "stub",
+		Categories:      []string{"打招呼", "Retrieval", "Other"},
+		CategoryRoutes:  map[string][]string{"打招呼": {"a111"}, "Retrieval": {"b222"}, "Other": {"c333"}},
+		DefaultCategory: "Other",
+	})
+	out, err := c.Invoke(context.Background(), map[string]any{})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	next, ok := out["_next"].([]string)
+	if !ok {
+		t.Fatalf("_next missing or wrong type: %T", out["_next"])
+	}
+	if len(next) != 1 || next[0] != "b222" {
+		t.Fatalf("_next=%v, want [\"b222\"]", next)
+	}
+}
+
+func TestCategorize_RoutesFromCategoryDescriptionToList(t *testing.T) {
+	stub := &stubInvoker{resp: &ChatInvokeResponse{Content: "Retrieval", Model: "stub"}}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{ModelID: "stub"})
+	out, err := c.Invoke(context.Background(), map[string]any{
+		"category_description": map[string]any{
+			"打招呼":       map[string]any{"description": "hello", "to": []any{"Message:CateLoop"}},
+			"Retrieval": map[string]any{"description": "rag", "to": []any{"Message:CateRetrieval"}},
+			"Other":     map[string]any{"description": "other", "to": []any{"Message:CateOther"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	next, ok := out["_next"].([]string)
+	if !ok {
+		t.Fatalf("_next missing or wrong type: %T", out["_next"])
+	}
+	if len(next) != 1 || next[0] != "Message:CateRetrieval" {
+		t.Fatalf("_next=%v, want [\"Message:CateRetrieval\"]", next)
+	}
+}

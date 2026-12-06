@@ -13,6 +13,8 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 | GET/PUT/DELETE | `/api/v1/agents/{agent_id}` | 读取、保存或删除 draft |
 | POST | `/api/v1/agents/{agent_id}/publish` | 原子追加当前 draft 的发布快照 |
 | DELETE | `/api/v1/agents/{agent_id}/versions/{version_id}` | 删除该 Agent 的指定快照 |
+| POST | `/api/v1/agents/{agent_id}/reset` | 重置草稿运行状态，保留节点、连线和已发布快照 |
+| POST | `/api/v1/agents/chat/completions` | 按调用者、Agent 和会话执行或恢复，SSE 以 `data: [DONE]` 结束 |
 | POST/DELETE | `/api/v1/agents/{agent_id}/run` | 执行、恢复或请求取消指定 run |
 
 创建要求 `title`、对象形态的 `dsl`；创建和更新接受 `description`、`permission`
@@ -35,13 +37,14 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 `obj.component_name`、用户布局、节点 ID 和精确数字，补齐缺失的编辑器图与普通手柄。
 `NormalizeForRun` 在独立副本上转换旧子节点和 Iteration 别名。空名称或首尾带空白的 `component_name` 会在工厂执行前拒绝。`upstream` 与 `downstream` 必须互认，未知、重复及不一致的边会拒绝。
 `user_id`、`state` 和内部字段不能通过 `inputs` 覆盖身份或引擎状态。
-会话 ID、`release`、OpenAI 兼容选项和 query-string 运行选项不属于此接口。
+显式 run 支持 `user_input` 和 `version` 查询参数。chat/completions 接受 `agent_id`、`session_id`、`query` 或最后一条 user 消息。有发布快照时优先使用快照。Redis 记录会话与运行的关联。
 
-执行返回 SSE，每帧为 `data: <JSON>\n\n`，包含 `event`、`run_id` 和可选 `data`：
+执行返回 SSE，每帧为 `data: <JSON>\n\n`，带有 `event`、`run_id`、`task_id`、`session_id`、本次响应的 `message_id`、Unix 秒时间戳 `created_at` 和可选 `data`。
 
 - `workflow_started`：实际运行开始。
 - `message`：终端 Message 节点的真实文本，含 `content`、`component_id`，启用音频时带 `audio` 或 `audio_error`。
-- `waiting_for_user`：真实 Eino 中断，含 `interrupt_id`、`input_spec`。
+- `node_started`、`node_finished` 记录组件的执行。终端 Message 发送内容后还会发送 `message_end`。
+- `waiting_for_user` 携带 `interrupt_id` 和 `input_spec`。若同时等待多个表单，`interrupts` 按中断 ID 提供各自的输入定义，按项执行的表单还携带 `item_index`。
 - `workflow_finished`、`error` 或 `cancelled`：本次执行的终态。
 
 恢复请求必须使用等待事件返回的 ID：
@@ -75,13 +78,11 @@ UserFillUp 通过 Eino 原生 interrupt/resume 恢复，已完成的前驱不会
 
 ## 明确的能力边界
 
-引擎支持确定性 DAG、顶层 Switch/Categorize 分支、显式 Loop 和顶层 UserFillUp。
-无效拓扑、通用循环、Loop 内条件分支及 UserFillUp、多个同时中断会明确拒绝。
-Iteration 的编辑器形状可往返，按项执行仍缺少 Canvas 宏接线。Eino workflowx 的通用并行执行另有独立验证。
+引擎支持 DAG、Switch/Categorize 分支、Loop 和 Parallel 子图。编辑器保存的 Iteration 在运行副本中展开为 Parallel。每项在独立状态上运行，按输入顺序汇总输出。子图可以嵌套，Loop 支持 ExitLoop，UserFillUp 可在子图中暂停和恢复。无效拓扑和通用循环在编译阶段报错。
 
 Retrieval、TavilySearch、ExeSQL 使用实际工具适配器。Retrieval 由 Go 服务接入经过
 鉴权的数据集关键词检索，混合检索和 GraphRAG 属于后续接线。CodeExec 工具可独立验证，
-Canvas Agent 需要获准配置隔离沙箱才能启用。AkShare、Jin10、Wencai 的未支持路径会报告错误。
+Canvas 的 CodeExec 使用配置的隔离沙箱，按节点声明验证输出类型。Browser 使用 Canvas 所属租户的兼容聊天模型进行结构化提取。AkShare、Jin10、Wencai 的未支持路径会报告错误。
 LLM 支持已授权模型、Top P、历史窗口、有限重试和 JSON 顶层字段校验。
 模型桥接的工具调用、多模态及额外模板参数按实际能力报告错误。
 
