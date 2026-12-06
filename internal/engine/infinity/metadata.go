@@ -31,6 +31,7 @@ import (
 	"go.uber.org/zap"
 
 	"multirag/internal/common"
+	"multirag/internal/engine/types"
 	"multirag/internal/utility"
 )
 
@@ -385,4 +386,127 @@ func decodeMetadataColumn(values []interface{}, count int) ([]interface{}, error
 		decoded[i] = fields
 	}
 	return decoded, nil
+}
+
+// SearchMetadata reads the tenant directory directly; metadata tables have no
+// chunk visibility, token or vector columns.
+func (e *infinityEngine) SearchMetadata(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if req == nil || len(req.IndexNames) != 1 || !strings.HasPrefix(req.IndexNames[0], "multirag_doc_meta_") || len(req.MatchExprs) != 0 {
+		return nil, fmt.Errorf("expected one tenant metadata table")
+	}
+	name := req.IndexNames[0]
+	if err := validateStoreName(name); err != nil {
+		return nil, err
+	}
+	if e.client == nil || e.client.conn == nil {
+		return nil, fmt.Errorf("Infinity client is unavailable")
+	}
+	conditions := []string{}
+	if req.KbIDs != nil {
+		if len(req.KbIDs) == 0 {
+			return &types.SearchResult{Chunks: []map[string]interface{}{}}, nil
+		}
+		scope, err := strictFilterFromCondition(map[string]interface{}{"kb_id": req.KbIDs}, nil)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, scope)
+	}
+	if len(req.Filter) > 0 {
+		filter, err := strictFilterFromCondition(req.Filter, nil)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, filter)
+	}
+	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	if err != nil {
+		return nil, fmt.Errorf("get metadata database: %w", err)
+	}
+	tbl, err := db.GetTable(name)
+	if err != nil {
+		return nil, fmt.Errorf("get metadata table %s: %w", name, err)
+	}
+	columns := req.SelectFields
+	if len(columns) == 0 {
+		columns = []string{"*"}
+	}
+	onlyFields := len(columns) == 1 && columns[0] == "meta_fields"
+	if onlyFields {
+		columns = []string{"meta_fields", "id"}
+	}
+	query := tbl.Output(columns)
+	if len(conditions) > 0 {
+		query = query.Filter(strings.Join(conditions, " AND "))
+	}
+	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
+		var order [][2]interface{}
+		for _, field := range req.OrderBy.Fields {
+			direction := infinity.SortTypeAsc
+			if field.Type == types.SortDesc {
+				direction = infinity.SortTypeDesc
+			}
+			order = append(order, [2]interface{}{field.Field, direction})
+		}
+		query = query.Sort(order)
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	query = query.Limit(limit)
+	if req.Offset > 0 {
+		query = query.Offset(req.Offset)
+	}
+	df, err := query.Option(map[string]interface{}{"total_hits_count": true}).ToDataFrame()
+	if err != nil {
+		return nil, fmt.Errorf("search metadata table %s: %w", name, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The pinned Thrift SDK may concatenate the JSON column into a single
+	// length-prefixed buffer. Use the length of an ordinary column for alignment.
+	count := -1
+	for col, values := range df.ColumnData {
+		if col == "meta_fields" {
+			continue
+		}
+		if count != -1 && count != len(values) {
+			return nil, fmt.Errorf("inconsistent metadata column lengths")
+		}
+		count = len(values)
+	}
+	if fields, ok := df.ColumnData["meta_fields"]; ok {
+		if count < 0 {
+			return nil, fmt.Errorf("metadata query requires a row identity column with meta_fields")
+		}
+		df.ColumnData["meta_fields"], err = decodeMetadataColumn(fields, count)
+		if err != nil {
+			return nil, err
+		}
+	}
+	records := make([]map[string]interface{}, max(0, count))
+	for i := range records {
+		records[i] = make(map[string]interface{}, len(df.ColumnData))
+	}
+	for col, values := range df.ColumnData {
+		if onlyFields && col == "id" {
+			continue
+		}
+		if col == "ROW_ID" {
+			col = "row_id()"
+		}
+		for i, value := range values {
+			records[i][col] = value
+		}
+	}
+	total, err := infinitySearchTotal(df.ExtraInfo, len(records))
+	if err != nil {
+		return nil, err
+	}
+	return &types.SearchResult{Chunks: records, Total: total}, nil
 }

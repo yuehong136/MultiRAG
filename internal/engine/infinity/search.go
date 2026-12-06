@@ -22,9 +22,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"multirag/internal/common"
-	"multirag/internal/engine/types"
-	"multirag/internal/utility"
 	"regexp"
 	"slices"
 	"sort"
@@ -34,6 +31,10 @@ import (
 
 	infinity "github.com/infiniflow/infinity-go-sdk"
 	"go.uber.org/zap"
+
+	"multirag/internal/common"
+	"multirag/internal/engine/types"
+	"multirag/internal/utility"
 )
 
 // Search searches the Infinity engine for matching chunks.
@@ -95,28 +96,18 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		offset = 0
 	}
 
-	isMetadataTable := false
-	for _, idx := range req.IndexNames {
-		if strings.HasPrefix(idx, "multirag_doc_meta_") {
-			isMetadataTable = true
-			break
+	for _, name := range req.IndexNames {
+		if strings.HasPrefix(name, "multirag_doc_meta_") {
+			return e.SearchMetadata(ctx, req)
 		}
 	}
-
-	var outputColumns []string
-	if isMetadataTable {
-		outputColumns = []string{"id", "kb_id", "meta_fields"}
-	} else {
-		outputColumns = []string{
-			"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
-			"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
-			"position_int", "page_num_int", "top_int", "chunk_order_int",
-			"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
-			"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas", "raptor_kwd",
-		}
-		outputColumns = convertSelectFields(outputColumns)
+	outputColumns := []string{
+		"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
+		"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
+		"position_int", "page_num_int", "top_int", "chunk_order_int",
+		"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
+		"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas", "raptor_kwd",
 	}
-
 	if len(req.SelectFields) > 0 {
 		outputColumns = convertSelectFields(append([]string(nil), req.SelectFields...))
 	}
@@ -170,14 +161,8 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 
 	var filterParts []string
-	if isMetadataTable && len(req.KbIDs) > 0 {
-		clause, err := strictFilterFromCondition(map[string]interface{}{"kb_id": req.KbIDs}, nil)
-		if err != nil {
-			return nil, err
-		}
-		filterParts = append(filterParts, clause)
-	}
-	if !isMetadataTable && !explicitVisibility {
+
+	if !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
 	if len(req.Filter) > 0 {
@@ -211,22 +196,17 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			return nil, err
 		}
 		var tableNames []string
-		if strings.HasPrefix(indexName, "multirag_doc_meta_") {
-			tableNames = []string{indexName}
-		} else {
-			kbIDs := req.KbIDs
-			if len(kbIDs) == 0 {
-				kbIDs = []string{""}
-			}
-			for _, kbID := range kbIDs {
-				if kbID == "" {
-					tableNames = append(tableNames, indexName)
-				} else {
-					tableNames = append(tableNames, buildChunkTableName(indexName, kbID))
-				}
+		kbIDs := req.KbIDs
+		if len(kbIDs) == 0 {
+			kbIDs = []string{""}
+		}
+		for _, kbID := range kbIDs {
+			if kbID == "" {
+				tableNames = append(tableNames, indexName)
+			} else {
+				tableNames = append(tableNames, buildChunkTableName(indexName, kbID))
 			}
 		}
-
 		minMatch := 0.3
 
 		var questionText string
@@ -423,12 +403,6 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if isMetadataTable {
-				df.ColumnData["meta_fields"], err = decodeMetadataColumn(df.ColumnData["meta_fields"], len(df.ColumnData["id"]))
-				if err != nil {
-					return nil, err
-				}
-			}
 			// Convert DataFrame to chunks format (column-oriented to row-oriented)
 			chunks := make([]map[string]interface{}, 0)
 			for colName, colData := range df.ColumnData {
@@ -601,6 +575,7 @@ func convertMatchingField(fieldWeightStr string) string {
 		"authors_tks":         "authors@ft_authors_rag_coarse",
 		"authors_sm_tks":      "authors@ft_authors_rag_fine",
 		"tag_kwd":             "tag_kwd@ft_tag_kwd_whitespace__",
+		"toc_kwd":             "toc_kwd@ft_toc_kwd_whitespace__",
 	}
 
 	if newField, ok := fieldMapping[field]; ok {

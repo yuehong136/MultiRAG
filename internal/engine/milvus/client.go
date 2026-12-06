@@ -77,3 +77,8 @@ func (e *milvusEngine) Ping(ctx context.Context) error {
 func (e *milvusEngine) Close() error {
 	return e.client.Close(context.Background())
 }
+
+// RunSQL reports the absence of a relational SQL endpoint in Milvus.
+func (e *milvusEngine) RunSQL(context.Context, string, string, []string, string) ([]map[string]interface{}, error) {
+	return nil, fmt.Errorf("Milvus does not support SQL retrieval")
+}

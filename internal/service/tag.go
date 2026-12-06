@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cespare/xxhash/v2"
 	"go.uber.org/zap"
 
 	"multirag/internal/common"
@@ -32,8 +33,6 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/service/nlp"
-
-	"github.com/cespare/xxhash/v2"
 )
 
 // getTagsCacheKey generates a cache key from kb_ids using xxhash64
@@ -120,41 +119,23 @@ func (s *MetadataService) GetAllTagsInPortion(tenantID string, kbIDs []string) (
 		return make(map[string]float64), nil
 	}
 
-	indexName := fmt.Sprintf("multirag_%s", tenantID)
-
-	// Search with large limit to get all tag_kwd values
-	searchReq := &types.SearchRequest{
-		IndexNames: []string{indexName},
-		KbIDs:      kbIDs,
-		Offset:     0,
-		Limit:      10000, // Large limit to get all docs
+	counts := map[string]int64{}
+	for _, id := range kbIDs {
+		part, err := s.readTagCounts(context.Background(), &Knowledgebase{ID: id, TenantID: tenantID}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := mergeTagCounts(counts, part); err != nil {
+			return nil, err
+		}
 	}
-
-	searchResp, err := s.docEngine.Search(context.Background(), searchReq)
-	if err != nil {
-		return nil, err
+	var total float64
+	for _, n := range counts {
+		total += float64(n)
 	}
-
-	// Use GetAggregation for tag counting
-	tagAgg := s.docEngine.GetAggregation(searchResp.Chunks, "tag_kwd")
-	if len(tagAgg) == 0 {
-		return make(map[string]float64), nil
-	}
-
-	// Calculate total count for proportion calculation
-	total := 0
-	for _, tc := range tagAgg {
-		total += tc["count"].(int)
-	}
-	if total == 0 {
-		return make(map[string]float64), nil
-	}
-
-	// Calculate tag proportions: (count + 1) / (total + 1000)
-	S := 1000.0
-	allTags := make(map[string]float64)
-	for _, tc := range tagAgg {
-		allTags[tc["key"].(string)] = float64(tc["count"].(int)+1) / (float64(total) + S)
+	allTags := make(map[string]float64, len(counts))
+	for tag, n := range counts {
+		allTags[tag] = (float64(n) + 1) / (total + 1000)
 	}
 
 	return allTags, nil
@@ -259,7 +240,7 @@ func (s *MetadataService) TagQuery(question string, tenantIDs []string, kbIDs []
 //  4. Get tag KBs by IDs
 //  5. Call TagQuery to get weighted tag features for the question
 func (s *MetadataService) LabelQuestion(question string, kbs []*Knowledgebase) map[string]float64 {
-	if len(kbs) == 0 {
+	if len(kbs) == 0 || question == "" {
 		return nil
 	}
 
