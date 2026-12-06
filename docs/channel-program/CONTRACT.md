@@ -1,6 +1,6 @@
 # Channel 前后端契约
 
-> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-05 · **变更提交**：见文末变更日志
+> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-06 · **变更提交**：见文末变更日志
 >
 > 本文件是 channel 前后端接口的**唯一真源**。前端仓不得保存第二份契约描述。
 > 契约变更 = 改本文件 + 在本文件末尾的变更日志追加一行
@@ -637,3 +637,4 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 | 2026-11-09 | v1（provider/endpoint additive，不 bump） | CHN-P15 注册 Discord、Telegram、LINE、WeCom；管理表单仍为 v1，原私有 DTO 不变。新增 API 统一 callback listener 与派生 workload token 保护的 generation-scoped inbox peek/ack；地址、字段、容量、失败与发布规则见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。多 secret merge-patch 保留未提交的 secret。真实厂商与生产 rollout 尚未验收 | 本次提交 |
 | 2026-12-02 | v1（provider 加法） | CHN-P16 增加 `qqbot` manifest，使用现有 `text`、`password`、`string_list` 控件。App ID 是公开配置，Client Secret 由现有密钥库封存。管理与私有运行时字段沿用现有 v1。操作边界见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
 | 2026-12-05 | v1（WeCom form v2） | CHN-P17 增加企业微信长连接与条件字段，飞书表单支持域名写入别名。WebSocket 重新订阅期间上报 starting，853000 和被替换事件抑制本代次重启。凭证、停机与回调合同见 [managed 文本渠道](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
+| 2026-12-06 | v1（能力值更新） | CHN-P18 的钉钉 manifest 声明 `capabilities.group_chat=true`。绑定仍默认 `private_chat_only=true`，管理员显式关闭后才处理来自群聊的消息。 |
