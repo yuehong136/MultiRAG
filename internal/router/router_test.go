@@ -335,8 +335,11 @@ func TestDocumentParseHTTPQueue(t *testing.T) {
 			if row.TaskType != "" {
 				continue
 			}
-			if row.Digest == nil || len(*row.Digest) != 16 {
+			if row.Digest == nil {
 				t.Fatal(row)
+			}
+			if _, err := strconv.ParseUint(*row.Digest, 16, 64); err != nil {
+				t.Fatal(row.Digest, err)
 			}
 			got = append(got, [2]int64{row.FromPage, row.ToPage})
 		}
@@ -507,4 +510,56 @@ func TestUpdateDatasetPagerankElasticsearch(t *testing.T) {
 	}()
 	f.request(t, "PUT", f.kb, `{"pagerank":0}`, f.owner, 200, true)
 	verify(0)
+}
+
+func TestDatasetIndexMarkerAndTraceScope(t *testing.T) {
+	f := newDatasetHTTPTest(t)
+	q := initDatasetQueue(t).GetClient()
+	ctx := t.Context()
+	active := "1"
+	old := "previous progress"
+	marker := "graph_raptor_x"
+	f.add(t, &entity.Document{ID: marker, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", Status: &active, ParserConfig: entity.JSONMap{}, ProgressMsg: &old})
+	t.Cleanup(func() {
+		if err := f.db.Where("id=? AND kb_id=?", marker, f.kb).Delete(&entity.Document{}).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	readMarker := func(want string, started bool) {
+		var msg string
+		var begin sql.NullTime
+		if err := f.reader.QueryRow("select progress_msg,process_begin_at from t_ai_documents where id=$1 and kb_id=$2", marker, f.kb).Scan(&msg, &begin); err != nil || msg != want || begin.Valid != started {
+			t.Fatal(msg, begin, err)
+		}
+	}
+	ok, err := q.SetNX(ctx, "te.0.common", "unavailable", 0).Result()
+	if err != nil || !ok {
+		t.Fatal("requires a fresh scratch redis database", err)
+	}
+	path := f.kb + "/index?type=graph"
+	f.request(t, "POST", path, "", f.owner, 200, false)
+	readMarker(old, false)
+	if err := q.Del(ctx, "te.0.common").Err(); err != nil {
+		t.Fatal(err)
+	}
+	id := f.request(t, "POST", path, "", f.owner, 200, true)["data"].(map[string]any)["task_id"].(string)
+	readMarker("Task is queued...", true)
+	foreign := newDatasetHTTPTest(t)
+	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", foreign.kb).Update("graphrag_task_id", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	data := foreign.request(t, "GET", foreign.kb+"/index?type=graph", "", foreign.owner, 200, true)["data"].(map[string]any)
+	if len(data) != 0 {
+		t.Fatal("foreign task returned", data)
+	}
+	orphan := strings.ReplaceAll(uuid.NewString(), "-", "")
+	foreign.add(t, &entity.Task{ID: orphan, DocID: "missing-sample", TaskType: "raptor", Progress: 1})
+	if err := foreign.db.Model(&entity.Knowledgebase{}).Where("id=?", foreign.kb).Update("raptor_task_id", orphan).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreign.request(t, "DELETE", "", `{"ids":["`+foreign.kb+`"]}`, foreign.owner, 200, true)
+	var owned, missing int
+	if err := f.reader.QueryRow("select (select count(*) from t_ai_tasks where id=$1),(select count(*) from t_ai_tasks where id=$2)", id, orphan).Scan(&owned, &missing); err != nil || owned != 1 || missing != 0 {
+		t.Fatal(owned, missing, err)
+	}
 }

@@ -264,7 +264,7 @@ func (s *DocumentFileService) getDocumentStorageAddress(ctx context.Context, doc
 			return "", "", ErrDocumentFileUnavailable
 		}
 		var file entity.File
-		err := s.db.WithContext(ctx).Where("id=? AND tenant_id=(SELECT tenant_id FROM t_ai_knowledgebases WHERE id=?)", *links[0].FileID, doc.KbID).Take(&file).Error
+		err := s.db.WithContext(ctx).Where("id=?", *links[0].FileID).Take(&file).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", "", ErrDocumentFileUnavailable
 		}

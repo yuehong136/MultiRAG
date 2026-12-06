@@ -549,7 +549,13 @@ func (s *DatasetsService) deleteDataset(tenantID string, kb *entity.Knowledgebas
 	return dao.DB.Transaction(func(tx *gorm.DB) error {
 		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID} {
 			if id != nil && *id != "" {
-				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap"}).Delete(&entity.Task{}).Error; err != nil {
+				// Tasks attached to this dataset's documents are removed below.
+				// For a deleted sample document, only its sole referencing dataset
+				// may reclaim the orphan index task.
+				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap"}).
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_documents d WHERE d.id=t_ai_tasks.doc_id)").
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=?))", kb.ID, *id, *id, *id).
+					Delete(&entity.Task{}).Error; err != nil {
 					return err
 				}
 			}
