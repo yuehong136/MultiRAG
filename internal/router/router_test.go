@@ -335,7 +335,7 @@ func TestDocumentParseHTTPQueue(t *testing.T) {
 			if row.TaskType != "" {
 				continue
 			}
-			if row.Digest == nil {
+			if row.Digest == nil || len(*row.Digest) != 16 {
 				t.Fatal(row)
 			}
 			if _, err := strconv.ParseUint(*row.Digest, 16, 64); err != nil {
