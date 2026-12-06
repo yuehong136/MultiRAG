@@ -29,7 +29,7 @@ import (
 func (h *Handler) ListRoles(c *gin.Context) {
 	roles, err := h.service.ListRoles()
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -37,10 +37,7 @@ func (h *Handler) ListRoles(c *gin.Context) {
 		roles = []map[string]interface{}{}
 	}
 
-	success(c, gin.H{
-		"roles": roles,
-		"total": len(roles),
-	}, "")
+	success(c, roles, "")
 }
 
 // CreateRoleHTTPRequest create role request
@@ -59,22 +56,22 @@ func (h *Handler) CreateRole(c *gin.Context) {
 
 	role, err := h.service.CreateRole(req.RoleName, req.Description)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
 	success(c, role, "")
 }
 
-// GetRole handle get role
-func (h *Handler) GetRole(c *gin.Context) {
+// ShowRole handle get role
+func (h *Handler) ShowRole(c *gin.Context) {
 	roleName := c.Param("role_name")
 	if roleName == "" {
 		errorResponse(c, "Role name is required", 400)
 		return
 	}
 
-	role, err := h.service.GetRole(roleName)
+	role, err := h.service.ShowRole(roleName)
 	if err != nil {
 		errorResponse(c, err.Error(), http.StatusNotImplemented)
 		return
@@ -104,40 +101,41 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 
 	role, err := h.service.UpdateRole(roleName, req.Description)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
 	success(c, role, "")
 }
 
-// DeleteRole handle delete role
-func (h *Handler) DeleteRole(c *gin.Context) {
+// DropRole handle delete role
+func (h *Handler) DropRole(c *gin.Context) {
 	roleName := c.Param("role_name")
 	if roleName == "" {
 		errorResponse(c, "Role name is required", 400)
 		return
 	}
 
-	if err := h.service.DeleteRole(roleName); err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+	role, err := h.service.DropRole(roleName)
+	if err != nil {
+		errorResponse(c, "Role not found", 404)
 		return
 	}
 
-	successNoData(c, "")
+	success(c, role, "")
 }
 
-// GetRolePermission handle get role permission
-func (h *Handler) GetRolePermission(c *gin.Context) {
+// ShowRolePermission handle get role permission
+func (h *Handler) ShowRolePermission(c *gin.Context) {
 	roleName := c.Param("role_name")
 	if roleName == "" {
 		errorResponse(c, "Role name is required", 400)
 		return
 	}
 
-	permissions, err := h.service.GetRolePermission(roleName)
+	permissions, err := h.service.ShowRolePermission(roleName)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -166,7 +164,7 @@ func (h *Handler) GrantRolePermission(c *gin.Context) {
 
 	result, err := h.service.GrantRolePermission(roleName, req.Actions, req.Resource)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -195,7 +193,7 @@ func (h *Handler) RevokeRolePermission(c *gin.Context) {
 
 	result, err := h.service.RevokeRolePermission(roleName, req.Actions, req.Resource)
 	if err != nil {
-		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		errorResponse(c, err.Error(), 500)
 		return
 	}
 
@@ -937,10 +935,10 @@ func (h *Handler) UpdateSystemLicenseConfig(c *gin.Context) {
 	success(c, result, "System license config updated successfully")
 }
 
-func (h *Handler) CreateUserAPIKey(c *gin.Context) {
+func (h *Handler) GenerateUserAPIKey(c *gin.Context) {
 	username := c.Param("username")
 
-	apiKey, err := h.service.CreateUserAPIKey(username)
+	apiKey, err := h.service.GenerateUserAPIKey(username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			errorResponse(c, err.Error(), 404)
@@ -1001,4 +999,137 @@ type SetSystemLicenseRequest struct {
 type SetSystemLicenseConfigRequest struct {
 	TimeRecordSaveInterval int64 `json:"value1" binding:"required"`
 	TimeRecordTaskDuration int64 `json:"value2" binding:"required"`
+}
+
+func (h *Handler) ListModelsOrShowModel(c *gin.Context) {
+	var req ListModelsOrShowModelRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Invalid request body",
+		})
+		return
+	}
+
+	if req.ModelName == "" {
+		// List models
+		models, err := h.service.ListAllModels()
+		if err != nil {
+			errorResponse(c, err.Error(), 500)
+			return
+		}
+
+		success(c, models, "")
+	} else {
+		// Get model
+		model, err := h.service.GetModelByModelName(req.ModelName)
+		if err != nil {
+			errorResponse(c, err.Error(), 500)
+			return
+		}
+
+		success(c, model, "")
+	}
+}
+
+type ListModelsOrShowModelRequest struct {
+	ModelName string `json:"model_name"`
+}
+
+func (h *Handler) ListUserProviders(c *gin.Context) {
+	username := c.Param("username")
+	if username == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	providers, err := h.service.ListUserProviders(username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, providers, "")
+}
+
+func (h *Handler) ListUserProviderInstances(c *gin.Context) {
+	userName := c.Param("username")
+	if userName == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	providerName := c.Param("provider_name")
+	if providerName == "" {
+		errorResponse(c, "Provider name is required", 400)
+		return
+	}
+
+	instances, err := h.service.ListUserProviderInstances(userName, providerName)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, instances, "")
+}
+
+func (h *Handler) ListUserProviderInstanceModels(c *gin.Context) {
+	userName := c.Param("username")
+	if userName == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	providerName := c.Param("provider_name")
+	if providerName == "" {
+		errorResponse(c, "Provider name is required", 400)
+		return
+	}
+
+	instanceName := c.Param("instance_name")
+	if instanceName == "" {
+		errorResponse(c, "Instance name is required", 400)
+		return
+	}
+
+	models, err := h.service.ListUserProviderInstanceModels(userName, providerName, instanceName)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, models, "")
+}
+
+func (h *Handler) ListUserDefaultModels(c *gin.Context) {
+	userName := c.Param("username")
+	if userName == "" {
+		errorResponse(c, "Username is required", 400)
+		return
+	}
+
+	models, err := h.service.ListUserDefaultModels(userName)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			errorResponse(c, err.Error(), 404)
+		} else {
+			errorResponse(c, err.Error(), 500)
+		}
+		return
+	}
+
+	success(c, models, "")
 }

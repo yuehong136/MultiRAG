@@ -20,15 +20,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"net/url"
-
-	"multirag/internal/handler"
-	"multirag/internal/service"
 )
 
 // Router admin router
 type Router struct {
-	handler      *Handler
-	modelHandler *handler.ModelHandler
+	handler *Handler
 }
 
 // NewRouter create admin router
@@ -36,11 +32,6 @@ func NewRouter(handler *Handler) *Router {
 	return &Router{
 		handler: handler,
 	}
-}
-
-// SetModelHandler binds the static catalog shared by the server and consumers.
-func (r *Router) SetModelHandler(models *handler.ModelHandler) {
-	r.modelHandler = models
 }
 
 // Setup setup routes
@@ -106,6 +97,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/users/:username/searches", r.handler.ListUserSearches)
 			protected.GET("/users/:username/models", r.handler.ListUserModels)
 			protected.GET("/users/:username/files", r.handler.ListUserFiles)
+			protected.GET("/users/:username/providers", r.handler.ListUserProviders)
+			protected.GET("/users/:username/providers/:provider_name/instances", r.handler.ListUserProviderInstances)
+			protected.GET("/users/:username/providers/:provider_name/instances/:instance_name/models", r.handler.ListUserProviderInstanceModels)
+			protected.GET("/users/:username/default-models", r.handler.ListUserDefaultModels)
 			// For enterprise edition
 			protected.GET("/users/:username/activity", r.handler.ShowUserActivity)
 			protected.GET("/users/:username/dataset", r.handler.ShowUserDatasetSummary)
@@ -138,7 +133,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Enterprise keys and open-source tenant tokens have separate routes.
 			protected.GET("/users/:username/keys", r.handler.ListUserAPIKeys)
 			protected.GET("/users/:username/tokens", r.handler.ListUserAPITokens)
-			protected.POST("/users/:username/keys", r.handler.CreateUserAPIKey)
+			protected.POST("/users/:username/keys", r.handler.GenerateUserAPIKey)
 			protected.POST("/users/:username/tokens", r.handler.GenerateUserAPIToken)
 			protected.DELETE("/users/:username/keys/:key", r.handler.DeleteUserAPIKey)
 			protected.DELETE("/users/:username/tokens/:token", r.handler.DeleteUserAPIToken)
@@ -146,10 +141,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Role management
 			protected.GET("/roles", r.handler.ListRoles)
 			protected.POST("/roles", r.handler.CreateRole)
-			protected.GET("/roles/:role_name", r.handler.GetRole)
+			protected.GET("/roles/:role_name", r.handler.ShowRole)
 			protected.PUT("/roles/:role_name", r.handler.UpdateRole)
-			protected.DELETE("/roles/:role_name", r.handler.DeleteRole)
-			protected.GET("/roles/:role_name/permission", r.handler.GetRolePermission)
+			protected.DELETE("/roles/:role_name", r.handler.DropRole)
+			protected.GET("/roles/:role_name/permission", r.handler.ShowRolePermission)
 			protected.POST("/roles/:role_name/permission", r.handler.GrantRolePermission)
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
@@ -171,16 +166,17 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/services/:service_id", r.handler.GetService)
 			protected.DELETE("/services/:service_id", r.handler.ShutdownService)
 			protected.PUT("/services/:service_id", r.handler.RestartService)
+			protected.POST("/services/:service_id", r.handler.StartService)
 
 			// Variables/Settings
-			protected.GET("/variables", r.handler.GetVariables)
+			protected.GET("/variables", r.handler.ListVariables)
 			protected.PUT("/variables", r.handler.SetVariable)
 
 			// Configs
-			protected.GET("/configs", r.handler.GetConfigs)
+			protected.GET("/configs", r.handler.ListConfigs)
 
 			// Environments
-			protected.GET("/environments", r.handler.GetEnvironments)
+			protected.GET("/environments", r.handler.ListEnvironments)
 
 			// Version
 			protected.GET("/version", r.handler.GetVersion)
@@ -201,13 +197,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Log level
 			protected.GET("/log_level", r.handler.GetLogLevel)
 			protected.PUT("/log_level", r.handler.SetLogLevel)
-
-			modelHandler := r.modelHandler
-			if modelHandler == nil {
-				modelHandler = handler.NewModelHandler(service.NewModelProviderService())
-			}
-			protected.GET("/all-models", modelHandler.ListAllModels)
-			protected.GET("/all-models/detail", modelHandler.ShowModel)
+			protected.GET("/all-models", r.handler.ListModelsOrShowModel)
 
 			// provider pool route group
 			provider := protected.Group("/providers")

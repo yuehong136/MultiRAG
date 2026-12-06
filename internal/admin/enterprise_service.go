@@ -24,46 +24,100 @@ import (
 	"multirag/internal/entity"
 )
 
-var errRoleUnavailable = errors.New("role management is not implemented in the open-source edition")
-
 // ListRoles list all roles
 func (s *Service) ListRoles() ([]map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := []map[string]interface{}{
+		{
+			"command": "list_roles",
+			"error":   "'list roles' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
 }
 
 // CreateRole create a new role
 func (s *Service) CreateRole(roleName, description string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":     "create_role",
+		"role_name":   roleName,
+		"description": description,
+		"error":       "'create role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
-// GetRole get role details
-func (s *Service) GetRole(roleName string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+// ShowRole get role details
+func (s *Service) ShowRole(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "show_role",
+		"role_name": roleName,
+		"error":     "'show role' is implemented in enterprise edition",
+	}
+
+	return result, nil
+
 }
 
 // UpdateRole update role
 func (s *Service) UpdateRole(roleName, description string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":     "update_role",
+		"role_name":   roleName,
+		"description": description,
+		"error":       "'update role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
-// DeleteRole delete role
-func (s *Service) DeleteRole(roleName string) error {
-	return errRoleUnavailable
+// DropRole delete role
+func (s *Service) DropRole(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "drop_role",
+		"role_name": roleName,
+		"error":     "'drop role' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
-// GetRolePermission get role permissions
-func (s *Service) GetRolePermission(roleName string) ([]map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+// ShowRolePermission get role permissions
+func (s *Service) ShowRolePermission(roleName string) (map[string]interface{}, error) {
+	result := map[string]interface{}{
+		"command":   "show_role_permission",
+		"role_name": roleName,
+		"error":     "'show role permissions' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // GrantRolePermission grant permission to role
 func (s *Service) GrantRolePermission(roleName string, actions []string, resource string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":   "grant_role_permission",
+		"role_name": roleName,
+		"actions":   actions,
+		"resource":  resource,
+		"error":     "'grant role permission' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // RevokeRolePermission revoke permission from role
 func (s *Service) RevokeRolePermission(roleName string, actions []string, resource string) (map[string]interface{}, error) {
-	return nil, errRoleUnavailable
+	result := map[string]interface{}{
+		"command":   "revoke_role_permission",
+		"role_name": roleName,
+		"actions":   actions,
+		"resource":  resource,
+		"error":     "'revoke role permission' is implemented in enterprise edition",
+	}
+
+	return result, nil
 }
 
 // ShowUserActivity show user activity for enterprise edition
@@ -706,7 +760,7 @@ func (s *Service) UpdateSystemLicenseConfig(timeRecordSaveInterval, timeRecordTa
 	return result, nil
 }
 
-func (s *Service) CreateUserAPIKey(username string) (map[string]interface{}, error) {
+func (s *Service) GenerateUserAPIKey(username string) (map[string]interface{}, error) {
 
 	user, err := s.enterpriseUser(username)
 	if err != nil {
@@ -754,6 +808,98 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 		"email":    user.Email,
 		"nickname": user.Nickname,
 		"error":    "'Delete user API key' is implemented in enterprise edition",
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListAllModels() ([]map[string]interface{}, error) {
+	return []map[string]interface{}{
+		{
+			"command": "list_all_models",
+			"error":   "'list all models' is implemented in enterprise edition",
+		},
+	}, nil
+}
+
+func (s *Service) GetModelByModelName(modelName string) (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"command":    "get_model_by_model_name",
+		"model_name": modelName,
+		"error":      "'get model by model name' is implemented in enterprise edition",
+	}, nil
+}
+
+func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_providers",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user providers' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserProviderInstances(email, providerName string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":       "list_user_provider_instances",
+			"email":         user.Email,
+			"nickname":      user.Nickname,
+			"provider_name": providerName,
+			"error":         "'list user provider instances' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserProviderInstanceModels(email, providerName, instanceName string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":       "list_user_provider_instance_models",
+			"email":         user.Email,
+			"nickname":      user.Nickname,
+			"provider_name": providerName,
+			"instance_name": instanceName,
+			"error":         "'list user provider instance models' is implemented in enterprise edition",
+		},
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(email)
+	if err != nil {
+		return nil, err
+	}
+
+	result := []map[string]interface{}{
+		{
+			"command":  "list_user_default_models",
+			"email":    user.Email,
+			"nickname": user.Nickname,
+			"error":    "'list user default models' is implemented in enterprise edition",
+		},
 	}
 
 	return result, nil

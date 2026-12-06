@@ -153,12 +153,14 @@ const (
 	TokenAudio
 	TokenLicense
 	TokenFingerprint
-	TokenMessageQueue
+	TokenMQ
 	TokenPending
 	TokenPublish
 	TokenPull
 	TokenNoACK
 	TokenIngestors
+	TokenStart
+	TokenIngestor
 	TokenLog
 	TokenLevel
 	TokenDebug

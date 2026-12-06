@@ -1620,10 +1620,8 @@ func (c *CLI) OpenaiChat(cmd *Command) (ResponseIf, error) {
 	return c.oneshotOpenaiChat(url, body)
 }
 
-// allowedExtraBodyKeys enumerates every top-level key the server
-// accepts under `extra_body`. Anything else is rejected at CLI
-// build time so the user gets a clear error before the request
-// goes over the wire.
+// allowedExtraBodyKeys enumerates the fields exposed by the CLI for this server.
+// Unknown fields are rejected before the request goes over the wire.
 var allowedExtraBodyKeys = map[string]struct{}{
 	"reference":          {},
 	"reference_metadata": {},
@@ -1649,6 +1647,11 @@ func validateExtraBody(eb map[string]interface{}) error {
 		}
 	}
 
+	if ref, ok := eb["reference"]; ok {
+		if _, ok := ref.(bool); !ok {
+			return fmt.Errorf("OPENAI_CHAT extra_body.reference must be a boolean")
+		}
+	}
 	// reference_metadata: { include?: bool, fields?: string[] }
 	if v, present := eb["reference_metadata"]; present {
 		rm, ok := v.(map[string]interface{})
@@ -1845,6 +1848,7 @@ func (c *CLI) streamOpenaiChat(path string, body map[string]interface{}) (Respon
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	data := &openAIChatData{Choices: []openAIChatChoice{{Message: openAIChatMessage{Role: "assistant"}}}}
 	var answer, reasoning strings.Builder
+	var answerFilter, reasonFilter chatThinkFilter
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
@@ -1856,6 +1860,12 @@ func (c *CLI) streamOpenaiChat(path string, body map[string]interface{}) (Respon
 		}
 		payload = strings.TrimSpace(payload)
 		if payload == "[DONE]" {
+			endAnswer, endReason := answerFilter.consume("", true), reasonFilter.consume("", true)
+			answer.WriteString(endAnswer)
+			reasoning.WriteString(endReason)
+			if c.outputFormat != OutputFormatJSON {
+				fmt.Print(endReason, endAnswer)
+			}
 			data.Choices[0].Message.Content = answer.String()
 			data.Choices[0].Message.ReasoningContent = reasoning.String()
 			if c.outputFormat != OutputFormatJSON {
@@ -1899,22 +1909,72 @@ func (c *CLI) streamOpenaiChat(path string, body map[string]interface{}) (Respon
 		if choice.FinishReason != "" {
 			data.Choices[0].FinishReason = choice.FinishReason
 		}
+		shown := answerFilter.consume(choice.Delta.Content, false)
+		answer.WriteString(shown)
 		if choice.Delta.FinalContent != nil {
 			answer.Reset()
-			answer.WriteString(*choice.Delta.FinalContent)
-		} else {
-			answer.WriteString(choice.Delta.Content)
+			answerFilter = chatThinkFilter{}
+			answer.WriteString(answerFilter.consume(*choice.Delta.FinalContent, true))
 		}
-		reasoning.WriteString(choice.Delta.ReasoningContent)
+		thought := reasonFilter.consume(choice.Delta.ReasoningContent, false)
+		reasoning.WriteString(thought)
 		if len(choice.Delta.Reference) > 0 {
 			data.ReferencePayload = choice.Delta.Reference
 		}
 		if c.outputFormat != OutputFormatJSON {
-			fmt.Print(choice.Delta.ReasoningContent, choice.Delta.Content)
+			fmt.Print(thought, shown)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
 	return nil, fmt.Errorf("openai_chat: stream ended before [DONE]")
+}
+
+// A delimiter can straddle two SSE events. Keep only its possible prefix
+// between events so ordinary answer text is still displayed immediately.
+type chatThinkFilter struct {
+	pending string
+	hidden  bool
+	started bool
+}
+
+func (f *chatThinkFilter) consume(delta string, final bool) string {
+	text := f.pending + delta
+	f.pending = ""
+	var out strings.Builder
+	for text != "" {
+		marker := "<think>"
+		if f.hidden {
+			marker = "</think>"
+		}
+		before, after, found := strings.Cut(text, marker)
+		if found {
+			if !f.hidden {
+				out.WriteString(before)
+			}
+			f.hidden = !f.hidden
+			text = after
+			continue
+		}
+		if !final {
+			for n := min(len(text), len(marker)-1); n > 0; n-- {
+				if strings.HasSuffix(text, marker[:n]) {
+					f.pending = text[len(text)-n:]
+					text = text[:len(text)-n]
+					break
+				}
+			}
+		}
+		if !f.hidden {
+			out.WriteString(text)
+		}
+		break
+	}
+	visible := out.String()
+	if !f.started {
+		visible = strings.TrimLeft(visible, "\n\r")
+		f.started = visible != ""
+	}
+	return visible
 }

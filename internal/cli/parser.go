@@ -126,8 +126,6 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseLogout()
 	case TokenPing:
 		return p.parsePingServer()
-	case TokenRegister:
-		return p.parseRegisterCommand()
 	case TokenList:
 		return p.parseAdminListCommand()
 	case TokenShow:
@@ -135,34 +133,32 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenCreate:
 		return p.parseAdminCreateCommand()
 	case TokenDrop:
-		return p.parseAdminDropCommand()
+		return p.parseAdminDropCommands()
 	case TokenAlter:
-		return p.parseAdminAlterCommand()
+		return p.parseAdminAlterCommands()
 	case TokenStop:
 		return p.parseAdminStopIngestionTasks()
 	case TokenRemove:
-		return p.parseAdminRemoveCommand()
+		return p.parseAdminRemoveCommands()
 	case TokenPurge:
 		return p.parseAdminPurgeCommand()
 	case TokenGrant:
-		return p.parseGrantCommand()
+		return p.parseAdminGrantCommands()
 	case TokenRevoke:
-		return p.parseRevokeCommand()
+		return p.parseAdminRevokeCommands()
 	case TokenSet:
 		return p.parseAdminSetCommand()
-	case TokenGenerate:
-		return p.parseGenerateCommand()
 	case TokenBenchmark:
 		return p.parseBenchmarkCommand()
-	case TokenStartup:
-		return p.parseStartupCommand()
+	case TokenStart:
+		return p.parseAdminStartService()
 	case TokenShutdown:
-		return p.parseShutdownCommand()
+		return p.parseAdminShutdownCommands()
 	case TokenRestart:
-		return p.parseRestartCommand()
+		return p.parseAdminRestart()
 	case TokenCheck:
-		return p.parseAdminCheckCommand()
-	case TokenMessageQueue:
+		return p.parseAdminCheck()
+	case TokenMQ:
 		return p.parseMessageQueueCommand()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
@@ -577,14 +573,7 @@ func (p *Parser) parseListDatasets() (*Command, error) {
 	}
 
 	if p.curToken.Type == TokenOf {
-		p.nextToken()
-		userName, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd = NewCommand("list_datasets")
-		cmd.Params["user_name"] = userName
-		p.nextToken()
+		return nil, fmt.Errorf("use LIST USER 'email' in admin mode")
 	}
 
 	if err := p.expectSemicolon(); err != nil {
@@ -593,62 +582,27 @@ func (p *Parser) parseListDatasets() (*Command, error) {
 	return cmd, nil
 }
 
-// parseListAgents parses LIST AGENTS [OF '<email>'];
+// parseListAgents parses LIST AGENTS in the current user session.
 func (p *Parser) parseListAgents() (*Command, error) {
-	p.nextToken() // consume AGENTS
-
-	if p.curToken.Type == TokenSemicolon {
-		return NewCommand("list_user_agents"), nil
-	}
-
-	if p.curToken.Type != TokenOf {
-		return nil, fmt.Errorf("expected OF")
-	}
-	p.nextToken()
-
-	userName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("list_agents")
-	cmd.Params["user_name"] = userName
-
 	p.nextToken()
 	if err := p.expectSemicolon(); err != nil {
 		return nil, err
 	}
-	return cmd, nil
+	return NewCommand("list_user_agents"), nil
 }
 
-// parseListTokens parses:
-//
-//	LIST TOKENS;                 (user mode, self-service)
-//	LIST TOKENS OF '<email>';    (admin mode, on behalf of a user)
+// parseListTokens lists the current user’s tokens.
 func (p *Parser) parseListTokens() (*Command, error) {
 	p.nextToken() // consume TOKENS
 	cmd := NewCommand("list_tokens")
 
-	if p.curToken.Type == TokenOf {
-		p.nextToken()
-		userName, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["user_name"] = userName
-		p.nextToken()
-	}
-
 	if err := p.expectSemicolon(); err != nil {
 		return nil, err
 	}
 	return cmd, nil
 }
 
-// parseDropToken parses:
-//
-//	DROP TOKEN '<token>';                 (user mode, self-service)
-//	DROP TOKEN '<token>' OF '<email>';    (admin mode, on behalf of a user)
+// parseDropToken removes a token belonging to the current user.
 func (p *Parser) parseDropToken() (*Command, error) {
 	p.nextToken() // consume TOKEN
 	token, err := p.parseQuotedString()
@@ -660,15 +614,6 @@ func (p *Parser) parseDropToken() (*Command, error) {
 	cmd.Params["token"] = token
 
 	p.nextToken()
-	if p.curToken.Type == TokenOf {
-		p.nextToken()
-		userName, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["user_name"] = userName
-		p.nextToken()
-	}
 
 	if err := p.expectSemicolon(); err != nil {
 		return nil, err

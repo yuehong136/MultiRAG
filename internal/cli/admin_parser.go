@@ -37,11 +37,7 @@ func (p *Parser) parseAdminListCommand() (*Command, error) {
 		}
 		return NewCommand("list_admin_tasks"), nil
 	case TokenServices:
-		p.nextToken()
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_services"), nil
+		return p.parseAdminListServices()
 	case TokenUsers:
 		return p.parseAdminListUsersCommand()
 	case TokenUser:
@@ -55,39 +51,21 @@ func (p *Parser) parseAdminListCommand() (*Command, error) {
 		}
 		return NewCommand("admin_list_roles_command"), nil
 	case TokenVars:
-		p.nextToken()
-		if err := p.finishParseCommand(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_variables"), nil
+		return p.parseAdminListVariables()
 	case TokenConfigs:
-		p.nextToken()
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_configs"), nil
+		return p.parseAdminListConfigs()
 	case TokenEnvs:
-		p.nextToken()
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_environments"), nil
-	case TokenDatasets:
-		return p.parseListDatasets()
-	case TokenAgents:
-		return p.parseListAgents()
-	case TokenTokens:
-		return p.parseListTokens()
+		return p.parseAdminListEnvironments()
 	case TokenAvailable:
-		return p.parseCommonListProviders()
+		return p.parseListAvailableProviders()
 	case TokenModels:
-		return p.parseListModelsOfProvider()
-	case TokenSupported:
-		return p.parseListModelsOfProvider()
+		return p.parseAdminListModels()
 	case TokenResources:
 		return p.parseAdminListResources()
 	case TokenIngestors:
 		return p.parseAdminListIngestors()
+	case TokenProvider:
+		return p.parseAdminListProviderModels()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -103,7 +81,7 @@ func (p *Parser) parseAdminShowCommand() (*Command, error) {
 		return p.parseAdminShowVersionCommand()
 	case TokenCurrent:
 		if p.peekToken.Type != TokenUser {
-			return p.parseAdminShowCurrentCommand()
+			return p.parseAdminShowCurrent()
 		}
 		p.nextToken()
 		p.nextToken()
@@ -114,23 +92,23 @@ func (p *Parser) parseAdminShowCommand() (*Command, error) {
 	case TokenUser:
 		return p.parseAdminShowUserCommand()
 	case TokenUsers:
-		return p.parseAdminShowUsersCommand()
+		return p.parseAdminShowUsersCommands()
 	case TokenData:
-		return p.parseAdminShowDataCommand()
+		return p.parseAdminShowData()
 	case TokenQuota:
-		return p.parseAdminShowQuotaCommand()
+		return p.parseAdminShowQuota()
 	case TokenTasks:
-		return p.parseAdminShowTasksCommand()
+		return p.parseAdminShowTasks()
 	case TokenRole:
-		return p.parseAdminShowRoleCommand()
+		return p.parseAdminShowRole()
 	case TokenVar:
-		return p.parseShowVariable()
+		return p.parseAdminShowVariable()
 	case TokenService:
-		return p.parseShowService()
+		return p.parseAdminShowService()
 	case TokenProvider:
-		return p.parseShowProvider()
+		return p.parseAdminShowProvider()
 	case TokenModel:
-		return p.parseShowModel()
+		return p.parseAdminShowModel()
 	case TokenFingerprint:
 		return p.parseAdminShowFingerprintCommand()
 	case TokenLicense:
@@ -140,49 +118,18 @@ func (p *Parser) parseAdminShowCommand() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseAdminShowRoleCommand() (*Command, error) {
-	p.nextToken() // consume ROLE
-	roleName, err := p.parseIdentifier()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("show_role")
-	cmd.Params["role_name"] = roleName
-
-	p.nextToken()
-	return cmd, nil
-}
-
-func (p *Parser) parseShowVariable() (*Command, error) {
+func (p *Parser) parseAdminShowVariable() (*Command, error) {
 	p.nextToken() // consume VAR
 	varName, err := p.parseIdentifier()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("show_variable")
+	cmd := NewCommand("admin_show_variable")
 	cmd.Params["var_name"] = varName
 
 	p.nextToken()
 	if err := p.finishParseCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseShowService() (*Command, error) {
-	p.nextToken() // consume SERVICE
-	serviceNum, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("show_service")
-	cmd.Params["number"] = serviceNum
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
 		return nil, err
 	}
 	return cmd, nil
@@ -255,9 +202,9 @@ func (p *Parser) parseAdminCreateCommand() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenUser:
-		return p.parseAdminCreateUserCommand()
+		return p.parseAdminCreateUser()
 	case TokenRole:
-		return p.parseAdminCreateRoleCommand()
+		return p.parseAdminCreateRole()
 	case TokenModel:
 		return p.parseCreateModelProvider()
 	default:
@@ -296,14 +243,14 @@ func (p *Parser) parseCreateModelProvider() (*Command, error) {
 
 // ==================== Admin DROP ====================
 
-func (p *Parser) parseAdminDropCommand() (*Command, error) {
+func (p *Parser) parseAdminDropCommands() (*Command, error) {
 	p.nextToken() // consume DROP
 
 	switch p.curToken.Type {
 	case TokenUser:
-		return p.parseAdminDropUserCommand()
+		return p.parseAdminDropUser()
 	case TokenRole:
-		return p.parseDropRole()
+		return p.parseAdminDropRole()
 	case TokenToken:
 		return p.parseDropToken()
 	default:
@@ -311,39 +258,22 @@ func (p *Parser) parseAdminDropCommand() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseDropRole() (*Command, error) {
-	p.nextToken() // consume ROLE
-	roleName, err := p.parseIdentifier()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("drop_role")
-	cmd.Params["role_name"] = roleName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
 // ==================== Admin ALTER ====================
 
-func (p *Parser) parseAdminAlterCommand() (*Command, error) {
+func (p *Parser) parseAdminAlterCommands() (*Command, error) {
 	p.nextToken() // consume ALTER
 
 	switch p.curToken.Type {
 	case TokenUser:
-		return p.parseAlterUser()
+		return p.parseAdminAlterUser()
 	case TokenRole:
-		return p.parseAlterRole()
+		return p.parseAdminAlterRole()
 	default:
 		return nil, fmt.Errorf("unknown ALTER target: %s", p.curToken.Value)
 	}
 }
 
-func (p *Parser) parseAlterUser() (*Command, error) {
+func (p *Parser) parseAdminAlterUser() (*Command, error) {
 	p.nextToken() // consume USER
 
 	if p.curToken.Type == TokenActive {
@@ -363,7 +293,7 @@ func (p *Parser) parseAlterUser() (*Command, error) {
 			return nil, err
 		}
 
-		cmd := NewCommand("alter_user")
+		cmd := NewCommand("admin_alter_user")
 		cmd.Params["user_name"] = userName
 		cmd.Params["password"] = password
 
@@ -374,49 +304,23 @@ func (p *Parser) parseAlterUser() (*Command, error) {
 		return cmd, nil
 	}
 
-	userName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenSet {
-		return nil, fmt.Errorf("expected SET")
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenRole {
-		return nil, fmt.Errorf("expected ROLE")
-	}
-	p.nextToken()
-
-	roleName, err := p.parseIdentifier()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("alter_user_role")
-	cmd.Params["user_name"] = userName
-	cmd.Params["role_name"] = roleName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
+	return nil, fmt.Errorf("expected ACTIVE or PASSWORD after USER")
 }
 
-func (p *Parser) parseAlterRole() (*Command, error) {
+func (p *Parser) parseAdminAlterRole() (*Command, error) {
 	p.nextToken() // consume ROLE
-	roleName, err := p.parseIdentifier()
+
+	roleName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
-
 	p.nextToken()
+
 	if p.curToken.Type != TokenSet {
 		return nil, fmt.Errorf("expected SET")
 	}
 	p.nextToken()
+
 	if p.curToken.Type != TokenDescription {
 		return nil, fmt.Errorf("expected DESCRIPTION")
 	}
@@ -426,15 +330,14 @@ func (p *Parser) parseAlterRole() (*Command, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.nextToken()
 
-	cmd := NewCommand("alter_role")
+	cmd := NewCommand("admin_alter_role")
 	cmd.Params["role_name"] = roleName
 	cmd.Params["description"] = description
 
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
+	// Semicolon is optional
+
 	return cmd, nil
 }
 
@@ -454,7 +357,7 @@ func (p *Parser) parseAdminActivateUser() (*Command, error) {
 		return nil, fmt.Errorf("expected 'on' or 'off', got %s", p.curToken.Value)
 	}
 
-	cmd := NewCommand("activate_user")
+	cmd := NewCommand("admin_activate_user")
 	cmd.Params["user_name"] = userName
 	cmd.Params["activate_status"] = status
 
@@ -465,37 +368,36 @@ func (p *Parser) parseAdminActivateUser() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseGrantCommand() (*Command, error) {
-	p.nextToken() // consume GRANT
-
-	if p.curToken.Type == TokenAdmin {
-		return p.parseGrantAdmin()
-	}
-
-	return p.parseGrantPermission()
-}
-
-func (p *Parser) parseGrantAdmin() (*Command, error) {
+func (p *Parser) parseAdminGrantAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 	userName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("grant_admin")
+	cmd := NewCommand("admin_grant_user_admin")
 	cmd.Params["user_name"] = userName
 
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
 	}
 	return cmd, nil
 }
 
-func (p *Parser) parseGrantPermission() (*Command, error) {
-	actions, err := p.parseIdentifierList()
+func (p *Parser) parseAdminGrantPermission() (*Command, error) {
+	actionListStr, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
+	}
+	actions := strings.Split(actionListStr, ",")
+	p.nextToken()
+	for idx := range actions {
+		actions[idx] = strings.TrimSpace(actions[idx])
+		if actions[idx] == "" {
+			return nil, fmt.Errorf("permission action required")
+		}
 	}
 
 	if p.curToken.Type != TokenOn {
@@ -503,69 +405,68 @@ func (p *Parser) parseGrantPermission() (*Command, error) {
 	}
 	p.nextToken()
 
-	resource, err := p.parseIdentifier()
+	resource, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
-
 	p.nextToken()
+
 	if p.curToken.Type != TokenTo {
 		return nil, fmt.Errorf("expected TO")
 	}
 	p.nextToken()
+
 	if p.curToken.Type != TokenRole {
 		return nil, fmt.Errorf("expected ROLE")
 	}
 	p.nextToken()
 
-	roleName, err := p.parseIdentifier()
+	roleName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("grant_permission")
+	cmd := NewCommand("admin_grant_role_permission")
 	cmd.Params["actions"] = actions
 	cmd.Params["resource"] = resource
 	cmd.Params["role_name"] = roleName
 
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
+	// Semicolon is optional
+
 	return cmd, nil
 }
 
-func (p *Parser) parseRevokeCommand() (*Command, error) {
-	p.nextToken() // consume REVOKE
-
-	if p.curToken.Type == TokenAdmin {
-		return p.parseRevokeAdmin()
-	}
-
-	return p.parseRevokePermission()
-}
-
-func (p *Parser) parseRevokeAdmin() (*Command, error) {
+func (p *Parser) parseAdminRevokeAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 	userName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("revoke_admin")
+	cmd := NewCommand("admin_revoke_user_admin")
 	cmd.Params["user_name"] = userName
 
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
 	}
 	return cmd, nil
 }
 
-func (p *Parser) parseRevokePermission() (*Command, error) {
-	actions, err := p.parseIdentifierList()
+func (p *Parser) parseAdminRevokePermission() (*Command, error) {
+	actionListStr, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
+	}
+	actions := strings.Split(actionListStr, ",")
+	p.nextToken()
+	for idx := range actions {
+		actions[idx] = strings.TrimSpace(actions[idx])
+		if actions[idx] == "" {
+			return nil, fmt.Errorf("permission action required")
+		}
 	}
 
 	if p.curToken.Type != TokenOn {
@@ -573,7 +474,7 @@ func (p *Parser) parseRevokePermission() (*Command, error) {
 	}
 	p.nextToken()
 
-	resource, err := p.parseIdentifier()
+	resource, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
@@ -588,20 +489,19 @@ func (p *Parser) parseRevokePermission() (*Command, error) {
 	}
 	p.nextToken()
 
-	roleName, err := p.parseIdentifier()
+	roleName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("revoke_permission")
+	cmd := NewCommand("admin_revoke_role_permission")
 	cmd.Params["actions"] = actions
 	cmd.Params["resource"] = resource
 	cmd.Params["role_name"] = roleName
 
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
+	// Semicolon is optional
+
 	return cmd, nil
 }
 
@@ -639,107 +539,6 @@ func (p *Parser) parseSetVariable() (*Command, error) {
 
 	p.nextToken()
 	if err := p.finishParseCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// ==================== Admin GENERATE ====================
-
-// parseGenerateCommand parses: GENERATE TOKEN FOR USER '<email>';  (admin mode)
-func (p *Parser) parseGenerateCommand() (*Command, error) {
-	p.nextToken() // consume GENERATE
-	if p.curToken.Type != TokenToken {
-		return nil, fmt.Errorf("expected TOKEN")
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenFor {
-		return nil, fmt.Errorf("expected FOR")
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenUser {
-		return nil, fmt.Errorf("expected USER")
-	}
-	p.nextToken()
-
-	userName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("generate_token")
-	cmd.Params["user_name"] = userName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// ==================== Admin service control ====================
-
-func (p *Parser) parseStartupCommand() (*Command, error) {
-	p.nextToken() // consume STARTUP
-	if p.curToken.Type != TokenService {
-		return nil, fmt.Errorf("expected SERVICE")
-	}
-	p.nextToken()
-
-	serviceNum, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("startup_service")
-	cmd.Params["number"] = serviceNum
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseShutdownCommand() (*Command, error) {
-	p.nextToken() // consume SHUTDOWN
-	if p.curToken.Type != TokenService {
-		return nil, fmt.Errorf("expected SERVICE")
-	}
-	p.nextToken()
-
-	serviceNum, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("shutdown_service")
-	cmd.Params["number"] = serviceNum
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseRestartCommand() (*Command, error) {
-	p.nextToken() // consume RESTART
-	if p.curToken.Type != TokenService {
-		return nil, fmt.Errorf("expected SERVICE")
-	}
-	p.nextToken()
-
-	serviceNum, err := p.parseNumber()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("restart_service")
-	cmd.Params["number"] = serviceNum
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
 		return nil, err
 	}
 	return cmd, nil
@@ -790,7 +589,7 @@ func (p *Parser) parseAdminShowUserCommand() (*Command, error) {
 // SHOW USER 'user@example.com';
 func (p *Parser) parseAdminShowUserInfoCommand(userName string) (*Command, error) {
 
-	cmd := NewCommand("admin_show_user_info_command")
+	cmd := NewCommand("admin_show_user")
 	cmd.Params["user_name"] = userName
 
 	return cmd, nil
@@ -905,7 +704,7 @@ func (p *Parser) parseAdminShowUserPermissionCommand(userName string) (*Command,
 
 // SHOW USERS SUMMARY;
 // SHOW USERS ACTIVITY;
-func (p *Parser) parseAdminShowUsersCommand() (*Command, error) {
+func (p *Parser) parseAdminShowUsersCommands() (*Command, error) {
 	p.nextToken() // consume USERS
 
 	switch p.curToken.Type {
@@ -914,14 +713,14 @@ func (p *Parser) parseAdminShowUsersCommand() (*Command, error) {
 		cmd := NewCommand("admin_show_users_summary_command")
 		return cmd, nil
 	case TokenActivity:
-		return p.parseAdminShowUsersActivityCommand()
+		return p.parseAdminShowUsersActivity()
 	default:
 		return nil, fmt.Errorf("invalid command")
 	}
 }
 
 // SHOW USERS ACTIVITY WINDOW 2 DAYS 30;
-func (p *Parser) parseAdminShowUsersActivityCommand() (*Command, error) {
+func (p *Parser) parseAdminShowUsersActivity() (*Command, error) {
 	p.nextToken() // consume ACTIVITY
 
 	var days int
@@ -1086,23 +885,23 @@ commandLoop:
 // SHOW DATA ORPHAN;
 // SHOW DATA STORAGE;
 // SHOW DATA INDEX;
-func (p *Parser) parseAdminShowDataCommand() (*Command, error) {
+func (p *Parser) parseAdminShowData() (*Command, error) {
 	p.nextToken() // consume DATA
 
 	var cmd *Command
 	switch p.curToken.Type {
 	case TokenSummary:
 		p.nextToken()
-		cmd = NewCommand("admin_show_data_summary_command")
+		cmd = NewCommand("admin_show_data_summary")
 	case TokenOrphan:
 		p.nextToken()
-		cmd = NewCommand("admin_show_data_orphan_command")
+		cmd = NewCommand("admin_show_data_orphan")
 	case TokenStorage:
 		p.nextToken()
-		cmd = NewCommand("admin_show_data_storage_command")
+		cmd = NewCommand("admin_show_data_storage")
 	case TokenIndex:
 		p.nextToken()
-		cmd = NewCommand("admin_show_data_index_command")
+		cmd = NewCommand("admin_show_data_index")
 	default:
 		return nil, fmt.Errorf("expected SUMMARY, ORPHAN, STORAGE or INDEX after DATA")
 	}
@@ -1110,14 +909,14 @@ func (p *Parser) parseAdminShowDataCommand() (*Command, error) {
 }
 
 // SHOW QUOTA SUMMARY;
-func (p *Parser) parseAdminShowQuotaCommand() (*Command, error) {
+func (p *Parser) parseAdminShowQuota() (*Command, error) {
 	p.nextToken() // consume QUOTA
 
 	var cmd *Command
 	switch p.curToken.Type {
 	case TokenSummary:
 		p.nextToken()
-		cmd = NewCommand("admin_show_quota_summary_command")
+		cmd = NewCommand("admin_show_quota_summary")
 	default:
 		return nil, fmt.Errorf("expected SUMMARY after QUOTA")
 	}
@@ -1253,19 +1052,19 @@ commandLoop:
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminShowCurrentCommand() (*Command, error) {
+func (p *Parser) parseAdminShowCurrent() (*Command, error) {
 	p.nextToken() // consume CURRENT
-	return NewCommand("show_current"), nil
+	return NewCommand("admin_show_current"), nil
 }
 
-func (p *Parser) parseAdminShowTasksCommand() (*Command, error) {
+func (p *Parser) parseAdminShowTasks() (*Command, error) {
 	p.nextToken() // consume TASKS
 
 	var cmd *Command
 	switch p.curToken.Type {
 	case TokenSummary:
 		p.nextToken()
-		cmd = NewCommand("admin_show_tasks_summary_command")
+		cmd = NewCommand("admin_show_tasks_summary")
 	default:
 		return nil, fmt.Errorf("expected SUMMARY after TASKS")
 	}
@@ -1286,44 +1085,42 @@ func (p *Parser) parseAdminListUserCommand() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenIngestion:
-		p.nextToken()
-		if p.curToken.Type != TokenTasks {
-			return nil, fmt.Errorf("expected TASKS after INGESTION")
-		}
-		p.nextToken()
-		cmd = NewCommand("admin_list_user_ingestion_tasks_command")
-		if p.curToken.Type == TokenQuotedString {
-			var status string
-			status, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["status"] = status
-			p.nextToken()
-		}
+		return p.parseAdminListUserIngestionTasks(userName)
 	case TokenDatasets:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_datasets_command")
+		cmd = NewCommand("admin_list_user_datasets")
 	case TokenAgents:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_agents_command")
+		cmd = NewCommand("admin_list_user_agents")
 	case TokenChats:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_chats_command")
+		cmd = NewCommand("admin_list_user_chats")
 	case TokenSearches:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_searches_command")
+		cmd = NewCommand("admin_list_user_searches")
 	case TokenModels:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_models_command")
+		cmd = NewCommand("admin_list_user_models")
 	case TokenFiles:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_files_command")
+		cmd = NewCommand("admin_list_user_files")
 	case TokenKeys:
 		p.nextToken()
-		cmd = NewCommand("admin_list_user_keys_command")
+		cmd = NewCommand("admin_list_user_keys")
+	case TokenProvider:
+		return p.parseAdminListUserProviderInstanceModels(userName)
+	case TokenProviders:
+		p.nextToken()
+		cmd = NewCommand("admin_list_user_providers")
+	case TokenDefault:
+		return p.parseAdminListUserDefaultModels(userName)
 	default:
-		return nil, fmt.Errorf("expected INGESTION after USER")
+		return nil, fmt.Errorf("expected INGESTION or DATASETS or AGENTS or CHATS or SEARCHES or MODELS or FILES or KEYS after USER")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
 	}
 
 	cmd.Params["user_name"] = userName
@@ -1413,7 +1210,7 @@ func (p *Parser) parseAdminListIngestionTasks() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminRemoveCommand() (*Command, error) {
+func (p *Parser) parseAdminRemoveCommands() (*Command, error) {
 	p.nextToken() // consume REMOVE
 	switch p.curToken.Type {
 	case TokenIngestion:
@@ -1435,19 +1232,19 @@ func (p *Parser) parseAdminListResources() (*Command, error) {
 	return NewCommand("admin_list_resources_command"), nil
 }
 
-func (p *Parser) parseAdminCheckCommand() (*Command, error) {
+func (p *Parser) parseAdminCheck() (*Command, error) {
 	p.nextToken() // consume CHECK
 	switch p.curToken.Type {
 	case TokenLicense:
-		return p.parseAdminCheckLicenseCommand()
+		return p.parseAdminCheckLicense()
 	default:
 		return nil, fmt.Errorf("unknown CHECK target: %s", p.curToken.Value)
 	}
 }
 
-func (p *Parser) parseAdminCheckLicenseCommand() (*Command, error) {
+func (p *Parser) parseAdminCheckLicense() (*Command, error) {
 	p.nextToken() // consume LICENSE
-	cmd := NewCommand("admin_check_license_command")
+	cmd := NewCommand("admin_check_license")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -1456,7 +1253,7 @@ func (p *Parser) parseAdminCheckLicenseCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminCreateUserCommand() (*Command, error) {
+func (p *Parser) parseAdminCreateUser() (*Command, error) {
 	p.nextToken() // consume USER
 	userName, err := p.parseQuotedString()
 	if err != nil {
@@ -1474,7 +1271,7 @@ func (p *Parser) parseAdminCreateUserCommand() (*Command, error) {
 		}
 		p.nextToken()
 
-		cmd = NewCommand("admin_create_user_command")
+		cmd = NewCommand("admin_create_user")
 		cmd.Params["user_name"] = userName
 		cmd.Params["password"] = password
 		cmd.Params["role"] = "user"
@@ -1500,20 +1297,20 @@ func (p *Parser) parseAdminCreateUserAPIKeyCommand(userName string) (*Command, e
 		p.nextToken()
 	}
 
-	cmd := NewCommand("admin_create_user_api_key_command")
+	cmd := NewCommand("admin_create_user_api_key")
 	cmd.Params["user_name"] = userName
 
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminCreateRoleCommand() (*Command, error) {
+func (p *Parser) parseAdminCreateRole() (*Command, error) {
 	p.nextToken() // consume ROLE
 	roleName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := NewCommand("admin_create_role_command")
+	cmd := NewCommand("admin_create_role")
 	cmd.Params["role_name"] = roleName
 
 	p.nextToken()
@@ -1535,7 +1332,7 @@ func (p *Parser) parseAdminCreateRoleCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminDropUserCommand() (*Command, error) {
+func (p *Parser) parseAdminDropUser() (*Command, error) {
 	p.nextToken() // consume USER
 
 	if p.curToken.Type != TokenQuotedString {
@@ -1548,19 +1345,19 @@ func (p *Parser) parseAdminDropUserCommand() (*Command, error) {
 	}
 	p.nextToken()
 
-	switch p.curToken.Type {
-	case TokenKey:
-		return p.parseAdminDropUserAPIKeyCommand(userName)
-	default:
-		p.nextToken()
+	if p.curToken.Type == TokenKey {
+		return p.parseAdminDropUserAPIKey(userName)
+	}
+	if p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+		return nil, fmt.Errorf("expected KEY or end of DROP USER")
 	}
 
-	cmd := NewCommand("admin_drop_user_command")
+	cmd := NewCommand("admin_drop_user")
 	cmd.Params["user_name"] = userName
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminDropUserAPIKeyCommand(userName string) (*Command, error) {
+func (p *Parser) parseAdminDropUserAPIKey(userName string) (*Command, error) {
 	p.nextToken() // consume KEY
 
 	apiKey, err := p.parseQuotedString()
@@ -1568,12 +1365,13 @@ func (p *Parser) parseAdminDropUserAPIKeyCommand(userName string) (*Command, err
 		return nil, err
 	}
 
+	p.nextToken()
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
 
-	cmd := NewCommand("admin_drop_user_api_key_command")
+	cmd := NewCommand("admin_drop_user_api_key")
 	cmd.Params["user_name"] = userName
 	cmd.Params["api_key"] = apiKey
 
@@ -1626,7 +1424,7 @@ func (p *Parser) parseAdminShowFingerprintCommand() (*Command, error) {
 		p.nextToken()
 	}
 
-	return NewCommand("admin_show_fingerprint_command"), nil
+	return NewCommand("admin_show_fingerprint"), nil
 }
 
 func (p *Parser) parseAdminShowLicenseCommand() (*Command, error) {
@@ -1637,7 +1435,7 @@ func (p *Parser) parseAdminShowLicenseCommand() (*Command, error) {
 		p.nextToken()
 	}
 
-	return NewCommand("admin_show_license_command"), nil
+	return NewCommand("admin_show_license"), nil
 }
 
 func (p *Parser) parseMessageQueueCommand() (*Command, error) {
@@ -1708,6 +1506,399 @@ func (p *Parser) parseMessageQueueCommand() (*Command, error) {
 func (p *Parser) parseAdminListIngestors() (*Command, error) {
 	p.nextToken() // consume TASKS
 	cmd := NewCommand("admin_list_ingestors")
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListServices() (*Command, error) {
+	p.nextToken() // consume SERVICES
+
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return NewCommand("admin_list_services"), nil
+}
+
+func (p *Parser) parseAdminListModels() (*Command, error) {
+	p.nextToken() // consume MODELS
+	cmd := NewCommand("admin_list_all_models")
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListProviderModels() (*Command, error) {
+	p.nextToken() // consume PROVIDER
+
+	providerName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	if p.curToken.Type != TokenModels {
+		return nil, fmt.Errorf("expected MODELS")
+	}
+	p.nextToken() // consume MODELS
+	cmd := NewCommand("admin_list_provider_models")
+	cmd.Params["provider_name"] = providerName
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowProvider() (*Command, error) {
+	p.nextToken() // consume PROVIDER
+
+	providerName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("expected provider name: %w", err)
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenModel {
+		// SHOW PROVIDER 'provider_name' MODEL 'model_name'
+		return p.parseAdminShowProviderModel(providerName)
+	}
+
+	// Semicolon is optional
+
+	cmd := NewCommand("admin_show_provider")
+	cmd.Params["provider_name"] = providerName
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowProviderModel(providerName string) (*Command, error) {
+	p.nextToken() // consume MODEL
+
+	modelName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("expected model name: %w", err)
+	}
+	p.nextToken() // consume model_name
+
+	cmd := NewCommand("admin_show_provider_model")
+	cmd.Params["model_name"] = modelName
+	cmd.Params["provider_name"] = providerName
+
+	// Semicolon is optional
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowModel() (*Command, error) {
+	p.nextToken() // consume MODEL
+
+	modelName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("expected model name: %w", err)
+	}
+	p.nextToken()
+
+	// Semicolon is optional
+
+	cmd := NewCommand("admin_show_model")
+	cmd.Params["model_name"] = modelName
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowRole() (*Command, error) {
+	p.nextToken() // consume ROLE
+
+	roleName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	var cmd *Command
+	if p.curToken.Type == TokenPermission {
+		p.nextToken()
+		cmd = NewCommand("admin_show_role_permission")
+		cmd.Params["role_name"] = roleName
+	} else {
+		cmd = NewCommand("admin_show_role")
+		cmd.Params["role_name"] = roleName
+	}
+
+	// Semicolon is optional
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowService() (*Command, error) {
+	p.nextToken() // consume SERVICE
+	serviceIndex, err := p.parseNumber()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_show_service")
+	cmd.Params["service_index"] = serviceIndex
+
+	p.nextToken()
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListUserProviderInstanceModels(userName string) (*Command, error) {
+	p.nextToken() // consume PROVIDER
+
+	providerName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenInstances {
+		p.nextToken()
+		cmd := NewCommand("admin_list_user_provider_instances")
+		cmd.Params["user_name"] = userName
+		cmd.Params["provider_name"] = providerName
+
+		if p.curToken.Type == TokenSemicolon {
+			p.nextToken()
+		}
+		return cmd, nil
+	}
+
+	if p.curToken.Type != TokenInstance {
+		return nil, fmt.Errorf("expected INSTANCE after PROVIDER")
+	}
+	p.nextToken()
+
+	instanceName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	if p.curToken.Type != TokenModels {
+		return nil, fmt.Errorf("expected MODELS after INSTANCE")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_user_provider_instance_models")
+	cmd.Params["user_name"] = userName
+	cmd.Params["provider_name"] = providerName
+	cmd.Params["instance_name"] = instanceName
+
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListUserDefaultModels(userName string) (*Command, error) {
+	p.nextToken() // consume DEFAULT
+
+	if p.curToken.Type != TokenModels {
+		return nil, fmt.Errorf("expected MODELS after INSTANCE")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_user_default_models")
+	cmd.Params["user_name"] = userName
+
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListUserIngestionTasks(userName string) (*Command, error) {
+	p.nextToken() // consume INGESTION
+
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS after INGESTION")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_user_ingestion_tasks")
+	cmd.Params["user_name"] = userName
+
+	if p.curToken.Type == TokenQuotedString {
+		var status string
+		var err error
+		status, err = p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["status"] = status
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListConfigs() (*Command, error) {
+	p.nextToken() // consume CONFIGS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return NewCommand("admin_list_configs"), nil
+}
+
+func (p *Parser) parseAdminListVariables() (*Command, error) {
+	p.nextToken() // consume VARIABLES
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return NewCommand("admin_list_variables"), nil
+}
+
+func (p *Parser) parseAdminListEnvironments() (*Command, error) {
+	p.nextToken() // consume ENVIRONMENTS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return NewCommand("admin_list_environments"), nil
+}
+
+func (p *Parser) parseListAvailableProviders() (*Command, error) {
+	p.nextToken() // consume AVAILABLE
+
+	if p.curToken.Type != TokenProviders {
+		return nil, fmt.Errorf("expected PROVIDERS")
+	}
+
+	p.nextToken() // consume PROVIDERS
+	return NewCommand("admin_list_available_providers"), nil
+}
+
+func (p *Parser) parseAdminDropRole() (*Command, error) {
+	p.nextToken() // consume ROLE
+	roleName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_drop_role")
+	cmd.Params["role_name"] = roleName
+
+	p.nextToken()
+	// Semicolon is optional for UNSET TOKEN
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminGrantCommands() (*Command, error) {
+	p.nextToken() // consume GRANT
+
+	if p.curToken.Type == TokenAdmin {
+		return p.parseAdminGrantAdmin()
+	}
+
+	return p.parseAdminGrantPermission()
+}
+
+func (p *Parser) parseAdminRevokeCommands() (*Command, error) {
+	p.nextToken() // consume REVOKE
+
+	if p.curToken.Type == TokenAdmin {
+		return p.parseAdminRevokeAdmin()
+	}
+
+	return p.parseAdminRevokePermission()
+}
+
+func (p *Parser) parseAdminStartService() (*Command, error) {
+	p.nextToken() // consume START
+
+	if p.curToken.Type != TokenService {
+		return nil, fmt.Errorf("expected SERVICE")
+	}
+	p.nextToken()
+
+	serviceIndex, err := p.parseNumber()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_start_service")
+	cmd.Params["service_index"] = serviceIndex
+
+	p.nextToken()
+	// Semicolon is optional
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShutdownCommands() (*Command, error) {
+	p.nextToken() // consume SHUTDOWN
+
+	switch p.curToken.Type {
+	case TokenService:
+		return p.parseAdminShutdownService()
+	case TokenIngestor:
+		return p.parseAdminShutdownIngestor()
+	default:
+		return nil, fmt.Errorf("expected SERVICE or INGESTOR")
+	}
+}
+
+func (p *Parser) parseAdminShutdownService() (*Command, error) {
+	p.nextToken() // consume SERVICE
+
+	serviceIndex, err := p.parseNumber()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_shutdown_service")
+	cmd.Params["service_index"] = serviceIndex
+
+	p.nextToken()
+	// Semicolon is optional
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShutdownIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	ingestorName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_shutdown_ingestor_command")
+	cmd.Params["ingestor_name"] = ingestorName
+
+	p.nextToken()
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminRestart() (*Command, error) {
+	p.nextToken() // consume RESTART
+	if p.curToken.Type != TokenService {
+		return nil, fmt.Errorf("expected SERVICE")
+	}
+	p.nextToken()
+
+	serviceIndex, err := p.parseNumber()
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_restart_service")
+	cmd.Params["service_index"] = serviceIndex
+
+	p.nextToken()
+	// Semicolon is optional
 
 	return cmd, nil
 }

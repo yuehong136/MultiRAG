@@ -9,7 +9,8 @@ import (
 // parseSearchCommand parses the dataset search grammar. Context Engine search
 // uses the filesystem command grammar.
 func (p *Parser) parseSearchCommand() (*Command, error) {
-	p.nextToken() // consume SEARCH
+	retrieve := p.curToken.Type == TokenRetrieve
+	p.nextToken()
 	if p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {
 		dashes := 0
 		for p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {
@@ -30,10 +31,17 @@ func (p *Parser) parseSearchCommand() (*Command, error) {
 		return NewCommand("search_help"), nil
 	}
 	question, err := p.parseQuotedString()
+	if retrieve && p.curToken.Type == TokenIdentifier {
+		question = p.curToken.Value
+		err = nil
+	}
 	if err != nil || strings.TrimSpace(question) == "" {
 		return nil, fmt.Errorf("a non-empty quoted search question is required")
 	}
 	p.nextToken()
+	if retrieve && p.curToken.Type != TokenOn {
+		return p.parseRetrievePath(question)
+	}
 	for _, expected := range []int{TokenOn, TokenDatasets} {
 		if p.curToken.Type != expected {
 			return nil, fmt.Errorf("expected ON DATASETS after search question")
@@ -160,4 +168,44 @@ func (p *Parser) parseSearchStringList() ([]string, error) {
 		}
 		p.nextToken()
 	}
+}
+
+// parseRetrievePath dispatches a path search to the same Context Engine used by SEARCH.
+func (p *Parser) parseRetrievePath(question string) (*Command, error) {
+	var path strings.Builder
+	limit := 10
+	for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+		switch {
+		case p.curToken.Type == TokenIllegal && p.curToken.Value == "-":
+			p.nextToken()
+			if !strings.EqualFold(p.curToken.Value, "n") {
+				return nil, fmt.Errorf("expected -n in retrieval path")
+			}
+			p.nextToken()
+			n, err := p.parseNumber()
+			if err != nil || n < 1 {
+				return nil, fmt.Errorf("expected a positive retrieval limit")
+			}
+			limit = n
+		case p.curToken.Type == TokenIdentifier, isKeyword(p.curToken.Type), p.curToken.Type == TokenNumber,
+			p.curToken.Type == TokenIllegal && (p.curToken.Value == "." || p.curToken.Value == "/"):
+			path.WriteString(p.curToken.Value)
+		default:
+			return nil, fmt.Errorf("unexpected token %q in retrieval path", p.curToken.Value)
+		}
+		p.nextToken()
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("unexpected input after retrieval path")
+	}
+	dir := strings.TrimPrefix(path.String(), "./")
+	if dir == "" || dir == "." {
+		dir = "datasets"
+	}
+	cmd := NewCommand("file_system_command")
+	cmd.Params["search_args"] = []string{"search", "--query", question, "--dir", dir, "-n", strconv.Itoa(limit)}
+	return cmd, nil
 }

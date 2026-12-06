@@ -436,3 +436,24 @@ func TestFilesystemCommandUsesCurrentMode(t *testing.T) {
 		t.Fatalf("unexpected API filesystem response: %#v, requests %d", result, requests.Load())
 	}
 }
+
+func TestRetrieveContextPath(t *testing.T) {
+	for _, tc := range []struct{ input, dir, limit string }{
+		{"RETRIEVE 'hello world' ./datasets/a.b/files -n 3;", "datasets/a.b/files", "3"},
+		{"RETRIEVE word .", "datasets", "10"},
+	} {
+		cmd, err := NewParser(tc.input).Parse(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := cmd.Params["search_args"].([]string)
+		if cmd.Type != "file_system_command" || args[4] != tc.dir || args[6] != tc.limit {
+			t.Fatal(cmd)
+		}
+	}
+	for _, input := range []string{"RETRIEVE word a@b", "RETRIEVE word .; another", "RETRIEVE word . -n 0"} {
+		if _, err := NewParser(input).Parse(false); err == nil {
+			t.Fatal(input)
+		}
+	}
+}

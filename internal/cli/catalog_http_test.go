@@ -57,7 +57,8 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	models := service.NewModelProviderServiceWithCatalog(manager, nil)
 	h := handler.NewModelHandler(models)
 	engine := gin.New()
-	for _, prefix := range []string{"/api/v1", "/api/v1/admin"} {
+	{
+		prefix := "/api/v1"
 		group := engine.Group(prefix)
 		group.Use(func(c *gin.Context) {
 			if c.GetHeader("Authorization") != "fixture" {
@@ -72,7 +73,8 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	server := providerKeyServer(t, engine)
 	u, _ := url.Parse(server.URL)
 	port, _ := strconv.Atoi(u.Port())
-	for _, mode := range []string{"user", "admin"} {
+	{
+		mode := "user"
 		client := NewMultiRAGClient(mode)
 		app := newTestCLIWithClient(t, client)
 		client.HTTPClient.Host = u.Hostname()
@@ -146,7 +148,8 @@ func TestCatalogCLIHTTP(t *testing.T) {
 	if err != nil || total != 0 || list == nil || len(list) != 0 {
 		t.Fatal("empty catalog must return []/0")
 	}
-	for _, target := range []string{"/api/v1/all-models", "/api/v1/admin/all-models"} {
+	{
+		target := "/api/v1/all-models"
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
 		if rec.Code != 401 {

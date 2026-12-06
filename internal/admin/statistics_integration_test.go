@@ -31,6 +31,7 @@ import (
 )
 
 type adminFixture struct {
+	handler        *Handler
 	db             *gorm.DB
 	reader         *sql.DB
 	client         *cli.CLI
@@ -84,7 +85,8 @@ func newAdminFixture(t *testing.T) *adminFixture {
 		}
 	}
 	app := gin.New()
-	NewRouter(NewHandler(NewService())).Setup(app)
+	h := NewHandler(NewService())
+	NewRouter(h).Setup(app)
 	httpServer := httptest.NewServer(app)
 	t.Cleanup(httpServer.Close)
 	addr, _ := url.Parse(httpServer.URL)
@@ -96,7 +98,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	t.Cleanup(client.Cleanup)
 	client.AdminServerClient.LoginToken = tokens["admin"]
 	t.Logf("database=%s schema=%s", cfg.Database, schema)
-	return &adminFixture{db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
+	return &adminFixture{handler: h, db: db, reader: reader, client: client, url: httpServer.URL + "/api/v1/admin", userToken: tokens["member"]}
 }
 
 func (f *adminFixture) command(t *testing.T, text string) (cli.ResponseIf, error) {
@@ -166,20 +168,23 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 	f.request(t, "GET", "/users", "{", token, 400)
 	for _, command := range []string{
 		"SHOW USER 'member@example.invalid' ACTIVITY DAYS 2", "SHOW USER 'member@example.invalid' DATASET 'kb' TREE", "SHOW USER 'member@example.invalid' SUMMARY", "SHOW USER 'member@example.invalid' STORAGE", "SHOW USER 'member@example.invalid' INDEX", "SHOW USER 'member@example.invalid' QUOTA", "SHOW USER 'member@example.invalid' PERMISSION",
-		"ALTER USER 'member@example.invalid' SET ROLE staff;", "SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
+		"SHOW USERS SUMMARY", "SHOW USERS ACTIVITY DAYS 3 WINDOW 2", "LIST USERS STORAGE TOP 3", "SHOW QUOTA SUMMARY", "SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "PURGE ORPHAN", "PURGE USER 'member@example.invalid'", "PURGE PREVIEW USERS INACTIVE",
 	} {
 		_, err = f.command(t, command)
 		if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
-	for _, command := range []string{"LIST ROLES;", "SHOW ROLE staff;", "CREATE ROLE 'staff';", "ALTER ROLE staff SET DESCRIPTION 'x';", "DROP ROLE staff;", "GRANT read ON docs TO ROLE staff;", "REVOKE read ON docs FROM ROLE staff;"} {
+	for _, command := range []string{"LIST ROLES;", "SHOW ROLE 'staff';", "CREATE ROLE 'staff';", "ALTER ROLE 'staff' SET DESCRIPTION 'x';", "DROP ROLE 'staff';", "GRANT 'read' ON 'docs' TO ROLE 'staff';", "REVOKE 'read' ON 'docs' FROM ROLE 'staff';"} {
 		_, err = f.command(t, command)
-		if err == nil || !strings.Contains(err.Error(), "not implemented") {
+		if err == nil || !(strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "enterprise edition")) {
 			t.Fatalf("%s: %v", command, err)
 		}
 	}
-	f.request(t, "GET", "/roles/staff/permission", "", token, 501)
+	if _, err := cli.NewParser("ALTER USER 'member@example.invalid' SET ROLE staff;").Parse(true); err == nil {
+		t.Fatal("retired role assignment accepted")
+	}
+	f.request(t, "GET", "/roles/staff/permission", "", token, 200)
 	for _, route := range []struct{ path, body string }{{"reports", "{}"}, {"storage", ""}, {"index", ""}, {"documents", ""}, {"quota", "{}"}} {
 		result := f.request(t, "GET", "/users/"+route.path+"?page=2&page_size=3&top=4", route.body, token, 200)
 		data := result["data"].(map[string]any)

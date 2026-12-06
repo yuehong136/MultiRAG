@@ -500,8 +500,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenLicense, Value: ident}
 	case "FINGERPRINT":
 		return Token{Type: TokenFingerprint, Value: ident}
-	case "MESSAGE_QUEUE":
-		return Token{Type: TokenMessageQueue, Value: ident}
+	case "MQ":
+		return Token{Type: TokenMQ, Value: ident}
 	case "PENDING":
 		return Token{Type: TokenPending, Value: ident}
 	case "PUBLISH":
@@ -512,6 +512,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenNoACK, Value: ident}
 	case "INGESTORS":
 		return Token{Type: TokenIngestors, Value: ident}
+	case "START":
+		return Token{Type: TokenStart, Value: ident}
+	case "INGESTOR":
+		return Token{Type: TokenIngestor, Value: ident}
 	case "LOG":
 		return Token{Type: TokenLog, Value: ident}
 	case "LEVEL":
