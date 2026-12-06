@@ -711,7 +711,8 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
         own = gateway.get("/v1/usage", headers={"authorization": f"Bearer {full_key['key']}"}).json()
     mine = [row for row in rows if row.key_id == full_key["id"]]
-    assert (own["key"], own["quota"]) == ({"name": "eval-runner"}, None)
+    # This key holds no quota: the list of where its quotas stand is empty.
+    assert (own["key"], own["quotas"]) == ({"name": "eval-runner"}, [])
     assert (own["today"]["requests"], own["today"]["total_tokens"]) == (len(mine), sum(row.total_tokens or 0 for row in mine))
     assert own["month"] == own["today"] and own["today"]["requests"] > 0
     # Calls made through an SDK name it; these two came from the OpenAI and Anthropic SDKs.
@@ -1462,11 +1463,13 @@ def test_a_models_web_search_is_run_at_the_search_service_its_owner_set_up(owned
     assert (message.usage.input_tokens, message.usage.output_tokens, message.stop_reason) == (130, 16, "end_turn")
     assert asked == [(stored, "gateway conformance")]
     row = logs(owned_engine)[-1]
-    assert (row.endpoint, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_details) == ("messages", 200, 130, 16, 146, {"web_search_requests": 1})
+    # One search, and the gateway ran it: the details of a call say who did.
+    searched = {"web_search_requests": 1, "web_search_by": "gateway"}
+    assert (row.endpoint, row.status_code, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_details) == ("messages", 200, 130, 16, 146, searched)
 
     with management(owned_engine, owner) as admin:
         shown = admin.get(f"{_PREFIX}/logs").json()["data"]["items"][0]
-        assert shown["usage_details"] == {"web_search_requests": 1}
+        assert shown["usage_details"] == searched
         # Switched off, a model that asks for a search is told there is none.
         assert admin.patch(settings_url, json={"web_search": None}).json()["data"]["web_search"] is None
     asked.clear()
