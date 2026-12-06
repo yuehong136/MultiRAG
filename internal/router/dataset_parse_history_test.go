@@ -4,6 +4,9 @@ package router
 
 import (
 	"encoding/json"
+	"errors"
+	"gorm.io/gorm"
+	"multirag/internal/common"
 	"net/http"
 	"strings"
 	"testing"
@@ -111,4 +114,83 @@ func TestParseDocumentSelectionAcrossDatabasePages(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	t.Logf("dataset %s: %d submitted, %d distinct documents, 257 stream records", f.kb, tasks, documents)
+}
+
+func TestParseSQLAndFileLookupFailures(t *testing.T) {
+	f := newDatasetHTTPTest(t, parseEmptyIndex{})
+	redis := initDatasetQueue(t).GetClient()
+	id := strings.ReplaceAll(uuid.NewString(), "-", "")
+	old := strings.ReplaceAll(uuid.NewString(), "-", "")
+	status, finished, name := "1", "3", "history.txt"
+	f.add(t, &entity.Document{ID: id, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", Type: "txt", Status: &status, Run: &finished, ParserConfig: entity.JSONMap{}, Location: &name}, &entity.Task{ID: old, DocID: id, Progress: 1})
+	deny := func(t *testing.T) {
+		t.Helper()
+		data := f.request(t, "POST", f.kb+"/chunks", `{"document_ids":["`+id+`"]}`, f.owner, 200, false)
+		if data["code"] != float64(common.CodeServerError) {
+			t.Fatal(data)
+		}
+		var run string
+		var count int
+		if err := f.reader.QueryRow("select run,(select count(*) from t_ai_tasks where id=$2) from t_ai_documents where id=$1", id, old).Scan(&run, &count); err != nil || run != finished || count != 1 {
+			t.Fatal(run, count, err)
+		}
+		if n, err := redis.XLen(t.Context(), "te.0.common").Result(); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	}
+	for _, trial := range []struct{ stage, table string }{{"query", "t_ai_documents"}, {"delete", "t_ai_tasks"}, {"update", "t_ai_documents"}} {
+		t.Run(trial.stage, func(t *testing.T) {
+			cb := f.db.Callback()
+			reg, unreg := cb.Query().Before("gorm:query").Register, cb.Query().Remove
+			switch trial.stage {
+			case "delete":
+				reg, unreg = cb.Delete().Before("gorm:delete").Register, cb.Delete().Remove
+			case "update":
+				reg, unreg = cb.Update().Before("gorm:update").Register, cb.Update().Remove
+			}
+			label := "k_parse_" + trial.stage
+			if err := reg(label, func(tx *gorm.DB) {
+				if tx.Statement.Table == trial.table {
+					tx.AddError(errors.New("isolated SQL fault"))
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := unreg(label); err != nil {
+					t.Error(err)
+				}
+			})
+			deny(t)
+		})
+	}
+	if err := f.db.Model(&entity.Document{}).Where("id=?", id).Update("location", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	deny(t)
+}
+func TestParseElasticsearchDeletionFailure(t *testing.T) {
+	f := newDatasetESFixture(t)
+	q := initDatasetQueue(t).GetClient()
+	id := strings.ReplaceAll(uuid.NewString(), "-", "")
+	status, finished, name := "1", "3", "old.txt"
+	f.add(t, &entity.Document{ID: id, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", Type: "txt", Status: &status, Run: &finished, ParserConfig: entity.JSONMap{}, Location: &name})
+	f.call(t, "PUT", "/_doc/original?refresh=true", `{"id":"original","kb_id":"`+f.kb+`","doc_id":"`+id+`"}`, 201)
+	f.call(t, "PUT", "/_settings", `{"index.blocks.write":true}`, 200)
+	defer f.call(t, "PUT", "/_settings", `{"index.blocks.write":false}`, 200)
+	data := f.request(t, "POST", f.kb+"/chunks", `{"document_ids":["`+id+`"]}`, f.owner, 200, false)
+	if data["code"] != float64(common.CodeServerError) {
+		t.Fatal(data)
+	}
+	if f.call(t, "GET", "/_source/original", "", 200)["id"] != "original" {
+		t.Fatal("chunk changed")
+	}
+	var run string
+	var count int
+	if err := f.reader.QueryRow("select run,(select count(*) from t_ai_tasks where doc_id=$1) from t_ai_documents where id=$1", id).Scan(&run, &count); err != nil || run != finished || count != 0 {
+		t.Fatal(run, count, err)
+	}
+	if n, err := q.XLen(t.Context(), "te.0.common").Result(); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
 }
