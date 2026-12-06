@@ -19,6 +19,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"net/http"
 	"strings"
@@ -135,7 +136,7 @@ func (h *AgentHandler) streamOpenAICompat(
 	completionID, model string,
 	promptTokens int,
 ) {
-	c.Header("Content-Type", "text/event-stream")
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 
@@ -309,7 +310,7 @@ func openAICompatUsageForCompletion(promptTokens, completionTokens int) *openAIC
 
 func writeOpenAICompatSSE(c *gin.Context, payload any) error {
 	controller := http.NewResponseController(c.Writer)
-	if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && err != http.ErrNotSupported {
+	if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return err
 	}
 	data, err := json.Marshal(payload)
