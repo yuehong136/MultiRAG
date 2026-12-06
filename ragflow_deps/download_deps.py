@@ -21,7 +21,19 @@ from huggingface_hub import snapshot_download
 
 UV_VERSION = "0.13.10"
 UV_RELEASE_BASE_URL = f"https://releases.astral.sh/github/uv/releases/download/{UV_VERSION}"
-UV_ARCHIVE_SHA256 = {
+STAGEHAND_RELEASE = "https://github.com/browserbase/stagehand/releases/download/stagehand-server-v3/v3.7.2"
+CHROME_ARM64_RELEASE = "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/linux-arm64"
+BROWSER_URLS = [
+    f"{STAGEHAND_RELEASE}/stagehand-server-v3-linux-x64",
+    f"{STAGEHAND_RELEASE}/stagehand-server-v3-linux-arm64",
+    f"{CHROME_ARM64_RELEASE}/chrome-linux-arm64.zip",
+    f"{CHROME_ARM64_RELEASE}/chromedriver-linux-arm64.zip",
+]
+ARTIFACT_SHA256 = {
+    "stagehand-server-v3-linux-x64": "72b526042511e24c30eaab8b49bb8372c6ae1429af56eec9328f99d6db14b90f",
+    "stagehand-server-v3-linux-arm64": "d8d0e9836e436eb9331aadc6cada935904548a7b8f5b9374a86f486444de20cb",
+    "chrome-linux-arm64.zip": "18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10",
+    "chromedriver-linux-arm64.zip": "af7cb61caa793ad658247579018ec85a72e52eb19694277e617c023bbc4b134f",
     "uv-x86_64-unknown-linux-gnu.tar.gz": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
     "uv-aarch64-unknown-linux-gnu.tar.gz": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
 }
@@ -44,6 +56,7 @@ def get_urls(use_china_mirrors: bool = False) -> list[str | list[str]]:
             ["https://registry.npmmirror.com/-/binary/chrome-for-testing/121.0.6167.85/linux64/chromedriver-linux64.zip", "chromedriver-linux64-121-0-6167-85"],
             f"{UV_RELEASE_BASE_URL}/uv-x86_64-unknown-linux-gnu.tar.gz",
             f"{UV_RELEASE_BASE_URL}/uv-aarch64-unknown-linux-gnu.tar.gz",
+            *BROWSER_URLS,
         ]
     else:
         return [
@@ -56,6 +69,7 @@ def get_urls(use_china_mirrors: bool = False) -> list[str | list[str]]:
             ["https://storage.googleapis.com/chrome-for-testing-public/121.0.6167.85/linux64/chromedriver-linux64.zip", "chromedriver-linux64-121-0-6167-85"],
             f"{UV_RELEASE_BASE_URL}/uv-x86_64-unknown-linux-gnu.tar.gz",
             f"{UV_RELEASE_BASE_URL}/uv-aarch64-unknown-linux-gnu.tar.gz",
+            *BROWSER_URLS,
         ]
 
 
@@ -81,7 +95,7 @@ def calculate_sha256(path: Path) -> str:
 
 def download_file(download_url: str, filename: str) -> None:
     path = Path(filename)
-    expected_sha256 = UV_ARCHIVE_SHA256.get(filename)
+    expected_sha256 = ARTIFACT_SHA256.get(filename)
     if path.exists():
         if expected_sha256 is None or calculate_sha256(path) == expected_sha256:
             return
@@ -162,13 +176,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    os.chdir(Path(__file__).resolve().parent)
     args = parse_args(argv)
+    runtime_dir = args.runtime_model_dir.expanduser().resolve() if args.runtime_model_dir is not None else None
+    os.chdir(Path(__file__).resolve().parent)
 
     if not args.runtime_models_only:
         download_build_dependencies(args.china_mirrors)
-    if args.runtime_model_dir is not None:
-        download_runtime_models(args.runtime_model_dir)
+    if runtime_dir is not None:
+        download_runtime_models(runtime_dir)
 
 
 if __name__ == "__main__":

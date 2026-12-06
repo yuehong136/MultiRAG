@@ -102,8 +102,41 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26.2'
+          go-version-file: go.mod
           cache-dependency-path: go.sum
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Windows'
+        with:
+          python-version: '3.12'
+      - name: Prepare Unix tokenizer build tools
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GOOS" == linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential libpcre2-dev libsimde-dev pkg-config
+          else
+            brew list pcre2 >/dev/null 2>&1 || brew install pcre2
+            brew list simde >/dev/null 2>&1 || brew install simde
+          fi
+          python3 -m pip install --user cmake==4.0.3
+          cmake_bin="$(python3 -m site --user-base)/bin"
+          "$cmake_bin/cmake" --version
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+      - name: Build Unix tokenizer archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build=internal/cpp/cmake-build-release
+          if [[ "$GOOS" == darwin ]]; then
+            export CMAKE_PREFIX_PATH="$(brew --prefix pcre2):$(brew --prefix simde)"
+            export CXXFLAGS="-I$(brew --prefix simde)/include"
+          fi
+          cmake -S internal/cpp -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
+          test -s "$build/librag_tokenizer_c_api.a"
       - name: Prepare office_oxide for Linux and macOS
         if: runner.os != 'Windows'
         shell: bash
@@ -162,6 +195,10 @@ jobs:
             ${{ matrix.msys_prefix }}-clang
             ${{ matrix.msys_prefix }}-lld
             ${{ matrix.msys_prefix }}-llvm
+            ${{ matrix.msys_prefix }}-cmake
+            ${{ matrix.msys_prefix }}-ninja
+            ${{ matrix.msys_prefix }}-pcre2
+            ${{ matrix.msys_prefix }}-pkgconf
       - name: Build Go CLI for Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -177,11 +214,49 @@ jobs:
             --output "$source_dir/source.tar.gz"
           tar -xzf "$source_dir/source.tar.gz" -C "$source_dir" --strip-components=1
           rustup target add "$RUST_TARGET"
-          CC="$(cygpath -m "$MINGW_PREFIX/bin/clang.exe")"
-          AR="$(cygpath -m "$MINGW_PREFIX/bin/llvm-ar.exe")"
-          export CC AR
+          resolve_tool() {
+            local path
+            path="$(command -v "$1.exe" || command -v "$1")" || return 1
+            if [[ "$path" != *.exe && -f "$path.exe" ]]; then path="$path.exe"; fi
+            [[ -f "$path" && -x "$path" ]] || return 1
+            cygpath -am "$path"
+          }
+          CC="$(resolve_tool clang)"
+          CXX="$(resolve_tool clang++)"
+          AR="$(resolve_tool llvm-ar)"
+          export CC CXX AR
+          for compiler in "$CC" "$CXX"; do
+            case "$("$compiler" -dumpmachine)" in
+              "${RUST_TARGET%%-*}"-*-mingw*|"${RUST_TARGET%%-*}"-*-windows-gnu*) ;;
+              *) echo "Unexpected $compiler target for $RUST_TARGET" >&2; exit 1 ;;
+            esac
+          done
           "$CC" --version
+          "$CXX" --version
           "$AR" --version
+          pcre_libdir="$(cygpath -m "$(pkg-config --variable=libdir libpcre2-8)")"
+          pcre_include="$(cygpath -m "$(pkg-config --variable=includedir libpcre2-8)")"
+          test -s "$pcre_libdir/libpcre2-8.a"
+          test -s "$pcre_include/pcre2.h"
+          simde_dir="$(cygpath -u "$RUNNER_TEMP")/simde"
+          mkdir -p "$simde_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://codeload.github.com/simd-everywhere/simde/tar.gz/refs/tags/v0.8.2 \
+            --output "$simde_dir/source.tar.gz"
+          echo "ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb  $simde_dir/source.tar.gz" | sha256sum -c -
+          tar xzf "$simde_dir/source.tar.gz" -C "$simde_dir" --strip-components=1
+          test -s "$simde_dir/simde/x86/sse4.1.h"
+          build=internal/cpp/cmake-build-release
+          cmake -S internal/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+            "-DCMAKE_CXX_FLAGS=-DPCRE2_STATIC -I\"$(cygpath -am "$simde_dir")\" -I\"$pcre_include\""
+          cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
+          tokenizer="$(cygpath -am "$build/librag_tokenizer_c_api.a")"
+          test -s "$tokenizer"
+          # Reference the C API independently: a CLI with no tokenizer imports can
+          # otherwise link successfully even when the archive has unresolved symbols.
+          "$CXX" -static internal/cpp/rag_analyzer_c_test.cpp "$tokenizer" "$pcre_libdir/libpcre2-8.a" \
+            -o "$build/tokenizer-link-test.exe"
           linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
           export "${linker_env//-/_}=$CC"
           (
@@ -195,11 +270,23 @@ jobs:
           cp "$source_dir/include/office_oxide_c/office_oxide.h" "$source_dir/include/office_oxide.h"
           test -s "$source_dir/include/office_oxide.h"
           export CGO_CFLAGS="\"-I$prefix/include\" \"-I$prefix/include/office_oxide_c\""
-          export CGO_LDFLAGS="\"$archive\" -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32 -lsynchronization"
+          export CGO_LDFLAGS="\"$archive\" \"$tokenizer\" \"$pcre_libdir/libpcre2-8.a\" -lc++ -static -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32 -lsynchronization"
           mkdir -p dist/cli
           go build -tags office_oxide -trimpath \
             -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
             -o "dist/cli/$CLI_ASSET" ./cmd/multirag_cli.go
+          for binary in "dist/cli/$CLI_ASSET" "$build/tokenizer-link-test.exe"; do
+            details="$(llvm-readobj --file-headers --coff-imports "$binary")"
+            case "$GOARCH" in
+              amd64) machine=IMAGE_FILE_MACHINE_AMD64 ;;
+              arm64) machine=IMAGE_FILE_MACHINE_ARM64 ;;
+            esac
+            grep -F "Machine: $machine " <<< "$details"
+            grep 'Name: ' <<< "$details"
+            if grep -Ei 'Name: .*(office_oxide|pcre2|libc\+\+|libunwind|libwinpthread|libgcc|msys-).*\.dll' <<< "$details"; then
+              exit 1
+            fi
+          done
       - name: Verify release binary without the build tools
         shell: bash
         run: |

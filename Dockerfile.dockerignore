@@ -46,8 +46,8 @@ docker/.env.*
 core/res/deepdoc/
 core/llm/embedding_model/models/
 
-# Inputs for Dockerfile.deps are mounted from the prebuilt dependency image;
-# do not resend or accidentally retain them in the application build context.
+# Dependencies are mounted from the separate image. Also exclude outputs from older checkouts.
+ragflow_deps/
 huggingface.co/
 models/
 runtime_models/
