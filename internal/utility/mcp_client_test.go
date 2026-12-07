@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -339,13 +340,54 @@ func TestMCPDiscoveryInlineSSEAndCancellation(t *testing.T) {
 			start := time.Now()
 			tools, err := fetchMCPTools(ctx, FetchOptions{URL: server.URL, ServerType: TransportStreamableHTTP}, mcpTestClient(t))
 			if cancelled {
-				if err == nil || time.Since(start) > time.Second {
-					t.Fatal("cancelled stream not closed", err)
+				if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+					t.Fatal("cancelled stream not closed with the deadline's error", err)
 				}
 			} else if err != nil || len(tools) != 1 {
 				t.Fatal("inline SSE failed", err)
 			}
 		})
+	}
+}
+
+// A response that stops arriving is the server's fault only while the caller is
+// still waiting for it. Each reader gets part of a message, then a failed read.
+func TestMCPResponseReadFailureFollowsContext(t *testing.T) {
+	failed := errors.New("connection reset by peer")
+	broken := func(received string) io.Reader {
+		return io.MultiReader(strings.NewReader(received), iotest.ErrReader(failed))
+	}
+	reads := map[string]func(context.Context) error{
+		"json body": func(ctx context.Context) error {
+			_, err := readMCPBody(ctx, broken(`{"jsonrpc":"2.0","id":0,`))
+			return err
+		},
+		"sse endpoint": func(ctx context.Context) error {
+			_, err := readMCPSSEEndpoint(ctx, newMCPSSEReader(broken("event: heartbeat\ndata: alive\n\nevent: endpoint\ndata: /mess")))
+			return err
+		},
+		"sse reply": func(ctx context.Context) error {
+			_, err := readMCPSSEReply(ctx, newMCPSSEReader(broken(": working\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",")), 0)
+			return err
+		},
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+	for name, read := range reads {
+		for _, tc := range []struct {
+			ctx  context.Context
+			want error
+		}{
+			{context.Background(), ErrMCPProtocol},
+			{cancelled, context.Canceled},
+			{expired, context.DeadlineExceeded},
+		} {
+			if err := read(tc.ctx); !errors.Is(err, tc.want) {
+				t.Errorf("%s: read error = %v, want %v", name, err, tc.want)
+			}
+		}
 	}
 }
 
@@ -372,22 +414,22 @@ func TestMCPDiscoveryProtocolFailureAndHeaderSafety(t *testing.T) {
 func TestMCPDiscoverySSEHeartbeatBudgetAndMessageErrors(t *testing.T) {
 	heartbeat := "event: heartbeat\ndata: alive\n\n"
 	for _, count := range []int{127, 128} {
-		_, err := readMCPSSEEndpoint(newMCPSSEReader(strings.NewReader(strings.Repeat(heartbeat, count) + "event: endpoint\ndata: /message\n\n")))
+		_, err := readMCPSSEEndpoint(context.Background(), newMCPSSEReader(strings.NewReader(strings.Repeat(heartbeat, count)+"event: endpoint\ndata: /message\n\n")))
 		if (err != nil) != (count == 128) {
 			t.Fatal("endpoint event budget", count, err)
 		}
 		reply := `{"jsonrpc":"2.0","id":0,"result":{"tools":[]}}`
-		_, err = readMCPSSEReply(newMCPSSEReader(strings.NewReader(strings.Repeat(heartbeat, count)+"event: message\ndata: "+reply+"\n\n")), 0)
+		_, err = readMCPSSEReply(context.Background(), newMCPSSEReader(strings.NewReader(strings.Repeat(heartbeat, count)+"event: message\ndata: "+reply+"\n\n")), 0)
 		if (err != nil) != (count == 128) {
 			t.Fatal("reply event budget", count, err)
 		}
 	}
 	for _, event := range []string{"message", ""} {
 		malformed := heartbeat + "event: " + event + "\ndata: invalid-json\n\nevent: endpoint\ndata: /message\n\n"
-		if _, err := readMCPSSEEndpoint(newMCPSSEReader(strings.NewReader(malformed))); err == nil {
+		if _, err := readMCPSSEEndpoint(context.Background(), newMCPSSEReader(strings.NewReader(malformed))); err == nil {
 			t.Fatal("malformed protocol message hidden before endpoint")
 		}
-		if _, err := readMCPSSEReply(newMCPSSEReader(strings.NewReader(malformed)), 0); err == nil {
+		if _, err := readMCPSSEReply(context.Background(), newMCPSSEReader(strings.NewReader(malformed)), 0); err == nil {
 			t.Fatal("malformed protocol message hidden before response")
 		}
 	}
@@ -436,12 +478,12 @@ func TestMCPDiscoveryInitializeServerInfo(t *testing.T) {
 func TestMCPDiscoveryEmptySSEMessageBudget(t *testing.T) {
 	for _, keepalive := range []string{"event: message\ndata:\n\n", "data:\n\n"} {
 		for _, count := range []int{127, 128} {
-			_, err := readMCPSSEEndpoint(newMCPSSEReader(strings.NewReader(strings.Repeat(keepalive, count) + "event: endpoint\ndata: /message\n\n")))
+			_, err := readMCPSSEEndpoint(context.Background(), newMCPSSEReader(strings.NewReader(strings.Repeat(keepalive, count)+"event: endpoint\ndata: /message\n\n")))
 			if (err != nil) != (count == 128) {
 				t.Fatal("empty endpoint message budget", count, err)
 			}
 			reply := `{"jsonrpc":"2.0","id":0,"result":{"tools":[]}}`
-			_, err = readMCPSSEReply(newMCPSSEReader(strings.NewReader(strings.Repeat(keepalive, count)+"data: "+reply+"\n\n")), 0)
+			_, err = readMCPSSEReply(context.Background(), newMCPSSEReader(strings.NewReader(strings.Repeat(keepalive, count)+"data: "+reply+"\n\n")), 0)
 			if (err != nil) != (count == 128) {
 				t.Fatal("empty reply message budget", count, err)
 			}
