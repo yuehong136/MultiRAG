@@ -306,7 +306,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(status.Status, status.Reason) })
 	jwtFor := func(name string) string {
 		t.Helper()
-		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: ids[name] + "@afteraab-f-http.test", ExpiresAt: jwt.NewNumericDate(time.Now().Add(5 * time.Minute))}).SignedString([]byte(secret))
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: ids[name], ExpiresAt: jwt.NewNumericDate(time.Now().Add(5 * time.Minute))}).SignedString([]byte(secret))
 		if err != nil {
 			t.Fatal("HTTP JWT signing failed")
 		}

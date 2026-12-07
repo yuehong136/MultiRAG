@@ -105,7 +105,7 @@ def tags_http_api(engine: sa.Engine, evidence: Path) -> Iterator[dict[str, Any]]
         assert server.started
         manifest["started"] = True
         save()
-        jwts = [apps.manager.create_access_token(data={"sub": f"{owner}@tags.example.com"}) for owner in owners]
+        jwts = [apps.manager.create_access_token(data={"sub": owner}) for owner in owners]
         with HTTPSession() as client:
             client.headers["Authorization"] = f"Bearer {jwts[0]}"
             yield {"base": base, "owners": owners, "jwts": jwts, "client": client, "engine": engine}

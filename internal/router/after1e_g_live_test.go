@@ -162,7 +162,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	api := startServer("127.0.0.1:18781", app, false)
 	jwtTokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked", "invite"} {
-		token, err := utility.SignUserJWT(id+"@after1e.invalid", server.GetSecretKey())
+		token, err := utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

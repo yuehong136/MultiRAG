@@ -423,7 +423,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			status = inactive
 		}
 		create(t, &entity.User{ID: actor, Email: actor + "@after10bbe.invalid", Nickname: actor, Status: &status, IsActive: true, IsAuthenticated: true})
-		tokens[actor], err = utility.SignUserJWT(actor+"@after10bbe.invalid", secret)
+		tokens[actor], err = utility.SignUserJWT(actor, secret)
 		if err != nil {
 			t.Fatal(err)
 		}

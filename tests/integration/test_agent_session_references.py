@@ -101,7 +101,7 @@ def history_environment(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) ->
         # The image fixture registers its expired/malformed strings as valid API
         # keys for image endpoint anti-downgrade checks. Agent manager supports that
         # fallback; use genuinely unregistered invalid credentials here.
-        env["tokens"]["expired"] = apps.manager.create_access_token(data={"sub": f"{env['ids']['owner']}@image.test"}, expires=timedelta(minutes=-2))
+        env["tokens"]["expired"] = apps.manager.create_access_token(data={"sub": env["ids"]["owner"]}, expires=timedelta(minutes=-2))
         env["tokens"]["malformed"] = f"unregistered.{uuid4().hex}.invalid"
         manifest["history_api_token_owner"] = env["ids"]["owner"]
         manifest["history_api_token_sha256"] = hashlib.sha256(owner_api.encode()).hexdigest()

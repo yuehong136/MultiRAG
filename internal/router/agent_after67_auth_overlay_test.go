@@ -225,7 +225,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		if err = db.Create(&user).Error; err != nil {
 			t.Fatal("seed authenticated user", err)
 		}
-		credential, err := utility.SignUserJWT(user.Email, server.GetSecretKey())
+		credential, err := utility.SignUserJWT(user.ID, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("sign owned JWT")
 		}
@@ -253,11 +253,11 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	credentialsByAlias["invalid"] = "invalid"
-	credentialsByAlias["wrong-signature"], err = utility.SignUserJWT("owner@agent.test", "wrong-owned-signing-key")
+	credentialsByAlias["wrong-signature"], err = utility.SignUserJWT("owner", "wrong-owned-signing-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialsByAlias["expired"], err = jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "owner@agent.test", ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}).SignedString([]byte(server.GetSecretKey()))
+	credentialsByAlias["expired"], err = jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "owner", ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}).SignedString([]byte(server.GetSecretKey()))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -220,7 +220,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.UserTenant{ID: user, UserID: user, TenantID: user + "-tenant", Role: "owner", InvitedBy: user, Status: &relationStatus}).Error; err != nil {
 			t.Fatal(err)
 		}
-		token, err := utility.SignUserJWT(email, server.GetSecretKey())
+		token, err := utility.SignUserJWT(user, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

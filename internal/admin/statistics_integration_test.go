@@ -79,7 +79,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 		if err = db.Create(&u).Error; err != nil {
 			t.Fatal(err)
 		}
-		tokens[id], err = utility.SignUserJWT(u.Email, server.GetSecretKey())
+		tokens[id], err = utility.SignUserJWT(u.ID, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

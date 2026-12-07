@@ -189,11 +189,11 @@ func TestDifyCredentialSQLAndScope(t *testing.T) {
 	priorLicense := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned Dify acceptance")
 	t.Cleanup(func() { local.SetAdminStatus(priorLicense.Status, priorLicense.Reason) })
-	jwtToken, err := utility.SignUserJWT("owner@dify.invalid", server.GetSecretKey())
+	jwtToken, err := utility.SignUserJWT("owner", server.GetSecretKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrongJWT, err := utility.SignUserJWT("owner@dify.invalid", "wrong-owned-signing-key")
+	wrongJWT, err := utility.SignUserJWT("owner", "wrong-owned-signing-key")
 	if err != nil {
 		t.Fatal(err)
 	}

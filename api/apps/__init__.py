@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from api.apps.well_known import router as well_known_router
 from api.constants import API_VERSION
-from api.db.db_models import APIToken, SessionLocal, get_db
+from api.db.db_models import APIToken, SessionLocal, User, get_db
 from api.db.services import UserService
 from api.utils.api_utils import BusinessError, SDKAuthError
 from common import settings
@@ -327,12 +327,22 @@ class _TokenFallbackLoginManager(LoginManager):
 manager = _TokenFallbackLoginManager(settings.SECRET_KEY, token_url="/auth/token", default_expiry=timedelta(days=1))
 
 
-# 定义一个函数，根据电子邮件加载用户
-@manager.user_loader()
-def load_user(email: str, db: Session = None):
+def create_session_token(user_id: str, *, expires: timedelta | None = None) -> str:
+    """签发 web 会话 JWT，subject 固定为平台 ``User.id``。
+
+    邮箱不是身份：external 账号可以没有邮箱，外部身份源也可能改邮箱。
+    所有 web 会话签发都走这里，解析端（``load_user`` 与 Go 侧消费者）按 ID 取人。
     """
-    简化的用户加载函数，主要依赖JWT token验证
-    数据库的access_token主要用于会话管理（如logout时失效）
+    if not user_id:
+        raise ValueError("A web session subject needs a user id")
+    return manager.create_access_token(data={"sub": user_id}, expires=expires)
+
+
+@manager.user_loader()
+def load_user(user_id: str, db: Session | None = None) -> User | None:
+    """按 JWT subject（``User.id``）加载会话用户。
+
+    数据库的 access_token 只用于会话管理（如 logout 时失效）。
     """
     if db is None:
         db = SessionLocal()
@@ -341,13 +351,13 @@ def load_user(email: str, db: Session = None):
         close_db = False
 
     try:
-        user = UserService.query_user_onlywith_email(db, email)
+        user = UserService.query_session_user(db, user_id)
 
         # 如果找到用户，检查会话状态
         if user:
             # 检查用户是否被标记为登出状态
             if user.access_token and user.access_token.startswith("INVALID_"):
-                logging.warning(f"User {user.email} has been logged out")
+                logging.warning("User %s has been logged out", user.id)
                 return None
             # 日志上下文：本代码库约定 tenant_id 即用户 id（JWT 与 token 两条
             # 鉴权路径都汇于此，绑定一次全请求日志生效）
@@ -589,7 +599,7 @@ def login(data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
     try:
         db.commit()
         # 生成JWT令牌（用于API请求认证）
-        jwt_token = manager.create_access_token(data={"sub": email})
+        jwt_token = create_session_token(user.id)
         # 返回包含JWT令牌和令牌类型的响应
         return {"access_token": jwt_token, "token_type": "bearer"}
     except Exception:

@@ -365,7 +365,7 @@ func (s *UserService) ListUsers(page, pageSize int) ([]*UserResponse, int64, com
 }
 
 // GetUserByToken gets user by authorization header
-// Current main API JWTs resolve signed email subjects against current SQL state.
+// Current main API JWTs resolve their signed user id subject against current SQL state.
 // Previously issued Go CLI tokens remain valid against their stored access token.
 func (s *UserService) GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error) {
 	secret := server.GetSecretKey()
@@ -374,8 +374,8 @@ func (s *UserService) GetUserByToken(authorization string) (*entity.User, common
 	}
 	var user *entity.User
 	var err error
-	if email, jwtErr := utility.UserJWTSubject(authorization, secret); jwtErr == nil {
-		user, err = s.userDAO.GetByEmail(email)
+	if userID, jwtErr := utility.UserJWTSubject(authorization, secret); jwtErr == nil {
+		user, err = s.userDAO.GetByUserID(userID)
 	} else {
 		// Existing CLI sessions may still hold a previously issued signed token.
 		accessToken, decodeErr := utility.ExtractAccessToken(authorization, secret)

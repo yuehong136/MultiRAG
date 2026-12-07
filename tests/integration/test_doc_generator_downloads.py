@@ -39,7 +39,7 @@ def test_generated_download_bytes_and_owner_scope(runtime_upload_api: dict[str, 
     generator._canvas = SimpleNamespace(get_tenant_id=lambda: env["owners"][0])
     generator._default_output_directory = str(tmp_path / "generated")
     headers = {"Authorization": f"Bearer {env['jwt']}"}
-    foreign_headers = {"Authorization": "Bearer " + apps.manager.create_access_token(data={"sub": f"{env['owners'][1]}@upload.test"})}
+    foreign_headers = {"Authorization": "Bearer " + apps.manager.create_access_token(data={"sub": env["owners"][1]})}
     snapshots: list[dict[str, Any]] = []
 
     for fmt, extension, mime in (

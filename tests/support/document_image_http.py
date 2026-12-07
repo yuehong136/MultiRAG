@@ -81,11 +81,9 @@ def image_http_api(image_resources: dict[str, Any], monkeypatch: pytest.MonkeyPa
 
         monkeypatch.setattr(env["storage"], "put", tracked_put)
         ids["disabled"] = uuid4().hex
-        env["tokens"] = {
-            role: apps.manager.create_access_token(data={"sub": f"{ids[role]}@image.test"}) for role in ["owner", "other", "normal", "admin", "invite", "inactive", "outsider", "disabled"]
-        }
+        env["tokens"] = {role: apps.manager.create_access_token(data={"sub": ids[role]}) for role in ["owner", "other", "normal", "admin", "invite", "inactive", "outsider", "disabled"]}
         env["tokens"]["api"] = "image-http-" + uuid4().hex
-        env["tokens"]["expired"] = apps.manager.create_access_token(data={"sub": f"{ids['owner']}@image.test"}, expires=timedelta(seconds=-1))
+        env["tokens"]["expired"] = apps.manager.create_access_token(data={"sub": ids["owner"]}, expires=timedelta(seconds=-1))
         env["tokens"]["malformed"] = "untrusted.jwt.signature"
         env["tokens"]["unknown"] = "image-unknown-" + uuid4().hex
         personal_users = [ids[role] for role in ["normal", "admin", "invite", "inactive", "outsider", "disabled"]]

@@ -423,7 +423,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 			}
 		}
 		oldWrite := snapshot("write-fail")
-		token, err := utility.SignUserJWT("write-fail@time.invalid", server.GetSecretKey())
+		token, err := utility.SignUserJWT("write-fail", server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

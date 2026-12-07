@@ -399,7 +399,7 @@ def test_actual_auth_validation_and_preflight_zero_effects(ingest_api: dict[str,
 
     env = ingest_api
     before = snapshot(env)
-    expired = manager.create_access_token(data={"sub": f"{env['owners'][0]}@upload.test"}, expires=timedelta(seconds=-1))
+    expired = manager.create_access_token(data={"sub": env["owners"][0]}, expires=timedelta(seconds=-1))
     for token in ["invalid", expired]:
         response = requests.post(env["base"] + "/api/v1/documents/ingest", headers={"Authorization": "Bearer " + token}, json={"doc_ids": [env["b"]], "run": 1}, timeout=30)
         assert response.status_code == 401
@@ -2037,10 +2037,10 @@ def test_retired_document_run_http_matrix_has_no_private_execution(ingest_api: d
 
             credentials = {
                 "owner_jwt": env["jwt"],
-                "admin_jwt": apps.manager.create_access_token(data={"sub": f"{admin_id}@upload.test"}),
+                "admin_jwt": apps.manager.create_access_token(data={"sub": admin_id}),
                 "valid_api_key": env["api_key"],
-                "other_jwt": apps.manager.create_access_token(data={"sub": f"{env['owners'][1]}@upload.test"}),
-                "expired_jwt": apps.manager.create_access_token(data={"sub": f"{env['owners'][0]}@upload.test"}, expires=timedelta(minutes=-2)),
+                "other_jwt": apps.manager.create_access_token(data={"sub": env["owners"][1]}),
+                "expired_jwt": apps.manager.create_access_token(data={"sub": env["owners"][0]}, expires=timedelta(minutes=-2)),
                 "invalid": "unregistered-invalid-token",
                 "absent": None,
             }

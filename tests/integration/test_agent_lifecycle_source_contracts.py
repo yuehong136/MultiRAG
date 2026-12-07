@@ -73,7 +73,7 @@ def source_env(evidence: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict
         monkeypatch.setitem(apps.app.dependency_overrides, get_db, db_dependency)
         monkeypatch.setitem(apps.app.dependency_overrides, get_async_db, async_dependency)
         client = TestClient(apps.app)
-        tokens = [apps.manager.create_access_token(data={"sub": f"{owner}@lifecycle.example.com"}) for owner in identifiers]
+        tokens = [apps.manager.create_access_token(data={"sub": owner}) for owner in identifiers]
         client.headers["Authorization"] = f"Bearer {tokens[0]}"
         env = {"engine": engine, "sessions": sessions, "client": client, "owners": identifiers, "tokens": tokens, "canvas_ids": [], "closed_sessions": closed_sessions}
         try:

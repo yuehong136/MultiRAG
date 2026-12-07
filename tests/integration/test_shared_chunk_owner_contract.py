@@ -197,7 +197,7 @@ def shared_api(shared_database: sa.Engine, monkeypatch: pytest.MonkeyPatch, tmp_
         while not server.started and thread.is_alive() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert server.started
-        jwt = {role: apps.manager.create_access_token(data={"sub": ids[role] + "@shared.test"}) for role in tokens}
+        jwt = {role: apps.manager.create_access_token(data={"sub": ids[role]}) for role in tokens}
         yield {
             "ids": ids,
             "tokens": tokens,

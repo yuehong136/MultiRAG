@@ -48,8 +48,8 @@ def main() -> None:
     session = next(m for m in apps.app.user_middleware if m.cls is SessionMiddleware)
     assert session.kwargs["secret_key"] == key
     assert apps.admin.authentication_backend.middlewares[0].kwargs["secret_key"] == key
-    jwt = apps.manager.create_access_token(data={"sub": "synthetic@example.invalid"})
-    assert apps.manager._get_payload(jwt)["sub"] == "synthetic@example.invalid"
+    jwt = apps.manager.create_access_token(data={"sub": "synthetic-user"})
+    assert apps.manager._get_payload(jwt)["sub"] == "synthetic-user"
     evidence = {"startup_before_all_signers": True, "jwt_roundtrip": True, "api_root": os.path.dirname(apps.__file__)}
     if not serving:
         print(json.dumps(evidence))
@@ -61,13 +61,13 @@ def main() -> None:
     @apps.app.post("/__secret_probe/session")
     def create_session(request: Request) -> dict[str, str]:
         request.session["probe"] = "shared"
-        return {"token": apps.manager.create_access_token(data={"sub": "synthetic@example.invalid"})}
+        return {"token": apps.manager.create_access_token(data={"sub": "synthetic-user"})}
 
     @apps.app.get("/__secret_probe/check")
     def read_session(request: Request) -> dict[str, bool]:
         raw = request.headers.get("Authorization", "").removeprefix("Bearer ")
         claims = apps.manager._get_payload(raw)
-        return {"jwt": claims.get("sub") == "synthetic@example.invalid", "cookie": request.session.get("probe") == "shared"}
+        return {"jwt": claims.get("sub") == "synthetic-user", "cookie": request.session.get("probe") == "shared"}
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))

@@ -263,7 +263,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 			if tc.actor != "" {
 				token := "invalid"
 				if tc.actor != "invalid" {
-					token, err = utility.SignUserJWT(tc.actor+"@example.invalid", server.GetSecretKey())
+					token, err = utility.SignUserJWT(tc.actor, server.GetSecretKey())
 					if err != nil {
 						t.Fatal(err)
 					}

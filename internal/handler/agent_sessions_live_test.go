@@ -225,7 +225,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		if principal != "" {
 			token := principal
 			if !strings.HasSuffix(principal, "-key") {
-				token, err = utility.SignUserJWT(principal+"@sessions.invalid", server.GetSecretKey())
+				token, err = utility.SignUserJWT(principal, server.GetSecretKey())
 				if err != nil {
 					t.Fatal(err)
 				}

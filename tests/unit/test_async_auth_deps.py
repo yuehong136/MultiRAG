@@ -127,8 +127,8 @@ async def test_async_beta_token_required_rejects_invalid(monkeypatch, async_db):
 
 async def test_async_current_tenant_id_web_jwt_path(monkeypatch, async_db):
     monkeypatch.delenv("DISABLE_SDK", raising=False)
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: types.SimpleNamespace(id="tenant-web"))
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: types.SimpleNamespace(id="tenant-web"))
 
     assert await async_current_tenant_id(_req("Bearer jwt-token"), async_db) == "tenant-web"
 
@@ -164,8 +164,8 @@ async def test_async_current_tenant_id_rejects_invalid(monkeypatch, async_db):
 
 
 async def test_async_current_user_web_jwt_path(monkeypatch, async_db):
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: _active_user("uid-1", "alice@example.com", "Alice"))
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: _active_user("uid-1", "alice@example.com", "Alice"))
     monkeypatch.setattr(legacy_owner, "_load_personal_owner_tenant_ids", _owner_tenant_ids)
 
     principal = await async_current_user(_req("Bearer jwt-token"), async_db)
@@ -220,8 +220,8 @@ async def test_async_current_user_honors_disable_sdk_for_api_token_fallback(
 
 
 async def test_async_current_user_selects_only_the_legacy_personal_owner_tenant(monkeypatch, async_db):
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: _active_user("uid-1", "alice@example.com", "Alice"))
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: _active_user("uid-1", "alice@example.com", "Alice"))
     monkeypatch.setattr(
         legacy_owner,
         "_load_personal_owner_tenant_ids",
@@ -242,8 +242,8 @@ async def test_async_current_user_fails_closed_without_one_live_personal_owner_m
     async_db,
     owner_tenant_ids,
 ):
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: _active_user("uid-1", "alice@example.com", "Alice"))
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: _active_user("uid-1", "alice@example.com", "Alice"))
     monkeypatch.setattr(legacy_owner, "_load_personal_owner_tenant_ids", lambda _session, _user_id: owner_tenant_ids)
     monkeypatch.setattr(APITokenService, "query", lambda s, **kw: [])
 
@@ -255,8 +255,8 @@ async def test_async_current_user_fails_closed_for_inactive_platform_user(monkey
     inactive = _active_user("uid-1", "alice@example.com", "Alice")
     inactive.is_active = False
     api_token_queries = []
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: inactive)
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: inactive)
     monkeypatch.setattr(legacy_owner, "_load_personal_owner_tenant_ids", _owner_tenant_ids)
     monkeypatch.setattr(APITokenService, "query", lambda s, **kw: api_token_queries.append(kw) or [])
 

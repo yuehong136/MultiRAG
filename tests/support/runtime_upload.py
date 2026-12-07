@@ -196,7 +196,7 @@ def runtime_upload_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.Monke
         yield {
             "base": base,
             "owners": owner_ids,
-            "jwt": manager.create_access_token(data={"sub": f"{owner_ids[0]}@upload.test"}),
+            "jwt": manager.create_access_token(data={"sub": owner_ids[0]}),
             "api_key": api_key,
             "storage": storage_client,
             "bucket": bucket,

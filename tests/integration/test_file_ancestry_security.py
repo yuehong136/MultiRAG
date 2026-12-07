@@ -44,7 +44,7 @@ def test_file_ancestry_authorization_and_readback(runtime_upload_api: dict[str, 
     env = runtime_upload_api
     owner, other = env["owners"]
     ids = {name: uuid4().hex for name in ("root", "folder", "leaf", "kb", "doc", "link", "membership")}
-    tokens = {"owner": env["jwt"], "other": manager.create_access_token(data={"sub": f"{other}@upload.test"}), "api-key": env["api_key"]}
+    tokens = {"owner": env["jwt"], "other": manager.create_access_token(data={"sub": other}), "api-key": env["api_key"]}
     records: list[dict[str, Any]] = []
     try:
         with Session(env["engine"]) as db:
@@ -117,7 +117,7 @@ def test_header_cookie_priority_disable_and_logout(runtime_upload_api: dict[str,
     route = env["base"] + "/api/v1/users/me"
     owner_cookie = _cookie(owner)
     headers = {"Authorization": "Bearer " + env["jwt"]}
-    for auth in (None, "Bearer", "Bearer junk", "Bearer " + manager.create_access_token(data={"sub": "missing@upload.test"})):
+    for auth in (None, "Bearer", "Bearer junk", "Bearer " + manager.create_access_token(data={"sub": "missing-upload-user"})):
         response = requests.get(route, headers={"Authorization": auth} if auth else {}, cookies=owner_cookie, timeout=30)
         assert response.status_code == 401, response.text
     success = requests.get(route, headers=headers, cookies=_cookie(other), timeout=30)

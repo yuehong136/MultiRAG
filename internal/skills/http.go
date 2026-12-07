@@ -36,10 +36,10 @@ func (s *Service) Authenticate(ctx context.Context, authorization, secret string
 			return []byte(secret), nil
 		}, jwt.WithValidMethods([]string{"HS256"}))
 		if e == nil && parsed.Valid {
-			email, _ := claims["sub"].(string)
-			if email != "" {
+			userID, _ := claims["sub"].(string)
+			if userID != "" {
 				var user entity.User
-				if s.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error == nil && (user.AccessToken == nil || !strings.HasPrefix(*user.AccessToken, "INVALID_")) {
+				if s.DB.WithContext(ctx).Where("id = ?", userID).First(&user).Error == nil && (user.AccessToken == nil || !strings.HasPrefix(*user.AccessToken, "INVALID_")) {
 					return user.ID, nil
 				}
 			}

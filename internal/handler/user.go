@@ -73,7 +73,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 	}
 
 	secretKey := server.GetSecretKey()
-	authToken, err := utility.SignUserJWT(user.Email, secretKey)
+	authToken, err := utility.SignUserJWT(user.ID, secretKey)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeServerError,
@@ -129,7 +129,7 @@ func (h *UserHandler) Login(c *gin.Context) {
 
 	// Sign the current main API JWT using the shared startup key.
 	secretKey := server.GetSecretKey()
-	authToken, err := utility.SignUserJWT(user.Email, secretKey)
+	authToken, err := utility.SignUserJWT(user.ID, secretKey)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeServerError,
@@ -196,7 +196,7 @@ func (h *UserHandler) LoginByEmail(c *gin.Context) {
 	}
 
 	secretKey := server.GetSecretKey()
-	authToken, err := utility.SignUserJWT(user.Email, secretKey)
+	authToken, err := utility.SignUserJWT(user.ID, secretKey)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeServerError,

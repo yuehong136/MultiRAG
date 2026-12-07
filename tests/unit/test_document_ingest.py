@@ -138,7 +138,7 @@ async def test_expired_jwt_does_not_query_api_key_fallback(monkeypatch: pytest.M
     from api.db.services.api_service import APITokenService
     from api.utils.api_utils import async_current_user
 
-    token = manager.create_access_token(data={"sub": "expired@test.local"}, expires=timedelta(seconds=-1))
+    token = manager.create_access_token(data={"sub": "expired-user"}, expires=timedelta(seconds=-1))
 
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("Expired JWT attempted API-key identity")

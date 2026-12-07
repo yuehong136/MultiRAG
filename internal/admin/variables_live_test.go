@@ -102,7 +102,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Cleanup)
-	token, err := utility.SignUserJWT("vars-admin@example.invalid", server.GetSecretKey())
+	token, err := utility.SignUserJWT("vars-admin", server.GetSecretKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	for _, actor := range []string{"", "invalid", "vars-normal", "vars-inactive"} {
 		auth := actor
 		if strings.HasPrefix(actor, "vars-") {
-			auth, err = utility.SignUserJWT(actor+"@example.invalid", server.GetSecretKey())
+			auth, err = utility.SignUserJWT(actor, server.GetSecretKey())
 			if err != nil {
 				t.Fatal(err)
 			}

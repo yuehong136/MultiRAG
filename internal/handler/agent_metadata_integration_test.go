@@ -213,7 +213,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		if actor != "" {
 			token := actor
 			if !strings.HasSuffix(actor, "-key") {
-				token, err = utility.SignUserJWT(actor+"@after10bbe.invalid", server.GetSecretKey())
+				token, err = utility.SignUserJWT(actor, server.GetSecretKey())
 				if err != nil {
 					t.Fatal(err)
 				}

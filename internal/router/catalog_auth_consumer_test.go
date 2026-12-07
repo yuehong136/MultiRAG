@@ -195,7 +195,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		if err := db.Create(&entity.User{ID: id, Email: email, Nickname: name, Status: &status, AccessToken: &session, IsActive: true, IsAuthenticated: true, IsSuperuser: &isAdmin}).Error; err != nil {
 			t.Fatal("seed auth user")
 		}
-		token, err := utility.SignUserJWT(email, server.GetSecretKey())
+		token, err := utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("sign user JWT")
 		}

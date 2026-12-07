@@ -271,7 +271,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	})
 	jwt := map[string]string{}
 	for _, user := range []string{"owner", "member", "foreign", "revoked"} {
-		token, err := utility.SignUserJWT(user+"@after53.invalid", server.GetSecretKey())
+		token, err := utility.SignUserJWT(user, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,9 +1,11 @@
 # Python / Go 主 API 鉴权
 
 Python 是当前生产后端。本项对齐并行 Go 服务的主 API 登录协议，不启用混合部署或改变
-Vite 的目标地址。两端使用同一启动密钥签发 HS256 JWT，`sub` 为邮件地址，`exp` 为
-一天；每次请求从当前 SQL 用户状态解析身份。Go 拒绝缺少 subject、expiry、错误算法、
-错误签名、停用账户和已注销账户。重新登录恢复账户的正常登录状态。
+Vite 的目标地址。两端使用同一启动密钥签发 HS256 JWT，`sub` 为平台用户 ID（`User.id`），
+`exp` 为一天；每次请求按 ID 从当前 SQL 用户状态解析身份，从不按邮箱查找（飞书等外部身份
+账户可能没有邮箱）。以邮箱为 `sub` 的旧令牌不再被接受，升级后需要重新登录。两端拒绝
+缺少 subject、expiry、错误算法、错误签名、停用账户和已注销账户。重新登录恢复账户的正常
+登录状态。
 
 Go 使用 `multirag.secret_key`（或 Go `server.secret_key`）与 Python 相同的有效固定密钥，
 支持 `MULTIRAG_SECRET_KEY` 和优先级更高的 `MULTIRAG_MULTIRAG__SECRET_KEY`；至少

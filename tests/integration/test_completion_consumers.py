@@ -66,7 +66,7 @@ def test_actual_web_search_and_admin_chat(metadata_http: dict[str, Any], monkeyp
         before = db.get(Search, env["ids"]["search"]).to_dict()
         cli_user = db.get(User, before["tenant_id"])
         assert cli_user is not None
-        cli_token = manager.create_access_token(data={"sub": cli_user.email})
+        cli_token = manager.create_access_token(data={"sub": cli_user.id})
     web_run(env, env["ids"]["search"], env["api_key"], "search")
     with Session(env["engine"]) as db:
         assert db.get(Search, env["ids"]["search"]).to_dict() == before

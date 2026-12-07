@@ -165,7 +165,7 @@ def management_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
             "datasets": datasets,
             "documents": documents,
             "logs": logs,
-            "jwt": [manager.create_access_token(data={"sub": f"{user}@d780.test"}) for user in users],
+            "jwt": [manager.create_access_token(data={"sub": user}) for user in users],
             "keys": tokens,
         }
         env["record_path"] = record_path

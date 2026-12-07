@@ -170,14 +170,18 @@ func GenerateBetaAPIToken(accessKey string) string {
 	return withoutPrefix
 }
 
-// SignUserJWT uses the main Python API's HS256/email-subject contract.
-func SignUserJWT(email, secret string) (string, error) {
-	if email == "" || secret == "" {
+// SignUserJWT signs a web session in the main Python API's HS256 contract.
+// The subject is the platform user id (User.id), never an email: accounts
+// that sign in through Feishu or another external identity may have none.
+func SignUserJWT(userID, secret string) (string, error) {
+	if userID == "" || secret == "" {
 		return "", errors.New("missing JWT subject or signing key")
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: email, ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour))}).SignedString([]byte(secret))
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: userID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour))}).SignedString([]byte(secret))
 }
 
+// UserJWTSubject verifies a web session JWT and returns its subject, the
+// platform user id. Callers look the account up by id only.
 func UserJWTSubject(authorization, secret string) (string, error) {
 	if secret == "" {
 		return "", errors.New("signing key unavailable")

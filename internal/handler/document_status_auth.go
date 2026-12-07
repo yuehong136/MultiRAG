@@ -32,7 +32,7 @@ func (h *AuthHandler) DocumentStatusAuthMiddleware() gin.HandlerFunc {
 			})
 			if verifyErr == nil && token.Valid && claims.ExpiresAt != nil && claims.Subject != "" {
 				webJWT = true
-				user, err = dao.NewUserDAO().GetByEmail(claims.Subject)
+				user, err = dao.NewUserDAO().GetByUserID(claims.Subject)
 			} else {
 				var code common.ErrorCode
 				user, code, err = h.userService.GetUserByToken(c.GetHeader("Authorization"))

@@ -116,7 +116,7 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
     app = FastAPI()
     app.include_router(routes.admin_router, prefix="/api/v1/admin")
     app.dependency_overrides[get_db] = get_scratch_db
-    token = auth.admin_manager.create_access_token(data={"sub": email})
+    token = auth.admin_manager.create_access_token(data={"sub": admin_id})
     headers = {"Authorization": f"Bearer {token}"}
 
     def snapshot() -> str:
@@ -173,7 +173,7 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
             response = client.put("/api/v1/admin/variables", json=payload, headers=headers)
             assert response.status_code == 422 or response.json()["code"] != 0
             assert snapshot() == before
-        normal = auth.admin_manager.create_access_token(data={"sub": f"{user_id}@example.invalid"})
+        normal = auth.admin_manager.create_access_token(data={"sub": user_id})
         for denied in ({}, {"Authorization": "Bearer invalid"}, {"Authorization": f"Bearer {normal}"}):
             response = client.put("/api/v1/admin/variables", json={"var_name": prefix + "mail.port", "var_value": "42"}, headers=denied)
             assert response.status_code in {401, 403}
@@ -273,7 +273,7 @@ def sandbox_admin_runtime(postgres_service: None, monkeypatch: pytest.MonkeyPatc
         app = FastAPI()
         app.include_router(routes.admin_router, prefix="/api/v1/admin")
         app.dependency_overrides[get_db] = get_scratch_db
-        headers = {role: {"Authorization": "Bearer " + auth.admin_manager.create_access_token(data={"sub": f"{role}@sandbox.invalid"})} for role in ("admin", "user")}
+        headers = {role: {"Authorization": "Bearer " + auth.admin_manager.create_access_token(data={"sub": f"owned-sandbox-{role}"})} for role in ("admin", "user")}
         with TestClient(app) as http:
             try:
                 yield http, headers, sessions, engine

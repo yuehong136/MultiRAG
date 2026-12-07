@@ -139,7 +139,7 @@ async def test_saved_test_sync_duplicates_failure_and_denial(connector_sync_api:
         vendor["mode"] = "ok"
         from api.apps import manager
 
-        foreign = manager.create_access_token(data={"sub": env["owners"][1] + "@upload.test"})
+        foreign = manager.create_access_token(data={"sub": env["owners"][1]})
         vendor["calls"].clear()
         result = requests.post(f"{url}/{connector_id}/test", headers={"Authorization": "Bearer " + foreign}, timeout=30)
         assert result.json()["retcode"] == 109

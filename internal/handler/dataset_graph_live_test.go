@@ -124,7 +124,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		if err = db.Create(&entity.User{ID: user, Email: email, Nickname: user, AccessToken: &access, Status: &active, IsActive: true, IsAuthenticated: true}).Error; err != nil {
 			t.Fatal(err)
 		}
-		token, err := utility.SignUserJWT(email, server.GetSecretKey())
+		token, err := utility.SignUserJWT(user, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

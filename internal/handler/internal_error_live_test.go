@@ -127,7 +127,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	tokens := map[string]string{}
 	for _, id := range []string{owner, outsider} {
 		var err error
-		tokens[id], err = utility.SignUserJWT(id+"@errors.invalid", server.GetSecretKey())
+		tokens[id], err = utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

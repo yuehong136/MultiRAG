@@ -28,8 +28,8 @@ def test_auth_missing_authorization(db):
 
 def test_auth_web_jwt_path(monkeypatch, db):
     monkeypatch.delenv("DISABLE_SDK", raising=False)
-    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "alice@example.com"})
-    monkeypatch.setattr(apps, "load_user", lambda email, d: types.SimpleNamespace(id="tenant-web"))
+    monkeypatch.setattr(apps.manager, "_get_payload", lambda token: {"sub": "uid-1"})
+    monkeypatch.setattr(apps, "load_user", lambda user_id, d: types.SimpleNamespace(id="tenant-web"))
 
     assert current_tenant_id(_req("Bearer jwt-token"), db) == "tenant-web"
 

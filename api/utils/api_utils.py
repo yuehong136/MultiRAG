@@ -319,6 +319,23 @@ def beta_token_required(request: Request, db: Session = Depends(get_db)) -> str:
     return _beta_token_tenant(db, _request_authorization(request))
 
 
+_SESSION_SUBJECT_MAX_LENGTH = 64
+
+
+def session_subject(payload: object) -> str | None:
+    """Return the ``User.id`` a decoded web session JWT names, or ``None``.
+
+    The subject is the platform user id, never an email. Anything that is not a
+    short, non-blank string is treated as no subject so callers fail closed.
+    """
+    if not isinstance(payload, dict):
+        return None
+    subject = payload.get("sub")
+    if type(subject) is not str or not subject or subject != subject.strip() or len(subject) > _SESSION_SUBJECT_MAX_LENGTH:
+        return None
+    return subject
+
+
 def current_tenant_id(request: Request, db: Session = Depends(get_db)) -> str:
     """统一鉴权依赖：同时接受 web 会话 JWT 与 SDK API-key，返回 tenant_id。
 
@@ -349,10 +366,9 @@ def current_tenant_id(request: Request, db: Session = Depends(get_db)) -> str:
     from api.apps import load_user, manager
 
     try:
-        payload = manager._get_payload(token)
-        email = payload.get("sub")
-        if email:
-            user = load_user(email, db)  # type: ignore[operator]  # fastapi-login user_loader 装饰器的标注 artifact，运行时为同步函数
+        user_id = session_subject(manager._get_payload(token))
+        if user_id:
+            user = load_user(user_id, db)  # type: ignore[operator]  # fastapi-login user_loader 装饰器的标注 artifact，运行时为同步函数
             if user is not None:
                 return user.id
     except Exception:
@@ -420,14 +436,13 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
     # 1) web 会话 JWT:复用 LoginManager 的解码与 user_loader(延迟导入避免循环依赖)
     from api.apps import load_user, manager
 
-    email: str | None = None
+    subject: str | None = None
     try:
-        payload = manager._get_payload(token)
-        email = payload.get("sub")
+        subject = session_subject(manager._get_payload(token))
     except Exception:
-        email = None  # 非 web JWT(如 SDK API-key),转入 fallback
-    if email:
-        user_id = await db.run_sync(lambda s: getattr(load_user(email, s), "id", None))  # type: ignore[operator]  # TODO(async-phase4)；fastapi-login user_loader 标注 artifact，运行时为同步函数
+        subject = None  # 非 web JWT(如 SDK API-key),转入 fallback
+    if subject:
+        user_id = await db.run_sync(lambda s: getattr(load_user(subject, s), "id", None))  # type: ignore[operator]  # TODO(async-phase4)；fastapi-login user_loader 标注 artifact，运行时为同步函数
         if user_id:
             return str(user_id)
 
@@ -467,10 +482,10 @@ def _principal_for_token(db: Session, token: str) -> Principal:
         if principal is None:
             raise
         return principal
-    email = payload.get("sub") if isinstance(payload, dict) else None
+    user_id = session_subject(payload)
     principal = None
-    if type(email) is str and 0 < len(email.strip()) <= 255 and len(email) <= 255:
-        principal = principal_from_legacy_owner_context(db, load_user(email, db), AuthenticationSource.WEB_SESSION)  # type: ignore[operator]
+    if user_id:
+        principal = principal_from_legacy_owner_context(db, load_user(user_id, db), AuthenticationSource.WEB_SESSION)  # type: ignore[operator]
     if principal is None:
         raise manager.not_authenticated_exception
     return principal

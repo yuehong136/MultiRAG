@@ -129,7 +129,7 @@ async def test_github_rest_saved_config_finite_sync_and_denied_side_effects(
     try:
         assert saved_config(env, api, identifier) == config
         assert github_transport.calls == [], "Saving a source must not perform a provider probe"
-        other_jwt = manager.create_access_token(data={"sub": f"{env['owners'][1]}@upload.test"})
+        other_jwt = manager.create_access_token(data={"sub": env["owners"][1]})
         endpoint = env["base"] + f"/api/v1/connectors/{identifier}"
         for method, kwargs in [("GET", {}), ("PATCH", {"json": {"config": {"include_issues": False}}})]:
             reply = requests.request(method, endpoint, headers={"Authorization": f"Bearer {other_jwt}"}, timeout=30, **kwargs)

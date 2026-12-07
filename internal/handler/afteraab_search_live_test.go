@@ -506,7 +506,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	}
 	routes.Setup(app)
 	api := support.RegisteredHTTPServer(t, app)
-	token, err := utility.SignUserJWT(actor+"@owned.invalid", server.GetSecretKey())
+	token, err := utility.SignUserJWT(actor, server.GetSecretKey())
 	if err != nil {
 		t.Fatal(err)
 	}

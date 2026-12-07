@@ -226,7 +226,7 @@ async def test_api_scope_http_sql_object_roundtrip(state: dict[str, Any]) -> Non
             db.add(User(id=identity, nickname="File HTTP", email=identity + "@file-commit.test", status="1"))
             db.add(UserTenant(id=uuid4().hex, user_id=identity, tenant_id=identity, role="owner", status="1", invited_by=identity))
         await db.commit()
-    tokens = {identity: manager.create_access_token(data={"sub": identity + "@file-commit.test"}) for identity in (env["user"], env["other"], env["foreign"])}
+    tokens = {identity: manager.create_access_token(data={"sub": identity}) for identity in (env["user"], env["other"], env["foreign"])}
 
     def svc(db: AsyncSession = Depends(get_async_db)) -> FileCommitService:
         return FileCommitService(db, env["objects"])
