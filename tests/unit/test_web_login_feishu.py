@@ -12,16 +12,24 @@ import base64
 import hashlib
 import json
 import logging
+import ssl
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.web_login import feishu_settings, service
+from api.web_login import feishu_oauth, feishu_settings, service
 from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, authorize_url, new_pkce_pair
 from api.web_login.feishu_settings import (
     FeishuDomain,
@@ -150,7 +158,8 @@ def test_authorize_url_carries_pkce_and_requests_no_extra_scope(domain: FeishuDo
 async def test_v3_exchange_posts_a_form_with_body_credentials_only() -> None:
     calls: list[httpx.Request] = []
     client = FeishuOAuthClient(transport=_feishu(calls=calls))
-    assert await client.exchange_code(SETTINGS, code=CODE, code_verifier="verifier-value") == "u-unit-token"
+    v3 = replace(SETTINGS, token_endpoint_version="v3")
+    assert await client.exchange_code(v3, code=CODE, code_verifier="verifier-value") == "u-unit-token"
     (request,) = calls
     assert str(request.url) == "https://accounts.feishu.cn/oauth/v3/token"
     assert request.headers["content-type"] == "application/x-www-form-urlencoded"
@@ -166,12 +175,23 @@ async def test_v3_exchange_posts_a_form_with_body_credentials_only() -> None:
 
 
 async def test_v2_exchange_posts_json_to_the_open_platform_host() -> None:
+    # v2 is the default: Feishu's authorize page pairs PKCE with v2 only for now
+    # (v3 answers 20049 to a code_verifier).
+    assert SETTINGS.token_endpoint_version == "v2"
     calls: list[httpx.Request] = []
     client = FeishuOAuthClient(transport=_feishu(calls=calls))
-    await client.exchange_code(replace(SETTINGS, token_endpoint_version="v2", domain=FeishuDomain.LARK), code=CODE, code_verifier="verifier-value")
+    await client.exchange_code(replace(SETTINGS, domain=FeishuDomain.LARK), code=CODE, code_verifier="verifier-value")
     (request,) = calls
     assert str(request.url) == "https://open.larksuite.com/open-apis/authen/v2/oauth/token"
-    assert json.loads(request.content)["code_verifier"] == "verifier-value"
+    assert request.headers["content-type"] == "application/json"
+    assert json.loads(request.content) == {
+        "grant_type": "authorization_code",
+        "client_id": APP_ID,
+        "client_secret": APP_SECRET,
+        "code": CODE,
+        "redirect_uri": REDIRECT,
+        "code_verifier": "verifier-value",
+    }
 
 
 @pytest.mark.parametrize(
@@ -211,6 +231,62 @@ async def test_unreachable_provider_is_unavailable_and_leaks_nothing(caplog: pyt
         assert CODE not in text and APP_SECRET not in text and "verifier-value" not in text
 
 
+def _write_ca(path: Path) -> Path:
+    now = datetime.now(UTC)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Unit Inspecting Proxy CA")])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+async def test_extra_ca_bundle_is_added_to_default_trust_for_feishu_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    feishu_oauth._tls_verify.cache_clear()
+    bundle = _write_ca(tmp_path / "proxy-ca.pem")
+    seen: list[Any] = []
+    real_client = httpx.AsyncClient
+
+    def recording_client(**kwargs: Any) -> httpx.AsyncClient:
+        seen.append(kwargs["verify"])
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(feishu_oauth.httpx, "AsyncClient", recording_client)
+    client = FeishuOAuthClient(transport=_feishu())
+    await client.exchange_code(SETTINGS, code=CODE, code_verifier="verifier-value")
+    await client.exchange_code(replace(SETTINGS, extra_ca_bundle_file=str(bundle)), code=CODE, code_verifier="verifier-value")
+
+    assert seen[0] is True
+    context = seen[1]
+    assert isinstance(context, ssl.SSLContext) and context.check_hostname and context.verify_mode is ssl.CERT_REQUIRED
+    subjects = {value for cert in context.get_ca_certs() for rdn in cert["subject"] for key, value in rdn if key == "commonName"}
+    assert "Unit Inspecting Proxy CA" in subjects and len(subjects) > 1
+
+
+async def test_an_unusable_extra_ca_bundle_is_misconfigured_without_naming_the_path(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    feishu_oauth._tls_verify.cache_clear()
+    bundle = tmp_path / "proxy-ca.pem"
+    bundle.write_text("not a certificate", encoding="ascii")
+    calls: list[httpx.Request] = []
+
+    client = FeishuOAuthClient(transport=_feishu(calls=calls))
+    with caplog.at_level(logging.WARNING), pytest.raises(FeishuOAuthError) as caught:
+        await client.exchange_code(replace(SETTINGS, extra_ca_bundle_file=str(bundle)), code=CODE, code_verifier="verifier-value")
+
+    assert (caught.value.failure, caught.value.stage) == (FeishuOAuthFailure.MISCONFIGURED, "token")
+    assert calls == []
+    assert "web_login_event=tls_ca_invalid" in caplog.text and str(bundle) not in caplog.text
+
+
 async def test_profile_needs_an_open_id_and_keeps_only_safe_fields() -> None:
     profile = (
         200,
@@ -237,6 +313,7 @@ def test_defaults_are_closed_until_configured(monkeypatch: pytest.MonkeyPatch) -
     _config(monkeypatch)
     resolved = resolve_settings({})
     assert (resolved.enabled, resolved.ready, resolved.registration, resolved.domain, resolved.locked) == (False, False, RegistrationMode.APPROVAL, FeishuDomain.FEISHU, frozenset())
+    assert (resolved.token_endpoint_version, resolved.extra_ca_bundle_file) == ("v2", "")
 
 
 def test_deployment_fields_win_and_lock_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,6 +331,17 @@ def test_deployment_fields_win_and_lock_the_console(monkeypatch: pytest.MonkeyPa
     view = resolved.admin_view()
     assert "deployed-secret" not in json.dumps(view) and view["app_secret_set"] is True
     assert "deployed-secret" not in repr(resolved)
+
+
+def test_extra_ca_bundle_is_a_deployment_only_absolute_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValidationError, match="canonical absolute path"):
+        AppConfig.model_validate({"authentication": {"feishu": {"extra_ca_bundle_file": "proxy-ca.pem"}}})
+
+    bundle = str(tmp_path / "proxy-ca.pem")
+    _config(monkeypatch, feishu={"extra_ca_bundle_file": bundle})
+    settings = resolve_settings({"auth.feishu.extra_ca_bundle_file": json.dumps("/elsewhere.pem")})
+    assert settings.extra_ca_bundle_file == bundle
+    assert "extra_ca_bundle_file" not in settings.admin_view() and not settings.locked
 
 
 def test_stored_secret_round_trips_and_survives_key_rotation(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from api.identity.mcp_delegation import runtime
 from api.identity.mcp_delegation.service import BoundMcpCredentialProvider
 from api.identity.run_context import RunContext
+from common import tls_trust
 from common.app_config import AppConfigError
 
 
@@ -230,11 +231,11 @@ def test_delegation_tls_ca_rejects_symlink_unsafe_mode_and_invalid_pem(tmp_path:
 def test_delegation_tls_ca_owner_policy_accepts_only_process_or_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(runtime, "_effective_user_id", lambda: 1000)
+    monkeypatch.setattr(tls_trust, "_effective_user_id", lambda: 1000)
 
-    assert runtime._trusted_ca_bundle_owner(1000) is True
-    assert runtime._trusted_ca_bundle_owner(0) is True
-    assert runtime._trusted_ca_bundle_owner(1001) is False
+    assert tls_trust._trusted_ca_bundle_owner(1000) is True
+    assert tls_trust._trusted_ca_bundle_owner(0) is True
+    assert tls_trust._trusted_ca_bundle_owner(1001) is False
 
 
 def test_delegation_tls_context_performs_real_explicit_trust_handshakes(
@@ -289,7 +290,7 @@ def test_delegation_tls_ca_loader_rejects_foreign_owner(
         observed_owner_ids.append(file_owner_id)
         return False
 
-    monkeypatch.setattr(runtime, "_trusted_ca_bundle_owner", reject_owner)
+    monkeypatch.setattr(tls_trust, "_trusted_ca_bundle_owner", reject_owner)
 
     with pytest.raises(AppConfigError, match="ownership permit an untrusted principal") as raised:
         runtime._build_tls_ssl_context(str(ca_bundle))

@@ -78,7 +78,7 @@ class Env:
     @property
     def client(self) -> FeishuOAuthClient:
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/oauth/v3/token":
+            if request.url.path in {"/open-apis/authen/v2/oauth/token", "/oauth/v3/token"}:
                 return httpx.Response(200, json={"code": 0, "access_token": "u-" + self.profile["open_id"], "expires_in": 7200})
             assert request.headers["Authorization"] == "Bearer u-" + self.profile["open_id"]
             return httpx.Response(200, json={"code": 0, "data": dict(self.profile)})

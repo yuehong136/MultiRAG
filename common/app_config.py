@@ -226,9 +226,12 @@ class FeishuLoginConfig(_Section):
     redirect_uri: str = ""
     registration: Literal["closed", "approval", "open"] | None = None
     allowed_tenant_keys: list[str] | None = None
-    # 飞书授权页文档仍写「PKCE 暂时搭配 v2 换 token」，v3 页面则相反；
-    # 默认走官方推荐的 v3，实测不通时可切回 v2（两者请求和返回结构相同）。
-    token_endpoint_version: Literal["v3", "v2"] = "v3"
+    # 飞书授权页写明使用 PKCE 时「暂时搭配 v2 换 token」，v3 收到 code_verifier
+    # 回 20049（2026-12-07 实测）。飞书支持后切 v3：两者请求与返回结构相同。
+    token_endpoint_version: Literal["v2", "v3"] = "v2"
+    # 企业 TLS 检查代理或私有 CA：PEM 证书（绝对路径），只追加给飞书登录的请求，
+    # 不改全局信任；仅部署配置可设。
+    extra_ca_bundle_file: str = ""
 
     @field_validator("app_id")
     @classmethod
@@ -243,6 +246,13 @@ class FeishuLoginConfig(_Section):
     def validate_redirect_uri(cls, value: str) -> str:
         """回调地址必须与飞书后台登记的重定向 URL 逐字一致。"""
         return validate_login_redirect_uri(value, "feishu redirect_uri")
+
+    @field_validator("extra_ca_bundle_file")
+    @classmethod
+    def validate_extra_ca_bundle_file(cls, value: str) -> str:
+        if value and (value != value.strip() or not os.path.isabs(value)):
+            raise ValueError("feishu extra_ca_bundle_file must be a canonical absolute path")
+        return value
 
     @field_validator("allowed_tenant_keys")
     @classmethod

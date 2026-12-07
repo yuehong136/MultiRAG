@@ -25,7 +25,8 @@
 | `redirect_uri` | 空 | 必须与飞书后台「安全设置 → 重定向 URL」逐字一致；非回环地址必须 https，不能带查询串或片段 |
 | `registration` | `approval` | 新用户：`closed` 不开放、`approval` 需管理员审批、`open` 直接开通 |
 | `allowed_tenant_keys` | 不限 | 允许的飞书组织 tenant_key |
-| `token_endpoint_version` | `v3` | 仅部署配置；v3 不通时可切 `v2`（Lark 文档只有 v2） |
+| `token_endpoint_version` | `v2` | 仅部署配置。飞书授权页写明 PKCE 暂时只能配 v2，v3 会回 20049；飞书支持后再切 `v3` |
+| `extra_ca_bundle_file` | 空 | 仅部署配置。PEM 证书的绝对路径，追加到默认根证书之后，只用于飞书登录的请求；用于企业 TLS 检查代理或私有 CA。换文件需重启 |
 
 不需要申请额外权限（scope）：登录只读取用户基本信息。
 
@@ -77,9 +78,12 @@
 ## 排障
 
 - 一直 `misconfigured`：日志 `web_login_event=provider_refused` 带飞书错误码。20002 是 Secret
-  不对，20071 是 `redirect_uri` 与飞书后台不一致，20049 是 PKCE 校验失败（可试
-  `token_endpoint_version: v2`）。
+  不对，20071 是 `redirect_uri` 与飞书后台不一致，20049 是 PKCE 校验失败（`token_endpoint_version`
+  被改成了 `v3`）。`web_login_event=tls_ca_invalid` 是 `extra_ca_bundle_file` 读不了或不是 PEM。
 - 一直 `unavailable`：`web_login_event=provider_unreachable` 是连不上飞书；没有这条则多半是 Redis。
+  `error_type=ConnectError` 而浏览器能打开飞书授权页，先查 TLS：公司网络可能把 `accounts.feishu.cn`
+  交给内网 TLS 检查设备，证书由企业 CA 签发（`openssl s_client -connect accounts.feishu.cn:443`
+  看签发者），把该 CA 的 PEM 配进 `extra_ca_bundle_file`。不要关闭证书校验或改全局 `SSL_CERT_FILE`。
 - 后台显示 `app_secret_unreadable`：保存 Secret 时用的加密密钥已不在密钥环里，重新填写 Secret。
 - 离职：基础层没有通讯录权限，只能靠飞书拒绝已停用账号的授权，已签发的会话到期才失效。需要
   即时失效请用企业连接（第二层）。

@@ -14,14 +14,18 @@ import base64
 import hashlib
 import logging
 import secrets
+import ssl
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any, Final
 from urllib.parse import urlencode, urlsplit
 
 import httpx
 
 from api.web_login.feishu_settings import FeishuDomain, FeishuLoginSettings
+from common.app_config import AppConfigError
+from common.tls_trust import extended_default_context
 
 LOGGER = logging.getLogger(__name__)
 
@@ -147,6 +151,19 @@ def _avatar(value: Any) -> str | None:
     return url
 
 
+@lru_cache(maxsize=4)
+def _tls_verify(extra_ca_bundle_file: str) -> ssl.SSLContext | bool:
+    """httpx's default trust, plus the deployment's extra CA bundle if any.
+
+    Read once per path; replacing the file takes a restart, like any other
+    deployment setting. A bad bundle raises every time (errors are not cached).
+    """
+
+    if not extra_ca_bundle_file:
+        return True
+    return extended_default_context(extra_ca_bundle_file, label="authentication.feishu.extra_ca_bundle_file")
+
+
 class FeishuOAuthClient:
     """Exchange one authorization code and read the signed-in profile."""
 
@@ -155,9 +172,15 @@ class FeishuOAuthClient:
         self._transport = transport
         self._timeout = timeout
 
-    async def _send(self, stage: str, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    async def _send(self, settings: FeishuLoginSettings, stage: str, method: str, url: str, **kwargs: Any) -> httpx.Response:
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            verify = _tls_verify(settings.extra_ca_bundle_file)
+        except AppConfigError as error:
+            # The message names the config key, never the path.
+            LOGGER.warning("web_login_event=tls_ca_invalid provider=feishu stage=%s reason=%s", stage, error)
+            raise FeishuOAuthError(FeishuOAuthFailure.MISCONFIGURED, stage=stage) from None
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport, verify=verify) as client:
                 return await client.request(method, url, **kwargs)
         except httpx.HTTPError as error:
             # httpx puts the request URL (and so the query) into str(error);
@@ -193,11 +216,11 @@ class FeishuOAuthClient:
         }
         if settings.token_endpoint_version == "v2":
             # v2 accepts JSON only.
-            response = await self._send("token", "POST", f"{_OPEN_HOSTS[settings.domain]}{_TOKEN_V2_PATH}", json=body)
+            response = await self._send(settings, "token", "POST", f"{_OPEN_HOSTS[settings.domain]}{_TOKEN_V2_PATH}", json=body)
         else:
             # v3 recommends a form body; client credentials stay in the body
             # because sending Basic auth as well is rejected (20070).
-            response = await self._send("token", "POST", f"{_ACCOUNTS_HOSTS[settings.domain]}{_TOKEN_V3_PATH}", data=body)
+            response = await self._send(settings, "token", "POST", f"{_ACCOUNTS_HOSTS[settings.domain]}{_TOKEN_V3_PATH}", data=body)
         payload = self._payload("token", response)
         token = payload.get("access_token")
         if not isinstance(token, str) or not token:
@@ -208,6 +231,7 @@ class FeishuOAuthClient:
         """Read the app-scoped open_id and display profile behind a token."""
 
         response = await self._send(
+            settings,
             "profile",
             "GET",
             f"{_OPEN_HOSTS[settings.domain]}{_USER_INFO_PATH}",

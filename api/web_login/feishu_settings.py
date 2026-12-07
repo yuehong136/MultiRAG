@@ -79,7 +79,8 @@ class FeishuLoginSettings:
     redirect_uri: str = ""
     registration: RegistrationMode = RegistrationMode.APPROVAL
     allowed_tenant_keys: tuple[str, ...] = ()
-    token_endpoint_version: Literal["v3", "v2"] = "v3"
+    token_endpoint_version: Literal["v2", "v3"] = "v2"
+    extra_ca_bundle_file: str = ""
     locked: frozenset[str] = frozenset()
     secret_unreadable: bool = False
 
@@ -252,6 +253,7 @@ def resolve_settings(rows: Mapping[str, str]) -> FeishuLoginSettings:
         registration=RegistrationMode(checked.registration or RegistrationMode.APPROVAL.value),
         allowed_tenant_keys=tuple(checked.allowed_tenant_keys or ()),
         token_endpoint_version=deployment.token_endpoint_version,
+        extra_ca_bundle_file=deployment.extra_ca_bundle_file,
         locked=locked,
         secret_unreadable=secret_unreadable,
     )

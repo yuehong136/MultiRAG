@@ -257,6 +257,7 @@ authentication:
   #   redirect_uri: https://example.com/auth/feishu/callback
   #   registration: approval        # closed | approval | open
   #   allowed_tenant_keys: []       # 空表示不限组织
+  #   extra_ca_bundle_file: /etc/multirag/corp-ca.pem  # 企业 TLS 检查代理的 CA，只给飞书登录用
 
 permission:
   # 权限检查开关
