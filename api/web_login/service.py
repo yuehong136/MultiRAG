@@ -91,7 +91,9 @@ class WebLoginResult:
         if self.registration is not None:
             body["registration"] = self.registration.value
         if self.account is not None:
-            body["profile"] = {"name": self.account.display_name, "avatar_url": self.account.avatar_url}
+            # Who the person is on Feishu: the page names them to an admin (what to
+            # allow or create) or remembers them on this browser after signing in.
+            body["profile"] = {"name": self.account.display_name, "avatar_url": self.account.avatar_url, "tenant_key": self.account.tenant_key}
         if self.user is not None:
             body["user"] = self.user.to_dict(for_self=True)
             body["account_created"] = self.account_created
@@ -247,7 +249,7 @@ async def _sign_in_bound(db: AsyncSession, identity: UserLoginIdentity, account:
     _refresh_identity(identity, account)
     _mark_signed_in(user)
     await db.commit()
-    return WebLoginResult(Outcome.SIGNED_IN, user=user)
+    return WebLoginResult(Outcome.SIGNED_IN, user=user, account=account)
 
 
 def _ready_outcome(settings: FeishuLoginSettings) -> Outcome | None:
@@ -335,10 +337,10 @@ async def complete_flow(
     except FeishuOAuthError as exc:
         logger.info("web_login_event=provider_refused provider=%s stage=%s code=%s", settings.provider, exc.stage, exc.code)
         return WebLoginResult(_OAUTH_OUTCOMES[exc.failure])
-    if settings.allowed_tenant_keys and profile.tenant_key not in settings.allowed_tenant_keys:
-        return WebLoginResult(Outcome.TENANT_NOT_ALLOWED)
-
     account = _pending_account(settings, profile)
+    if settings.allowed_tenant_keys and profile.tenant_key not in settings.allowed_tenant_keys:
+        return WebLoginResult(Outcome.TENANT_NOT_ALLOWED, account=account)
+
     if intent == "link":
         if current_user_id is None:  # start_flow always records the linking user
             return WebLoginResult(Outcome.EXPIRED)
@@ -405,7 +407,7 @@ async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str) 
                 user = await db.run_sync(lambda s: create_identity_user(s, account))  # TODO(async-phase4)
                 await _discard_requests(db, account)
                 await db.commit()
-                return WebLoginResult(Outcome.SIGNED_IN, user=user, account_created=True)
+                return WebLoginResult(Outcome.SIGNED_IN, user=user, account=account, account_created=True)
             await _file_request(db, account)
             await db.commit()
             return WebLoginResult(Outcome.PENDING_APPROVAL, registration=settings.registration, account=account)
@@ -481,7 +483,7 @@ async def link_with_password(db: AsyncSession, store: FlowStore, ticket: str, *,
         return WebLoginResult(Outcome.ACCOUNT_DISABLED)
     _mark_signed_in(signed_in)
     await db.commit()
-    return WebLoginResult(Outcome.LINKED, user=signed_in)
+    return WebLoginResult(Outcome.LINKED, user=signed_in, account=account)
 
 
 async def link_to_user(db: AsyncSession, account: PendingAccount, user_id: str) -> WebLoginResult:

@@ -148,6 +148,9 @@ async def test_open_registration_builds_one_complete_account_and_signs_back_in(e
     assert first.ticket and first.account and first.account.display_name == "Person open"
     created = await env.register(first.ticket)
     assert (created.outcome, created.account_created) == (Outcome.SIGNED_IN, True)
+    # The login page remembers who signed in from the Feishu profile.
+    profile = created.payload()["profile"]
+    assert (profile["name"], profile["tenant_key"]) == ("Person open", "tk_it")
     assert created.user is not None
     user_id = created.user.id
     assert (await env.register(first.ticket)).outcome is Outcome.EXPIRED
@@ -166,6 +169,7 @@ async def test_open_registration_builds_one_complete_account_and_signs_back_in(e
 
     again = await env.sign_in("ou_open")
     assert again.outcome is Outcome.SIGNED_IN and again.user is not None and again.user.id == user_id
+    assert again.payload()["profile"]["name"] == "Person open"
     assert len(_identities(env, "ou_open")) == 1
 
 

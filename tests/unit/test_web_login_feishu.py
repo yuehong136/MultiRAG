@@ -498,7 +498,10 @@ async def test_tenant_allowlist_is_checked_before_any_account_lookup(flow_env: A
     memory, recorder, set_settings = flow_env
     set_settings(replace(SETTINGS, allowed_tenant_keys=("tk_other",)))
     state, secret = await _start(memory)
-    assert (await _complete(memory, state, secret)).outcome is Outcome.TENANT_NOT_ALLOWED
+    result = await _complete(memory, state, secret)
+    assert result.outcome is Outcome.TENANT_NOT_ALLOWED
+    # The page needs the organisation to tell an admin what to allow.
+    assert result.payload() == {"outcome": "tenant_not_allowed", "profile": {"name": "Unit Person", "avatar_url": "https://cdn.test/a.png", "tenant_key": "tk_unit"}}
     assert recorder.accounts == []
 
 

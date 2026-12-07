@@ -45,12 +45,12 @@
 
 | outcome | 含义 |
 |---|---|
-| `signed_in` / `linked` | 已登录 / 已关联（登录页关联会同时登录） |
-| `account_not_found` | 未绑定，附 `ticket`、`registration` 与飞书姓名头像 |
+| `signed_in` / `linked` | 已登录 / 已关联（登录页关联会同时登录）；登录时附 `user` 与 `profile`，登录页据 `profile` 记住上次的飞书账号（只作展示） |
+| `account_not_found` | 未绑定，附 `ticket`、`registration` 与 `profile`（飞书姓名、头像、组织 `tenant_key`） |
 | `pending_approval` / `registration_rejected` / `registration_closed` | 注册申请状态；都附 `ticket`，仍可关联已有账号 |
 | `invalid_credentials` | 关联时密码不对；同一票据最多试 5 次 |
 | `not_in_app_scope` | 不在应用可用范围（20010），请管理员在飞书后台添加 |
-| `tenant_not_allowed` | 组织不在 `allowed_tenant_keys` 里 |
+| `tenant_not_allowed` | 组织不在 `allowed_tenant_keys` 里；附 `profile`，页面据此告诉管理员要放行哪个组织 |
 | `access_denied` | 用户在飞书拒绝授权 |
 | `expired` | 流程或票据过期、已用过、不是同一浏览器发起，或中途换了应用 |
 | `account_disabled` / `provider_account_unavailable` | 平台账号停用 / 飞书账号离职、冻结或不存在 |
