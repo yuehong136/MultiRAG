@@ -155,7 +155,7 @@ def test_go_reports_reject_unexpected_skips_failures_and_truncation(tmp_path: Pa
 
 @pytest.mark.parametrize(
     "test",
-    ["TestDatasetReadHTTPAndSQL", "TestGoogleEmbeddingLiveHTTPAndSQL", "TestMediaHTTPCLIAndSQL", "TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL"],
+    ["TestDatasetReadHTTPAndSQL", "TestGoogleEmbeddingLiveHTTPAndSQL", "TestMediaHTTPCLIAndSQL", "TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL", "TestOpenAIChatRealRoute"],
 )
 def test_owned_handler_opt_ins_remain_unverified_when_skipped(tmp_path: Path, test: str) -> None:
     path = tmp_path / "go.jsonl"

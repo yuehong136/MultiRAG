@@ -78,6 +78,7 @@ GO_LIVE_OPT_INS = {
         "TestModelInferenceLiveHTTPAndSQL",
         "TestNVIDIASiliconFlowEmbeddingLiveCLIHTTPAndSQL",
         "TestOllamaInstanceLiveHTTPAndSQL",
+        "TestOpenAIChatRealRoute",
         "TestProviderInstancesLiveHTTPAndSQL",
         "TestSkillCoreLiveServer",
         "TestSpeechProvidersHTTPCLIAndSQL",
