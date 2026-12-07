@@ -746,6 +746,77 @@ class User(BaseModel):
         return result
 
 
+class UserLoginIdentity(BaseModel):
+    """A third-party sign-in identity bound to one platform account (EIM-ADR-29).
+
+    The key is ``(provider, issuer, subject)``: for Feishu the issuer is the App ID
+    and the subject is the app-scoped ``open_id``. An email never identifies anyone.
+    This is the basic web-login tier; enterprise connections keep their own
+    ``t_ai_external_identities`` rows.
+    """
+
+    __tablename__ = "t_ai_user_login_identities"
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "issuer", "subject", name="uq_user_login_identities_provider_issuer_subject"),
+        sa.UniqueConstraint("user_id", "provider", "issuer", name="uq_user_login_identities_user_provider_issuer"),
+        {"schema": "usr_ai"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, nullable=False, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str] = mapped_column(
+        String(32),
+        sa.ForeignKey("usr_ai.t_ai_users.id", name="fk_user_login_identities_user_id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    issuer: Mapped[str] = mapped_column(String(128), nullable=False)
+    subject: Mapped[str] = mapped_column(String(128), nullable=False)
+    union_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LoginRegistrationRequest(BaseModel):
+    """A sign-up from a third-party identity waiting for an administrator (EIM-ADR-29).
+
+    No platform account exists while a request is pending; approval creates the
+    account and its ``UserLoginIdentity`` in one transaction.
+    """
+
+    __tablename__ = "t_ai_login_registration_requests"
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "issuer", "subject", name="uq_login_registration_requests_provider_issuer_subject"),
+        sa.CheckConstraint("state IN ('pending', 'approved', 'rejected')", name="ck_login_registration_requests_state"),
+        sa.Index("ix_login_registration_requests_state_requested", "state", "requested_at"),
+        {"schema": "usr_ai"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, nullable=False, default=lambda: uuid.uuid4().hex)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    issuer: Mapped[str] = mapped_column(String(128), nullable=False)
+    subject: Mapped[str] = mapped_column(String(128), nullable=False)
+    union_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tenant_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default=text("'pending'"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(
+        String(32),
+        sa.ForeignKey("usr_ai.t_ai_users.id", name="fk_login_registration_requests_decided_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        String(32),
+        sa.ForeignKey("usr_ai.t_ai_users.id", name="fk_login_registration_requests_user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
 class Tenant(BaseModel):
     __tablename__ = "t_ai_tenants"
     __table_args__ = {"schema": "usr_ai"}

@@ -89,6 +89,7 @@ DATABASE_TESTS = frozenset(
         "test_task_log_limits.py",
         "test_table_auto_metadata_sql.py",
         "test_volc_provider_credentials.py",
+        "test_web_login_feishu.py",
         "test_webdav_size_protocol.py",
     }
 )

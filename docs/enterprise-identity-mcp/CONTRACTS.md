@@ -244,11 +244,15 @@ Provider-neutral ReplySession 已管理 `begin/append/replace/complete/fail` 和
   `local/hybrid`，对 external-only 账号按无可用密码凭据 fail closed，不对 null 密码调用 bcrypt。
 - 新建密码账号显式写 `local`。I1 不新建 OAuth-only 账号；I6/JIT 只有在 Provider subject
   绑定验证完成后才可新建 `external`，或通过显式 ExternalIdentity→既有 User 绑定把该 User 升级为
-  `hybrid`；这不是两个 User 的 merge。
+  `hybrid`；这不是两个 User 的 merge。EIM-ADR-29 的基础层网页飞书登录是第二个合法入口：
+  App 范围 subject 经 OAuth 验证后，按注册方式新建 `external` 账号，或由本人证明拥有既有账号后
+  升级为 `hybrid`（[§3.15](#315-网页登录身份与注册申请)）。
 - 现有 Web OAuth callback 在 I1 期间完成 Provider 回调校验后固定返回
   `oauth_identity_binding_required`，**不按 email 登录、注册或合并任何平台账号**；OAuth `state`
   必须存在且逐字匹配 session 中的一次性值。I6 只提供显式身份绑定事务，不会自行重新开放 Web
   OAuth；未来仍须受控 OAuth adapter/composition 复用该绑定契约后，才可恢复相应账号动作。
+  飞书网页登录（`/auth/feishu/*`，EIM-ADR-29）就是这样的受控 adapter：它不走上述通用 callback，
+  只按 §3.15 的 App 范围身份认人，同样不读、不比对邮箱。
   Channel/JIT 也不得复用 email callback。存量 `login_channel != password` 账户仅由迁移保守分类为
   `external/hybrid`，不因此获得可用的 verified external identity。
 
@@ -804,6 +808,45 @@ raw checkpoint/account ID、provider tenant/natural key、employee ID、user/ide
 owner。当前 route module 只挂 default-disabled lifespan，`router.routes` 为空；这不是 public admin API。
 风险感知 freshness policy、C3 local fast path、真实 migration/config/restart/rollout 均仍 deferred，所以
 EIM-I8 保持 `🔵`。
+
+### 3.15 网页登录身份与注册申请
+
+EIM-ADR-29 基础层的两张表，迁移 `b4d6f8a0c2e4`。两表都不带 Tenant：基础层账号的个人 Tenant 在
+建号时才产生，企业连接的成员关系仍只由 §3.5 起的 EIM 表表达。
+
+`t_ai_user_login_identities` 把一个外部登录身份绑到一个平台 User：
+
+| 字段 | 类型/约束 | 说明 |
+|---|---|---|
+| `id` | string(32) PK | opaque ID，设置页解除关联用 |
+| `user_id` | FK `t_ai_users.id`，`ON DELETE CASCADE` | 平台主体；删除 User 时身份随之删除 |
+| `provider` | string(32) | `feishu` 或 `lark` |
+| `issuer` | string(128) | 飞书 App ID；open_id 只在本 App 内唯一 |
+| `subject` | string(128) | open_id |
+| `union_id`、`tenant_key` | nullable | 辅助字段，不参与认人；换 App 时可据 union_id 迁移 |
+| `display_name`、`avatar_url` | nullable | 最近一次登录的展示信息，只接受 https 头像 |
+| `last_login_at` | timestamptz | 最近一次经此身份登录 |
+
+- `UNIQUE(provider, issuer, subject)`：一个外部身份只属于一个 User。
+- `UNIQUE(user_id, provider, issuer)`：一个 User 在同一 App 下只绑一个飞书账号。
+- 解除关联不能移除账号最后一种登录方式（无密码的 `external` 账号的最后一个身份）；`hybrid`
+  账号失去最后一个登录身份且没有 §3.5 的 ExternalIdentity 时回到 `local`。
+
+`t_ai_login_registration_requests` 是注册方式为「需管理员审批」时的待办：
+
+| 字段 | 类型/约束 | 说明 |
+|---|---|---|
+| `provider`、`issuer`、`subject` 等 | 同上 | 申请时的身份与展示信息 |
+| `state` | `pending` / `approved` / `rejected`，CHECK 约束 | 默认 `pending` |
+| `requested_at`、`decided_at` | timestamptz | 申请与决定时间 |
+| `decided_by` | FK users，`ON DELETE SET NULL` | 审批管理员 |
+| `user_id` | FK users，`ON DELETE SET NULL` | 批准后建出的账号 |
+
+- `UNIQUE(provider, issuer, subject)`：一个身份同时只有一条申请；索引 `(state, requested_at)`
+  支撑审批队列。
+- 批准在一个事务里建 User、个人 Tenant、根目录、登录身份并标记 `approved`；失败则全部回滚，
+  申请保持 `pending`。拒绝后此人仍可关联已有账号；本人关联成功时删除其申请。
+- downgrade 遇到任一表非空即拒绝，不静默丢弃绑定或待办。
 
 ---
 

@@ -1,0 +1,85 @@
+# 网页飞书登录（基础层）
+
+本包实现 [EIM-ADR-29](../../docs/enterprise-identity-mcp/DECISIONS.md#eim-adr-29网页飞书登录分两层基础层按-app-范围身份认人)
+的基础层：只要一个飞书（或 Lark）应用的 App ID 与 App Secret，就能让用户用飞书账号登录网页端。
+表结构见 [CONTRACTS §3.15](../../docs/enterprise-identity-mcp/CONTRACTS.md#315-网页登录身份与注册申请)，
+任务状态见 ROADMAP 的 EIM-I9。企业连接（第二层，按组织路由到 EIM）尚未实现。
+
+## 谁能登录
+
+由飞书应用类型决定，不由本模块决定：企业自建应用只接受本企业、且在应用「可用范围」内的成员，
+其他人换 token 时飞书返回 20010，页面显示 `not_in_app_scope`。商店应用面向所有组织，可用
+`allowed_tenant_keys` 限定组织。
+
+## 配置
+
+部署配置 `authentication.feishu`（`service_conf.yaml` 或本机 `local.service_conf.yaml`）逐字段优先，
+写了的字段在管理后台显示为只读；没写的字段由管理后台 `/api/v1/admin/auth/feishu` 填写，存
+`t_ai_system_settings` 的 `auth.feishu.*` 行。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 登录页是否显示飞书登录 |
+| `app_id` / `app_secret` | 空 | 应用凭据；后台保存的 Secret 用 `channels.control.secret_encryption_key` 加密，只写不读 |
+| `domain` | `feishu` | `lark` 为国际版 |
+| `redirect_uri` | 空 | 必须与飞书后台「安全设置 → 重定向 URL」逐字一致；非回环地址必须 https，不能带查询串或片段 |
+| `registration` | `approval` | 新用户：`closed` 不开放、`approval` 需管理员审批、`open` 直接开通 |
+| `allowed_tenant_keys` | 不限 | 允许的飞书组织 tenant_key |
+| `token_endpoint_version` | `v3` | 仅部署配置；v3 不通时可切 `v2`（Lark 文档只有 v2） |
+
+不需要申请额外权限（scope）：登录只读取用户基本信息。
+
+## 流程与结果
+
+1. `POST /api/v1/auth/feishu/start` 返回授权地址和 `flow_secret`。网页把 `flow_secret` 存进
+   sessionStorage 后跳转飞书。
+2. 飞书回到 `redirect_uri`，网页把地址栏里的 `code`、`state`（或 `error`）连同 `flow_secret`
+   提交 `POST /api/v1/auth/feishu/complete`。
+3. 已绑定的账号直接登录，会话 JWT 在响应头 `Authorization`，与密码登录相同。
+4. 未绑定的账号得到一次性 `ticket`（10 分钟）。网页据 `registration` 显示「创建账号 / 申请开通」
+   （`POST /auth/feishu/register`）和「关联已有账号」（`POST /auth/feishu/link`，原账号邮箱与
+   RSA 加密的密码，同登录接口）。
+
+所有业务结果都是 HTTP 200、`retcode` 0，结果在 `data.outcome`：
+
+| outcome | 含义 |
+|---|---|
+| `signed_in` / `linked` | 已登录 / 已关联（登录页关联会同时登录） |
+| `account_not_found` | 未绑定，附 `ticket`、`registration` 与飞书姓名头像 |
+| `pending_approval` / `registration_rejected` / `registration_closed` | 注册申请状态；都附 `ticket`，仍可关联已有账号 |
+| `invalid_credentials` | 关联时密码不对；同一票据最多试 5 次 |
+| `not_in_app_scope` | 不在应用可用范围（20010），请管理员在飞书后台添加 |
+| `tenant_not_allowed` | 组织不在 `allowed_tenant_keys` 里 |
+| `access_denied` | 用户在飞书拒绝授权 |
+| `expired` | 流程或票据过期、已用过、不是同一浏览器发起，或中途换了应用 |
+| `account_disabled` / `provider_account_unavailable` | 平台账号停用 / 飞书账号离职、冻结或不存在 |
+| `identity_in_use` / `already_linked` | 该飞书账号已绑别人 / 本账号已绑同一应用下的另一个飞书账号 |
+| `disabled` / `misconfigured` / `unavailable` | 未启用 / 配置或凭据有误 / 飞书或 Redis 暂时不可用 |
+
+`GET /api/v1/auth/login-options` 告诉登录页显示哪些方式（不含任何凭据）。不放在
+`/auth/login/` 下，因为 `/auth/login/{channel}` 会先匹配。
+
+已登录用户在设置页用 `GET /users/me/login-identities` 查看，用
+`POST /users/me/login-identities/feishu/start|complete` 关联，用
+`DELETE /users/me/login-identities/{id}` 解除；这些接口只接受网页会话，不接受 SDK API Token。
+
+管理后台：`GET/PUT /api/v1/admin/auth/feishu`；`GET /api/v1/admin/auth/registration-requests`，
+`POST .../{id}/approve|reject`。通用的 `/variables` 接口不能读写 `auth.feishu.*`。
+
+## 安全边界
+
+- 认人只用 `(provider, App ID, open_id)`，从不读取或比对邮箱。
+- state 与 `flow_secret` 是 256 位随机值，Redis 只存摘要；流程一次性、10 分钟。跨源开发环境
+  （Web 5173、API 8123）不依赖 cookie。
+- 授权码、PKCE verifier、token 与 App Secret 不进日志、异常信息或任何响应。
+- 本进程不导入 lark-oapi：SDK 会安装进程级事件循环，导入也很慢。
+
+## 排障
+
+- 一直 `misconfigured`：日志 `web_login_event=provider_refused` 带飞书错误码。20002 是 Secret
+  不对，20071 是 `redirect_uri` 与飞书后台不一致，20049 是 PKCE 校验失败（可试
+  `token_endpoint_version: v2`）。
+- 一直 `unavailable`：`web_login_event=provider_unreachable` 是连不上飞书；没有这条则多半是 Redis。
+- 后台显示 `app_secret_unreadable`：保存 Secret 时用的加密密钥已不在密钥环里，重新填写 Secret。
+- 离职：基础层没有通讯录权限，只能靠飞书拒绝已停用账号的授权，已签发的会话到期才失效。需要
+  即时失效请用企业连接（第二层）。

@@ -18,6 +18,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.system_settings_service import SystemSettingsService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.utils import health_utils
+from api.web_login.feishu_settings import SETTING_PREFIX as FEISHU_SETTING_PREFIX
 from common.constants import ActiveEnum
 
 
@@ -404,6 +405,9 @@ class ServiceMgr:
         raise AdminException("restart_service: not implemented", 501)
 
 
+FEISHU_SECRET_SETTING = FEISHU_SETTING_PREFIX + "app_secret"
+
+
 class SettingsMgr:
     @staticmethod
     def _format_setting(setting: SystemSettings) -> dict[str, str]:
@@ -416,6 +420,10 @@ class SettingsMgr:
                 value = json.dumps({key: item for key, item in config.items() if key in schema and not schema[key].get("secret")})
             except (ValueError, TypeError, AttributeError):
                 value = "{}"
+        if setting.name == FEISHU_SECRET_SETTING:
+            # Ciphertext is not the secret, but no read path should hand out
+            # anything derived from it; the dedicated endpoint reports "set".
+            value = ""
         return {"name": setting.name, "setting_type": "config", "data_type": setting.data_type, "value": value}
 
     @staticmethod
@@ -467,6 +475,9 @@ class SettingsMgr:
     def update_by_name(db: Session, name: str, value: str) -> None:
         if not name.strip():
             raise AdminException("Var name is required")
+        if name.startswith(FEISHU_SETTING_PREFIX):
+            # Locks, validation and secret encryption live behind PUT /auth/feishu.
+            raise AdminException("Feishu login settings are managed through /auth/feishu")
         settings = SystemSettingsService.get_by_name(db, name)
         if len(settings) == 1:
             SettingsMgr._validate_value(name, settings[0].data_type, value)

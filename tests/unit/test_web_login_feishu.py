@@ -1,0 +1,443 @@
+"""Basic Feishu web sign-in: OAuth client, settings, one-time flow (EIM-ADR-29).
+
+Everything here runs without a database or Redis: the OAuth endpoints are an
+``httpx.MockTransport``, Redis is an in-memory ``OneTimeStore`` and the DB
+resolution step is replaced by a recorder. Account resolution itself is
+covered by ``tests/integration/test_web_login_feishu.py``.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.web_login import feishu_settings, service
+from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, authorize_url, new_pkce_pair
+from api.web_login.feishu_settings import (
+    FeishuDomain,
+    FeishuLoginSettings,
+    FeishuSettingsError,
+    RegistrationMode,
+    encrypt_app_secret,
+    resolve_settings,
+)
+from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable, PendingAccount, digest
+from api.web_login.service import Outcome, WebLoginResult, complete_flow, start_flow
+from common.app_config import AppConfig
+
+APP_ID = "cli_unit_fixture"
+APP_SECRET = "unit-fixture-app-secret"
+REDIRECT = "https://cairvo.test/auth/feishu/callback"
+SETTINGS = FeishuLoginSettings(enabled=True, app_id=APP_ID, app_secret=APP_SECRET, redirect_uri=REDIRECT)
+CODE = "unit-fixture-authorization-code"
+
+
+def _key() -> str:
+    return base64.urlsafe_b64encode(bytes(range(32))).decode("ascii")
+
+
+def _other_key() -> str:
+    return base64.urlsafe_b64encode(bytes(range(1, 33))).decode("ascii")
+
+
+def _config(monkeypatch: pytest.MonkeyPatch, *, feishu: dict[str, Any] | None = None, keys: list[str] | None = None) -> None:
+    config = AppConfig.model_validate(
+        {
+            "authentication": {"feishu": feishu or {}},
+            "channels": {"control": {"secret_encryption_key": keys if keys is not None else [_key()]}},
+        }
+    )
+    monkeypatch.setattr(feishu_settings, "get_app_config", lambda: config)
+
+
+class MemoryStore:
+    """In-memory ``OneTimeStore`` with Redis' NX and GETDEL semantics."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.down = False
+
+    def _check(self) -> None:
+        if self.down:
+            raise FlowStoreUnavailable("down")
+
+    async def put(self, key: str, value: str, ttl: int) -> bool:
+        self._check()
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def take(self, key: str) -> str | None:
+        self._check()
+        return self.values.pop(key, None)
+
+    async def peek(self, key: str) -> str | None:
+        self._check()
+        return self.values.get(key)
+
+    async def discard(self, *keys: str) -> None:
+        self._check()
+        for key in keys:
+            self.values.pop(key, None)
+
+    async def bump(self, key: str, ttl: int) -> int:
+        self._check()
+        count = int(self.values.get(key, "0")) + 1
+        self.values[key] = str(count)
+        return count
+
+
+def _feishu(
+    *,
+    token: tuple[int, dict[str, Any]] = (200, {"code": 0, "access_token": "u-unit-token", "token_type": "Bearer", "expires_in": 7200}),
+    profile: tuple[int, dict[str, Any]] | None = None,
+    calls: list[httpx.Request] | None = None,
+) -> httpx.MockTransport:
+    profile = profile or (
+        200,
+        {"code": 0, "msg": "success", "data": {"open_id": "ou_unit", "union_id": "on_unit", "tenant_key": "tk_unit", "name": "Unit Person", "avatar_url": "https://cdn.test/a.png"}},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if calls is not None:
+            calls.append(request)
+        if request.url.path in {"/oauth/v3/token", "/open-apis/authen/v2/oauth/token"}:
+            return httpx.Response(token[0], json=token[1])
+        if request.url.path == "/open-apis/authen/v1/user_info":
+            return httpx.Response(profile[0], json=profile[1])
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+# ---------------------------------------------------------------- OAuth client
+
+
+def test_pkce_pair_is_an_s256_challenge_of_a_long_verifier() -> None:
+    pair = new_pkce_pair()
+    expected = base64.urlsafe_b64encode(hashlib.sha256(pair.verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    assert 43 <= len(pair.verifier) <= 128
+    assert pair.challenge == expected
+    assert pair.verifier not in repr(pair)
+
+
+@pytest.mark.parametrize(("domain", "host"), [(FeishuDomain.FEISHU, "accounts.feishu.cn"), (FeishuDomain.LARK, "accounts.larksuite.com")])
+def test_authorize_url_carries_pkce_and_requests_no_extra_scope(domain: FeishuDomain, host: str) -> None:
+    url = urlsplit(authorize_url(replace(SETTINGS, domain=domain), state="state-value", code_challenge="challenge-value"))
+    query = parse_qs(url.query)
+    assert (url.scheme, url.netloc, url.path) == ("https", host, "/open-apis/authen/v1/authorize")
+    assert query == {
+        "client_id": [APP_ID],
+        "response_type": ["code"],
+        "redirect_uri": [REDIRECT],
+        "state": ["state-value"],
+        "code_challenge": ["challenge-value"],
+        "code_challenge_method": ["S256"],
+    }
+
+
+async def test_v3_exchange_posts_a_form_with_body_credentials_only() -> None:
+    calls: list[httpx.Request] = []
+    client = FeishuOAuthClient(transport=_feishu(calls=calls))
+    assert await client.exchange_code(SETTINGS, code=CODE, code_verifier="verifier-value") == "u-unit-token"
+    (request,) = calls
+    assert str(request.url) == "https://accounts.feishu.cn/oauth/v3/token"
+    assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert "authorization" not in request.headers  # Basic auth plus body credentials is 20070
+    assert parse_qs(request.content.decode()) == {
+        "grant_type": ["authorization_code"],
+        "client_id": [APP_ID],
+        "client_secret": [APP_SECRET],
+        "code": [CODE],
+        "redirect_uri": [REDIRECT],
+        "code_verifier": ["verifier-value"],
+    }
+
+
+async def test_v2_exchange_posts_json_to_the_open_platform_host() -> None:
+    calls: list[httpx.Request] = []
+    client = FeishuOAuthClient(transport=_feishu(calls=calls))
+    await client.exchange_code(replace(SETTINGS, token_endpoint_version="v2", domain=FeishuDomain.LARK), code=CODE, code_verifier="verifier-value")
+    (request,) = calls
+    assert str(request.url) == "https://open.larksuite.com/open-apis/authen/v2/oauth/token"
+    assert json.loads(request.content)["code_verifier"] == "verifier-value"
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "failure"),
+    [
+        (400, 20003, FeishuOAuthFailure.EXPIRED),
+        (400, 20004, FeishuOAuthFailure.EXPIRED),
+        (400, 20065, FeishuOAuthFailure.EXPIRED),
+        (400, 20010, FeishuOAuthFailure.NOT_IN_APP_SCOPE),
+        (400, 20008, FeishuOAuthFailure.ACCOUNT_UNAVAILABLE),
+        (400, 20066, FeishuOAuthFailure.ACCOUNT_UNAVAILABLE),
+        (500, 20050, FeishuOAuthFailure.UNAVAILABLE),
+        (503, 20072, FeishuOAuthFailure.UNAVAILABLE),
+        (400, 20002, FeishuOAuthFailure.MISCONFIGURED),
+        (400, 20049, FeishuOAuthFailure.MISCONFIGURED),
+        (400, 20071, FeishuOAuthFailure.MISCONFIGURED),
+    ],
+)
+async def test_token_errors_map_to_page_level_failures(status: int, code: int, failure: FeishuOAuthFailure) -> None:
+    body = {"code": code, "error": "invalid_grant", "error_description": "described"}
+    client = FeishuOAuthClient(transport=_feishu(token=(status, body)))
+    with pytest.raises(FeishuOAuthError) as caught:
+        await client.exchange_code(SETTINGS, code=CODE, code_verifier="verifier-value")
+    assert (caught.value.failure, caught.value.code, caught.value.stage) == (failure, code, "token")
+
+
+async def test_unreachable_provider_is_unavailable_and_leaks_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {request.url} with {request.content!r}", request=request)
+
+    client = FeishuOAuthClient(transport=httpx.MockTransport(refuse))
+    with caplog.at_level(logging.DEBUG), pytest.raises(FeishuOAuthError) as caught:
+        await client.exchange_code(SETTINGS, code=CODE, code_verifier="verifier-value")
+    assert caught.value.failure is FeishuOAuthFailure.UNAVAILABLE
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    for text in (str(caught.value), caplog.text):
+        assert CODE not in text and APP_SECRET not in text and "verifier-value" not in text
+
+
+async def test_profile_needs_an_open_id_and_keeps_only_safe_fields() -> None:
+    profile = (
+        200,
+        {"code": 0, "data": {"open_id": "ou_x", "name": "  ", "en_name": "Unit", "avatar_url": "http://cdn.test/a.png", "avatar_middle": "https://cdn.test/m.png", "tenant_key": "t" * 129}},
+    )
+    result = await FeishuOAuthClient(transport=_feishu(profile=profile)).fetch_profile(SETTINGS, "u-token")
+    assert (result.open_id, result.name, result.avatar_url, result.tenant_key, result.union_id) == ("ou_x", "Unit", "https://cdn.test/m.png", None, None)
+
+    missing = (200, {"code": 0, "data": {"name": "No subject"}})
+    with pytest.raises(FeishuOAuthError) as caught:
+        await FeishuOAuthClient(transport=_feishu(profile=missing)).fetch_profile(SETTINGS, "u-token")
+    assert caught.value.failure is FeishuOAuthFailure.MISCONFIGURED
+
+    resigned = (400, {"code": 20021, "msg": "user resigned"})
+    with pytest.raises(FeishuOAuthError) as caught:
+        await FeishuOAuthClient(transport=_feishu(profile=resigned)).fetch_profile(SETTINGS, "u-token")
+    assert (caught.value.failure, caught.value.stage) == (FeishuOAuthFailure.ACCOUNT_UNAVAILABLE, "profile")
+
+
+# ------------------------------------------------------------------- settings
+
+
+def test_defaults_are_closed_until_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(monkeypatch)
+    resolved = resolve_settings({})
+    assert (resolved.enabled, resolved.ready, resolved.registration, resolved.domain, resolved.locked) == (False, False, RegistrationMode.APPROVAL, FeishuDomain.FEISHU, frozenset())
+
+
+def test_deployment_fields_win_and_lock_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(monkeypatch, feishu={"app_id": "cli_deployed", "app_secret": "deployed-secret", "registration": "open", "allowed_tenant_keys": []})
+    rows = {
+        "auth.feishu.app_id": "cli_stored",
+        "auth.feishu.registration": "closed",
+        "auth.feishu.enabled": "true",
+        "auth.feishu.redirect_uri": REDIRECT,
+    }
+    resolved = resolve_settings(rows)
+    assert (resolved.app_id, resolved.app_secret, resolved.registration) == ("cli_deployed", "deployed-secret", RegistrationMode.OPEN)
+    assert (resolved.enabled, resolved.redirect_uri, resolved.ready) == (True, REDIRECT, True)
+    assert resolved.locked == {"app_id", "app_secret", "registration", "allowed_tenant_keys"}
+    view = resolved.admin_view()
+    assert "deployed-secret" not in json.dumps(view) and view["app_secret_set"] is True
+    assert "deployed-secret" not in repr(resolved)
+
+
+def test_stored_secret_round_trips_and_survives_key_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(monkeypatch)
+    stored = encrypt_app_secret("stored-secret")
+    assert "stored-secret" not in stored
+    rows = {"auth.feishu.app_secret": stored}
+    assert resolve_settings(rows).app_secret == "stored-secret"
+
+    _config(monkeypatch, keys=[_other_key(), _key()])  # new active key, old one retired behind it
+    assert resolve_settings(rows).app_secret == "stored-secret"
+
+    _config(monkeypatch, keys=[_other_key()])  # old key dropped: unreadable, so not ready
+    resolved = resolve_settings(rows)
+    assert (resolved.app_secret, resolved.secret_unreadable) == ("", True)
+
+
+def test_secret_bound_to_its_boundary_cannot_be_replayed_from_a_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.channel_secret_crypto import ChannelSecretCipher
+
+    _config(monkeypatch)
+    cipher = ChannelSecretCipher.from_base64_key(_key())
+    foreign = cipher.encrypt(tenant_id="tenant", channel_id="channel", values={"app_secret": "channel-secret"})
+    rows = {"auth.feishu.app_secret": json.dumps({"key_id": foreign.key_id, "ciphertext": foreign.ciphertext})}
+    assert resolve_settings(rows).secret_unreadable is True
+
+
+def test_malformed_or_unsafe_rows_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(monkeypatch)
+    assert resolve_settings({"auth.feishu.enabled": "yes", "auth.feishu.registration": "everyone"}).registration is RegistrationMode.APPROVAL
+    unsafe = resolve_settings({"auth.feishu.enabled": "true", "auth.feishu.app_id": APP_ID, "auth.feishu.redirect_uri": "http://evil.test/cb"})
+    assert (unsafe.enabled, unsafe.app_id, unsafe.redirect_uri) == (False, "", "")
+
+
+def test_saving_a_secret_needs_the_key_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(monkeypatch, keys=[])
+    with pytest.raises(FeishuSettingsError, match="secret_encryption_key"):
+        encrypt_app_secret("value")
+
+
+# --------------------------------------------------------------- one-time flow
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.accounts: list[tuple[str, PendingAccount, str | None]] = []
+
+    async def login(self, db: AsyncSession, store: FlowStore, settings: FeishuLoginSettings, account: PendingAccount) -> WebLoginResult:
+        self.accounts.append(("login", account, None))
+        return WebLoginResult(Outcome.ACCOUNT_NOT_FOUND)
+
+    async def link(self, db: AsyncSession, account: PendingAccount, user_id: str) -> WebLoginResult:
+        self.accounts.append(("link", account, user_id))
+        return WebLoginResult(Outcome.LINKED)
+
+
+@pytest.fixture
+def flow_env(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, Recorder, Callable[[FeishuLoginSettings], None]]:
+    memory = MemoryStore()
+    recorder = Recorder()
+    current = {"settings": SETTINGS}
+
+    async def load(db: AsyncSession) -> FeishuLoginSettings:
+        return current["settings"]
+
+    monkeypatch.setattr(service, "load_feishu_settings", load)
+    monkeypatch.setattr(service, "resolve_login", recorder.login)
+    monkeypatch.setattr(service, "link_to_user", recorder.link)
+    return memory, recorder, lambda settings: current.__setitem__("settings", settings)
+
+
+async def _start(memory: MemoryStore, *, intent: str = "login", user_id: str | None = None) -> tuple[str, str]:
+    blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent=intent, user_id=user_id)
+    assert blocked is None
+    state = parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
+    return state, data["flow_secret"]
+
+
+async def _complete(memory: MemoryStore, state: str, secret: str, *, transport: httpx.MockTransport | None = None, **kwargs: Any) -> WebLoginResult:
+    options: dict[str, Any] = {"intent": "login", "code": CODE, "error": None, "current_user_id": None} | kwargs
+    return await complete_flow(AsyncSession(), FlowStore(memory), FeishuOAuthClient(transport=transport or _feishu()), state=state, flow_secret=secret, **options)
+
+
+async def test_start_keeps_only_digests_of_browser_secrets(flow_env: Any) -> None:
+    memory, _, _ = flow_env
+    state, secret = await _start(memory)
+    (key,) = memory.values
+    assert key == f"web_login:feishu:flow:{digest(state)}"
+    stored = memory.values[key]
+    assert state not in stored and secret not in stored and digest(secret) in stored
+
+
+async def test_a_flow_completes_once_with_an_app_scoped_account(flow_env: Any) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory)
+    assert (await _complete(memory, state, secret)).outcome is Outcome.ACCOUNT_NOT_FOUND
+    ((intent, account, _),) = recorder.accounts
+    assert (intent, account.provider, account.issuer, account.subject, account.tenant_key) == ("login", "feishu", APP_ID, "ou_unit", "tk_unit")
+    assert (await _complete(memory, state, secret)).outcome is Outcome.EXPIRED
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        {"flow_secret": "x" * 43},
+        {"intent": "link", "current_user_id": "user-1"},
+    ],
+)
+async def test_a_flow_from_another_browser_or_purpose_is_refused_before_any_exchange(flow_env: Any, tamper: dict[str, Any]) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory)
+    calls: list[httpx.Request] = []
+    result = await _complete(memory, state, tamper.pop("flow_secret", secret), transport=_feishu(calls=calls), **tamper)
+    assert result.outcome is Outcome.EXPIRED
+    assert calls == [] and recorder.accounts == []
+
+
+async def test_a_link_flow_belongs_to_the_user_who_started_it(flow_env: Any) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory, intent="link", user_id="user-1")
+    assert (await _complete(memory, state, secret, intent="link", current_user_id="user-2")).outcome is Outcome.EXPIRED
+    state, secret = await _start(memory, intent="link", user_id="user-1")
+    assert (await _complete(memory, state, secret, intent="link", current_user_id="user-1")).outcome is Outcome.LINKED
+    assert recorder.accounts[0][0::2] == ("link", "user-1")
+
+
+async def test_changing_the_app_mid_flow_expires_it(flow_env: Any) -> None:
+    memory, _, set_settings = flow_env
+    state, secret = await _start(memory)
+    set_settings(replace(SETTINGS, app_id="cli_other"))
+    assert (await _complete(memory, state, secret)).outcome is Outcome.EXPIRED
+
+
+async def test_denied_consent_consumes_the_flow_without_an_exchange(flow_env: Any) -> None:
+    memory, _, _ = flow_env
+    state, secret = await _start(memory)
+    calls: list[httpx.Request] = []
+    assert (await _complete(memory, state, secret, code=None, error="access_denied", transport=_feishu(calls=calls))).outcome is Outcome.ACCESS_DENIED
+    assert calls == [] and memory.values == {}
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [(20010, Outcome.NOT_IN_APP_SCOPE), (20065, Outcome.EXPIRED), (20066, Outcome.PROVIDER_ACCOUNT_UNAVAILABLE), (20002, Outcome.MISCONFIGURED)],
+)
+async def test_provider_refusals_become_outcomes(flow_env: Any, code: int, outcome: Outcome) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory)
+    assert (await _complete(memory, state, secret, transport=_feishu(token=(400, {"code": code})))).outcome is outcome
+    assert recorder.accounts == []
+
+
+async def test_tenant_allowlist_is_checked_before_any_account_lookup(flow_env: Any) -> None:
+    memory, recorder, set_settings = flow_env
+    set_settings(replace(SETTINGS, allowed_tenant_keys=("tk_other",)))
+    state, secret = await _start(memory)
+    assert (await _complete(memory, state, secret)).outcome is Outcome.TENANT_NOT_ALLOWED
+    assert recorder.accounts == []
+
+
+async def test_disabled_misconfigured_and_store_outage_are_explicit(flow_env: Any) -> None:
+    memory, _, set_settings = flow_env
+    set_settings(replace(SETTINGS, enabled=False))
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.DISABLED
+    set_settings(replace(SETTINGS, app_secret=""))
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.MISCONFIGURED
+    set_settings(SETTINGS)
+    memory.down = True
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.UNAVAILABLE
+    assert (await _complete(memory, "s" * 43, "f" * 43)).outcome is Outcome.UNAVAILABLE
+
+
+async def test_a_ticket_survives_a_few_wrong_passwords_then_burns() -> None:
+    memory = MemoryStore()
+    store = FlowStore(memory)
+    account = PendingAccount(provider="feishu", issuer=APP_ID, subject="ou_unit", union_id=None, tenant_key=None, display_name=None, avatar_url=None)
+    ticket = await store.issue_ticket(account)
+    assert ticket not in json.dumps(memory.values)
+    for _ in range(TICKET_MAX_PASSWORD_ATTEMPTS - 1):
+        assert await store.record_failed_password(ticket) is True
+        assert await store.peek_ticket(ticket) == account
+    assert await store.record_failed_password(ticket) is False
+    assert await store.peek_ticket(ticket) is None and memory.values == {}
+
+    again = await store.issue_ticket(account)
+    assert await store.take_ticket(again) == account
+    assert await store.take_ticket(again) is None

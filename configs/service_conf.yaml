@@ -247,6 +247,16 @@ authentication:
     switch: false
   # SSO-only mode: hide password login form
   disable_password_login: false
+  # 网页飞书登录（基础层，EIM-ADR-29，见 api/web_login/README.md）。这里写了的字段优先生效，
+  # 并在管理后台显示为只读；不写则在后台填写。凭据请放在本机 local.service_conf.yaml。
+  # feishu:
+  #   enabled: true
+  #   app_id: cli_xxx
+  #   app_secret: xxx
+  #   domain: feishu                # lark 为国际版
+  #   redirect_uri: https://example.com/auth/feishu/callback
+  #   registration: approval        # closed | approval | open
+  #   allowed_tenant_keys: []       # 空表示不限组织
 
 permission:
   # 权限检查开关

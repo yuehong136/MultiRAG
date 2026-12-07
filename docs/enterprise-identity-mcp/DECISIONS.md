@@ -678,3 +678,42 @@ Canvas/Agent loop、DSL 结构和事件协议保持现有接口。迁移、grant
 本地代码和门禁通过不代表真实环境已部署。
 
 当前行为、制品格式和迁移说明集中在 [MCP delegation README](../../api/identity/mcp_delegation/README.md)。
+
+
+---
+
+## EIM-ADR-29：网页飞书登录分两层，基础层按 App 范围身份认人
+
+**状态**：Accepted
+
+**日期**：2026-12-07
+
+EIM-ADR-24 为网页 OAuth/SSO 留了位置，[CONTRACTS §3.1](CONTRACTS.md#31-user-演进) 要求恢复网页 OAuth
+的账号动作必须经过受控的 OAuth adapter，且不按邮箱登录、注册或合并。开源部署通常只有一个企业
+自建应用的凭据，不应为了网页登录强制接入企业连接。因此网页飞书登录分两层：
+
+1. **基础层（默认）**：只需 App ID 与 App Secret，不需要通讯录权限。身份键是
+   `(provider, issuer, subject)` = (`feishu` 或 `lark`, App ID, open_id)，存
+   `t_ai_user_login_identities`（[CONTRACTS §3.15](CONTRACTS.md#315-网页登录身份与注册申请)）。
+   open_id 只在本 App 内有意义，不跨 App 或跨企业使用；union_id、tenant_key、姓名和头像只是
+   附带字段。永不按邮箱、姓名或手机号匹配、注册或合并账号。
+2. **未知账号**：服务端发一次性票据，同一浏览器可以注册或证明拥有已有账号。注册方式三档：
+   关闭、需管理员审批（默认）、开放。审批时只写 `t_ai_login_registration_requests`；批准或开放
+   注册时在一个事务里建 `external` User、个人 Tenant（OWNER）、根目录与登录身份。这是自助平台
+   账号，不是 EIM JIT 成员，JIT 禁止个人 Tenant 的约束不适用于它。
+3. **关联已有账号**只能由本人发起：在登录页用原密码证明，或在已登录会话里发起。`local` 升级为
+   `hybrid`，从不合并两个 User。解除关联不能移除账号最后一种登录方式。
+4. **不复用 `t_ai_external_identities`**：那张表按 MultiRAG Tenant 加已验证 Provider Tenant 建模，
+   前提就是企业连接；基础层恰恰不要这个前提。
+5. **企业连接（第二层）**：组织命中启用了网页登录的企业连接时只走 EIM（绑定、通讯录在职校验、
+   开通策略、Principal）。EIM 尚无绑定而登录身份表已有账号时，通讯录校验通过后绑定到该账号，
+   不新建账号；经 EIM 登录也同步写登录身份表，关闭企业连接后可回落基础层。第二层的路由在 P3
+   落地，此前基础层对所有组织生效。
+6. **配置与 Secret**：部署配置（`authentication.feishu`）逐字段优先并锁定后台；后台保存的
+   App Secret 用 Channel 密钥环 AES-256-GCM 加密，边界 `platform` / `login:feishu`，只写不读。
+7. **流程安全**：授权码 + PKCE S256，state 与浏览器持有的流程密钥都只以摘要存 Redis，一次性、
+   10 分钟；Web 与 API 跨源时不依赖 cookie。授权码、verifier 与 token 不进日志或异常。
+
+局限：基础层没有通讯录权限，离职只能靠飞书拒绝停用账号的授权，已签发会话到期才失效；需要即时
+失效的组织应启用企业连接。商店应用的跨组织登录没有实测条件，不宣称已验证。当前行为与排障边界
+见 [web_login README](../../api/web_login/README.md)。

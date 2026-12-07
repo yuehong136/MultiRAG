@@ -1,0 +1,586 @@
+"""Account resolution for the basic Feishu web sign-in (EIM-ADR-29).
+
+An account is recognised only by ``(provider, issuer, subject)`` = (``feishu``
+or ``lark``, App ID, open_id). Email is never read, matched or merged. An
+unknown account gets a short-lived ticket: the same browser can then register
+(subject to the registration mode) or prove it owns an existing password
+account. Nothing here commits half a registration: a user, its personal
+tenant and its login identity land in one transaction.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from api.constants import NICKNAME_MAX_LENGTH
+from api.db import UserAccountKind
+from api.db.db_models import ExternalIdentity, LoginRegistrationRequest, User, UserLoginIdentity
+from api.utils.nickname_validation import normalize_nickname
+from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, FeishuProfile, authorize_url, new_pkce_pair
+from api.web_login.feishu_settings import FeishuLoginSettings, RegistrationMode, load_feishu_settings
+from api.web_login.flow_store import FLOW_TTL_SECONDS, FlowStore, FlowStoreUnavailable, LoginFlow, PendingAccount, digest, new_secret, secret_matches
+from common.constants import StatusEnum
+from common.misc_utils import get_uuid
+from common.time_utils import get_format_time
+
+logger = logging.getLogger(__name__)
+
+LOGIN_CHANNEL = "feishu"
+
+
+class Outcome(StrEnum):
+    """Every answer the sign-in page can receive; all are HTTP 200 retcode 0."""
+
+    SIGNED_IN = "signed_in"
+    LINKED = "linked"
+    ACCOUNT_NOT_FOUND = "account_not_found"
+    PENDING_APPROVAL = "pending_approval"
+    REGISTRATION_CLOSED = "registration_closed"
+    REGISTRATION_REJECTED = "registration_rejected"
+    TENANT_NOT_ALLOWED = "tenant_not_allowed"
+    NOT_IN_APP_SCOPE = "not_in_app_scope"
+    ACCESS_DENIED = "access_denied"
+    EXPIRED = "expired"
+    ACCOUNT_DISABLED = "account_disabled"
+    PROVIDER_ACCOUNT_UNAVAILABLE = "provider_account_unavailable"
+    IDENTITY_IN_USE = "identity_in_use"
+    ALREADY_LINKED = "already_linked"
+    INVALID_CREDENTIALS = "invalid_credentials"
+    UNAVAILABLE = "unavailable"
+    DISABLED = "disabled"
+    MISCONFIGURED = "misconfigured"
+
+
+_OAUTH_OUTCOMES: dict[FeishuOAuthFailure, Outcome] = {
+    FeishuOAuthFailure.EXPIRED: Outcome.EXPIRED,
+    FeishuOAuthFailure.NOT_IN_APP_SCOPE: Outcome.NOT_IN_APP_SCOPE,
+    FeishuOAuthFailure.ACCOUNT_UNAVAILABLE: Outcome.PROVIDER_ACCOUNT_UNAVAILABLE,
+    FeishuOAuthFailure.UNAVAILABLE: Outcome.UNAVAILABLE,
+    FeishuOAuthFailure.MISCONFIGURED: Outcome.MISCONFIGURED,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class WebLoginResult:
+    """A resolved outcome; ``user`` is set when a session should be issued."""
+
+    outcome: Outcome
+    user: User | None = None
+    ticket: str | None = None
+    registration: RegistrationMode | None = None
+    account: PendingAccount | None = None
+    account_created: bool = False
+    attempts_left: int | None = None
+
+    def payload(self) -> dict[str, Any]:
+        """Response body without the session (that travels in a header)."""
+
+        body: dict[str, Any] = {"outcome": self.outcome.value}
+        if self.ticket is not None:
+            body["ticket"] = self.ticket
+        if self.registration is not None:
+            body["registration"] = self.registration.value
+        if self.account is not None:
+            body["profile"] = {"name": self.account.display_name, "avatar_url": self.account.avatar_url}
+        if self.user is not None:
+            body["user"] = self.user.to_dict(for_self=True)
+            body["account_created"] = self.account_created
+        if self.attempts_left is not None:
+            body["attempts_left"] = self.attempts_left
+        return body
+
+
+class UnlinkRefused(Exception):
+    """An unlink that would leave the account without any sign-in method."""
+
+    def __init__(self, reason: Literal["not_found", "last_sign_in_method"]) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _usable(user: User | None) -> bool:
+    return user is not None and bool(user.is_active) and user.status == StatusEnum.VALID.value
+
+
+def _mark_signed_in(user: User) -> None:
+    # Mirrors password login: a fresh access_token clears a logout marker.
+    user.access_token = get_uuid()
+    user.last_login_time = get_format_time()
+
+
+def _pending_account(settings: FeishuLoginSettings, profile: FeishuProfile) -> PendingAccount:
+    return PendingAccount(
+        provider=settings.provider,
+        issuer=settings.issuer,
+        subject=profile.open_id,
+        union_id=profile.union_id,
+        tenant_key=profile.tenant_key,
+        display_name=profile.name,
+        avatar_url=profile.avatar_url,
+    )
+
+
+def _refresh_identity(identity: UserLoginIdentity, account: PendingAccount) -> None:
+    identity.union_id = account.union_id
+    identity.tenant_key = account.tenant_key
+    identity.display_name = account.display_name
+    identity.avatar_url = account.avatar_url
+    identity.last_login_at = _now()
+
+
+def _new_identity(user_id: str, account: PendingAccount) -> UserLoginIdentity:
+    return UserLoginIdentity(
+        user_id=user_id,
+        provider=account.provider,
+        issuer=account.issuer,
+        subject=account.subject,
+        union_id=account.union_id,
+        tenant_key=account.tenant_key,
+        display_name=account.display_name,
+        avatar_url=account.avatar_url,
+        last_login_at=_now(),
+    )
+
+
+def _nickname(account: PendingAccount) -> str:
+    candidate = (account.display_name or "")[:NICKNAME_MAX_LENGTH]
+    try:
+        return normalize_nickname(candidate)
+    except ValueError:
+        return "Lark user" if account.provider == "lark" else "Feishu user"
+
+
+def create_identity_user(db: Session, account: PendingAccount) -> User:
+    """Stage an external user, its personal tenant and its login identity.
+
+    Used by open registration (through ``run_sync``) and by admin approval.
+    The account has no email and no password: it can only sign in through
+    the bound identity. The caller commits.
+    """
+
+    from api.db.joint_services.user_account_service import register_user_account
+
+    user_id = get_uuid()
+    user = register_user_account(
+        db,
+        user_id,
+        {
+            "access_token": get_uuid(),
+            "email": None,
+            "password": None,
+            "account_kind": UserAccountKind.EXTERNAL.value,
+            "nickname": _nickname(account),
+            "login_channel": LOGIN_CHANNEL,
+            "last_login_time": get_format_time(),
+            "is_superuser": False,
+        },
+    )
+    db.add(_new_identity(user_id, account))
+    db.flush()
+    return user
+
+
+async def _identity_by_subject(db: AsyncSession, account: PendingAccount, *, lock: bool = False) -> UserLoginIdentity | None:
+    stmt = select(UserLoginIdentity).where(
+        UserLoginIdentity.provider == account.provider,
+        UserLoginIdentity.issuer == account.issuer,
+        UserLoginIdentity.subject == account.subject,
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _registration_request(db: AsyncSession, account: PendingAccount) -> LoginRegistrationRequest | None:
+    stmt = select(LoginRegistrationRequest).where(
+        LoginRegistrationRequest.provider == account.provider,
+        LoginRegistrationRequest.issuer == account.issuer,
+        LoginRegistrationRequest.subject == account.subject,
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _request_state(db: AsyncSession, account: PendingAccount) -> str | None:
+    # A plain value: callers roll back right after, which expires ORM rows.
+    stmt = select(LoginRegistrationRequest.state).where(
+        LoginRegistrationRequest.provider == account.provider,
+        LoginRegistrationRequest.issuer == account.issuer,
+        LoginRegistrationRequest.subject == account.subject,
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _discard_requests(db: AsyncSession, account: PendingAccount) -> None:
+    await db.execute(
+        delete(LoginRegistrationRequest).where(
+            LoginRegistrationRequest.provider == account.provider,
+            LoginRegistrationRequest.issuer == account.issuer,
+            LoginRegistrationRequest.subject == account.subject,
+        )
+    )
+
+
+def _promote(user: User) -> None:
+    if user.account_kind == UserAccountKind.LOCAL.value:
+        user.account_kind = UserAccountKind.HYBRID.value
+
+
+async def _sign_in_bound(db: AsyncSession, identity: UserLoginIdentity, account: PendingAccount) -> WebLoginResult:
+    user = await db.get(User, identity.user_id, with_for_update=True)
+    if user is None or not _usable(user):
+        await db.rollback()
+        return WebLoginResult(Outcome.ACCOUNT_DISABLED)
+    _refresh_identity(identity, account)
+    _mark_signed_in(user)
+    await db.commit()
+    return WebLoginResult(Outcome.SIGNED_IN, user=user)
+
+
+def _ready_outcome(settings: FeishuLoginSettings) -> Outcome | None:
+    if not settings.enabled:
+        return Outcome.DISABLED
+    if not settings.configured:
+        return Outcome.MISCONFIGURED
+    return None
+
+
+async def start_flow(
+    db: AsyncSession,
+    store: FlowStore,
+    *,
+    intent: Literal["login", "link"],
+    user_id: str | None = None,
+) -> tuple[Outcome | None, dict[str, Any]]:
+    """Create a one-time flow and return the consent URL and flow secret."""
+
+    settings = await load_feishu_settings(db)
+    blocked = _ready_outcome(settings)
+    if blocked is not None:
+        return blocked, {}
+    state = new_secret()
+    flow_secret = new_secret()
+    pkce = new_pkce_pair()
+    flow = LoginFlow(
+        intent=intent,
+        code_verifier=pkce.verifier,
+        flow_secret_digest=digest(flow_secret),
+        app_id=settings.app_id,
+        redirect_uri=settings.redirect_uri,
+        user_id=user_id,
+    )
+    try:
+        await store.save_flow(state, flow)
+    except FlowStoreUnavailable:
+        return Outcome.UNAVAILABLE, {}
+    return None, {
+        "authorize_url": authorize_url(settings, state=state, code_challenge=pkce.challenge),
+        "flow_secret": flow_secret,
+        "expires_in": FLOW_TTL_SECONDS,
+    }
+
+
+async def complete_flow(
+    db: AsyncSession,
+    store: FlowStore,
+    client: FeishuOAuthClient,
+    *,
+    intent: Literal["login", "link"],
+    state: str,
+    flow_secret: str,
+    code: str | None,
+    error: str | None,
+    current_user_id: str | None = None,
+) -> WebLoginResult:
+    """Finish a flow started by ``start_flow`` in the same browser."""
+
+    settings = await load_feishu_settings(db)
+    blocked = _ready_outcome(settings)
+    if blocked is not None:
+        return WebLoginResult(blocked)
+    try:
+        flow = await store.take_flow(state)
+    except FlowStoreUnavailable:
+        return WebLoginResult(Outcome.UNAVAILABLE)
+    if (
+        flow is None
+        or not secret_matches(flow_secret, flow.flow_secret_digest)
+        or flow.intent != intent
+        or flow.user_id != current_user_id
+        or flow.app_id != settings.app_id
+        or flow.redirect_uri != settings.redirect_uri
+    ):
+        return WebLoginResult(Outcome.EXPIRED)
+    if error is not None:
+        return WebLoginResult(Outcome.ACCESS_DENIED if error == "access_denied" else Outcome.MISCONFIGURED)
+    if not code:
+        return WebLoginResult(Outcome.EXPIRED)
+
+    try:
+        token = await client.exchange_code(settings, code=code, code_verifier=flow.code_verifier)
+        profile = await client.fetch_profile(settings, token)
+    except FeishuOAuthError as exc:
+        logger.info("web_login_event=provider_refused provider=%s stage=%s code=%s", settings.provider, exc.stage, exc.code)
+        return WebLoginResult(_OAUTH_OUTCOMES[exc.failure])
+    if settings.allowed_tenant_keys and profile.tenant_key not in settings.allowed_tenant_keys:
+        return WebLoginResult(Outcome.TENANT_NOT_ALLOWED)
+
+    account = _pending_account(settings, profile)
+    if intent == "link":
+        if current_user_id is None:  # start_flow always records the linking user
+            return WebLoginResult(Outcome.EXPIRED)
+        return await link_to_user(db, account, current_user_id)
+    return await resolve_login(db, store, settings, account)
+
+
+async def resolve_login(db: AsyncSession, store: FlowStore, settings: FeishuLoginSettings, account: PendingAccount) -> WebLoginResult:
+    """Sign in a bound account, or hand out a ticket for an unknown one."""
+
+    identity = await _identity_by_subject(db, account, lock=True)
+    if identity is not None:
+        return await _sign_in_bound(db, identity, account)
+    request_state = await _request_state(db, account)
+    await db.rollback()
+    try:
+        ticket = await store.issue_ticket(account)
+    except FlowStoreUnavailable:
+        return WebLoginResult(Outcome.UNAVAILABLE)
+    outcome = Outcome.ACCOUNT_NOT_FOUND
+    if request_state == "pending":
+        outcome = Outcome.PENDING_APPROVAL
+    elif request_state == "rejected":
+        outcome = Outcome.REGISTRATION_REJECTED
+    return WebLoginResult(outcome, ticket=ticket, registration=settings.registration, account=account)
+
+
+async def _ticket_account(store: FlowStore, settings: FeishuLoginSettings, ticket: str, *, consume: bool) -> PendingAccount | None:
+    account = await (store.take_ticket(ticket) if consume else store.peek_ticket(ticket))
+    if account is None or account.provider != settings.provider or account.issuer != settings.issuer:
+        return None
+    return account
+
+
+async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str) -> WebLoginResult:
+    """Create the account (open) or file a registration request (approval)."""
+
+    settings = await load_feishu_settings(db)
+    blocked = _ready_outcome(settings)
+    if blocked is not None:
+        return WebLoginResult(blocked)
+    try:
+        account = await _ticket_account(store, settings, ticket, consume=False)
+        if account is None:
+            return WebLoginResult(Outcome.EXPIRED)
+        if settings.registration is RegistrationMode.CLOSED:
+            # Keep the ticket: linking an existing account is still possible.
+            return WebLoginResult(Outcome.REGISTRATION_CLOSED, ticket=ticket, registration=settings.registration, account=account)
+        request_state = await _request_state(db, account)
+        await db.rollback()
+        if request_state == "rejected":
+            return WebLoginResult(Outcome.REGISTRATION_REJECTED, ticket=ticket, registration=settings.registration, account=account)
+        if await _ticket_account(store, settings, ticket, consume=True) is None:
+            return WebLoginResult(Outcome.EXPIRED)
+    except FlowStoreUnavailable:
+        return WebLoginResult(Outcome.UNAVAILABLE)
+
+    for attempt in range(2):
+        identity = await _identity_by_subject(db, account, lock=True)
+        if identity is not None:
+            return await _sign_in_bound(db, identity, account)
+        try:
+            if settings.registration is RegistrationMode.OPEN:
+                user = await db.run_sync(lambda s: create_identity_user(s, account))  # TODO(async-phase4)
+                await _discard_requests(db, account)
+                await db.commit()
+                return WebLoginResult(Outcome.SIGNED_IN, user=user, account_created=True)
+            await _file_request(db, account)
+            await db.commit()
+            return WebLoginResult(Outcome.PENDING_APPROVAL, registration=settings.registration, account=account)
+        except IntegrityError:
+            # A concurrent sign-in of the same account won the race; the
+            # retry finds its identity or request instead.
+            await db.rollback()
+            if attempt:
+                raise
+    raise AssertionError("unreachable")
+
+
+async def _file_request(db: AsyncSession, account: PendingAccount) -> None:
+    request = await _registration_request(db, account)
+    if request is None:
+        db.add(
+            LoginRegistrationRequest(
+                provider=account.provider,
+                issuer=account.issuer,
+                subject=account.subject,
+                union_id=account.union_id,
+                tenant_key=account.tenant_key,
+                display_name=account.display_name,
+                avatar_url=account.avatar_url,
+                state="pending",
+                requested_at=_now(),
+            )
+        )
+    elif request.state == "approved":
+        # Approved earlier, then the identity was unlinked: ask again.
+        request.state = "pending"
+        request.requested_at = _now()
+        request.decided_at = None
+        request.decided_by = None
+        request.user_id = None
+    await db.flush()
+
+
+async def link_with_password(db: AsyncSession, store: FlowStore, ticket: str, *, email: str, password: str) -> WebLoginResult:
+    """Bind a ticket's account to an existing password account and sign in."""
+
+    from api.db.services.user_service import UserService
+
+    settings = await load_feishu_settings(db)
+    blocked = _ready_outcome(settings)
+    if blocked is not None:
+        return WebLoginResult(blocked)
+    try:
+        account = await _ticket_account(store, settings, ticket, consume=False)
+        if account is None:
+            return WebLoginResult(Outcome.EXPIRED)
+        user = await db.run_sync(lambda s: UserService.query_user(s, email, password))  # TODO(async-phase4)
+        if user is None:
+            await db.rollback()
+            if not await store.record_failed_password(ticket):
+                return WebLoginResult(Outcome.EXPIRED)
+            return WebLoginResult(Outcome.INVALID_CREDENTIALS, ticket=ticket, account=account)
+        if not _usable(user):
+            await db.rollback()
+            return WebLoginResult(Outcome.ACCOUNT_DISABLED)
+        user_id = user.id
+        await db.rollback()
+        if await _ticket_account(store, settings, ticket, consume=True) is None:
+            return WebLoginResult(Outcome.EXPIRED)
+    except FlowStoreUnavailable:
+        return WebLoginResult(Outcome.UNAVAILABLE)
+    result = await link_to_user(db, account, user_id)
+    if result.outcome is not Outcome.LINKED:
+        return result
+    signed_in = await db.get(User, user_id, with_for_update=True)
+    if signed_in is None or not _usable(signed_in):
+        await db.rollback()
+        return WebLoginResult(Outcome.ACCOUNT_DISABLED)
+    _mark_signed_in(signed_in)
+    await db.commit()
+    return WebLoginResult(Outcome.LINKED, user=signed_in)
+
+
+async def link_to_user(db: AsyncSession, account: PendingAccount, user_id: str) -> WebLoginResult:
+    """Bind ``account`` to ``user_id``; idempotent for the same pair."""
+
+    user = await db.get(User, user_id, with_for_update=True)
+    if user is None or not _usable(user):
+        await db.rollback()
+        return WebLoginResult(Outcome.ACCOUNT_DISABLED)
+    identity = await _identity_by_subject(db, account, lock=True)
+    if identity is not None:
+        if identity.user_id != user_id:
+            await db.rollback()
+            return WebLoginResult(Outcome.IDENTITY_IN_USE)
+        _refresh_identity(identity, account)
+        await db.commit()
+        return WebLoginResult(Outcome.LINKED)
+    sibling = await db.scalar(
+        select(UserLoginIdentity.id).where(
+            UserLoginIdentity.user_id == user_id,
+            UserLoginIdentity.provider == account.provider,
+            UserLoginIdentity.issuer == account.issuer,
+        )
+    )
+    if sibling is not None:
+        await db.rollback()
+        return WebLoginResult(Outcome.ALREADY_LINKED)
+    db.add(_new_identity(user_id, account))
+    _promote(user)
+    await _discard_requests(db, account)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return WebLoginResult(Outcome.IDENTITY_IN_USE)
+    return WebLoginResult(Outcome.LINKED)
+
+
+def _identity_view(identity: UserLoginIdentity) -> dict[str, Any]:
+    return {
+        "id": identity.id,
+        "provider": identity.provider,
+        "issuer": identity.issuer,
+        "display_name": identity.display_name,
+        "avatar_url": identity.avatar_url,
+        "tenant_key": identity.tenant_key,
+        "linked_at": identity.create_time,
+        "last_login_at": identity.last_login_at.isoformat() if identity.last_login_at else None,
+    }
+
+
+async def list_identities(db: AsyncSession, user_id: str) -> dict[str, Any]:
+    """The signed-in user's sign-in methods for the settings page."""
+
+    user = await db.get(User, user_id)
+    rows = (await db.execute(select(UserLoginIdentity).where(UserLoginIdentity.user_id == user_id).order_by(UserLoginIdentity.create_time))).scalars().all()
+    settings = await load_feishu_settings(db)
+    return {
+        "password": bool(user is not None and user.password and user.account_kind != UserAccountKind.EXTERNAL.value),
+        "identities": [_identity_view(row) for row in rows],
+        "feishu_available": settings.ready,
+    }
+
+
+async def unlink_identity(db: AsyncSession, user_id: str, identity_id: str) -> None:
+    """Remove one binding unless it is the account's last way to sign in."""
+
+    user = await db.get(User, user_id, with_for_update=True)
+    identity = await db.scalar(select(UserLoginIdentity).where(UserLoginIdentity.id == identity_id, UserLoginIdentity.user_id == user_id).with_for_update())
+    if user is None or identity is None:
+        await db.rollback()
+        raise UnlinkRefused("not_found")
+    others = await db.scalar(select(func.count()).select_from(UserLoginIdentity).where(UserLoginIdentity.user_id == user_id, UserLoginIdentity.id != identity_id))
+    has_password = bool(user.password) and user.account_kind != UserAccountKind.EXTERNAL.value
+    if not has_password and not others:
+        await db.rollback()
+        raise UnlinkRefused("last_sign_in_method")
+    await db.delete(identity)
+    if user.account_kind == UserAccountKind.HYBRID.value and not others:
+        enterprise = await db.scalar(select(func.count()).select_from(ExternalIdentity).where(ExternalIdentity.user_id == user_id))
+        if not enterprise:
+            user.account_kind = UserAccountKind.LOCAL.value
+    await db.commit()
+
+
+def registration_request_view(request: LoginRegistrationRequest) -> Mapping[str, Any]:
+    """Admin queue row; the subject is shown so admins can match support tickets."""
+
+    return {
+        "id": request.id,
+        "provider": request.provider,
+        "issuer": request.issuer,
+        "subject": request.subject,
+        "tenant_key": request.tenant_key,
+        "display_name": request.display_name,
+        "avatar_url": request.avatar_url,
+        "state": request.state,
+        "requested_at": request.requested_at.isoformat() if request.requested_at else None,
+        "decided_at": request.decided_at.isoformat() if request.decided_at else None,
+        "decided_by": request.decided_by,
+        "user_id": request.user_id,
+    }

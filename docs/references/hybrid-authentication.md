@@ -7,6 +7,9 @@ Vite 的目标地址。两端使用同一启动密钥签发 HS256 JWT，`sub` �
 缺少 subject、expiry、错误算法、错误签名、停用账户和已注销账户。重新登录恢复账户的正常
 登录状态。
 
+网页飞书登录（`/api/v1/auth/feishu/*`）只在 Python 端实现，成功后签发同样的会话 JWT；
+流程、结果与配置见 [api/web_login](../../api/web_login/README.md)。Go 主 API 未提供这些入口。
+
 Go 使用 `multirag.secret_key`（或 Go `server.secret_key`）与 Python 相同的有效固定密钥，
 支持 `MULTIRAG_SECRET_KEY` 和优先级更高的 `MULTIRAG_MULTIRAG__SECRET_KEY`；至少
 32 字符。未配置时使用相同 Redis key，启动失败不能回退到本地候选或硬编码密钥。
