@@ -1,9 +1,10 @@
 import logging
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from auth import AdminAuth, admin_manager, login_admin, logout_admin
 from fastapi import APIRouter, Depends, Query
+from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from responses import APIResponse, error_response, success_response
 from roles import RoleMgr
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from api.common.exceptions import AdminException
 from api.db.db_models import get_db
 from api.utils.api_utils import generate_confirmation_token
+from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
 from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
 from common.log_utils import get_log_levels, set_log_level
@@ -756,6 +758,47 @@ def update_feishu_login_settings(data: FeishuLoginSettingsUpdate, user=Depends(a
         return error_response(str(exc), 400)
     logging.info("admin_event=feishu_login_settings_updated admin=%s fields=%s", user.id, ",".join(sorted(changes)) or "-")
     return success_response(updated.admin_view(), "Feishu login settings updated")
+
+
+class EnterpriseConnectionUpdate(BaseModel):
+    """是否让该企业连接接管其组织的网页飞书登录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    web_login_enabled: StrictBool = Field(description="开启后该组织的人经企业连接登录网页")
+
+
+@admin_router.get(
+    "/auth/feishu/enterprise-connections",
+    response_model=APIResponse[list],
+    summary="可用于网页登录的企业连接",
+    description="列出飞书企业连接及能否接管网页登录；不返回 tenant_key 或 App ID",
+)
+def get_enterprise_connections(user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list]:
+    return success_response(list_enterprise_connections(db, load_feishu_settings_sync(db)))
+
+
+@admin_router.put(
+    "/auth/feishu/enterprise-connections/{account_id}",
+    response_model=APIResponse[dict],
+    summary="开关企业连接的网页登录",
+    description="只有登录应用本身的企业连接可以开启；关闭后该组织回到基础层",
+)
+def update_enterprise_connection(
+    account_id: Annotated[str, PathParam(min_length=1, max_length=32)],
+    data: EnterpriseConnectionUpdate,
+    user=Depends(admin_manager),
+    db: Session = Depends(get_db),
+) -> APIResponse[dict]:
+    try:
+        view = set_web_login(db, load_feishu_settings_sync(db), account_id, data.web_login_enabled)
+        db.commit()
+    except EnterpriseConnectionError as exc:
+        db.rollback()
+        # Like the registration review: the reason is the message the page translates.
+        return error_response(exc.reason, 404 if exc.reason == "not_found" else 409)
+    logging.info("admin_event=enterprise_web_login_updated admin=%s connection=%s enabled=%s", user.id, account_id, data.web_login_enabled)
+    return success_response(view, "Enterprise connection updated")
 
 
 @admin_router.get("/auth/registration-requests", response_model=APIResponse[dict], summary="注册申请列表", description="飞书新用户的注册申请，默认只列待审批")

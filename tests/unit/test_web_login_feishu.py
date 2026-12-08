@@ -29,7 +29,9 @@ from cryptography.x509.oid import NameOID
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db.db_models import User
 from api.web_login import feishu_oauth, feishu_settings, service
+from api.web_login.enterprise import EnterpriseSignIn, EnterpriseStatus, FeishuSignInProof
 from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, authorize_url, new_pkce_pair
 from api.web_login.feishu_settings import (
     FeishuDomain,
@@ -40,7 +42,7 @@ from api.web_login.feishu_settings import (
     resolve_settings,
 )
 from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable, PendingAccount, digest
-from api.web_login.service import Outcome, WebLoginResult, complete_flow, start_flow
+from api.web_login.service import Outcome, WebLoginResult, complete_flow, register_with_ticket, start_flow
 from common.app_config import AppConfig
 
 APP_ID = "cli_unit_fixture"
@@ -532,3 +534,143 @@ async def test_a_ticket_survives_a_few_wrong_passwords_then_burns() -> None:
     again = await store.issue_ticket(account)
     assert await store.take_ticket(again) == account
     assert await store.take_ticket(again) is None
+
+
+# ------------------------------------------------- enterprise connection (EIM-ADR-29 point 5)
+
+
+class FakeEnterprise:
+    """An enterprise connection that answers from a script and records what it was asked."""
+
+    def __init__(self, *answers: EnterpriseSignIn) -> None:
+        self.answers = list(answers)
+        self.calls: list[tuple[FeishuSignInProof, str | None]] = []
+
+    async def sign_in(self, proof: FeishuSignInProof, *, authenticated_user_id: str | None = None) -> EnterpriseSignIn:
+        self.calls.append((proof, authenticated_user_id))
+        return self.answers.pop(0)
+
+
+@pytest.fixture
+def entered(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """Accounts the service took into their workspace, and whether it signed them in."""
+
+    calls: list[tuple[str, bool]] = []
+
+    async def enter(db: AsyncSession, user_id: str, *, sign_in: bool) -> User | None:
+        calls.append((user_id, sign_in))
+        return None if user_id == "disabled-user" else User(id=user_id, nickname="Org Person")
+
+    monkeypatch.setattr(service, "_enter_workspace", enter)
+    return calls
+
+
+async def test_an_enterprise_connection_decides_before_the_basic_tier(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, recorder, set_settings = flow_env
+    # Neither the allowed organisations nor the registration mode apply to a routed organisation.
+    set_settings(replace(SETTINGS, allowed_tenant_keys=("tk_other",), registration=RegistrationMode.CLOSED))
+    enterprise = FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id="org-user", account_created=True))
+    state, secret = await _start(memory)
+
+    result = await _complete(memory, state, secret, enterprise=enterprise)
+
+    assert (result.outcome, result.account_created) == (Outcome.SIGNED_IN, True)
+    assert result.user is not None and result.user.id == "org-user"
+    assert entered == [("org-user", True)] and recorder.accounts == []
+    ((proof, authenticated),) = enterprise.calls
+    assert (proof.provider, proof.app_id, proof.open_id, proof.tenant_key, proof.union_id, proof.display_name) == ("feishu", APP_ID, "ou_unit", "tk_unit", "on_unit", "Unit Person")
+    assert authenticated is None
+
+
+async def test_an_unrouted_organisation_keeps_the_basic_tier(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, recorder, set_settings = flow_env
+    state, secret = await _start(memory)
+    assert (await _complete(memory, state, secret, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.NOT_ROUTED)))).outcome is Outcome.ACCOUNT_NOT_FOUND
+    assert [intent for intent, _, _ in recorder.accounts] == ["login"]
+
+    set_settings(replace(SETTINGS, allowed_tenant_keys=("tk_other",)))
+    state, secret = await _start(memory)
+    assert (await _complete(memory, state, secret, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.NOT_ROUTED)))).outcome is Outcome.TENANT_NOT_ALLOWED
+    assert len(recorder.accounts) == 1 and entered == []
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [
+        (EnterpriseStatus.NOT_PROVISIONED, Outcome.NOT_PROVISIONED),
+        (EnterpriseStatus.NOT_A_MEMBER, Outcome.NOT_A_MEMBER),
+        (EnterpriseStatus.DIRECTORY_INACTIVE, Outcome.DIRECTORY_INACTIVE),
+        (EnterpriseStatus.NOT_IN_APP_SCOPE, Outcome.NOT_IN_APP_SCOPE),
+        (EnterpriseStatus.ACCOUNT_DISABLED, Outcome.ACCOUNT_DISABLED),
+        (EnterpriseStatus.IDENTITY_CONFLICT, Outcome.IDENTITY_CONFLICT),
+        (EnterpriseStatus.UNAVAILABLE, Outcome.UNAVAILABLE),
+        (EnterpriseStatus.CONNECTION_UNAVAILABLE, Outcome.ENTERPRISE_UNAVAILABLE),
+    ],
+)
+async def test_enterprise_refusals_become_outcomes_without_a_session(flow_env: Any, entered: list[tuple[str, bool]], status: EnterpriseStatus, outcome: Outcome) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory)
+
+    result = await _complete(memory, state, secret, enterprise=FakeEnterprise(EnterpriseSignIn(status)))
+
+    assert (result.outcome, result.user, result.ticket) == (outcome, None, None)
+    # The page names the person so an admin knows whom to set up.
+    assert result.payload() == {"outcome": outcome.value, "profile": {"name": "Unit Person", "avatar_url": "https://cdn.test/a.png", "tenant_key": "tk_unit"}}
+    assert entered == [] and recorder.accounts == [] and memory.values == {}
+
+
+async def test_link_required_hands_out_a_ticket_for_a_password_link_only(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, _, _ = flow_env
+    state, secret = await _start(memory)
+
+    result = await _complete(memory, state, secret, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.LINK_REQUIRED)))
+
+    assert (result.outcome, result.registration) == (Outcome.LINK_REQUIRED, RegistrationMode.CLOSED)
+    assert result.ticket is not None
+    account = await FlowStore(memory).peek_ticket(result.ticket)
+    assert account is not None and account.subject == "ou_unit"
+    assert entered == []
+
+
+async def test_a_link_flow_links_the_signed_in_user_through_the_connection(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, recorder, _ = flow_env
+    enterprise = FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id="user-1"), EnterpriseSignIn(EnterpriseStatus.IDENTITY_CONFLICT))
+
+    state, secret = await _start(memory, intent="link", user_id="user-1")
+    linked = await _complete(memory, state, secret, intent="link", current_user_id="user-1", enterprise=enterprise)
+    state, secret = await _start(memory, intent="link", user_id="user-1")
+    in_use = await _complete(memory, state, secret, intent="link", current_user_id="user-1", enterprise=enterprise)
+
+    # Linking keeps the current session: no new one, no sign-in recorded.
+    assert (linked.outcome, linked.user) == (Outcome.LINKED, None)
+    assert entered == [("user-1", False)]
+    assert in_use.outcome is Outcome.IDENTITY_IN_USE
+    assert [authenticated for _, authenticated in enterprise.calls] == ["user-1", "user-1"]
+    assert recorder.accounts == []
+
+
+async def test_an_account_disabled_after_the_connection_answered_gets_no_session(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, _, _ = flow_env
+    state, secret = await _start(memory)
+
+    result = await _complete(memory, state, secret, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id="disabled-user")))
+
+    assert (result.outcome, result.user) == (Outcome.ACCOUNT_DISABLED, None)
+
+
+async def test_registering_with_a_ticket_asks_the_connection_first(flow_env: Any, entered: list[tuple[str, bool]]) -> None:
+    memory, _, set_settings = flow_env
+    set_settings(replace(SETTINGS, registration=RegistrationMode.CLOSED))
+    store = FlowStore(memory)
+    account = PendingAccount(provider="feishu", issuer=APP_ID, subject="ou_unit", union_id=None, tenant_key="tk_unit", display_name="Unit Person", avatar_url=None)
+
+    ticket = await store.issue_ticket(account)
+    kept = await register_with_ticket(AsyncSession(), store, ticket, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.LINK_REQUIRED)))
+    # The same ticket still links an existing account with its password.
+    assert (kept.outcome, kept.ticket) == (Outcome.LINK_REQUIRED, ticket)
+    assert await store.peek_ticket(ticket) == account
+
+    created = await register_with_ticket(AsyncSession(), store, ticket, enterprise=FakeEnterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id="org-user", account_created=True)))
+    assert (created.outcome, created.account_created) == (Outcome.SIGNED_IN, True)
+    assert await store.peek_ticket(ticket) is None
+    assert entered == [("org-user", True)]

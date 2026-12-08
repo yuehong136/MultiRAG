@@ -41,6 +41,7 @@ from api.identity.provisioning_contracts import (
     ReverifyResolvedIdentityRequest,
     VerifiedProvisioningAlias,
     VerifiedProvisioningCommand,
+    WebSignInBinding,
 )
 from api.identity.validation import (
     valid_alias_key,
@@ -293,6 +294,13 @@ class IdentityProvisioningService:
             link_material = self._codec.digest(link_code)
             if link_material is None:
                 return IdentityErrorCode.LINK_REQUIRED
+        web_sign_in = request.web_sign_in
+        if web_sign_in is not None:
+            if link_material is not None:
+                return IdentityErrorCode.TRANSITION_INVALID
+            web_sign_in = _valid_web_sign_in(web_sign_in, context, resolution_request.alias.alias_value)
+            if web_sign_in is None:
+                return IdentityErrorCode.ASSERTION_INVALID
 
         fingerprint = self._codec.fingerprint(
             (
@@ -313,6 +321,9 @@ class IdentityProvisioningService:
                 proof.verified_at.isoformat(),
                 link_material.key_id if link_material is not None else "",
                 link_material.digest if link_material is not None else "",
+                # Web sign-ins add their own parts; other requests keep the
+                # fingerprint they always had.
+                *(("web", web_sign_in.authenticated_user_id or "") if web_sign_in is not None else ()),
             )
         )
         return VerifiedProvisioningCommand(
@@ -328,7 +339,44 @@ class IdentityProvisioningService:
             link_code_digest=(link_material.digest if link_material is not None else None),
             request_digest_key_id=fingerprint.key_id,
             request_digest=fingerprint.digest,
+            web_sign_in=web_sign_in,
         )
+
+
+# Column limits of ``t_ai_user_login_identities`` (CONTRACTS §3.15).
+_LOGIN_KEY_MAX_LENGTH = 128
+_LOGIN_NAME_MAX_LENGTH = 255
+_LOGIN_AVATAR_MAX_LENGTH = 1024
+
+
+def _valid_web_sign_in(
+    binding: WebSignInBinding,
+    context: ProviderContext,
+    open_id: str,
+) -> WebSignInBinding | None:
+    """Check the login identity the transaction will write; display fields are trimmed, not trusted."""
+
+    if (
+        not isinstance(binding, WebSignInBinding)
+        or context.provider != "feishu"
+        or not valid_text(context.provider_account_key, max_length=_LOGIN_KEY_MAX_LENGTH)
+        or not valid_text(open_id, max_length=_LOGIN_KEY_MAX_LENGTH)
+        or (binding.authenticated_user_id is not None and not valid_opaque_id(binding.authenticated_user_id))
+        or (binding.union_id is not None and not valid_text(binding.union_id, max_length=_LOGIN_KEY_MAX_LENGTH))
+    ):
+        return None
+    name = binding.display_name if type(binding.display_name) is str else None
+    if name is not None:
+        name = " ".join(unicodedata.normalize("NFKC", name).split())[:_LOGIN_NAME_MAX_LENGTH] or None
+    avatar = binding.avatar_url if type(binding.avatar_url) is str else None
+    if avatar is not None and (not avatar.startswith("https://") or len(avatar) > _LOGIN_AVATAR_MAX_LENGTH):
+        avatar = None
+    return WebSignInBinding(
+        display_name=name,
+        avatar_url=avatar,
+        union_id=binding.union_id,
+        authenticated_user_id=binding.authenticated_user_id,
+    )
 
 
 def _valid_resolution_plan(result: IdentityResolutionResult) -> bool:

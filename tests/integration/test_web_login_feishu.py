@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -23,10 +23,23 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db import UserAccountKind, UserTenantRole
-from api.db.db_models import File, LoginRegistrationRequest, SystemSettings, Tenant, User, UserLoginIdentity, UserTenant
+from api.db.db_models import (
+    ExternalIdentity,
+    File,
+    IdentityProviderAccount,
+    IdentityProviderTenant,
+    LoginRegistrationRequest,
+    SystemSettings,
+    Tenant,
+    User,
+    UserLoginIdentity,
+    UserTenant,
+)
 from api.web_login import feishu_settings, service
+from api.web_login.enterprise import EnterpriseLogin, EnterpriseSignIn, EnterpriseStatus, FeishuSignInProof
+from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_oauth import FeishuOAuthClient
-from api.web_login.feishu_settings import FeishuLoginSettings, FeishuSettingsError, RegistrationMode
+from api.web_login.feishu_settings import FeishuDomain, FeishuLoginSettings, FeishuSettingsError, RegistrationMode
 from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable
 from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
 from api.web_login.service import Outcome, UnlinkRefused, WebLoginResult, complete_flow, link_with_password, list_identities, register_with_ticket, start_flow, unlink_identity
@@ -85,22 +98,26 @@ class Env:
 
         return FeishuOAuthClient(transport=httpx.MockTransport(handler))
 
-    async def sign_in(self, open_id: str, *, tenant_key: str = "tk_it", intent: str = "login", user_id: str | None = None) -> WebLoginResult:
+    async def sign_in(
+        self, open_id: str, *, tenant_key: str = "tk_it", intent: Literal["login", "link"] = "login", user_id: str | None = None, enterprise: EnterpriseLogin | None = None
+    ) -> WebLoginResult:
         self.profile = {"open_id": open_id, "union_id": "on_" + open_id, "tenant_key": tenant_key, "name": "Person " + open_id[-4:], "avatar_url": "https://cdn.test/" + open_id}
         async with self.sessions() as db:
-            blocked, data = await start_flow(db, self.store, intent=intent, user_id=user_id)  # type: ignore[arg-type]
+            blocked, data = await start_flow(db, self.store, intent=intent, user_id=user_id)
             assert blocked is None
         state = parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
         async with self.sessions() as db:
-            return await complete_flow(db, self.store, self.client, intent=intent, state=state, flow_secret=data["flow_secret"], code="it-code", error=None, current_user_id=user_id)  # type: ignore[arg-type]
+            return await complete_flow(
+                db, self.store, self.client, intent=intent, state=state, flow_secret=data["flow_secret"], code="it-code", error=None, current_user_id=user_id, enterprise=enterprise
+            )
 
     async def register(self, ticket: str) -> WebLoginResult:
         async with self.sessions() as db:
             return await register_with_ticket(db, self.store, ticket)
 
-    async def link(self, ticket: str, email: str, password: str) -> WebLoginResult:
+    async def link(self, ticket: str, email: str, password: str, *, enterprise: EnterpriseLogin | None = None) -> WebLoginResult:
         async with self.sessions() as db:
-            return await link_with_password(db, self.store, ticket, email=email, password=password)
+            return await link_with_password(db, self.store, ticket, email=email, password=password, enterprise=enterprise)
 
     def local_user(self) -> tuple[str, str, str]:
         from api.db.services.user_service import UserService
@@ -461,3 +478,189 @@ def test_admin_routes_manage_settings_and_the_queue(bootstrapped_engine: Engine,
     with sessions() as reader:
         user = reader.get(User, approved["data"]["user_id"])
         assert user is not None and (user.account_kind, user.email, user.nickname) == ("external", None, "Queued person")
+
+
+# ------------------------------------------------- enterprise connection (EIM-ADR-29 point 5)
+
+
+class _Enterprise:
+    """An enterprise connection with a fixed answer; the real composition has its own tests."""
+
+    def __init__(self, answer: EnterpriseSignIn) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def sign_in(self, proof: FeishuSignInProof, *, authenticated_user_id: str | None = None) -> EnterpriseSignIn:
+        self.calls.append((proof.open_id, authenticated_user_id))
+        return self.answer
+
+
+def _external_user(env: Env) -> str:
+    """An account as I6 JIT creates it: a membership elsewhere, no workspace of its own."""
+
+    user_id = uuid4().hex
+    with Session(env.engine) as db:
+        db.add(
+            User(
+                id=user_id,
+                nickname="Org person",
+                email=None,
+                password=None,
+                account_kind=UserAccountKind.EXTERNAL.value,
+                login_channel="feishu",
+                is_authenticated=True,
+                is_active=True,
+                is_anonymous=False,
+                status="1",
+                is_superuser=False,
+            )
+        )
+        db.commit()
+    return user_id
+
+
+async def test_an_enterprise_sign_in_gives_the_account_its_own_workspace_once(env: Env) -> None:
+    user_id = _external_user(env)
+    enterprise = _Enterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id=user_id, account_created=True))
+
+    first = await env.sign_in("ou_org", enterprise=enterprise)
+    again = await env.sign_in("ou_org", enterprise=enterprise)
+
+    assert (first.outcome, first.account_created) == (Outcome.SIGNED_IN, True)
+    assert first.user is not None and first.user.id == user_id
+    assert again.outcome is Outcome.SIGNED_IN
+    with Session(env.engine) as reader:
+        assert reader.get(Tenant, user_id) is not None
+        assert reader.scalar(sa.select(UserTenant.role).where(UserTenant.user_id == user_id, UserTenant.tenant_id == user_id)) == UserTenantRole.OWNER.value
+        assert reader.scalar(sa.select(sa.func.count()).select_from(File).where(File.tenant_id == user_id, File.name == "/")) == 1
+        user = reader.get(User, user_id)
+        assert user is not None and user.access_token and user.last_login_time
+    # The organisation's connection decided; the basic tier wrote nothing of its own.
+    assert _identities(env, "ou_org") == []
+
+
+async def test_a_password_link_of_an_organisation_goes_through_its_connection(env: Env) -> None:
+    user_id, email, password = env.local_user()
+    first = await env.sign_in("ou_pw", enterprise=_Enterprise(EnterpriseSignIn(EnterpriseStatus.LINK_REQUIRED)))
+    assert (first.outcome, first.registration) == (Outcome.LINK_REQUIRED, RegistrationMode.CLOSED)
+    assert first.ticket is not None
+    enterprise = _Enterprise(EnterpriseSignIn(EnterpriseStatus.SIGNED_IN, user_id=user_id))
+
+    wrong = await env.link(first.ticket, email, "not-" + password, enterprise=enterprise)
+    linked = await env.link(first.ticket, email, password, enterprise=enterprise)
+
+    assert wrong.outcome is Outcome.INVALID_CREDENTIALS
+    assert linked.outcome is Outcome.LINKED and linked.user is not None and linked.user.id == user_id
+    # Only the proven account is offered to the connection, once.
+    assert enterprise.calls == [("ou_pw", user_id)]
+    assert _identities(env, "ou_pw") == []
+
+
+async def test_an_identity_the_organisation_manages_cannot_be_unlinked(env: Env) -> None:
+    user_id, _, _ = env.local_user()
+    suffix = uuid4().hex
+    tenant_id, tenant_key, account_id = uuid4().hex, "tk_" + suffix, uuid4().hex
+    with Session(env.engine) as db:
+        db.add(Tenant(id=tenant_id, name="Managing organisation", llm_id="test-llm", embd_id="test-embedding", asr_id="test-asr", img2txt_id="test-image", parser_ids="naive"))
+        db.flush()
+        db.add(IdentityProviderTenant(id=uuid4().hex, tenant_id=tenant_id, provider="feishu", provider_tenant_key=tenant_key, verified_at=sa.func.now()))
+        db.flush()
+        db.add(
+            IdentityProviderAccount(
+                id=account_id,
+                tenant_id=tenant_id,
+                provider="feishu",
+                provider_tenant_key=tenant_key,
+                provider_account_key=env.settings.app_id,
+                identity_revision=1,
+                identity_health_state="healthy",
+                web_login_enabled=True,
+            )
+        )
+        db.add(UserTenant(id=uuid4().hex, user_id=user_id, tenant_id=tenant_id, role=UserTenantRole.NORMAL.value, invited_by=user_id, status="1"))
+        db.add(
+            ExternalIdentity(
+                id=uuid4().hex,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                provider="feishu",
+                provider_tenant_key=tenant_key,
+                subject_type="user_id",
+                subject_value="managed-" + suffix,
+                state="active",
+                verified_at=sa.func.now(),
+            )
+        )
+        identity = UserLoginIdentity(id=uuid4().hex, user_id=user_id, provider="feishu", issuer=env.settings.app_id, subject="ou_managed", tenant_key=tenant_key)
+        db.add(identity)
+        db.commit()
+        identity_id = identity.id
+
+    async with env.sessions() as db:
+        (view,) = (await list_identities(db, user_id))["identities"]
+        assert view["managed"] is True
+    with pytest.raises(UnlinkRefused) as refused:
+        async with env.sessions() as db:
+            await unlink_identity(db, user_id, identity_id)
+    assert refused.value.reason == "managed_by_organisation"
+
+    # Off again, the basic tier owns the identity and the person may unlink it.
+    with Session(env.engine) as db:
+        db.execute(sa.update(IdentityProviderAccount).where(IdentityProviderAccount.id == account_id).values(web_login_enabled=False))
+        db.commit()
+    async with env.sessions() as db:
+        assert (await list_identities(db, user_id))["identities"][0]["managed"] is False
+        await unlink_identity(db, user_id, identity_id)
+    assert _identities(env, "ou_managed") == []
+
+
+def test_only_a_connection_of_the_login_app_can_take_over_web_sign_in(env: Env) -> None:
+    accounts: dict[str, str] = {}
+    with Session(env.engine) as db:
+        for name, app in (("Login app org", env.settings.app_id), ("Other app org", "cli_" + uuid4().hex[:12])):
+            tenant_id, tenant_key = uuid4().hex, "tk_" + uuid4().hex
+            db.add(Tenant(id=tenant_id, name=name, llm_id="test-llm", embd_id="test-embedding", asr_id="test-asr", img2txt_id="test-image", parser_ids="naive"))
+            db.flush()
+            db.add(IdentityProviderTenant(id=uuid4().hex, tenant_id=tenant_id, provider="feishu", provider_tenant_key=tenant_key, verified_at=sa.func.now()))
+            db.flush()
+            accounts[name] = uuid4().hex
+            db.add(
+                IdentityProviderAccount(
+                    id=accounts[name], tenant_id=tenant_id, provider="feishu", provider_tenant_key=tenant_key, provider_account_key=app, identity_revision=1, identity_health_state="healthy"
+                )
+            )
+        db.commit()
+    login, other = accounts["Login app org"], accounts["Other app org"]
+
+    def views(settings: FeishuLoginSettings) -> dict[str, dict[str, Any]]:
+        with Session(env.engine) as db:
+            return {view["id"]: view for view in list_enterprise_connections(db, settings) if view["id"] in (login, other)}
+
+    listed = views(env.settings)
+    assert {key: listed[login][key] for key in ("organisation", "channels", "health", "web_login_enabled", "unusable")} == {
+        "organisation": "Login app org",
+        "channels": [],
+        "health": "healthy",
+        "web_login_enabled": False,
+        "unusable": None,
+    }
+    assert listed[other]["unusable"] == "other_app"
+    # The page never learns a tenant key or an App ID.
+    assert not {"provider_tenant_key", "provider_account_key", "tenant_key", "app_id"} & set(listed[login])
+    assert views(replace(env.settings, domain=FeishuDomain.LARK))[login]["unusable"] == "lark_login"
+    assert views(replace(env.settings, app_id=""))[login]["unusable"] == "login_not_configured"
+
+    with Session(env.engine) as db, pytest.raises(EnterpriseConnectionError) as refused:
+        set_web_login(db, env.settings, other, True)
+    assert refused.value.reason == "other_app"
+    with Session(env.engine) as db, pytest.raises(EnterpriseConnectionError) as missing:
+        set_web_login(db, env.settings, uuid4().hex, True)
+    assert missing.value.reason == "not_found"
+    with Session(env.engine) as db:
+        assert set_web_login(db, env.settings, login, True)["web_login_enabled"] is True
+        db.commit()
+    assert views(env.settings)[login]["web_login_enabled"] is True
+    # Turning off always works, even once the login app changed.
+    with Session(env.engine) as db:
+        assert set_web_login(db, replace(env.settings, app_id="cli_changed"), login, False)["web_login_enabled"] is False
+        db.commit()

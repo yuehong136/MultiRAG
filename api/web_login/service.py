@@ -24,8 +24,9 @@ from sqlalchemy.orm import Session
 
 from api.constants import NICKNAME_MAX_LENGTH
 from api.db import UserAccountKind
-from api.db.db_models import ExternalIdentity, LoginRegistrationRequest, User, UserLoginIdentity
+from api.db.db_models import ExternalIdentity, IdentityProviderAccount, LoginRegistrationRequest, User, UserLoginIdentity
 from api.utils.nickname_validation import normalize_nickname
+from api.web_login.enterprise import EnterpriseLogin, EnterpriseSignIn, EnterpriseStatus, FeishuSignInProof
 from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, FeishuProfile, authorize_url, new_pkce_pair
 from api.web_login.feishu_settings import FeishuLoginSettings, RegistrationMode, load_feishu_settings
 from api.web_login.flow_store import FLOW_TTL_SECONDS, FlowStore, FlowStoreUnavailable, LoginFlow, PendingAccount, digest, new_secret, secret_matches
@@ -59,6 +60,13 @@ class Outcome(StrEnum):
     UNAVAILABLE = "unavailable"
     DISABLED = "disabled"
     MISCONFIGURED = "misconfigured"
+    # Through an enterprise connection (EIM-ADR-29 point 5).
+    LINK_REQUIRED = "link_required"
+    NOT_PROVISIONED = "not_provisioned"
+    NOT_A_MEMBER = "not_a_member"
+    DIRECTORY_INACTIVE = "directory_inactive"
+    IDENTITY_CONFLICT = "identity_conflict"
+    ENTERPRISE_UNAVAILABLE = "enterprise_unavailable"
 
 
 _OAUTH_OUTCOMES: dict[FeishuOAuthFailure, Outcome] = {
@@ -105,7 +113,7 @@ class WebLoginResult:
 class UnlinkRefused(Exception):
     """An unlink that would leave the account without any sign-in method."""
 
-    def __init__(self, reason: Literal["not_found", "last_sign_in_method"]) -> None:
+    def __init__(self, reason: Literal["not_found", "last_sign_in_method", "managed_by_organisation"]) -> None:
         super().__init__(reason)
         self.reason = reason
 
@@ -252,6 +260,101 @@ async def _sign_in_bound(db: AsyncSession, identity: UserLoginIdentity, account:
     return WebLoginResult(Outcome.SIGNED_IN, user=user, account=account)
 
 
+_ENTERPRISE_OUTCOMES: dict[EnterpriseStatus, Outcome] = {
+    EnterpriseStatus.SIGNED_IN: Outcome.SIGNED_IN,
+    EnterpriseStatus.LINK_REQUIRED: Outcome.LINK_REQUIRED,
+    EnterpriseStatus.NOT_PROVISIONED: Outcome.NOT_PROVISIONED,
+    EnterpriseStatus.NOT_A_MEMBER: Outcome.NOT_A_MEMBER,
+    EnterpriseStatus.DIRECTORY_INACTIVE: Outcome.DIRECTORY_INACTIVE,
+    EnterpriseStatus.NOT_IN_APP_SCOPE: Outcome.NOT_IN_APP_SCOPE,
+    EnterpriseStatus.ACCOUNT_DISABLED: Outcome.ACCOUNT_DISABLED,
+    EnterpriseStatus.IDENTITY_CONFLICT: Outcome.IDENTITY_CONFLICT,
+    EnterpriseStatus.UNAVAILABLE: Outcome.UNAVAILABLE,
+    EnterpriseStatus.CONNECTION_UNAVAILABLE: Outcome.ENTERPRISE_UNAVAILABLE,
+}
+
+
+def _proof(account: PendingAccount) -> FeishuSignInProof:
+    return FeishuSignInProof(
+        provider=account.provider,
+        app_id=account.issuer,
+        open_id=account.subject,
+        tenant_key=account.tenant_key,
+        union_id=account.union_id,
+        display_name=account.display_name,
+        avatar_url=account.avatar_url,
+    )
+
+
+async def _route_enterprise(
+    db: AsyncSession,
+    enterprise: EnterpriseLogin | None,
+    account: PendingAccount,
+    *,
+    authenticated_user_id: str | None = None,
+) -> EnterpriseSignIn | None:
+    """The enterprise connection's answer, or ``None`` when the basic tier applies."""
+
+    if enterprise is None:
+        return None
+    # The connection works in its own short sessions; hold nothing meanwhile.
+    await db.rollback()
+    answer = await enterprise.sign_in(_proof(account), authenticated_user_id=authenticated_user_id)
+    return None if answer.status is EnterpriseStatus.NOT_ROUTED else answer
+
+
+async def _enterprise_answer(
+    db: AsyncSession,
+    store: FlowStore,
+    account: PendingAccount,
+    answer: EnterpriseSignIn,
+    *,
+    mode: Literal["login", "link", "password_link"],
+    ticket: str | None = None,
+) -> WebLoginResult:
+    """Turn the enterprise connection's answer into what the sign-in page shows."""
+
+    if answer.status is EnterpriseStatus.SIGNED_IN and answer.user_id is not None:
+        user = await _enter_workspace(db, answer.user_id, sign_in=mode != "link")
+        if user is None:
+            return WebLoginResult(Outcome.ACCOUNT_DISABLED, account=account)
+        if mode == "link":
+            return WebLoginResult(Outcome.LINKED)
+        if mode == "password_link":
+            return WebLoginResult(Outcome.LINKED, user=user, account=account)
+        return WebLoginResult(Outcome.SIGNED_IN, user=user, account=account, account_created=answer.account_created)
+    outcome = _ENTERPRISE_OUTCOMES.get(answer.status, Outcome.ENTERPRISE_UNAVAILABLE)
+    if mode == "link" and outcome is Outcome.IDENTITY_CONFLICT:
+        outcome = Outcome.IDENTITY_IN_USE
+    if outcome is Outcome.LINK_REQUIRED and mode == "login":
+        # The organisation admits only existing accounts: prove one with its password.
+        if ticket is None:
+            try:
+                ticket = await store.issue_ticket(account)
+            except FlowStoreUnavailable:
+                return WebLoginResult(Outcome.UNAVAILABLE)
+        return WebLoginResult(outcome, ticket=ticket, registration=RegistrationMode.CLOSED, account=account)
+    return WebLoginResult(outcome, account=account)
+
+
+async def _enter_workspace(db: AsyncSession, user_id: str, *, sign_in: bool) -> User | None:
+    """Make sure the account has its own workspace, then (optionally) mark it signed in."""
+
+    from api.db.joint_services.user_account_service import ensure_personal_workspace
+
+    user = await db.get(User, user_id, with_for_update=True)
+    if user is None or not _usable(user):
+        await db.rollback()
+        return None
+    nickname = user.nickname or "Feishu user"
+    if await db.run_sync(lambda s: ensure_personal_workspace(s, user_id, nickname)):  # TODO(async-phase4)
+        logger.info("web_login_event=workspace_created source=enterprise")
+    if sign_in:
+        _mark_signed_in(user)
+    await db.commit()
+    return user
+
+
 def _ready_outcome(settings: FeishuLoginSettings) -> Outcome | None:
     if not settings.enabled:
         return Outcome.DISABLED
@@ -306,8 +409,14 @@ async def complete_flow(
     code: str | None,
     error: str | None,
     current_user_id: str | None = None,
+    enterprise: EnterpriseLogin | None = None,
 ) -> WebLoginResult:
-    """Finish a flow started by ``start_flow`` in the same browser."""
+    """Finish a flow started by ``start_flow`` in the same browser.
+
+    An organisation whose enterprise connection is used for web sign-in goes
+    only through EIM (EIM-ADR-29 point 5); its people are not subject to the
+    basic tier's registration mode or allowed organisations.
+    """
 
     settings = await load_feishu_settings(db)
     blocked = _ready_outcome(settings)
@@ -338,12 +447,15 @@ async def complete_flow(
         logger.info("web_login_event=provider_refused provider=%s stage=%s code=%s", settings.provider, exc.stage, exc.code)
         return WebLoginResult(_OAUTH_OUTCOMES[exc.failure])
     account = _pending_account(settings, profile)
+    if intent == "link" and current_user_id is None:  # start_flow always records the linking user
+        return WebLoginResult(Outcome.EXPIRED)
+    routed = await _route_enterprise(db, enterprise, account, authenticated_user_id=current_user_id if intent == "link" else None)
+    if routed is not None:
+        return await _enterprise_answer(db, store, account, routed, mode=intent)
     if settings.allowed_tenant_keys and profile.tenant_key not in settings.allowed_tenant_keys:
         return WebLoginResult(Outcome.TENANT_NOT_ALLOWED, account=account)
 
-    if intent == "link":
-        if current_user_id is None:  # start_flow always records the linking user
-            return WebLoginResult(Outcome.EXPIRED)
+    if intent == "link" and current_user_id is not None:
         return await link_to_user(db, account, current_user_id)
     return await resolve_login(db, store, settings, account)
 
@@ -375,8 +487,12 @@ async def _ticket_account(store: FlowStore, settings: FeishuLoginSettings, ticke
     return account
 
 
-async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str) -> WebLoginResult:
-    """Create the account (open) or file a registration request (approval)."""
+async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str, *, enterprise: EnterpriseLogin | None = None) -> WebLoginResult:
+    """Create the account (open) or file a registration request (approval).
+
+    The person's enterprise connection, when it is used for web sign-in,
+    decides instead of the registration mode.
+    """
 
     settings = await load_feishu_settings(db)
     blocked = _ready_outcome(settings)
@@ -386,6 +502,11 @@ async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str) 
         account = await _ticket_account(store, settings, ticket, consume=False)
         if account is None:
             return WebLoginResult(Outcome.EXPIRED)
+        routed = await _route_enterprise(db, enterprise, account)
+        if routed is not None:
+            if routed.status is not EnterpriseStatus.LINK_REQUIRED and await _ticket_account(store, settings, ticket, consume=True) is None:
+                return WebLoginResult(Outcome.EXPIRED)
+            return await _enterprise_answer(db, store, account, routed, mode="login", ticket=ticket)
         if settings.registration is RegistrationMode.CLOSED:
             # Keep the ticket: linking an existing account is still possible.
             return WebLoginResult(Outcome.REGISTRATION_CLOSED, ticket=ticket, registration=settings.registration, account=account)
@@ -446,7 +567,15 @@ async def _file_request(db: AsyncSession, account: PendingAccount) -> None:
     await db.flush()
 
 
-async def link_with_password(db: AsyncSession, store: FlowStore, ticket: str, *, email: str, password: str) -> WebLoginResult:
+async def link_with_password(
+    db: AsyncSession,
+    store: FlowStore,
+    ticket: str,
+    *,
+    email: str,
+    password: str,
+    enterprise: EnterpriseLogin | None = None,
+) -> WebLoginResult:
     """Bind a ticket's account to an existing password account and sign in."""
 
     from api.db.services.user_service import UserService
@@ -474,6 +603,9 @@ async def link_with_password(db: AsyncSession, store: FlowStore, ticket: str, *,
             return WebLoginResult(Outcome.EXPIRED)
     except FlowStoreUnavailable:
         return WebLoginResult(Outcome.UNAVAILABLE)
+    routed = await _route_enterprise(db, enterprise, account, authenticated_user_id=user_id)
+    if routed is not None:
+        return await _enterprise_answer(db, store, account, routed, mode="password_link")
     result = await link_to_user(db, account, user_id)
     if result.outcome is not Outcome.LINKED:
         return result
@@ -522,7 +654,7 @@ async def link_to_user(db: AsyncSession, account: PendingAccount, user_id: str) 
     return WebLoginResult(Outcome.LINKED)
 
 
-def _identity_view(identity: UserLoginIdentity) -> dict[str, Any]:
+def _identity_view(identity: UserLoginIdentity, *, managed: bool = False) -> dict[str, Any]:
     return {
         "id": identity.id,
         "provider": identity.provider,
@@ -532,7 +664,35 @@ def _identity_view(identity: UserLoginIdentity) -> dict[str, Any]:
         "tenant_key": identity.tenant_key,
         "linked_at": identity.create_time,
         "last_login_at": identity.last_login_at.isoformat() if identity.last_login_at else None,
+        # Signed in through the organisation's enterprise connection: unlinking it is the admin's call.
+        "managed": managed,
     }
+
+
+async def _managed_by_organisation(db: AsyncSession, user_id: str, identity: UserLoginIdentity) -> bool:
+    """Whether an enterprise connection used for web sign-in has bound this account for this identity."""
+
+    if identity.provider != "feishu" or not identity.tenant_key:
+        return False
+    found = await db.scalar(
+        select(func.count())
+        .select_from(ExternalIdentity)
+        .join(
+            IdentityProviderAccount,
+            (IdentityProviderAccount.tenant_id == ExternalIdentity.tenant_id)
+            & (IdentityProviderAccount.provider == ExternalIdentity.provider)
+            & (IdentityProviderAccount.provider_tenant_key == ExternalIdentity.provider_tenant_key),
+        )
+        .where(
+            ExternalIdentity.user_id == user_id,
+            ExternalIdentity.state == "active",
+            IdentityProviderAccount.provider == "feishu",
+            IdentityProviderAccount.provider_tenant_key == identity.tenant_key,
+            IdentityProviderAccount.provider_account_key == identity.issuer,
+            IdentityProviderAccount.web_login_enabled.is_(True),
+        )
+    )
+    return bool(found)
 
 
 async def list_identities(db: AsyncSession, user_id: str) -> dict[str, Any]:
@@ -543,7 +703,7 @@ async def list_identities(db: AsyncSession, user_id: str) -> dict[str, Any]:
     settings = await load_feishu_settings(db)
     return {
         "password": bool(user is not None and user.password and user.account_kind != UserAccountKind.EXTERNAL.value),
-        "identities": [_identity_view(row) for row in rows],
+        "identities": [_identity_view(row, managed=await _managed_by_organisation(db, user_id, row)) for row in rows],
         "feishu_available": settings.ready,
     }
 
@@ -561,6 +721,10 @@ async def unlink_identity(db: AsyncSession, user_id: str, identity_id: str) -> N
     if not has_password and not others:
         await db.rollback()
         raise UnlinkRefused("last_sign_in_method")
+    if await _managed_by_organisation(db, user_id, identity):
+        # The next sign-in through the connection would bring it straight back.
+        await db.rollback()
+        raise UnlinkRefused("managed_by_organisation")
     await db.delete(identity)
     if user.account_kind == UserAccountKind.HYBRID.value and not others:
         enterprise = await db.scalar(select(func.count()).select_from(ExternalIdentity).where(ExternalIdentity.user_id == user_id))

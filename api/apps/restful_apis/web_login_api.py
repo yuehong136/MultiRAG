@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.apps import create_session_token
 from api.db.db_models import get_async_db
 from api.identity.principal import AuthenticationSource, Principal
+from api.identity_adapters.web_login import LazyEnterpriseWebLogin
 from api.utils.api_utils import async_current_user, get_json_result
 from api.utils.crypt import decrypt
+from api.web_login.enterprise import EnterpriseLogin
 from api.web_login.feishu_oauth import FeishuOAuthClient
 from api.web_login.feishu_settings import load_feishu_settings
 from api.web_login.flow_store import FlowStore
@@ -72,6 +74,13 @@ class FeishuLinkRequest(FeishuTicketRequest):
 
 def _client() -> FeishuOAuthClient:
     return FeishuOAuthClient()
+
+
+_ENTERPRISE = LazyEnterpriseWebLogin()
+
+
+def _enterprise() -> EnterpriseLogin:
+    return _ENTERPRISE
 
 
 def _store() -> FlowStore:
@@ -128,10 +137,11 @@ async def feishu_complete(
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
     client: FeishuOAuthClient = Depends(_client),
+    enterprise: EnterpriseLogin = Depends(_enterprise),
 ) -> Response:
     if request.code is None and request.error is None:
         return get_json_result(data=False, retcode=RetCode.ARGUMENT_ERROR, retmsg="code or error is required")
-    result = await complete_flow(db, store, client, intent="login", state=request.state, flow_secret=request.flow_secret, code=request.code, error=request.error)
+    result = await complete_flow(db, store, client, intent="login", state=request.state, flow_secret=request.flow_secret, code=request.code, error=request.error, enterprise=enterprise)
     return _answer(result)
 
 
@@ -140,10 +150,11 @@ async def feishu_register(
     request: FeishuTicketRequest,
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
+    enterprise: EnterpriseLogin = Depends(_enterprise),
 ) -> Response:
     """Open registration signs in at once; approval files a request."""
 
-    return _answer(await register_with_ticket(db, store, request.ticket))
+    return _answer(await register_with_ticket(db, store, request.ticket, enterprise=enterprise))
 
 
 @router.post("/auth/feishu/link", summary="关联已有账号并登录")
@@ -151,6 +162,7 @@ async def feishu_link(
     request: FeishuLinkRequest,
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
+    enterprise: EnterpriseLogin = Depends(_enterprise),
 ) -> Response:
     if settings.DISABLE_PASSWORD_LOGIN:
         return get_json_result(data=False, retcode=RetCode.FORBIDDEN, retmsg="Password login is disabled")
@@ -158,7 +170,7 @@ async def feishu_link(
         password = b64decode(decrypt(request.password)).decode("utf-8")
     except Exception:
         return get_json_result(data=False, retcode=RetCode.ARGUMENT_ERROR, retmsg="Fail to decrypt password")
-    return _answer(await link_with_password(db, store, request.ticket, email=request.email.strip(), password=password))
+    return _answer(await link_with_password(db, store, request.ticket, email=request.email.strip(), password=password, enterprise=enterprise))
 
 
 @router.get("/users/me/login-identities", summary="我的登录方式")
@@ -195,6 +207,7 @@ async def my_feishu_link_complete(
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
     client: FeishuOAuthClient = Depends(_client),
+    enterprise: EnterpriseLogin = Depends(_enterprise),
 ) -> Response:
     if (refused := _require_web_session(user)) is not None:
         return refused
@@ -210,6 +223,7 @@ async def my_feishu_link_complete(
         code=request.code,
         error=request.error,
         current_user_id=user.id,
+        enterprise=enterprise,
     )
     return _answer(result, issue_session=False)
 
@@ -227,5 +241,6 @@ async def my_login_identity_unlink(
     except UnlinkRefused as exc:
         if exc.reason == "not_found":
             return get_json_result(data=False, retcode=RetCode.NOT_FOUND, retmsg="Sign-in method not found")
-        return get_json_result(data={"outcome": exc.reason}, retcode=RetCode.OPERATING_ERROR, retmsg="This is the account's last sign-in method")
+        retmsg = "Your organisation manages this sign-in method" if exc.reason == "managed_by_organisation" else "This is the account's last sign-in method"
+        return get_json_result(data={"outcome": exc.reason}, retcode=RetCode.OPERATING_ERROR, retmsg=retmsg)
     return get_json_result(data={"outcome": "unlinked"})

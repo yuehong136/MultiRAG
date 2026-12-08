@@ -1051,6 +1051,15 @@ class IdentityProviderAccount(BaseModel):
         String(64),
         nullable=True,
     )
+    # EIM-ADR-29: people of this organisation who sign in on the web with this
+    # installation's app go through the enterprise connection, not the basic tier.
+    # The database alone supplies the default, so inserts that do not set it
+    # leave the column out and still work against revisions before it.
+    web_login_enabled: Mapped[bool] = mapped_column(
+        sa.Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
 
     def to_dict(self) -> dict[str, Any]:
         payload = super().to_dict()
@@ -1665,7 +1674,7 @@ class IdentityBindingEvent(BaseModel):
             name="ck_identity_binding_events_revision",
         ),
         sa.CheckConstraint(
-            "binding_method IN ('jit', 'preprovisioned', 'link_code')",
+            "binding_method IN ('jit', 'preprovisioned', 'link_code', 'login_identity')",
             name="ck_identity_binding_events_method",
         ),
         sa.CheckConstraint(
@@ -1682,6 +1691,11 @@ class IdentityBindingEvent(BaseModel):
             "OR (previous_account_kind = 'hybrid' AND result_account_kind = 'hybrid'))) "
             "OR (binding_method = 'link_code' AND actor_user_id = target_user_id "
             "AND link_code_id IS NOT NULL AND previous_account_kind IS NOT NULL "
+            "AND ((previous_account_kind = 'local' AND result_account_kind = 'hybrid') "
+            "OR (previous_account_kind = 'external' AND result_account_kind = 'external') "
+            "OR (previous_account_kind = 'hybrid' AND result_account_kind = 'hybrid'))) "
+            "OR (binding_method = 'login_identity' AND (actor_user_id IS NULL OR actor_user_id = target_user_id) "
+            "AND link_code_id IS NULL AND previous_account_kind IS NOT NULL "
             "AND ((previous_account_kind = 'local' AND result_account_kind = 'hybrid') "
             "OR (previous_account_kind = 'external' AND result_account_kind = 'external') "
             "OR (previous_account_kind = 'hybrid' AND result_account_kind = 'hybrid')))",

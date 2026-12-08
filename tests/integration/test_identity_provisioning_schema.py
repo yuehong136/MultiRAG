@@ -28,7 +28,7 @@ from api.db.db_models import (
     User,
     UserTenant,
 )
-from tests.support.database import scratch_database
+from tests.support.database import rewind_enterprise_web_login, scratch_database
 
 
 @pytest.fixture(name="bootstrapped_engine")
@@ -36,7 +36,9 @@ def identity_migration_engine(postgres_service: None, tmp_path: Path, alembic_cf
     """Migration tests own a fresh DB, apart from other suites' immutable history."""
     with scratch_database(tmp_path) as engine:
         with engine.begin() as connection:
-            command.stamp(_migration_config(alembic_cfg, connection), _I6_REVISION)
+            cfg = _migration_config(alembic_cfg, connection)
+            rewind_enterprise_web_login(cfg)
+            command.stamp(cfg, _I6_REVISION)
         yield engine
 
 

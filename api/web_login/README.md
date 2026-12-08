@@ -1,9 +1,9 @@
-# 网页飞书登录（基础层）
+# 网页飞书登录
 
 本包实现 [EIM-ADR-29](../../docs/enterprise-identity-mcp/DECISIONS.md#eim-adr-29网页飞书登录分两层基础层按-app-范围身份认人)
 的基础层：只要一个飞书（或 Lark）应用的 App ID 与 App Secret，就能让用户用飞书账号登录网页端。
 表结构见 [CONTRACTS §3.15](../../docs/enterprise-identity-mcp/CONTRACTS.md#315-网页登录身份与注册申请)，
-任务状态见 ROADMAP 的 EIM-I9。企业连接（第二层，按组织路由到 EIM）尚未实现。
+任务状态见 ROADMAP 的 EIM-I9。组织开启了企业连接时，其成员的网页登录改走 EIM，见下文「企业连接」。
 
 ## 谁能登录
 
@@ -56,6 +56,11 @@
 | `account_disabled` / `provider_account_unavailable` | 平台账号停用 / 飞书账号离职、冻结或不存在 |
 | `identity_in_use` / `already_linked` | 该飞书账号已绑别人 / 本账号已绑同一应用下的另一个飞书账号 |
 | `disabled` / `misconfigured` / `unavailable` | 未启用 / 配置或凭据有误 / 飞书或 Redis 暂时不可用 |
+| `link_required` | 企业连接只关联已有账号：附 `ticket`（`registration` 为 `closed`），用原账号密码关联 |
+| `not_provisioned` / `not_a_member` | 企业连接为预置模式而管理员没有预置此人 / 账号不是该组织成员 |
+| `directory_inactive` | 通讯录显示离职、冻结或未激活 |
+| `identity_conflict` | 该飞书账号在组织里绑着另一个平台账号，或与正在关联的账号不一致 |
+| `enterprise_unavailable` | 企业连接不健康、缺身份密钥环或开通策略，需要管理员处理 |
 
 `GET /api/v1/auth/login-options` 告诉登录页显示哪些方式（不含任何凭据）。不放在
 `/auth/login/` 下，因为 `/auth/login/{channel}` 会先匹配。
@@ -65,7 +70,25 @@
 `DELETE /users/me/login-identities/{id}` 解除；这些接口只接受网页会话，不接受 SDK API Token。
 
 管理后台：`GET/PUT /api/v1/admin/auth/feishu`；`GET /api/v1/admin/auth/registration-requests`，
-`POST .../{id}/approve|reject`。通用的 `/variables` 接口不能读写 `auth.feishu.*`。
+`POST .../{id}/approve|reject`；`GET /api/v1/admin/auth/feishu/enterprise-connections`，
+`PUT .../enterprise-connections/{id}`（`{"web_login_enabled": bool}`，拒绝时 message 为 `other_app` 或
+`not_found`）。通用的 `/variables` 接口不能读写 `auth.feishu.*`。
+
+## 企业连接
+
+按 [EIM-ADR-29 第 5 点](../../docs/enterprise-identity-mcp/DECISIONS.md#eim-adr-29网页飞书登录分两层基础层按-app-范围身份认人)，
+飞书（不含 Lark）登录换到 profile 后，先看登录人的 `tenant_key` 有没有一个开启了网页登录、且应用就是
+登录 App ID 的企业连接（Provider Account）。有就只走 EIM（`api/identity_adapters/web_login.py`）：
+I3 读绑定，I4 用该连接的凭据查通讯录，I6 在一个事务里绑定或复核并同步登录身份，再由新的 I3 快照
+构造 Principal。这时基础层的 `registration` 和 `allowed_tenant_keys` 不生效；没有这样的连接才走基础层。
+
+- 开关在管理后台「登录与注册 › 企业连接」。别的应用的连接不能开启：open_id 只在签发它的应用内有意义。
+- 绑定目标、成员资格与冲突规则见 [CONTRACTS §4.6](../../docs/enterprise-identity-mcp/CONTRACTS.md#46-i6-当前已实现的-provisioninglink-契约)。
+  已经用基础层登录过的人，首次经 EIM 登录时绑定到原账号，不新建账号。
+- 首次经 EIM 登录网页时补建个人 Tenant 与根目录。
+- 设置页把这类登录身份标为「组织管理」（`managed: true`），不能解除；关掉开关后恢复为普通登录身份。
+- 依赖身份 HMAC 密钥环（`identity.provisioning`，与机器人 link code 同一份），缺失时一律
+  `enterprise_unavailable`，不回落基础层。
 
 ## 安全边界
 
@@ -85,5 +108,8 @@
   交给内网 TLS 检查设备，证书由企业 CA 签发（`openssl s_client -connect accounts.feishu.cn:443`
   看签发者），把该 CA 的 PEM 配进 `extra_ca_bundle_file`。不要关闭证书校验或改全局 `SSL_CERT_FILE`。
 - 后台显示 `app_secret_unreadable`：保存 Secret 时用的加密密钥已不在密钥环里，重新填写 Secret。
-- 离职：基础层没有通讯录权限，只能靠飞书拒绝已停用账号的授权，已签发的会话到期才失效。需要
-  即时失效请用企业连接（第二层）。
+- 离职：基础层没有通讯录权限，只能靠飞书拒绝已停用账号的授权，已签发的会话到期才失效。企业连接
+  每次登录都查通讯录，离职即拒绝登录；已签发的会话同样到期才失效。
+- 经企业连接被拒：日志 `web_login_event=enterprise_refused stage=… code=…`。`stage=route` 是连接本身
+  （不健康时 code 为 `health_<状态>`），`binding` 是 I3 已有绑定，`provisioning` 是 I6（`keyring_unavailable`
+  为缺密钥环），`directory` 是通讯录（`IDENTITY_PROVIDER_CREDENTIAL_UNAVAILABLE` 是连接凭据取不到）。

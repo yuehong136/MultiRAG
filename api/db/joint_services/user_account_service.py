@@ -75,6 +75,24 @@ def register_user_account(db: Session, user_id: str, user_info: dict[str, Any]) 
     return user
 
 
+def ensure_personal_workspace(db: Session, user_id: str, nickname: str) -> bool:
+    """Give a web-signed-in account its own Tenant and root folder if it has none.
+
+    The web works in the signed-in account's own Tenant (knowledge bases, model
+    defaults). Enterprise members created for chat channels have none until
+    they first sign in on the web (EIM-ADR-29). The caller holds the user's row
+    lock and commits; ``True`` when a workspace was created.
+    """
+
+    if db.get(Tenant, user_id) is not None:
+        return False
+    initialize_user_tenant(db, {"id": user_id, "nickname": nickname})
+    folder_id = uuid.uuid4().hex
+    db.add(File(id=folder_id, parent_id=folder_id, tenant_id=user_id, created_by=user_id, name="/", type=FileType.FOLDER.value, size=0, location=""))
+    db.flush()
+    return True
+
+
 def create_new_user(db: Session, user_info: dict[str, Any]) -> dict[str, Any]:
     user_id = uuid.uuid4().hex
     try:

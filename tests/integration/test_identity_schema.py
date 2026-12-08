@@ -36,7 +36,7 @@ from api.db.db_models import (
     Tenant,
     User,
 )
-from tests.support.database import scratch_database
+from tests.support.database import rewind_enterprise_web_login, scratch_database
 
 
 @pytest.fixture(name="bootstrapped_engine")
@@ -54,7 +54,9 @@ def identity_migration_engine(postgres_service: None, tmp_path: Path, alembic_cf
             ):
                 assert connection.scalar(sa.text(f'SELECT count(*) FROM usr_ai."{name}"')) == 0
                 connection.execute(sa.text(f'DROP TABLE usr_ai."{name}"'))
-            command.stamp(_migration_config(alembic_cfg, connection), _I6_REVISION)
+            cfg = _migration_config(alembic_cfg, connection)
+            rewind_enterprise_web_login(cfg)
+            command.stamp(cfg, _I6_REVISION)
         yield engine
 
 
