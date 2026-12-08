@@ -135,7 +135,7 @@ def _build_service() -> _OnboardingService:
     from api.channel_control.secret_store import get_channel_secret_store
     from api.db.db_models import async_session_factory
     from api.identity.onboarding import ChannelOnboardingService
-    from api.identity.providers.lark_oapi import LarkOapiFeishuDirectoryClient
+    from api.identity.providers.feishu_openapi import FeishuOpenApiDirectoryClient
     from api.identity_adapters.channel_onboarding import (
         ChannelFeishuCredentialSource,
         LarkFeishuInstallationVerifier,
@@ -149,7 +149,7 @@ def _build_service() -> _OnboardingService:
         get_channel_secret_store(),
     )
     verifier = LarkFeishuInstallationVerifier(
-        LarkOapiFeishuDirectoryClient(),
+        FeishuOpenApiDirectoryClient(),
     )
     repository = SqlAlchemyVerifiedChannelOnboardingRepository(async_session_factory)
     return ChannelOnboardingService(

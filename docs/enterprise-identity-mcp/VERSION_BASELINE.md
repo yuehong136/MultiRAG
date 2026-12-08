@@ -3,7 +3,7 @@
 > **基础版本核验：2026-08-07；飞书 SDK、官方文档和交互参考仓刷新：2026-08-09；
 > 对话执行、重新生成和持久化参考刷新：2026-08-10；MCP/FastMCP/扩展边界刷新：2026-08-25；
 > `lark-oapi` 1.7.2 可执行契约刷新：2026-08-12；I4/I4.1 官方 SDK/live wire 调用链实现刷新：
-> 2026-08-13；RAGFlow P3 定向只读对照：2026-08-13；飞书 Channel SDK/U15 参考刷新：2026-08-23
+> 2026-08-13；I4 改为 httpx 直连（EIM-ADR-30）：2026-12-08；RAGFlow P3 定向只读对照：2026-08-13；飞书 Channel SDK/U15 参考刷新：2026-08-23
 > （Asia/Shanghai）**
 > 版本会变化。本文记录的是可复现快照和选型规则，不是“永远最新”的承诺。
 
@@ -14,7 +14,7 @@
 | 组件 | 当前仓库 | 最近核验的官方最新 | 本项目目标 | 处理方式 |
 |---|---|---|---|---|
 | Python | MultiRAG `>=3.12,<3.14`；of_mcp `>=3.12` | — | 保持各仓声明范围 | 不降级 |
-| `lark-oapi` | 声明 `>=1.7.2,<2`，lock 为 **1.7.2** | **1.7.3**（2026-08-23 PyPI） | 保持已验证 1.7.2；1.7.3 另立版本任务 | EIM-F1/I4.1 已完成 1.7.2 契约；U15 不升级依赖，继续使用现有 WS/IM/CardKit typed OpenAPI |
+| `lark-oapi` | 声明 `>=1.7.2,<2`，lock 为 **1.7.2** | **1.7.3**（2026-08-23 PyPI） | 保持已验证 1.7.2；1.7.3 另立版本任务 | EIM-F1/I4.1 已完成 1.7.2 契约；U15 不升级依赖，继续使用现有 WS/IM/CardKit typed OpenAPI；2026-12-08 起只有 Channel worker 使用，I4 改为 httpx 直连（EIM-ADR-30） |
 | `lark-channel-sdk` | 未安装 | **1.2.0** | `>=1.2.0,<2` | 本轮只作 U15 参考；EIM-C5 PoC 通过后才引入 |
 | MCP Python SDK `mcp` | MultiRAG 与 of_mcp 均 exact `2.0.0` | **2.0.0 stable** | 已达成；MultiRAG outbound 使用官方 `Client` | F3 已完成；后续升级单独重跑双时代矩阵 |
 | `mcp-types` | 两仓 lock 均为 2.0.0（由 `mcp` 精确约束） | **2.0.0 stable** | 与实际 SDK/框架锁一致 | 业务代码从 `mcp.types` 导入；不重复直依赖 |
@@ -196,15 +196,17 @@ request-signature 规则不属于当前运行路径。完整采用/拒绝/deferr
 
 ### OpenAPI
 
-保留 `lark-oapi` 负责：
+保留 `lark-oapi` 负责（Channel worker）：
 
-- Contact V3 `GET /open-apis/contact/v3/users/:user_id`；
-- tenant access token 生命周期；
 - IM reply/create 的 `uuid`、`reply_in_thread`，消息 reaction、CardKit create/update/finish；
 - 消息图片/文件/音视频资源上传下载；
-- 用户状态和 employee_no；
 - 通讯录 created/updated/deleted/scope events；
 - 未来可选的飞书文档、日历等 OpenAPI。
+
+I4 身份查询用到的 Auth V3 tenant token、Tenant V2 与 Contact V3 单用户查询（含用户状态与
+employee_no）自 2026-12-08 起由 `FeishuOpenApiDirectoryClient` 直接用 httpx 发出，API 进程不再加载
+SDK（EIM-ADR-30）。本节下文关于 I4 经 SDK generated async transport、`TokenManager` 取舍的段落记录的是
+I4/I4.1 当时的实现与理由。
 
 EIM-F1 已把根依赖与 lock 对齐到 1.7.2，并用本地固定 fixture 验证
 `GetUserRequest(user_id_type="open_id")` 指向 `GET /open-apis/contact/v3/users/:user_id`，成功响应按

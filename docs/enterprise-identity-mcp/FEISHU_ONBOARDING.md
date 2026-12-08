@@ -117,17 +117,16 @@ event CAS，ownership 只给 onboarding。I6 的完整 provisioning use-case por
 transaction，普通 resolver 不得取得 policy admin capability，也不能为了方便把完整 repository 暴露
 给所有路径。
 
-I4 Provider 当前按以下顺序验证 credential 与企业边界：官方 Auth V3 generated async
-request/resource/transport + strict live top-level response adapter -> 官方 Tenant V2 typed nested
-`tenant_key` 精确匹配 -> 官方 Contact V3 typed nested 单用户查询。Tenant/Contact
-显式传递 project-scoped token，不走 SDK 同步/global TokenManager cold path；项目层按
+I4 Provider 当前按以下顺序验证 credential 与企业边界（httpx 直连开放平台，EIM-ADR-30）：Auth V3
+取 tenant token（token/expire 在响应顶层）-> Tenant V2 `tenant_key` 精确匹配 -> Contact V3 单用户
+查询。Tenant/Contact 显式传递 project-scoped token，没有进程级 token 缓存；项目层按
 account revision/scope marker/Secret version/domain 做有界 cache 和 single-flight。这只解决目录验证；
 I6 另在数据库事务中重新锁 policy/account generation，所有阻塞锁后以 PostgreSQL
 `clock_timestamp()` 重验 proof 的 5 分钟窗口与 code expiry，再原子写 identity/user/event。
 
-`lark-oapi==1.7.2` 生成的 Auth response model 期待 `data`，但 live 成功响应的 token/expire 位于
-顶层。I4.1 已针对该 live shape 修正 production adapter，同时继续使用官方 async transport/签名；
-production adapter sandbox 与全量门禁均已完成。
+Auth V3 的 live 成功响应把 token/expire 放在顶层（`lark-oapi` 1.7.2 的生成类型声明在 `data` 下，
+I4.1 曾为此修正 SDK 适配）；改用 httpx 后客户端只认顶层字段，嵌套 `data` 形状按 response invalid
+拒绝。
 
 三个 endpoint 都保留 HTTP status + business code envelope；非 2xx + code 0 仍按失败。Auth/Tenant
 是控制面，不会把 403/404 解释成 identity not-found/not-in-scope；只有 Contact 查询面可以。业务码

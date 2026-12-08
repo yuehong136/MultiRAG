@@ -1106,23 +1106,25 @@ Feishu 运行时链固定为：
 ```text
 ProviderContext
   -> ProviderCredentialResolver.resolve(context)
-  -> official Auth V3 tenant_access_token.ainternal()
-  -> official Tenant V2 tenant.aquery() == context.provider_tenant_key
-  -> official Contact V3 user.aget(user_id_type=open_id|user_id)
+  -> Auth V3 POST /open-apis/auth/v3/tenant_access_token/internal
+  -> Tenant V2 GET /open-apis/tenant/v2/tenant/query == context.provider_tenant_key
+  -> Contact V3 GET /open-apis/contact/v3/users/{id}?user_id_type=open_id|user_id
   -> strict primitive/status validation
   -> allowlisted ProviderIdentityResult
 ```
 
-Auth V3 使用 `lark-oapi==1.7.2` generated async request/resource/transport + strict live top-level
-wire response adapter；Tenant V2/Contact V3 保持 generated typed nested response，并显式传递
-project-scoped `tenant_access_token`。不走 SDK 同步 `TokenManager` cold path，也不重写官方 HTTP/签名。
-SDK import 保持 lazy，只在实际 Provider call 发生，导入 `api.identity.providers` 本身不安装 SDK
-模块级 loop。
+三个调用由 `FeishuOpenApiDirectoryClient`（`api/identity/providers/feishu_openapi.py`）直接用
+httpx 发出（[EIM-ADR-30](DECISIONS.md#eim-adr-30i4-通讯录调用直接走-https不在-api-进程加载-lark-oapi)）。它们只需要 Bearer `tenant_access_token`，不需要请求签名；
+Tenant V2/Contact V3 每次显式带本 Provider Account 的 token，没有进程级 token 缓存。导入
+`api.identity.providers` 和发起调用都不加载 `lark_oapi`、不安装事件循环，所以重启后的首次调用
+没有额外开销。
 
-live contract 另有一个 1.7.2 generated-model mismatch：`InternalTenantAccessTokenResponse` 的生成
-类型只声明 `data: InternalTenantAccessTokenResponseBody`，但有效 Auth V3 成功响应将
-`tenant_access_token/expire` 放在 JSON 顶层。I4.1 继续复用官方 async transport/签名，同时对实际
-顶层字段做有界、严格、脱敏的兼容解析；production adapter sandbox 已验证该链。
+Auth V3 的成功响应把 `tenant_access_token/expire` 放在 JSON 顶层（`lark-oapi` 1.7.2 的生成类型
+声明在 `data` 下，I4.1 曾为此做兼容解析）。客户端只认顶层字段，嵌套 `data` 形状按 response
+invalid 拒绝；token 长度、有效期（1–86400 秒）、tenant_key、user_id 与状态五个布尔标志都做有界、
+严格的校验，失败信息不含 token、标识或响应体。响应不是 JSON 时，5xx 视为 transport 失败（可重试的
+unavailable），其余视为 response invalid；httpx 传输错误只保留类型，不带 URL。TLS 使用 httpx 默认
+信任，与原 SDK 相同；`authentication.feishu.extra_ca_bundle_file` 只作用于网页登录的 OAuth 请求。
 
 三个 endpoint 的 adapter response 都必须保留 `(http_status, business_code)` envelope：业务码为 0
 也不能覆盖非 2xx HTTP 失败。业务码只能结合 endpoint stage 解释，禁止使用跨 Auth/Tenant/Contact

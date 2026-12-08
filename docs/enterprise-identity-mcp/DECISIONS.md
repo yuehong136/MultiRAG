@@ -717,3 +717,35 @@ EIM-ADR-24 为网页 OAuth/SSO 留了位置，[CONTRACTS §3.1](CONTRACTS.md#31-
 局限：基础层没有通讯录权限，离职只能靠飞书拒绝停用账号的授权，已签发会话到期才失效；需要即时
 失效的组织应启用企业连接。商店应用的跨组织登录没有实测条件，不宣称已验证。当前行为与排障边界
 见 [web_login README](../../api/web_login/README.md)。
+
+## EIM-ADR-30：I4 通讯录调用直接走 HTTPS，不在 API 进程加载 lark-oapi
+
+**状态**：Accepted（修订 I4 的「官方 SDK、不自建 HTTP」实现约定）
+
+**日期**：2026-12-08
+
+I4 只调三个接口：Auth V3 取企业自建应用的 `tenant_access_token`、Tenant V2 查 token 所属企业、
+Contact V3 查一个人。三者都只要 Bearer token，不需要请求签名。原实现用 `lark-oapi` 生成的异步
+request/transport，并在首次调用时 import SDK。
+
+EIM-I9 P3 真实验收暴露了这个选择的代价：`import lark_oapi`（1.7.2）在 Windows 主机上耗时
+15–20 秒、加载约一万个模块、多占约 150 MiB，原因是包初始化与 `Client` 会 eager 导入全部 API
+服务；上游 [oapi-sdk-python#175](https://github.com/larksuite/oapi-sdk-python/issues/175) 与
+[#121](https://github.com/larksuite/oapi-sdk-python/issues/121) 仍未关闭，当时最新稳定版 1.9.0 也
+没有改变。这次 import 落在事件循环上、又在 Provider 10 秒请求超时之内，重启后第一次企业登录必然
+`IDENTITY_PROVIDER_UNAVAILABLE`，导入期间整个 API 进程无响应。把 import 挪到线程只能消除阻塞，
+每个 API 进程仍要付这笔启动成本，并引入 SDK 的进程级 event loop。
+
+决定：
+
+1. `FeishuOpenApiDirectoryClient`（`api/identity/providers/feishu_openapi.py`）用 httpx 直接调这三个
+   接口，按 Feishu/Lark 选择 `open.feishu.cn` 或 `open.larksuite.com`。`FeishuDirectoryClient`
+   协议、Provider 行为、错误映射与脱敏约束不变（[CONTRACTS](CONTRACTS.md) I4 节）。
+2. API 进程（网页登录、MCP、onboarding、对账）不再 import `lark-oapi`；SDK 只留在 Channel worker，
+   它需要 SDK 的长连接与 IM/CardKit 能力（EIM-ADR-11/15 不变）。
+3. 与已有做法一致：网页登录 OAuth（`api/web_login/feishu_oauth.py`）与 Channel 凭据校验
+   （`api/channels/feishu/verify.py`）同样在 API 进程里用 httpx 调飞书开放平台。
+
+后果：响应解析由我们自己的严格校验承担（原来也是如此，I4.1 已为 Auth V3 绕过生成类型）；飞书接口
+变更不再随 SDK 升级获得，需要由接口契约测试与真实验收发现。不做启动预热：去掉 SDK 之后首次调用
+不再有导入成本，预热没有需要解决的问题。

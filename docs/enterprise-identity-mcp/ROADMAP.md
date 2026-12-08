@@ -336,6 +336,8 @@ F1/F3/F4/F7/F8 禁止携带身份功能。F2 只是 characterization/兼容矩�
   production adapter 也从 `response.data` 取 token；但 live Auth V3 成功响应把
   `tenant_access_token/expire` 放在顶层。I4.1 已在不重写 SDK transport/签名的前提下兼容并严格
   校验该 live shape。
+- 2026-12-08 起（EIM-ADR-30），三个调用改由 `FeishuOpenApiDirectoryClient` 直接用 httpx 发出，API
+  进程不再加载 `lark-oapi`；上面两条记录的是 I4.1 当时走 SDK 的实现。
 - 临时 credential composition 位于 `api.identity_adapters.channel_credentials`；它从精确
   Provider Account 出发，沿唯一 tenant/provider-safe link 读取 Channel 公开 `app_id/domain`，
   再用注入的 `SecretStore` 解密 `ChannelSecret`。缺失/多条/跨 scope/停用/污染明文/解密失败
