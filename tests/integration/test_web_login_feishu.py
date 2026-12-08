@@ -9,6 +9,7 @@ so identities never collide across tests sharing the session database.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
@@ -87,10 +88,13 @@ class Env:
     settings: FeishuLoginSettings
     store: FlowStore = field(default_factory=lambda: FlowStore(MemoryStore()))
     profile: dict[str, Any] = field(default_factory=dict)
+    token_bodies: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def client(self) -> FeishuOAuthClient:
         def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/open-apis/authen/v2/oauth/token":
+                self.token_bodies.append(json.loads(request.content))
             if request.url.path in {"/open-apis/authen/v2/oauth/token", "/oauth/v3/token"}:
                 return httpx.Response(200, json={"code": 0, "access_token": "u-" + self.profile["open_id"], "expires_in": 7200})
             assert request.headers["Authorization"] == "Bearer u-" + self.profile["open_id"]
@@ -99,13 +103,20 @@ class Env:
         return FeishuOAuthClient(transport=httpx.MockTransport(handler))
 
     async def sign_in(
-        self, open_id: str, *, tenant_key: str = "tk_it", intent: Literal["login", "link"] = "login", user_id: str | None = None, enterprise: EnterpriseLogin | None = None
+        self,
+        open_id: str,
+        *,
+        tenant_key: str = "tk_it",
+        intent: Literal["login", "link"] = "login",
+        user_id: str | None = None,
+        enterprise: EnterpriseLogin | None = None,
+        in_client: bool = False,
     ) -> WebLoginResult:
         self.profile = {"open_id": open_id, "union_id": "on_" + open_id, "tenant_key": tenant_key, "name": "Person " + open_id[-4:], "avatar_url": "https://cdn.test/" + open_id}
         async with self.sessions() as db:
-            blocked, data = await start_flow(db, self.store, intent=intent, user_id=user_id)
+            blocked, data = await start_flow(db, self.store, intent=intent, user_id=user_id, in_client=in_client)
             assert blocked is None
-        state = parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
+        state = data["state"] if in_client else parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
         async with self.sessions() as db:
             return await complete_flow(
                 db, self.store, self.client, intent=intent, state=state, flow_secret=data["flow_secret"], code="it-code", error=None, current_user_id=user_id, enterprise=enterprise
@@ -188,6 +199,20 @@ async def test_open_registration_builds_one_complete_account_and_signs_back_in(e
     assert again.outcome is Outcome.SIGNED_IN and again.user is not None and again.user.id == user_id
     assert again.payload()["profile"]["name"] == "Person open"
     assert len(_identities(env, "ou_open")) == 1
+
+
+async def test_an_in_client_sign_in_reaches_the_same_account_as_the_redirect_flow(env: Env) -> None:
+    # tt.requestAccess inside the Feishu client: no redirect, no PKCE, one account.
+    first = await env.sign_in("ou_in_client", in_client=True)
+    assert first.outcome is Outcome.ACCOUNT_NOT_FOUND and first.ticket
+    created = await env.register(first.ticket)
+    assert created.outcome is Outcome.SIGNED_IN and created.user is not None
+    redirect = await env.sign_in("ou_in_client")
+    again = await env.sign_in("ou_in_client", in_client=True)
+    assert {result.outcome for result in (redirect, again)} == {Outcome.SIGNED_IN}
+    assert {result.user.id for result in (created, redirect, again) if result.user} == {created.user.id}
+    assert [{"redirect_uri", "code_verifier"} & set(body) for body in env.token_bodies] == [set(), {"redirect_uri", "code_verifier"}, set()]
+    assert len(_identities(env, "ou_in_client")) == 1
 
 
 async def test_racing_first_sign_ins_end_in_one_account(env: Env) -> None:

@@ -62,6 +62,8 @@
 | `identity_conflict` | 该飞书账号在组织里绑着另一个平台账号，或与正在关联的账号不一致 |
 | `enterprise_unavailable` | 企业连接不健康、缺身份密钥环或开通策略，需要管理员处理 |
 
+在飞书客户端里打开时不经授权页，见下文「飞书客户端内」。
+
 `GET /api/v1/auth/login-options` 告诉登录页显示哪些方式（不含任何凭据）。不放在
 `/auth/login/` 下，因为 `/auth/login/{channel}` 会先匹配。
 
@@ -73,6 +75,29 @@
 `POST .../{id}/approve|reject`；`GET /api/v1/admin/auth/feishu/enterprise-connections`，
 `PUT .../enterprise-connections/{id}`（`{"web_login_enabled": bool}`，拒绝时 message 为 `other_app` 或
 `not_found`）。通用的 `/variables` 接口不能读写 `auth.feishu.*`。
+
+## 飞书客户端内
+
+在飞书客户端（内置浏览器）里打开网页时，用 JSAPI `tt.requestAccess` 取授权码，不跳授权页：首次由
+飞书弹窗确认，之后静默。
+
+1. 网页识别到飞书客户端（UA 含 `Feishu` 或 `Lark`，且 `domain` 为 `feishu`），以
+   `{"in_client": true}` 调 `start`（设置页关联时调 `/users/me/login-identities/feishu/start`）。
+   响应是 `state`、`app_id`、`flow_secret`、`expires_in`，没有授权地址，服务端也不生成 PKCE。
+   请求体可省略，省略或 `in_client` 为 false 时是整页授权；多余字段或非布尔值被拒绝。
+2. 网页到 `redirect_uri` 那一页，在 `window.h5sdk.ready` 之后调
+   `tt.requestAccess({appID, scopeList: [], state})`，拿到一次性 `code`（3 分钟有效）。
+3. 网页照常提交 `complete`。换 token 的方式由服务端记下的流程类型决定，浏览器不能选：端内流程的
+   请求体只有 `grant_type`、`client_id`、`client_secret`、`code`（同飞书端内接入指南），端点仍按
+   `token_endpoint_version`。之后的认人、注册、企业连接与结果和整页授权相同。
+
+- 飞书后台不用新增配置：调 `requestAccess` 的页面就是已登记的 `redirect_uri`。
+- 需要飞书客户端 6.9.0 及以上。`requestAccess` 不可用（版本过低 errno 103、JSSDK 加载失败或超时）
+  时网页自动改走整页授权；用户拒绝（errno 2700002）时显示兜底卡片，可改用整页授权或邮箱登录。
+- 不用 `tt.requestAuthCode`：官方已标为停止维护，只服务 6.9.0 之前的客户端，还要另接 v1 换
+  token 接口；这些客户端走整页授权。
+- Lark 国际版未实测，继续整页授权。
+- 退出登录后，本标签页不再自动发起端内登录，直到下次登录成功。
 
 ## 企业连接
 
@@ -96,17 +121,22 @@ I3 读绑定，I4 用该连接的凭据查通讯录，I6 在一个事务里绑�
 - state 与 `flow_secret` 是 256 位随机值，Redis 只存摘要；流程一次性、10 分钟。跨源开发环境
   （Web 5173、API 8123）不依赖 cookie。
 - 授权码、PKCE verifier、token 与 App Secret 不进日志、异常信息或任何响应。
+- 端内流程没有 PKCE（飞书不支持）：授权码由飞书客户端直接交给页面脚本，不经地址栏或 Referer；
+  浏览器绑定仍靠 `flow_secret`，流程类型只认服务端记录。
 - 本进程不导入 lark-oapi：SDK 会安装进程级事件循环，导入也很慢。
 
 ## 排障
 
-- 一直 `misconfigured`：日志 `web_login_event=provider_refused` 带飞书错误码。20002 是 Secret
+- 一直 `misconfigured`：日志 `web_login_event=provider_refused` 带流程类型 `kind`（`redirect` 或
+  `in_client`）和飞书错误码。20002 是 Secret
   不对，20071 是 `redirect_uri` 与飞书后台不一致，20049 是 PKCE 校验失败（`token_endpoint_version`
   被改成了 `v3`）。`web_login_event=tls_ca_invalid` 是 `extra_ca_bundle_file` 读不了或不是 PEM。
 - 一直 `unavailable`：`web_login_event=provider_unreachable` 是连不上飞书；没有这条则多半是 Redis。
   `error_type=ConnectError` 而浏览器能打开飞书授权页，先查 TLS：公司网络可能把 `accounts.feishu.cn`
   交给内网 TLS 检查设备，证书由企业 CA 签发（`openssl s_client -connect accounts.feishu.cn:443`
   看签发者），把该 CA 的 PEM 配进 `extra_ca_bundle_file`。不要关闭证书校验或改全局 `SSL_CERT_FILE`。
+- 飞书里打开仍跳授权页：每次发起都有 `web_login_event=flow_started intent=… kind=…`。`kind=in_client` 之后
+  紧跟一条 `kind=redirect`，说明端内取码失败（客户端过旧、JSSDK 加载失败或超时），网页改走了整页授权。
 - 后台显示 `app_secret_unreadable`：保存 Secret 时用的加密密钥已不在密钥环里，重新填写 Secret。
 - 离职：基础层没有通讯录权限，只能靠飞书拒绝已停用账号的授权，已签发的会话到期才失效。企业连接
   每次登录都查通讯录，离职即拒绝登录；已签发的会话同样到期才失效。

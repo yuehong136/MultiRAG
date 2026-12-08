@@ -724,6 +724,9 @@ EIM-ADR-24 为网页 OAuth/SSO 留了位置，[CONTRACTS §3.1](CONTRACTS.md#31-
    App Secret 用 Channel 密钥环 AES-256-GCM 加密，边界 `platform` / `login:feishu`，只写不读。
 7. **流程安全**：授权码 + PKCE S256，state 与浏览器持有的流程密钥都只以摘要存 Redis，一次性、
    10 分钟；Web 与 API 跨源时不依赖 cookie。授权码、verifier 与 token 不进日志或异常。
+   飞书客户端内用 `tt.requestAccess` 取码（2026-12-08 补充）：没有跳转，飞书也不支持 PKCE，
+   所以流程类型由 start 记在服务端，complete 据此换 token、不带 verifier；授权码不经地址栏，
+   浏览器绑定仍靠流程密钥。不用已停止维护的 `tt.requestAuthCode`，旧客户端走整页授权。
 
 局限：基础层没有通讯录权限，离职只能靠飞书拒绝停用账号的授权，已签发会话到期才失效；需要即时
 失效的组织应启用企业连接。商店应用的跨组织登录没有实测条件，不宣称已验证。当前行为与排障边界

@@ -12,7 +12,7 @@ from base64 import b64decode
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Response
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps import create_session_token
@@ -44,6 +44,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _Token = Annotated[str, StringConstraints(min_length=16, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
+class FeishuStartRequest(BaseModel):
+    """How the page will get its code; without a body, the authorize redirect."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # ``tt.requestAccess`` inside the Feishu client instead of the authorize page.
+    in_client: StrictBool = False
 
 
 class FeishuCompleteRequest(BaseModel):
@@ -119,12 +128,13 @@ async def login_options(db: AsyncSession = Depends(get_async_db)) -> Response:
 
 @router.post("/auth/feishu/start", summary="发起飞书登录")
 async def feishu_start(
+    request: FeishuStartRequest | None = None,
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
 ) -> Response:
-    """Return the consent URL and a flow secret the browser keeps."""
+    """Return the consent URL (or the in-client ``state``) and a flow secret the browser keeps."""
 
-    blocked, data = await start_flow(db, store, intent="login")
+    blocked, data = await start_flow(db, store, intent="login", in_client=request is not None and request.in_client)
     await db.rollback()
     if blocked is not None:
         return get_json_result(data={"outcome": blocked.value})
@@ -187,13 +197,14 @@ async def my_login_identities(
 
 @router.post("/users/me/login-identities/feishu/start", summary="发起关联飞书账号")
 async def my_feishu_link_start(
+    request: FeishuStartRequest | None = None,
     user: Principal = Depends(async_current_user),
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
 ) -> Response:
     if (refused := _require_web_session(user)) is not None:
         return refused
-    blocked, data = await start_flow(db, store, intent="link", user_id=user.id)
+    blocked, data = await start_flow(db, store, intent="link", user_id=user.id, in_client=request is not None and request.in_client)
     await db.rollback()
     if blocked is not None:
         return get_json_result(data={"outcome": blocked.value})

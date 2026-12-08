@@ -369,8 +369,15 @@ async def start_flow(
     *,
     intent: Literal["login", "link"],
     user_id: str | None = None,
+    in_client: bool = False,
 ) -> tuple[Outcome | None, dict[str, Any]]:
-    """Create a one-time flow and return the consent URL and flow secret."""
+    """Create a one-time flow and return what the page needs to get a code.
+
+    A redirect flow answers the consent URL. An in-client flow answers the
+    App ID and ``state`` for ``tt.requestAccess`` inside the Feishu client,
+    which needs no consent URL and supports no PKCE. Both answer the flow
+    secret the browser keeps.
+    """
 
     settings = await load_feishu_settings(db)
     blocked = _ready_outcome(settings)
@@ -378,19 +385,23 @@ async def start_flow(
         return blocked, {}
     state = new_secret()
     flow_secret = new_secret()
-    pkce = new_pkce_pair()
+    pkce = None if in_client else new_pkce_pair()
     flow = LoginFlow(
         intent=intent,
-        code_verifier=pkce.verifier,
+        code_verifier=None if pkce is None else pkce.verifier,
         flow_secret_digest=digest(flow_secret),
         app_id=settings.app_id,
         redirect_uri=settings.redirect_uri,
         user_id=user_id,
+        kind="redirect" if pkce is not None else "in_client",
     )
     try:
         await store.save_flow(state, flow)
     except FlowStoreUnavailable:
         return Outcome.UNAVAILABLE, {}
+    logger.info("web_login_event=flow_started provider=%s intent=%s kind=%s", settings.provider, intent, flow.kind)
+    if pkce is None:
+        return None, {"state": state, "app_id": settings.app_id, "flow_secret": flow_secret, "expires_in": FLOW_TTL_SECONDS}
     return None, {
         "authorize_url": authorize_url(settings, state=state, code_challenge=pkce.challenge),
         "flow_secret": flow_secret,
@@ -441,10 +452,11 @@ async def complete_flow(
         return WebLoginResult(Outcome.EXPIRED)
 
     try:
+        # The flow's own kind picks the exchange: an in-client code has no verifier.
         token = await client.exchange_code(settings, code=code, code_verifier=flow.code_verifier)
         profile = await client.fetch_profile(settings, token)
     except FeishuOAuthError as exc:
-        logger.info("web_login_event=provider_refused provider=%s stage=%s code=%s", settings.provider, exc.stage, exc.code)
+        logger.info("web_login_event=provider_refused provider=%s kind=%s stage=%s code=%s", settings.provider, flow.kind, exc.stage, exc.code)
         return WebLoginResult(_OAUTH_OUTCOMES[exc.failure])
     account = _pending_account(settings, profile)
     if intent == "link" and current_user_id is None:  # start_flow always records the linking user

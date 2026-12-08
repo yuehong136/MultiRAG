@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -41,7 +41,7 @@ from api.web_login.feishu_settings import (
     encrypt_app_secret,
     resolve_settings,
 )
-from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable, PendingAccount, digest
+from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable, LoginFlow, PendingAccount, digest
 from api.web_login.service import Outcome, WebLoginResult, complete_flow, register_with_ticket, start_flow
 from common.app_config import AppConfig
 
@@ -194,6 +194,18 @@ async def test_v2_exchange_posts_json_to_the_open_platform_host() -> None:
         "redirect_uri": REDIRECT,
         "code_verifier": "verifier-value",
     }
+
+
+@pytest.mark.parametrize("version", ["v2", "v3"])
+async def test_an_in_client_code_is_exchanged_without_redirect_or_verifier(version: Literal["v2", "v3"]) -> None:
+    # A tt.requestAccess code came with no redirect and no PKCE; Feishu's
+    # in-client guide sends only these four fields.
+    calls: list[httpx.Request] = []
+    client = FeishuOAuthClient(transport=_feishu(calls=calls))
+    assert await client.exchange_code(replace(SETTINGS, token_endpoint_version=version), code=CODE, code_verifier=None) == "u-unit-token"
+    (request,) = calls
+    sent = json.loads(request.content) if version == "v2" else {name: value for name, (value,) in parse_qs(request.content.decode()).items()}
+    assert sent == {"grant_type": "authorization_code", "client_id": APP_ID, "client_secret": APP_SECRET, "code": CODE}
 
 
 @pytest.mark.parametrize(
@@ -415,10 +427,10 @@ def flow_env(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, Recorder, Ca
     return memory, recorder, lambda settings: current.__setitem__("settings", settings)
 
 
-async def _start(memory: MemoryStore, *, intent: str = "login", user_id: str | None = None) -> tuple[str, str]:
-    blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent=intent, user_id=user_id)
+async def _start(memory: MemoryStore, *, intent: Literal["login", "link"] = "login", user_id: str | None = None, in_client: bool = False) -> tuple[str, str]:
+    blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent=intent, user_id=user_id, in_client=in_client)
     assert blocked is None
-    state = parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
+    state = data["state"] if in_client else parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
     return state, data["flow_secret"]
 
 
@@ -434,6 +446,53 @@ async def test_start_keeps_only_digests_of_browser_secrets(flow_env: Any) -> Non
     assert key == f"web_login:feishu:flow:{digest(state)}"
     stored = memory.values[key]
     assert state not in stored and secret not in stored and digest(secret) in stored
+
+
+async def test_an_in_client_start_hands_out_state_and_app_id_without_pkce(flow_env: Any, caplog: pytest.LogCaptureFixture) -> None:
+    memory, _, _ = flow_env
+    with caplog.at_level(logging.INFO, logger=service.logger.name):
+        blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent="login", in_client=True)
+    # Operators see which kind started; the log carries no state or secret.
+    assert "web_login_event=flow_started provider=feishu intent=login kind=in_client" in caplog.text
+    assert data["state"] not in caplog.text and data["flow_secret"] not in caplog.text
+    assert blocked is None
+    assert set(data) == {"state", "app_id", "flow_secret", "expires_in"} and data["app_id"] == APP_ID
+    (stored,) = memory.values.values()
+    assert data["state"] not in stored and data["flow_secret"] not in stored
+    record = json.loads(stored)
+    assert (record["kind"], record["code_verifier"]) == ("in_client", None)
+
+
+@pytest.mark.parametrize("in_client", [False, True])
+async def test_the_stored_flow_kind_picks_the_exchange(flow_env: Any, in_client: bool) -> None:
+    # complete takes no kind from the browser: the record start wrote decides.
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory, in_client=in_client)
+    calls: list[httpx.Request] = []
+    assert (await _complete(memory, state, secret, transport=_feishu(calls=calls))).outcome is Outcome.ACCOUNT_NOT_FOUND
+    sent = json.loads(calls[0].content)
+    assert {"redirect_uri", "code_verifier"} & set(sent) == (set() if in_client else {"redirect_uri", "code_verifier"})
+    assert [account.subject for _, account, _ in recorder.accounts] == ["ou_unit"]
+
+
+def test_a_flow_keeps_a_verifier_exactly_when_it_redirects() -> None:
+    fields: dict[str, Any] = {"intent": "login", "flow_secret_digest": "d", "app_id": APP_ID, "redirect_uri": REDIRECT}
+    with pytest.raises(ValueError):
+        LoginFlow(code_verifier=None, **fields)
+    with pytest.raises(ValueError):
+        LoginFlow(code_verifier="verifier-value", kind="in_client", **fields)
+
+
+async def test_flow_records_without_a_kind_read_as_redirect_flows() -> None:
+    # Records written before in-client sign-in existed live out their TTL.
+    memory = MemoryStore()
+    store = FlowStore(memory)
+    written = {"intent": "login", "code_verifier": "verifier-value", "flow_secret_digest": "d", "app_id": APP_ID, "redirect_uri": REDIRECT, "user_id": None}
+    memory.values[f"web_login:feishu:flow:{digest('old-state')}"] = json.dumps(written)
+    flow = await store.take_flow("old-state")
+    assert flow is not None and (flow.kind, flow.code_verifier) == ("redirect", "verifier-value")
+    memory.values[f"web_login:feishu:flow:{digest('mixed-state')}"] = json.dumps(written | {"kind": "in_client"})
+    assert await store.take_flow("mixed-state") is None
 
 
 async def test_a_flow_completes_once_with_an_app_scoped_account(flow_env: Any) -> None:

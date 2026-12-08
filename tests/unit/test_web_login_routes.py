@@ -131,6 +131,39 @@ def test_complete_validates_before_the_service(client: Any, monkeypatch: pytest.
     assert response.status_code == 422 or response.json()["retcode"] != 0
 
 
+START_PATHS = [("/api/v1/auth/feishu/start", "login"), ("/api/v1/users/me/login-identities/feishu/start", "link")]
+
+
+@pytest.mark.parametrize(("path", "intent"), START_PATHS)
+@pytest.mark.parametrize(("body", "in_client"), [(None, False), ({}, False), ({"in_client": False}, False), ({"in_client": True}, True)])
+def test_start_asks_for_an_in_client_flow_only_when_told(client: Any, monkeypatch: pytest.MonkeyPatch, path: str, intent: str, body: dict[str, Any] | None, in_client: bool) -> None:
+    web_login_api = _routes()
+
+    seen: dict[str, Any] = {}
+
+    async def start(db: Any, store: Any, **kwargs: Any) -> tuple[None, dict[str, Any]]:
+        seen.update(kwargs)
+        return None, {"state": STATE, "app_id": "cli_route_fixture", "flow_secret": SECRET, "expires_in": 600}
+
+    monkeypatch.setattr(web_login_api, "start_flow", start)
+    response = client.post(path, json=body)
+    assert response.json()["retcode"] == 0
+    assert (seen["intent"], seen["in_client"]) == (intent, in_client)
+
+
+@pytest.mark.parametrize(("path", "intent"), START_PATHS)
+@pytest.mark.parametrize("body", [{"in_client": "yes"}, {"in_client": 1}, {"in_client": True, "app_id": "cli_other"}])
+def test_start_validates_its_options_before_the_service(client: Any, monkeypatch: pytest.MonkeyPatch, path: str, intent: str, body: dict[str, Any]) -> None:
+    web_login_api = _routes()
+
+    async def start(*args: Any, **kwargs: Any) -> tuple[None, dict[str, Any]]:
+        raise AssertionError("service must not be reached")
+
+    monkeypatch.setattr(web_login_api, "start_flow", start)
+    response = client.post(path, json=body)
+    assert response.status_code == 422 or response.json()["retcode"] != 0
+
+
 def test_sdk_tokens_cannot_manage_sign_in_methods(client: Any) -> None:
     from api.utils import api_utils
 

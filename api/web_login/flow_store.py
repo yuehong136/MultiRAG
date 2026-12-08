@@ -4,9 +4,10 @@ Two records live here, both keyed by the SHA-256 of a random value the
 browser holds, so a Redis dump alone cannot complete or hijack anything:
 
 * a **flow** created by ``start`` and consumed exactly once by ``complete``.
-  It keeps the PKCE verifier and the digest of a flow secret that only the
-  starting browser has (sessionStorage), which is the login-CSRF defence when
-  the web and API origins differ and no cookie can carry the binding;
+  It keeps the PKCE verifier (redirect flows only) and the digest of a flow
+  secret that only the starting browser has (sessionStorage), which is the
+  login-CSRF defence when the web and API origins differ and no cookie can
+  carry the binding;
 * a **ticket** handed back when a Feishu account has no platform binding. It
   lets the same browser either register or prove ownership of an existing
   account by password. A wrong password keeps it alive for a few attempts.
@@ -56,14 +57,26 @@ def secret_matches(value: str, expected_digest: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class LoginFlow:
-    """What ``start`` remembers for ``complete``."""
+    """What ``start`` remembers for ``complete``.
+
+    A ``redirect`` flow sends the browser to Feishu's authorize page with
+    PKCE. An ``in_client`` flow gets its code from ``tt.requestAccess`` inside
+    the Feishu client, which has no redirect and no PKCE, so it keeps no
+    verifier. The kind is decided at ``start``; ``complete`` never takes it
+    from the browser.
+    """
 
     intent: Literal["login", "link"]
-    code_verifier: str = field(repr=False)
+    code_verifier: str | None = field(repr=False)
     flow_secret_digest: str
     app_id: str
     redirect_uri: str
     user_id: str | None = None
+    kind: Literal["redirect", "in_client"] = "redirect"
+
+    def __post_init__(self) -> None:
+        if (self.kind == "in_client") != (self.code_verifier is None):
+            raise ValueError("a redirect flow needs a PKCE verifier and an in-client flow has none")
 
 
 @dataclass(frozen=True, slots=True)

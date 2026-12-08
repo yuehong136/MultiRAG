@@ -203,17 +203,22 @@ class FeishuOAuthClient:
             raise FeishuOAuthError(FeishuOAuthFailure.MISCONFIGURED, stage=stage)
         return payload
 
-    async def exchange_code(self, settings: FeishuLoginSettings, *, code: str, code_verifier: str) -> str:
-        """Return a user access token for ``code``; the token is not kept."""
+    async def exchange_code(self, settings: FeishuLoginSettings, *, code: str, code_verifier: str | None) -> str:
+        """Return a user access token for ``code``; the token is not kept.
+
+        ``code_verifier`` is ``None`` for a code from ``tt.requestAccess``
+        inside the Feishu client: that code came without a redirect or PKCE,
+        so the body carries neither (as in Feishu's in-client guide).
+        """
 
         body = {
             "grant_type": "authorization_code",
             "client_id": settings.app_id,
             "client_secret": settings.app_secret,
             "code": code,
-            "redirect_uri": settings.redirect_uri,
-            "code_verifier": code_verifier,
         }
+        if code_verifier is not None:
+            body |= {"redirect_uri": settings.redirect_uri, "code_verifier": code_verifier}
         if settings.token_endpoint_version == "v2":
             # v2 accepts JSON only.
             response = await self._send(settings, "token", "POST", f"{_OPEN_HOSTS[settings.domain]}{_TOKEN_V2_PATH}", json=body)
