@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException
-from api.db.db_models import get_db
+from api.db.db_models import User, get_db
 from api.utils.api_utils import generate_confirmation_token
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
@@ -743,12 +743,12 @@ class FeishuLoginSettingsUpdate(BaseModel):
 
 
 @admin_router.get("/auth/feishu", response_model=APIResponse[dict], summary="获取飞书登录配置", description="返回生效配置；App Secret 只报告是否已设置")
-def get_feishu_login_settings(user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+def get_feishu_login_settings(user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
     return success_response(load_feishu_settings_sync(db).admin_view())
 
 
 @admin_router.put("/auth/feishu", response_model=APIResponse[dict], summary="修改飞书登录配置", description="部署配置管理的字段不可修改")
-def update_feishu_login_settings(data: FeishuLoginSettingsUpdate, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+def update_feishu_login_settings(data: FeishuLoginSettingsUpdate, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
     changes = data.model_dump(exclude_unset=True, exclude={"clear_app_secret"})
     try:
         updated = save_admin_settings(db, changes, clear_app_secret=data.clear_app_secret)
@@ -774,7 +774,7 @@ class EnterpriseConnectionUpdate(BaseModel):
     summary="可用于网页登录的企业连接",
     description="列出飞书企业连接及能否接管网页登录；不返回 tenant_key 或 App ID",
 )
-def get_enterprise_connections(user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list]:
+def get_enterprise_connections(user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list]:
     return success_response(list_enterprise_connections(db, load_feishu_settings_sync(db)))
 
 
@@ -787,7 +787,7 @@ def get_enterprise_connections(user=Depends(admin_manager), db: Session = Depend
 def update_enterprise_connection(
     account_id: Annotated[str, PathParam(min_length=1, max_length=32)],
     data: EnterpriseConnectionUpdate,
-    user=Depends(admin_manager),
+    user: User = Depends(admin_manager),
     db: Session = Depends(get_db),
 ) -> APIResponse[dict]:
     try:
@@ -806,7 +806,7 @@ def list_registration_requests(
     state: Literal["pending", "approved", "rejected"] | None = "pending",
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    user=Depends(admin_manager),
+    user: User = Depends(admin_manager),
     db: Session = Depends(get_db),
 ) -> APIResponse[dict]:
     return success_response(list_requests(db, state=state, page=page, page_size=page_size))
@@ -831,10 +831,10 @@ def _review(db: Session, action: str, request_id: str, admin_id: str) -> APIResp
 
 
 @admin_router.post("/auth/registration-requests/{request_id}/approve", response_model=APIResponse[dict], summary="批准注册申请", description="在一个事务里创建账号、个人空间和飞书登录身份")
-def approve_registration_request(request_id: str, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+def approve_registration_request(request_id: str, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
     return _review(db, "approve", request_id, user.id)
 
 
 @admin_router.post("/auth/registration-requests/{request_id}/reject", response_model=APIResponse[dict], summary="拒绝注册申请", description="拒绝后此人仍可关联已有账号")
-def reject_registration_request(request_id: str, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+def reject_registration_request(request_id: str, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
     return _review(db, "reject", request_id, user.id)
