@@ -27,6 +27,7 @@
 | `allowed_tenant_keys` | 不限 | 允许的飞书组织 tenant_key |
 | `token_endpoint_version` | `v2` | 仅部署配置。飞书授权页写明 PKCE 暂时只能配 v2，v3 会回 20049；飞书支持后再切 `v3` |
 | `extra_ca_bundle_file` | 空 | 仅部署配置。PEM 证书的绝对路径，追加到默认根证书之后，只用于飞书登录的请求；用于企业 TLS 检查代理或私有 CA。换文件需重启 |
+| `start_limit_per_minute` | `120` | 仅部署配置。每个客户端地址（IPv6 按 /64）每分钟最多发起几次飞书登录，设置页关联按用户计；超出答 `unavailable`、不存流程。`0` 不限 |
 
 不需要申请额外权限（scope）：登录只读取用户基本信息。
 
@@ -85,7 +86,8 @@
    `{"in_client": true}` 调 `start`（设置页关联时调 `/users/me/login-identities/feishu/start`）。
    响应是 `state`、`app_id`、`flow_secret`、`expires_in`，没有授权地址，服务端也不生成 PKCE。
    请求体可省略，省略或 `in_client` 为 false 时是整页授权；多余字段或非布尔值被拒绝。
-2. 网页到 `redirect_uri` 那一页，在 `window.h5sdk.ready` 之后调
+2. 网页整页加载 `redirect_uri` 那一页（不用应用内路由跳转：飞书按页面加载的地址判断能否调用），
+   在 `window.h5sdk.ready` 之后调
    `tt.requestAccess({appID, scopeList: [], state})`，拿到一次性 `code`（3 分钟有效）。
 3. 网页照常提交 `complete`。换 token 的方式由服务端记下的流程类型决定，浏览器不能选：端内流程的
    请求体只有 `grant_type`、`client_id`、`client_secret`、`code`（同飞书端内接入指南），端点仍按
@@ -118,8 +120,14 @@ I3 读绑定，I4 用该连接的凭据查通讯录，I6 在一个事务里绑�
 ## 安全边界
 
 - 认人只用 `(provider, App ID, open_id)`，从不读取或比对邮箱。
+- `allowed_tenant_keys` 在换到 profile 时检查，用票据注册或关联已有账号时按当时的设置再查一次：
+  票据有效期内名单可能已收紧，票据也可能来自之后关掉了网页登录的企业连接。
 - state 与 `flow_secret` 是 256 位随机值，Redis 只存摘要；流程一次性、10 分钟。跨源开发环境
   （Web 5173、API 8123）不依赖 cookie。
+- 发起无需登录且每次都存一条流程，所以按 `start_limit_per_minute` 限流：登录按客户端地址计（IPv6
+  按 /64），设置页关联按用户计，计数键只存摘要。地址取 uvicorn 解析出的客户端：反向代理在同一主机
+  （本仓库 Docker 镜像里的 nginx）时 uvicorn 默认信任它的 `X-Forwarded-For`；代理在别的主机时要设
+  `FORWARDED_ALLOW_IPS` 为代理地址，否则所有人共用代理这一个地址的额度。
 - Redis 里的流程与票据记录按固定结构严格解码：类型不符、多出或缺少字段、内容损坏都当作没有记录
   （流程答 `expired`，票据失效），不会报 500。滚动发布中，新版本写入了本版本不认识的字段时也是如此。
 - 授权码、PKCE verifier、token 与 App Secret 不进日志、异常信息或任何响应。
@@ -133,6 +141,8 @@ I3 读绑定，I4 用该连接的凭据查通讯录，I6 在一个事务里绑�
   `in_client`）和飞书错误码。20002 是 Secret
   不对，20071 是 `redirect_uri` 与飞书后台不一致，20049 是 PKCE 校验失败（`token_endpoint_version`
   被改成了 `v3`）。`web_login_event=tls_ca_invalid` 是 `extra_ca_bundle_file` 读不了或不是 PEM。
+- 发起就答 `unavailable`：有 `web_login_event=start_limited` 是超过了 `start_limit_per_minute`，一分钟后
+  恢复；所有人同时被限多半是代理地址没被信任（见安全边界）。
 - 一直 `unavailable`：`web_login_event=provider_unreachable` 是连不上飞书；没有这条则多半是 Redis。
   `error_type=ConnectError` 而浏览器能打开飞书授权页，先查 TLS：公司网络可能把 `accounts.feishu.cn`
   交给内网 TLS 检查设备，证书由企业 CA 签发（`openssl s_client -connect accounts.feishu.cn:443`

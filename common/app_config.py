@@ -232,6 +232,9 @@ class FeishuLoginConfig(_Section):
     # 企业 TLS 检查代理或私有 CA：PEM 证书（绝对路径），只追加给飞书登录的请求，
     # 不改全局信任；仅部署配置可设。
     extra_ca_bundle_file: str = ""
+    # 每个客户端地址（IPv6 按 /64）、每个登录用户每分钟最多发起几次飞书登录；0 不限。
+    # 发起无需登录，每次都在 Redis 留一条 10 分钟的流程记录。仅部署配置可设。
+    start_limit_per_minute: int = Field(default=120, ge=0)
 
     @field_validator("app_id")
     @classmethod

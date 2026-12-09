@@ -29,6 +29,7 @@ from cryptography.x509.oid import NameOID
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db import UserAccountKind
 from api.db.db_models import User
 from api.web_login import feishu_oauth, feishu_settings, service
 from api.web_login.enterprise import EnterpriseSignIn, EnterpriseStatus, FeishuSignInProof
@@ -42,13 +43,15 @@ from api.web_login.feishu_settings import (
     resolve_settings,
 )
 from api.web_login.flow_store import TICKET_MAX_PASSWORD_ATTEMPTS, FlowStore, FlowStoreUnavailable, LoginFlow, PendingAccount, digest
-from api.web_login.service import Outcome, WebLoginResult, complete_flow, register_with_ticket, start_flow
+from api.web_login.service import Outcome, WebLoginResult, client_address_key, complete_flow, link_with_password, register_with_ticket, start_flow
 from common.app_config import AppConfig
+from common.constants import StatusEnum
 
 APP_ID = "cli_unit_fixture"
 APP_SECRET = "unit-fixture-app-secret"
 REDIRECT = "https://cairvo.test/auth/feishu/callback"
 SETTINGS = FeishuLoginSettings(enabled=True, app_id=APP_ID, app_secret=APP_SECRET, redirect_uri=REDIRECT)
+CLIENT = "address:192.0.2.10"
 CODE = "unit-fixture-authorization-code"
 
 
@@ -71,10 +74,15 @@ def _config(monkeypatch: pytest.MonkeyPatch, *, feishu: dict[str, Any] | None = 
 
 
 class MemoryStore:
-    """In-memory ``OneTimeStore`` with Redis' NX and GETDEL semantics."""
+    """In-memory ``OneTimeStore`` with Redis' NX and GETDEL semantics.
+
+    Counters (``bump``) live apart from records, so tests can look at the
+    records alone; in Redis both are just keys.
+    """
 
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.counters: dict[str, int] = {}
         self.down = False
 
     def _check(self) -> None:
@@ -100,12 +108,12 @@ class MemoryStore:
         self._check()
         for key in keys:
             self.values.pop(key, None)
+            self.counters.pop(key, None)
 
     async def bump(self, key: str, ttl: int) -> int:
         self._check()
-        count = int(self.values.get(key, "0")) + 1
-        self.values[key] = str(count)
-        return count
+        self.counters[key] = self.counters.get(key, 0) + 1
+        return self.counters[key]
 
 
 def _feishu(
@@ -428,7 +436,7 @@ def flow_env(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, Recorder, Ca
 
 
 async def _start(memory: MemoryStore, *, intent: Literal["login", "link"] = "login", user_id: str | None = None, in_client: bool = False) -> tuple[str, str]:
-    blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent=intent, user_id=user_id, in_client=in_client)
+    blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent=intent, client=CLIENT, user_id=user_id, in_client=in_client)
     assert blocked is None
     state = data["state"] if in_client else parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
     return state, data["flow_secret"]
@@ -451,7 +459,7 @@ async def test_start_keeps_only_digests_of_browser_secrets(flow_env: Any) -> Non
 async def test_an_in_client_start_hands_out_state_and_app_id_without_pkce(flow_env: Any, caplog: pytest.LogCaptureFixture) -> None:
     memory, _, _ = flow_env
     with caplog.at_level(logging.INFO, logger=service.logger.name):
-        blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent="login", in_client=True)
+        blocked, data = await start_flow(AsyncSession(), FlowStore(memory), intent="login", client=CLIENT, in_client=True)
     # Operators see which kind started; the log carries no state or secret.
     assert "web_login_event=flow_started provider=feishu intent=login kind=in_client" in caplog.text
     assert data["state"] not in caplog.text and data["flow_secret"] not in caplog.text
@@ -612,15 +620,95 @@ async def test_tenant_allowlist_is_checked_before_any_account_lookup(flow_env: A
     assert recorder.accounts == []
 
 
+class _PasswordSession(AsyncSession):
+    """Answers the password lookup with a fixed user; nothing reaches a database."""
+
+    def __init__(self, user: User | None) -> None:
+        super().__init__()
+        self._user = user
+
+    async def run_sync(self, fn: Any, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        return self._user
+
+    async def rollback(self) -> None:
+        return None
+
+
+_TICKET_ACCOUNT = PendingAccount(provider="feishu", issuer=APP_ID, subject="ou_unit", union_id=None, tenant_key="tk_unit", display_name="Unit Person", avatar_url=None)
+
+
+async def test_registering_rechecks_the_allowed_organisations(flow_env: Any) -> None:
+    # The ticket was issued while the organisation was allowed; the admin has
+    # since narrowed the list. Open registration must not create the account.
+    memory, recorder, set_settings = flow_env
+    set_settings(replace(SETTINGS, registration=RegistrationMode.OPEN, allowed_tenant_keys=("tk_other",)))
+    store = FlowStore(memory)
+    ticket = await store.issue_ticket(_TICKET_ACCOUNT)
+    result = await register_with_ticket(AsyncSession(), store, ticket)
+    assert result.outcome is Outcome.TENANT_NOT_ALLOWED and result.user is None
+    assert await store.peek_ticket(ticket) is None and recorder.accounts == []
+
+
+async def test_linking_with_a_password_rechecks_the_allowed_organisations(flow_env: Any) -> None:
+    memory, recorder, set_settings = flow_env
+    set_settings(replace(SETTINGS, allowed_tenant_keys=("tk_other",)))
+    store = FlowStore(memory)
+    ticket = await store.issue_ticket(_TICKET_ACCOUNT)
+    owner = User(id="u" * 32, email="owner@example.com", status=StatusEnum.VALID.value, is_active=True, account_kind=UserAccountKind.LOCAL.value)
+    result = await link_with_password(_PasswordSession(owner), store, ticket, email="owner@example.com", password="password-value")
+    assert result.outcome is Outcome.TENANT_NOT_ALLOWED and result.user is None
+    assert recorder.accounts == []
+
+
+@pytest.mark.parametrize(
+    ("host", "key"),
+    [
+        ("192.0.2.10", "address:192.0.2.10"),
+        ("2001:db8:1:2:3:4:5:6", "address:2001:db8:1:2::/64"),
+        ("2001:db8:1:2:ffff::1", "address:2001:db8:1:2::/64"),
+        ("::ffff:192.0.2.10", "address:192.0.2.10"),
+        ("testclient", "address:unknown"),
+        (None, "address:unknown"),
+    ],
+)
+def test_client_addresses_count_per_ipv4_host_or_ipv6_64(host: str | None, key: str) -> None:
+    assert client_address_key(host) == key
+
+
+async def test_starts_past_the_per_minute_limit_store_no_flow(flow_env: Any, caplog: pytest.LogCaptureFixture) -> None:
+    memory, _, set_settings = flow_env
+    set_settings(replace(SETTINGS, start_limit_per_minute=2))
+    store = FlowStore(memory)
+    for _ in range(2):
+        assert (await start_flow(AsyncSession(), store, intent="login", client=CLIENT))[0] is None
+    with caplog.at_level(logging.WARNING, logger=service.logger.name):
+        assert (await start_flow(AsyncSession(), store, intent="login", client=CLIENT)) == (Outcome.UNAVAILABLE, {})
+    assert "web_login_event=start_limited provider=feishu intent=login" in caplog.text
+    assert len(memory.values) == 2
+    # The counter is keyed by a digest, never the address itself.
+    assert memory.counters and all(CLIENT not in key for key in memory.counters)
+    # Another address, or a signed-in user linking, counts on its own.
+    assert (await start_flow(AsyncSession(), store, intent="login", client="address:192.0.2.11"))[0] is None
+    assert (await start_flow(AsyncSession(), store, intent="link", client="user:" + "u" * 32, user_id="u" * 32))[0] is None
+
+
+async def test_a_zero_start_limit_counts_nothing(flow_env: Any) -> None:
+    memory, _, set_settings = flow_env
+    set_settings(replace(SETTINGS, start_limit_per_minute=0))
+    for _ in range(3):
+        assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login", client=CLIENT))[0] is None
+    assert memory.counters == {} and len(memory.values) == 3
+
+
 async def test_disabled_misconfigured_and_store_outage_are_explicit(flow_env: Any) -> None:
     memory, _, set_settings = flow_env
     set_settings(replace(SETTINGS, enabled=False))
-    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.DISABLED
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login", client=CLIENT))[0] is Outcome.DISABLED
     set_settings(replace(SETTINGS, app_secret=""))
-    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.MISCONFIGURED
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login", client=CLIENT))[0] is Outcome.MISCONFIGURED
     set_settings(SETTINGS)
     memory.down = True
-    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login"))[0] is Outcome.UNAVAILABLE
+    assert (await start_flow(AsyncSession(), FlowStore(memory), intent="login", client=CLIENT))[0] is Outcome.UNAVAILABLE
     assert (await _complete(memory, "s" * 43, "f" * 43)).outcome is Outcome.UNAVAILABLE
 
 

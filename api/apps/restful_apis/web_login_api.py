@@ -11,7 +11,7 @@ import logging
 from base64 import b64decode
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Response
+from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from api.web_login.flow_store import FlowStore
 from api.web_login.service import (
     UnlinkRefused,
     WebLoginResult,
+    client_address_key,
     complete_flow,
     link_with_password,
     list_identities,
@@ -128,13 +129,17 @@ async def login_options(db: AsyncSession = Depends(get_async_db)) -> Response:
 
 @router.post("/auth/feishu/start", summary="发起飞书登录")
 async def feishu_start(
+    http: Request,
     request: FeishuStartRequest | None = None,
     db: AsyncSession = Depends(get_async_db),
     store: FlowStore = Depends(_store),
 ) -> Response:
     """Return the consent URL (or the in-client ``state``) and a flow secret the browser keeps."""
 
-    blocked, data = await start_flow(db, store, intent="login", in_client=request is not None and request.in_client)
+    # Behind a reverse proxy this is the forwarded client only when uvicorn
+    # trusts the proxy (FORWARDED_ALLOW_IPS); see api/web_login/README.md.
+    client = client_address_key(http.client.host if http.client is not None else None)
+    blocked, data = await start_flow(db, store, intent="login", client=client, in_client=request is not None and request.in_client)
     await db.rollback()
     if blocked is not None:
         return get_json_result(data={"outcome": blocked.value})
@@ -204,7 +209,7 @@ async def my_feishu_link_start(
 ) -> Response:
     if (refused := _require_web_session(user)) is not None:
         return refused
-    blocked, data = await start_flow(db, store, intent="link", user_id=user.id, in_client=request is not None and request.in_client)
+    blocked, data = await start_flow(db, store, intent="link", client=f"user:{user.id}", user_id=user.id, in_client=request is not None and request.in_client)
     await db.rollback()
     if blocked is not None:
         return get_json_result(data={"outcome": blocked.value})

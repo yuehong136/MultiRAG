@@ -149,6 +149,12 @@ def test_start_asks_for_an_in_client_flow_only_when_told(client: Any, monkeypatc
     response = client.post(path, json=body)
     assert response.json()["retcode"] == 0
     assert (seen["intent"], seen["in_client"]) == (intent, in_client)
+    # Sign-in starts count per client address (the test client has none);
+    # link starts count per signed-in user.
+    if intent == "login":
+        assert seen["client"] == "address:unknown"
+    else:
+        assert seen["client"].startswith("user:") and len(seen["client"]) > len("user:")
 
 
 @pytest.mark.parametrize(("path", "intent"), START_PATHS)

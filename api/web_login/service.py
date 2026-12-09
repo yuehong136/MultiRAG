@@ -10,6 +10,7 @@ tenant and its login identity land in one transaction.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -363,11 +364,36 @@ def _ready_outcome(settings: FeishuLoginSettings) -> Outcome | None:
     return None
 
 
+def _tenant_allowed(settings: FeishuLoginSettings, account: PendingAccount) -> bool:
+    """The basic tier's allowed organisations; an empty list allows all."""
+
+    return not settings.allowed_tenant_keys or account.tenant_key in settings.allowed_tenant_keys
+
+
+def client_address_key(host: str | None) -> str:
+    """The start-limit bucket of a client address: IPv4 as is, IPv6 by its /64.
+
+    One IPv6 host usually holds a whole /64, so counting single addresses
+    would not limit it. Anything that is not an address shares one bucket.
+    """
+
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return "address:unknown"
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return f"address:{address.ipv4_mapped}"
+        return f"address:{ipaddress.IPv6Network((address, 64), strict=False)}"
+    return f"address:{address}"
+
+
 async def start_flow(
     db: AsyncSession,
     store: FlowStore,
     *,
     intent: Literal["login", "link"],
+    client: str,
     user_id: str | None = None,
     in_client: bool = False,
 ) -> tuple[Outcome | None, dict[str, Any]]:
@@ -377,12 +403,24 @@ async def start_flow(
     App ID and ``state`` for ``tt.requestAccess`` inside the Feishu client,
     which needs no consent URL and supports no PKCE. Both answer the flow
     secret the browser keeps.
+
+    ``client`` names who is starting (``client_address_key`` for a sign-in,
+    the user for a link); past ``start_limit_per_minute`` starts in a minute
+    it gets ``unavailable`` and no flow is stored.
     """
 
     settings = await load_feishu_settings(db)
     blocked = _ready_outcome(settings)
     if blocked is not None:
         return blocked, {}
+    if settings.start_limit_per_minute:
+        try:
+            started = await store.count_start(client)
+        except FlowStoreUnavailable:
+            return Outcome.UNAVAILABLE, {}
+        if started > settings.start_limit_per_minute:
+            logger.warning("web_login_event=start_limited provider=%s intent=%s", settings.provider, intent)
+            return Outcome.UNAVAILABLE, {}
     state = new_secret()
     flow_secret = new_secret()
     pkce = None if in_client else new_pkce_pair()
@@ -464,7 +502,7 @@ async def complete_flow(
     routed = await _route_enterprise(db, enterprise, account, authenticated_user_id=current_user_id if intent == "link" else None)
     if routed is not None:
         return await _enterprise_answer(db, store, account, routed, mode=intent)
-    if settings.allowed_tenant_keys and profile.tenant_key not in settings.allowed_tenant_keys:
+    if not _tenant_allowed(settings, account):
         return WebLoginResult(Outcome.TENANT_NOT_ALLOWED, account=account)
 
     if intent == "link" and current_user_id is not None:
@@ -519,6 +557,11 @@ async def register_with_ticket(db: AsyncSession, store: FlowStore, ticket: str, 
             if routed.status is not EnterpriseStatus.LINK_REQUIRED and await _ticket_account(store, settings, ticket, consume=True) is None:
                 return WebLoginResult(Outcome.EXPIRED)
             return await _enterprise_answer(db, store, account, routed, mode="login", ticket=ticket)
+        # Checked again: the list may have changed since the ticket was issued,
+        # or the ticket came from a connection that has since stopped routing.
+        if not _tenant_allowed(settings, account):
+            await _ticket_account(store, settings, ticket, consume=True)
+            return WebLoginResult(Outcome.TENANT_NOT_ALLOWED, account=account)
         if settings.registration is RegistrationMode.CLOSED:
             # Keep the ticket: linking an existing account is still possible.
             return WebLoginResult(Outcome.REGISTRATION_CLOSED, ticket=ticket, registration=settings.registration, account=account)
@@ -618,6 +661,9 @@ async def link_with_password(
     routed = await _route_enterprise(db, enterprise, account, authenticated_user_id=user_id)
     if routed is not None:
         return await _enterprise_answer(db, store, account, routed, mode="password_link")
+    if not _tenant_allowed(settings, account):
+        # As in register_with_ticket: the ticket may predate the current list.
+        return WebLoginResult(Outcome.TENANT_NOT_ALLOWED, account=account)
     result = await link_to_user(db, account, user_id)
     if result.outcome is not Outcome.LINKED:
         return result

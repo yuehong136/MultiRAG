@@ -81,6 +81,7 @@ class FeishuLoginSettings:
     allowed_tenant_keys: tuple[str, ...] = ()
     token_endpoint_version: Literal["v2", "v3"] = "v2"
     extra_ca_bundle_file: str = ""
+    start_limit_per_minute: int = 120
     locked: frozenset[str] = frozenset()
     secret_unreadable: bool = False
 
@@ -254,6 +255,7 @@ def resolve_settings(rows: Mapping[str, str]) -> FeishuLoginSettings:
         allowed_tenant_keys=tuple(checked.allowed_tenant_keys or ()),
         token_endpoint_version=deployment.token_endpoint_version,
         extra_ca_bundle_file=deployment.extra_ca_bundle_file,
+        start_limit_per_minute=deployment.start_limit_per_minute,
         locked=locked,
         secret_unreadable=secret_unreadable,
     )

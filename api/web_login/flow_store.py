@@ -12,6 +12,10 @@ browser holds, so a Redis dump alone cannot complete or hijack anything:
   lets the same browser either register or prove ownership of an existing
   account by password. A wrong password keeps it alive for a few attempts.
 
+A one-minute counter per client (address, or signed-in user) caps how many
+flows it can start, since starting needs no sign-in and each start stores a
+flow for ten minutes.
+
 Records are decoded strictly and whole. A field of the wrong type, an
 unknown field (say, written by a newer release mid-deploy) or a broken
 document reads as no record, so ``complete`` answers ``expired`` instead of
@@ -37,6 +41,8 @@ TICKET_MAX_PASSWORD_ATTEMPTS: Final = 5
 _FLOW_KEY: Final = "web_login:feishu:flow:{}"
 _TICKET_KEY: Final = "web_login:feishu:ticket:{}"
 _TICKET_ATTEMPTS_KEY: Final = "web_login:feishu:ticket_attempts:{}"
+_START_COUNT_KEY: Final = "web_login:feishu:starts:{}"
+START_WINDOW_SECONDS: Final = 60
 
 
 class FlowStoreUnavailable(RuntimeError):
@@ -150,8 +156,10 @@ class RedisOneTimeStore:
 
     async def bump(self, key: str, ttl: int) -> int:
         count = int(await self._call("incr", key))
-        if count == 1:
-            await self._call("expire", key, ttl)
+        # NX gives the key a TTL only when it has none: the window starts at the
+        # first bump, and a counter whose EXPIRE was lost (a crash between the
+        # two calls) still expires after the next bump instead of never.
+        await self._call("expire", key, ttl, nx=True)
         return count
 
 
@@ -172,6 +180,11 @@ class FlowStore:
         if not stored:
             # A 256-bit collision means something is badly wrong; refuse.
             raise FlowStoreUnavailable("sign-in state collision")
+
+    async def count_start(self, client: str) -> int:
+        """Count one flow start by ``client`` in its current one-minute window."""
+
+        return await self._store.bump(_START_COUNT_KEY.format(digest(client)), START_WINDOW_SECONDS)
 
     async def take_flow(self, state: str) -> LoginFlow | None:
         """Consume the flow for ``state``; a second call returns ``None``."""

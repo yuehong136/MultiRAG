@@ -114,7 +114,7 @@ class Env:
     ) -> WebLoginResult:
         self.profile = {"open_id": open_id, "union_id": "on_" + open_id, "tenant_key": tenant_key, "name": "Person " + open_id[-4:], "avatar_url": "https://cdn.test/" + open_id}
         async with self.sessions() as db:
-            blocked, data = await start_flow(db, self.store, intent=intent, user_id=user_id, in_client=in_client)
+            blocked, data = await start_flow(db, self.store, intent=intent, client="address:192.0.2.20", user_id=user_id, in_client=in_client)
             assert blocked is None
         state = data["state"] if in_client else parse_qs(urlsplit(data["authorize_url"]).query)["state"][0]
         async with self.sessions() as db:

@@ -258,6 +258,7 @@ authentication:
   #   registration: approval        # closed | approval | open
   #   allowed_tenant_keys: []       # 空表示不限组织
   #   extra_ca_bundle_file: /etc/multirag/corp-ca.pem  # 企业 TLS 检查代理的 CA，只给飞书登录用
+  #   start_limit_per_minute: 120   # 每个客户端地址每分钟最多发起几次；0 不限
 
 permission:
   # 权限检查开关
