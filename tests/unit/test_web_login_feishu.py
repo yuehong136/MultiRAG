@@ -495,6 +495,52 @@ async def test_flow_records_without_a_kind_read_as_redirect_flows() -> None:
     assert await store.take_flow("mixed-state") is None
 
 
+_WRITTEN_FLOW: dict[str, Any] = {
+    "intent": "login",
+    "code_verifier": "verifier-value",
+    "flow_secret_digest": "d",
+    "app_id": APP_ID,
+    "redirect_uri": REDIRECT,
+    "user_id": None,
+    "kind": "redirect",
+}
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(json.dumps(_WRITTEN_FLOW | {"intent": 5}), id="wrong-type"),
+        pytest.param(json.dumps(_WRITTEN_FLOW | {"code_verifier": ["verifier-value"]}), id="verifier-not-a-string"),
+        pytest.param(json.dumps(_WRITTEN_FLOW | {"kind": "popup"}), id="unknown-kind"),
+        pytest.param(json.dumps(_WRITTEN_FLOW | {"scopes": []}), id="unknown-field"),
+        pytest.param(json.dumps({k: v for k, v in _WRITTEN_FLOW.items() if k != "app_id"}), id="missing-field"),
+        pytest.param(json.dumps([_WRITTEN_FLOW]), id="not-an-object"),
+        pytest.param("{", id="broken-json"),
+    ],
+)
+async def test_a_flow_record_that_does_not_decode_is_consumed_as_no_flow(record: str) -> None:
+    memory = MemoryStore()
+    memory.values[f"web_login:feishu:flow:{digest('odd-state')}"] = record
+    assert await FlowStore(memory).take_flow("odd-state") is None
+    assert memory.values == {}
+
+
+async def test_complete_answers_expired_for_a_flow_record_that_does_not_decode(flow_env: Any) -> None:
+    memory, recorder, _ = flow_env
+    state, secret = await _start(memory)
+    (key,) = memory.values
+    memory.values[key] = json.dumps(json.loads(memory.values[key]) | {"intent": 5})
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(500)
+
+    result = await _complete(memory, state, secret, transport=httpx.MockTransport(handler))
+    assert result.outcome is Outcome.EXPIRED
+    assert calls == [] and recorder.accounts == [] and memory.values == {}
+
+
 async def test_a_flow_completes_once_with_an_app_scoped_account(flow_env: Any) -> None:
     memory, recorder, _ = flow_env
     state, secret = await _start(memory)
@@ -593,6 +639,19 @@ async def test_a_ticket_survives_a_few_wrong_passwords_then_burns() -> None:
     again = await store.issue_ticket(account)
     assert await store.take_ticket(again) == account
     assert await store.take_ticket(again) is None
+
+
+@pytest.mark.parametrize("change", [{"subject": 5}, {"display_name": ["x"]}, {"scopes": []}], ids=["wrong-type", "name-not-a-string", "unknown-field"])
+async def test_a_ticket_record_that_does_not_decode_reads_as_no_ticket(change: dict[str, Any]) -> None:
+    memory = MemoryStore()
+    store = FlowStore(memory)
+    account = PendingAccount(provider="feishu", issuer=APP_ID, subject="ou_unit", union_id=None, tenant_key=None, display_name="测试用户", avatar_url="https://example.com/a.png")
+    ticket = await store.issue_ticket(account)
+    assert await store.peek_ticket(ticket) == account
+    (key,) = memory.values
+    memory.values[key] = json.dumps(json.loads(memory.values[key]) | change)
+    assert await store.peek_ticket(ticket) is None
+    assert await store.take_ticket(ticket) is None and memory.values == {}
 
 
 # ------------------------------------------------- enterprise connection (EIM-ADR-29 point 5)

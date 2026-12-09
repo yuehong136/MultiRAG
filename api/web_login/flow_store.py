@@ -11,6 +11,11 @@ browser holds, so a Redis dump alone cannot complete or hijack anything:
 * a **ticket** handed back when a Feishu account has no platform binding. It
   lets the same browser either register or prove ownership of an existing
   account by password. A wrong password keeps it alive for a few attempts.
+
+Records are decoded strictly and whole. A field of the wrong type, an
+unknown field (say, written by a newer release mid-deploy) or a broken
+document reads as no record, so ``complete`` answers ``expired`` instead of
+failing.
 """
 
 from __future__ import annotations
@@ -18,10 +23,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol, runtime_checkable
+
+from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
 from core.utils.redis_conn import REDIS_CONN
 
@@ -55,6 +61,10 @@ def secret_matches(value: str, expected_digest: str) -> bool:
     return hmac.compare_digest(digest(value), expected_digest)
 
 
+_RECORD_CONFIG: Final = ConfigDict(strict=True, extra="forbid")
+
+
+@with_config(_RECORD_CONFIG)
 @dataclass(frozen=True, slots=True)
 class LoginFlow:
     """What ``start`` remembers for ``complete``.
@@ -79,6 +89,7 @@ class LoginFlow:
             raise ValueError("a redirect flow needs a PKCE verifier and an in-client flow has none")
 
 
+@with_config(_RECORD_CONFIG)
 @dataclass(frozen=True, slots=True)
 class PendingAccount:
     """A verified Feishu account that is not bound to a platform user yet."""
@@ -90,6 +101,10 @@ class PendingAccount:
     tenant_key: str | None
     display_name: str | None
     avatar_url: str | None
+
+
+_FLOW_RECORD: Final = TypeAdapter(LoginFlow)
+_ACCOUNT_RECORD: Final = TypeAdapter(PendingAccount)
 
 
 @runtime_checkable
@@ -153,7 +168,7 @@ class FlowStore:
         self._store: OneTimeStore = store or RedisOneTimeStore()
 
     async def save_flow(self, state: str, flow: LoginFlow) -> None:
-        stored = await self._store.put(_FLOW_KEY.format(digest(state)), json.dumps(asdict(flow)), FLOW_TTL_SECONDS)
+        stored = await self._store.put(_FLOW_KEY.format(digest(state)), _FLOW_RECORD.dump_json(flow).decode(), FLOW_TTL_SECONDS)
         if not stored:
             # A 256-bit collision means something is badly wrong; refuse.
             raise FlowStoreUnavailable("sign-in state collision")
@@ -165,13 +180,13 @@ class FlowStore:
         if raw is None:
             return None
         try:
-            return LoginFlow(**json.loads(raw))
-        except (TypeError, ValueError):
+            return _FLOW_RECORD.validate_json(raw)
+        except ValidationError:
             return None
 
     async def issue_ticket(self, account: PendingAccount) -> str:
         ticket = new_secret()
-        stored = await self._store.put(_TICKET_KEY.format(digest(ticket)), json.dumps(asdict(account)), TICKET_TTL_SECONDS)
+        stored = await self._store.put(_TICKET_KEY.format(digest(ticket)), _ACCOUNT_RECORD.dump_json(account).decode(), TICKET_TTL_SECONDS)
         if not stored:
             raise FlowStoreUnavailable("sign-in ticket collision")
         return ticket
@@ -204,6 +219,6 @@ def _account(raw: str | None) -> PendingAccount | None:
     if raw is None:
         return None
     try:
-        return PendingAccount(**json.loads(raw))
-    except (TypeError, ValueError):
+        return _ACCOUNT_RECORD.validate_json(raw)
+    except ValidationError:
         return None
