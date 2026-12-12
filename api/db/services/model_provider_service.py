@@ -389,6 +389,12 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     if request.instance_name is not None and request.instance_name != instance.instance_name:
         await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
+    if provider.provider_name == "Google Cloud" and not request.clear_api_key and (request.region is not None or request.api_key):
+        from api.db.provider_catalog import google_instance_patch
+
+        # The SDK reads the private envelope. A blank replacement keeps the stored service account.
+        key, region = google_instance_patch(instance.api_key, region=request.region, api_key=request.api_key or None)
+        request = request.model_copy(update={"api_key": key, "region": region})
     provider_transport(
         provider.provider_name,
         request.api_key if request.api_key else instance.api_key,
