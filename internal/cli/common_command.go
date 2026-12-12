@@ -43,7 +43,7 @@ func (c *MultiRAGClient) LoginUserInteractive(username, password string) error {
 
 	// If password is not provided, prompt for it
 	if password == "" {
-		fmt.Printf("password for %s: ", username)
+		fmt.Fprintf(os.Stderr, "password for %s: ", username)
 		var err error
 		password, err = readPassword()
 		if err != nil {
@@ -59,7 +59,7 @@ func (c *MultiRAGClient) LoginUserInteractive(username, password string) error {
 	}
 
 	c.HTTPClient.LoginToken = token
-	fmt.Printf("Login user %s successfully\n", username)
+	fmt.Fprintf(os.Stderr, "Login user %s successfully\n", username)
 	return nil
 }
 
@@ -87,7 +87,7 @@ func (c *MultiRAGClient) LoginUser(cmd *Command) error {
 		}
 		password = pwd
 	} else if password == "" {
-		fmt.Printf("password for %s: ", email)
+		fmt.Fprintf(os.Stderr, "password for %s: ", email)
 		pwd, err := readPassword()
 		if err != nil {
 			return fmt.Errorf("failed to read password: %w", err)
@@ -103,7 +103,7 @@ func (c *MultiRAGClient) LoginUser(cmd *Command) error {
 	}
 
 	c.HTTPClient.LoginToken = token
-	fmt.Printf("Login user %s successfully\n", email)
+	fmt.Fprintf(os.Stderr, "Login user %s successfully\n", email)
 	return nil
 }
 
@@ -190,7 +190,7 @@ func readPassword() (string, error) {
 	}
 
 	passwordBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Println() // ReadPassword does not echo the trailing newline
+	fmt.Fprintln(os.Stderr) // ReadPassword does not echo the trailing newline
 	if err != nil {
 		return "", err
 	}

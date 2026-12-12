@@ -3,11 +3,16 @@ package router_test
 import (
 	modelModule "multirag/internal/entity/models"
 
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +29,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gopkg.in/yaml.v3"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -260,7 +267,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			t.Fatal("bind owned listener")
 		}
 		observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Test-Old-Body") == "" && (r.Method != http.MethodGet || r.Body != http.NoBody || r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+			if r.URL.Path != "/api/v1/admin/login" && r.URL.Path != "/api/v1/auth/login" && r.Header.Get("X-Test-Old-Body") == "" && (r.Method != http.MethodGet || r.Body != http.NoBody || r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
 				t.Error("non-empty catalog request")
 			}
 			if strings.Contains(r.URL.Path, "YWE/YWE+") && r.URL.RawPath != "" && !strings.Contains(r.RequestURI, "YWE%2FYWE") {
@@ -468,4 +475,85 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		t.Fatal("catalog or auth requests wrote SQL")
 	}
 	j.Event("independent-sql-readback", map[string]any{"schema": schema, "unchanged": true, "userCount": len(ids), "catalogCount": 2, "duplicateSQLModels": 2, "apiKeyAuth": true, "oldGETBodiesIgnored": true, "realVendor": false, "actualAuth": true, "actualCLIHTTP": true})
+
+	// Login intentionally updates last-login/session fields. Exercise the
+	// executable separately from the preceding read-only SQL assertions.
+	if binary := os.Getenv("MULTIRAG_DISCOVERY_CLI"); binary != "" {
+		root := filepath.Join(os.Getenv("TMPDIR"), schema+"-login")
+		j.Event("reserve-login", map[string]any{"path": root, "files": []string{"configs/private.pem", "configs/public.pem", "cli.yaml"}, "identities": []string{"ordinary", "administrator"}})
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(root); err != nil {
+				t.Error(err)
+			}
+			_, err := os.Lstat(root)
+			j.Event("login-cleanup-readback", map[string]any{"path": root, "absent": os.IsNotExist(err)})
+			if !os.IsNotExist(err) {
+				t.Error("private login files survived")
+			}
+		})
+		t.Chdir(root)
+		if err := os.Mkdir("configs", 0700); err != nil {
+			t.Fatal(err)
+		}
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(name string, body []byte) {
+			t.Helper()
+			if err := os.WriteFile(name, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("configs/private.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+		write("configs/public.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)}))
+		password := uuid.NewString()
+		hash, err := common.HashPassword(password)
+		if err != nil {
+			t.Fatal("fixture password")
+		}
+		if err := db.Model(&entity.User{}).Where("id IN ?", []string{ids["ordinary"], ids["administrator"]}).Update("password", hash).Error; err != nil {
+			t.Fatal("seed login credentials")
+		}
+		config := cli.ConfigFile{Host: userHTTP.Listener.Addr().String(), UserName: ids["ordinary"] + "@catalog.invalid", Password: password, PublicKeyFile: "configs/public.pem",
+			AdminServer: &cli.ServerConfig{Host: adminHTTP.Listener.Addr().String(), UserName: ids["administrator"] + "@catalog.invalid", Password: password, PublicKeyFile: "configs/public.pem"}}
+		raw, err := yaml.Marshal(config)
+		if err != nil {
+			t.Fatal("private CLI config")
+		}
+		write("cli.yaml", raw)
+		for _, mode := range []string{"user", "admin"} {
+			for _, tc := range []struct {
+				syntax string
+				count  int
+			}{{"LIST MODELS;", 2}, {"SHOW MODEL 'aa?aa>中文/模型a';", 1}} {
+				args := []string{"-f", "cli.yaml", "-o", "json", tc.syntax}
+				email := config.UserName
+				if mode == "admin" {
+					args = append([]string{"--admin"}, args...)
+					email = config.AdminServer.UserName
+				}
+				j.Event("reserve-cli-process", map[string]any{"binary": binary, "mode": mode, "syntax": tc.syntax})
+				cmd := exec.CommandContext(t.Context(), binary, args...)
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				stdout, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%s auto-login command: %v", mode, err)
+				}
+				var rows []map[string]any
+				if json.Unmarshal(stdout, &rows) != nil || len(rows) != tc.count || rows[0]["name"] != "canonical" || bytes.Contains(stdout, []byte(password)) {
+					t.Fatalf("%s auto-login stdout is not the expected JSON array", mode)
+				}
+				if stderr.String() != "Login user "+email+" successfully\n" {
+					t.Fatalf("%s unexpected auto-login diagnostics", mode)
+				}
+				j.Event("cli-process-exit", map[string]any{"pid": cmd.Process.Pid, "exit": cmd.ProcessState.ExitCode(), "mode": mode, "stdoutJSONRows": len(rows), "stderrLoginOnly": true})
+				t.Logf("%s auto-login %s stdout decoded %d rows, stderr login only", mode, tc.syntax, len(rows))
+			}
+		}
+	}
 }
