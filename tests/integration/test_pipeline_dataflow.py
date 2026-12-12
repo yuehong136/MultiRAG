@@ -59,9 +59,13 @@ def pipeline_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     storage = settings.STORAGE_IMPL
     put = storage.put
     objects: set[tuple[str, str]] = set()
+    buckets: set[str] = set()
     tasks: set[str] = set()
 
     def reserve_object(bucket: str, key: str, *args: Any, **kwargs: Any) -> Any:
+        if not storage.bucket and bucket not in buckets:
+            assert not storage.conn.bucket_exists(bucket)
+            buckets.add(bucket)
         assert not storage.obj_exist(bucket, key)
         journal.event("reserve-preview-object", bucket=bucket, key=key)
         objects.add((bucket, key))
@@ -90,10 +94,9 @@ def pipeline_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
         for bucket, key in objects:
             storage.rm(bucket, key)
             assert storage.obj_exist(bucket, key) is False
-        if not storage.bucket:
-            for bucket in {bucket for bucket, _ in objects}:
-                storage.conn.remove_bucket(bucket)
-                assert not storage.conn.bucket_exists(bucket)
+        for bucket in buckets:
+            storage.conn.remove_bucket(bucket)
+            assert not storage.conn.bucket_exists(bucket)
         journal.event("cleanup-preview", task_ids=sorted(tasks), object_count=len(objects), absent=True)
 
 

@@ -128,21 +128,23 @@ def doc_store_exists(collection_name: str, kb_id: str = "") -> bool:
     return bool(settings.docStoreConn.index_exist(collection_name, kb_id))
 
 
+def _pipeline_payload(output: dict[str, Any]) -> tuple[str, Any]:
+    # Saved parser forms can declare empty slots for every output format.
+    # Prefer the selected format, then fall back to legacy field priority.
+    formats = ("chunks", "json", "markdown", "text", "html")
+    selected = output.get("output_format")
+    if selected not in formats:
+        selected = next((key for key in formats if key in output), "")
+    return selected, output.get(selected)
+
+
 def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     embedding_token_consumption = output.get("embedding_token_consumption", 0)
-
-    if "chunks" in output:
-        chunks = output["chunks"]
-    elif "json" in output:
-        chunks = output["json"]
-    elif "markdown" in output:
-        chunks = [{"text": [output["markdown"]]}] if output["markdown"] else []
-    elif "text" in output:
-        chunks = [{"text": [output["text"]]}] if output["text"] else []
-    elif "html" in output:
-        chunks = [{"text": [output["html"]]}] if output["html"] else []
+    selected, payload = _pipeline_payload(output)
+    if selected in ("chunks", "json"):
+        chunks = payload
     else:
-        chunks = []
+        chunks = [{"text": [payload]}] if selected and payload else []
 
     if not chunks or not isinstance(chunks, list):
         return [], embedding_token_consumption
@@ -1262,24 +1264,34 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
         dsl = pipeline_log.dsl
         dataflow_id = pipeline_log.pipeline_id
     pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id)
-    chunks = await pipeline.run(file=task["file"]) if task.get("file") else await pipeline.run()
+    output = await pipeline.run(file=task["file"]) if task.get("file") else await pipeline.run()
     if doc_id == CANVAS_DEBUG_DOC_ID:
         return
 
     # Record the static canvas, never the component objects mutated by run().
     # Old queued reruns still consume the original snapshot before projection.
     definition = PipelineOperationLogService.definition(dsl)
-    log_dsl = json.dumps({**definition, "path": pipeline.path, "task_id": task_id}, ensure_ascii=False)
+    if definition:
+        definition.update(path=pipeline.path, task_id=task_id)
+    log_dsl = json.dumps(definition, ensure_ascii=False)
+    selected, payload = _pipeline_payload(output)
+    chunks, embedding_token_consumption = _normalize_pipeline_output_chunks(output)
+
     if not chunks:
+        # Empty parser results are valid. A failed component returns {} and
+        # must not be promoted to success by a final progress update.
+        empty_result = payload == [] if selected in ("chunks", "json") else bool(selected) and payload == ""
+        if empty_result:
+            set_progress(db, task_id, prog=1, msg="Dataflow finished with zero chunks.")
+        else:
+            set_progress(db, task_id, prog=-1, msg="Dataflow produced no usable output.")
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
-    chunks, embedding_token_consumption = _normalize_pipeline_output_chunks(chunks)
-
-    if not chunks:
-        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
-        return
-
+    if selected in ("markdown", "text", "html"):
+        # Scalar parser outputs form one document chunk. The embedder, hash
+        # and index all consume its text as a string.
+        chunks[0]["text"] = payload
     keys = [k for o in chunks for k in list(o.keys())]
     if not any(re.match(r"q_[0-9]+_vec", k) for k in keys):
         try:
@@ -1316,7 +1328,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
         except TaskCanceledException:
             raise
         except Exception as e:
-            set_progress(db, task_id, prog=-1, msg=f"[ERROR]: {e}")
+            set_progress(db, task_id, prog=-1, msg=f"Embedding failed ({type(e).__name__}).")
             await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
             return
 
