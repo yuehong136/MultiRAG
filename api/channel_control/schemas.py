@@ -183,6 +183,7 @@ class ProviderManifest(BaseModel):
     capabilities: ProviderCapabilities
     form: ProviderForm
     config_schema: dict[str, Any]
+    pairing: Literal["qr"] | None = None
     # One line for a client listing providers nobody has connected yet. Server
     # owned so a provider gallery is not a second place to declare a provider.
     description: str = ""
@@ -203,6 +204,7 @@ def provider_manifests() -> list[ProviderManifest]:
             display_name=spec.display_name,
             capabilities=spec.capabilities,
             form=spec.form,
+            pairing=spec.pairing,
             config_schema=spec.config_model.model_json_schema(),
             description=spec.description,
             description_i18n_key=spec.description_i18n_key,

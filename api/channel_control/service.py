@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+import aiohttp
 from pydantic import BaseModel
 
 from api.channel_control.repository import ChannelRepository
@@ -27,7 +29,10 @@ from api.channel_control.verification_throttle import VERIFICATION_THROTTLE, Ver
 from api.channel_providers import ProviderSpec, provider_spec, resolve_path
 from api.channel_providers.functions import ProviderConfigInvalid, merge_config_patch, missing_required_fields, split_config, validate_config
 from api.channel_runtime.schemas import GENERATION_TERMINAL_ERRORS
+from api.channels.provider import ChannelWorkerError
 from api.channels.verification import ChannelCredentialRejected, ChannelVerificationUnavailable, credential_verifier
+from api.channels.whatsapp.channel import get_runtime_snapshot
+from api.channels.whatsapp.gateway import gateway_credentials
 from api.db.db_models import ChannelBinding, ChannelRuntimeStatus, ChannelSecret, ChatChannel, IdentityProviderAccount
 from common.app_config import get_app_config
 from common.constants import TenantPermission
@@ -75,7 +80,7 @@ _SENSITIVE_CONFIG_KEYS = frozenset(
 # ``signing_secret`` / ``zalo cookies``, so matching has to be by substring --
 # an exact-match list lets every one of those through. ``*_key`` is handled
 # separately in :func:`_is_secret_leaf_key`.
-_SECRET_KEY_SUBSTRINGS = ("secret", "token", "password", "passwd", "authorization", "cookie")
+_SECRET_KEY_SUBSTRINGS = ("secret", "token", "password", "passwd", "authorization", "cookie", "qr_data", "gateway_url", "gateway_base_url", "session_key")
 
 
 class ChannelControlError(RuntimeError):
@@ -121,6 +126,11 @@ class ChannelIdentityOwnershipLocked(ChannelControlError):
             "This channel is linked to enterprise identity. Keep the same provider account, or disable the channel instead of replacing or deleting it.",
             error_code="CHANNEL_IDENTITY_OWNERSHIP_LOCKED",
         )
+
+
+class ChannelPairingUnavailable(ChannelControlError):
+    def __init__(self) -> None:
+        super().__init__("Channel pairing is temporarily unavailable.", error_code="CHANNEL_PAIRING_UNAVAILABLE")
 
 
 class ChannelCredentialUnavailable(ChannelControlError):
@@ -174,7 +184,7 @@ class RuntimeBindingSpec:
     target_revision_id: str | None
     policy: dict[str, Any]
     generation: int
-    encrypted_secret: EncryptedSecret
+    encrypted_secret: EncryptedSecret | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -619,6 +629,40 @@ class ChannelControlService:
         revision_stale = await self._binding_revision_stale(channel.tenant_id, binding)
         return self._serialize_runtime(binding, runtime, revision_stale=revision_stale)
 
+    async def get_pairing(self, tenant_id: str, channel_id: str, binding_id: str, generation: int) -> dict[str, Any]:
+        """Authorize a live snapshot on both sides of the gateway round trip."""
+
+        async def current_state() -> str:
+            channel = await self._require_channel(tenant_id, channel_id)
+            binding = await self._repository.get_binding(channel_id)
+            if channel.channel != "whatsapp" or channel.status != 1 or binding is None or not binding.enabled or binding.id != binding_id or binding.generation != generation:
+                raise InvalidChannelConfiguration("An enabled current WhatsApp binding is required.")
+            await self._validate_existing_binding(tenant_id, binding)
+            status = await self._repository.get_runtime(binding_id)
+            return str(self._serialize_runtime(binding, status)["state"])
+
+        result: dict[str, Any] = {"binding_id": binding_id, "generation": generation, "status": "waiting", "qr_data_url": None, "expires_at": None}
+        state = await current_state()
+        if state not in {"starting", "connected"}:
+            if state == "error":
+                result["status"] = "error"
+            return result
+        # Release the read transaction before network I/O and invalidate the
+        # identity map. A disable/rebind while waiting must suppress the QR.
+        await self._repository.rollback()
+        try:
+            credentials = gateway_credentials(tenant_id, channel_id, binding_id, generation)
+            snapshot = await get_runtime_snapshot(credentials)
+        except (ChannelWorkerError, ValueError, OSError, TimeoutError, aiohttp.ClientError):
+            raise ChannelPairingUnavailable from None
+        if await current_state() not in {"starting", "connected"}:
+            return result
+        if snapshot.get("status") == "qr" and snapshot["expires_at"] <= time.time():
+            result["status"] = "expired"
+        else:
+            result.update(snapshot)
+        return result
+
     async def load_runtime_binding(self, binding_id: str) -> RuntimeBindingSpec:
         """Load one active desired-state bundle for an authenticated runner."""
 
@@ -628,7 +672,11 @@ class ChannelControlService:
         channel, binding, secret = bundle
         if channel.status != 1 or not binding.enabled:
             raise InvalidChannelConfiguration("The channel binding is not enabled.")
-        if secret is None:
+        if channel.channel == "whatsapp":
+            if channel.config or secret is not None:
+                raise InvalidChannelConfiguration("WhatsApp only supports managed pairing.")
+            await self._validate_existing_binding(channel.tenant_id, binding)
+        elif secret is None:
             raise InvalidChannelConfiguration("The channel credential is not configured.")
         return RuntimeBindingSpec(
             binding_id=binding.id,
@@ -641,7 +689,9 @@ class ChannelControlService:
             target_revision_id=binding.target_revision_id,
             policy=deepcopy(binding.policy),
             generation=binding.generation,
-            encrypted_secret=EncryptedSecret(
+            encrypted_secret=None
+            if secret is None
+            else EncryptedSecret(
                 ciphertext=secret.ciphertext,
                 key_id=secret.key_id,
                 version=secret.version,
@@ -711,7 +761,7 @@ class ChannelControlService:
         bundles = await self._repository.list_runtime_bindings()
         desired: list[dict[str, Any]] = []
         for channel, binding, secret in bundles:
-            if secret is None:
+            if secret is None and channel.channel != "whatsapp":
                 # Skipping is right -- a worker cannot start without a
                 # credential -- but skipping *silently* left the admin staring
                 # at `waiting` forever with no error code anywhere in the
@@ -747,6 +797,21 @@ class ChannelControlService:
             status = await self._repository.get_runtime(binding_id)
             if status is not None and status.observed_generation == runtime.generation and status.state == "error" and status.last_error_code in GENERATION_TERMINAL_ERRORS:
                 raise InvalidChannelConfiguration("The channel binding needs a configuration update.")
+        if runtime.provider == "whatsapp":
+            try:
+                fields = gateway_credentials(runtime.tenant_id, runtime.channel_id, runtime.binding_id, runtime.generation)
+            except ValueError:
+                raise ChannelPairingUnavailable from None
+            return ResolvedRuntimeBindingSpec(
+                binding_id=runtime.binding_id,
+                provider=runtime.provider,
+                public_config={},
+                credentials=fields,
+                generation=runtime.generation,
+                policy=runtime.policy,
+            )
+        if runtime.encrypted_secret is None:
+            raise InvalidChannelConfiguration("The channel credential is not configured.")
         credentials, has_stored_secret = await self._whole_credential(
             tenant_id=runtime.tenant_id,
             channel_id=runtime.channel_id,
@@ -863,7 +928,7 @@ class ChannelControlService:
             tenant_id=channel.tenant_id,
             name=channel.name,
             channel=channel.channel,
-            config=_sanitize_public_config(channel.config),
+            config={} if channel.channel == "whatsapp" else _sanitize_public_config(channel.config),
             chat_id=channel.chat_id,
             status=channel.status,
             generation=channel.generation,
@@ -1121,7 +1186,8 @@ class ChannelControlService:
         secret: ChannelSecret | None,
         binding: ChannelBinding,
     ) -> None:
-        del binding
+        if channel.channel == "whatsapp" and (channel.config or secret is not None):
+            raise InvalidChannelConfiguration("WhatsApp only supports managed pairing.")
         spec = _spec_for(channel)
         missing = missing_required_fields(
             spec,

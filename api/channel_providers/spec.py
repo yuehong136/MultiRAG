@@ -161,7 +161,8 @@ class ProviderSpec:
     # Dotted path to the provider account this channel connects as. Two enabled
     # channels of one tenant on the same account would both connect and answer
     # every message twice, so the control plane rejects the second (CHN-S4).
-    account_identity_path: str
+    account_identity_path: str | None
+    pairing: Literal["qr"] | None = None
 
     # One line of English, for a client that lists providers a user has not
     # connected yet. Server-owned for the same reason the field list is: a
@@ -186,5 +187,7 @@ class ProviderSpec:
             if any(not isinstance(part, str) or not part for part in parts):
                 return None
             return json.dumps(parts, separators=(",", ":"))
+        if self.account_identity_path is None:
+            return None  # A paired account has no identity path in user input.
         value = resolve_path(public_config, self.account_identity_path)
         return value if isinstance(value, str) and value else None

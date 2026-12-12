@@ -20,6 +20,7 @@ from api.channel_runtime.schemas import WORKER_EXIT_WAIT_FOR_UPDATE, DesiredRunt
 from api.channel_runtime.tokens import derive_binding_workload_token
 from api.channels.provider import supported_provider_names
 from api.channels.runtime_client import ChannelRuntimeClient, ChannelRuntimeClientError
+from api.channels.whatsapp.gateway import sync_whatsapp_gateway
 from common.app_config import AppConfigError, get_app_config
 from common.bootstrap import ensure_initialized
 from common.file_utils import get_project_base_directory
@@ -125,6 +126,13 @@ class ChannelRuntimeSupervisor:
                     else:
                         self._record_failure(item)
 
+        try:
+            await sync_whatsapp_gateway(any(item.provider == "whatsapp" for item in desired_items))
+        except (OSError, RuntimeError, ValueError):
+            # A failed gateway must not block unrelated bindings. Runners can
+            # recover when a subsequent reconciliation restarts the gateway.
+            LOGGER.error("channel_supervisor_event=whatsapp_gateway_unavailable result=failed")
+
         now = time.monotonic()
         for binding_id, item in desired.items():
             if binding_id in self._running:
@@ -168,7 +176,10 @@ class ChannelRuntimeSupervisor:
     async def close(self) -> None:
         for binding_id in list(self._running):
             await self._stop_one(binding_id, terminate=True)
-        await self._client.close()
+        try:
+            await sync_whatsapp_gateway(False)
+        finally:
+            await self._client.close()
 
     def _record_failure(self, item: DesiredRuntime) -> None:
         key = (item.binding_id, item.generation)
@@ -232,6 +243,8 @@ async def _spawn_worker(item: DesiredRuntime) -> WorkerProcess:
     # The worker obtains one decrypted provider credential through the private
     # API and never needs the database master encryption key.
     child_env.pop(_SECRET_KEY_ENV, None)
+    # The API issues a scoped MAC via runtime-config, never the signing key.
+    child_env.pop("WHATSAPP_GATEWAY_TOKEN", None)
     child_env[_DEMO_ENABLED_ENV] = "false"
     for env_name in _DEMO_SECRET_ENVS:
         child_env.pop(env_name, None)
