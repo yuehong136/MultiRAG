@@ -130,6 +130,17 @@ Both modes can read the provider and model catalogs. In admin mode, role default
 require the enterprise edition. The open-source server returns HTTP 501 for them.
 User mode only changes models in the caller's owned tenant.
 
+### Admin usage reports
+
+`SHOW USER 'email' STORAGE;`, `SHOW USER 'email' INDEX;` and
+`SHOW USER 'email' QUOTA;` require an admin session and enterprise data.
+The open-source server returns an edition notice and the command fails.
+With metric data available, table and plain output follow the supplied
+`_order` and append remaining scalar metrics alphabetically. Index details
+show document counts, dataset size and store size separately. Quota columns
+are Metric, Used and Limit. JSON output contains summary and detail arrays
+when present, or a row array for quota.
+
 ### Provider credential checks
 
 User mode can check a provider without saving an instance:

@@ -520,3 +520,115 @@ func truncateStr(s string, maxLen int) string {
 	}
 	return string(runes[:maxLen]) + "..."
 }
+
+type UserIndexResponse struct{ CommonDataResponse }
+type UserStorageResponse struct{ CommonDataResponse }
+type UserQuotaResponse struct{ CommonDataResponse }
+
+func (r *UserIndexResponse) Type() string   { return "user_index" }
+func (r *UserStorageResponse) Type() string { return "user_storage" }
+func (r *UserQuotaResponse) Type() string   { return "user_quota" }
+
+// Respect the supplied order and keep remaining scalar metrics deterministic.
+// Detail arrays must never appear a second time in the summary.
+func (r *CommonDataResponse) orderedMetricTable() []map[string]any {
+	rows := make([]map[string]any, 0)
+	seen := map[string]bool{}
+	appendMetric := func(name string) {
+		value, exists := r.Data[name]
+		if !exists || seen[name] || name == "_order" {
+			return
+		}
+		switch value.(type) {
+		case []any, []string, []map[string]any, map[string]any:
+			return
+		}
+		seen[name] = true
+		rows = append(rows, map[string]any{"Metric": name, "Value": value})
+	}
+	if order, ok := r.Data["_order"].([]any); ok {
+		for _, raw := range order {
+			if name, ok := raw.(string); ok {
+				appendMetric(name)
+			}
+		}
+	}
+	names := make([]string, 0, len(r.Data))
+	for name := range r.Data {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		appendMetric(name)
+	}
+	return rows
+}
+
+func (r *CommonDataResponse) metricDetails(key string, columns []string) []map[string]any {
+	items, _ := r.Data[key].([]any)
+	rows := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		source, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		row := map[string]any{}
+		for _, column := range columns {
+			if value, exists := source[column]; exists {
+				row[column] = value
+			} else {
+				row[column] = ""
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+func (r *CommonDataResponse) printUsage(key, title, empty string, columns []string) {
+	if r.Code != 0 {
+		r.PrintOut()
+		return
+	}
+	summary := r.orderedMetricTable()
+	details := r.metricDetails(key, columns)
+	if r.outputFormat == OutputFormatJSON {
+		data := map[string]any{}
+		if len(summary) > 0 {
+			data["summary"] = summary
+		}
+		if len(details) > 0 {
+			data[key] = details
+		}
+		encoded, err := json.MarshalIndent(data, "", "  ")
+		if err != nil {
+			fmt.Println("Unable to encode usage")
+			return
+		}
+		fmt.Println(string(encoded))
+		return
+	}
+	if len(summary) > 0 {
+		PrintTableSimpleByFormatWithOrder(summary, []string{"Metric", "Value"}, r.outputFormat)
+	}
+	if len(details) > 0 {
+		fmt.Println()
+		fmt.Println(title)
+		PrintTableSimpleByFormatWithOrder(details, columns, r.outputFormat)
+	} else if _, ok := r.Data[key]; ok {
+		fmt.Println(empty)
+	}
+}
+func (r *UserIndexResponse) PrintOut() {
+	r.printUsage("indices", "Index Details:", "No indices found for this user.", []string{"index", "health", "status", "docs.count", "dataset.size", "store.size"})
+}
+func (r *UserStorageResponse) PrintOut() {
+	r.printUsage("files", "Files (Top 10):", "No files found for this user.", []string{"name", "size"})
+}
+func (r *UserQuotaResponse) PrintOut() {
+	if r.Code != 0 {
+		r.CommonDataResponse.PrintOut()
+		return
+	}
+	columns := []string{"Metric", "Used", "Limit"}
+	PrintTableSimpleByFormatWithOrder(r.metricDetails("rows", columns), columns, r.outputFormat)
+}

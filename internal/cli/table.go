@@ -19,6 +19,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -37,6 +38,12 @@ func PrintTableSimple(data []map[string]interface{}) {
 // - Numeric columns right-aligned
 // - URI/path columns not truncated
 func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat) {
+	PrintTableSimpleByFormatWithOrder(data, nil, format)
+}
+
+// PrintTableSimpleByFormatWithOrder preserves an explicit column order for
+// human-readable output. Without an order use the normal sorted column set.
+func PrintTableSimpleByFormatWithOrder(data []map[string]interface{}, columns []string, format OutputFormat) {
 	if len(data) == 0 {
 		if format == OutputFormatJSON {
 			fmt.Println("[]")
@@ -59,27 +66,18 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 		return
 	}
 
-	// Collect all column names
-	columnSet := make(map[string]bool)
-	for _, item := range data {
-		for key := range item {
-			columnSet[key] = true
-		}
-	}
-
-	// Sort columns
-	columns := make([]string, 0, len(columnSet))
-	for col := range columnSet {
-		columns = append(columns, col)
-	}
-	for i := 0; i < len(columns); i++ {
-		for j := i + 1; j < len(columns); j++ {
-			if columns[i] > columns[j] {
-				columns[i], columns[j] = columns[j], columns[i]
+	if len(columns) == 0 {
+		seen := map[string]bool{}
+		for _, item := range data {
+			for key := range item {
+				if !seen[key] {
+					columns = append(columns, key)
+					seen[key] = true
+				}
 			}
 		}
+		sort.Strings(columns)
 	}
-
 	// Analyze columns: check if numeric and if URI column
 	colIsNumeric := make(map[string]bool)
 	colIsURI := make(map[string]bool)
@@ -143,7 +141,7 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 					if valueWidth > colWidths[col] {
 						runes := []rune(value)
 						value = truncateStringByWidth(runes, colWidths[col])
-						valueWidth = getStringWidth(value)
+
 					}
 					rowParts = append(rowParts, padCell(value, colWidths[col], isNumeric))
 				}
@@ -161,7 +159,7 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 		fmt.Println(separator)
 		headerParts := make([]string, 0, len(columns))
 		for _, col := range columns {
-			headerParts = append(headerParts, fmt.Sprintf(" %-*s ", colWidths[col], col))
+			headerParts = append(headerParts, fmt.Sprintf(" %s ", padCell(col, colWidths[col], false)))
 		}
 		fmt.Println("|" + strings.Join(headerParts, "|") + "|")
 		fmt.Println(separator)
@@ -174,10 +172,9 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 				if valueWidth > colWidths[col] {
 					runes := []rune(value)
 					value = truncateStringByWidth(runes, colWidths[col])
-					valueWidth = getStringWidth(value)
+
 				}
-				padding := colWidths[col] - valueWidth + len(value)
-				rowParts = append(rowParts, fmt.Sprintf(" %-*s ", padding, value))
+				rowParts = append(rowParts, fmt.Sprintf(" %s ", padCell(value, colWidths[col], false)))
 			}
 			fmt.Println("|" + strings.Join(rowParts, "|") + "|")
 		}
