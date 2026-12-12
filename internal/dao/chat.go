@@ -19,6 +19,8 @@ package dao
 import (
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 )
 
@@ -165,8 +167,12 @@ func (dao *ChatDAO) Create(chat *entity.Chat) error {
 }
 
 // UpdateByID updates a chat by ID
-func (dao *ChatDAO) UpdateByID(id string, updates map[string]interface{}) error {
-	return DB.Model(&entity.Chat{}).Where("id = ?", id).Updates(updates).Error
+func (dao *ChatDAO) UpdateByID(id, tenantID string, updates map[string]interface{}) error {
+	result := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Updates(updates)
+	if result.Error == nil && result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // SoftDeleteOwned repeats the scope at the write boundary to close the read/write race.

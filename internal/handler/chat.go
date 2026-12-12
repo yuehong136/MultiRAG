@@ -143,6 +143,14 @@ func (h *ChatHandler) SetDialog(c *gin.Context) {
 
 	// Call service to set dialog
 	result, err := h.chatService.SetDialog(userID, &req)
+	if err == service.ErrInvalidChatTopK {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": err.Error()})
+		return
+	}
+	if err != nil && err == service.ErrNoChatAuthorization {
+		jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -171,7 +179,7 @@ func (h *ChatHandler) DeleteChat(c *gin.Context) {
 		return
 	}
 	if err := h.chatService.DeleteChat(user.ID, chatID); err != nil {
-		if err.Error() == "no authorization" {
+		if err == service.ErrNoChatAuthorization {
 			jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
@@ -217,7 +225,7 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 	}
 	if id := strings.TrimSpace(req.ChatID); id != "" {
 		if err := h.chatService.DeleteChat(user.ID, id); err != nil {
-			if err.Error() == "no authorization" {
+			if err == service.ErrNoChatAuthorization {
 				jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
 				return
 			}
