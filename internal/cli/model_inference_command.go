@@ -17,7 +17,7 @@ func (c *MultiRAGClient) ModelInference(cmd *Command, rerank bool) (ResponseIf, 
 	}
 	name, _ := cmd.Params["composite_model_name"].(string)
 	if name == "" && c.CurrentModel != nil {
-		name = c.CurrentModel.Model + "@" + c.CurrentModel.Instance + "@" + c.CurrentModel.Provider
+		name = c.CurrentModel.String()
 	}
 	payload, err := modelSelectionPayload(name)
 	if err != nil {

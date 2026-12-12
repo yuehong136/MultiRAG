@@ -27,9 +27,17 @@ type PasswordPromptFunc func(prompt string) (string, error)
 
 // CurrentModel holds the current model configuration
 type CurrentModel struct {
+	ModelID  int64
 	Provider string
 	Instance string
 	Model    string
+}
+
+func (m CurrentModel) String() string {
+	if m.ModelID > 0 {
+		return fmt.Sprint(m.ModelID)
+	}
+	return m.Model + "@" + m.Instance + "@" + m.Provider
 }
 
 // httpClientAdapter adapts *HTTPClient to ce.HTTPClientInterface so the Context

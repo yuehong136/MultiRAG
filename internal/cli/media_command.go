@@ -36,7 +36,7 @@ func (c *MultiRAGClient) MediaCommand(cmd *Command, kind string) (ResponseIf, er
 	}
 	name, _ := cmd.Params["composite_model_name"].(string)
 	if name == "" && c.CurrentModel != nil {
-		name = c.CurrentModel.Model + "@" + c.CurrentModel.Instance + "@" + c.CurrentModel.Provider
+		name = c.CurrentModel.String()
 	}
 	payload, err := modelSelectionPayload(name)
 	if err != nil {

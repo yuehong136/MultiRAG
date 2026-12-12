@@ -1154,11 +1154,12 @@ func (c *MultiRAGClient) ChatToModel(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
 
-	var selection string
-	if raw, ok := cmd.Params["model_name"].(string); ok && raw != "" {
-		selection = raw
-	} else if c.CurrentModel != nil {
-		selection = c.CurrentModel.Model + "@" + c.CurrentModel.Instance + "@" + c.CurrentModel.Provider
+	selection, set := cmd.Params["model_name"].(string)
+	if !set {
+		if c.CurrentModel == nil {
+			return nil, fmt.Errorf("no current model set. Use 'use model' first")
+		}
+		selection = c.CurrentModel.String()
 	}
 	payload, err := modelSelectionPayload(selection)
 	if err != nil {
@@ -1362,24 +1363,18 @@ func (c *MultiRAGClient) UseModel(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("model identifier not provided")
 	}
 
-	names := strings.Split(modelIdentifier, "@")
-	if len(names) != 3 {
-		return nil, fmt.Errorf("model identifier must be in format 'model@instance@provider'")
+	selection, err := modelSelectionPayload(modelIdentifier)
+	if err != nil {
+		return nil, err
 	}
-
-	c.CurrentModel = &CurrentModel{
-		Provider: names[2],
-		Instance: names[1],
-		Model:    names[0],
+	if id, ok := selection["model_id"].(int64); ok {
+		c.CurrentModel = &CurrentModel{ModelID: id}
+	} else {
+		c.CurrentModel = &CurrentModel{Provider: selection["provider_name"].(string), Instance: selection["instance_name"].(string), Model: selection["model_name"].(string)}
 	}
-
-	var result SimpleResponse
-	result.Code = 0
-	result.Message = fmt.Sprintf("Current model set to: %s@%s@%s", c.CurrentModel.Model, c.CurrentModel.Instance, c.CurrentModel.Provider)
+	result := SimpleResponse{Message: fmt.Sprintf("Current model set to: %s", c.CurrentModel)}
 	return &result, nil
 }
-
-// ShowCurrentModel displays the current model configuration
 
 // ShowCurrentModel displays the current model configuration
 func (c *MultiRAGClient) ShowCurrentModel(cmd *Command) (ResponseIf, error) {
@@ -1391,8 +1386,10 @@ func (c *MultiRAGClient) ShowCurrentModel(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("no current model set. Use 'use model' command first")
 	}
 
+	if c.CurrentModel.ModelID > 0 {
+		return &CommonResponse{Data: []map[string]interface{}{{"model_id": c.CurrentModel.ModelID}}}, nil
+	}
 	var result CommonResponse
-	result.Code = 0
 	result.Data = []map[string]interface{}{
 		{
 			"provider": c.CurrentModel.Provider,

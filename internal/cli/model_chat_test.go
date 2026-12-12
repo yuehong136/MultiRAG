@@ -272,3 +272,70 @@ func TestChatUsesAPITokenWithoutLogin(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestParseChatMessageUsesCurrentModel(t *testing.T) {
+	requests := make(chan map[string]any, 5)
+	server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/chat/completions" {
+			t.Error(r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		if err := dec.Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		fmt.Fprint(w, `{"code":0,"answer":"ok"}`)
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	client := NewMultiRAGClient("user")
+	client.HTTPClient.Host = u.Hostname()
+	client.HTTPClient.Port, _ = strconv.Atoi(u.Port())
+	client.HTTPClient.APIKey = "local"
+	execute := func(input string) error {
+		cmd, err := NewParser(input).Parse(false)
+		if err != nil {
+			return err
+		}
+		if input == "chat message 'hi';" {
+			for _, key := range []string{"model_name", "composite_model_name", "model_id"} {
+				if _, ok := cmd.Params[key]; ok {
+					t.Fatal("unexpected selector", key)
+				}
+			}
+		}
+		_, err = client.ExecuteUserCommand(cmd)
+		return err
+	}
+	if execute("chat message 'hi';") == nil {
+		t.Fatal("missing selection accepted")
+	}
+	for _, id := range []string{"", "0", "9223372036854775808", "bad@@openai", "550e8400-e29b-41d4-a716-446655440000"} {
+		if execute("use model '"+id+"';") == nil || execute("chat with '"+id+"' message 'hi';") == nil {
+			t.Fatal("invalid selection", id)
+		}
+	}
+	for _, input := range []string{"use model 'gpt-4o-mini@primary@openai';", "chat message 'hi';", "chat with '42' message 'hi';", "chat message 'hi';", "use model '9007199254740993';", "chat with 'gpt-4o-mini@primary@openai' message 'hi';", "chat message 'hi';"} {
+		if err := execute(input); err != nil {
+			t.Fatal(input, err)
+		}
+	}
+	if len(requests) != 5 {
+		t.Fatal("unexpected count", len(requests))
+	}
+	for _, id := range []string{"", "42", "", "", "9007199254740993"} {
+		body := <-requests
+		if body["messages"].([]any)[0].(map[string]any)["content"] != "hi" {
+			t.Fatal(body)
+		}
+		if id == "" {
+			if body["model_id"] != nil || body["provider_name"] != "openai" || body["instance_name"] != "primary" || body["model_name"] != "gpt-4o-mini" {
+				t.Fatal(body)
+			}
+		} else if body["model_id"] != json.Number(id) || body["provider_name"] != nil || body["instance_name"] != nil || body["model_name"] != nil {
+			t.Fatal(body)
+		}
+	}
+}

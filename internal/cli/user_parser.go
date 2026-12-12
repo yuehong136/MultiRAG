@@ -1403,6 +1403,11 @@ func (p *Parser) parseChatCommand() (*Command, error) {
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
+	if selector, ok := cmd.Params["model_name"].(string); ok {
+		if _, err := modelSelectionPayload(selector); err != nil {
+			return nil, err
+		}
+	}
 	if len(inputs) > 0 {
 		cmd.Params["content_inputs"] = inputs
 	}
@@ -1458,18 +1463,20 @@ func (p *Parser) parseUseCommand() (*Command, error) {
 	}
 	p.nextToken() // consume MODEL
 
-	// Parse model identifier in format 'model@instance@provider'.
 	modelIdentifier, err := p.parseQuotedString()
 	if err != nil {
-		return nil, fmt.Errorf("expected model identifier in format 'model@instance@provider': %w", err)
+		return nil, err
+	}
+	if _, err := modelSelectionPayload(modelIdentifier); err != nil {
+		return nil, err
 	}
 	p.nextToken()
-
-	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
-
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("unexpected argument after model")
+	}
 	cmd := NewCommand("use_model")
 	cmd.Params["model_identifier"] = modelIdentifier
 	return cmd, nil
