@@ -40,6 +40,16 @@ def test_http_runtime_upload_storage_and_real_consumers(runtime_upload_api: dict
     paths = requests.get(f"{env['base']}/openapi.json", timeout=30).json()["paths"]
     assert "/v1/document/upload_info" not in paths and "/v1/document/upload_and_parse" not in paths
     assert "post" in paths["/api/v1/documents/upload"] and "post" in paths["/api/v1/files/upload_info"]
+    sdk_url = f"{env['base']}/api/v1/files/upload_info"
+    api_headers = {"Authorization": f"Bearer {env['api_key']}"}
+    for auth in [{}, {"Authorization": "Bearer invalid-key"}, {"Authorization": f"Basic {env['api_key']}"}, {"Authorization": f"Bearer {env['api_key']} extra"}]:
+        denied_sdk = requests.post(sdk_url, headers=auth, files={"files": ("denied.txt", b"denied")}, timeout=30)
+        assert denied_sdk.status_code == 401 and denied_sdk.json()["retcode"] == 109
+    for endpoint, auth, wrong_field in [(url, headers, "files"), (sdk_url, api_headers, "file")]:
+        rejected = requests.post(endpoint, headers=auth, files={wrong_field: ("bad.txt", b"wrong multipart field")}, timeout=30)
+        assert rejected.status_code == 200 and rejected.json()["code"] == 101
+    assert not list(env["storage"].list_objects(env["bucket"], recursive=True))
+
     text = b"Runtime attachment from the REST endpoint. Owned by the first test user."
     response = requests.post(url, headers=headers, files={"file": ("single.txt", text, "text/plain")}, timeout=30)
     assert response.status_code == 200 and response.json()["code"] == 0
@@ -58,7 +68,6 @@ def test_http_runtime_upload_storage_and_real_consumers(runtime_upload_api: dict
     png = BytesIO()
     Image.new("RGB", (12, 8), "blue").save(png, format="PNG")
     image_bytes = png.getvalue()
-    api_headers = {"Authorization": f"Bearer {env['api_key']}"}
     response = requests.post(url, headers=api_headers, files=[("file", ("second.txt", b"second owner's text", "text/plain")), ("file", ("image.png", image_bytes, "image/png"))], timeout=30)
     assert response.status_code == 200 and response.json()["code"] == 0
     multiple = response.json()["data"]
@@ -161,6 +170,9 @@ def test_http_runtime_upload_storage_and_real_consumers(runtime_upload_api: dict
         db.commit()
     response = requests.post(url, headers=api_headers, files={"file": ("inactive.txt", b"denied")}, timeout=30)
     assert response.status_code == 401 and response.json()["code"] == 401
+    for credential in [api_headers["Authorization"], env["api_key"]]:
+        inactive_sdk = requests.post(sdk_url, headers={"Authorization": credential}, files={"files": ("inactive.txt", b"denied")}, timeout=30)
+        assert inactive_sdk.status_code == 401 and inactive_sdk.json()["retcode"] == 109
     with Session(env["engine"]) as db:
         assert db.scalar(sa.select(sa.func.count()).select_from(Document).where(Document.created_by.in_(env["owners"]))) == 0
         assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.created_by.in_(env["owners"]))) == 0

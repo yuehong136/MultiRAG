@@ -491,6 +491,24 @@ def _principal_for_token(db: Session, token: str) -> Principal:
     return principal
 
 
+async def async_runtime_upload_owner(request: Request, db: AsyncSession = Depends(get_async_db)) -> str:
+    """Require the same live personal owner as attachment readers, preserving SDK credentials and errors."""
+    parts = _request_authorization(request).split()
+    if len(parts) == 1:
+        token = parts[0]
+    elif len(parts) == 2 and parts[0].lower() == "bearer":
+        token = parts[1]
+    else:
+        raise SDKAuthError("Provide one upload credential.")
+    try:
+        principal = await db.run_sync(lambda session: _principal_for_token(session, token))  # TODO(async-phase4): request-owned authentication SQL only.
+    except HTTPException as exc:
+        if exc.status_code != RetCode.UNAUTHORIZED:
+            raise
+        raise SDKAuthError("Authentication error: invalid credentials!") from exc
+    return principal.platform_user_id
+
+
 def _bearer_token(request: Request) -> str:
     from api.apps import manager
 

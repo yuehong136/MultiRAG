@@ -92,6 +92,9 @@ def test_rest_upload_rejects_bad_input_before_storage(client: TestClient, upload
     ],
 )
 def test_gateways_share_shapes_and_url_argument_errors(client: TestClient, uploaded: list, monkeypatch: pytest.MonkeyPatch, path: str, field: str, code_key: str, error_code: int) -> None:
+    from api.utils.api_utils import async_runtime_upload_owner
+
+    client.app.dependency_overrides[async_runtime_upload_owner] = lambda: "user-unit"
     body = client.post(path, files=[(field, ("a.txt", b"a")), (field, ("b.txt", b"bb"))]).json()
     assert body[code_key] == 0 and [item["name"] for item in body["data"]] == ["a.txt", "b.txt"]
 

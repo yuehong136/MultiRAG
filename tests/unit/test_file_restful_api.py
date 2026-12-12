@@ -12,10 +12,12 @@ link-to-datasets 使用独立的 ``restful_apis/file2document_api.py`` 网关。
 
 import sys
 import threading
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.apps import deps
@@ -24,7 +26,7 @@ from api.db.db_models import get_db
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.utils.api_utils import async_current_tenant_id, current_tenant_id
+from api.utils.api_utils import async_current_tenant_id, async_runtime_upload_owner, current_tenant_id
 from common.constants import RetCode
 
 
@@ -407,7 +409,7 @@ def test_file_download_attachment_storage_error(client: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_file_routes_have_pure_async_dependency_tree(client, route_dependency_calls):
+def test_file_routes_have_pure_async_dependency_tree(client: TestClient, route_dependency_calls: Callable[[Any, str, str], set]) -> None:
     import api.apps as api_apps
 
     for method, path in (
@@ -427,7 +429,8 @@ def test_file_routes_have_pure_async_dependency_tree(client, route_dependency_ca
         assert get_db not in calls, f"{method} {path} 依赖树含同步 get_db"
         assert current_tenant_id not in calls, f"{method} {path} 依赖树含同步 current_tenant_id"
         assert api_apps.manager not in calls, f"{method} {path} 依赖树含同步 manager"
-        assert async_current_tenant_id in calls, f"{method} {path} 缺异步鉴权依赖"
+        auth = async_runtime_upload_owner if path == "/api/v1/files/upload_info" else async_current_tenant_id
+        assert auth in calls, f"{method} {path} 缺异步鉴权依赖"
 
 
 def test_file_delete_partial_failure_keeps_payload(client, monkeypatch) -> None:

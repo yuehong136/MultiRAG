@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 import api.db.services.file_service as file_service_module
 from api.db.services.document_service import DocumentService
 from api.db.services.file_service import FileService
+from api.utils.api_utils import async_runtime_upload_owner
 
 # ---------------------------------------------------------------------------
 # 服务层（文件分支：run_sync 健康检查 + 工作线程 structured）
@@ -231,10 +232,11 @@ async def test_upload_info_crawl_failure_does_not_store(async_db, monkeypatch, r
 
 
 @pytest.fixture
-def upload_info_stub(monkeypatch):
+def upload_info_stub(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    client.app.dependency_overrides[async_runtime_upload_owner] = lambda: "owner-unit"
     calls: list[tuple] = []
 
-    async def _fake(db, user_id, file, url=None):
+    async def _fake(db: object, user_id: str, file: object, url: str | None = None) -> dict[str, str]:
         calls.append((user_id, getattr(file, "filename", None), url))
         return {"id": "loc1", "name": getattr(file, "filename", None) or "from-url"}
 
@@ -242,14 +244,14 @@ def upload_info_stub(monkeypatch):
     return calls
 
 
-def test_file_api_upload_info_shape(client, upload_info_stub):
+def test_file_api_upload_info_shape(client: TestClient, upload_info_stub: list[tuple]) -> None:
     resp = client.post("/api/v1/files/upload_info", files={"files": ("a.txt", b"data", "text/plain")})
 
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] == 0
     assert body["data"] == {"id": "loc1", "name": "a.txt"}
-    assert upload_info_stub == [("tenant-unit", "a.txt", None)]
+    assert upload_info_stub == [("owner-unit", "a.txt", None)]
 
 
 def test_file_api_upload_info_rejects_file_plus_url(client, upload_info_stub):
