@@ -18,9 +18,11 @@ package admin
 
 import (
 	"errors"
+	"multirag/internal/common"
+	"multirag/internal/service"
 	"net/http"
-
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -1132,4 +1134,207 @@ func (h *Handler) ListUserDefaultModels(c *gin.Context) {
 	}
 
 	success(c, models, "")
+}
+
+func (h *Handler) ListProviders(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	keywords := ""
+	if queryKeywords := c.Query("available"); queryKeywords != "" {
+		keywords = queryKeywords
+	}
+
+	// convert keywords to small case
+	keywords = strings.ToLower(keywords)
+	if keywords == "true" {
+		// list pool providers
+		providers, err := h.catalog.ListProviders()
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"code":    common.CodeNotFound,
+				"message": err.Error(),
+			})
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"code":    0,
+			"message": "success",
+			"data":    providers,
+		})
+		return
+	}
+
+	providers, code, err := service.NewModelProviderServiceWithCatalog(h.catalog, nil).ListProvidersOfTenant(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error()})
+		return
+	}
+	success(c, providers, "")
+}
+
+func (h *Handler) ShowProvider(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	providerName := c.Param("provider_name")
+	if providerName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Provider name is required",
+		})
+		return
+	}
+
+	provider, err := h.catalog.GetProviderByName(providerName)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeNotFound,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    provider,
+	})
+}
+
+func (h *Handler) ListModels(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	providerName := c.Param("provider_name")
+	if providerName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Provider name is required",
+		})
+		return
+	}
+	models, err := h.catalog.ListModels(providerName)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeNotFound,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    models,
+	})
+}
+
+func (h *Handler) ShowModel(c *gin.Context) {
+	if h.catalog == nil {
+		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	providerName := c.Param("provider_name")
+	if providerName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Provider name is required",
+		})
+		return
+	}
+	modelName := c.Param("model_name")
+	if modelName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Model name is required",
+		})
+		return
+	}
+	model, err := h.catalog.GetModelByName(providerName, modelName)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeNotFound,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    model,
+	})
+}
+
+func (h *Handler) ShowRoleDefaultModels(c *gin.Context) {
+	role := c.Param("role_name")
+	if strings.TrimSpace(role) == "" {
+		errorResponse(c, "role name required", 400)
+		return
+	}
+	result, err := h.service.ShowRoleDefaultModels(role)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type SetRoleDefaultModelRequest struct {
+	ModelID   *int64  `json:"model_id" binding:"omitempty,gt=0"`
+	ModelName *string `json:"model_name"`
+	ModelType string  `json:"model_type" binding:"required,oneof=chat vision embedding rerank asr tts ocr"`
+}
+
+func (h *Handler) SetRoleDefaultModel(c *gin.Context) {
+	role := c.Param("role_name")
+	var req SetRoleDefaultModelRequest
+	if strings.TrimSpace(role) == "" || c.ShouldBindJSON(&req) != nil || (req.ModelID == nil) == (req.ModelName == nil) {
+		errorResponse(c, "role, type and one model selector required", 400)
+		return
+	}
+	var model string
+	if req.ModelID != nil {
+		model = strconv.FormatInt(*req.ModelID, 10)
+	} else {
+		model = *req.ModelName
+		parts := strings.Split(model, "@")
+		if len(parts) != 3 {
+			errorResponse(c, "invalid composite name", 400)
+			return
+		}
+		for _, part := range parts {
+			if strings.TrimSpace(part) != part || part == "" {
+				errorResponse(c, "invalid composite name", 400)
+				return
+			}
+		}
+	}
+	result, err := h.service.SetRoleDefaultModel(role, model, req.ModelType)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type ResetRoleDefaultModelRequest struct {
+	ModelType string `json:"model_type" binding:"required,oneof=chat vision embedding rerank asr tts ocr"`
+}
+
+func (h *Handler) ResetRoleDefaultModel(c *gin.Context) {
+	role := c.Param("role_name")
+	var req ResetRoleDefaultModelRequest
+	if strings.TrimSpace(role) == "" || c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "role and type required", 400)
+		return
+	}
+	result, err := h.service.ResetRoleDefaultModel(role, req.ModelType)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
 }

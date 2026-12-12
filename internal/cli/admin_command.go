@@ -1486,3 +1486,56 @@ func (c *CLI) AdminShutdownIngestor(cmd *Command) (ResponseIf, error) {
 	resp, err := c.AdminServerClient.Request("DELETE", "/admin/ingestors", "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
 }
+
+func (c *CLI) AdminShowRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminSetRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	kind, ok := cmd.Params["model_type"].(string)
+	if !ok || kind == "" {
+		return nil, fmt.Errorf("model type required")
+	}
+	payload := map[string]any{"model_type": kind}
+	if id, ok := cmd.Params["model_id"].(int64); ok && id > 0 {
+		payload["model_id"] = id
+	} else if name, ok := cmd.Params["composite_model_name"].(string); ok && name != "" {
+		payload["model_name"] = name
+	} else {
+		return nil, fmt.Errorf("model required")
+	}
+	resp, err := c.AdminServerClient.Request("PATCH", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminResetRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	kind, ok := cmd.Params["model_type"].(string)
+	if !ok || kind == "" {
+		return nil, fmt.Errorf("model type required")
+	}
+	payload := map[string]any{"model_type": kind}
+	resp, err := c.AdminServerClient.Request("DELETE", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}

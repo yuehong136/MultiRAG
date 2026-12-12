@@ -129,7 +129,7 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenList:
 		return p.parseAdminListCommand()
 	case TokenShow:
-		return p.parseAdminShowCommand()
+		return p.parseAdminShowCommands()
 	case TokenCreate:
 		return p.parseAdminCreateCommand()
 	case TokenDrop:
@@ -148,6 +148,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseAdminRevokeCommands()
 	case TokenSet:
 		return p.parseAdminSetCommand()
+	case TokenReset:
+		return p.parseAdminResetCommand()
 	case TokenBenchmark:
 		return p.parseBenchmarkCommand()
 	case TokenStart:

@@ -149,6 +149,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
 			protected.GET("/roles/resource", r.handler.ListResources)
+			protected.GET("/roles/:role_name/default-models", r.handler.ShowRoleDefaultModels)
+			protected.PATCH("/roles/:role_name/default-models", r.handler.SetRoleDefaultModel)
+			protected.DELETE("/roles/:role_name/default-models", r.handler.ResetRoleDefaultModel)
 			protected.GET("/system/fingerprint", r.handler.GetSystemFingerprint)
 			protected.POST("/system/license", r.handler.SetSystemLicense)
 			protected.GET("/system/license", r.handler.ShowSystemLicense)

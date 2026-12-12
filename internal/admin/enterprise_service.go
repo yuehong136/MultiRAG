@@ -904,3 +904,16 @@ func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{},
 
 	return result, nil
 }
+
+// Role defaults are not tenant defaults. Never write a tenant model for a role.
+var errEnterpriseModels = errors.New("model administration requires the enterprise edition")
+
+func (s *Service) ShowRoleDefaultModels(roleName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+func (s *Service) SetRoleDefaultModel(roleName, modelID, modelType string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+func (s *Service) ResetRoleDefaultModel(roleName, modelType string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
