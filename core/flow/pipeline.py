@@ -19,20 +19,23 @@ import json
 import logging
 import random
 from timeit import default_timer as timer
+from typing import Any
 
 from agent.canvas import Graph
 from api.db.db_models import db_connection
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
 from core.utils.redis_conn import REDIS_CONN
+from core.utils.task_runtime import require_runtime_finish
 
 
 class Pipeline(Graph):
-    def __init__(self, dsl: str | dict, tenant_id=None, doc_id=None, task_id=None, flow_id=None):
+    def __init__(self, dsl: str | dict, tenant_id: str | None = None, doc_id: str | None = None, task_id: str | None = None, flow_id: str | None = None) -> None:
         if isinstance(dsl, dict):
             dsl = json.dumps(dsl, ensure_ascii=False)
         super().__init__(dsl, tenant_id, task_id)
-        if doc_id == CANVAS_DEBUG_DOC_ID:
+        self._debug = doc_id == CANVAS_DEBUG_DOC_ID
+        if self._debug:
             doc_id = None
         self._source_document_id = doc_id
         self._doc_id = doc_id
@@ -103,11 +106,14 @@ class Pipeline(Graph):
                     indexing_progress = finished * 0.8 if finished >= 0 else finished
                     TaskService.update_progress(db, self.task_id, {"progress": indexing_progress, "progress_msg": msg})
                     db.commit()
-            elif component_name == "END" and not self._doc_id:
+            elif component_name == "END" and self._debug:
                 obj[-1]["trace"][-1]["dsl"] = json.loads(str(self))
-            REDIS_CONN.set_obj(log_key, obj, 60 * 30)
+            if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
+                raise ConnectionError("Dataflow preview could not be stored.")
 
         except Exception as e:
+            if self._debug:
+                raise
             logging.exception(e)
 
         if has_canceled(self.task_id):
@@ -123,7 +129,7 @@ class Pipeline(Graph):
             logging.exception(e)
         return []
 
-    async def run(self, **kwargs):
+    async def run(self, **kwargs: Any) -> dict[str, Any]:
         log_key = f"{self._flow_id}-{self.task_id}-logs"
         try:
             REDIS_CONN.set_obj(log_key, [], 60 * 10)
@@ -133,7 +139,10 @@ class Pipeline(Graph):
         if not self.path:
             self.path.append("File")
             cpn_obj = self.get_component_obj(self.path[0])
-            await cpn_obj.invoke(**kwargs)
+            if self._debug and not kwargs.get("file"):
+                cpn_obj.set_output("_ERROR", "A file is required for Dataflow preview.")
+            else:
+                await cpn_obj.invoke(**kwargs)
             if cpn_obj.error():
                 self.error = "[ERROR]" + cpn_obj.error()
                 self.callback(cpn_obj.component_name, -1, self.error)
@@ -154,7 +163,7 @@ class Pipeline(Graph):
             last_cpn = self.get_component_obj(self.path[idx - 1])
             cpn_obj = self.get_component_obj(self.path[idx])
 
-            async def invoke():
+            async def invoke() -> None:
                 nonlocal last_cpn, cpn_obj
                 await cpn_obj.invoke(**last_cpn.output())
                 # if inspect.iscoroutinefunction(cpn_obj.invoke):
@@ -173,10 +182,22 @@ class Pipeline(Graph):
             idx += 1
             self.path.extend(cpn_obj.get_downstream())
 
-        self.callback("END", 1 if not self.error else -1, json.dumps(self.get_component_obj(self.path[-1]).output(), ensure_ascii=False))
+        output = self.get_component_obj(self.path[-1]).output()
+        message = ""
+        if self._debug:
+            # Resolve cancellation and commit the task before advertising success.
+            message = self.error or json.dumps(self.redact_sensitive_data(output), ensure_ascii=False)
+            await asyncio.to_thread(require_runtime_finish, self.task_id)
+            if not self.error:
+                with db_connection() as db:
+                    TaskService.update_progress(db, self.task_id, {"progress": 1, "progress_msg": "Dataflow preview complete."})
+                    db.commit()
+        self.callback("END", 1 if not self.error else -1, message)
 
         if not self.error:
-            return self.get_component_obj(self.path[-1]).output()
+            return output
+        if self._debug:
+            raise RuntimeError("Dataflow preview failed.")
         with db_connection() as db:
             TaskService.update_progress(db, self.task_id, {"progress": -1, "progress_msg": f"[ERROR]: {self.error}"})
             db.commit()

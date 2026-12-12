@@ -737,7 +737,17 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         from core.flow.pipeline import Pipeline
 
         task_id = get_uuid()
-        Pipeline(dsl_str, tenant_id=resource_owner_id, doc_id=CANVAS_DEBUG_DOC_ID, task_id=task_id, flow_id=req["id"])
+        if files is not None and not isinstance(files, list):
+            return get_data_error_result(retmsg="files must be an array.")
+        try:
+            # File/Parser reads created_by and id directly from the queued
+            # descriptor. Restore both from the authenticated upload namespace.
+            files, _ = await FileService.resolve_agent_runtime_inputs(tenant_id, files, None)
+            await asyncio.to_thread(Pipeline, dsl_str, tenant_id=resource_owner_id, doc_id=CANVAS_DEBUG_DOC_ID, task_id=task_id, flow_id=req["id"])
+        except RuntimeAttachmentError as error:
+            return get_data_error_result(retmsg=str(error))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return get_data_error_result(retmsg="Invalid dataflow definition.")
         await bind_canvas_task(db, task_id, tenant_id, req["id"], "dataflow")
         try:
             ok, error_message = await db.run_sync(lambda s: queue_dataflow(s, resource_owner_id, req["id"], task_id, CANVAS_DEBUG_DOC_ID, files if files else None, 0))  # TODO(async-phase4)
