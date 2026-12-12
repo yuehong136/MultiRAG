@@ -63,7 +63,7 @@ func TestReplicateCatalogCLIHTTP(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("catalog models missing: %#v", want)
 	}
-	cli, err := NewCLIWithArgs(&ConnectionArgs{Host: api.Host, Port: api.Port, APIToken: api.APIKey, OutputFormat: "json"})
+	cli, err := NewCLIWithArgs(&ConnectionArgs{Host: api.Host, Port: api.Port, APIKey: api.APIKey, OutputFormat: "json"})
 	if err != nil {
 		t.Fatal(err)
 	}

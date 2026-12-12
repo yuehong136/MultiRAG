@@ -31,7 +31,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	active := "1"
-	if err := f.db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := f.db.AutoMigrate(&entity.APIToken{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
 	no := false
@@ -105,6 +105,10 @@ func TestProviderCommandsIntegration(t *testing.T) {
 	inst.GET("/models", h.ListInstanceModels)
 	inst.DELETE("/models", h.DropInstanceModels)
 	app.POST("/api/v1/chat/completions", h.ChatToModel)
+	system := handler.NewSystemHandler(service.NewSystemService())
+	app.GET("/api/v1/system/tokens", system.ListTokens)
+	app.POST("/api/v1/system/tokens", system.CreateToken)
+	app.DELETE("/api/v1/system/tokens/:token", system.DeleteToken)
 	api := httptest.NewServer(app)
 	defer api.Close()
 	u, _ := url.Parse(api.URL)
@@ -123,10 +127,35 @@ func TestProviderCommandsIntegration(t *testing.T) {
 			t.Fatalf("parse %s: %v", strings.Fields(text)[0], err)
 		}
 		result, err := client.ExecuteUserCommand(cmd)
+		if key := client.HTTPClient.APIKey; key != "" && strings.Contains(fmt.Sprint(result, err), key) {
+			t.Fatal("key in result")
+		}
 		if (err == nil) != want || strings.Contains(fmt.Sprint(result, err), "local-canary") {
-			t.Fatalf("unexpected %s result, error=%v", cmd.Type, err)
+			t.Fatalf("unexpected %s result, success=%v", cmd.Type, err == nil)
 		}
 	}
+	if err := f.db.Model(&entity.User{}).Where("id = ?", "member").Update("access_token", "test-session").Error; err != nil {
+		t.Fatal(err)
+	}
+	client.HTTPClient.LoginToken = member
+	run("CREATE KEY;", true)
+	key := client.HTTPClient.APIKey
+	var count int
+	if key == "" || f.reader.QueryRow("select count(*) from t_ai_api_tokens where tenant_id='member' and token=$1", key).Scan(&count) != nil || count != 1 {
+		t.Fatal("API key missing after creation")
+	}
+	run("LIST KEYS;", true)
+	run("UNSET KEY;", true)
+	run("SET KEY '"+key+"';", true)
+	run("SET KEY 'rejected-canary';", false)
+	if client.HTTPClient.APIKey != key {
+		t.Fatal("failed validation changed selected key")
+	}
+	run("DELETE KEY '"+key+"';", true)
+	if client.HTTPClient.APIKey != "" || f.reader.QueryRow("select count(*) from t_ai_api_tokens where tenant_id='member'").Scan(&count) != nil || count != 0 {
+		t.Fatal("API key not cleared")
+	}
+	t.Log("created, listed, unset, validated, rejected replacement and deleted scoped API key with SQL readback")
 	for _, jwt := range []string{member, otherJWT} {
 		client.HTTPClient.LoginToken = jwt
 		run("ADD PROVIDER 'vllm';", true)

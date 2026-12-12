@@ -25,7 +25,7 @@ import (
 
 func encryptedRegistrationPassword(t *testing.T) string {
 	t.Helper()
-	password, err := cli.EncryptPassword("owned-password!")
+	password, err := cli.EncryptPassword("owned-password!", []byte(cli.DefaultPublicKeyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}

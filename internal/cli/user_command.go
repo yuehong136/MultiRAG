@@ -514,101 +514,77 @@ func (c *MultiRAGClient) SearchOnDatasets(cmd *Command) (ResponseIf, error) {
 	return &CommonResponse{Code: 0, Data: tableData}, nil
 }
 
-// CreateToken creates a new API token for the current user (user mode)
-func (c *MultiRAGClient) CreateToken(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+// Only the authenticated user's own key endpoints are reachable here.
+// Discard server messages and never include tokens or beta values in output.
+func (c *MultiRAGClient) apiKeyRequest(method, suffix string) (json.RawMessage, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
-
-	resp, err := c.HTTPClient.Request("POST", "/system/tokens", "web", nil, nil)
+	resp, err := c.HTTPClient.RequestBounded(method, "/system/tokens"+suffix, "api", nil, nil, 1<<20)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create token: %w", err)
+		return nil, fmt.Errorf("API key request failed")
 	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to create token: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse("API key request", resp, true); err != nil {
+		return nil, err
 	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
+	var response struct {
+		Data json.RawMessage `json:"data"`
 	}
-	if code, ok := resJSON["code"].(float64); !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to create token: %s", msg)
+	if json.Unmarshal(resp.Body, &response) != nil {
+		return nil, fmt.Errorf("invalid key response")
 	}
-
-	if data, ok := resJSON["data"].(map[string]interface{}); ok {
-		return &CommonDataResponse{Code: 0, Data: data}, nil
-	}
-	return &SimpleResponse{Code: 0, Message: "Token created successfully"}, nil
+	return response.Data, nil
 }
-
-// ListTokens lists all API tokens for the current user (user mode)
-func (c *MultiRAGClient) ListTokens(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
-	}
-
-	resp, err := c.HTTPClient.Request("GET", "/system/tokens", "web", nil, nil)
+func (c *MultiRAGClient) APICreateAPIKeyCommand(cmd *Command) (ResponseIf, error) {
+	data, err := c.apiKeyRequest(http.MethodPost, "")
 	if err != nil {
-		return nil, fmt.Errorf("failed to list tokens: %w", err)
+		return nil, err
 	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list tokens: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	var key struct {
+		Token string `json:"token"`
 	}
-
-	resJSON, err := resp.JSON()
+	if json.Unmarshal(data, &key) != nil || key.Token == "" {
+		return nil, fmt.Errorf("missing API key")
+	}
+	c.HTTPClient.APIKey = key.Token
+	return &SimpleResponse{Message: "API key created and selected on this server"}, nil
+}
+func (c *MultiRAGClient) APIListAPIKeysCommand(cmd *Command) (ResponseIf, error) {
+	data, err := c.apiKeyRequest(http.MethodGet, "")
 	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
+		return nil, err
 	}
-	if code, ok := resJSON["code"].(float64); !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to list tokens: %s", msg)
+	var items []struct {
+		Token      string `json:"token"`
+		CreateTime int64  `json:"create_time"`
+		UpdateTime int64  `json:"update_time"`
 	}
-
-	tableData := make([]map[string]interface{}, 0)
-	if data, ok := resJSON["data"].([]interface{}); ok {
-		for _, item := range data {
-			if m, ok := item.(map[string]interface{}); ok {
-				tableData = append(tableData, m)
-			}
+	if json.Unmarshal(data, &items) != nil || items == nil {
+		return nil, fmt.Errorf("invalid key list")
+	}
+	rows := make([]map[string]any, 0, len(items))
+	for _, key := range items {
+		if key.Token == "" {
+			return nil, fmt.Errorf("missing key identity")
 		}
+		rows = append(rows, map[string]any{"current": key.Token == c.HTTPClient.APIKey, "create_time": key.CreateTime, "update_time": key.UpdateTime})
 	}
-	return &CommonResponse{Code: 0, Data: tableData}, nil
+	return &CommonResponse{Data: rows}, nil
+}
+func (c *MultiRAGClient) APIDeleteAPIKeyCommand(cmd *Command) (ResponseIf, error) {
+	key, ok := cmd.Params["api_key"].(string)
+	if !ok || key == "" {
+		return nil, fmt.Errorf("API key required")
+	}
+	if _, err := c.apiKeyRequest(http.MethodDelete, "/"+url.PathEscape(key)); err != nil {
+		return nil, err
+	}
+	if key == c.HTTPClient.APIKey {
+		c.HTTPClient.APIKey = ""
+	}
+	return &SimpleResponse{Message: "API key deleted"}, nil
 }
 
-// DropToken deletes an API token for the current user (user mode)
-func (c *MultiRAGClient) DropToken(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
-	}
-
-	token, ok := cmd.Params["token"].(string)
-	if !ok {
-		return nil, fmt.Errorf("token not provided")
-	}
-
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/system/tokens/%s", token), "web", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to drop token: %w", err)
-	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to drop token: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-	if code, ok := resJSON["code"].(float64); !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to drop token: %s", msg)
-	}
-
-	return &SimpleResponse{Code: 0, Message: "Token dropped successfully"}, nil
-}
-
-// CreateChunkStore creates a table for a dataset in doc engine
 func (c *MultiRAGClient) CreateChunkStore(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
@@ -1601,4 +1577,31 @@ func (c *MultiRAGClient) APIDeleteProviderInstanceModelCommand(cmd *Command) (Re
 		return nil, err
 	}
 	return modelMutationResponse(resp.StatusCode, resp.Body, "drop instance model")
+}
+
+// Validate against the selected server without modifying live credentials on failure.
+func (c *MultiRAGClient) APISetAPIKey(cmd *Command) (ResponseIf, error) {
+	key, ok := cmd.Params["api_key"].(string)
+	if c.ServerType != "user" || !ok || strings.TrimSpace(key) == "" {
+		return nil, fmt.Errorf("API key required for a user server")
+	}
+	probe := *c.HTTPClient
+	probe.APIKey = key
+	probe.LoginToken = ""
+	resp, err := probe.RequestBounded(http.MethodGet, "/system/tokens", "api", nil, nil, 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("API key verification failed")
+	}
+	if err := checkResponse("API key verification", resp, true); err != nil {
+		return nil, err
+	}
+	c.HTTPClient.APIKey = key
+	return &SimpleResponse{Message: "API key set successfully"}, nil
+}
+func (c *MultiRAGClient) APIUnsetAPIKey(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("no API key set for this server")
+	}
+	c.HTTPClient.APIKey = ""
+	return &SimpleResponse{Message: "API key unset successfully"}, nil
 }

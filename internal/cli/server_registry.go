@@ -17,10 +17,10 @@ import (
 // ServerConfig contains persistent connection credentials, never session tokens.
 type ServerConfig struct {
 	Host          string `yaml:"host"`
-	APIToken      string `yaml:"api_token,omitempty"`
+	APIKey        string `yaml:"api_key,omitempty"`
 	UserName      string `yaml:"user_name,omitempty"`
 	Password      string `yaml:"password,omitempty"`
-	PublicKeyFile string `yaml:"public_key_file,omitempty"`
+	PublicKeyFile string `yaml:"key_file,omitempty"`
 }
 
 func configForAdmin(config *ConfigFile) *ConfigFile {
@@ -51,17 +51,17 @@ func newServerClient(kind string, config *ServerConfig) (*MultiRAGClient, error)
 	if err != nil {
 		return nil, err
 	}
-	if config.APIToken != "" && (config.UserName != "" || config.Password != "") {
+	if config.APIKey != "" && (config.UserName != "" || config.Password != "") {
 		return nil, fmt.Errorf("choose token or username/password")
 	}
 	if config.Password != "" && config.UserName == "" {
 		return nil, fmt.Errorf("username required")
 	}
-	if kind == "admin" && config.APIToken != "" {
+	if kind == "admin" && config.APIKey != "" {
 		return nil, fmt.Errorf("admin server does not accept API tokens")
 	}
 	client := NewMultiRAGClient(kind)
-	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.APIKey = host, port, config.APIToken
+	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.APIKey = host, port, config.APIKey
 	client.PublicKeyFile = config.PublicKeyFile
 	return client, nil
 }
@@ -71,7 +71,7 @@ func (c *CLI) initServers() error {
 	c.apiServers = map[string]*MultiRAGClient{}
 	c.serverConfigs = map[string]*ServerConfig{}
 	current := c.client
-	defaultConfig := &ServerConfig{Host: net.JoinHostPort(current.HTTPClient.Host, strconv.Itoa(current.HTTPClient.Port)), APIToken: current.HTTPClient.APIKey}
+	defaultConfig := &ServerConfig{Host: net.JoinHostPort(current.HTTPClient.Host, strconv.Itoa(current.HTTPClient.Port)), APIKey: current.HTTPClient.APIKey}
 	if c.args != nil {
 		defaultConfig.UserName = c.args.UserName
 		defaultConfig.Password = c.args.Password
@@ -83,13 +83,17 @@ func (c *CLI) initServers() error {
 			defaultConfig.PublicKeyFile = config.PublicKeyFile
 			current.PublicKeyFile = config.PublicKeyFile
 		}
+		if c.args.KeyFile != "" {
+			current.PublicKeyFile = c.args.KeyFile
+			defaultConfig.PublicKeyFile = c.args.KeyFile
+		}
 	}
 	if current.ServerType == "admin" {
 		c.AdminServerClient, c.adminConfig = current.HTTPClient, defaultConfig
 		defaultConfig = &ServerConfig{Host: "127.0.0.1:9380"}
 		if c.args != nil && c.args.Config != nil {
 			config := c.args.Config
-			defaultConfig = &ServerConfig{Host: config.Host, APIToken: config.APIToken, UserName: config.UserName, Password: config.Password, PublicKeyFile: config.PublicKeyFile}
+			defaultConfig = &ServerConfig{Host: config.Host, APIKey: config.APIKey, UserName: config.UserName, Password: config.Password, PublicKeyFile: config.PublicKeyFile}
 			if defaultConfig.Host == "" {
 				defaultConfig.Host = "127.0.0.1:9380"
 			}
@@ -201,7 +205,7 @@ func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[strin
 	data["host"] = net.JoinHostPort(client.Host, strconv.Itoa(client.Port))
 	data["user_name"] = config.UserName
 	data["password_configured"] = config.Password != ""
-	data["api_token_configured"] = client.APIKey != ""
+	data["api_key_configured"] = client.APIKey != ""
 	data["logged_in"] = client.LoginToken != ""
 	return data
 }
@@ -279,7 +283,7 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		} else if name == "" || c.apiServers[name] != nil {
 			return nil, true, fmt.Errorf("API server name is empty or already exists")
 		}
-		config := &ServerConfig{Host: host, APIToken: token}
+		config := &ServerConfig{Host: host, APIKey: token}
 		client, err := newServerClient(kind, config)
 		if err != nil {
 			return nil, true, err
@@ -338,7 +342,7 @@ func (c *CLI) saveServerConfig(path string) error {
 	config := &ConfigFile{APIServers: map[string]*ServerConfig{}, AdminServer: c.adminConfig}
 	if value != nil {
 		config.Host = value.Host
-		config.APIToken = value.APIToken
+		config.APIKey = value.APIKey
 		config.UserName = value.UserName
 		config.Password = value.Password
 		config.PublicKeyFile = value.PublicKeyFile
@@ -350,15 +354,21 @@ func (c *CLI) saveServerConfig(path string) error {
 	}
 	// Include current host changes and API keys; session tokens never persist.
 	for name, client := range c.apiServers {
-		item := ServerConfig{Host: net.JoinHostPort(client.HTTPClient.Host, strconv.Itoa(client.HTTPClient.Port)), APIToken: client.HTTPClient.APIKey}
+		item := ServerConfig{Host: net.JoinHostPort(client.HTTPClient.Host, strconv.Itoa(client.HTTPClient.Port)), APIKey: client.HTTPClient.APIKey}
 		if saved := c.serverConfigs[name]; saved != nil {
 			item.UserName = saved.UserName
 			item.Password = saved.Password
+			if item.APIKey != "" {
+				item.UserName = ""
+				item.Password = ""
+			}
 			item.PublicKeyFile = saved.PublicKeyFile
 		}
 		if name == "default" {
 			config.Host = item.Host
-			config.APIToken = item.APIToken
+			config.APIKey = item.APIKey
+			config.UserName = item.UserName
+			config.Password = item.Password
 		} else {
 			config.APIServers[name] = &item
 		}

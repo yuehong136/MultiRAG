@@ -24,30 +24,42 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
-// EncryptPassword encrypts a password using RSA public key
-// This matches the Python implementation in api/utils/crypt.py
-func EncryptPassword(password string) (string, error) {
-	publicKeyPath := filepath.Join(getProjectBaseDirectory(), "configs", "public.pem")
-	return encryptPasswordFile(password, publicKeyPath)
-}
+// DefaultPublicKeyPEM is the server distribution's public key, checked against
+// configs/public.pem by TestEmbeddedPublicKey. Never discover keys via the cwd.
+const DefaultPublicKeyPEM = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArq9XTUSeYr2+N1h3Afl/
+z8Dse/2yD0ZGrKwx+EEEcdsBLca9Ynmx3nIB5obmLlSfmskLpBo0UACBmB5rEjBp
+2Q2f3AG3Hjd4B+gNCG6BDaawuDlgANIhGnaTLrIqWrrcm4EMzJOnAOI1fgzJRsOO
+UEfaS318Eq9OVO3apEyCCt0lOQK6PuksduOjVxtltDav+guVAA068NrPYmRNabVK
+RNLJpL8w4D44sfth5RvZ3q9t+6RTArpEtc5sh5ChzvqPOzKGMXW83C95TxmXqpbK
+6olN4RevSfVjEAgCydH6HN6OhtOQEcnrU97r9H0iZOWwbw3pVrZiUkuRD1R56Wzs
+2wIDAQAB
+-----END PUBLIC KEY-----
+`
 
-// encryptPassword uses only the selected connection's key configuration.
-func (c *MultiRAGClient) encryptPassword(password string) (string, error) {
+func (c *MultiRAGClient) GetPublicKeyPEM() ([]byte, error) {
 	if c.PublicKeyFile == "" {
-		return EncryptPassword(password)
+		return []byte(DefaultPublicKeyPEM), nil
 	}
-	return encryptPasswordFile(password, c.PublicKeyFile)
+	data, err := os.ReadFile(c.PublicKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read configured public key")
+	}
+	return data, nil
 }
 
-func encryptPasswordFile(password, publicKeyPath string) (string, error) {
-	publicKeyPEM, err := os.ReadFile(publicKeyPath)
+func (c *MultiRAGClient) encryptPassword(password string) (string, error) {
+	pemBytes, err := c.GetPublicKeyPEM()
 	if err != nil {
-		return "", fmt.Errorf("failed to read configured public key")
+		return "", err
 	}
+	return EncryptPassword(password, pemBytes)
+}
 
+// EncryptPassword uses the selected server key for the base64 login protocol.
+func EncryptPassword(password string, publicKeyPEM []byte) (string, error) {
 	// Parse public key
 	block, _ := pem.Decode(publicKeyPEM)
 	if block == nil {
@@ -79,39 +91,4 @@ func encryptPasswordFile(password, publicKeyPath string) (string, error) {
 
 	// Step 3: Base64 encode the encrypted data
 	return base64.StdEncoding.EncodeToString(encrypted), nil
-}
-
-// getProjectBaseDirectory returns the project base directory
-func getProjectBaseDirectory() string {
-	// Try to find the project root by looking for go.mod or conf directory
-	// Start from current working directory and go up
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "."
-	}
-
-	dir := cwd
-	for {
-		// Check if conf directory exists
-		confDir := filepath.Join(dir, "configs")
-		if info, err := os.Stat(confDir); err == nil && info.IsDir() {
-			return dir
-		}
-
-		// Check for go.mod
-		goMod := filepath.Join(dir, "go.mod")
-		if _, err := os.Stat(goMod); err == nil {
-			return dir
-		}
-
-		// Go up one directory
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			// Reached root
-			break
-		}
-		dir = parent
-	}
-
-	return cwd
 }

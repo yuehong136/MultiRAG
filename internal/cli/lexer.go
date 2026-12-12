@@ -293,6 +293,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenResources, Value: ident}
 	case "ON":
 		return Token{Type: TokenOn, Value: ident}
+	case "UNSET":
+		return Token{Type: TokenUnset, Value: ident}
 	case "SET":
 		return Token{Type: TokenSet, Value: ident}
 	case "RESET":

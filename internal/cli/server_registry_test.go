@@ -87,7 +87,7 @@ func TestTrailingGlobalFlagsAndContextOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(args.CommandArgs, []string{"search", "-q", "query", "-t", "0.5", "-k", "3"}) || args.APIToken != "" || args.IsSQLMode {
+	if !reflect.DeepEqual(args.CommandArgs, []string{"search", "-q", "query", "-t", "0.5", "-k", "3"}) || args.APIKey != "" || args.IsSQLMode {
 		t.Fatalf("context flags lost: %#v", args)
 	}
 	for _, args := range [][]string{{"PING", "-o"}, {"PING", "-o", "bad"}, {"-t"}, {"--config"}} {
@@ -131,7 +131,7 @@ func TestRegistryNamedCredentialsModeAndHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := response.(*CommonDataResponse).Data
-	if data["logged_in"] != false || data["api_token_configured"] != true {
+	if data["logged_in"] != false || data["api_key_configured"] != true {
 		t.Fatal("named auth read current profile")
 	}
 	raw, _ := json.Marshal(data)
@@ -221,7 +221,7 @@ func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 		t.Fatal("configuration round trip")
 	}
 	args, err = ParseConnectionArgs([]string{"-f", path, "--admin", "SHOW CURRENT"})
-	if err != nil || args.Port != 9001 || args.APIToken != "" {
+	if err != nil || args.Port != 9001 || args.APIKey != "" {
 		t.Fatalf("admin config isolation %#v %v", args, err)
 	}
 	link := filepath.Join(filepath.Dir(path), "link.yml")

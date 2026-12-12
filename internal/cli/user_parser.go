@@ -84,8 +84,8 @@ func (p *Parser) parseListCommand() (*Command, error) {
 		return p.parseListDatasets()
 	case TokenAgents:
 		return p.parseListAgents()
-	case TokenTokens:
-		return p.parseListTokens()
+	case TokenKeys:
+		return p.parseAPIKeyCommand("api_list_api_keys", false)
 	case TokenConfigs:
 		p.nextToken() // consume CONFIGS
 		if err := p.expectSemicolon(); err != nil {
@@ -216,8 +216,8 @@ func (p *Parser) parseCreateCommand() (*Command, error) {
 		return p.parseCreateDataset()
 	case TokenChat:
 		return p.parseCreateChat()
-	case TokenToken:
-		return p.parseCreateToken()
+	case TokenKey:
+		return p.parseAPIKeyCommand("api_create_api_key", false)
 	case TokenChunkStore:
 		return p.parseCreateChunkStore()
 	case TokenMetadata:
@@ -309,17 +309,6 @@ func (p *Parser) parseCreateChat() (*Command, error) {
 	return cmd, nil
 }
 
-// parseCreateToken parses: CREATE TOKEN;  (user mode, self-service)
-func (p *Parser) parseCreateToken() (*Command, error) {
-	p.nextToken() // consume TOKEN
-	cmd := NewCommand("create_token")
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// Internal CLI for GO
 // parseCreateChunkStore parses: CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;
 func (p *Parser) parseCreateChunkStore() (*Command, error) {
 	p.nextToken() // consume CHUNK STORE
@@ -391,8 +380,6 @@ func (p *Parser) parseDropCommand() (*Command, error) {
 		return p.parseDropDataset()
 	case TokenChat:
 		return p.parseDropChat()
-	case TokenToken:
-		return p.parseDropToken()
 	case TokenChunkStore:
 		return p.parseDropChunkStore()
 	case TokenMetadata:
@@ -406,6 +393,8 @@ func (p *Parser) parseDeleteCommand() (*Command, error) {
 	p.nextToken() // consume DELETE
 
 	switch p.curToken.Type {
+	case TokenKey:
+		return p.parseAPIKeyCommand("api_delete_api_key", true)
 	case TokenProvider:
 		return p.parseAPIDeleteProvider()
 	case TokenMetadata:
@@ -586,7 +575,9 @@ func (p *Parser) parseUserAlterCommand() (*Command, error) {
 
 func (p *Parser) parseSetCommand() (*Command, error) {
 	p.nextToken() // consume SET
-
+	if p.curToken.Type == TokenKey {
+		return p.parseAPISetAPIKey()
+	}
 	if p.curToken.Type == TokenDefault {
 		return p.parseSetDefault()
 	}
@@ -1886,4 +1877,33 @@ func parseModelNames(raw string) ([]string, error) {
 		seen[name] = true
 	}
 	return names, nil
+}
+
+func (p *Parser) parseAPISetAPIKey() (*Command, error) {
+	return p.parseAPIKeyCommand("api_set_api_key", true)
+}
+func (p *Parser) parseAPIUnsetAPIKey() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenKey {
+		return nil, fmt.Errorf("expected KEY")
+	}
+	return p.parseAPIKeyCommand("api_unset_api_key", false)
+}
+func (p *Parser) parseAPIKeyCommand(kind string, withValue bool) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand(kind)
+	if withValue {
+		if p.curToken.Type != TokenQuotedString || strings.TrimSpace(p.curToken.Value) == "" {
+			return nil, fmt.Errorf("expected a quoted API key")
+		}
+		cmd.Params["api_key"] = p.curToken.Value
+		p.nextToken()
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF || strings.ContainsRune(p.lexer.input, 0) {
+		return nil, fmt.Errorf("unexpected input after key")
+	}
+	return cmd, nil
 }

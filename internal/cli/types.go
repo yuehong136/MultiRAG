@@ -64,6 +64,7 @@ const (
 	TokenResources
 	TokenOn
 	TokenSet
+	TokenUnset
 	TokenReset
 	TokenVersion
 	TokenVar

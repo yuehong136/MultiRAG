@@ -207,40 +207,9 @@ func (p *Parser) parseAdminCreateCommand() (*Command, error) {
 		return p.parseAdminCreateUser()
 	case TokenRole:
 		return p.parseAdminCreateRole()
-	case TokenModel:
-		return p.parseCreateModelProvider()
 	default:
 		return nil, fmt.Errorf("unknown CREATE target: %s", p.curToken.Value)
 	}
-}
-
-func (p *Parser) parseCreateModelProvider() (*Command, error) {
-	p.nextToken() // consume MODEL
-	if p.curToken.Type != TokenProvider {
-		return nil, fmt.Errorf("expected PROVIDER")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	p.nextToken()
-	providerKey, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("create_model_provider")
-	cmd.Params["provider_name"] = providerName
-	cmd.Params["provider_key"] = providerKey
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
 }
 
 // ==================== Admin DROP ====================
@@ -253,8 +222,6 @@ func (p *Parser) parseAdminDropCommands() (*Command, error) {
 		return p.parseAdminDropUser()
 	case TokenRole:
 		return p.parseAdminDropRole()
-	case TokenToken:
-		return p.parseDropToken()
 	default:
 		return nil, fmt.Errorf("unknown DROP target: %s", p.curToken.Value)
 	}
@@ -1290,7 +1257,6 @@ func (p *Parser) parseAdminCreateUser() (*Command, error) {
 		return nil, fmt.Errorf("expected password or KEY after USER, got %s", p.curToken.Value)
 	}
 
-	// Semicolon is optional for UNSET TOKEN
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
@@ -1334,7 +1300,6 @@ func (p *Parser) parseAdminCreateRole() (*Command, error) {
 		p.nextToken()
 	}
 
-	// Semicolon is optional for UNSET TOKEN
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
@@ -1736,7 +1701,6 @@ func (p *Parser) parseAdminDropRole() (*Command, error) {
 	cmd.Params["role_name"] = roleName
 
 	p.nextToken()
-	// Semicolon is optional for UNSET TOKEN
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}

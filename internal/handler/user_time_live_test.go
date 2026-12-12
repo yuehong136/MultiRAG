@@ -183,7 +183,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 	}
 	cipher := func(plain string) string {
 		t.Helper()
-		encrypted, err := cli.EncryptPassword(plain)
+		encrypted, err := cli.EncryptPassword(plain, []byte(cli.DefaultPublicKeyPEM))
 		if err != nil {
 			t.Fatal(err)
 		}

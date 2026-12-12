@@ -25,7 +25,7 @@ func (c *MultiRAGClient) RegisterUser(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to register user: %w", err)
 	}
-	if err := checkAuthResponse("register user", response); err != nil {
+	if err := checkResponse("register user", response, true); err != nil {
 		return nil, err
 	}
 	return &RegisterResponse{Code: 0, Message: "Register successfully"}, nil
