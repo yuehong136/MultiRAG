@@ -3225,18 +3225,25 @@ async def handle_task() -> None:
                 FAILED_TASKS += 1
                 CURRENT_TASKS.pop(task_id, None)
                 if task.get("doc_id") == CANVAS_DEBUG_DOC_ID:
+                    # The success END may have failed after committing progress.
+                    # Persist failure *before* another Redis write. If that also
+                    # fails, leave the delivery pending for collect() to repair.
+                    db.rollback()
+                    TaskService.update_progress(db, task_id, {"progress": -1, "progress_msg": "Dataflow preview failed."})
+                    db.commit()
                     _fail_dataflow_preview(task, cancelled=has_canceled(task_id))
-                try:
-                    err_msg = str(e)
-                    # py3.11+ 内置 ExceptionGroup（exceptiongroup 回填包已随
-                    # requires-python>=3.12 移除；回填包的同名类即内置别名，行为等价）
-                    while isinstance(e, ExceptionGroup):
-                        e = e.exceptions[0]
-                        err_msg += " -- " + str(e)
-                    set_progress(db, task_id, prog=-1, msg=f"[Exception]: {err_msg}")
-                except Exception as e:
-                    logging.exception(f"[Exception]: {e!s}")
-                    pass
+                else:
+                    try:
+                        err_msg = str(e)
+                        # py3.11+ 内置 ExceptionGroup（exceptiongroup 回填包已随
+                        # requires-python>=3.12 移除；回填包的同名类即内置别名，行为等价）
+                        while isinstance(e, ExceptionGroup):
+                            e = e.exceptions[0]
+                            err_msg += " -- " + str(e)
+                        set_progress(db, task_id, prog=-1, msg=f"[Exception]: {err_msg}")
+                    except Exception as e:
+                        logging.exception(f"[Exception]: {e!s}")
+                        pass
 
                 # 异常日志也清理 base64
                 task_error_dict = copy.deepcopy(task_dict) if "task_dict" in locals() else {}
