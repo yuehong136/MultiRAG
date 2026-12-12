@@ -405,6 +405,10 @@ class Canvas(Graph):
         self._loop = asyncio.get_running_loop()
         self.message_id = get_uuid()
         created_at = int(time.time())
+        # A pause stores only pending nodes, with all forms at the front.
+        # A completed resume can have the same prefix but ends in an answer.
+        self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
+        resuming = bool(self.path and self.get_component_type(self.path[0]).lower() == "userfillup" and (not self.history or self.history[-1][0] != "assistant"))
         self.add_user_input(kwargs.get("query"))
         # A pause replaces path with the pending nodes; completed outputs are
         # still needed by references when that path resumes.
@@ -451,8 +455,8 @@ class Canvas(Graph):
                 "data": dt,
             }
 
-        if not self.path or self.path[-1].lower().find("userfillup") < 0:
-            self.path.append("begin")
+        if not resuming:
+            self.path = ["begin"]
             self.retrieval.append({"chunks": [], "doc_aggs": []})
 
         if self.is_canceled():
@@ -463,7 +467,7 @@ class Canvas(Graph):
         yield decorate("workflow_started", {"inputs": self.redact_sensitive_data(kwargs.get("inputs"))})
         self.retrieval.append({"chunks": {}, "doc_aggs": {}})
 
-        async def _run_batch(f, t):
+        async def _run_batch(f: int, t: int) -> int:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
                 logging.info(msg)
@@ -494,7 +498,7 @@ class Canvas(Graph):
                     i += 1
                 else:
                     for _, ele in cpn.get_input_elements().items():
-                        if isinstance(ele, dict) and ele.get("_cpn_id") and ele.get("_cpn_id") not in self.path[:i] and self.path[0].lower().find("userfillup") < 0:
+                        if isinstance(ele, dict) and ele.get("_cpn_id") and ele.get("_cpn_id") not in self.path[:i] and not resuming:
                             self.path.pop(i)
                             t -= 1
                             break
@@ -512,6 +516,7 @@ class Canvas(Graph):
 
             if tasks:
                 await asyncio.gather(*tasks)
+            return t
 
         def _node_finished(cpn_obj):
             return decorate(
@@ -529,11 +534,14 @@ class Canvas(Graph):
             )
 
         self.error = ""
-        idx = len(self.path) - 1
+        idx = 0
         partials = []
         tts_mdl = None
         while idx < len(self.path):
             to = len(self.path)
+            if resuming and idx == 0:
+                # Siblings may read submitted values. Finish the forms first.
+                to = next((i for i, node in enumerate(self.path) if self.get_component_type(node).lower() != "userfillup"), to)
             for i in range(idx, to):
                 # thoughts 会走组件的同步 prompt 组装（内含自开连接的模型查询）——入线程池
                 thoughts = await asyncio.to_thread(self.get_component_thoughts, self.path[i])
@@ -548,8 +556,7 @@ class Canvas(Graph):
                         "thoughts": thoughts,
                     },
                 )
-            await _run_batch(idx, to)
-            to = len(self.path)
+            to = await _run_batch(idx, to)
             # post-processing of components invocation
             for i in range(idx, to):
                 cpn = self.get_component(self.path[i])
@@ -618,6 +625,15 @@ class Canvas(Graph):
                         },
                     )
 
+                if cpn_obj.component_name.lower() == "switch" and not cpn_obj.error():
+                    # A saved Switch can still select deleted nodes. Filter
+                    # before scheduling, including branches without a form.
+                    targets = [node for node in cpn_obj.output("_next") if isinstance(node, str) and self.components.get(node) is not None]
+                    cpn_obj.set_output("_next", targets)
+                    cpn_obj.set_output("next", [self.get_component_name(node) for node in targets])
+                    if not targets:
+                        cpn_obj.set_output("_ERROR", "Switch has no valid destination.")
+
                 other_branch = False
                 if cpn_obj.error():
                     ex = cpn_obj.exception_handler()
@@ -660,7 +676,7 @@ class Canvas(Graph):
                     yield _node_finished(iter)
                     _extend_path(self.get_component(cpn["parent_id"])["downstream"])
                 elif cpn_obj.component_name.lower() in ["categorize", "switch"]:
-                    _extend_path(cpn_obj.output("_next"))
+                    _extend_path(cpn_obj.output("_next") or [])
                 elif cpn_obj.component_name.lower() in ("iteration", "loop"):
                     _append_path(cpn_obj.get_start())
                 elif cpn_obj.component_name.lower() == "exitloop" and cpn_obj.get_parent().component_name.lower() == "loop":
@@ -670,10 +686,10 @@ class Canvas(Graph):
                 else:
                     _extend_path(cpn["downstream"])
 
+            idx = to
             if self.error:
                 logging.error(f"Runtime Error: {self.error}")
                 break
-            idx = to
 
             if any(self.get_component_obj(c).component_name.lower() == "userfillup" for c in self.path[idx:]):
                 path = [c for c in self.path[idx:] if self.get_component(c)["obj"].component_name.lower() == "userfillup"]

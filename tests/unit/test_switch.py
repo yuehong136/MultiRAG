@@ -106,3 +106,57 @@ def test_canceled_switch_does_not_choose_else(canvases: list[Canvas], monkeypatc
     assert branch.error() == "Task has been canceled"
     assert not branch.output("_next")
     assert not branch.output("next")
+
+
+@pytest.mark.parametrize("matched", [True, False])
+async def test_switch_ignores_removed_nodes_in_either_route(canvases: list[Canvas], matched: bool) -> None:
+    route = ["deleted", "Message:later", None, "Message:case", "gone"]
+    dsl = switch_dsl([{"logical_operator": "and", "items": [{"cpn_id": "sys.query", "operator": "=", "value": "go"}], "to": route if matched else ["Message:else"]}])
+    if not matched:
+        dsl["components"]["Switch:route"]["obj"]["params"]["end_cpn_ids"] = route
+    canvas = Canvas(json.dumps(dsl), tenant_id="switch-unit")
+    canvases.append(canvas)
+    events = [event async for event in canvas.run(query="go" if matched else "other")]
+    assert canvas.path == ["begin", "Switch:route", "Message:later", "Message:case"]
+    assert [event["data"]["component_id"] for event in events if event["event"] == "node_started"] == canvas.path
+    assert [event["data"]["content"] for event in events if event["event"] == "message"] == ["Message:later", "Message:case"]
+    assert events[-1]["event"] == "workflow_finished" and not canvas.error
+
+
+async def test_switch_missing_route_fails_without_success_or_else(canvases: list[Canvas]) -> None:
+    canvas = load(canvases, [{"logical_operator": "and", "items": [{"cpn_id": "sys.query", "operator": "=", "value": "go"}], "to": ["gone", "removed"]}])
+    events = [event async for event in canvas.run(query="go")]
+    assert canvas.error and "Switch" in canvas.error
+    assert events[-1]["event"] == "node_finished" and events[-1]["data"]["error"] == canvas.error
+    assert not any(event["event"] in {"message", "message_end", "workflow_finished", "user_inputs"} for event in events)
+    assert canvas.path == ["begin", "Switch:route"]
+    assert [role for role, _ in canvas.history] == ["user"]
+
+
+async def test_switch_mixed_forms_resume_pending_nodes_once_in_order(canvases: list[Canvas]) -> None:
+    route = ["removed", "Message:later", "UserFillUp:b", "gone", "Message:case", "formA", "deleted"]
+    dsl = switch_dsl([{"logical_operator": "and", "items": [{"cpn_id": "sys.query", "operator": "=", "value": "go"}], "to": route}])
+    for key, name in [("UserFillUp:b", "second"), ("formA", "first")]:
+        dsl["components"][key] = {
+            "obj": {"component_name": "UserFillUp", "params": {"inputs": {name: {"type": "line", "name": name}}, "tips": name}},
+            "upstream": ["Switch:route"],
+            "downstream": [],
+        }
+    dsl["components"]["Message:later"]["obj"]["params"]["content"] = ["{formA@first}/{UserFillUp:b@second}"]
+    canvas = Canvas(json.dumps(dsl), tenant_id="switch-unit")
+    canvases.append(canvas)
+    paused = [event async for event in canvas.run(query="go")]
+    assert paused[-1]["event"] == "user_inputs" and list(paused[-1]["data"]["inputs"]) == ["second", "first"]
+    assert not any(event["event"] in {"workflow_finished", "message"} for event in paused)
+    pending = ["UserFillUp:b", "formA", "Message:later", "Message:case"]
+    assert canvas.path == pending
+    restored = Canvas(str(canvas), tenant_id="switch-unit")
+    canvases.append(restored)
+    events = [event async for event in restored.run(query="resume", inputs={"first": {"value": "one"}, "second": {"value": "two"}})]
+    assert [event["data"]["component_id"] for event in events if event["event"] == "node_started"] == pending
+    assert [event["data"]["content"] for event in events if event["event"] == "message"] == ["one/two", "Message:case"]
+    assert events[-1]["event"] == "workflow_finished" and not restored.error
+    fresh = Canvas(str(restored), tenant_id="switch-unit")
+    canvases.append(fresh)
+    events = [event async for event in fresh.run(query="another turn")]
+    assert [event["data"]["component_id"] for event in events if event["event"] == "node_started"] == ["begin", "Switch:route", "Message:else"]
