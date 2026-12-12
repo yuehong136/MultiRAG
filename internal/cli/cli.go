@@ -532,7 +532,7 @@ func credentialInput(input string) bool {
 	lexer := NewLexer(input)
 	previous := TokenEOF
 	for token := lexer.NextToken(); token.Type != TokenEOF; token = lexer.NextToken() {
-		if token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || previous == TokenCheck && token.Type == TokenProvider {
+		if token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
 			return true
 		}
 		previous = token.Type
@@ -731,23 +731,22 @@ SQL Commands (User Mode):
   SHOW CURRENT MODEL;                                    - Show current model settings
   SHOW INSTANCE 'name' FROM PROVIDER 'provider';         - Show provider instance details
   ADD PROVIDER 'name';                                   - Add a provider without API key
-  ADD PROVIDER 'name' 'api_key';                         - Add a provider with API key
   DELETE PROVIDER 'name';                                - Delete a provider
   ALTER PROVIDER 'name' NAME 'new_name';                 - Rename a provider (server-side pending)
-  CREATE PROVIDER 'name' INSTANCE 'instance' 'api_key';  - Create a provider instance
+  ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key';  - Create a provider instance
   ALTER INSTANCE 'name' NAME 'new' FROM PROVIDER 'p';    - Rename a provider instance
-  DROP INSTANCE 'name' FROM PROVIDER 'provider';         - Delete a provider instance
+  DELETE PROVIDER 'provider' INSTANCE 'name';         - Delete a provider instance
   ENABLE MODEL 'model' FROM 'provider' 'instance';       - Enable a model on an instance
   DISABLE MODEL 'model' FROM 'provider' 'instance';      - Disable a model on an instance
-  USE MODEL 'provider/instance/model';                   - Set current model for chat
+  USE MODEL 'model@instance@provider';                   - Set current model for chat
   ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT TOKENS 0, EMBEDDING;
-  REMOVE MODEL 'm1 m2' FROM PROVIDER 'p' INSTANCE 'i';    - Atomic batch deletion (DROP also accepted)
+  DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm1 m2';    - Atomic batch deletion
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   SEARCH 'query' ON DATASETS 'name' [WITH option value ...];
   GET METADATA OF DATASET 'name' 'another name';
   OPENAI_CHAT 'chat_id' 'message' [options];             - Chat with a dialog (OPENAI_CHAT -h for options)
   CHAT 'message';                                        - Chat using current model
-  CHAT 'provider/instance/model' 'message';              - Chat with specified model
+  CHAT 'model@instance@provider' 'message';              - Chat with specified model
   CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;             - Create dataset table in doc engine
   DROP CHUNK STORE FOR DATASET 'name';                             - Drop dataset table in doc engine
   CREATE METADATA STORE;                                 - Create doc metadata table

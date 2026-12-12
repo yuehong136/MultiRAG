@@ -236,8 +236,6 @@ func (p *Parser) parseCreateCommand() (*Command, error) {
 		return p.parseCreateChunkStore()
 	case TokenMetadata:
 		return p.parseCreateMetadataStore()
-	case TokenProvider:
-		return p.parseCreateProviderInstance()
 	default:
 		return nil, fmt.Errorf("unknown CREATE target: %s", p.curToken.Value)
 	}
@@ -247,9 +245,9 @@ func (p *Parser) parseAddCommand() (*Command, error) {
 	p.nextToken() // consume ADD
 	switch p.curToken.Type {
 	case TokenProvider:
-		return p.parseAddProvider()
+		return p.parseAPIAddProvider()
 	case TokenModel:
-		return p.parseAddModel()
+		return p.parseAPIAddModel()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
@@ -413,10 +411,6 @@ func (p *Parser) parseDropCommand() (*Command, error) {
 		return p.parseDropChunkStore()
 	case TokenMetadata:
 		return p.parseDropMetadataStore()
-	case TokenInstance:
-		return p.parseDropInstance()
-	case TokenModel:
-		return p.parseDropInstanceModel()
 	default:
 		return nil, fmt.Errorf("unknown DROP target: %s", p.curToken.Value)
 	}
@@ -427,7 +421,7 @@ func (p *Parser) parseDeleteCommand() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenProvider:
-		return p.parseDeleteProvider()
+		return p.parseAPIDeleteProvider()
 	case TokenMetadata:
 		return p.parseDeleteMeta()
 	default:
@@ -523,56 +517,74 @@ func (p *Parser) parseListProviders() (*Command, error) {
 	return NewCommand("list_providers"), nil
 }
 
-// parseAddProvider parses:
-//
-//	ADD PROVIDER '<name>';
-//	ADD PROVIDER '<name>' '<api_key>';
-func (p *Parser) parseAddProvider() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name: %w", err)
-	}
-
-	cmd := NewCommand("add_provider")
-	cmd.Params["provider_name"] = providerName
-
+func (p *Parser) parseAPIAddProvider() (*Command, error) {
 	p.nextToken()
-
-	// Optional api_key
-	if p.curToken.Type == TokenQuotedString {
-		apiKey, err := p.parseQuotedString()
-		if err != nil {
-			return nil, fmt.Errorf("expected api key: %w", err)
-		}
-		cmd.Params["api_key"] = apiKey
-		p.nextToken()
+	provider, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(provider) == "" {
+		return nil, fmt.Errorf("expected provider name")
 	}
-
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
+	p.nextToken()
+	if p.curToken.Type == TokenInstance {
+		return p.parseAddProviderInstance(provider)
 	}
-	return cmd, nil
+	cmd := NewCommand("api_add_provider")
+	cmd.Params["provider_name"] = provider
+	if p.curToken.Type == TokenEOF {
+		return cmd, nil
+	}
+	return cmd, p.finishServerCommand()
 }
-
-// parseDeleteProvider parses: DELETE PROVIDER '<name>';
-func (p *Parser) parseDeleteProvider() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name: %w", err)
-	}
-
-	cmd := NewCommand("delete_provider")
-	cmd.Params["provider_name"] = providerName
-
+func (p *Parser) parseAPIDeleteProvider() (*Command, error) {
 	p.nextToken()
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
+	provider, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(provider) == "" {
+		return nil, fmt.Errorf("expected provider name")
 	}
-	return cmd, nil
+	p.nextToken()
+	if p.curToken.Type == TokenInstance {
+		return p.parseAPIDeleteProviderInstance(provider)
+	}
+	cmd := NewCommand("api_delete_provider")
+	cmd.Params["provider_name"] = provider
+	if p.curToken.Type == TokenEOF {
+		return cmd, nil
+	}
+	return cmd, p.finishServerCommand()
+}
+func (p *Parser) parseAPIDeleteProviderInstance(provider string) (*Command, error) {
+	p.nextToken()
+	instance, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(instance) == "" {
+		return nil, fmt.Errorf("expected instance name")
+	}
+	p.nextToken()
+	if p.curToken.Type == TokenModels {
+		return p.parseAPIDeleteProviderInstanceModels(provider, instance)
+	}
+	cmd := NewCommand("api_delete_provider_instance")
+	cmd.Params["provider_name"], cmd.Params["instance_name"] = provider, instance
+	if p.curToken.Type == TokenEOF {
+		return cmd, nil
+	}
+	return cmd, p.finishServerCommand()
+}
+func (p *Parser) parseAPIDeleteProviderInstanceModels(provider, instance string) (*Command, error) {
+	p.nextToken()
+	raw, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	names, err := parseModelNames(raw)
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("api_delete_provider_instance_model")
+	cmd.Params["provider_name"], cmd.Params["instance_name"], cmd.Params["model_names"] = provider, instance, names
+	if p.curToken.Type == TokenEOF {
+		return cmd, nil
+	}
+	return cmd, p.finishServerCommand()
 }
 
 // parseUserAlterCommand dispatches user-mode ALTER commands.
@@ -1012,36 +1024,24 @@ func (p *Parser) parseInsertMetadataFromFile() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseCreateProviderInstance() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name: %w", err)
-	}
-
+func (p *Parser) parseAddProviderInstance(providerName string) (*Command, error) {
 	p.nextToken()
-	if p.curToken.Type != TokenInstance {
-		return nil, fmt.Errorf("expected INSTANCE after provider name")
-	}
-	p.nextToken()
-
 	instanceName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, fmt.Errorf("expected instance name: %w", err)
 	}
 
 	p.nextToken()
-	// Keep the legacy positional API key and accept the explicit KEY grammar.
-	if p.curToken.Type == TokenKey {
-		p.nextToken()
+	if strings.TrimSpace(instanceName) == "" || p.curToken.Type != TokenKey {
+		return nil, fmt.Errorf("expected instance name and KEY")
 	}
+	p.nextToken()
 	apiKey, err := p.parseQuotedString()
 	if err != nil {
 		return nil, fmt.Errorf("expected API key: %w", err)
 	}
 	p.nextToken()
-	cmd := NewCommand("create_provider_instance")
+	cmd := NewCommand("api_add_provider_instance")
 	cmd.Params["provider_name"], cmd.Params["instance_name"], cmd.Params["api_key"] = providerName, instanceName, apiKey
 	seen := make(map[int]bool)
 	for p.curToken.Type == TokenURL || p.curToken.Type == TokenRegion {
@@ -1210,39 +1210,6 @@ func (p *Parser) parseAlterInstance() (*Command, error) {
 	cmd := NewCommand("alter_provider_instance")
 	cmd.Params["instance_name"] = instanceName
 	cmd.Params["new_name"] = newName
-	cmd.Params["provider_name"] = providerName
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-// parseDropInstance parses DROP INSTANCE <name> FROM PROVIDER <name> command
-
-func (p *Parser) parseDropInstance() (*Command, error) {
-	p.nextToken() // consume INSTANCE
-
-	instanceName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected instance name: %w", err)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name after FROM PROVIDER: %w", err)
-	}
-
-	cmd := NewCommand("drop_provider_instance")
-	cmd.Params["instance_name"] = instanceName
 	cmd.Params["provider_name"] = providerName
 
 	p.nextToken()
@@ -1597,8 +1564,6 @@ func (p *Parser) parseRemoveCommand() (*Command, error) {
 	p.nextToken() // consume REMOVE
 
 	switch p.curToken.Type {
-	case TokenModel:
-		return p.parseDropInstanceModel()
 	case TokenTag:
 		return p.parseRemoveTags()
 	case TokenChunks, TokenAll:
@@ -1756,7 +1721,7 @@ type customModelDeclaration struct {
 }
 
 // parseAddModel parses a custom model declaration using the established capability names.
-func (p *Parser) parseAddModel() (*Command, error) {
+func (p *Parser) parseAPIAddModel() (*Command, error) {
 	p.nextToken()
 	rawModelNames, err := p.parseQuotedString()
 	if err != nil {
@@ -1793,7 +1758,7 @@ func (p *Parser) parseAddModel() (*Command, error) {
 		return nil, fmt.Errorf("expected WITH")
 	}
 	p.nextToken()
-	cmd := NewCommand("add_custom_model")
+	cmd := NewCommand("api_add_custom_model")
 	cmd.Params["provider_name"], cmd.Params["instance_name"] = providerName, instanceName
 	models := make([]customModelDeclaration, 0, len(modelNames))
 	for modelIndex, currentModelName := range modelNames {
@@ -2164,4 +2129,19 @@ func parseHistory(literal, delimiter string) ([]map[string]string, error) {
 		return nil, fmt.Errorf("history is empty or unparseable: %q", literal)
 	}
 	return turns, nil
+}
+
+func parseModelNames(raw string) ([]string, error) {
+	names := strings.Fields(raw)
+	if len(names) == 0 || len(names) > 100 {
+		return nil, fmt.Errorf("between 1 and 100 model names required")
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if seen[name] {
+			return nil, fmt.Errorf("duplicate model name: %s", name)
+		}
+		seen[name] = true
+	}
+	return names, nil
 }

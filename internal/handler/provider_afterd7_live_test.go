@@ -430,7 +430,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 			base := fixture.URL + "/instance"
 			if provider.name == "Xinference" && instance == "one" {
 				base += "/v1"
-				runCLI("afterd7-a-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY '' URL %q REGION 'office';`, provider.name, instance, base), true, "")
+				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY '' URL %q REGION 'office';`, provider.name, instance, base), true, "")
 			} else {
 				success(http.MethodPost, "/api/v1/providers/"+url.PathEscape(provider.name)+"/instances", map[string]any{"instance_name": instance, "api_key": key, "base_url": base, "region": "office"})
 			}

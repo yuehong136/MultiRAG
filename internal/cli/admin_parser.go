@@ -23,7 +23,7 @@ import (
 
 // ==================== Admin LIST ====================
 
-func (p *Parser) parseAdminListCommand() (*Command, error) {
+func (p *Parser) parseAdminListCommands() (*Command, error) {
 	p.nextToken() // consume LIST
 
 	switch p.curToken.Type {
@@ -66,6 +66,8 @@ func (p *Parser) parseAdminListCommand() (*Command, error) {
 		return p.parseAdminListIngestors()
 	case TokenProvider:
 		return p.parseAdminListProviderModels()
+	case TokenProviders:
+		return p.parseAdminListProviders()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -1956,6 +1958,7 @@ func (p *Parser) parseAdminSetRoleDefaultModel() (*Command, error) {
 	}
 	return cmd, nil
 }
+
 func (p *Parser) parseAdminResetCommand() (*Command, error) {
 	p.nextToken()
 	if p.curToken.Type != TokenRole {
@@ -1983,5 +1986,138 @@ func (p *Parser) parseAdminResetCommand() (*Command, error) {
 	p.nextToken()
 	cmd := NewCommand("admin_reset_role_default_model")
 	cmd.Params["role_name"], cmd.Params["model_type"] = role, kind
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListProviders() (*Command, error) {
+	p.nextToken()
+	return NewCommand("admin_list_providers"), nil
+}
+
+func (p *Parser) parseAdminAddCommand() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenProvider {
+		return nil, fmt.Errorf("expected PROVIDER")
+	}
+	return p.parseAdminAddModelProvider()
+}
+
+func (p *Parser) parseAdminDeleteCommands() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenProvider {
+		return nil, fmt.Errorf("expected PROVIDER")
+	}
+	return p.parseAdminDeleteProvider()
+}
+
+func (p *Parser) parseAdminAddModelProvider() (*Command, error) {
+	p.nextToken() // consume PROVIDER
+
+	providerName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(providerName) == "" {
+		return nil, fmt.Errorf("expected provider name")
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenInstance {
+		return p.parseAdminAddModelInstance(providerName)
+	}
+
+	cmd := NewCommand("admin_add_provider")
+	cmd.Params["provider_name"] = providerName
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminAddModelInstance(providerName string) (*Command, error) {
+	p.nextToken() // consume INSTANCE
+
+	instanceName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(instanceName) == "" {
+		return nil, fmt.Errorf("expected model instance name")
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenModel {
+		return p.parseAdminAddModel(providerName, instanceName)
+	}
+
+	cmd := NewCommand("admin_add_model_instance")
+	cmd.Params["provider_name"] = providerName
+	cmd.Params["instance_name"] = instanceName
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminAddModel(providerName, instanceName string) (*Command, error) {
+	p.nextToken() // consume MODEL
+
+	modelName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(modelName) == "" {
+		return nil, fmt.Errorf("expected model name")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_add_models")
+	cmd.Params["provider_name"] = providerName
+	cmd.Params["instance_name"] = instanceName
+	cmd.Params["model_names"] = []string{modelName}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminDeleteProvider() (*Command, error) {
+	p.nextToken() // consume PROVIDER
+
+	providerName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(providerName) == "" {
+		return nil, fmt.Errorf("expected provider name")
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenInstance {
+		return p.parseAdminDeleteModelInstance(providerName)
+	}
+
+	cmd := NewCommand("admin_delete_model_providers")
+	cmd.Params["provider_names"] = []string{providerName}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminDeleteModelInstance(providerName string) (*Command, error) {
+	p.nextToken() // consume INSTANCE
+
+	instanceName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(instanceName) == "" {
+		return nil, fmt.Errorf("expected model instance name")
+	}
+	p.nextToken()
+
+	if p.curToken.Type == TokenModel {
+		return p.parseAdminDeleteModel(providerName, instanceName)
+	}
+
+	cmd := NewCommand("admin_delete_model_instance")
+	cmd.Params["provider_name"] = providerName
+	cmd.Params["instance_names"] = []string{instanceName}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminDeleteModel(providerName, instanceName string) (*Command, error) {
+	p.nextToken() // consume MODEL
+
+	modelName, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(modelName) == "" {
+		return nil, fmt.Errorf("expected model name")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_delete_model")
+	cmd.Params["provider_name"] = providerName
+	cmd.Params["instance_name"] = instanceName
+	cmd.Params["model_names"] = []string{modelName}
+
 	return cmd, nil
 }

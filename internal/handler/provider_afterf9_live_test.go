@@ -416,7 +416,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 			}))
 			base := fixture.URL + "/instance"
-			runCLI(t, "afterf9-i-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI(t, "afterf9-i-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.name == "TokenHub" {
 				success(http.MethodPost, "/api/v1/providers/TokenHub/instances/"+instance+"/models", map[string]any{"model_name": p.embedding, "model_type": "embedding", "max_tokens": 1024})
 			}

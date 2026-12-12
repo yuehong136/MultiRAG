@@ -147,15 +147,15 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "show_model":
 		return c.CommonShowProviderModelCommand(cmd)
 	// Provider commands
-	case "add_provider":
-		return c.AddProvider(cmd)
+	case "api_add_provider":
+		return c.APIAddProviderCommand(cmd)
 	case "list_providers":
 		return c.ListProviders(cmd)
-	case "delete_provider":
-		return c.DeleteProvider(cmd)
+	case "api_delete_provider":
+		return c.APIDeleteProvider(cmd)
 	// Provider instance commands
-	case "create_provider_instance":
-		return c.CreateProviderInstance(cmd)
+	case "api_add_provider_instance":
+		return c.APIAddProviderInstanceCommand(cmd)
 	case "list_provider_instances":
 		return c.ListProviderInstances(cmd)
 	case "show_provider_instance":
@@ -168,15 +168,15 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.CheckProviderWithKey(cmd)
 	case "alter_provider_instance":
 		return c.AlterProviderInstance(cmd)
-	case "drop_instance_model":
-		return c.DropInstanceModel(cmd)
-	case "drop_provider_instance":
-		return c.DropProviderInstance(cmd)
+	case "api_delete_provider_instance_model":
+		return c.APIDeleteProviderInstanceModelCommand(cmd)
+	case "api_delete_provider_instance":
+		return c.APIDeleteProviderInstanceCommand(cmd)
 	case "enable_model":
 		return c.EnableOrDisableModel(cmd, "active")
 	case "disable_model":
 		return c.EnableOrDisableModel(cmd, "inactive")
-	case "add_custom_model":
+	case "api_add_custom_model":
 		return c.AddCustomModel(cmd)
 	case "embed_user_text":
 		return c.ModelInference(cmd, false)

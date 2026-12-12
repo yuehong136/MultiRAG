@@ -94,7 +94,10 @@ func decodeModelInstanceRegion(extra string) (string, error) {
 
 func (m *ModelProviderService) AddModelProvider(providerName, userID string) (common.ErrorCode, error) {
 
-	_, err := dao.GetModelProviderManager().GetProviderByName(providerName)
+	if m.providerManager == nil {
+		return common.CodeServerError, errors.New("provider catalog unavailable")
+	}
+	_, err := m.providerManager.GetProviderByName(providerName)
 	if err != nil {
 		return common.CodeNotFound, err
 	}
@@ -173,22 +176,22 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) DeleteModelProvider(providerName, userID string) (common.ErrorCode, error) {
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return common.CodeServerError, err
+func (m *ModelProviderService) DeleteModelProvider(userID, providerName string) (common.ErrorCode, error) {
+	inUse := errors.New("remove provider instances first")
+	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		var count int64
+		if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ?", provider.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return inUse
+		}
+		return tx.Unscoped().Delete(provider).Error
+	})
+	if errors.Is(err, inUse) {
+		return common.CodeConflict, err
 	}
-	if len(tenants) == 0 {
-		return common.CodeNotFound, errors.New("user has no tenants")
-	}
-	tenantID := tenants[0].TenantID
-
-	_, err = m.modelProviderDAO.DeleteByTenantIDAndProviderName(tenantID, providerName)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	return common.CodeSuccess, nil
+	return code, err
 }
 
 // ListSupportedModels keeps SQL ownership checks and remote discovery

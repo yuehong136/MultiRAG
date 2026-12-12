@@ -228,7 +228,7 @@ func TestProviderKeyHistoryAndErrors(t *testing.T) {
 		`CHECK PROVIDER 'OpenAI' REGION 'default' KEY private-key-canary;`,
 		`CHECK PROVIDER private-key-canary`,
 		"CHECK \x00PROVIDER 'OpenAI' REGION 'default' KEY 'private-key-canary';",
-		`CREATE PROVIDER 'OpenAI' INSTANCE 'one' KEY 'private-key-canary';`,
+		`ADD PROVIDER 'OpenAI' INSTANCE 'one' KEY 'private-key-canary';`,
 	} {
 		c.appendHistory(input)
 		if err := c.execute(input); err == nil || strings.Contains(err.Error(), "private-key-canary") {

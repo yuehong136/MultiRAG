@@ -436,7 +436,7 @@ func TestAfter2836ModelsHTTPCLIAndSQL(t *testing.T) {
 			if instance == "one" && (p.name == "GPUStack" || p.name == "Xinference") {
 				base += "/v1"
 			}
-			runCLI("after2836-f-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI("after2836-f-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			for _, declaration := range []struct{ name, kind string }{{p.chat, "CHAT"}, {p.embed, "EMBEDDING"}, {p.rerank, "RERANKER"}, {p.parse, "DOC_PARSE"}} {
 				if p.dynamic && declaration.name != "" {
 					runCLI("after2836-f-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH %s TOKENS 2048;`, declaration.name, p.name, instance, declaration.kind), true, "")

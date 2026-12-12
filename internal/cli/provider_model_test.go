@@ -12,41 +12,41 @@ import (
 )
 
 func TestProviderInstanceGrammar(t *testing.T) {
-	for _, input := range []string{`CREATE PROVIDER 'vllm' INSTANCE 'local' KEY '' URL 'http://localhost:8000/v1' REGION 'fixture';`, `CREATE PROVIDER 'vllm' INSTANCE 'local' '' URL 'http://localhost:8000/v1' REGION 'fixture';`} {
+	for _, input := range []string{`ADD PROVIDER 'vllm' INSTANCE 'local' KEY '' URL 'http://localhost:8000/v1' REGION 'fixture';`, `ADD PROVIDER 'vllm' INSTANCE 'local' KEY '' REGION 'fixture' URL 'http://localhost:8000/v1';`} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Params["base_url"] != "http://localhost:8000/v1" || cmd.Params["region"] != "fixture" {
 			t.Fatalf("%v %v", cmd, err)
 		}
 	}
-	cmd, err := NewParser(`CREATE PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'http://localhost:8000/v1';`).Parse(false)
+	cmd, err := NewParser(`ADD PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'http://localhost:8000/v1';`).Parse(false)
 	if err != nil || cmd.Params["region"] != nil {
 		t.Fatalf("%v %v", cmd, err)
 	}
-	for _, input := range []string{`CREATE PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'x' URL 'y';`, `CREATE PROVIDER 'vllm' INSTANCE 'local' KEY 'key' REGION 'x' trailing;`} {
+	for _, input := range []string{`ADD PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'x' URL 'y';`, `ADD PROVIDER 'vllm' INSTANCE 'local' KEY 'key' REGION 'x' trailing;`} {
 		if _, err := NewParser(input).Parse(false); err == nil {
 			t.Fatalf("accepted %s", input)
 		}
 	}
 }
 func TestProviderInstanceEmptyURLAndRegion(t *testing.T) {
-	cmd, err := NewParser(`CREATE PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'http://localhost:8000/v1' REGION '';`).Parse(false)
+	cmd, err := NewParser(`ADD PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL 'http://localhost:8000/v1' REGION '';`).Parse(false)
 	if err != nil || cmd.Params["region"] != "" {
 		t.Fatalf("empty region %v %v", cmd, err)
 	}
-	cmd, err = NewParser(`CREATE PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL '';`).Parse(false)
+	cmd, err = NewParser(`ADD PROVIDER 'vllm' INSTANCE 'local' KEY 'key' URL '';`).Parse(false)
 	if err != nil || cmd.Params["region"] != nil {
 		t.Fatalf("empty URL %v %v", cmd, err)
 	}
 }
-func TestLegacyProviderInstanceWithoutSemicolon(t *testing.T) {
-	if _, err := NewParser(`CREATE PROVIDER 'vllm' INSTANCE 'legacy' 'key'`).Parse(false); err != nil {
+func TestProviderInstanceWithoutSemicolon(t *testing.T) {
+	if _, err := NewParser(`ADD PROVIDER 'vllm' INSTANCE 'legacy' KEY 'key'`).Parse(false); err != nil {
 		t.Fatal(err)
 	}
 }
 func TestCustomModelGrammarAndCapabilities(t *testing.T) {
 	for option, typ := range map[string]string{"chat think": "chat", "vision think": "image2text", "asr": "speech2text", "ocr": "ocr", "embedding": "embedding", "rerank": "rerank", "tts": "tts"} {
 		cmd, err := NewParser(`ADD MODEL 'Qwen/Qwen2-0.5B' TO PROVIDER 'vllm' INSTANCE 'local' WITH TOKENS 131072 ` + option + `;`).Parse(false)
-		if err != nil || cmd.Type != "add_custom_model" || cmd.Params["models"].([]customModelDeclaration)[0].Types[0] != typ || cmd.Params["models"].([]customModelDeclaration)[0].MaxTokens != 131072 {
+		if err != nil || cmd.Type != "api_add_custom_model" || cmd.Params["models"].([]customModelDeclaration)[0].Types[0] != typ || cmd.Params["models"].([]customModelDeclaration)[0].MaxTokens != 131072 {
 			t.Fatalf("%s: %v %v", option, cmd, err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestCustomModelClientPayloadAndBusinessError(t *testing.T) {
 }
 
 func TestCreateDefaultProviderInstance(t *testing.T) {
-	cmd, err := NewParser(`CREATE PROVIDER 'vllm' INSTANCE 'default' KEY '' URL 'http://localhost:8000/v1';`).Parse(false)
+	cmd, err := NewParser(`ADD PROVIDER 'vllm' INSTANCE 'default' KEY '' URL 'http://localhost:8000/v1';`).Parse(false)
 	if err != nil || cmd.Params["instance_name"] != "default" {
 		t.Fatalf("default instance: %+v %v", cmd, err)
 	}

@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/service"
 )
 
 // ListRoles list all roles
@@ -911,9 +914,39 @@ var errEnterpriseModels = errors.New("model administration requires the enterpri
 func (s *Service) ShowRoleDefaultModels(roleName string) ([]map[string]interface{}, error) {
 	return nil, errEnterpriseModels
 }
+
 func (s *Service) SetRoleDefaultModel(roleName, modelID, modelType string) (map[string]interface{}, error) {
 	return nil, errEnterpriseModels
 }
+
 func (s *Service) ResetRoleDefaultModel(roleName, modelType string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListModelProviders(userID string, catalog *models.ProviderManager) ([]map[string]interface{}, common.ErrorCode, error) {
+	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListProvidersOfTenant(userID)
+}
+
+func (s *Service) AddModelProvider(userID, providerName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModelProviders(userID string, providerNames []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AddModelInstance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModelInstances(userID, providerName string, instances []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AddModels(userID, providerName, instanceName string, modelNames []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModels(userID, providerName, instanceName string, models []string) (map[string]interface{}, error) {
 	return nil, errEnterpriseModels
 }

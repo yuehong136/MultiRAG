@@ -19,7 +19,6 @@ package admin
 import (
 	"errors"
 	"multirag/internal/common"
-	"multirag/internal/service"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1136,7 +1135,7 @@ func (h *Handler) ListUserDefaultModels(c *gin.Context) {
 	success(c, models, "")
 }
 
-func (h *Handler) ListProviders(c *gin.Context) {
+func (h *Handler) ListModelProviders(c *gin.Context) {
 	if h.catalog == nil {
 		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
 		return
@@ -1167,7 +1166,7 @@ func (h *Handler) ListProviders(c *gin.Context) {
 		return
 	}
 
-	providers, code, err := service.NewModelProviderServiceWithCatalog(h.catalog, nil).ListProvidersOfTenant(c.GetString("user_id"))
+	providers, code, err := h.service.ListModelProviders(c.GetString("user_id"), h.catalog)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error()})
 		return
@@ -1332,6 +1331,114 @@ func (h *Handler) ResetRoleDefaultModel(c *gin.Context) {
 		return
 	}
 	result, err := h.service.ResetRoleDefaultModel(role, req.ModelType)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type AddProviderRequest struct {
+	ProviderName string `json:"provider_name" binding:"required"`
+}
+
+func (h *Handler) AddModelProvider(c *gin.Context) {
+	var req AddProviderRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.AddModelProvider(c.GetString("user_id"), req.ProviderName)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type DeleteProviderRequest struct {
+	ProviderNames []string `json:"provider_names" binding:"required,min=1,max=100,dive,required"`
+}
+
+func (h *Handler) DeleteModelProvider(c *gin.Context) {
+	var req DeleteProviderRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.DeleteModelProviders(c.GetString("user_id"), req.ProviderNames)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type AddModelInstanceRequest struct {
+	InstanceName string `json:"instance_name" binding:"required"`
+}
+
+func (h *Handler) AddModelInstance(c *gin.Context) {
+	var req AddModelInstanceRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.AddModelInstance(c.GetString("user_id"), c.Param("provider_name"), req.InstanceName)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type DropModelInstanceRequest struct {
+	InstanceNames []string `json:"instance_names" binding:"required,min=1,max=100,dive,required"`
+}
+
+func (h *Handler) DeleteModelInstance(c *gin.Context) {
+	var req DropModelInstanceRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.DeleteModelInstances(c.GetString("user_id"), c.Param("provider_name"), req.InstanceNames)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type AddModelsRequest struct {
+	ModelNames []string `json:"model_names" binding:"required,min=1,max=100,dive,required"`
+}
+
+func (h *Handler) AddModels(c *gin.Context) {
+	var req AddModelsRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.AddModels(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"), req.ModelNames)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type DropModelsRequest struct {
+	ModelNames []string `json:"model_names" binding:"required,min=1,max=100,dive,required"`
+}
+
+func (h *Handler) DeleteModels(c *gin.Context) {
+	var req DropModelsRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.DeleteModels(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"), req.ModelNames)
 	if err != nil {
 		errorResponse(c, err.Error(), http.StatusNotImplemented)
 		return

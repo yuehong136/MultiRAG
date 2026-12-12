@@ -205,7 +205,13 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// provider pool route group
 			provider := protected.Group("/providers")
 			{
-				provider.GET("/", r.handler.ListProviders)
+				provider.GET("", r.handler.ListModelProviders)
+				provider.POST("", r.handler.AddModelProvider)
+				provider.DELETE("", r.handler.DeleteModelProvider)
+				provider.POST("/:provider_name/instances", r.handler.AddModelInstance)
+				provider.DELETE("/:provider_name/instances", r.handler.DeleteModelInstance)
+				provider.POST("/:provider_name/instances/:instance_name/models", r.handler.AddModels)
+				provider.DELETE("/:provider_name/instances/:instance_name/models", r.handler.DeleteModels)
 				provider.GET("/:provider_name", r.handler.ShowProvider)
 				provider.GET("/:provider_name/models", r.handler.ListModels)
 				provider.GET("/:provider_name/models/:model_name", r.handler.ShowModel)

@@ -248,7 +248,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		return response
 	}
 	execute("afteraab-b-owner", "ADD PROVIDER 'vllm';", true)
-	execute("afteraab-b-owner", "CREATE PROVIDER 'vllm' INSTANCE '0' KEY '' URL '"+vendor.URL+"/v1';", true)
+	execute("afteraab-b-owner", "ADD PROVIDER 'vllm' INSTANCE '0' KEY '' URL '"+vendor.URL+"/v1';", true)
 	snapshot := func() string {
 		t.Helper()
 		var result strings.Builder
@@ -318,14 +318,14 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 	}
 	mutate("afteraab-b-owner", "ADD MODEL 'new-first b-embedding' TO PROVIDER 'vllm' INSTANCE '0' WITH CHAT, EMBEDDING;", false)
 	mutate("afteraab-b-other", "ADD MODEL 'foreign-one foreign-two' TO PROVIDER 'vllm' INSTANCE '0' WITH CHAT, EMBEDDING;", false)
-	mutate("afteraab-b-other", "REMOVE MODEL 'a-chat b-embedding' FROM 'vllm' '0';", false)
+	mutate("afteraab-b-other", "DELETE PROVIDER 'vllm' INSTANCE '0' MODELS 'a-chat b-embedding';", false)
 	beforeVendor := vendorCalls.Load()
 	execute("afteraab-b-other", "EMBED TEXT 'a' 'b' WITH 'b-embedding@0@vllm';", false)
 	if vendorCalls.Load() != beforeVendor {
 		t.Fatal("foreign inference reached provider")
 	}
-	mutate("afteraab-b-owner", "DROP MODEL 'a-chat z-missing' FROM 'vllm' '0';", false)
-	mutate("afteraab-b-owner", "REMOVE MODEL 'a-chat b-embedding' FROM 'vllm' '0';", true)
+	mutate("afteraab-b-owner", "DELETE PROVIDER 'vllm' INSTANCE '0' MODELS 'a-chat z-missing';", false)
+	mutate("afteraab-b-owner", "DELETE PROVIDER 'vllm' INSTANCE '0' MODELS 'a-chat b-embedding';", true)
 	if err := readback.QueryRow("SELECT count(*) FROM tenant_model").Scan(&count); err != nil || count != 0 {
 		t.Fatal("independent atomic deletion readback", count, err)
 	}

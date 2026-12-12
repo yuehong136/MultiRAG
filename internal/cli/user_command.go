@@ -692,45 +692,20 @@ func (c *MultiRAGClient) DropMetadataStore(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "DropMetadataStore succeeded"}, nil
 }
 
-func (c *MultiRAGClient) AddProvider(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user login required")
 	}
-
-	providerName, ok := cmd.Params["provider_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("provider name not provided")
+	provider, ok := cmd.Params["provider_name"].(string)
+	if !ok || strings.TrimSpace(provider) == "" {
+		return nil, fmt.Errorf("provider name required")
 	}
-
-	// Build payload
-	payload := map[string]interface{}{
-		"provider_name": providerName,
-	}
-
-	resp, err := c.HTTPClient.Request("PUT", "/providers", "web", nil, payload)
+	resp, err := c.HTTPClient.Request("PUT", "/providers", "api", nil, map[string]any{"provider_name": provider})
 	if err != nil {
-		return nil, fmt.Errorf("failed to add provider: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to add provider: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var result SimpleResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("add provider failed: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	result.Duration = 0
-	return &result, nil
+	return modelMutationResponse(resp.StatusCode, resp.Body, "add provider")
 }
-
-// ListProviders lists all providers
-// LIST PROVIDERS
 
 // ListProviders lists all providers
 // LIST PROVIDERS
@@ -739,7 +714,7 @@ func (c *MultiRAGClient) ListProviders(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
 
-	resp, err := c.HTTPClient.Request("GET", "/providers", "web", nil, nil)
+	resp, err := c.HTTPClient.Request("GET", "/providers", "api", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list providers: %w", err)
 	}
@@ -761,56 +736,21 @@ func (c *MultiRAGClient) ListProviders(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-// DeleteProvider deletes a provider
-// DELETE PROVIDER <name>
-
-// DeleteProvider deletes a provider
-// DELETE PROVIDER <name>
-func (c *MultiRAGClient) DeleteProvider(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user login required")
 	}
-
-	providerName, ok := cmd.Params["provider_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("provider name not provided")
+	provider, ok := cmd.Params["provider_name"].(string)
+	if !ok || strings.TrimSpace(provider) == "" {
+		return nil, fmt.Errorf("provider name required")
 	}
-
-	url := fmt.Sprintf("/providers/%s", providerName)
-
-	// Build payload
-	payload := map[string]interface{}{
-		"llm_factory": providerName,
-	}
-
-	resp, err := c.HTTPClient.Request("DELETE", url, "web", nil, payload)
+	resp, err := c.HTTPClient.Request("DELETE", "/providers/"+url.PathEscape(provider), "api", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to delete provider: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to delete provider: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var result SimpleResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("delete provider failed: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	result.Duration = 0
-	return &result, nil
+	return modelMutationResponse(resp.StatusCode, resp.Body, "delete provider")
 }
-
-// CreateProviderInstance creates a new provider instance
-// CREATE PROVIDER <name> INSTANCE <instance_name> [KEY] <api_key> [URL <base_url>] [REGION <region>]
-
-// CreateProviderInstance creates a new provider instance
-// CREATE PROVIDER <name> INSTANCE <instance_name> [KEY] <api_key> [URL <base_url>] [REGION <region>]
-func (c *MultiRAGClient) CreateProviderInstance(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIAddProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
@@ -1030,12 +970,7 @@ func (c *MultiRAGClient) AlterProviderInstance(cmd *Command) (ResponseIf, error)
 	return &result, nil
 }
 
-// DropProviderInstance deletes a provider instance
-// DROP INSTANCE <name> FROM PROVIDER <name>
-
-// DropProviderInstance deletes a provider instance
-// DROP INSTANCE <name> FROM PROVIDER <name>
-func (c *MultiRAGClient) DropProviderInstance(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIDeleteProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
@@ -1974,4 +1909,38 @@ func (f *chatThinkFilter) consume(delta string, final bool) string {
 		f.started = visible != ""
 	}
 	return visible
+}
+
+func (c *MultiRAGClient) APIDeleteProviderInstanceModelCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" {
+		return nil, fmt.Errorf("this command is only allowed in USER mode")
+	}
+	if c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("please login first")
+	}
+	values := make(map[string]string)
+	for _, field := range []string{"provider_name", "instance_name"} {
+		value, ok := cmd.Params[field].(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil, fmt.Errorf("%s is required", field)
+		}
+		values[field] = value
+	}
+	names, ok := cmd.Params["model_names"].([]string)
+	if !ok || len(names) == 0 || len(names) > 100 {
+		return nil, fmt.Errorf("between 1 and 100 models required")
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" || seen[name] {
+			return nil, fmt.Errorf("invalid or duplicate model name")
+		}
+		seen[name] = true
+	}
+	path := fmt.Sprintf("/providers/%s/instances/%s/models", url.PathEscape(values["provider_name"]), url.PathEscape(values["instance_name"]))
+	resp, err := c.HTTPClient.Request("DELETE", path, "api", nil, map[string]interface{}{"models": names})
+	if err != nil {
+		return nil, err
+	}
+	return modelMutationResponse(resp.StatusCode, resp.Body, "drop instance model")
 }

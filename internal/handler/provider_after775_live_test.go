@@ -369,7 +369,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 			}))
 			base := fixture.URL + "/instance"
-			runCLI(t, "after775-d-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI(t, "after775-d-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			var stored, extra string
 			if err := readback.QueryRow(`SELECT i.api_key,i.extra FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND p.tenant_id='after775-d-owner-tenant'`, p.name, instance).Scan(&stored, &extra); err != nil || stored != key || !strings.Contains(extra, base) {
 				t.Fatal("committed instance readback", p.name, instance, err)

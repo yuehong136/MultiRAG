@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"multirag/tests/support"
 	"net"
 	"net/http"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestProviderMutationsAuthenticateAndReturnNilOnFailure(t *testing.T) {
-	commands := []string{`CREATE PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DROP MODEL 'version' FROM PROVIDER 'Replicate' INSTANCE 'one';`, `DROP INSTANCE 'one' FROM 'Replicate';`}
+	commands := []string{`ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`}
 	for _, credential := range []string{"api", "login"} {
 		for i, syntax := range commands {
 			for _, reply := range []struct {
@@ -68,7 +69,7 @@ func TestProviderMutationsRejectMissingCredentialsBeforeHTTP(t *testing.T) {
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.Host = host
 	client.HTTPClient.Port = number
-	for _, syntax := range []string{`CREATE PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DROP MODEL 'version' FROM PROVIDER 'Replicate' INSTANCE 'one';`, `DROP INSTANCE 'one' FROM 'Replicate';`} {
+	for _, syntax := range []string{`ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`} {
 		cmd, err := NewParser(syntax).Parse(false)
 		if err != nil {
 			t.Fatal(err)
@@ -79,5 +80,57 @@ func TestProviderMutationsRejectMissingCredentialsBeforeHTTP(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatal("missing credentials reached HTTP", calls)
+	}
+}
+
+func TestProviderAdminCommandsAndRemovedSyntax(t *testing.T) {
+	for _, syntax := range []string{"ADD PROVIDER 'p' 'obsolete';", "ADD PROVIDER 'p' INSTANCE 'i' 'obsolete';", "CREATE PROVIDER 'p' INSTANCE 'i' KEY '';", "DROP MODEL 'm' FROM 'p' 'i';", "REMOVE MODEL 'm' FROM PROVIDER 'p' INSTANCE 'i';", "DROP INSTANCE 'i' FROM 'p';", "DELETE PROVIDER 'p'; trailing"} {
+		for _, admin := range []bool{true, false} {
+			if _, err := NewParser(syntax).Parse(admin); err == nil {
+				t.Error("retired provider grammar accepted", syntax, admin)
+			}
+		}
+	}
+	for _, tc := range []struct{ input, method, path, body string }{
+		{"LIST PROVIDERS;", "GET", "", ""},
+		{"ADD PROVIDER 'p';", "POST", "", `{"provider_name":"p"}`},
+		{"ADD PROVIDER 'p' INSTANCE 'i';", "POST", "/p/instances", `{"instance_name":"i"}`},
+		{"ADD PROVIDER 'p' INSTANCE 'i' MODEL 'm';", "POST", "/p/instances/i/models", `{"model_names":["m"]}`},
+		{"DELETE PROVIDER 'p' INSTANCE 'i' MODEL 'm';", "DELETE", "/p/instances/i/models", `{"model_names":["m"]}`},
+		{"DELETE PROVIDER 'p' INSTANCE 'i';", "DELETE", "/p/instances", `{"instance_names":["i"]}`},
+		{"DELETE PROVIDER 'p';", "DELETE", "", `{"provider_names":["p"]}`},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			cmd, err := NewParser(tc.input).Parse(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := NewMultiRAGClient("admin")
+			app := newTestCLIWithClient(t, client)
+			calls := 0
+			srv := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				data, _ := io.ReadAll(r.Body)
+				if r.Method != tc.method || r.URL.Path != "/api/v1/admin/providers"+tc.path || string(data) != tc.body || r.Header.Get("Authorization") != "local" {
+					t.Error("wrong method, path, identity or request body")
+				}
+				if r.Method == "GET" {
+					fmt.Fprint(w, `{"code":0,"data":[]}`)
+				} else {
+					w.WriteHeader(501)
+				}
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			client.HTTPClient.Host = u.Hostname()
+			client.HTTPClient.Port, _ = strconv.Atoi(u.Port())
+			if _, err = app.ExecuteCommand(cmd); err == nil || calls != 0 {
+				t.Fatal("admin session required")
+			}
+			client.HTTPClient.LoginToken = "local"
+			if _, err = app.ExecuteCommand(cmd); (err == nil) != (tc.method == "GET") || calls != 1 {
+				t.Fatal(err, calls)
+			}
+		})
 	}
 }

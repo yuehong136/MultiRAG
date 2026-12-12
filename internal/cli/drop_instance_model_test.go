@@ -13,19 +13,18 @@ import (
 
 func TestDropInstanceModelGrammarAndMode(t *testing.T) {
 	for _, input := range []string{
-		`DROP MODEL 'org/model' FROM 'vllm' 'local';`,
-		`DROP MODEL 'org/model' FROM PROVIDER 'vllm' INSTANCE 'local';`,
-		`DROP MODEL 'org/model' FROM 'vllm' 'local'`,
+		`DELETE PROVIDER 'vllm' INSTANCE 'local' MODELS 'org/model';`,
+		`DELETE PROVIDER 'vllm' INSTANCE 'local' MODELS 'org/model'`,
 	} {
 		cmd, err := NewParser(input).Parse(false)
-		if err != nil || cmd.Type != "drop_instance_model" || !reflect.DeepEqual(cmd.Params["model_names"], []string{"org/model"}) || cmd.Params["instance_name"] != "local" {
+		if err != nil || cmd.Type != "api_delete_provider_instance_model" || !reflect.DeepEqual(cmd.Params["model_names"], []string{"org/model"}) || cmd.Params["instance_name"] != "local" {
 			t.Fatalf("%v %v", cmd, err)
 		}
 		if _, err := NewParser(input).Parse(true); err == nil {
 			t.Fatal("admin accepted user model deletion")
 		}
 	}
-	for _, input := range []string{`DROP MODEL 'm' FROM 'p';`, `DROP MODEL 'm' 'p' 'i';`, `DROP MODEL 'm' FROM 'p' 'i' garbage;`, `DROP MODEL 'm' FROM 'p' 'i'; garbage`, `DROP MODEL PROVIDER 'p';`} {
+	for _, input := range []string{`DROP MODEL 'm' FROM 'p';`, `DROP MODEL 'm' 'p' 'i';`, `DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm' garbage;`, `DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm'; garbage`, `DROP MODEL PROVIDER 'p';`} {
 		if _, err := NewParser(input).Parse(false); err == nil {
 			t.Fatalf("accepted %s", input)
 		}
@@ -70,7 +69,7 @@ func TestDropInstanceModelClientErrorsAndEscaping(t *testing.T) {
 			client.HTTPClient.Host = u.Hostname()
 			client.HTTPClient.Port = port
 			client.HTTPClient.LoginToken = "fixture"
-			cmd := NewCommand("drop_instance_model")
+			cmd := NewCommand("api_delete_provider_instance_model")
 			cmd.Params["provider_name"] = "p?#"
 			cmd.Params["instance_name"] = "local name"
 			cmd.Params["model_names"] = []string{"org/model"}
@@ -79,7 +78,7 @@ func TestDropInstanceModelClientErrorsAndEscaping(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.ServerType = "admin"
-			if _, err := client.DropInstanceModel(cmd); err == nil {
+			if _, err := client.APIDeleteProviderInstanceModelCommand(cmd); err == nil {
 				t.Fatal("admin request sent")
 			}
 		})
