@@ -50,10 +50,20 @@ uv run mcp/server/server.py \
 - 工具使用 Pydantic 返回模型，提供字段级 `outputSchema` 和 `structuredContent`；两个工具当前都标为
   read-only/idempotent hints。annotations 是客户端提示，不代替服务端授权。
 
+检索结果中的文档元数据
+
+- `multirag_retrieval` 先按本次凭据验证可见数据集并执行检索。随后按文档 ID 排序，每页
+  30 条读取对应数据集的文档，遇到短页或空页结束。检索块的 `page_size` 与此分页相互独立。
+- 文档页读取失败时，保留原检索块，丢弃该数据集本轮扫描的全部文档元数据，下次请求重新读取。
+  已成功读取的数据集不受影响。成功的空列表也会缓存。
+- 每个连接器按凭据摘要与数据集 ID 缓存数据集信息和文档列表，两份 LRU 缓存各限 32 项。
+  每项约 5 分钟有效（随机偏移 ±30 秒），读取时清除过期项。传入 `force_refresh=true`
+  可清除当前凭据下所选数据集的两类缓存并重新读取。
+
 安全与运行时：
 
-- 全仓精确使用 `fastmcp==4.0.0b3` 和 `mcp==2.0.0`；FastMCP 4 仍为 beta，因此锁定版本和
-  modern/legacy 双向回归都是运行边界的一部分；
+- 生产 FastMCP 和 MCP SDK 版本以 [pyproject.toml](../pyproject.toml) 与 [uv.lock](../uv.lock) 为准，
+  协议矩阵另用独立锁定的 modern/legacy 环境；
 - FastMCP error middleware 隐藏底层异常细节；结构化日志不包含 payload；
 - Streamable HTTP 保留 Host/Origin DNS-rebinding 防护；公网域名必须显式配置 allowlist；
 - 当前限流是进程内桶，多 worker 之间不共享；
@@ -109,7 +119,8 @@ uv run pytest -q \
   tests/unit/test_mcp_tool_call_conn_compat.py \
   tests/unit/test_mcp_server_transport.py \
   tests/unit/test_mcp_server_security.py \
-  tests/unit/test_mcp_server_datasets.py
+  tests/unit/test_mcp_server_datasets.py \
+  tests/unit/test_mcp_document_metadata_pagination.py
 ```
 
 真实 loopback 子进程的 modern/legacy 双方向矩阵（含协商、路由 headers、无 session、
@@ -122,8 +133,10 @@ make mcp-compat
 `InputRequiredResult` 的 SDK2 类型、JSON-safe 旁路 metadata 和“不自动重跑”边界由上面的封闭
 `test_mcp_tool_call_conn_compat.py` 固定；当前跨进程矩阵不宣称已经实现 MRTR Host 或恢复状态机。
 
-任何实现任务完成前仍必须按仓库根 [`AGENTS.md`](../AGENTS.md) 执行 `make verify`；改到 DB、存储或
-检索路径时另跑 `make integration`。版本、身份、授权或 MRTR 任务还必须执行对应 ROADMAP 行声明的
+入站检索元数据用 `make integration TESTS=tests/integration/test_mcp_document_metadata.py`
+验证真实 MCP 客户端、REST 鉴权、分页和 SQL 读回。模型、排序与后页读失败由测试控制。
+其余验证按仓库根 [`AGENTS.md`](../AGENTS.md) 选择范围，完整本地验证使用 `make verify`
+和适用的 `make integration`。版本、身份、授权或 MRTR 任务还必须执行对应 ROADMAP 行声明的
 现代/legacy、正反授权和跨仓契约测试。
 
 ## 只读 Skills resources
