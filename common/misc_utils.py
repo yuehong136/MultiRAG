@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextvars
 import functools
 import hashlib
 import logging
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 
@@ -185,9 +187,10 @@ def _thread_pool_executor():
     return ThreadPoolExecutor(max_workers=max_workers)
 
 
-async def thread_pool_exec(func, *args, **kwargs):
+async def thread_pool_exec[T, **P](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    # run_in_executor does not copy the request context. Each submission needs
+    # its own copy, even when several calls share the same worker thread.
     loop = asyncio.get_running_loop()
-    if kwargs:
-        func = functools.partial(func, *args, **kwargs)
-        return await loop.run_in_executor(_thread_pool_executor(), func)
-    return await loop.run_in_executor(_thread_pool_executor(), func, *args)
+    ctx = contextvars.copy_context()
+    inner = functools.partial(func, *args, **kwargs)
+    return await loop.run_in_executor(_thread_pool_executor(), ctx.run, inner)
