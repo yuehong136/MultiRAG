@@ -17,6 +17,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -179,6 +180,20 @@ func applyPromptDefaults(p *PromptConfig) {
 	}
 }
 
+var ErrInvalidChatTopK = errors.New("top_k must be an integer between 1 and 2048")
+
+// ChatTopK reserves zero for an omitted field. A provided null or zero is invalid.
+type ChatTopK int64
+
+func (k *ChatTopK) UnmarshalJSON(raw []byte) error {
+	var value int64
+	if err := json.Unmarshal(raw, &value); err != nil || value < 1 || value > 10000 {
+		return ErrInvalidChatTopK
+	}
+	*k = ChatTopK(value)
+	return nil
+}
+
 // SetDialogRequest set chat request
 type SetDialogRequest struct {
 	DialogID               string                 `json:"dialog_id,omitempty"`
@@ -186,7 +201,7 @@ type SetDialogRequest struct {
 	Description            string                 `json:"description,omitempty"`
 	Icon                   string                 `json:"icon,omitempty"`
 	TopN                   int64                  `json:"top_n,omitempty"`
-	TopK                   int64                  `json:"top_k,omitempty"`
+	TopK                   ChatTopK               `json:"top_k,omitempty"`
 	RerankID               string                 `json:"rerank_id,omitempty"`
 	SimilarityThreshold    float64                `json:"similarity_threshold,omitempty"`
 	VectorSimilarityWeight float64                `json:"vector_similarity_weight,omitempty"`
@@ -226,17 +241,24 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 
 	name = strings.TrimSpace(name)
 
-	// Get tenant ID (use userID as default tenant)
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
-	if err != nil {
-		return nil, err
+	// An omitted setting must not overwrite a concurrent update. Unchanged
+	// values from older forms are accepted but excluded from the SQL update.
+	tenantID := userID
+	topK := int64(req.TopK)
+	writeTopK := topK != 0
+	if !isCreate {
+		current, err := s.getOwnedValidChat(userID, req.DialogID)
+		if err != nil {
+			return nil, err
+		}
+		if topK == current.TopK && topK > 2048 && topK <= 10000 {
+			writeTopK = false
+		}
 	}
-
-	var tenantID string
-	if len(tenantIDs) > 0 {
-		tenantID = tenantIDs[0]
-	} else {
-		tenantID = userID
+	if !writeTopK {
+		topK = 1024
+	} else if topK < 1 || topK > 2048 {
+		return nil, ErrInvalidChatTopK
 	}
 
 	// For create: check for duplicate names and generate unique name
@@ -266,11 +288,6 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 	topN := req.TopN
 	if topN == 0 {
 		topN = 6
-	}
-
-	topK := req.TopK
-	if topK == 0 {
-		topK = 1024
 	}
 
 	rerankID := req.RerankID
@@ -483,19 +500,24 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 		"prompt_config":            promptConfigMap,
 		"meta_data_filter":         metaDataFilter,
 		"top_n":                    topN,
-		"top_k":                    topK,
 		"rerank_id":                rerankID,
 		"similarity_threshold":     similarityThreshold,
 		"vector_similarity_weight": vectorSimilarityWeight,
 		"kb_ids":                   kbIDsJSON,
 	}
 
-	if err := s.chatDAO.UpdateByID(req.DialogID, updateData); err != nil {
-		return nil, errors.New("Dialog not found")
+	if writeTopK {
+		updateData["top_k"] = topK
+	}
+	if err := s.chatDAO.UpdateByID(req.DialogID, tenantID, updateData); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNoChatAuthorization
+		}
+		return nil, errors.New("Fail to update a chat")
 	}
 
 	// Get updated chat
-	chat, err := s.chatDAO.GetByID(req.DialogID)
+	chat, err := s.getOwnedValidChat(userID, req.DialogID)
 	if err != nil {
 		return nil, errors.New("Fail to update a chat")
 	}
@@ -557,18 +579,18 @@ func getEmbdIDs(kbs []*entity.Knowledgebase) []string {
 	return ids
 }
 
-var errNoChatAuthorization = errors.New("no authorization")
+var ErrNoChatAuthorization = errors.New("no authorization")
 
 func (s *ChatService) getOwnedValidChat(userID, chatID string) (*entity.Chat, error) {
 	chat, err := s.chatDAO.GetByIDAndStatus(chatID, string(entity.StatusValid))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, errNoChatAuthorization
+		return nil, ErrNoChatAuthorization
 	}
 	if err != nil {
 		return nil, err
 	}
 	if userID == "" || chat.TenantID != userID {
-		return nil, errNoChatAuthorization
+		return nil, ErrNoChatAuthorization
 	}
 	return chat, nil
 }
@@ -583,7 +605,7 @@ func (s *ChatService) DeleteChat(userID, chatID string) error {
 		return err
 	}
 	if !changed {
-		return errNoChatAuthorization
+		return ErrNoChatAuthorization
 	}
 	return nil
 }
@@ -645,7 +667,7 @@ func (s *ChatService) BulkDeleteChats(userID string, req *BulkDeleteChatsRequest
 			continue
 		}
 		failedIDs = append(failedIDs, id)
-		if errors.Is(err, errNoChatAuthorization) {
+		if errors.Is(err, ErrNoChatAuthorization) {
 			messages = append(messages, fmt.Sprintf("Chat(%s) not found.", id))
 		} else {
 			messages = append(messages, fmt.Sprintf("Failed to delete chat %s", id))

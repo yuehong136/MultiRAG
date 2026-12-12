@@ -333,6 +333,27 @@ type completionKnowledge struct {
 	noAnswer         string
 }
 
+func completionRetrievalRequest(dialog *entity.Chat, kbIDs []string, question string, docIDs []string) *RetrievalTestRequest {
+	page, size, top := 1, max(1, int(dialog.TopN)), int(dialog.TopK)
+	if top < 1 || top > 2048 {
+		top = 1024
+	}
+	if dialog.TopN == 0 {
+		docIDs = []string{}
+	}
+	req := &RetrievalTestRequest{DatasetIDs: kbIDs, Question: question, Page: &page, Size: &size, DocIDs: docIDs, TopK: &top, SimilarityThreshold: &dialog.SimilarityThreshold, VectorSimilarityWeight: &dialog.VectorSimilarityWeight, TenantRerankID: dialog.TenantRerankID, answer: &answerRetrievalOptions{chatTenantID: dialog.TenantID, chatID: dialog.LLMID, rerankTenantID: dialog.TenantID}}
+	if dialog.TenantLLMID != nil {
+		req.answer.chatID = *dialog.TenantLLMID
+	}
+	if dialog.TenantRerankID == nil && dialog.RerankID != "" {
+		req.RerankID = &dialog.RerankID
+	}
+	if dialog.MetaDataFilter != nil {
+		req.Filter = map[string]interface{}(*dialog.MetaDataFilter)
+	}
+	return req
+}
+
 func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (*completionKnowledge, error) {
 	if files := messages[len(messages)-1]["files"]; files != nil {
 		texts, images := []string{}, []string{}
@@ -420,27 +441,14 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	if question == "" {
 		return nil, fmt.Errorf("%w: a text question is required for retrieval", ErrRetrievalArgument)
 	}
-	if dialog.TopN < 0 || dialog.TopN > 100 || dialog.TopK < 0 || dialog.TopK > 2048 {
+	if dialog.TopN < 0 || dialog.TopN > 100 {
 		return nil, ErrRetrievalArgument
 	}
 	docIDs, err := completionDocIDs(messages[len(messages)-1])
 	if err != nil {
 		return nil, err
 	}
-	page, size, top := 1, max(1, int(dialog.TopN)), int(dialog.TopK)
-	if dialog.TopN == 0 {
-		docIDs = []string{}
-	}
-	req := &RetrievalTestRequest{DatasetIDs: kbIDs, Question: question, Page: &page, Size: &size, DocIDs: docIDs, TopK: &top, SimilarityThreshold: &dialog.SimilarityThreshold, VectorSimilarityWeight: &dialog.VectorSimilarityWeight, TenantRerankID: dialog.TenantRerankID, answer: &answerRetrievalOptions{chatTenantID: dialog.TenantID, chatID: dialog.LLMID, rerankTenantID: dialog.TenantID}}
-	if dialog.TenantLLMID != nil {
-		req.answer.chatID = *dialog.TenantLLMID
-	}
-	if dialog.TenantRerankID == nil && dialog.RerankID != "" {
-		req.RerankID = &dialog.RerankID
-	}
-	if dialog.MetaDataFilter != nil {
-		req.Filter = map[string]interface{}(*dialog.MetaDataFilter)
-	}
+	req := completionRetrievalRequest(dialog, kbIDs, question, docIDs)
 	citations, err := answerCitationSetting(dialog.PromptConfig, "quote", true)
 	if err != nil {
 		return nil, err
@@ -626,7 +634,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 				return nil, err
 			}
 			info := map[string]interface{}{"chunks": result.Chunks}
-			_, err = NewTOCEnhancer(s.chunks.docEngine, mdl, kbTenantIDStrings(kbs), kbIDs, req.Question, size).Enhance(ctx, info)
+			_, err = NewTOCEnhancer(s.chunks.docEngine, mdl, kbTenantIDStrings(kbs), kbIDs, req.Question, *req.Size).Enhance(ctx, info)
 			if err != nil {
 				return nil, err
 			}
