@@ -399,6 +399,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			chats := v1.Group("/chats")
 			{
 				chats.GET("", r.chatHandler.ListChats)
+				chats.DELETE("", r.chatHandler.BulkDeleteChats)
+				chats.DELETE("/:chat_id", r.chatHandler.DeleteChat)
 				chats.GET("/:chat_id", r.chatHandler.GetChat)
 			}
 
@@ -478,7 +480,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 		chat := authorized.Group("/v1/dialog")
 		{
 			chat.POST("/set", r.chatHandler.SetDialog)
-			chat.POST("/rm", r.chatHandler.RemoveChats)
 		}
 
 		// Chat session (conversation) routes
