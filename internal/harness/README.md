@@ -351,7 +351,7 @@ AgentCore provides high-level Agent abstractions on top of the graph engine:
 ```
 Agent interface (Run/Resume)
   └─ ReActAgent (ReAct loop with tool execution)
-       ├─ Uses ToolsNode or executeInlineTools for tool dispatch
+       ├─ Uses ToolsNode for tool dispatch
        ├─ Middleware chain (BeforeAgent → BeforeModel → AfterModel → AfterAgent)
        ├─ Model wrapper chain (EventSender → Retry → Failover → StateWrapper)
        └─ Supports both standard for-loop and graph-backed execution

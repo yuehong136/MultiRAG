@@ -144,9 +144,8 @@ type SubAgentMiddleware struct {
 
 // New creates a SubAgentMiddleware. Pass nil for cfg to use defaults.
 //
-// specs are validated immediately; AgentTool wrappers are created lazily in
-// Init (where the parent's ReActConfig is available for middleware
-// inheritance).
+// AgentTool wrappers are created lazily on first contribution. Use Init
+// before the first build when specs inherit middleware from the parent.
 func New(specs []SubAgentSpec, cfg *Config) *SubAgentMiddleware {
 	if cfg == nil {
 		cfg = &Config{}
