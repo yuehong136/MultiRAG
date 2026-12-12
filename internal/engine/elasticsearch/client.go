@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"multirag/internal/server"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -242,4 +243,41 @@ func convertBytes(bytes int64) string {
 		return fmt.Sprintf("%.2f kb", float64(bytes)/float64(KB))
 	}
 	return fmt.Sprintf("%d b", bytes)
+}
+
+// GetIndexStats returns the requested CAT index metrics. Never send an empty
+// selector to Elasticsearch, where it would enumerate all indices.
+func (e *elasticsearchEngine) GetIndexStats(indices []string) ([]map[string]interface{}, error) {
+	if len(indices) == 0 {
+		return []map[string]interface{}{}, nil
+	}
+	for _, index := range indices {
+		if strings.TrimSpace(index) == "" || strings.ContainsAny(index, "/*?,") || index == "_all" {
+			return nil, fmt.Errorf("explicit index names required")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req := esapi.CatIndicesRequest{Index: indices, Format: "json", H: []string{"index", "health", "status", "docs.count", "store.size", "dataset.size"}}
+	resp, err := req.Do(ctx, e.client)
+	if err != nil {
+		return nil, fmt.Errorf("get index stats: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return []map[string]interface{}{}, nil
+	}
+	if resp.IsError() {
+		return nil, fmt.Errorf("get index stats: HTTP %d", resp.StatusCode)
+	}
+	var rows []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil || rows == nil {
+		return nil, fmt.Errorf("invalid Elasticsearch index stats")
+	}
+	for _, row := range rows {
+		if name, ok := row["index"].(string); !ok || name == "" {
+			return nil, fmt.Errorf("missing index name in stats")
+		}
+	}
+	return rows, nil
 }

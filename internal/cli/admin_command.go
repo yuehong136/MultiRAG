@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
@@ -406,7 +407,11 @@ func (c *CLI) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
 	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	result, err := decodeUserUsage(cmd, resp, err, "files")
+	if err != nil {
+		return nil, err
+	}
+	return &UserStorageResponse{result}, nil
 }
 
 func (c *CLI) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
@@ -422,7 +427,11 @@ func (c *CLI) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
 	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	result, err := decodeUserUsage(cmd, resp, err, "rows")
+	if err != nil {
+		return nil, err
+	}
+	return &UserQuotaResponse{result}, nil
 }
 
 func (c *CLI) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
@@ -438,7 +447,11 @@ func (c *CLI) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
 	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(common.EncodeEmail(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
-	return decodeAdminObject(cmd, resp, err)
+	result, err := decodeUserUsage(cmd, resp, err, "indices")
+	if err != nil {
+		return nil, err
+	}
+	return &UserIndexResponse{result}, nil
 }
 
 func (c *CLI) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
@@ -1679,4 +1692,50 @@ func (c *CLI) AdminDeleteModelsCommand(cmd *Command) (ResponseIf, error) {
 
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
+}
+
+// Preserve integer storage counts and quotas beyond the float64 precision limit.
+func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (CommonDataResponse, error) {
+	var result CommonDataResponse
+	if err != nil {
+		return result, err
+	}
+	if err := checkResponse(cmd.Type, resp, true); err != nil {
+		return result, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
+	decoder.UseNumber()
+	if decoder.Decode(&result) != nil || result.Data == nil {
+		return result, fmt.Errorf("invalid %s response", key)
+	}
+	if _, found := result.Data["error"]; found {
+		return result, fmt.Errorf("%s requires the enterprise edition", cmd.Type)
+	}
+	if raw, ok := result.Data["_order"]; ok {
+		order, ok := raw.([]any)
+		if !ok {
+			return result, fmt.Errorf("invalid metric order")
+		}
+		for _, name := range order {
+			if _, ok := name.(string); !ok {
+				return result, fmt.Errorf("invalid metric name")
+			}
+		}
+	}
+	if raw, ok := result.Data[key]; ok {
+		rows, ok := raw.([]any)
+		if !ok {
+			return result, fmt.Errorf("invalid %s list", key)
+		}
+		for _, row := range rows {
+			fields, ok := row.(map[string]any)
+			if !ok || len(fields) == 0 {
+				return result, fmt.Errorf("invalid %s row", key)
+			}
+		}
+	} else if key == "rows" || len(result.orderedMetricTable()) == 0 {
+		return result, fmt.Errorf("missing %s data", key)
+	}
+	result.Duration = resp.Duration
+	return result, nil
 }
