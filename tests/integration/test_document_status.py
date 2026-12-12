@@ -25,7 +25,7 @@ from common.doc_store.doc_store_base import OrderByExpr
 from tests.support import event_loop
 from tests.support.document_parse_retirement import _ModelOutput, assert_retired_upload_has_no_work
 from tests.support.document_parse_retirement import parse_api as parse_api
-from tests.support.document_status import assert_retired_status_has_no_work, change, chunk, index_rows, sql_rows
+from tests.support.document_status import assert_enable_waits_for_document_lock, assert_retired_status_has_no_work, change, chunk, index_rows, sql_rows
 from tests.support.document_status import status_api as status_api
 from tests.support.runtime_upload import read_object
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
@@ -466,7 +466,7 @@ def test_python_commit_failure_uses_current_winner_or_reports_deleted_recovery(s
             connection.execute(sa.text(f"DROP FUNCTION usr_ai.{name}()"))
 
 
-def test_scoped_chunk_list_and_switch(status_api: dict[str, Any]) -> None:
+def test_scoped_chunk_list_and_switch(status_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = status_api
     before = index_rows(env)
     ids = [row["pk"] for row in before if row["doc_id"] == env["doc"]]
@@ -489,3 +489,27 @@ def test_scoped_chunk_list_and_switch(status_api: dict[str, Any]) -> None:
         assert requests.patch(f"{url}/{key}", headers=headers, json={"available": True}, timeout=30).json()["code"] == 0
     assert index_rows(env) == before
     print("Python GET / PATCH owner, sibling denied, 0 / false, independent strong Milvus readback and full row restoration")
+
+    import sys
+
+    calls: list[str] = []
+    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chunk"], "_embedding_model", lambda *_args: _ModelOutput("controlled", calls))
+    assert_enable_waits_for_document_lock(env, url, ids)
+    assert all(row["available_int"] == 0 for row in index_rows(env, env["doc"]))
+    assert change(env, [env["doc"]], 0).json()["code"] == 0
+    point = f"{url}/{ids[0]}"
+    assert requests.get(url, headers=headers, timeout=15).json()["data"]["total"] == 2
+    assert requests.get(point, headers=headers, timeout=15).json()["code"] == 0
+    assert requests.patch(point, headers=headers, json={"content": "edited while disabled"}, timeout=15).json()["code"] == 0
+    assert calls == ["encode"]
+    assert requests.patch(point, headers=headers, json={"available": True}, timeout=15).json()["code"] != 0
+    assert requests.patch(url, headers=headers, json={"chunk_ids": ids, "available": False}, timeout=15).json()["code"] == 0
+    for flag in (0, 1):
+        if flag:
+            assert change(env, [env["doc"]], 1).json()["code"] == 0
+        rows = index_rows(env, env["doc"])
+        assert rows[0]["content_with_weight"] == "edited while disabled"
+        assert [row["available_int"] for row in rows] == [flag, flag]
+        result = settings.docStoreConn.search(["id"], [], {"doc_id": env["doc"], "available_int": 1}, [], OrderByExpr(), 0, 10, [env["collection"]], [env["kb"]])
+        assert settings.docStoreConn.get_total(result) == 2 * flag
+    print("Python disabled document list/get/edit/switch and Milvus available-only search 0 -> 2 after document enable; controlled embeddings")

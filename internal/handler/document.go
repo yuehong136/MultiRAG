@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/common"
+	"multirag/internal/entity"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,15 +40,33 @@ type documentMetadataReader interface {
 	GetMetadataSummary(context.Context, string, string, []string) (map[string]interface{}, error)
 }
 
-// DocumentHandler document handler
+type documentServiceIface interface {
+	documentMetadataReader
+	CreateDocument(*service.CreateDocumentRequest) (*entity.Document, error)
+	GetDocumentByID(string) (*service.DocumentResponse, error)
+	UpdateDocument(string, *service.UpdateDocumentRequest) error
+	ListDocuments(int, int) ([]*service.DocumentResponse, int64, error)
+	GetDocumentsByAuthorID(int, int, int) ([]*service.DocumentResponse, int64, error)
+	SetDocumentMetadata(context.Context, string, string, map[string]interface{}) error
+	DeleteDocumentMetadata(context.Context, string, string, []string) error
+	GetMetadataByKBs(context.Context, string, []string) (map[string]interface{}, error)
+	GetThumbnails(context.Context, string, []string) (map[string]*string, error)
+	GetDocumentImage(context.Context, string, string) ([]byte, string, error)
+	ListDatasetDocuments(context.Context, string, string, int, int, string, bool) (*service.DatasetDocuments, common.ErrorCode, error)
+	UpdateDatasetDocument(context.Context, string, string, string, *service.UpdateDatasetDocumentRequest, map[string]bool) (*service.UpdateDatasetDocumentResponse, common.ErrorCode, error)
+	StopParseDocuments(context.Context, string, string, []string) (int, error)
+	DeleteDocuments(context.Context, string, string, []string, bool) (int, error)
+	BatchUpdateDocumentStatus(ctx context.Context, userID, datasetID, status string, documentIDs []string) (map[string]interface{}, common.ErrorCode, error)
+}
+
 type DocumentHandler struct {
-	documentService *service.DocumentService
+	documentService documentServiceIface
 	fileService     documentFileReader
 	metadataService documentMetadataReader
 }
 
 // NewDocumentHandler create document handler
-func NewDocumentHandler(documentService *service.DocumentService) *DocumentHandler {
+func NewDocumentHandler(documentService documentServiceIface) *DocumentHandler {
 	return &DocumentHandler{
 		documentService: documentService,
 	}
@@ -687,4 +706,48 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 		"code": common.CodeSuccess,
 		"data": data,
 	})
+}
+
+type batchDocumentStatusRequest struct {
+	DocIDs []string        `json:"doc_ids"`
+	Status json.RawMessage `json:"status"`
+}
+
+func parseDocumentStatus(raw json.RawMessage) (string, error) {
+	switch string(raw) {
+	case "0", `"0"`:
+		return "0", nil
+	case "1", `"1"`:
+		return "1", nil
+	}
+	return "", errors.New("status must be 0 or 1")
+}
+
+// BatchUpdateDocumentStatus shares Python's strict body and per-document wire contract.
+func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var req batchDocumentStatusRequest
+	err := bindObjectJSON(c, &req)
+	status, statusErr := parseDocumentStatus(bytes.TrimSpace(req.Status))
+	valid := err == nil && statusErr == nil && len(req.DocIDs) > 0
+	for _, id := range req.DocIDs {
+		valid = valid && strings.TrimSpace(id) != ""
+	}
+	if !valid {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": common.CodeArgumentError, "message": "doc_ids must be non-empty strings and status must be 0 or 1", "data": gin.H{}})
+		return
+	}
+	result, code, err := h.documentService.BatchUpdateDocumentStatus(c.Request.Context(), user.ID, c.Param("dataset_id"), status, req.DocIDs)
+	message = "success"
+	if err != nil {
+		message = err.Error()
+		if result == nil {
+			result = map[string]interface{}{}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"code": code, "message": message, "data": result})
 }

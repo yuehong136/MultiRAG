@@ -47,7 +47,7 @@ def _stub_write_context(monkeypatch: pytest.MonkeyPatch, db: Any) -> None:
         "_write_context",
         lambda _db, _user_id, _dataset_id, _document_id, *, lock_document=False: (
             SimpleNamespace(id="kb1", tenant_id="tenant-unit", name="kb", tenant_embd_id=None, embd_id="embed"),
-            SimpleNamespace(id="doc1", kb_id="kb1", name="d.txt", parser_id="naive"),
+            SimpleNamespace(id="doc1", kb_id="kb1", name="d.txt", parser_id="naive", status="1"),
         ),
     )
 

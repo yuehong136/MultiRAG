@@ -14,11 +14,14 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	esengine "multirag/internal/engine/elasticsearch"
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
+	"multirag/internal/service/chunk"
+	"multirag/internal/tokenizer"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/postgres"
@@ -30,12 +33,13 @@ import (
 )
 
 type liveDocumentStatusConfig struct {
-	SecretKey   string
-	Database    server.DatabaseConfig
-	InfinityURI string
-	InfinityDB  string
-	EngineType  server.EngineType
-	Milvus      server.MilvusConfig
+	SecretKey     string
+	Database      server.DatabaseConfig
+	InfinityURI   string
+	InfinityDB    string
+	EngineType    server.EngineType
+	Milvus        server.MilvusConfig
+	Elasticsearch server.ElasticsearchConfig
 }
 
 // This private signing key avoids writing the global system Redis secret.
@@ -94,6 +98,12 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	t.Log("three concurrently held PostgreSQL connections resolve usr_ai")
 	var store engine.DocEngine
 	switch cfg.EngineType {
+	case server.EngineElasticsearch:
+		store, err = esengine.NewEngine(&cfg.Elasticsearch)
+		if err == nil && os.Getenv("RAG_DICT_PATH") != "" {
+			err = tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1, DictPath: os.Getenv("RAG_DICT_PATH")})
+			defer tokenizer.Close()
+		}
 	case server.EngineInfinity:
 		store, err = infengine.NewEngine(&server.InfinityConfig{URI: cfg.InfinityURI, DBName: cfg.InfinityDB})
 	case server.EngineMilvus:
@@ -113,7 +123,7 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	engine := gin.New()
 	engine.Use(gin.Recovery())
 	documentHandler := handler.NewDocumentHandler(service.NewDocumentStatusService(db, store, cfg.EngineType))
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, documentHandler, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, documentHandler, handler.NewDatasetsHandler(service.NewDatasetsService(), store), nil, nil, handler.NewChunkHandler(chunk.NewChunkService(store), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	appRouter.Setup(engine)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

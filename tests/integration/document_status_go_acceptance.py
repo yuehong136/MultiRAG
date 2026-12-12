@@ -7,19 +7,21 @@ import subprocess
 import time
 from collections.abc import Iterator
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import infinity
 import pytest
 import requests
 import sqlalchemy as sa
+from elasticsearch import Elasticsearch
 from infinity.common import ConflictType, NetworkAddress
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, Tenant, User, UserTenant
+from api.db.db_models import Document, Knowledgebase, Tenant, User, UserTenant
 from common import settings
 from common.config_utils import CONFIGS
 from tests.integration.document_status_rpc_proxy import StatusRPCProxy
+from tests.support.document_status import assert_enable_waits_for_document_lock
 from tests.support.document_status import chunk as chunk
 from tests.support.document_status import index_rows as index_rows
 from tests.support.document_status import parse_api as parse_api
@@ -34,10 +36,21 @@ def go_status_api(status_api: dict[str, Any], tmp_path: Any, request: pytest.Fix
     kind = request.param
     go = os.environ.get("MULTIRAG_TEST_GO") or shutil.which("go")
     assert go
-    port = int(subprocess.check_output(["docker", "port", "multirag-a536-infinity", "23817"], text=True).strip().rsplit(":", 1)[1])
+    executable = os.environ.get("MULTIRAG_STATUS_GO_EXECUTABLE")
+    command = [executable, "-test.run=^TestDocumentStatusLiveServer$", "-test.v"] if executable else [go, "test", "./internal/handler", "-run", "^TestDocumentStatusLiveServer$", "-count=1", "-v"]
+    port = int(subprocess.check_output(["docker", "port", os.environ.get("MULTIRAG_STATUS_INFINITY_CONTAINER", "multirag-a536-infinity"), "23817"], text=True).strip().rsplit(":", 1)[1])
     conn = infinity.connect(NetworkAddress("127.0.0.1", port))
     db_name = "status_" + uuid4().hex
+    env["journal"].event("reserve-infinity", database=db_name, port=port)
+    request.addfinalizer(conn.disconnect)
     database = conn.create_database(db_name, ConflictType.Error)
+
+    def drop_database() -> None:
+        conn.drop_database(db_name, ConflictType.Error)
+        assert db_name not in conn.list_databases().db_names
+        env["journal"].event("infinity-cleanup-readback", database=db_name, absent=True)
+
+    request.addfinalizer(drop_database)
     table_name = env["collection"] + "_" + env["kb"]
     table = database.create_table(
         table_name,
@@ -61,6 +74,7 @@ def go_status_api(status_api: dict[str, Any], tmp_path: Any, request: pytest.Fix
     url = env["engine"].url
     milvus = CONFIGS["milvus"]
     proxy = StatusRPCProxy(port)
+    request.addfinalizer(proxy.close)
     cfg = {
         "SecretKey": settings.SECRET_KEY,
         "Database": {"Driver": "postgres", "Host": url.host, "Port": url.port, "Database": url.database, "Username": url.username, "Password": url.password, "Schema": "usr_ai"},
@@ -69,13 +83,37 @@ def go_status_api(status_api: dict[str, Any], tmp_path: Any, request: pytest.Fix
         "EngineType": kind,
         "Milvus": {"Hosts": milvus["hosts"], "Username": milvus.get("username", ""), "Password": milvus.get("password", ""), "DBName": milvus.get("db_name", "")},
     }
+    if kind == "elasticsearch":
+        es = CONFIGS["es"]
+        cfg["Elasticsearch"] = {"Hosts": es["hosts"], "Username": es["username"], "Password": es["password"]}
+        client = Elasticsearch(es["hosts"], basic_auth=(es["username"], es["password"]))
+        request.addfinalizer(client.close)
+        index = "multirag_" + env["owners"][0]
+        env["journal"].event("reserve-elasticsearch", index=index)
+        mappings = {k: {"type": "keyword"} for k in ["id", "kb_id", "doc_id", "mom_id", "tag_kwd"]}
+        mappings.update(available_int={"type": "integer"}, content_with_weight={"type": "text"}, content_ltks={"type": "text"})
+        client.indices.create(index=index, mappings={"properties": mappings})
+
+        def remove_index() -> None:
+            client.indices.delete(index=index)
+            assert not client.indices.exists(index=index)
+            env["journal"].event("es-cleanup-readback", index=index, absent=True)
+
+        request.addfinalizer(remove_index)
+        env.update(es_client=client, es_index=index)
+        for row in index_rows(env):
+            doc = {k: row[k] for k in ["pk", "kb_id", "doc_id", "available_int", "content_with_weight", "create_time", "tag_kwd"]}
+            doc.update(id=row["pk"], vector=[0.2, 0.3], mom_id="")
+            client.index(index=index, id=doc["id"], document=doc)
+        client.indices.refresh(index=index)
     config_path = tmp_path / "config.json"
+    request.addfinalizer(lambda: config_path.unlink(missing_ok=True))
     config_path.write_text(json.dumps(cfg))
     config_path.chmod(0o600)
     output_path = tmp_path / "go-live.log"
     with output_path.open("w") as output:
         process = subprocess.Popen(
-            [go, "test", "./internal/handler", "-run", "^TestDocumentStatusLiveServer$", "-count=1", "-v"],
+            command,
             env={**os.environ, "MULTIRAG_STATUS_LIVE_CONFIG": str(config_path)},
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -105,14 +143,9 @@ def go_status_api(status_api: dict[str, Any], tmp_path: Any, request: pytest.Fix
                 process.terminate()
                 process.wait(timeout=10)
                 raise
-            proxy.close()
-            config_path.unlink()
-            conn.drop_database(db_name, ConflictType.Error)
-            assert db_name not in conn.list_databases().db_names
-            conn.disconnect()
             assert result == 0, output_path.read_text()
             print(output_path.read_text())
-            print("Owned Infinity scratch database and Go listener/config clients cleaned; same scratch SQL resolves usr_ai in 3 pooled connections")
+            print("Owned Go listener closed; same scratch SQL resolves usr_ai in 3 pooled connections")
 
 
 def go_change(env: dict[str, Any], ids: list[str], status: Any, key: str | None = None, dataset: str | None = None) -> requests.Response:
@@ -134,33 +167,45 @@ def inf_rows(env: dict[str, Any], condition: str | None = None) -> dict[str, Any
     return {field: [values[index] for index in order] for field, values in normalized.items()}
 
 
-def test_go_actual_supported_and_unavailable_index_contract(go_status_api: dict[str, Any]) -> None:
+def stored_rows(env: dict[str, Any]) -> list[dict[str, Any]]:
+    if env["go_engine"] == "milvus":
+        return index_rows(env)
+    if env["go_engine"] == "elasticsearch":
+        hits = env["es_client"].search(index=env["es_index"], query={"match_all": {}}, size=100)["hits"]
+        assert hits["total"]["value"] == len(hits["hits"])
+        return sorted([h["_source"] for h in hits["hits"]], key=lambda row: row["pk"])
+    data = inf_rows(env)
+    return sorted([dict(zip(data, values, strict=True)) for values in zip(*data.values(), strict=True)], key=lambda row: row["id"])
+
+
+def test_go_actual_supported_index_contract(go_status_api: dict[str, Any]) -> None:
     env = go_status_api
     before_sql = sql_rows(env)
-    before_index, before_milvus = inf_rows(env), index_rows(env)
-    response = go_change(env, [env["doc"], env["doc"], uuid4().hex, env["foreign_doc"], env["second"]], 0)
+    before_index, before_milvus = stored_rows(env), index_rows(env)
+    missing = uuid4().hex
+    response = go_change(env, [env["doc"], env["doc"], missing, env["foreign_doc"], env["second"]], 0)
     assert response.status_code == 200 and response.json()["code"] == 500
     result = response.json()["data"]
-    if env["go_engine"] == "infinity":
-        assert result[env["doc"]] == result[env["second"]] == {"status": "0"}
-        assert sql_rows(env)[env["doc"]]["status"] == "0"
-        disabled = inf_rows(env)
-        assert disabled["available_int"] == [0, 0, 0]
-        disabled["available_int"] = before_index["available_int"]
-        assert disabled == before_index
-        assert go_change(env, [env["doc"]], "1").json()["code"] == 0
-        assert sql_rows(env)[env["doc"]]["status"] == "1"
-        # Force old index mismatch while SQL already enabled, then retry same status.
-        env["infinity_table"].update(f"doc_id = '{env['doc']}'", {"available_int": 0})
-        assert go_change(env, [env["doc"]], 1).json()["code"] == 0
-        assert all(value == 1 for value in inf_rows(env, f"doc_id = '{env['doc']}'")["available_int"])
-        assert go_change(env, [env["zero"]], 0).json()["code"] == 0
-        assert sql_rows(env)[env["zero"]]["status"] == "0"
-        assert go_change(env, [env["zero"]], 1).json()["code"] == 0
-    else:
-        assert "unavailable" in result[env["doc"]]["error"]
-        assert sql_rows(env) == before_sql
+    assert result[env["doc"]] == result[env["second"]] == {"status": "0"}, result
+    assert len(result) == 4 and "error" in result[missing] and "error" in result[env["foreign_doc"]]
+    assert sql_rows(env)[env["doc"]]["status"] == "0"
     assert sql_rows(env)[env["foreign_doc"]] == before_sql[env["foreign_doc"]]
+    assert stored_rows(env) == [dict(row, available_int=0) for row in before_index]
+    assert go_change(env, [env["doc"], env["second"]], "1").json()["code"] == 0
+    assert sql_rows(env)[env["doc"]]["status"] == "1"
+    assert stored_rows(env) == before_index
+    if env["go_engine"] == "infinity":
+        env["infinity_table"].update(f"doc_id = '{env['doc']}'", {"available_int": 0})
+    elif env["go_engine"] == "elasticsearch":
+        env["es_client"].update_by_query(index=env["es_index"], query={"term": {"doc_id": env["doc"]}}, script="ctx._source.available_int=0", refresh=True)
+    else:
+        assert settings.docStoreConn.update({"doc_id": env["doc"]}, {"available_int": 0}, env["collection"], env["kb"])
+    assert stored_rows(env) != before_index
+    assert go_change(env, [env["doc"]], 1).json()["code"] == 0
+    assert stored_rows(env) == before_index
+    assert go_change(env, [env["zero"]], 0).json()["code"] == 0
+    assert sql_rows(env)[env["zero"]]["status"] == "0"
+    assert go_change(env, [env["zero"]], 1).json()["code"] == 0
     assert index_rows(env) == before_milvus
     before_zero_sql, before_zero_index = sql_rows(env), inf_rows(env)
     # No index exists for this other dataset: all three engines can update a
@@ -192,12 +237,11 @@ def test_go_actual_body_membership_auth(go_status_api: dict[str, Any]) -> None:
             db.add(UserTenant(id=uuid4().hex, tenant_id=env["owners"][0], user_id=env["owners"][1], role=role, status=active, invited_by=env["owners"][0]))
             db.commit()
         response = go_change(env, [env["doc"]], 0, env["api_key"])
-        expected = (0 if env["go_engine"] == "infinity" else 500) if role == "admin" and active == "1" else 109
+        expected = 0 if role == "admin" and active == "1" else 109
         assert response.json()["code"] == expected
-    if env["go_engine"] != "infinity":
-        assert sql_rows(env) == before
+    assert sql_rows(env)[env["doc"]]["status"] == "0" and before[env["doc"]]["status"] == "1"
     jwt_response = go_change(env, [env["zero"]], 1, env["jwt"])
-    assert jwt_response.json()["code"] == (500 if env["go_engine"] == "milvus" else 0)
+    assert jwt_response.json()["code"] == 0
 
     with Session(env["engine"]) as db:
         db.execute(sa.update(User).where(User.id == env["owners"][0]).values(status="0"))
@@ -212,12 +256,9 @@ def test_go_actual_body_membership_auth(go_status_api: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("failure_phase", ["execute", "commit"])
-def test_go_sql_failure_compensates_real_infinity_and_continues(go_status_api: dict[str, Any], failure_phase: str) -> None:
+def test_go_sql_failure_compensates_real_index_and_continues(go_status_api: dict[str, Any], failure_phase: str) -> None:
     env = go_status_api
-    if env["go_engine"] != "infinity":
-        assert go_change(env, [env["doc"]], 0).json()["code"] == 500
-        return
-    before_sql, before_index = sql_rows(env), inf_rows(env)
+    before_sql, before_index = sql_rows(env), stored_rows(env)
     name = "status_guard_" + uuid4().hex
     with env["engine"].begin() as db:
         db.execute(
@@ -236,11 +277,8 @@ def test_go_sql_failure_compensates_real_infinity_and_continues(go_status_api: d
         assert response["code"] == 500 and response["data"][env["doc"]] == {"error": "Failed to update document status; retry to reconcile."}
         assert response["data"][env["second"]] == {"status": "0"}
         assert sql_rows(env)[env["doc"]] == before_sql[env["doc"]]
-        current = inf_rows(env)
-        for index, doc_id in enumerate(current["doc_id"]):
-            assert current["available_int"][index] == (1 if doc_id == env["doc"] else 0)
-        current["available_int"] = before_index["available_int"]
-        assert current == before_index
+        assert stored_rows(env) == [dict(row, available_int=1 if row["doc_id"] == env["doc"] else 0) for row in before_index]
+        print(env["go_engine"], failure_phase, "compensated failed SQL, sibling independently committed, verified full stored rows")
     finally:
         with env["engine"].begin() as db:
             db.execute(sa.text(f"DROP TRIGGER {name} ON usr_ai.t_ai_documents"))
@@ -275,18 +313,13 @@ def test_go_concurrent_status_writes_end_at_sql_winner(go_status_api: dict[str, 
     from concurrent.futures import ThreadPoolExecutor
 
     env = go_status_api
-    before = sql_rows(env)
     with ThreadPoolExecutor(max_workers=2) as pool:
         disable = pool.submit(go_change, env, [env["doc"]], 0)
         enable = pool.submit(go_change, env, [env["doc"]], 1)
         outcomes = [disable.result(timeout=30).json(), enable.result(timeout=30).json()]
-    if env["go_engine"] == "infinity":
-        assert [body["code"] for body in outcomes] == [0, 0]
-        winner = int(sql_rows(env)[env["doc"]]["status"])
-        assert all(value == winner for value in inf_rows(env, f"doc_id='{env['doc']}'")["available_int"])
-    else:
-        assert [body["code"] for body in outcomes] == [500, 500]
-        assert sql_rows(env) == before
+    assert [body["code"] for body in outcomes] == [0, 0]
+    winner = int(sql_rows(env)[env["doc"]]["status"])
+    assert [row["available_int"] for row in stored_rows(env) if row["doc_id"] == env["doc"]] == [winner, winner]
 
 
 @pytest.mark.parametrize("go_status_api", ["infinity"], indirect=True)
@@ -471,3 +504,87 @@ def test_real_infinity_mothers_retry_and_commit_recovery(go_status_api: dict[str
     print(
         f"Actual {stack} Infinity old(default empty mom_id) and new mothers remain0 across enable/same-state/SQL-commit recovery; ordinary empty mom_id enabled; other doc/dataset and all source/vector/created fields preserved"
     )
+
+
+@pytest.mark.parametrize("go_status_api", ["elasticsearch"], indirect=True)
+def test_go_dataset_chunk_management(go_status_api: dict[str, Any]) -> None:
+    env = go_status_api
+    before = stored_rows(env)
+    doc, kb = env["doc"], env["kb"]
+    ids = [row["id"] for row in before if row["doc_id"] == doc]
+    foreign = next(row["id"] for row in before if row["doc_id"] != doc)
+    root = f"{env['go_base']}/api/v1/datasets/{kb}/documents/{doc}/chunks"
+    headers = {"Authorization": f"Bearer {env['owner_key']}"}
+
+    def patch(suffix: str, **payload: Any) -> requests.Response:
+        return requests.patch(root + suffix, headers=headers, json=payload, timeout=15)
+
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(doc_num=2))
+    tags = env["go_base"] + "/api/v1/datasets/tags/aggregation"
+    response = requests.get(tags, headers=headers, params={"dataset_ids": f"{kb},{UUID(kb)}"}, timeout=10).json()
+    assert response["code"] == 0 and response["data"] == [{"value": "stable", "count": 3}], response
+    assert requests.get(tags, headers=headers, params={"dataset_ids": "0" * 32}, timeout=10).json()["code"] != 0
+    assert requests.get(root, timeout=10).status_code == 401
+    assert requests.get(root, headers={"Authorization": f"Bearer {env['api_key']}"}, timeout=10).json()["code"] == 403
+    assert requests.get(root.replace(doc, env["foreign_doc"]), headers=headers, timeout=10).json()["code"] == 404
+    response = requests.get(root, headers=headers, timeout=10).json()
+    assert response["code"] == 0, response
+    assert response["data"]["total"] == 2 and [c["chunk_id"] for c in response["data"]["chunks"]] == ids
+    assert patch("", chunk_ids=[ids[0], foreign], available_int=0).json()["code"] == 404
+    assert patch("/" + foreign, available=False).json()["code"] == 404
+    assert patch("/" + ids[0], document_id=env["second"], available=False).status_code == 400
+    assert stored_rows(env) == before
+    # Exercise the production DSL against the same index and read back using
+    # direct ES queries, including a rejected write and a complete noop.
+    import logging
+
+    from core.utils.es_conn import ESConnection
+
+    cls = next(cell.cell_contents for cell in ESConnection.__closure__ if isinstance(cell.cell_contents, type))
+    connector = object.__new__(cls)
+    connector.es = env["es_client"]
+    connector.logger = logging.getLogger(__name__)
+    assert not connector.update({"id": foreign, "doc_id": doc}, {"available_int": 0}, env["es_index"], kb)
+    assert not connector.update({"id": ids[0], "doc_id": doc}, {"available_int": 0}, env["es_index"], env["other_kb"])
+    assert stored_rows(env) == before
+    assert connector.update({"id": ids[0], "doc_id": doc}, {"available_int": 0}, env["es_index"], kb)
+    assert stored_rows(env) == [dict(row, available_int=int(row["id"] != ids[0])) for row in before]
+    for _ in range(2):
+        assert connector.update({"doc_id": doc}, {"available_int": 1}, env["es_index"], kb)
+        assert stored_rows(env) == before
+    print("Go UUID tag aggregation, Python real ES guarded point write and native DSL updates incl. noops confirmed")
+    assert patch("", chunk_ids=ids, available=False).json()["code"] == 0
+    assert stored_rows(env) == [dict(row, available_int=int(row["doc_id"] != doc)) for row in before]
+    for value in ["false", "0"]:
+        data = requests.get(root, headers=headers, params={"available": value, "page": 2, "page_size": 1}, timeout=10).json()["data"]
+        assert data["total"] == 2 and [c["chunk_id"] for c in data["chunks"]] == ids[1:]
+    assert patch("", chunk_ids=ids, available_int=1).json()["code"] == 0
+    assert stored_rows(env) == before
+    result = patch("/" + ids[0], content="document scope", available=False, questions=[" why "], important_keywords=[]).json()
+    assert result["code"] == 0, result
+    after = stored_rows(env)
+    assert [r for r in before if r["id"] != ids[0]] == [r for r in after if r["id"] != ids[0]]
+    changed = next(r for r in after if r["id"] == ids[0])
+    assert changed["available_int"] == 0 and changed["content_with_weight"] == "document scope" and changed["question_kwd"] == ["why"] and changed["important_kwd"] == []
+    for path in ["/v1/chunk/list", "/api/v1/chunk/update"]:
+        assert requests.post(env["go_base"] + path, headers=headers, json={}, timeout=10).status_code == 404
+    print("Go HTTP list and PATCH with ES independent readback, false/0, content tokens, sibling scope, legacy URLs 404")
+
+    assert_enable_waits_for_document_lock(env, root, ids)
+    assert [row["available_int"] for row in stored_rows(env) if row["doc_id"] == doc] == [0, 0]
+    assert go_change(env, [doc], 0).json()["code"] == 0
+    assert requests.get(root, headers=headers, timeout=10).json()["data"]["total"] == 2
+    assert requests.get(root + "/" + ids[0], headers=headers, timeout=10).json()["code"] == 0
+    assert patch("/" + ids[0], content="edited while disabled").json()["code"] == 0
+    assert patch("/" + ids[0], available=True).json()["code"] != 0
+    assert patch("", chunk_ids=ids, available_int=0).json()["code"] == 0
+    for flag in (0, 1):
+        if flag:
+            assert go_change(env, [doc], 1).json()["code"] == 0
+        rows = [row for row in stored_rows(env) if row["doc_id"] == doc]
+        assert rows[0]["content_with_weight"] == "edited while disabled"
+        assert [row["available_int"] for row in rows] == [flag, flag]
+        visible = env["es_client"].search(index=env["es_index"], query={"bool": {"filter": [{"term": {"kb_id": kb}}, {"term": {"doc_id": doc}}, {"term": {"available_int": 1}}]}})
+        assert visible["hits"]["total"]["value"] == 2 * flag
+    print("Go disabled document list/get/edit/switch and ES available-only search 0 -> 2 after document enable")

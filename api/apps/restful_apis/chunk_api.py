@@ -433,6 +433,10 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
         req = request.model_dump(exclude_unset=True)
         if any(value is None for key, value in req.items() if key not in {"image_base64", "tag_feas"}):
             return get_error_data_result(retmsg="Chunk fields cannot be null")
+        if doc.status == "0":
+            if req.get("available"):
+                return get_error_data_result(retmsg="Enable the document before enabling its chunks.")
+            req["available"] = False
         if set(req) == {"available"}:
             if not settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, {"available_int": int(req["available"])}, index_name[0], dataset_id):
                 return get_error_data_result(retmsg="Index updating failure")
@@ -566,12 +570,14 @@ def _switch_chunks(user_id: str, dataset_id: str, document_id: str, request: Swi
         context = _write_context(db, user_id, dataset_id, document_id, lock_document=True)
         if context is None:
             return get_error_data_result(retmsg="You don't own the dataset or document.")
-        kb, _ = context
+        kb, doc = context
         if not request.chunk_ids:
             return get_error_data_result(retmsg="`chunk_ids` is required.")
         if request.available_int is None and request.available is None:
             return get_error_data_result(retmsg="`available_int` or `available` is required.")
         available = request.available_int if request.available_int is not None else int(bool(request.available))
+        if doc.status == "0" and available:
+            return get_error_data_result(retmsg="Enable the document before enabling its chunks.")
         index_name = _index_name(kb)
         chunk_ids = list(dict.fromkeys(request.chunk_ids))
         for chunk_id in chunk_ids:
