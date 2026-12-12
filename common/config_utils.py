@@ -175,47 +175,9 @@ def _mask_sensitive_fields(config: Any, _already_copied: bool = False) -> Any:
     return config
 
 
-def show_configs():
-    msg = f"Current configs, from {conf_realpath(SERVICE_CONF)}:"
-    for k, v in CONFIGS.items():
-        # 使用递归函数处理所有配置项
-        masked_v = _mask_sensitive_fields(v) if isinstance(v, dict) else v
-        msg += f"\n\t{k}: {masked_v}"
-    # logging.info("默认不展示service_conf.yaml,如有需要,请至 api/utils/__init__.py 解开注释")
-    logging.info(msg)
-
-
-# def show_configs():
-#     msg = f"Current configs, from {conf_realpath(SERVICE_CONF)}:"
-#     for k, v in CONFIGS.items():
-#         if isinstance(v, dict):
-#             if "password" in v:
-#                 v = copy.deepcopy(v)
-#                 v["password"] = "*" * 8
-#             if "access_key" in v:
-#                 v = copy.deepcopy(v)
-#                 v["access_key"] = "*" * 8
-#             if "secret_key" in v:
-#                 v = copy.deepcopy(v)
-#                 v["secret_key"] = "*" * 8
-#             if "secret" in v:
-#                 v = copy.deepcopy(v)
-#                 v["secret"] = "*" * 8
-#             if "sas_token" in v:
-#                 v = copy.deepcopy(v)
-#                 v["sas_token"] = "*" * 8
-#             if "oauth" in k:
-#                 v = copy.deepcopy(v)
-#                 for key, val in v.items():
-#                     if "client_secret" in val:
-#                         val["client_secret"] = "*" * 8
-#             if "authentication" in k:
-#                 v = copy.deepcopy(v)
-#                 for key, val in v.items():
-#                     if "http_secret_key" in val:
-#                         val["http_secret_key"] = "*" * 8
-#         msg += f"\n\t{k}: {v}"
-#     logging.info(msg)
+def show_configs() -> None:
+    """仅记录配置来源和节数，避免将列表、自由文本或新供应商字段中的凭据写入日志。"""
+    logging.info("Loaded %d configuration sections from %s", len(CONFIGS), conf_realpath(SERVICE_CONF))
 
 
 def get_base_config(key, default=None):

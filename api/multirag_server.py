@@ -211,6 +211,8 @@ if __name__ == "__main__":
             host=settings.HOST_IP,
             port=settings.HOST_PORT,
             log_level="info",
+            access_log=False,
+            log_config=None,
             reload=RuntimeConfig.DEBUG,
             loop=loop_setup,
         )

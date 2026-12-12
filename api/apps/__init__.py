@@ -253,8 +253,9 @@ app.add_middleware(RecoveryOriginMiddleware)
 # request_id 中间件（add_middleware 后添加者在最外层）：置于最外层，
 # Session/CORS 及路由的日志全部携带 request_id；生成/透传 X-Request-ID
 # 并绑定日志上下文（common/log_ctx），响应头回写
-from api.middleware.request_context import RequestContextMiddleware
+from api.middleware.request_context import AccessLogMiddleware, RequestContextMiddleware
 
+app.add_middleware(AccessLogMiddleware)
 app.add_middleware(RequestContextMiddleware)
 
 # # 添加敏感词过滤中间件
@@ -281,7 +282,7 @@ def _load_user_by_api_token(token: str):
     try:
         objs = APIToken.query(token=token)
         if not objs:
-            logging.warning(f"_load_user_by_api_token: No APIToken found for token={token[:10]}...")
+            logging.warning("_load_user_by_api_token: No matching APIToken")
             return None
         db = SessionLocal()
         try:
@@ -477,11 +478,8 @@ def workflow_validation_error_handler(request: Request, exc: WorkflowValidationE
 
 
 @app.exception_handler(404)
-async def not_found_handler(request: Request, exc):
-    """
-    处理 404 错误，记录无效的 URL 请求
-    """
-    logging.error(f"The requested URL {request.url.path} was not found")
+async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
+    """404 的访问日志由中间件记录，未知路径可能包含凭据。"""
     message = f"Not Found: {request.url.path}"
     return JSONResponse(
         status_code=404,

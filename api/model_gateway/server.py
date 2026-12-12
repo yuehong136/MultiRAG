@@ -12,6 +12,7 @@ import uvicorn
 from fastapi import FastAPI
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
+from api.middleware.request_context import AccessLogMiddleware
 from api.model_gateway import overload
 from common.app_config import ModelGatewayConfig
 from common.log_utils import init_root_logger
@@ -21,7 +22,14 @@ def server_options(settings: ModelGatewayConfig) -> dict[str, Any]:
     """How uvicorn runs the data plane: the event loop, and the limit on caller connections where there is one."""
     # psycopg's async driver needs add_reader/add_writer, which the Windows
     # proactor loop lacks; see the same choice in api/multirag_server.py.
-    options: dict[str, Any] = {"host": settings.host, "port": settings.http_port, "log_level": "info", "loop": "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"}
+    options: dict[str, Any] = {
+        "access_log": False,
+        "log_config": None,
+        "host": settings.host,
+        "port": settings.http_port,
+        "log_level": "info",
+        "loop": "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
+    }
     room = overload.capacity(settings.max_connections)
     if room is not None:
         # The gate stands in front of uvicorn's HTTP protocol; a protocol switch would take a connection out of its count, and nothing here speaks WebSocket.
@@ -33,6 +41,7 @@ def server_options(settings: ModelGatewayConfig) -> dict[str, Any]:
 def serve(app: FastAPI, settings: ModelGatewayConfig) -> None:
     """Run ``app`` as the data plane process until it is told to stop."""
     logging.info("Model gateway listening on %s:%s", settings.host, settings.http_port)
+    app.add_middleware(AccessLogMiddleware)
     uvicorn.run(app, **server_options(settings))
 
 

@@ -758,6 +758,15 @@ class TaskExecutorConfig(_Section):
     metrics_port: int = 9464
 
 
+class LogConfig(_Section):
+    """各进程独立写日志，轮转参数与 Go 服务共用。"""
+
+    max_size: int = Field(default=100, ge=0)
+    max_backups: int = Field(default=10, ge=0)
+    max_age: int = Field(default=30, ge=0)
+    compress: bool = True
+
+
 class ObservabilityConfig(_Section):
     """observability section：OTel 追踪开关与导出目标（初始化单点见 common/observability.py）。"""
 
@@ -1108,6 +1117,7 @@ class AppConfig(BaseModel):
     authentication: AuthenticationConfig = AuthenticationConfig()
     smtp: SmtpConfig = SmtpConfig()
     task_executor: TaskExecutorConfig = TaskExecutorConfig()
+    log: LogConfig = LogConfig()
     observability: ObservabilityConfig = ObservabilityConfig()
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)

@@ -55,25 +55,25 @@ def setup_exception_handlers(app: FastAPI):
     """设置全局异常处理器"""
 
     @app.exception_handler(AdminException)
-    async def admin_exception_handler(request: Request, exc: AdminException):
+    async def admin_exception_handler(request: Request, exc: AdminException) -> JSONResponse:
         """处理 AdminException 异常"""
-        logging.error(f"AdminException: {exc.message}")
+        logging.warning("Admin request rejected (%s, code=%d)", type(exc).__name__, exc.code)
         return JSONResponse(status_code=status.HTTP_200_OK, content={"code": exc.code, "message": exc.message, "data": None})
 
     @app.exception_handler(RequestValidationError)
-    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
         """处理请求验证异常"""
-        logging.error(f"Validation error: {exc.errors()}")
+        logging.warning("Request validation failed (%d errors)", len(exc.errors()))
         return JSONResponse(status_code=status.HTTP_200_OK, content={"code": 400, "message": f"Validation error: {exc.errors()}", "data": None})
 
     @app.exception_handler(StarletteHTTPException)
-    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         """处理 HTTP 异常"""
-        logging.error(f"HTTP error: {exc.detail}")
+        logging.log(logging.ERROR if exc.status_code >= 500 else logging.WARNING, "HTTP error (status=%d)", exc.status_code)
         return JSONResponse(status_code=status.HTTP_200_OK, content={"code": exc.status_code, "message": exc.detail, "data": None})
 
     @app.exception_handler(Exception)
-    async def general_exception_handler(request: Request, exc: Exception):
+    async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """处理通用异常"""
-        logging.error(f"Unexpected error: {exc!s}", exc_info=True)
+        logging.error("Unexpected admin error (%s)", type(exc).__name__)
         return JSONResponse(status_code=status.HTTP_200_OK, content={"code": 500, "message": f"Internal server error: {exc!s}", "data": None})
