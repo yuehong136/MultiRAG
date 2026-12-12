@@ -17,35 +17,149 @@
 package common
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var (
 	atomicLevel = zap.NewAtomicLevelAt(zapcore.InfoLevel)
-	// Logger is ready during package initialization. Treat this pointer as read-only;
-	// Init and SetLevel update its shared atomic level without replacing the core.
-	Logger = newLogger(zapcore.Lock(zapcore.AddSync(os.Stdout)), atomicLevel)
+	output      = &logOutput{WriteSyncer: zapcore.AddSync(os.Stdout)}
+	// Callers capture Logger, Sugar and With(...) children before config loads.
+	// Keep their core and level stable across Init calls.
+	Logger = newLogger(output, atomicLevel)
 	Sugar  = Logger.Sugar()
 )
+
+// FileOutput enables rotation under ./logs when Path is non-empty.
+// Use ResolveCompress on the optional YAML flag before calling Init.
+type FileOutput struct {
+	Path       string
+	MaxSize    int
+	MaxBackups int
+	MaxAge     int
+	Compress   bool
+}
+
+const (
+	defaultMaxSizeMB  = 100
+	defaultMaxBackups = 10
+	defaultMaxAgeDays = 30
+)
+
+func parseZapLevel(level string) (zapcore.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug":
+		return zapcore.DebugLevel, nil
+	case "info":
+		return zapcore.InfoLevel, nil
+	case "warn", "warning":
+		return zapcore.WarnLevel, nil
+	case "error":
+		return zapcore.ErrorLevel, nil
+	case "fatal":
+		return zapcore.FatalLevel, nil
+	case "panic":
+		return zapcore.PanicLevel, nil
+	default:
+		return zapcore.InfoLevel, fmt.Errorf("unknown log level: %s", level)
+	}
+}
+
+// The lock covers both writes and closing the old file during reconfiguration.
+type logOutput struct {
+	sync.Mutex
+	zapcore.WriteSyncer
+	file *lumberjack.Logger
+}
+
+func (out *logOutput) Write(p []byte) (int, error) {
+	out.Lock()
+	defer out.Unlock()
+	return out.WriteSyncer.Write(p)
+}
+
+func (out *logOutput) Sync() error {
+	out.Lock()
+	defer out.Unlock()
+	return out.WriteSyncer.Sync()
+}
 
 func newLogger(output zapcore.WriteSyncer, level zap.AtomicLevel) *zap.Logger {
 	encoder := zapcore.EncoderConfig{
 		TimeKey: "timestamp", LevelKey: "level", NameKey: "logger", MessageKey: "msg",
 		StacktraceKey: "stacktrace", LineEnding: zapcore.DefaultLineEnding,
 		EncodeLevel:    zapcore.LowercaseLevelEncoder,
-		EncodeTime:     zapcore.TimeEncoderOfLayout("2006-01-02 15:04:05"),
+		EncodeTime:     zapcore.TimeEncoderOfLayout("2006-01-02T15:04:05.000Z07:00"),
 		EncodeDuration: zapcore.SecondsDurationEncoder,
 	}
-	return zap.New(zapcore.NewCore(zapcore.NewConsoleEncoder(encoder), output, level), zap.AddStacktrace(zapcore.ErrorLevel))
+	return zap.New(zapcore.NewCore(zapcore.NewConsoleEncoder(encoder), output, level), zap.AddCallerSkip(1))
 }
 
-// Init configures the already available logger. Invalid levels leave it unchanged.
-func Init(level string) error { return SetLevel(level) }
+// Init always writes to stdout. A bad level or file leaves the old logger live.
+func Init(level string, file FileOutput) error {
+	parsed, err := parseZapLevel(level)
+	if err != nil {
+		return err
+	}
+	output.Lock()
+	defer output.Unlock()
+	sink := zapcore.AddSync(os.Stdout)
+	var next *lumberjack.Logger
+	if file.Path != "" {
+		if !filepath.IsLocal(file.Path) || filepath.Clean(file.Path) == "." {
+			return errors.New("log.path must name a file under logs")
+		}
+		if file.MaxSize <= 0 {
+			file.MaxSize = defaultMaxSizeMB
+		}
+		if file.MaxBackups <= 0 {
+			file.MaxBackups = defaultMaxBackups
+		}
+		if file.MaxAge <= 0 {
+			file.MaxAge = defaultMaxAgeDays
+		}
+		path := filepath.Join("logs", file.Path)
+		// lumberjack may try to rename a directory or device on open failure.
+		if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+			return errors.New("log.path must be a regular file")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		next = &lumberjack.Logger{
+			Filename: path, MaxSize: file.MaxSize, MaxBackups: file.MaxBackups,
+			MaxAge: file.MaxAge, Compress: file.Compress, LocalTime: true,
+		}
+		// Open the actual sink now, even when the configured level suppresses startup messages.
+		if _, err := next.Write(nil); err != nil {
+			return errors.Join(fmt.Errorf("open log file: %w", err), next.Close())
+		}
+		sink = zap.CombineWriteSyncers(sink, zapcore.AddSync(next))
+	}
+	if prev := output.file; prev != nil {
+		if err := prev.Close(); err != nil {
+			if next != nil {
+				return errors.Join(err, next.Close())
+			}
+			return err
+		}
+	}
+	output.WriteSyncer, output.file = sink, next
+	atomicLevel.SetLevel(parsed)
+	return nil
+}
 
 // Sync flushes the output. Console descriptors may not support fsync.
 func Sync() { _ = Logger.Sync() }
@@ -58,8 +172,13 @@ func Fatal(msg string, fields ...zap.Field) {
 	Logger.Fatal(msg, fields...)
 }
 
-func Info(msg string, fields ...zap.Field)  { Logger.Info(msg, fields...) }
-func Error(msg string, err error)           { Logger.Error(msg, zap.Error(err)) }
+func Info(msg string, fields ...zap.Field) { Logger.Info(msg, fields...) }
+func Error(msg string, err error, fields ...zap.Field) {
+	if err != nil {
+		fields = append(fields, zap.Error(err))
+	}
+	Logger.Error(msg, fields...)
+}
 func Debug(msg string, fields ...zap.Field) { Logger.Debug(msg, fields...) }
 func Warn(msg string, fields ...zap.Field)  { Logger.Warn(msg, fields...) }
 func IsDebugEnabled() bool                  { return atomicLevel.Enabled(zapcore.DebugLevel) }
@@ -67,23 +186,62 @@ func GetLevel() string                      { return atomicLevel.String() }
 
 // SetLevel is safe concurrently with logging and other level updates.
 func SetLevel(level string) error {
-	var parsed zapcore.Level
-	switch level {
-	case "debug":
-		parsed = zapcore.DebugLevel
-	case "info":
-		parsed = zapcore.InfoLevel
-	case "warn", "warning":
-		parsed = zapcore.WarnLevel
-	case "error":
-		parsed = zapcore.ErrorLevel
-	case "fatal":
-		parsed = zapcore.FatalLevel
-	case "panic":
-		parsed = zapcore.PanicLevel
-	default:
-		return fmt.Errorf("unknown log level: %s", level)
+	zapLevel, err := parseZapLevel(level)
+	if err != nil {
+		return err
 	}
-	atomicLevel.SetLevel(parsed)
+	atomicLevel.SetLevel(zapLevel)
 	return nil
+}
+
+// ResolveCompress defaults to gzip unless explicitly disabled.
+func ResolveCompress(c *bool) bool {
+	if c == nil {
+		return true
+	}
+	return *c
+}
+
+// GinLogger runs outside recovery. Log only the matched template: credentials
+// may be path parameters, and unmatched paths and handler errors are untrusted.
+func GinLogger() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		queryLen := len(c.Request.URL.RawQuery)
+		c.Next()
+		status := c.Writer.Status()
+		path := c.FullPath()
+		if path == "" {
+			path = "<unmatched>"
+		}
+		ip := net.ParseIP(c.ClientIP())
+		fields := []zap.Field{
+			zap.Int("status", status),
+			zap.String("method", c.Request.Method),
+			zap.String("path", path),
+			zap.Duration("latency", time.Since(start)),
+			zap.String("client_ip", ip.String()),
+			zap.Int("size", c.Writer.Size()),
+			zap.Bool("has_query", queryLen != 0),
+			zap.Int("query_len", queryLen),
+		}
+		var ginErr error
+		if last := c.Errors.Last(); last != nil {
+			ginErr = fmt.Errorf("handler error (%T)", last.Err)
+			if status < 500 {
+				fields = append(fields, zap.Error(ginErr))
+			}
+		}
+		switch {
+		case status >= 500:
+			if ginErr == nil {
+				ginErr = errors.New("5xx response with no handler error attached")
+			}
+			Error("HTTP request", ginErr, fields...)
+		case status >= 400:
+			Warn("HTTP request", fields...)
+		default:
+			Info("HTTP request", fields...)
+		}
+	}
 }

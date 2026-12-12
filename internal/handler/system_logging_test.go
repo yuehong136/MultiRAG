@@ -21,19 +21,28 @@ func TestSystemLogLevelHTTP(t *testing.T) {
 	router.PUT("/level", handler.SetLogLevel)
 	captured := common.Logger.With()
 	for _, test := range []struct {
-		body   string
-		status int
-		level  string
+		body  string
+		code  common.ErrorCode
+		level string
 	}{
-		{`{"level":"debug"}`, http.StatusOK, "debug"},
-		{`{"level":"invalid"}`, http.StatusBadRequest, "debug"},
-		{`{}`, http.StatusBadRequest, "debug"},
-		{`{"level":"error"}`, http.StatusOK, "error"},
+		{`{"level":"debug"}`, 0, "debug"},
+		{`{"level":"invalid"}`, common.CodeDataError, "debug"},
+		{`{}`, common.CodeDataError, "debug"},
+		{`{"level":"error","pkg_name":"peewee"}`, 0, "error"},
+		{`{"level":" Warning "}`, 0, "warn"},
+		{`{"level":"debug","level":"error"}`, common.CodeDataError, "warn"},
 	} {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodPut, "/level", strings.NewReader(test.body)))
-		if response.Code != test.status || common.GetLevel() != test.level {
+		var update struct {
+			Code *common.ErrorCode
+			Data map[string]any
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &update); err != nil || update.Code == nil || *update.Code != test.code || response.Code != http.StatusOK || common.GetLevel() != test.level {
 			t.Fatalf("%s: %d %s", test.body, response.Code, response.Body.String())
+		}
+		if test.code == 0 && (len(update.Data) != 1 || update.Data["level"] == nil) {
+			t.Fatal("setter must return only the global level")
 		}
 		response = httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/level", nil))

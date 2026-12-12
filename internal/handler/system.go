@@ -146,7 +146,7 @@ func (h *SystemHandler) GetLogLevel(c *gin.Context) {
 // SetLogLevelRequest set log level request
 type SetLogLevelRequest struct {
 	Level   string `json:"level" binding:"required"`
-	PkgName string `json:"pkg_name,omitempty"`
+	PkgName string `json:"pkg_name"` // Accepted but ignored. Go has one global level.
 }
 
 // SetLogLevel sets the log level at runtime
@@ -157,29 +157,25 @@ func (h *SystemHandler) SetLogLevel(c *gin.Context) {
 		return
 	}
 	var req SetLogLevelRequest
-	if err := bindObjectJSON(c, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
+	if err := bindObjectJSON(c, &req); err != nil || req.Level == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeDataError,
 			"message": "level is required",
 		})
 		return
 	}
 
-	if req.PkgName != "" && req.PkgName != "root" {
-		jsonError(c, common.CodeArgumentError, "Package log levels are unavailable.")
-		return
-	}
 	if err := common.SetLevel(req.Level); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeDataError,
+			"message": "Invalid log level",
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    0,
-		"message": "Log level updated successfully",
+		"message": "success",
 		"data":    gin.H{"level": req.Level},
 	})
 }

@@ -3,11 +3,16 @@ package canvas
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/eino/compose"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // RunResult is the outcome of one invocation. The service stores the
@@ -21,14 +26,20 @@ type RunResult struct {
 }
 
 // Run invokes the compiled workflow with its persisted checkpoint key.
-func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *CanvasState, runID string, input map[string]any) RunResult {
+func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *CanvasState, runID string, input map[string]any) (result RunResult) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			common.Error("canvas runner PANIC", nil, zap.String("run", runID), zap.String("panic_type", fmt.Sprintf("%T", rec)), zap.ByteString("stack", debug.Stack()))
+			result = RunResult{Status: "failed", Event: "error", Data: map[string]any{"message": "Agent execution failed."}}
+		}
+	}()
 	_, runErr := compiled.Workflow.Invoke(ctx, input, compose.WithCheckPointID(runID))
 	data := map[string]any{}
 	event := "workflow_finished"
-	result := RunResult{}
 	switch {
 	case IsInterruptError(runErr):
 		contexts := ExtractInterruptContexts(runErr)
+		common.Info("canvas runner interrupt", zap.String("run", runID), zap.Int("contexts", len(contexts)))
 		specs := map[string]any{}
 		for _, item := range contexts {
 			for cur := item; cur != nil; cur = cur.Parent {
@@ -57,6 +68,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 			data["message"] = "Agent interrupted without a resumable input."
 		}
 	case runErr != nil:
+		common.Debug("RunAgent invoke err", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", runErr)))
 		result.Status = "failed"
 		event = "error"
 		data["message"] = "Agent execution failed."
@@ -104,6 +116,7 @@ func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 		if emit == nil {
 			return body(ctx, input)
 		}
+		common.Debug("node_started", zap.String("cpnID", id), zap.String("componentName", name))
 		started := time.Now()
 		emit("node_started", map[string]any{"component_id": id, "component_name": name, "component_type": name, "created_at": started.Unix()})
 		out, err := body(ctx, input)

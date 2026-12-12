@@ -38,7 +38,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 		t.Skip("requires owned hosted-provider config")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if e := common.Init("error"); e != nil {
+	if e := common.Init("error", common.FileOutput{}); e != nil {
 		t.Fatal(e)
 	}
 	if e := server.FromConfigFile(config); e != nil {

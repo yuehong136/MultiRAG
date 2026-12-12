@@ -56,6 +56,11 @@ func run() error {
 		return nil
 	}
 
+	if err := common.Init("info", common.FileOutput{}); err != nil {
+		return err
+	}
+	defer common.Sync()
+	server.SetLogger(common.Logger)
 	if err := server.Init(*configPath); err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -69,11 +74,23 @@ func run() error {
 	if debugFlag {
 		cfg.Log.Level = "debug"
 	}
-	if cfg.Log.Level != "" {
-		if err := common.Init(cfg.Log.Level); err != nil {
-			return err
-		}
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = "info"
 	}
+	fileOut := common.FileOutput{
+		Path:       "ingestion_server.log",
+		MaxSize:    cfg.Log.MaxSize,
+		MaxBackups: cfg.Log.MaxBackups,
+		MaxAge:     cfg.Log.MaxAge,
+		Compress:   common.ResolveCompress(cfg.Log.Compress),
+	}
+	if cfg.Log.Path != "" {
+		fileOut.Path = cfg.Log.Path
+	}
+	if err := common.Init(cfg.Log.Level, fileOut); err != nil {
+		return fmt.Errorf("configure logging: %w", err)
+	}
+
 	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}

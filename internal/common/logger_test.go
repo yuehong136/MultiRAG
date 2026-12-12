@@ -44,11 +44,11 @@ func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
 	original, sugar := Logger, Sugar
 	core, observed := observer.New(atomicLevel)
 	captured := Logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core })).With(zap.String("component", "captured"))
-	if err := Init("error"); err != nil {
+	if err := Init("error", FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	captured.Info("hidden")
-	if err := Init("debug"); err != nil {
+	if err := Init("debug", FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	captured.Debug("visible")
@@ -71,7 +71,7 @@ func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
 		}
 	}
 	before := GetLevel()
-	if Init("invalid") == nil || GetLevel() != before {
+	if Init("invalid", FileOutput{}) == nil || GetLevel() != before {
 		t.Fatal("invalid Init modified level")
 	}
 	if SetLevel("") == nil || GetLevel() != before {
@@ -87,7 +87,9 @@ func TestLogLevelConcurrent(t *testing.T) {
 		go func() {
 			defer group.Done()
 			for n := 0; n < 100; n++ {
-				_ = Init("error")
+				if err := Init("error", FileOutput{}); err != nil {
+					t.Error(err)
+				}
 				_ = SetLevel("info")
 				_ = GetLevel()
 				_ = IsDebugEnabled()

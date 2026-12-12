@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"reflect"
 	"slices"
 	"sort"
@@ -19,6 +18,9 @@ import (
 	"multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // Engine implements the Pregel (bulk-synchronous parallel) execution model
@@ -483,7 +485,7 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 					go func(cp map[string]interface{}, cpID string, s int) {
 						if err := e.saveCheckpoint(context.Background(), threadID, cpID, s, cp); err != nil {
 							// Log async error but don't fail execution
-							log.Printf("async checkpoint save failed: %v", err)
+							common.Error("async checkpoint save failed", err, zap.String("thread_id", threadID), zap.String("checkpoint_id", cpID), zap.Int("step", s))
 						}
 					}(checkpoint, checkpointID, step)
 				case types.DurabilityExit:

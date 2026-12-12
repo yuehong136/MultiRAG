@@ -23,7 +23,7 @@ func runCLI() int {
 		return 0
 	}
 	defer common.Sync()
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("warn", common.FileOutput{}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

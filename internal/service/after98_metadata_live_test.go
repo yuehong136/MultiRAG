@@ -134,7 +134,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	client := &http.Client{Timeout: 10 * time.Second}

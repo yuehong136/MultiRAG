@@ -51,7 +51,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	t.Chdir(projectRoot)
 	t.Setenv("MULTIRAG_AFTER775_D_RESOURCES", os.Getenv("MULTIRAG_AFTER4776_G_RESOURCES"))
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {

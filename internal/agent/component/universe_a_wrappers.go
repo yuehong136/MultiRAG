@@ -40,6 +40,9 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 
 	agenttool "multirag/internal/agent/tool"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // tavilySearchComponent delegates to internal/agent/tool/TavilyTool.
@@ -514,6 +517,7 @@ func (c *codeExecComponent) Invoke(ctx context.Context, inputs map[string]any) (
 	if args, ok := c.params["arguments"].(map[string]any); ok {
 		call["arguments"] = resolveCodeExecArguments(args, inputs)
 	}
+	common.Debug("CodeExec wrapper invoke", zap.Int("params_keys", len(c.params)), zap.Int("inputs_keys", len(inputs)), zap.Int("merged_keys", len(call)), zap.Bool("has_arguments", call["arguments"] != nil))
 	raw, err := json.Marshal(call)
 	if err != nil {
 		return nil, err
@@ -551,6 +555,7 @@ func applyCodeExecBusinessOutputs(decoded map[string]any, outputs map[string]any
 		return
 	}
 	rawResult := resolveCodeExecBusinessResult(decoded)
+	common.Debug("CodeExec wrapper", zap.Int("decoded_keys", len(decoded)), zap.Bool("has_raw_result", rawResult != nil), zap.Bool("has_content", decoded["content"] != nil), zap.Int("outputs_keys", len(outputs)))
 	if existingErr, _ := decoded["_ERROR"].(string); strings.TrimSpace(existingErr) != "" {
 		for name := range outputs {
 			if isCodeExecSystemOutput(name) {

@@ -61,7 +61,11 @@ func InitDB() error {
 	}
 
 	gormConfig := &gorm.Config{
-		Logger: gormLogger.Default.LogMode(gormLogLevel),
+		// Debug SQL must never interpolate access tokens or provider credentials.
+		Logger: gormLogger.New(zap.NewStdLog(common.Logger), gormLogger.Config{
+			LogLevel:             gormLogLevel,
+			ParameterizedQueries: true,
+		}),
 		NowFunc: func() time.Time {
 			return time.Now().Local()
 		},
@@ -193,7 +197,10 @@ func GetDB() *gorm.DB {
 
 // GetModelProviderManager get model provider manager instance
 func GetModelProviderManager() *modelModule.ProviderManager {
-	manager, _ := loadModelProviderManager()
+	manager, err := loadModelProviderManager()
+	if err != nil {
+		common.Fatal("Failed to load model providers", zap.Error(err))
+	}
 	return manager
 }
 

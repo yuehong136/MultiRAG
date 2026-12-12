@@ -246,3 +246,15 @@ dcs_server:
   semantic_server:
     access_key: ${DCS_ACCESS_KEY:-multirag}
     secret_key: ${DCS_SECRET_KEY:-}
+
+# Rotation settings apply to Python and Go. Python keeps per-process names,
+# LOG_LEVELS and observability.log_format. Go level, format and path follow below.
+# Use a distinct log file under logs/ for each process.
+# log:
+#   level: info              # debug | info | warn | error
+#   format: text             # text | json (reserved; text only today)
+#   path: server_main.log    # empty/missing = binary default (server_main.log / admin_server.log / ingestion_server.log)
+#   max_size: 100            # MB before rotation
+#   max_backups: 10          # retained rotated files
+#   max_age: 30              # days
+#   compress: true           # gzip rotated files; default true. Set false to disable.

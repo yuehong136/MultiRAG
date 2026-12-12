@@ -10,8 +10,12 @@ package canvas
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cloudwego/eino/compose"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // CheckPointStore is the minimal interface Compile needs at compile time.
@@ -94,6 +98,20 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 	cfg := CompileOptions{}
 	for _, o := range opts {
 		o(&cfg)
+	}
+
+	// NormalizeForCanvas preserves editor nodes. Only NormalizeForRun folds them.
+	if c != nil {
+		var n int
+		for _, comp := range c.Components {
+			switch strings.ToLower(comp.Obj.ComponentName) {
+			case "loopitem", "iterationitem", "iteration":
+				n++
+			}
+		}
+		if n > 0 {
+			common.Info("canvas: Compile received legacy LoopItem/IterationItem/Iteration nodes; check dsl.NormalizeForRun", zap.Int("n", n))
+		}
 	}
 
 	wf, err := BuildWorkflow(ctx, c)

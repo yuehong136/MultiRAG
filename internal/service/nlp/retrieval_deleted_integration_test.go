@@ -91,7 +91,7 @@ func TestRetrievalScratchPostgresInfinity(t *testing.T) {
 		t.Fatalf("SQL cancellation lost: %v", err)
 	}
 	t.Chdir(utility.GetProjectRoot())
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	indexDB := "multirag_go_retrieval_" + strings.ReplaceAll(uuid.NewString(), "-", "")

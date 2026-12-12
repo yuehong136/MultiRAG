@@ -26,6 +26,9 @@ import (
 	"multirag/internal/agent/component/prompts"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // AgentComponent is a multi-turn ReAct agent.
@@ -226,8 +229,10 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
 	}
 	if msg == nil {
+		common.Debug("agent.Invoke: msg is NIL after agentRunner", zap.Int("userPrompt_len", len(p.UserPrompt)))
 		return nil, fmt.Errorf("component: Agent: model returned no response")
 	}
+	common.Debug("agent.Invoke: msg OK", zap.Int("content_len", len(msg.Content)))
 	calls := extractToolCalls(msg)
 	if state != nil && len(calls) > 0 {
 		if summary := summarizeToolCalls(ctx, p, calls); summary != "" {

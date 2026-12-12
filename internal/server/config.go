@@ -22,6 +22,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,10 +134,15 @@ type DatabaseConfig struct {
 	Schema   string `mapstructure:"schema"`
 }
 
-// LogConfig logging configuration
+// LogConfig uses the service filename when Path is empty. Compress defaults to true.
 type LogConfig struct {
-	Level  string `mapstructure:"level"`  // debug, info, warn, error
-	Format string `mapstructure:"format"` // json, text
+	Level      string `mapstructure:"level"`       // debug, info, warn, error
+	Format     string `mapstructure:"format"`      // json, text (reserved for future use)
+	Path       string `mapstructure:"path"`        // per-binary file override; empty = use cmd/* hardcoded default
+	MaxSize    int    `mapstructure:"max_size"`    // MB before rotation; default 100
+	MaxBackups int    `mapstructure:"max_backups"` // retained rotated files; default 10
+	MaxAge     int    `mapstructure:"max_age"`     // days; default 30
+	Compress   *bool  `mapstructure:"compress"`    // gzip rotated files; nil = default true
 }
 
 // DocEngineConfig document engine configuration
@@ -560,7 +566,6 @@ func FromEnvironments() error {
 	}
 
 	minioPort := strings.ToLower(os.Getenv("MINIO_PORT"))
-	println(fmt.Sprintf("MINIO ip and port from env: %s:%s", minioIP, minioPort))
 	if minioPort != "" {
 		if globalConfig.StorageEngine.Minio == nil {
 			return fmt.Errorf("Minio config not found")
@@ -944,19 +949,18 @@ func GetAllConfigs() []map[string]interface{} {
 	return allConfigs
 }
 
-// PrintAll prints all configuration settings
+// PrintAll reports loaded sections without exposing provider keys, URLs or passwords.
 func PrintAll() {
 	if globalViper == nil {
 		zapLogger.Info("Configuration not initialized")
 		return
 	}
-
-	allSettings := globalViper.AllSettings()
-	zapLogger.Info("=== All Configuration Settings ===")
-	for key, value := range allSettings {
-		zapLogger.Info("config", zap.String("key", key), zap.Any("value", value))
+	sections := make([]string, 0)
+	for section := range globalViper.AllSettings() {
+		sections = append(sections, section)
 	}
-	zapLogger.Info("=== End Configuration ===")
+	slices.Sort(sections)
+	zapLogger.Info("Configuration loaded", zap.Strings("sections", sections), zap.String("level", common.GetLevel()))
 }
 
 // parseHostPort parses host:port string and returns host and port

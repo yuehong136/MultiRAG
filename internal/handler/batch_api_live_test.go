@@ -69,7 +69,7 @@ func TestBatchGoAPI(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -517,9 +517,9 @@ func TestBatchGoAPI(t *testing.T) {
 		if common.GetLevel() != "debug" {
 			t.Fatal("log setter did not apply")
 		}
-		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"error","pkg_name":"peewee"}`, common.CodeArgumentError)
-		if common.GetLevel() != "debug" {
-			t.Fatal("unsupported package changes root")
+		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"warn","pkg_name":"peewee"}`, 0)
+		if common.GetLevel() != "warn" {
+			t.Fatal("package selector must be ignored when setting the global level")
 		}
 		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"error"}`, 0)
 		binary := os.Getenv("MULTIRAG_BATCH_G_CLI")
