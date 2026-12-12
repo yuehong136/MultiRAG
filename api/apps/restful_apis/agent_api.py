@@ -1866,6 +1866,7 @@ async def sessions(
                 from_date,
                 to_date,
                 exp_user_id=exp_user_id,
+                source="agent",
             )
         )
         return get_json_result(data={"total": total, "sessions": [_normalize_agent_session(item) for item in sess]})
