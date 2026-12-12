@@ -9,6 +9,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
+	"multirag/internal/service/chunk"
 	"multirag/internal/skills"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
@@ -188,12 +189,12 @@ func startServer(config *server.Config) {
 	datasetsService := service.NewDatasetsService()
 	kbService := service.NewKnowledgebaseService()
 	modelProviderService := service.NewModelProviderService()
-	chunkService := service.NewChunkServiceWithModels(modelProviderService)
+	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)
 	askService := service.NewAskService(chunkService, modelProviderService)
 	tenantService := service.NewTenantServiceWithModels(modelProviderService)
 	chatService := service.NewChatService()
 	chatChannelService := service.NewChatChannelService()
-	chatSessionService := service.NewChatSessionServiceWithModels(modelProviderService, chunkService)
+	chatSessionService := service.NewChatSessionServiceWithModels(modelProviderService, chunkService.ChunkService)
 	systemService := service.NewSystemService()
 	connectorService := service.NewConnectorService()
 	searchService := service.NewSearchService()

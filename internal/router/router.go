@@ -303,6 +303,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("", r.datasetsHandler.DeleteDatasets)
 				datasets.POST("/search", r.chunkHandler.SearchDatasets)
 				datasets.GET("/:dataset_id/documents", r.documentHandler.ListDatasetDocuments)
+				datasets.GET("/tags/aggregation", r.datasetsHandler.AggregateTags)
+				datasets.GET("/:dataset_id/documents/:document_id/chunks", r.chunkHandler.ListChunks)
+				datasets.PATCH("/:dataset_id/documents/:document_id/chunks", r.chunkHandler.SwitchChunks)
+				datasets.DELETE("/:dataset_id/documents/:document_id/chunks", r.chunkHandler.RemoveChunks)
+				datasets.PATCH("/:dataset_id/documents/:document_id/chunks/:chunk_id", r.chunkHandler.UpdateChunk)
 				datasets.GET("/:dataset_id/documents/:document_id/chunks/:chunk_id", r.chunkHandler.Get)
 				datasets.GET("/metadata/flattened", r.datasetsHandler.ListMetadataFlattened)
 				datasets.GET("/:dataset_id/metadata/summary", r.documentHandler.MetadataSummaryByDataset)
@@ -473,14 +478,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			doc.POST("/metadata/summary", r.documentHandler.MetadataSummary)
 			authorized.POST("/api/v1/document/set_meta", r.documentHandler.SetMeta)
 			authorized.POST("/api/v1/document/delete_meta", r.documentHandler.DeleteMeta)
-		}
-
-		// Chunk routes
-		chunk := authorized.Group("/v1/chunk")
-		{
-			chunk.POST("/list", r.chunkHandler.List)
-			authorized.POST("/api/v1/chunk/update", r.chunkHandler.UpdateChunk) // Internal API only for GO
-			authorized.DELETE("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", r.chunkHandler.RemoveChunks)
 		}
 
 		// Chat routes
