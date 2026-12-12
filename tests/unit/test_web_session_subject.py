@@ -1,6 +1,7 @@
 """Web session JWTs name the platform ``User.id``; an email is never a session subject."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -66,7 +67,10 @@ def test_load_user_rejects_a_logged_out_session(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_sensitive_word_middleware_resolves_the_session_user_by_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    import jwt
+
     import api.db.db_models as db_models
+    import api.middleware.sensitive_word_middleware as sensitive_word_middleware
     from api.middleware.sensitive_word_middleware import SensitiveWordFilterMiddleware
 
     seen: list[str] = []
@@ -75,10 +79,16 @@ async def test_sensitive_word_middleware_resolves_the_session_user_by_id(monkeyp
         seen.append(user_id)
         return _user()
 
+    # The middleware decodes with the secret current at call time, while
+    # `apps.manager` keeps the one from import; other tests re-run
+    # `init_settings()` and change it. Pin one secret for both sides here.
+    secret = "session-subject-test-secret"
+    monkeypatch.setattr(sensitive_word_middleware, "settings", SimpleNamespace(SECRET_KEY=secret))
     monkeypatch.setattr(db_models, "SessionLocal", Session)
     monkeypatch.setattr(UserService, "query_session_user", classmethod(query_session_user))
     middleware = SensitiveWordFilterMiddleware(app=None)
-    request = _request("Bearer " + apps.create_session_token("a1b2c3"))
+    token = jwt.encode({"sub": "a1b2c3", "exp": datetime.now(UTC) + timedelta(minutes=5)}, secret, algorithm="HS256")
+    request = _request("Bearer " + token)
     assert await middleware._get_user_info(request) == {"id": "a1b2c3", "email": None}
     assert seen == ["a1b2c3"]
 

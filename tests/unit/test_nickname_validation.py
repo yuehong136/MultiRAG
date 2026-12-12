@@ -55,7 +55,8 @@ def test_registration_passes_trimmed_name_to_transaction(client: TestClient, mon
 
     monkeypatch.setattr(user_api.settings, "REGISTER_ENABLED", 1)
     monkeypatch.setattr(UserService, "query", Mock(return_value=[]))
-    register = Mock(return_value=[SimpleNamespace(email="new@example.test", to_dict=lambda **_: {"nickname": "张三"})])
+    # Registration signs the session for the new user's id.
+    register = Mock(return_value=[SimpleNamespace(id="new-user-id", email="new@example.test", to_dict=lambda **_: {"nickname": "张三"})])
     monkeypatch.setattr(user_api, "user_register", register)
     response = client.post("/api/v1/users", json={"email": "new@example.test", "password": crypt("password"), "nickname": "\ufeff 张三 \ufeff"})
     assert response.status_code == 200 and response.json()["retcode"] == 0
