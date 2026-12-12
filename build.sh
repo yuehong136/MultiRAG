@@ -17,7 +17,7 @@ BUILD_DIR="$CPP_DIR/cmake-build-release"
 MultiRAG_SERVER_BINARY="$PROJECT_ROOT/bin/server_main"
 ADMIN_SERVER_BINARY="$PROJECT_ROOT/bin/admin_server"
 INGESTOR_BINARY="$PROJECT_ROOT/bin/ingestor"
-MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag_cli"
+MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag-cli"
 
 echo -e "${GREEN}=== MultiRAG Go Server Build Script ===${NC}"
 
@@ -149,7 +149,7 @@ build_go() {
     go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
     go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
     go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
-    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag_cli.go
+    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
 
     if [ ! -f "$MultiRAG_SERVER_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG server binary${NC}"
@@ -174,7 +174,7 @@ build_go() {
     echo -e "${GREEN}✓ Go server_main built successfully: $MultiRAG_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go admin_server built successfully: $ADMIN_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go ingestor built successfully: $INGESTOR_BINARY${NC}"
-    echo -e "${GREEN}✓ Go multirag_cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
+    echo -e "${GREEN}✓ Go multirag-cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
 }
 
 run_go_tests() {

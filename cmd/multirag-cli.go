@@ -19,7 +19,7 @@ func main() { os.Exit(runCLI()) }
 
 func runCLI() int {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Printf("multirag_cli %s (%s)\n", version, commit)
+		fmt.Printf("multirag-cli %s (%s)\n", version, commit)
 		return 0
 	}
 	defer common.Sync()
@@ -30,7 +30,7 @@ func runCLI() int {
 	// Parse command line arguments (skip program name).
 	args, err := cli.ParseConnectionArgs(os.Args[1:])
 	if err != nil {
-		fmt.Printf("Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return 1
 	}
 
@@ -43,13 +43,13 @@ func runCLI() int {
 	// Create CLI instance with parsed arguments.
 	cliApp, err := cli.NewCLIWithArgs(args)
 	if err != nil {
-		fmt.Printf("Failed to create CLI: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Failed to create CLI: %v\n", err)
 		return 1
 	}
 
 	if args.Command != "" {
 		if err = cliApp.RunSingleCommand(args.Command); err != nil {
-			fmt.Printf("Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			return 1
 		}
 		return 0
@@ -65,7 +65,7 @@ func runCLI() int {
 	}()
 
 	if err = cliApp.Run(); err != nil {
-		fmt.Printf("CLI error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "CLI error: %v\n", err)
 		return 1
 	}
 	return 0

@@ -122,7 +122,7 @@ def run_document_and_admin(environment: dict[str, str], private: Path, journal: 
         "MULTIRAG_GO_PATCH_TEST_MINIO_PASSWORD": tools["MinIO"]["Password"],
         "MULTIRAG_GO_TEST_POSTGRES_DSN": dsn,
         "MULTIRAG_GO_ADMIN_NATS_CONFIG": str(nats),
-        "MULTIRAG_GO_ADMIN_CLI_BIN": str(Path(".test-results/go/bin/multirag_cli").resolve(strict=True)),
+        "MULTIRAG_GO_ADMIN_CLI_BIN": str(Path(".test-results/go/bin/multirag-cli").resolve(strict=True)),
     }
     with owned_database(database, journal):
         for package, names in (("handler", DOCUMENT_TESTS), ("admin", ADMIN_TESTS)):

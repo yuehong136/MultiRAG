@@ -337,7 +337,7 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 func PrintUsage() {
 	fmt.Print(`MultiRAG CLI Client
 
-Usage: multirag_cli [options] [command]
+Usage: multirag-cli [options] [command]
 
 Options:
   -h, --host string      MultiRAG service address (host:port, default "127.0.0.1:9380")
@@ -379,8 +379,13 @@ Configuration File:
 
 Commands:
   SQL commands like: LOGIN USER 'email'; LIST USERS; etc.
-  Context Engine commands (no quotes): ls datasets, search -q "kw", cat path, etc.
+  Context Engine commands: ls datasets, search "AI" datasets/test -n 20, cat path
   If no command is provided, the CLI runs in interactive mode.
+
+Examples:
+  multirag-cli -f private.yml "RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 20;"
+  multirag-cli -f private.yml search "AI" datasets/test -n 20
+  multirag-cli search --help
 `)
 }
 
@@ -599,28 +604,30 @@ func printSearchHelp() {
 const searchHelp = `Search command usage: search <query> [path] [-n number]
                       search -q <query> [options]
 
-Semantic search in datasets.
+Search one path (default: datasets). Repeat -d with full dataset paths
+to select several datasets. Use SQL for WITH options.
 
 Options:
-  -n, --number <num>    Number of results to return (default: 10)
+  -n, --number <num>     Positive limit (default: 10, first page size for files)
   -d, --dir <path>       Directory to search in (repeatable, e.g. -d datasets/kb1)
   -q, --query <query>    Search query (required)
   -k, --top-k <number>   Number of top results to return (default: 10)
-  -t, --threshold <num>  Similarity threshold, 0.0-1.0 (default: 0.2)
+  -t, --threshold <num>  Dataset similarity threshold (0 < value <= 1, default: 0.2)
   -h, --help             Show this help message
 
-Output defaults to JSON. Use \format plain or \format table to change it.
+Use -o json to request JSON output.
 
 Examples:
-  search -d datasets/kb1 -q "neural networks"
+  search "AI" datasets/kb1 -n 20
+  search -d datasets/kb1 -d datasets/kb2 -q "neural networks"
   search -q "data mining"
   search -q "RAG" -k 20 -t 0.5
 
-SQL dataset search (semicolon required):
-  SEARCH 'query' ON DATASETS 'kb1' 'kb2' WITH top_k 0 similarity_threshold 0.0;
-  A single comma-separated quoted name list ('kb1,kb2') is also accepted.
+SQL dataset search (end interactive statements with a semicolon):
+  RETRIEVE 'query' ON DATASETS 'kb1, kb2' WITH top_k 20 similarity_threshold 0.0;
+  SEARCH 'query' ON DATASETS 'kb1' 'kb2' WITH top_k 20 similarity_threshold 0.0;
   WITH options are space-separated:
-    page <int>=1, page_size <int>=1, top_k <int>=0 (0 means no limit)
+    page and page_size (alias size) >= 1, top_k 1..2048 (Go API also accepts 0)
     similarity_threshold <number>, vector_similarity_weight <number> (0..1)
     keyword true|false, use_kg true|false
     doc_ids ['id', ...], cross_languages ['Chinese', ...] (empty [] preserved)
@@ -746,7 +753,7 @@ SQL Commands (User Mode):
   ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT TOKENS 0, EMBEDDING;
   DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm1 m2';    - Atomic batch deletion
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
-  SEARCH 'query' ON DATASETS 'name' [WITH option value ...];
+  RETRIEVE 'query' ON DATASETS 'name' [WITH option value ...];  (alias: SEARCH)
   GET METADATA OF DATASET 'name' 'another name';
   OPENAI_CHAT 'chat_id' 'message' [options];             - Chat with a dialog (OPENAI_CHAT -h for options)
   CHAT 'message';                                        - Chat using current model
@@ -814,6 +821,7 @@ SQL Commands (Admin Mode):
 Context Engine Commands (no quotes, no semicolon):
   ls [path] [-n limit]          - List datasets/files (default: root listing)
                                   e.g. ls, ls datasets, ls datasets/kb1, ls myfolder
+  search <query> [path] [-n N]  - Search datasets, files or skills
   search -q <query> [-d dir]    - Semantic search in datasets
         [-k top_k] [-t thresh]    e.g. search -d datasets/kb1 -q "neural networks"
   cat <path>                    - Show a text file's content (e.g. cat myfolder/a.md)

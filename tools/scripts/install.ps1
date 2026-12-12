@@ -18,7 +18,7 @@ param(
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\MultiRAG",
     [string]$GitHubRepo = 'yuehong136/MultiRAG',
     [ValidatePattern('^[a-zA-Z0-9_-]+$')]
-    [string]$CliName = 'multirag_cli'
+    [string]$CliName = 'multirag-cli'
 )
 
 $ErrorActionPreference = 'Stop'

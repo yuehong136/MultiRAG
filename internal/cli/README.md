@@ -1,11 +1,12 @@
 # MultiRAG CLI (Go Version)
 
-This is the Go implementation of the MultiRAG command-line interface, compatible with the Python version's syntax.
+These commands use the Go client. The Python admin client installs a command
+with the same name and has its own grammar. Use the explicit path below to
+select the Go binary.
 
 ## Features
 
 - Interactive mode and single command execution
-- Full compatibility with Python CLI syntax
 - Recursive descent parser for SQL-like commands
 - Context Engine (virtual filesystem) for intuitive resource management
 - Multiple output formats: table (default), plain, json
@@ -22,16 +23,16 @@ This is the Go implementation of the MultiRAG command-line interface, compatible
 ### Build and run
 
 ```bash
-go build -o multirag_cli ./cmd/multirag_cli.go
+go build -o multirag-cli ./cmd/multirag-cli.go
 
 # Interactive REPL (user mode by default; --admin for admin mode)
-./multirag_cli
+./multirag-cli
 
 # Single command (SQL, use quotes)
-./multirag_cli -t <api-token> "LIST DATASETS"
+./multirag-cli -t "$MULTIRAG_API_TOKEN" "LIST DATASETS"
 
 # Single command (Context Engine, no quotes)
-./multirag_cli -t <api-token> ls datasets
+./multirag-cli -t "$MULTIRAG_API_TOKEN" ls datasets
 ```
 
 Connection flags: `-h host:port`, `-u/--user`, `-p/--password`, `-t/--token`,
@@ -94,8 +95,7 @@ login preserves the current session, and interactive startup retains three attem
 
 `-o/--output` and `--admin` work before or after the command. Context Engine flags
 such as `search -t 0.5` and `ls -n 5` remain subcommand options. `RETRIEVE` uses the
-same strict dataset-search grammar as the existing `SEARCH ... ON DATASETS` form;
-the filesystem `search` command keeps its current behavior and structured output.
+same SQL options as `SEARCH ... ON DATASETS`. For examples see [Dataset retrieval](#dataset-retrieval) for examples of both forms.
 
 ### Server keys
 
@@ -275,18 +275,34 @@ ls datasets/kb1                 # List documents in dataset kb1
 ls datasets -n 50               # List 50 datasets
 ```
 
-#### `search <query> [path] [-n number]` — search datasets or skills
+#### `search <query> [path] [-n number]`
 
-Options: `-d/--dir <path>` (repeatable), `-q/--query <query>`,
-`-n/--number <n>` (also `-k/--top-k`, default 10), and
-`-t/--threshold <0.0-1.0>` (default 0.2). Use `-o json` for JSON output.
+In the interactive client, use one path without a trailing semicolon. The
+default is `datasets` (the visible datasets returned by the listing). Use
+`datasets/<name>` for one dataset. For multiple datasets repeat `-d` with
+each full dataset path or use [SQL retrieval](#dataset-retrieval).
 
-```bash
-search "machine learning"                       # Search all datasets
-search "release checklist" skills -n 5           # Search the default skill space
-search -d datasets/kb1 -q "neural networks"     # Search in kb1
-search -q "RAG" -k 20 -t 0.5                     # 20 results, threshold 0.5
+```text
+search "machine learning"
+search "AI" datasets/test -n 20
+search -q "AI" -d datasets/test1 -d datasets/test2 -n 20
+search -q "RAG" -k 20 -t 0.5
+search "release checklist" skills/SPACE_ID -n 5
+search "report" files -n 20
 ```
+
+Use `-q/--query` for the query and `-d/--dir` for each directory when using
+flags. `-n/--number` (also `-k/--top-k`) takes a positive integer, default 10.
+For datasets it caps returned chunks. For `files` it sets the first page size
+before filtering file names. For `skills` it selects the search page size. Replace
+`SPACE_ID` with an accessible space ID.
+Dataset similarity defaults to 0.2. Use `-t/--threshold` after `search` for a
+positive threshold up to 1. Use SQL for an explicit zero threshold.
+Use `-o json` for JSON output.
+
+`search "AI" datasets 'test1' 'test2'` has extra positional arguments.
+`search "AI" datasets/test WITH top_k 20` mixes the two grammars. Both fail
+before lookup. Use `search --help` for the available flags.
 
 #### `cat <path>` — show a text file's content
 
@@ -320,12 +336,6 @@ LIST DATASETS;
 SET DEFAULT LLM 'gpt-4';
 RESET DEFAULT LLM;
 
--- Context Engine (no quotes, no semicolon)
-ls;                                       -- List root
-ls datasets;                              -- List datasets
-ls datasets/my_dataset;                   -- List documents in a dataset
-search -d datasets/my_dataset -q "test";  -- Search in a dataset
-
 -- Meta commands
 \?          -- Show help
 \q          -- Quit
@@ -353,11 +363,11 @@ The first release accepts local directories and ZIP archives and never executes
 package code. It does not connect the existing MCP tool selector to skills.
 
 ```bash
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skills create-space "Team skills"
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skills install SPACE_ID ./my-skill my-skill 1.0.0 --activate --key install-1
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skills wait OPERATION_ID
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skills list SPACE_ID
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skills download SPACE_ID VERSION_ID ./skill-1.0.0.zip
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skills create-space "Team skills"
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skills install SPACE_ID ./my-skill my-skill 1.0.0 --activate --key install-1
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skills wait OPERATION_ID
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skills list SPACE_ID
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skills download SPACE_ID VERSION_ID ./skill-1.0.0.zip
 ```
 
 Commands print JSON with decimal-string model IDs. Long operations print their
@@ -381,14 +391,14 @@ implicit default. IDs are decimal strings for models and opaque strings for
 spaces. Use an existing unique space name or its ID in context paths.
 
 ```bash
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skill-core create-space "Team skills"
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skill-core set-config SPACE_ID config.json
-./multirag_cli -t "$MULTIRAG_API_TOKEN" install-skill SPACE_ID ./my-skill --version 1.0.0
-./multirag_cli -t "$MULTIRAG_API_TOKEN" ls skills/SPACE_ID
-./multirag_cli -t "$MULTIRAG_API_TOKEN" cat skills/SPACE_ID/my-skill/SKILL.md
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skill-core search SPACE_ID "matching query"
-./multirag_cli -t "$MULTIRAG_API_TOKEN" skill-core reindex SPACE_ID
-./multirag_cli -t "$MULTIRAG_API_TOKEN" uninstall-skill SPACE_ID my-skill
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skill-core create-space "Team skills"
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skill-core set-config SPACE_ID config.json
+./multirag-cli -t "$MULTIRAG_API_TOKEN" install-skill SPACE_ID ./my-skill --version 1.0.0
+./multirag-cli -t "$MULTIRAG_API_TOKEN" ls skills/SPACE_ID
+./multirag-cli -t "$MULTIRAG_API_TOKEN" cat skills/SPACE_ID/my-skill/SKILL.md
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skill-core search SPACE_ID "matching query"
+./multirag-cli -t "$MULTIRAG_API_TOKEN" skill-core reindex SPACE_ID
+./multirag-cli -t "$MULTIRAG_API_TOKEN" uninstall-skill SPACE_ID my-skill
 ```
 
 Core installation accepts a local directory with a root SKILL.md; remote sources,
@@ -406,27 +416,56 @@ It calls `GET /api/v1/admin/tasks`; user mode rejects this command. Empty task
 lists return an empty array. `chunk_count` counts whitespace-separated chunk IDs,
 including zero for missing IDs. Task logs and chunk contents are not included.
 
-SQL dataset search (`SEARCH 'question' ON DATASETS 'name1,name2';`) and its sequential/concurrent
-benchmark modes call `POST /api/v1/datasets/search` with `dataset_ids` and Bearer
-authentication. Dataset names resolve through `GET /api/v1/datasets` first.
-Multiple names may be quoted separately (`'name1' 'name2'`) or supplied in one
-comma-separated quoted string. A semicolon terminates the statement.
+## Dataset retrieval
 
-```sql
-SEARCH 'question' ON DATASETS 'knowledge' WITH page 1 page_size 20 top_k 0 similarity_threshold 0.0 vector_similarity_weight 0.3 keyword false doc_ids [] cross_languages [];
-SEARCH 'question' ON DATASETS 'knowledge' WITH tenant_rerank_id 42;
+In an API user session, use `RETRIEVE` with `ON DATASETS` for SQL-style
+retrieval. `SEARCH ... ON DATASETS ...` is also accepted. In the interactive
+client end the statement with a semicolon. From a shell pass the entire SQL
+statement as one quoted argument. Use `RETRIEVE --help` to see the options.
+
+```bash
+./multirag-cli -f /path/to/private.yml "RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 1;"
+./multirag-cli -f /path/to/private.yml search "AI" datasets/test -n 20
 ```
 
-`WITH` options are space-separated. `page` and `page_size` are positive;
-`top_k` is nonnegative (`0` means no limit). Similarity threshold and vector
-weight accept finite numbers in `[0,1]`. `keyword` and `use_kg` accept booleans.
-`doc_ids` and `cross_languages` accept bracketed quoted string lists, preserving
-an explicit empty list. `doc_ids []` asks for an empty document scope; omission
-leaves document selection to the server. `tenant_rerank_id` is a positive numeric
-model ID; `rerank_id` is a model selector, and the two cannot be combined.
-`meta_data_filter` takes a quoted JSON object; `search_id` selects saved configuration.
-Unsupported server combinations fail explicitly. Invalid, duplicate or unknown
-options fail before dataset lookup. All benchmark modes use the same payload.
+Replace sample names, document IDs, model selectors and saved search IDs with
+values available to your user. The first two commands select the same datasets.
+
+```sql
+RETRIEVE 'AI' ON DATASETS 'test1, test2';
+SEARCH 'AI' ON DATASETS 'test1' 'test2';
+RETRIEVE 'AI' ON DATASETS 'test' WITH page 2 page_size 20 top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.0 keyword true use_kg false;
+RETRIEVE 'AI' ON DATASETS 'test' WITH doc_ids ['doc_a', 'doc_b'] cross_languages ['Chinese'];
+RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"method":"auto"}';
+RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"method":"manual","manual":[{"key":"author","op":"is","value":"Luo"}]}';
+RETRIEVE 'AI' ON DATASETS 'test' WITH rerank_id 'model@instance@provider';
+RETRIEVE 'AI' ON DATASETS 'test' WITH tenant_rerank_id 42;
+RETRIEVE 'AI' ON DATASETS 'test' WITH search_id 'saved';
+```
+
+The client resolves names via `GET /api/v1/datasets` and sends `dataset_ids`
+to `POST /api/v1/datasets/search` with Bearer authentication. Ordinary,
+sequential and concurrent benchmark requests share the same payload.
+Separate `WITH` options with spaces.
+
+| Option | Value and effect |
+| --- | --- |
+| `page`, `page_size` | Positive integers. `page_size` maps to `size`. |
+| `top_k` | Candidate limit. Use positive values up to 2048 across backends. The Go API also accepts 0. |
+| `similarity_threshold`, `vector_similarity_weight` | Finite numbers from 0 to 1. The CLI sends 0.2 and 0.3 by default. |
+| `keyword`, `use_kg` | Unquoted `true` or `false`. Use graph search without document filters, metadata filters or a saved search. |
+| `doc_ids`, `cross_languages` | Bracketed lists of distinct, nonempty quoted strings. Explicit `[]` is preserved. `doc_ids []` requests no documents. Omit it for unrestricted document selection. |
+| `tenant_rerank_id`, `rerank_id` | Choose one positive numeric model ID or one quoted model selector. |
+| `meta_data_filter`, `search_id` | A quoted JSON object or a quoted saved search ID, respectively. The server validates saved settings and supported combinations. |
+
+Automatic metadata filtering needs a configured chat model. Manual filtering
+reads predicates from `manual`.
+
+Unknown or duplicate options, malformed lists such as `doc_ids ['a',]`, and
+duplicate dataset names fail before lookup. Use `'test1, test2'` or
+`'test1' 'test2'` for dataset names. The brackets are for list options only.
+
+## Custom models
 
 Custom models can be added or removed in one atomic request:
 

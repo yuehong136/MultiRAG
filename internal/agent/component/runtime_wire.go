@@ -20,9 +20,9 @@
 // The canvas builder (internal/agent/canvas) consumes the factory via
 // runtime.DefaultFactory() so it can resolve real component bodies at
 // BuildWorkflow time without importing the component package. The
-// orchestrator (cmd/server_main, cmd/ragflow_cli, ...) blank-imports
-// internal/agent/component to trigger this init, which is the same
-// trigger that drives each component's Register(...) call.
+// server (cmd/server_main.go) imports internal/agent/component to trigger
+// this init and component registration. The standalone cmd/multirag-cli.go
+// client does not need to load the server's component registry.
 package component
 
 import (

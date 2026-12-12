@@ -10,9 +10,9 @@ from urllib.parse import urlsplit
 
 
 def exercise_skills_cli(env: dict[str, Any], directory: Path) -> str:
-    executable = directory / "multirag_cli"
+    executable = directory / "multirag-cli"
     go = os.environ.get("MULTIRAG_TEST_GO", "go")
-    subprocess.run([go, "build", "-o", str(executable), "./cmd/multirag_cli.go"], check=True, capture_output=True, text=True, timeout=120)
+    subprocess.run([go, "build", "-o", str(executable), "./cmd/multirag-cli.go"], check=True, capture_output=True, text=True, timeout=120)
     address = urlsplit(env["base"])
 
     def run(*arguments: str) -> Any:
