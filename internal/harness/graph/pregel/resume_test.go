@@ -164,3 +164,58 @@ func TestWrongCheckpointDoesNotRestart(t *testing.T) {
 		t.Fatalf("wrong thread: %v calls=%d", err, calls)
 	}
 }
+
+type rejectedWrite struct {
+	*checkpoint.MemorySaver
+	cause    error
+	attempts int
+}
+
+func (s *rejectedWrite) Put(ctx context.Context, config, snapshot map[string]any) error {
+	s.attempts++
+	return s.cause
+}
+
+func TestInterruptAfterDoesNotMaskFailure(t *testing.T) {
+	for _, failure := range []string{"node", "checkpoint", "cancellation"} {
+		t.Run(failure, func(t *testing.T) {
+			cause := errors.New(failure)
+			saver := &rejectedWrite{MemorySaver: checkpoint.NewMemorySaver(), cause: cause}
+			var calls atomic.Int32
+			g := graph.NewStateGraph(map[string]any{"effect": false})
+			g.AddNode("commit", func(_ context.Context, state any) (any, error) {
+				calls.Add(1)
+				switch failure {
+				case "node":
+					return nil, cause
+				case "cancellation":
+					return nil, context.Canceled
+				default:
+					return map[string]any{"effect": true}, nil
+				}
+			}).RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
+			g.AddEdge(constants.Start, "commit")
+			g.AddEdge("commit", constants.End)
+			cg, err := g.Compile(graph.WithCheckpointer(saver), graph.WithInterruptsAfter("commit"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &types.RunnableConfig{ThreadID: failure, Durability: types.DurabilityExit}
+			_, err = cg.Invoke(t.Context(), map[string]any{"effect": false}, cfg)
+			want, puts := cause, 0
+			if failure == "cancellation" {
+				want = context.Canceled
+			}
+			if failure == "checkpoint" {
+				puts = 1
+			}
+			if !errors.Is(err, want) || interrupt.IsInterrupt(err) || saver.attempts != puts || calls.Load() != 1 {
+				t.Fatalf("err=%v writes=%d calls=%d", err, saver.attempts, calls.Load())
+			}
+			// An absent checkpoint must not convert a failed operation into a retry.
+			if _, err := cg.Invoke(t.Context(), nil, cfg); err == nil || interrupt.IsInterrupt(err) || calls.Load() != 1 {
+				t.Fatalf("resume after failure: err=%v calls=%d", err, calls.Load())
+			}
+		})
+	}
+}
