@@ -235,6 +235,9 @@ class WhatsAppChannel(Channel):
             chat_id=chat_id,
             chat_type="p2p" if item["chat_type"] == "dm" else "group",
             message_id=message_id,
+            # Gateway accepts only inbound user chats and group participants.
+            # BindingBridge rejects an unspecified sender before queueing.
+            sender_type="user",
             sender_id=item["sender_id"],
             text=item["text"],
             request_id=hashlib.sha256(scope.encode()).hexdigest(),
