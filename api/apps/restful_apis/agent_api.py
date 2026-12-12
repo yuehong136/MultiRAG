@@ -218,12 +218,14 @@ def _normalize_agent_session(conversation: dict[str, Any]) -> dict[str, Any]:
 
     references = normalized.pop("reference", [])
     if isinstance(references, dict):
-        if "chunks" in references:
+        if "chunks" in references or "reference" in references or "doc_aggs" in references:
             references = [references]
         else:
-            references = [value for _, value in sorted(references.items(), key=lambda item: int(item[0]))]
+            # Only decimal turn keys belong to the legacy numeric map.
+            turns = [(str(key), value) for key, value in references.items() if str(key).isascii() and str(key).isdecimal()]
+            references = [value for _, value in sorted(turns, key=lambda item: (len(item[0].lstrip("0")), item[0].lstrip("0")))]
     references = [_normalize_agent_reference_entry(reference) for reference in references] if isinstance(references, list) else []
-    assistant_messages = [message for index, message in enumerate(normalized["messages"]) if index != 0 and message.get("role") != "user"]
+    assistant_messages = [message for index, message in enumerate(normalized["messages"]) if index != 0 and message.get("role") == "assistant"]
     for message, reference in zip(assistant_messages, references or []):
         chunks = reference.get("chunks", [])
         items = chunks.items() if isinstance(chunks, dict) else enumerate(chunks) if isinstance(chunks, list) else []
@@ -233,6 +235,10 @@ def _normalize_agent_session(conversation: dict[str, Any]) -> dict[str, Any]:
             item = _normalize_agent_reference_chunk(chunk)
             if item is None:
                 continue
+            if isinstance(chunks, list) and isinstance(chunk, dict):
+                explicit_id = chunk.get("citation_id")
+                if (isinstance(explicit_id, str) and explicit_id.strip()) or type(explicit_id) is int:
+                    citation_id = explicit_id
             source_ids.append(str(citation_id))
             normalized_references.append(item)
         # Filtering malformed list entries must not rebind later [ID:n] markers.
