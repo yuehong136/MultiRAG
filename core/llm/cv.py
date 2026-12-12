@@ -39,6 +39,7 @@ from core.llm.dashscope_transport import native_http_api_url
 from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.tool_decorator import resolve_tool_binding
+from core.llm.vertex_auth import vertex_credentials, vertex_request_error
 from core.llm.volc_auth import decode_volc_key
 from core.nlp import is_english
 from core.prompts.generator import vision_llm_describe_prompt
@@ -1049,7 +1050,7 @@ class GeminiCV(Base):
             )
         )
 
-    def _form_history(self, system, history, images=None):
+    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
         from google.genai import types
 
         contents = []
@@ -1064,6 +1065,8 @@ class GeminiCV(Base):
             try:
                 image_parts.append(self._image_to_part(img))
             except Exception:
+                if self._FACTORY_NAME == "Google Cloud":
+                    raise
                 continue
 
         remaining_history = history or []
@@ -1172,6 +1175,8 @@ class GeminiCV(Base):
             logging.info("[GeminiCV] async_chat completed")
             return ans, total_token_count_from_response(response)
         except Exception as e:
+            if self._FACTORY_NAME == "Google Cloud":
+                e = vertex_request_error(e)
             logging.warning(f"[GeminiCV] async_chat error: {e}")
             return "**ERROR**: " + str(e), 0
 
@@ -1202,6 +1207,8 @@ class GeminiCV(Base):
                     yield chunk.text
             logging.info("[GeminiCV] chat_streamly completed")
         except Exception as e:
+            if self._FACTORY_NAME == "Google Cloud":
+                e = vertex_request_error(e)
             logging.warning(f"[GeminiCV] chat_streamly error: {e}")
             yield ans + "\n**ERROR**: " + str(e)
 
@@ -1431,6 +1438,8 @@ class AnthropicCV(Base):
                 total_token_count_from_response(response),
             )
         except Exception as e:
+            if self._FACTORY_NAME == "Google Cloud":
+                e = vertex_request_error(e)
             return ans + "\n**ERROR**: " + str(e), 0
 
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
@@ -1465,6 +1474,8 @@ class AnthropicCV(Base):
                             yield text
                             total_tokens += num_tokens_from_string(text)
         except Exception as e:
+            if self._FACTORY_NAME == "Google Cloud":
+                e = vertex_request_error(e)
             yield "\n**ERROR**: " + str(e)
 
         yield total_tokens
@@ -1473,53 +1484,77 @@ class AnthropicCV(Base):
 class GoogleCV(AnthropicCV, GeminiCV):
     _FACTORY_NAME = "Google Cloud"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url=None, **kwargs):
-        import base64
+    @staticmethod
+    def _vertex_http_options(region: str) -> Any:
+        region_norm = (region or "").strip().lower()
+        multipoint_hosts = {
+            "eu": "https://aiplatform.eu.rep.googleapis.com/",
+            "us": "https://aiplatform.us.rep.googleapis.com/",
+        }
+        base_url = multipoint_hosts.get(region_norm)
+        if base_url:
+            from google.genai.types import HttpOptions
 
-        from google.oauth2 import service_account
+            return HttpOptions(base_url=base_url, api_version="v1")
+        return None
 
-        key = json.loads(key)
-        access_token = json.loads(base64.b64decode(key.get("google_service_account_key", "")))
-        project_id = key.get("google_project_id", "")
-        region = key.get("google_region", "")
-
-        scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
         self.model_name = model_name
         self.lang = lang
-
+        project_id, region, credits = vertex_credentials(key)
         if "claude" in self.model_name:
-            from anthropic import AnthropicVertex
+            from anthropic import AnthropicVertex, AsyncAnthropicVertex
             from google.auth.transport.requests import Request
 
-            if access_token:
-                credits = service_account.Credentials.from_service_account_info(access_token, scopes=scopes)
-                request = Request()
-                credits.refresh(request)
-                token = credits.token
-                self.client = AnthropicVertex(region=region, project_id=project_id, access_token=token)
-            else:
-                self.client = AnthropicVertex(region=region, project_id=project_id)
+            self.max_tokens = 4096 if "haiku" in model_name or "opus" in model_name else 8192
+            options: dict[str, Any] = {"region": region, "project_id": project_id}
+            if credits is not None:
+                try:
+                    credits.refresh(Request())
+                except Exception as error:
+                    raise vertex_request_error(error) from None
+                options["access_token"] = credits.token
+            self.client = AnthropicVertex(**options)
+            self.async_client = AsyncAnthropicVertex(**options)
         else:
             from google import genai
 
-            if access_token:
-                credits = service_account.Credentials.from_service_account_info(access_token, scopes=scopes)
-                self.client = genai.Client(vertexai=True, project=project_id, location=region, credentials=credits)
-            else:
-                self.client = genai.Client(vertexai=True, project=project_id, location=region)
+            client_kwargs: dict[str, Any] = {"vertexai": True, "project": project_id, "location": region}
+            http_options = self._vertex_http_options(region)
+            if http_options is not None:
+                # The SDK also puts location in the URL path.
+                client_kwargs["location"] = region.strip().lower()
+                client_kwargs["http_options"] = http_options
+            if credits is not None:
+                client_kwargs["credentials"] = credits
+            self.client = genai.Client(**client_kwargs)
+            # The bundle and connection probe close the two transports separately.
+            self.async_client = self.client.aio
         Base.__init__(self, **kwargs)
 
-    def describe(self, image):
+    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
+        # AnthropicCV inherits Base's messages. The other parent builds GenAI Content.
         if "claude" in self.model_name:
-            return AnthropicCV.describe(self, image)
-        else:
-            return GeminiCV.describe(self, image)
+            return Base._form_history(self, system, deepcopy(history), images)
+        if isinstance(images, (str, bytes)):
+            images = [images]
+        return GeminiCV._form_history(self, system, history, images)
 
-    def describe_with_prompt(self, image, prompt=None):
-        if "claude" in self.model_name:
-            return AnthropicCV.describe_with_prompt(self, image, prompt)
-        else:
+    def describe(self, image: Any) -> tuple[str, int]:
+        try:
+            if "claude" in self.model_name:
+                return AnthropicCV.describe(self, image)
+            return GeminiCV.describe(self, image)
+        except Exception as error:
+            raise vertex_request_error(error) from None
+
+    def describe_with_prompt(self, image: Any, prompt: str | None = None) -> tuple[str, int]:
+        try:
+            if "claude" in self.model_name:
+                return AnthropicCV.describe_with_prompt(self, image, prompt)
             return GeminiCV.describe_with_prompt(self, image, prompt)
+        except Exception as error:
+            raise vertex_request_error(error) from None
 
     async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}

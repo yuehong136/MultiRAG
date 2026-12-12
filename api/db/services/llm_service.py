@@ -561,25 +561,22 @@ class LLMBundle(LLM4Tenant):
             return value
         raise value
 
-    def _sync_from_async_stream(self, async_gen_fn, *args, **kwargs):
-        """将异步生成器桥接为同步生成器"""
-        result_queue: queue.Queue = queue.Queue()
+    def _sync_from_async_stream(self, async_gen_fn: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        """Bridge async responses and finish pending stream finalizers before returning."""
+        result_queue: queue.Queue[Any] = queue.Queue()
 
-        def runner():
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        def runner() -> None:
+            async def consume() -> None:
+                async for item in async_gen_fn(*args, **kwargs):
+                    result_queue.put(item)
 
-            async def consume():
-                try:
-                    async for item in async_gen_fn(*args, **kwargs):
-                        result_queue.put(item)
-                except Exception as e:
-                    result_queue.put(e)
-                finally:
-                    result_queue.put(StopIteration)
-
-            loop.run_until_complete(consume())
-            loop.close()
+            try:
+                with asyncio.Runner() as loop:
+                    loop.run(consume())
+            except Exception as error:
+                result_queue.put(error)
+            finally:
+                result_queue.put(StopIteration)
 
         threading.Thread(target=runner, daemon=True).start()
 
