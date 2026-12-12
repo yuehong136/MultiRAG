@@ -60,6 +60,7 @@ func (r *SearchbotRetrievalTestRequest) UnmarshalJSON(raw []byte) error {
 
 // SearchbotHandler serves retrieval and related questions for authenticated users.
 type SearchbotHandler struct {
+	searchSvc *service.SearchService
 	service   relatedQuestionsService
 	retriever chunkRetriever
 	asker     askService
@@ -70,13 +71,13 @@ type askService interface {
 }
 
 // NewSearchbotHandlerWithAsk uses one authorized retrieval/model stack for all
-// searchbot consumers. The router supplies authentication for every route.
+// searchbot consumers. Share detail authenticates a separate beta credential.
 func NewSearchbotHandlerWithAsk(svc relatedQuestionsService, retriever chunkRetriever, asker askService) *SearchbotHandler {
-	return &SearchbotHandler{service: svc, retriever: retriever, asker: asker}
+	return &SearchbotHandler{searchSvc: service.NewSearchService(), service: svc, retriever: retriever, asker: asker}
 }
 
 func NewSearchbotHandler(svc relatedQuestionsService, retrievers ...chunkRetriever) *SearchbotHandler {
-	h := &SearchbotHandler{service: svc}
+	h := &SearchbotHandler{searchSvc: service.NewSearchService(), service: svc}
 	if len(retrievers) > 0 {
 		h.retriever = retrievers[0]
 	}
@@ -274,3 +275,44 @@ func (h *SearchbotHandler) Ask(c *gin.Context) {
 }
 
 func validActor(id string) bool { return strings.TrimSpace(id) != "" && id == strings.TrimSpace(id) }
+
+// SearchbotDetail serves only a public preview. No model or retrieval work runs here.
+func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	ids := c.QueryArray("search_id")
+	if len(ids) != 1 || strings.TrimSpace(ids[0]) == "" {
+		jsonError(c, common.CodeArgumentError, "search_id is required")
+		return
+	}
+	headers := c.Request.Header.Values("Authorization")
+	if len(headers) != 1 {
+		jsonError(c, common.CodeUnauthorized, "Authentication error: API key is invalid!")
+		return
+	}
+	user, code, err := service.NewUserService().GetUserByBetaAPIToken(headers[0], ids[0])
+	if err != nil {
+		if code == common.CodeServerError {
+			jsonInternalError(c, err)
+			return
+		}
+		jsonError(c, code, "Authentication error: API key is invalid!")
+		return
+	}
+	detail, err := h.searchSvc.GetSearchShareDetail(user.ID, ids[0])
+	if err != nil {
+		switch err.Error() {
+		case "has no permission for this operation":
+			jsonError(c, common.CodeOperatingError, "Has no permission for this operation.")
+		case "can't find this Search App!":
+			jsonError(c, common.CodeDataError, "Can't find this Search App!")
+		default:
+			jsonInternalError(c, err)
+		}
+		return
+	}
+	if strings.HasPrefix(strings.Fields(headers[0])[1], "sbd_") && (detail.TenantID != user.ID || detail.CreatedBy != user.ID) {
+		jsonError(c, common.CodeUnauthorized, "Authentication error: API key is invalid!")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, detail, "success")
+}

@@ -766,6 +766,70 @@ func (s *UserService) GetUserByAPIToken(authorization string) (*entity.User, com
 	return user, common.CodeSuccess, nil
 }
 
+// GetUserByBetaAPIToken validates one Bearer credential and its object binding
+// before resolving a live tenant owner. An API token is never a beta fallback.
+func (s *UserService) GetUserByBetaAPIToken(authorization, searchID string) (*entity.User, common.ErrorCode, error) {
+	invalid := errors.New("invalid beta access token")
+	parts := strings.Fields(authorization)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.Contains(parts[1], ",") {
+		return nil, common.CodeUnauthorized, invalid
+	}
+	key := parts[1]
+	tokens, err := dao.NewAPITokenDAO().GetByBeta(key)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.CodeUnauthorized, invalid
+		}
+		return nil, common.CodeServerError, err
+	}
+	token := tokens[0]
+	source, boundID := "", ""
+	if token.Source != nil {
+		source = *token.Source
+	}
+	if token.DialogID != nil {
+		boundID = *token.DialogID
+	}
+	if token.TenantID == "" || (boundID != "" && boundID != searchID) {
+		return nil, common.CodeUnauthorized, invalid
+	}
+	if strings.HasPrefix(key, "sbd_") {
+		if source != "search_detail" || boundID == "" || token.Beta != nil {
+			return nil, common.CodeUnauthorized, invalid
+		}
+		memberships, err := dao.NewUserTenantDAO().GetActiveByUserID(token.TenantID)
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
+		owner := false
+		for _, membership := range memberships {
+			if membership.TenantID == token.TenantID && membership.Role == "owner" {
+				owner = true
+				break
+			}
+		}
+		if !owner {
+			return nil, common.CodeUnauthorized, invalid
+		}
+	} else if token.Beta == nil || *token.Beta != key || (source != "" && source != "none" && source != "search") || (source == "search" && boundID == "") {
+		return nil, common.CodeUnauthorized, invalid
+	}
+	if _, err = dao.NewTenantDAO().GetByID(token.TenantID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.CodeUnauthorized, invalid
+		}
+		return nil, common.CodeServerError, err
+	}
+	user, err := s.userDAO.GetByTenantID(token.TenantID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeServerError, err
+	}
+	if !activeUser(user) || user.AccessToken == nil || *user.AccessToken == "" {
+		return nil, common.CodeUnauthorized, invalid
+	}
+	return user, common.CodeSuccess, nil
+}
+
 func validAuthenticatedUser(user *entity.User) bool {
 	return user.CanSignIn() && !user.SignedOut()
 }

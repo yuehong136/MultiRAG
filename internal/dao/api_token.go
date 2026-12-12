@@ -18,10 +18,12 @@ package dao
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"multirag/internal/entity"
 	"os"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -43,7 +45,7 @@ func (dao *APITokenDAO) Create(apiToken *entity.APIToken) error {
 // GetByTenantID gets API tokens by tenant ID
 func (dao *APITokenDAO) GetByTenantID(tenantID string) ([]*entity.APIToken, error) {
 	var tokens []*entity.APIToken
-	err := DB.Where("tenant_id = ?", tenantID).Find(&tokens).Error
+	err := DB.Where("tenant_id = ? AND (source IS NULL OR source <> ?)", tenantID, "search_detail").Find(&tokens).Error
 	return tokens, err
 }
 
@@ -79,6 +81,24 @@ func (dao *APITokenDAO) GetUserByAPITokenContext(ctx context.Context, token stri
 		return nil, gorm.ErrRecordNotFound
 	}
 	return &tokens[0], nil
+}
+
+// GetByBeta returns at most two candidates so duplicate or ambiguous credentials
+// can never pick an arbitrary tenant. Public detail links are stored as digests.
+func (dao *APITokenDAO) GetByBeta(beta string) ([]*entity.APIToken, error) {
+	var tokens []*entity.APIToken
+	query := DB.Where("beta = ? OR token = ?", beta, beta)
+	if strings.HasPrefix(beta, "sbd_") {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(beta)))
+		query = query.Or("source = ? AND description = ?", "search_detail", digest)
+	}
+	if err := query.Limit(2).Find(&tokens).Error; err != nil {
+		return nil, err
+	}
+	if len(tokens) != 1 || tokens[0].Token == beta {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return tokens, nil
 }
 
 // DeleteByDialogIDs deletes API tokens by dialog IDs (hard delete)

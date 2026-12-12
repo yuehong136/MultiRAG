@@ -229,7 +229,7 @@ async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal =
             if not tenant_id:
                 return None
             objs = APITokenService.query(s, tenant_id=tenant_id)
-            tokens = [o.to_dict() for o in objs]
+            tokens = [o.to_dict() for o in objs if getattr(o, "source", None) != "search_detail"]
             for token_payload in tokens:
                 if not token_payload.get("beta"):
                     token_payload["beta"] = _new_beta_token()
