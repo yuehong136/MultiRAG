@@ -2489,33 +2489,6 @@ class DocumentService(CommonService):
         return None
 
     @classmethod
-    def clear_chunk_num_when_rerun(cls, db: Session, doc_id):
-        """
-        重新运行时清除 chunk 数量（SQLAlchemy 2.0 推荐的 session.get() 方式）。
-        """
-        # 获取文档（使用 session.get() 主键直取）
-        doc = db.get(cls.model, doc_id)
-        assert doc, "Can't find document in database."
-
-        # 更新知识库统计
-        kb_stmt = (
-            update(Knowledgebase)
-            .where(Knowledgebase.id == doc.kb_id)
-            .values(
-                {
-                    Knowledgebase.token_num: Knowledgebase.token_num - doc.token_num,
-                    Knowledgebase.chunk_num: Knowledgebase.chunk_num - doc.chunk_num,
-                }
-            )
-        )
-        result = db.execute(kb_stmt)
-
-        # 提交事务
-        db.commit()
-
-        return result.rowcount
-
-    @classmethod
     def get_tenant_id(cls, db: Session, doc_id: str):
         """
         获取文档所属的租户 ID（SQLAlchemy 2.0 Core 风格）。
