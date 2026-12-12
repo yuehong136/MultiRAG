@@ -51,9 +51,10 @@ func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(tx *gorm.DB, documentID, dat
 	return &document, nil
 }
 
-// UpdateStatus requires an existing row in the authorized dataset.
+// UpdateStatus changes availability only. Keep the original document edit
+// timestamps even on a same-state repair, as in the Python status transaction.
 func (dao *DocumentDAO) UpdateStatus(tx *gorm.DB, id, datasetID, status string) error {
-	result := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", id, datasetID).Update("status", status)
+	result := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", id, datasetID).UpdateColumn("status", status)
 	if result.Error != nil {
 		return result.Error
 	}

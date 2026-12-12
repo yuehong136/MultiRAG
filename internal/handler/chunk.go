@@ -256,6 +256,8 @@ func parseAvailableQuery(raw string) (int, bool, error) {
 
 func chunkManagementError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrDocumentDisabled):
+		jsonError(c, common.CodeDataError, service.ErrDocumentDisabled.Error())
 	case errors.Is(err, service.ErrDatasetAccessDenied):
 		jsonError(c, common.CodeForbidden, "Dataset unavailable")
 	case errors.Is(err, service.ErrChunkNotFound):

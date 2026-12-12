@@ -91,6 +91,11 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 	if len(newValue) == 0 {
 		return fmt.Errorf("empty chunk update")
 	}
+	if doc, ok := condition["doc_id"].(string); ok && doc != "" && len(condition) == 1 && len(newValue) == 1 {
+		if status, ok := newValue["available_int"].(int); ok {
+			return e.updateDocumentAvailability(ctx, base, query, status)
+		}
+	}
 	fields := map[string]interface{}{}
 	remove := map[string]interface{}{}
 	// A string remove operand deletes the entire field (dataset pagerank).
@@ -128,7 +133,10 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 		return fmt.Errorf("empty chunk update")
 	}
 	script := map[string]interface{}{"lang": "painless", "source": `for (def entry : params.remove.entrySet()) { def key=entry.getKey(); if (ctx._source[key] instanceof List) { def value=entry.getValue(); ctx._source[key].removeIf(item -> item == value); } else if (ctx._source[key] != null) { def parts=ctx._source[key].splitOnToken('###'); def kept=new ArrayList(); for (def part : parts) { if (part != entry.getValue()) { kept.add(part); } } ctx._source[key]=String.join('###', kept); } } ctx._source.putAll(params.fields);`, "params": map[string]interface{}{"fields": fields, "remove": remove}}
-	_, err = e.byQuery(ctx, base, query, script, true)
+	count, err := e.byQuery(ctx, base, query, script, true)
+	if _, point := condition["id"].(string); err == nil && point && condition["doc_id"] != nil && count != 1 {
+		return fmt.Errorf("expected one scoped chunk update, got %d", count)
+	}
 	return err
 }
 func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, base, dataset string) (int64, error) {
@@ -141,4 +149,62 @@ func (e *elasticsearchEngine) DeleteChunks(ctx context.Context, condition map[st
 		return 0, err
 	}
 	return e.byQuery(ctx, base, query, nil, false)
+}
+
+// DocumentChunkCount includes disabled rows so same-state retries repair drift.
+func (e *elasticsearchEngine) DocumentChunkCount(ctx context.Context, base, dataset, id string) (int64, error) {
+	exists, err := e.ChunkStoreExists(ctx, base, dataset)
+	if err != nil || !exists {
+		return 0, err
+	}
+	query, err := scopeQuery(map[string]any{"doc_id": id}, dataset)
+	if err != nil {
+		return 0, err
+	}
+	page, err := e.searchPage(ctx, []string{base}, map[string]any{"query": query, "track_total_hits": true, "size": 0}, false)
+	if err != nil {
+		return 0, err
+	}
+	return page.Hits.Total.Value, nil
+}
+
+// A legacy parent may have no mom_id itself. Read every scoped relationship
+// before enabling any rows, keeping referenced parents hidden.
+func (e *elasticsearchEngine) updateDocumentAvailability(ctx context.Context, base string, query map[string]any, status int) error {
+	if status != 0 && status != 1 {
+		return fmt.Errorf("invalid availability")
+	}
+	parents := map[string]bool{}
+	var count, total int64
+	err := e.walkPIT(ctx, []string{base}, map[string]any{"query": query, "_source": []string{"id", "mom_id"}}, false, func(page *SearchResponse) (bool, error) {
+		total = page.Hits.Total.Value
+		for _, hit := range page.Hits.Hits {
+			if id, ok := hit.Source["id"].(string); !ok || id == "" {
+				return false, fmt.Errorf("missing chunk identity")
+			}
+			if raw := hit.Source["mom_id"]; raw != nil {
+				parent, ok := raw.(string)
+				if !ok {
+					return false, fmt.Errorf("invalid chunk parent")
+				}
+				if parent != "" {
+					parents[parent] = true
+				}
+			}
+			count++
+		}
+		return count == total, nil
+	})
+	if err != nil {
+		return err
+	}
+	if count == 0 || count != total {
+		return fmt.Errorf("incomplete document availability snapshot")
+	}
+	script := map[string]any{"lang": "painless", "source": "ctx._source.available_int = params.parents.containsKey(ctx._source.id) ? 0 : params.status", "params": map[string]any{"parents": parents, "status": status}}
+	updated, err := e.byQuery(ctx, base, query, script, true)
+	if err == nil && updated != count {
+		return fmt.Errorf("incomplete document availability update")
+	}
+	return err
 }

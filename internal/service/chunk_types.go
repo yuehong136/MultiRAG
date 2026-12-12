@@ -587,6 +587,7 @@ type GetChunkResponse struct {
 	TenantID string                 `json:"-"`
 }
 
+var ErrDocumentDisabled = errors.New("Enable the document before enabling its chunks.")
 var ErrChunkNotFound = errors.New("chunk not found in the requested document")
 var ErrInvalidChunkScope = errors.New("dataset, document and chunk IDs are required")
 

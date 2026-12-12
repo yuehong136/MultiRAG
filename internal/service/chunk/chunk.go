@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"strings"
@@ -96,7 +97,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 		return nil, fmt.Errorf("authorized dataset identity is missing")
 	}
 	var doc entity.Document
-	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status = ?", req.DocumentID, kb.ID, string(entity.StatusValid)).First(&doc).Error
+	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status IN ?", req.DocumentID, kb.ID, []string{"0", "1"}).First(&doc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, service.ErrChunkNotFound
 	}
@@ -338,6 +339,36 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	}, nil
 }
 
+// withDocumentLock serializes the store write with document status changes.
+// Preflight reads cannot tell us which status won while we waited for the lock.
+func withDocumentLock(ctx context.Context, datasetID, documentID string, enable bool, write func(context.Context, bool) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	owned := context.WithoutCancel(ctx)
+	return dao.DB.WithContext(owned).Transaction(func(tx *gorm.DB) error {
+		var doc entity.Document
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("status").Where("id = ? AND kb_id = ?", documentID, datasetID).Take(&doc).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return service.ErrChunkNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if doc.Status == nil || (*doc.Status != "0" && *doc.Status != "1") {
+			return service.ErrChunkNotFound
+		}
+		disabled := *doc.Status == "0"
+		if disabled && enable {
+			return service.ErrDocumentDisabled
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return write(owned, disabled)
+	})
+}
+
 // SwitchChunks preflights the complete selection before the first mutation.
 func (s *ChunkService) SwitchChunks(ctx context.Context, userID, datasetID, documentID string, availableInt int, chunkIDs []string) error {
 	if len(chunkIDs) == 0 || (availableInt != 0 && availableInt != 1) {
@@ -362,12 +393,14 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, userID, datasetID, docu
 		canonical = read.Chunk["kb_id"].(string)
 		ids = append(ids, id)
 	}
-	for _, id := range ids {
-		if err := s.docEngine.UpdateChunks(ctx, map[string]any{"id": id, "doc_id": documentID}, map[string]any{"available_int": availableInt}, indexName, canonical); err != nil {
-			return fmt.Errorf("switch chunk: %w", err)
+	return withDocumentLock(ctx, canonical, documentID, availableInt == 1, func(owned context.Context, _ bool) error {
+		for _, id := range ids {
+			if err := s.docEngine.UpdateChunks(owned, map[string]any{"id": id, "doc_id": documentID}, map[string]any{"available_int": availableInt}, indexName, canonical); err != nil {
+				return fmt.Errorf("switch chunk: %w", err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // UpdateChunk updates a chunk's fields
@@ -456,12 +489,17 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		"doc_id": req.DocumentID,
 	}
 
-	err = s.docEngine.UpdateChunks(ctx, condition, d, indexName, datasetID)
-	if err != nil {
-		return fmt.Errorf("failed to update chunk: %w", err)
-	}
+	return withDocumentLock(ctx, datasetID, req.DocumentID, req.Available != nil && *req.Available, func(owned context.Context, disabled bool) error {
+		if disabled {
+			d["available_int"] = 0
+		}
+		err := s.docEngine.UpdateChunks(owned, condition, d, indexName, datasetID)
+		if err != nil {
+			return fmt.Errorf("failed to update chunk: %w", err)
+		}
 
-	return nil
+		return nil
+	})
 }
 
 // RemoveChunks removes chunks from the dataset table.
