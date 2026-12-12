@@ -1,6 +1,6 @@
 ---
 name: port-ragflow-commit
-description: 将指定的 RAGFlow commit 或 PR 评估、移植到 MultiRAG；在用户要求跟进该提交时使用。
+description: 评估或移植指定 RAGFlow commit、PR 到 MultiRAG，涵盖 Go 源码对齐、生产 Python 能力补齐与配套 Web 体验设计。
 ---
 
 # RAGFlow 提交跟进

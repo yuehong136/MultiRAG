@@ -1,0 +1,326 @@
+"""Exercise the porting tools with isolated Git repositories and actual receipt files."""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from scripts import ragflow_batch as batch
+from scripts.ragflow_source import PIN, Record, commit, git, history, read_object, replay, source
+
+
+def save(path: Path, data: Record) -> None:
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(batch.encode(data), encoding="utf-8")
+
+
+def repository(path: Path) -> Path:
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "user.name", "Batch Test")
+    git(path, "config", "user.email", "batch@example.invalid")
+    git(path, "config", "commit.gpgSign", "false")
+    git(path, "config", "core.hooksPath", str(path / "no-hooks"))
+    return path
+
+
+def change(repo: Path, title: str, name: str, text: str) -> str:
+    path = repo / name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", title)
+    return commit(repo, "HEAD")
+
+
+def test_frozen_merge_rename_history_and_revert(tmp_path: Path) -> None:
+    upstream = repository(tmp_path / "upstream")
+    base = change(upstream, "start", "old name.go", "package old\n")
+    git(upstream, "checkout", "-qb", "feature")
+    side = change(upstream, "side", "web/app.ts", "initial")
+    git(upstream, "checkout", "-q", "main")
+    git(upstream, "mv", "old name.go", "new name.go")
+    renamed = change(upstream, "move", "extra.py", "pass")
+    git(upstream, "merge", "--no-ff", "-qm", "merge web", "feature")
+    merged = commit(upstream, "HEAD")
+    fixed = change(upstream, "fix: follow-up", "new name.go", "package new")
+    reverted = change(upstream, f"Revert change\n\nThis reverts commit {renamed}.", "other", "reverted")
+    change(upstream, "after freeze", "extra.py", "changed")
+    with pytest.raises(ValueError, match="first-parent"):
+        source(upstream, side, reverted, 2)
+    with pytest.raises(ValueError, match="positive"):
+        source(upstream, base, reverted, 0)
+    frozen = source(upstream, base, reverted, 2)
+    assert [item["sha"] for item in frozen["items"]] == [renamed, merged]
+    assert ["R100", "old name.go", "new name.go"] in frozen["items"][0]["paths"]
+    assert frozen["items"][0]["reviewSplit"]
+    assert frozen["items"][1]["paths"] == [["A", "web/app.ts"]]
+    assert frozen["items"][1]["parent"] == renamed
+    assert source(upstream, base, reverted, 20)["sharedPaths"] == {"new name.go": [1, 3]}
+    assert source(upstream, reverted, reverted, 20)["items"] == []
+    later = batch.later_changes(upstream, frozen)
+    assert [(x["sha"], x["reason"]) for x in later[renamed]] == [(fixed, "possible-fix"), (reverted, "reference")]
+    ledger = tmp_path / "docs/ragflow-porting/batch.md"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(f"延期到 {renamed[:8]}\n{merged} 兼容退出\n", encoding="utf-8")
+    assert history(tmp_path, [renamed, merged])[renamed][0]["line"] == 1
+    assert history(tmp_path, [merged])[merged][0]["line"] == 2
+
+
+@dataclass
+class Case:
+    upstream: Path
+    backend: Path
+    web: Path
+    folder: Path
+    dispatch: Record
+    decisions: Record
+
+    def check(self) -> Record:
+        save(self.folder / "dispatch.json", self.dispatch)
+        save(self.folder / "acceptance.json", self.decisions)
+        return batch.check(self.upstream, self.backend, self.web, self.folder)
+
+
+@pytest.fixture
+def case(tmp_path: Path) -> Case:
+    upstream, backend, web = (repository(tmp_path / name) for name in ("upstream", "backend", "web"))
+    pin = change(web, "web", "page.ts", "hello")
+    change(web, "development", "page.ts", "new")
+    tested = change(backend, "backend", PIN, json.dumps({"ref": pin}))
+    start = change(upstream, "base", "start", "initial")
+    change(upstream, "new capability", "internal/service.go", "new feature")
+    change(upstream, "fix behavior", "internal/service.go", "fix")
+    upper = change(upstream, "consumer", "web/page.ts", "new")
+    (upstream / "internal/service.go").write_text("uncommitted", encoding="utf-8")
+    frozen = batch.plan(upstream, backend, web, start, upper, 20)
+    assert frozen["versions"]["consumerPin"] == pin != frozen["versions"]["web"]["head"]
+    assert frozen["items"][0]["reviewPythonFromGo"]
+    folder = tmp_path / "batch"
+    batch.initialize(folder, frozen)
+    dispatch = read_object(folder / "dispatch.json")
+    decisions = read_object(folder / "acceptance.json")
+    dispatch["dispatchedLast"] = upper
+    for item in dispatch["items"]:
+        item["work"][0]["owner"] = "A"
+    dispatch["items"][1]["work"].append({"capability": "resume", "owner": "B", "writes": ["backend/api/resume.py"], "requires": ["main"]})
+    for owner in ("A", "B"):
+        receipt = batch.handoff(dispatch, owner)
+        for job in receipt["items"]:
+            job.update(state="ready", evidence=["run.log"], backend=[tested] if job["n"] != 3 else [], web=[pin] if job["n"] == 3 else [])
+        save(folder / "handoffs" / f"{owner}.json", receipt)
+    (folder / "run.log").write_text("fixture evidence", encoding="utf-8")
+    for decision in decisions["items"]:
+        decision.update(state="accepted", note="reviewed", evidence=["run.log"], testedBackend=tested, testedWeb=pin if decision["n"] == 3 else "")
+        for name, review in decision["reviews"].items():
+            if name == "web" and decision["n"] != 3:
+                review.update(state="not-applicable", reason="internal worker, no UI or API change", evidence=["run.log"])
+                continue
+            review.update(state="verified-existing" if name == "python" else "implemented", reason="reviewed behavior", evidence=["run.log"])
+    return Case(upstream, backend, web, folder, dispatch, decisions)
+
+
+def test_independent_cursors_and_recovery(case: Case) -> None:
+    second = case.decisions["items"][1]
+    second["state"] = "partial"
+    report = case.check()
+    assert report["continuousCount"] == 1
+    assert report["continuousLocalAcceptanceLast"] == case.dispatch["items"][0]["sha"]
+    assert report["gaps"] == [2] and report["acceptedAfterGap"] == [3]
+    assert report["dispatchedLast"] == case.dispatch["items"][2]["sha"]
+    second["state"] = "accepted"
+    assert case.check()["continuousCount"] == 3
+    assert report["remoteCi"] == "unverified"
+
+
+def test_go_only_source_requires_python_decision(case: Case) -> None:
+    reviews = case.decisions["items"][0]["reviews"]
+    reviews["python"]["state"] = "pending"
+    with pytest.raises(ValueError, match="python: unresolved"):
+        case.check()
+    reviews["python"].update(state="not-applicable", reason="")
+    with pytest.raises(ValueError, match="python: unresolved"):
+        case.check()
+    del reviews["python"]
+    with pytest.raises(ValueError, match="incomplete stack"):
+        case.check()
+
+
+def test_backend_only_plan_prompts_web_review(tmp_path: Path) -> None:
+    repo = repository(tmp_path / "repo")
+    base = change(repo, "base", "README", "initial")
+    change(repo, "run events", "internal/service/run.go", "resume")
+    change(repo, "new endpoint", "api/apps/chat.py", "retrieve")
+    upper = change(repo, "docs only", "README", "done")
+    frozen = batch.plan(repo, repo, tmp_path / "absent", base, upper, 20)
+    assert batch.brief(frozen)["webReviewItems"] == [1, 2]
+    folder = tmp_path / "evidence"
+    batch.initialize(folder, frozen)
+    decisions = read_object(folder / "acceptance.json")["items"]
+    assert [item["reviews"]["web"]["state"] for item in decisions[:2]] == ["pending", "pending"]
+    assert "web" not in decisions[2]["reviews"]
+
+
+def test_backend_only_web_review_requires_evidence_and_pin(case: Case) -> None:
+    first = case.decisions["items"][0]
+    web = first["reviews"].pop("web")
+    with pytest.raises(ValueError, match="incomplete stack"):
+        case.check()
+    first["reviews"]["web"] = web
+    web.update(state="verified-existing", reason="existing resume button", evidence=[])
+    with pytest.raises(ValueError, match="web: missing evidence"):
+        case.check()
+    web["evidence"] = ["run.log"]
+    with pytest.raises(ValueError, match="missing testedWeb"):
+        case.check()
+    first["testedWeb"] = case.decisions["items"][2]["testedWeb"]
+    assert case.check()["continuousCount"] == 3
+
+
+def test_local_web_change_cannot_be_marked_unaffected(case: Case) -> None:
+    case.decisions["items"][2]["reviews"]["web"]["state"] = "not-applicable"
+    with pytest.raises(ValueError, match="Web changes require an implementation review"):
+        case.check()
+
+
+def test_subtask_evidence_and_candidates(case: Case) -> None:
+    receipt = case.folder / "handoffs/B.json"
+    data = read_object(receipt)
+    job = data["items"][0]
+    job["state"] = "partial"
+    save(receipt, data)
+    with pytest.raises(ValueError, match="missing ready"):
+        case.check()
+    job.update(state="ready", evidence=["missing.log"])
+    save(receipt, data)
+    with pytest.raises(ValueError, match="unavailable evidence"):
+        case.check()
+    job.update(evidence=["run.log"], backend=[change(case.backend, "later", "file", "later")])
+    save(receipt, data)
+    with pytest.raises(ValueError, match="explain reuse"):
+        case.check()
+    for item in case.decisions["items"]:
+        item["reuse"] = "prior tested inputs"
+    with pytest.raises(ValueError, match="not reachable"):
+        case.check()
+
+
+def test_version_and_path_mismatches(case: Case) -> None:
+    case.dispatch["items"][0]["work"][0]["writes"] = ["backend/api/resume.py"]
+    with pytest.raises(ValueError, match="conflicting writers"):
+        case.check()
+    case.dispatch["items"][0]["work"][0]["writes"] = []
+    save(case.backend / PIN, {"ref": commit(case.web, "HEAD")})
+    with pytest.raises(ValueError, match="pin mismatch"):
+        case.check()
+    scope_path = case.folder / "scope.json"
+    frozen = read_object(scope_path)
+    frozen["items"][0]["paths"] = []
+    save(scope_path, frozen)
+    with pytest.raises(ValueError, match="differs from Git"):
+        case.check()
+
+
+def test_partial_dispatch_and_template_safety(case: Case) -> None:
+    case.dispatch["dispatchedLast"] = case.dispatch["items"][0]["sha"]
+    assert len(batch.handoff(case.dispatch, "A")["items"]) == 1
+    with pytest.raises(ValueError, match="invalid owner"):
+        batch.handoff(case.dispatch, "../A")
+    with pytest.raises(FileExistsError):
+        batch.initialize(case.folder, read_object(case.folder / "scope.json"))
+    with pytest.raises(ValueError, match="unassigned receipt"):
+        case.check()
+
+
+def test_replay_prior_schema(case: Case) -> None:
+    old = case.folder / "scope.json"
+    frozen = read_object(old)
+    row = frozen["items"][0]
+    row["number"] = row.pop("n")
+    row["paths"] = [{"status": status, "paths": paths} for status, *paths in row["paths"]]
+    save(old, frozen)
+    save(case.folder / "delivery-complete.json", {"lastDispatched": frozen["last"], "continuousLocalAcceptanceLast": row["sha"]})
+    assert replay(case.upstream, case.folder)["paths"] == 3
+    row["paths"][0]["status"] = "D"
+    save(old, frozen)
+    with pytest.raises(ValueError, match="footprint mismatch"):
+        replay(case.upstream, case.folder)
+
+
+def test_cli_exit_codes(case: Case, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(batch, "ROOT", case.backend)
+    monkeypatch.setattr(sys, "argv", ["ragflow_batch", "--upstream", str(case.upstream), "--web", str(case.web), "check", str(case.folder)])
+    case.check()
+    assert batch.main() == 0
+    assert json.loads(capsys.readouterr().out)["continuousCount"] == 3
+    case.decisions["items"][1]["state"] = "blocked"
+    save(case.folder / "acceptance.json", case.decisions)
+    assert batch.main() == 1
+    assert json.loads(capsys.readouterr().out)["gaps"] == [2]
+    (case.folder / "run.log").unlink()
+    assert batch.main() == 2
+    assert "unavailable evidence" in capsys.readouterr().err
+
+
+def test_followup_ranking_and_cross_module_hint(tmp_path: Path) -> None:
+    upstream = repository(tmp_path / "upstream")
+    base = change(upstream, "base", "README", "base")
+    for name in ("cmd/main.go", "internal/cli/show.go", "internal/router/router.go"):
+        path = upstream / name
+        path.parent.mkdir(parents=True)
+        path.write_text("log", encoding="utf-8")
+    feature = change(upstream, "refactor(log): unify logging levels", "internal/common/logger.go", "logging")
+    unrelated = [change(upstream, "fix: CLI flags", "cmd/main.go", str(i)) for i in range(4)]
+    fix = change(upstream, "Go: fix log level", "internal/common/logger.go", "new")
+    frozen = source(upstream, base, fix, 1)
+    assert frozen["items"][0]["reviewSplit"]
+    assert [row["sha"] for row in batch.later_changes(upstream, frozen)[feature]] == [*unrelated[:2], fix]
+    assert [row["sha"] for row in batch.later_changes(upstream, frozen, full=True)[feature]] == [*unrelated, fix]
+
+
+def test_shared_calls_without_path_conflict(tmp_path: Path) -> None:
+    repo = repository(tmp_path / "go")
+    base = change(repo, "base", "setup", "start")
+    change(repo, "chunks", "internal/chunk.go", "s.docEngine.UpdateChunks(ctx)")
+    upper = change(repo, "documents", "internal/document.go", "svc.docEngine.UpdateChunks(ctx)")
+    frozen = source(repo, base, upper, 20)
+    summary = batch.brief(frozen)
+    assert summary["sharedPaths"] == {}
+    assert summary["sharedCalls"] == {"docEngine.UpdateChunks": [1, 2]}
+    assert "paths" not in summary["items"][0] and frozen["items"][0]["paths"] == [["A", "internal/chunk.go"]]
+
+
+def test_implementation_requires_commit_and_exclusions_remain_visible(case: Case) -> None:
+    first = case.decisions["items"][0]
+    first["reviews"]["python"].update(state="out-of-scope", reason="user limited to Go")
+    assert case.check()["limits"] == [{"n": 1, "stack": "python", "state": "out-of-scope", "reason": "user limited to Go"}]
+    path = case.folder / "handoffs/A.json"
+    receipt = read_object(path)
+    receipt["items"][0]["backend"] = []
+    save(path, receipt)
+    with pytest.raises(ValueError, match="missing implementation commit"):
+        case.check()
+
+
+def test_plan_is_read_only_and_init_uses_new_local_directory(case: Case, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    frozen = read_object(case.folder / "scope.json")
+    monkeypatch.setattr(batch, "ROOT", case.backend)
+    argv = ["ragflow_batch", "--upstream", str(case.upstream), "--web", str(case.web), "plan", "--after", frozen["afterExclusive"], "--upper", frozen["upperFrozen"]]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert batch.main() == 0
+    assert json.loads(capsys.readouterr().out) == frozen
+    assert not git(case.backend, "status", "--porcelain")
+    for repo in (case.backend, case.web, case.upstream):
+        monkeypatch.setattr(sys, "argv", [*argv, "--init", str(repo / "receipts")])
+        assert batch.main() == 2
+        assert not (repo / "receipts").exists()
+    directory = case.folder.parent / "new"
+    monkeypatch.setattr(sys, "argv", [*argv, "--init", str(directory)])
+    assert batch.main() == 0
+    result = batch.check(case.upstream, case.backend, case.web, directory)
+    assert result["continuousCount"] == 0 and result["gaps"] == [1, 2, 3]
+    assert result["dispatchedLast"] == frozen["afterExclusive"]

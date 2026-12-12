@@ -1,0 +1,4 @@
+interface:
+  display_name: "RAGFlow 批次验收"
+  short_description: "复核逐项交付、后端行为与 Web 体验证据及连续验收进度"
+  default_prompt: "用 $accept-ragflow-batch 复核最近一批的后端交付、Web 交互与联调证据和待补项。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "RAGFlow 批次规划"
+  short_description: "规划后续 20 项，核对 Go、生产 Python 与 Web 用户任务"
+  default_prompt: "用 $plan-ragflow-batch 核对上一批进度，规划 RAGFlow 后续 20 项的后端跟进和 Web 体验设计。"

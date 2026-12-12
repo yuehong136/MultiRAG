@@ -1,0 +1,48 @@
+# 批次工具和交接格式
+
+在 MultiRAG 根目录用项目 Python 运行 [ragflow_batch](../../../../scripts/ragflow_batch.py)。只读本地 Git 对象，默认上游为 `RAGFLOW_REPO` 或兄弟目录 `../ragflow`，Web 为 `../web`。全局参数 `--upstream`、`--web` 放在子命令前。默认只输出 JSON，不 fetch、不切分支、不派发。
+
+## 只读分析
+
+```sh
+uv run --no-sync python -B -m scripts.ragflow_batch plan --after "$LAST_DISPATCHED" --upper "$FROZEN" --count 20 --brief
+uv run --no-sync python -B -m scripts.ragflow_batch history "$SHA"
+uv run --no-sync python -B -m scripts.ragflow_batch replay "$OLD_BATCH"
+```
+
+- `plan` 排除起点，确认起点在上限第一父链上。逐项列 SHA、父提交、标题、含重命名的路径、完整 diff 哈希、涉及栈、共享路径、历史和后修候选。上游路径要映射到本地后再派工。`reviewSplit` 在变动达 30 条、跨至少 4 个目录或涉及多端时提示拆分，实际按能力判断。`reviewPythonFromGo` 提醒检查 Go 或共用配置对生产端的影响，不能代替读 diff。
+- `--brief` 只精简屏幕输出。去掉该参数可查完整路径和后修。`sharedCalls` 在变动行搜集形如 `s.docEngine.UpdateChunks(...)` 的共同调用，提示不同文件可能依赖同一服务。检查实际类型、调用方向与测试替身，不能仅按名称排序或串行。
+- `history` 动态索引移植账本和历史判例中 7 至 40 位 SHA 引用，返回行号及摘要。命中时查原文、实际代码与回归，尤其提前采用、延期、已知缺陷和兼容退出。未命中时继续按接口、PR 和符号搜索。
+- `later` 在冻结范围内保留显式 SHA 引用，同路径修复候选和其他变动分别按标题词和路径重叠列前三项。需要完整时间顺序时给 plan 加 `--all-later`。跟进撤销、重做及调用方后修时查实际 diff，结合 `git log -S` 和文件演进补查。标题、摘要和计数只供定位。
+- `versions` 展示本地后端和 Web 的 HEAD、脏状态与消费者 pin。Web 缺失单列。开发 HEAD 与受验版本分开记录。
+- `webReviewItems` 提醒复核包含 Go、Python 或 Web 文件的提交。按[用户任务](web.md)判断哪些需要改 Web。配置、协议或其他路径也可能改变用户行为，按实际影响补查。
+- `replay` 可接多个已有 `scope.json` 和 `delivery-complete.json` 的旧批目录，兼容历史字段变体。核对第一父顺序、逐路径状态和游标范围，不重判原业务验收。
+
+## 执行与交接
+
+用户要求执行或保存时，给 plan 增加 `--init "$BATCH"`，只向新的项目外目录写入 schema 1 模板。多条执行线共用同一冻结结果，旧目录不覆盖。按需使用[事前登记验证命令](../../../../docs/development.md#事前登记验证命令)。
+
+| 文件 | 维护者与填写方式 |
+|---|---|
+| `scope.json` | 规划生成后保留原始输入。所有文件按 `n` 和完整 `sha` 关联 |
+| `dispatch.json` | 协调者在各项 `work` 列子能力 `capability`、唯一负责人 `owner`、本地路径 `writes`（带仓库前缀）、接续条件 `requires`。同编号的能力名唯一，跨项同路径单写者。实际派发后才把 `dispatchedLast` 从起点更新到已派末项 |
+| `handoffs/<owner>.json` | 用下方 handoff 命令生成初始内容。每项填 `backend` 和 `web` 的完整候选提交数组、`evidence` 和 `state`。已验证且交付的子项写 `ready`，部分交付写 `partial`，缺口写明原因。已有覆盖可无新提交。补验保留原始记录 |
+| `acceptance.json` | 集成人逐项填写 `note`、`state`（pending、partial、blocked、accepted）、`testedBackend`、受影响的 `testedWeb`、`evidence` 和 `reviews`。复用较早组合时在 `reuse` 说明输入、差异和适用范围。`remoteCi` 单列，默认 unverified |
+
+```sh
+uv run --no-sync python -B -m scripts.ragflow_batch handoff "$BATCH" "$OWNER"
+uv run --no-sync python -B -m scripts.ragflow_batch check "$BATCH"
+```
+
+- 每个 `reviews` 条目写 `state`、`reason` 和独立 `evidence`。实现验收用 implemented，已有覆盖用 verified-existing，无影响用 not-applicable，范围限定用 out-of-scope，上游确为占位用 upstream-placeholder。混合提交逐能力说明，适用部分全部通过才可 accepted。按实际消费者补充模板未识别的栈。
+- 后端提交即使未改上游 Web，也填写 `reviews.web`。本地有 Web 候选提交时用 implemented。改动或验证已有体验时，填 `testedWeb`，证据指向用户任务、适用的设计取舍、浏览器结果和联调读回。无用户影响时说明原因，可引用同一份源码核对记录，无需运行浏览器。
+- `evidence` 为批次目录内非空文件的相对路径数组。报告可索引外部 CI、确切运行输入、命令、退出码、原始失败、端点业务结果和读回。多项复用时标明对应段落。凭据不入报告。
+- `check` 对照 Git 重算来源，按当前 checkout 的 HEAD 核验受验提交和候选可达性、适用 Web pin、交接齐备性和证据文件存在性。输出连续游标、缺口、后续已验项和范围限制。退出 0 表示记录完整且该批授权范围内无缺口，1 表示有缺口，2 表示输入或证据链不一致。未派项保留 pending。人工仍需核查语义、测试真实性、授权范围和实际部署边界。
+
+## 回归评测
+
+工具行为用[隔离 Git 测试](../../../../tests/unit/test_ragflow_batch.py)验证。改动派工或验收规则后，选择相关历史题目盲测，先给原始 SHA 和任务，再对照账本检查漏项。
+
+- `4e0db3053`、`a4f325be2`、`5046626c1` 分别涉及前置接续、已退役兼容入口和提前实现后仍存在的结构差异。
+- [59aedad5 后一批](../../../../docs/ragflow-porting/batch-after-59aedad5.md)的 #4、#7、#9 检查撤销与后修判断。[6beae949 后一批](../../../../docs/ragflow-porting/batch-after-6beae949.md)的 #15 检查占位与有效能力拆分、补验前后两个游标。
+- 用新一批对照实际 diff 检查 Python 漏评、共写冲突、重复实现及未验证的成功结论。真实执行时再记录派发至交付的耗时、重复门禁和返工，区分工具回放与实际交付改善。
