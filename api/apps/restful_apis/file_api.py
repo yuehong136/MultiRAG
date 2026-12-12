@@ -7,7 +7,7 @@
 业务逻辑委托给 services/file_api_service.py。
 
 鉴权：复用统一异步鉴权依赖 async_current_tenant_id（同时接受 web 会话 JWT 与 SDK API-key），
-      与 dataset_api.py 一致；对外既服务 web 前端又服务 SDK。
+      运行时附件另校验个人属主，与聊天消费使用同一身份。
 
 旧 ``file_app.py`` 已随 RESTful 迁移删除；本模块是文件管理的唯一网关。
 """
@@ -38,7 +38,7 @@ from api.db.services.file_service import FileService, UploadInfoArgumentError, U
 from api.skills import core_files
 from api.skills.package import MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_SIZE
 from api.skills.schemas import SkillError
-from api.utils.api_utils import async_current_tenant_id, construct_json_result, get_error_argument_result, get_error_data_result, get_result, server_error_response
+from api.utils.api_utils import async_current_tenant_id, async_runtime_upload_owner, construct_json_result, get_error_argument_result, get_error_data_result, get_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.web_utils import CONTENT_TYPE_MAP, apply_safe_file_response_headers
 from common.constants import RetCode
@@ -201,11 +201,11 @@ async def upload_info(
     files: list[UploadFile | str] | None = File(None),
     url: str | None = Query(None),
     db: AsyncSession = Depends(get_async_db),
-    tenant_id: str = Depends(async_current_tenant_id),
+    owner_id: str = Depends(async_runtime_upload_owner),
 ) -> JSONResponse:
     """为 SDK chat completions 上传运行时文件元数据；multipart 文件与 URL 互斥、须其一。"""
     try:
-        return get_result(data=await FileService.upload_infos(db, tenant_id, files, url))
+        return get_result(data=await FileService.upload_infos(db, owner_id, files, url))
     except UploadInfoArgumentError as exc:
         return get_error_argument_result(str(exc))
     except UploadInfoCleanupError as exc:
