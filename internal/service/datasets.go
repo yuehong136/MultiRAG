@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"strings"
 
 	"gorm.io/gorm"
@@ -692,17 +691,6 @@ func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error 
 	}
 
 	return nil
-}
-
-func normalizeDatasetID(id string) (string, error) {
-	parsedUUID, err := uuid.Parse(id)
-	if err != nil {
-		return "", errors.New("Invalid dataset ID")
-	}
-	if parsedUUID.Version() != 1 && parsedUUID.Version() != 4 {
-		return "", errors.New("Dataset ID must use a historical UUIDv1 or random UUIDv4")
-	}
-	return strings.ReplaceAll(parsedUUID.String(), "-", ""), nil
 }
 
 func (s *DatasetsService) verifyEmbeddingAvailability(embdID string, tenantID string) (bool, string) {

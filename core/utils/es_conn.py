@@ -373,13 +373,17 @@ class ESConnection(ESConnectionBase):
         return res
 
     def update(self, condition: dict, new_value: dict, index_name: str, knowledgebase_id: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
 
         availability = set(new_value) == {"available_int"} and "doc_id" in condition
         doc = copy.deepcopy(new_value)
         doc.pop("id", None)
         condition["kb_id"] = knowledgebase_id
         if "id" in condition and isinstance(condition["id"], str):
+            if "doc_id" in condition:
+                script = scoped_chunk_script(knowledgebase_id, condition["doc_id"], doc)
+                response = self.es.update(index=index_name, id=condition["id"], script=script, refresh=True)
+                return response.get("result") == "updated"
             # update specific single document
             chunk_id = condition["id"]
             for i in range(ATTEMPT_TIME):

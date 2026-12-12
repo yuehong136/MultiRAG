@@ -464,3 +464,28 @@ def test_python_commit_failure_uses_current_winner_or_reports_deleted_recovery(s
         with env["engine"].begin() as connection:
             connection.execute(sa.text(f"DROP TRIGGER IF EXISTS {name} ON usr_ai.t_ai_documents"))
             connection.execute(sa.text(f"DROP FUNCTION usr_ai.{name}()"))
+
+
+def test_scoped_chunk_list_and_switch(status_api: dict[str, Any]) -> None:
+    env = status_api
+    before = index_rows(env)
+    ids = [row["pk"] for row in before if row["doc_id"] == env["doc"]]
+    sibling = next(row["pk"] for row in before if row["doc_id"] == env["second"])
+    url = f"{env['base']}/api/v1/datasets/{env['kb']}/documents/{env['doc']}/chunks"
+    headers = {"Authorization": f"Bearer {env['owner_key']}"}
+    assert requests.get(url, timeout=30).status_code == 401
+    assert requests.get(url, headers=headers, timeout=30).json()["data"]["total"] == 2
+    assert requests.patch(url, headers=headers, json={"chunk_ids": [*ids, sibling], "available": False}, timeout=30).json()["code"] != 0
+    assert requests.patch(f"{url}/{sibling}", headers=headers, json={"available": False}, timeout=30).json()["code"] != 0
+    assert index_rows(env) == before
+    assert requests.patch(url, headers=headers, json={"chunk_ids": ids, "available_int": 0}, timeout=30).json()["data"] is True
+    for flag in ("0", "false"):
+        result = requests.get(url, headers=headers, params={"available": flag}, timeout=30).json()["data"]
+        assert result["total"] == 2
+        assert sorted(item["id"] for item in result["chunks"] if item["available"] is False) == ids
+    for row in index_rows(env):
+        assert row["available_int"] == int(row["pk"] == sibling)
+    for key in ids:
+        assert requests.patch(f"{url}/{key}", headers=headers, json={"available": True}, timeout=30).json()["code"] == 0
+    assert index_rows(env) == before
+    print("Python GET / PATCH owner, sibling denied, 0 / false, independent strong Milvus readback and full row restoration")

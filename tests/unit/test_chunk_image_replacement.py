@@ -122,7 +122,7 @@ def test_chunk_get_strips_native_vector(client: Any) -> None:
 def chunk_patch(client: Any, monkeypatch: pytest.MonkeyPatch, db: Any, image_storage: ImageStorage) -> tuple[Any, dict[str, Any]]:
     module = sys.modules["api.apps.restful_apis.chunk"]
     monkeypatch.setattr(db, "get_bind", lambda: None)
-    row = {"id": "c1", "doc_id": "doc1", "img_id": "kb1-c1", "content_with_weight": "old", "available_int": 1}
+    row = {"id": "c1", "kb_id": "kb1", "doc_id": "doc1", "img_id": "kb1-c1", "content_with_weight": "old", "available_int": 1}
     monkeypatch.setattr(module, "db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(module, "image_write_locks", lambda *_args: nullcontext())
     monkeypatch.setattr(module, "_write_context", lambda *_args, **_kwargs: (SimpleNamespace(tenant_id="owner", name="kb"), SimpleNamespace(name="doc", parser_id="naive")))
@@ -213,3 +213,20 @@ def test_append_never_overwrites_old_image_after_legacy_none(chunk_patch: tuple[
         assert row == before and body["data"]["stage"] == "image_read" and body["data"]["outcome"] == "unchanged"
     else:
         assert row["content_with_weight"] == "new" and body["data"]["stage"] == "image_write" and body["data"]["image"] == "unknown"
+
+
+@pytest.mark.parametrize("body", [{"available": False}, {"available_int": 0}])
+def test_switch_preflights_entire_document_and_preserves_zero(chunk_patch: tuple[Any, dict[str, Any]], body: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, row = chunk_patch
+    calls: list[Any] = []
+    rows = {"c1": row, "c2": {**row, "id": "c2", "doc_id": "other"}, "c3": {**row, "id": "c3", "kb_id": "other"}}
+    monkeypatch.setattr(settings.docStoreConn, "get", lambda key, *_: rows.get(key))
+    monkeypatch.setattr(settings.docStoreConn, "update", lambda *args: calls.append(args) or True)
+    path = "/api/v1/datasets/kb1/documents/doc1/chunks"
+    for bad in ("c2", "c3", "missing"):
+        assert client.patch(path, json={**body, "chunk_ids": ["c1", bad]}).json()["code"] != 0
+        assert client.patch(f"{path}/{bad}", json={"available": False}).json()["code"] != 0
+    assert calls == []
+    assert client.patch(path, json={**body, "chunk_ids": ["c1", "c1"]}).json()["data"] is True
+    assert client.patch(f"{path}/c1", json={"available": False}).json()["code"] == 0
+    assert calls == [({"id": "c1", "doc_id": "doc1"}, {"available_int": 0}, "multirag_owner_kb", "kb1")] * 2

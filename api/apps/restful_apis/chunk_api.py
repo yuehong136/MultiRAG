@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 import xxhash
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Discriminator, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -100,9 +100,25 @@ class DeleteChunksRequest(BaseModel):
 
 
 class SwitchChunksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     chunk_ids: list[str]
-    available_int: int | None = None
+    available_int: StrictInt | None = Field(default=None, ge=0, le=1)
     available: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_switch(self) -> SwitchChunksRequest:
+        if any(not key.strip() for key in self.chunk_ids):
+            raise ValueError("Expected non-empty chunk IDs")
+        if self.available_int is not None and self.available is not None and self.available_int != int(self.available):
+            raise ValueError("Conflicting availability")
+        return self
+
+
+def _chunk_in_scope(row: dict[str, Any] | None, dataset_id: str, document_id: str, chunk_id: str) -> bool:
+    if not row or row.get("doc_id", row.get("document_id")) != document_id or row.get("id", chunk_id) != chunk_id:
+        return False
+    dataset = row.get("kb_id", row.get("dataset_id"))
+    return dataset == dataset_id or dataset == [dataset_id]
 
 
 def _map_doc(doc: dict[str, Any]) -> dict[str, Any]:
@@ -202,7 +218,7 @@ async def list_chunks(
     result: dict[str, Any] = {"total": 0, "chunks": [], "doc": _map_doc(doc)}
     if id:
         chunk = await asyncio.to_thread(settings.docStoreConn.get, id, index_name, [dataset_id])
-        if not chunk or str(chunk.get("doc_id", chunk.get("document_id"))) != document_id:
+        if not _chunk_in_scope(chunk, dataset_id, document_id, id):
             return get_result(retcode=RetCode.DATA_ERROR, retmsg=f"Chunk not found: {dataset_id}/{id}")
         result["total"] = 1
         result["chunks"] = [_chunk_payload(id, chunk)]
@@ -225,6 +241,8 @@ async def list_chunks(
     chunks = []
     for chunk_id in search_result.ids:
         source = search_result.field[chunk_id]
+        if not _chunk_in_scope(source, dataset_id, document_id, chunk_id):
+            return get_error_data_result(retmsg="Chunk outside the requested document")
         if keywords and chunk_id in search_result.highlight:
             source = {**source, "content_with_weight": remove_redundant_spaces(search_result.highlight[chunk_id])}
         chunks.append(_chunk_payload(chunk_id, source))
@@ -247,7 +265,7 @@ async def get_chunk(
     kb, _ = context
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
     chunk = await asyncio.to_thread(settings.docStoreConn.get, chunk_id, index_name, [dataset_id])
-    if not chunk or str(chunk.get("doc_id", chunk.get("document_id"))) != document_id:
+    if not _chunk_in_scope(chunk, dataset_id, document_id, chunk_id):
         return get_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Chunk not found!")
     return get_result(data=_strip_chunk_runtime_fields(chunk))
 
@@ -410,9 +428,15 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
         kb, doc = context
         index_name = _index_name(kb)
         current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
-        if not current or str(current.get("doc_id", current.get("document_id"))) != document_id:
+        if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
             return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
         req = request.model_dump(exclude_unset=True)
+        if any(value is None for key, value in req.items() if key not in {"image_base64", "tag_feas"}):
+            return get_error_data_result(retmsg="Chunk fields cannot be null")
+        if set(req) == {"available"}:
+            if not settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, {"available_int": int(req["available"])}, index_name[0], dataset_id):
+                return get_error_data_result(retmsg="Index updating failure")
+            return get_result()
         image_binary = None
         if "image_update_mode" in req and not req.get("image_base64"):
             return get_error_data_result(retmsg="`image_base64` is required when `image_update_mode` is supplied")
@@ -472,7 +496,7 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
         keys = {key for row in [current, patch] if (key := image_reference_key(row.get("img_id"))) is not None}
         with image_write_locks(db.get_bind(), keys):
             if image_binary is None:
-                if not settings.docStoreConn.update({"id": chunk_id}, patch, index_name, dataset_id):
+                if not settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, patch, index_name[0], dataset_id):
                     return get_error_data_result(retmsg="Index updating failure")
                 return get_result()
             try:
@@ -480,7 +504,7 @@ def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str
             except Exception:
                 return _chunk_image_update_failure(dataset_id, chunk_id, stage="image_read", index="not_attempted", image="not_attempted", outcome="unchanged")
             try:
-                indexed = settings.docStoreConn.update({"id": chunk_id}, patch, index_name, dataset_id)
+                indexed = settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, patch, index_name[0], dataset_id)
             except Exception:
                 indexed = False
             if not indexed:
@@ -549,12 +573,13 @@ def _switch_chunks(user_id: str, dataset_id: str, document_id: str, request: Swi
             return get_error_data_result(retmsg="`available_int` or `available` is required.")
         available = request.available_int if request.available_int is not None else int(bool(request.available))
         index_name = _index_name(kb)
-        for chunk_id in request.chunk_ids:
+        chunk_ids = list(dict.fromkeys(request.chunk_ids))
+        for chunk_id in chunk_ids:
             current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
-            if not current or str(current.get("doc_id", current.get("document_id"))) != document_id:
+            if not _chunk_in_scope(current, dataset_id, document_id, chunk_id):
                 return get_error_data_result(retmsg=f"Can't find this chunk {chunk_id}")
-        for chunk_id in request.chunk_ids:
-            if not settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, {"available_int": available}, index_name, dataset_id):
+        for chunk_id in chunk_ids:
+            if not settings.docStoreConn.update({"id": chunk_id, "doc_id": document_id}, {"available_int": available}, index_name[0], dataset_id):
                 return get_error_data_result(retmsg="Index updating failure")
         return get_result(data=True)
 

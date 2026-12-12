@@ -1,4 +1,4 @@
-"""Availability-only update scripts and complete bulk acknowledgements."""
+"""Scoped chunk updates and complete availability acknowledgements."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -97,3 +97,22 @@ def complete_availability_update(response: Any) -> bool:
         return False
     total, updated, noops, conflicts = counts
     return total > 0 and total == updated + noops and conflicts == 0 and raw.get("deleted", 0) == 0
+
+
+def scoped_chunk_script(dataset_id: str, document_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Recheck the binding inside the primary shard before changing any field."""
+    if not dataset_id or not document_id or not patch or {"id", "kb_id", "doc_id"}.intersection(patch):
+        raise ValueError("Invalid chunk update scope")
+    return {
+        "lang": "painless",
+        "source": """
+def kb = ctx._source.kb_id;
+if (kb instanceof List && kb.size() == 1) { kb = kb[0]; }
+if (kb != params.dataset || ctx._source.doc_id != params.document) {
+    ctx.op = 'noop';
+} else {
+    ctx._source.putAll(params.patch);
+}
+""",
+        "params": {"dataset": dataset_id, "document": document_id, "patch": patch},
+    }

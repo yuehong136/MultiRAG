@@ -624,3 +624,22 @@ func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 		"message": "success",
 	})
 }
+
+func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	ids := c.Request.URL.Query()["dataset_ids"]
+	if len(ids) != 1 {
+		jsonError(c, common.CodeDataError, "one dataset_ids query parameter is required")
+		return
+	}
+	result, code, err := h.datasetsService.AggregateTags(c.Request.Context(), strings.Split(ids[0], ","), user.ID, h.documentEngine())
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, code, result, "success")
+}

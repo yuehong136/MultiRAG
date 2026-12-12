@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import JSONResponse
@@ -112,6 +113,17 @@ class CheckEmbeddingRequest(BaseModel):
     check_num: int = Field(default=5, ge=1, le=100, strict=True)
 
 
+def _dataset_id(raw: str) -> str:
+    """Canonicalize UUIDs while retaining historical opaque dataset keys."""
+    try:
+        identifier = UUID(raw.strip())
+    except ValueError:
+        return raw
+    if not identifier.int:
+        raise ValueError("Invalid UUID format")
+    return identifier.hex
+
+
 class DeleteDatasetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -121,6 +133,8 @@ class DeleteDatasetRequest(BaseModel):
     @field_validator("ids")
     @classmethod
     def reject_duplicate_ids(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            value = [_dataset_id(item) for item in value]
         if value is not None and len(set(value)) != len(value):
             raise ValueError("Duplicate ids are not permitted")
         return value
@@ -258,6 +272,11 @@ async def list_datasets(
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
+    try:
+        if id:
+            id = _dataset_id(id)
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
     args = {
         "id": id,
         "name": name,
@@ -294,7 +313,10 @@ async def aggregate_tags(
     dataset_ids: str | None = Query(None, description="数据集ID列表，逗号分隔"),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
-    ids = _parse_dataset_ids(dataset_ids)
+    try:
+        ids = list(dict.fromkeys(_dataset_id(item) for item in _parse_dataset_ids(dataset_ids)))
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
     if not ids:
         return get_error_data_result(retmsg="Lack of dataset_ids in query parameters")
     try:
@@ -354,6 +376,10 @@ async def get_dataset(
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
+    try:
+        dataset_id = _dataset_id(dataset_id)
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
     try:
         success, result = await dataset_api_service.get_dataset(db, tenant_id, dataset_id)
         return _respond(success, result)

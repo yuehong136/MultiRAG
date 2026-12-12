@@ -402,7 +402,7 @@ class OSConnection(SearchMetadata, DocStoreConnection):
         return res
 
     def update(self, condition: dict, newValue: dict, indexName: str, knowledgebaseId: str) -> bool:
-        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update
+        from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
 
         availability = set(newValue) == {"available_int"} and "doc_id" in condition
         if availability:
@@ -410,6 +410,10 @@ class OSConnection(SearchMetadata, DocStoreConnection):
         doc = copy.deepcopy(newValue)
         doc.pop("id", None)
         if "id" in condition and isinstance(condition["id"], str):
+            if "doc_id" in condition:
+                script = scoped_chunk_script(knowledgebaseId, condition["doc_id"], doc)
+                response = self.os.update(index=indexName, id=condition["id"], body={"script": script}, refresh=True)
+                return response.get("result") == "updated"
             # update specific single document
             chunkId = condition["id"]
             for i in range(ATTEMPT_TIME):
