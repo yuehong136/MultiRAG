@@ -76,9 +76,9 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 		}
 	})
 	exec(`INSERT INTO usr_ai.t_ai_dialogs
-		(id,tenant_id,name,llm_id,llm_setting,prompt_type,prompt_config,similarity_threshold,vector_similarity_weight,top_n,top_k,do_refer,kb_ids)
-		VALUES ('g-dialog-a','g-tenant-a','Owned dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]'),
-		       ('g-dialog-b','g-tenant-b','Foreign dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]')`)
+		(id,tenant_id,name,llm_id,llm_setting,prompt_type,prompt_config,similarity_threshold,vector_similarity_weight,top_n,top_k,do_refer,kb_ids,status)
+		VALUES ('g-dialog-a','g-tenant-a','Owned dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]','1'),
+		       ('g-dialog-b','g-tenant-b','Foreign dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]','1')`)
 	// Simulate preexisting SQL rows including an invalid historical foreign dialog reference.
 	exec(`INSERT INTO usr_ai.t_ai_chat_channels (id,tenant_id,name,channel,chat_id,create_time)
 		VALUES ('g-cross','g-tenant-a','Historical','wecom','g-dialog-b',900),
@@ -163,5 +163,17 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 	}
 	if err := read.QueryRowContext(ctx, `SELECT count(*) FROM usr_ai.t_ai_chat_channels c JOIN usr_ai.t_ai_channel_secrets s ON s.channel_id=c.id WHERE c.id='g-managed' AND c.name='Managed'`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("managed credentials and row changed", count, err)
+	}
+}
+
+func TestChatChannelConfigRejectsCredentials(t *testing.T) {
+	for _, key := range []string{"secret", "corp_secret", "CALLBACK_TOKEN", "aes_key", "app_secret", "client_secret", "bot_token", "channel_secret", "access_token", "Authorization", "cookie", "Password", "apiKey", "credential", "qr_data_url", "pairing"} {
+		input := entity.JSONMap{"nested": []any{[]any{map[string]any{key: "sensitive"}}}}
+		if _, err := publicChannelConfig(input); !errors.Is(err, ErrChannelConfig) {
+			t.Errorf("accepted credential field %q", key)
+		}
+	}
+	if _, err := publicChannelConfig(entity.JSONMap{"credential": map[string]any{"app_id": "public"}, "keywords": []any{"one"}}); err != nil {
+		t.Fatal("rejected public settings", err)
 	}
 }

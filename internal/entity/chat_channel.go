@@ -18,14 +18,15 @@ package entity
 
 // ChatChannel chat channel model
 type ChatChannel struct {
-	ID         string  `gorm:"column:id;primaryKey;size:32" json:"id"`
-	TenantID   string  `gorm:"column:tenant_id;size:32;not null;index" json:"tenant_id"`
+	ID         string  `gorm:"column:id;primaryKey;size:32;uniqueIndex:uq_chat_channels_tenant_scope;uniqueIndex:uq_chat_channels_identity_scope" json:"id"`
+	TenantID   string  `gorm:"column:tenant_id;size:32;not null;uniqueIndex:uq_chat_channels_tenant_scope;uniqueIndex:uq_chat_channels_identity_scope;index:ix_chat_channels_tenant_channel;index:ix_chat_channels_tenant_status" json:"tenant_id"`
 	Name       string  `gorm:"column:name;size:128;not null" json:"name"`
-	Channel    string  `gorm:"column:channel;size:128;not null;index" json:"channel"`
-	Config     JSONMap `gorm:"column:config;type:jsonb;not null" json:"config"`
-	ChatID     *string `gorm:"column:chat_id;size:32;index" json:"chat_id,omitempty"`
-	Status     int     `gorm:"column:status;index;not null;default:0" json:"status"`
-	Generation int     `gorm:"column:generation;not null;default:1" json:"generation"`
+	Channel    string  `gorm:"column:channel;size:128;not null;uniqueIndex:uq_chat_channels_identity_scope;index:ix_chat_channels_tenant_channel" json:"channel"`
+	Config     JSONMap `gorm:"column:config;type:jsonb;not null;default:'{}'" json:"config"`
+	ChatID     *string `gorm:"column:chat_id;size:32;index" json:"chat_id"`
+	Status     int     `gorm:"column:status;type:integer;index:ix_chat_channels_tenant_status;not null;default:0;check:ck_chat_channels_status,status IN (0,1)" json:"status"`
+	Generation int     `gorm:"column:generation;type:integer;not null;default:1;check:ck_chat_channels_generation,generation >= 1" json:"generation"`
+	Managed    bool    `gorm:"-" json:"-"`
 	BaseModel
 }
 
