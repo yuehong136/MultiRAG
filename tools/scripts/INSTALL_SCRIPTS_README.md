@@ -56,7 +56,7 @@ After installing, `multirag-cli --version` prints the tag and source commit.
 
 ## Runtime requirements
 
-Each release build enables CGO and statically links the pinned
+Each release build enables CGO and statically links PCRE2 and the pinned
 `office_oxide` parser. Local `PARSE FILE` for Office documents uses that
 parser. The CLI uses the operating system's runtime libraries. Use Ubuntu 24.04
 or a compatible glibc-based runtime for Linux. Installation needs no separate

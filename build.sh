@@ -26,15 +26,24 @@ print_section() {
     echo -e "\n${YELLOW}>>> $1${NC}"
 }
 
-# Keep this in sync with the target-specific CGO flags in internal/binding/rag_analyzer.go.
-pcre2_archive() {
-    case "${GOOS:-$(uname -s)}/${GOARCH:-$(uname -m)}" in
-        [Ll]inux/amd64|[Ll]inux/x86_64) echo /usr/lib/x86_64-linux-gnu/libpcre2-8.a ;;
-        [Ll]inux/arm64|[Ll]inux/aarch64) echo /usr/lib/aarch64-linux-gnu/libpcre2-8.a ;;
-        [Dd]arwin/amd64|[Dd]arwin/x86_64) echo /usr/local/lib/libpcre2-8.a ;;
-        [Dd]arwin/arm64) echo /opt/homebrew/lib/libpcre2-8.a ;;
-        *) return 1 ;;
-    esac
+check_pcre2() {
+    # Darwin's CGO binding links the matching Homebrew archive directly.
+    if [ "$(uname -s)" = Darwin ]; then
+        case "${GOARCH:-$(uname -m)}" in
+            arm64) [ -s /opt/homebrew/lib/libpcre2-8.a ] ;;
+            amd64|x86_64) [ -s /usr/local/lib/libpcre2-8.a ] ;;
+            *) return 1 ;;
+        esac
+        return
+    fi
+    if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpcre2-8; then
+        return 0
+    fi
+    local p
+    for p in /usr/lib/*-linux-gnu/libpcre2-8.{a,so} /usr/{lib64,lib,local/lib}/libpcre2-8.{a,so}; do
+        [ -f "$p" ] && return 0
+    done
+    return 1
 }
 
 # Check dependencies
@@ -45,10 +54,10 @@ check_cpp_deps() {
     command -v g++ >/dev/null 2>&1 || { echo -e "${RED}Error: g++ is required but not installed.${NC}"; exit 1; }
 
     # Check for pcre2 library
-    if [ -s "$(pcre2_archive)" ]; then
+    if check_pcre2; then
         echo "✓ pcre2 library found"
     else
-        echo -e "${YELLOW}Warning: libpcre2-8.a not found. You may need to install libpcre2-dev:${NC}"
+        echo -e "${YELLOW}Warning: PCRE2 development library not found. You may need to install libpcre2-dev:${NC}"
         echo "  sudo apt-get install libpcre2-dev"
     fi
 
@@ -143,10 +152,10 @@ build_go() {
         exit 1
     fi
 
-    if [ -s "$(pcre2_archive)" ]; then
+    if check_pcre2; then
         echo "✓ pcre2 library found"
     else
-        echo -e "${RED}Error: libpcre2-8.a not found. Install PCRE2 development files before building.${NC}"
+        echo -e "${RED}Error: PCRE2 development library not found. Install PCRE2 development files before building.${NC}"
         exit 1
     fi
     
