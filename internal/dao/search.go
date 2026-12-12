@@ -42,7 +42,7 @@ type SearchDetailRow struct {
 	Name         string         `gorm:"column:name"`
 	Description  *string        `gorm:"column:description"`
 	CreatedBy    string         `gorm:"column:created_by"`
-	SearchConfig entity.JSONMap `gorm:"column:search_config"`
+	SearchConfig entity.JSONMap `gorm:"column:search_config;type:jsonb"`
 	UpdateTime   *int64         `gorm:"column:update_time"`
 	Nickname     *string        `gorm:"column:nickname"`
 	TenantAvatar *string        `gorm:"column:tenant_avatar"`

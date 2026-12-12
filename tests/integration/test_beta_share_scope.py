@@ -378,7 +378,10 @@ def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client,
         before = sql_state()
         detail(link, first)
         detail(beta, first, allow=True)
-        assert owner_client.delete(path, headers=auth(owner_jwt)).json()["code"] == 109
+        # Losing the personal owner role already invalidates the Web principal.
+        # Reassignment keeps it valid but the resource policy must deny access.
+        denied = owner_client.delete(path, headers=auth(owner_jwt))
+        assert (denied.status_code, denied.json()["code"]) == ((401, 401) if field == "role" else (200, 109))
         assert sql_state() == before
         with engine.begin() as writer:
             writer.execute(sa.update(model).where(model.id == row).values({field: restored}))
