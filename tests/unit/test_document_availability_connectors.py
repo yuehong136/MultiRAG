@@ -154,3 +154,13 @@ def test_parent_references_do_not_cross_documents_or_hide_ordinary_chunks() -> N
     assert availability_parent_ids(rows) == {"first": ["explicit"], "second": []}
     with pytest.raises(ValueError):
         availability_parent_ids(rows + [rows[0]])
+
+
+@pytest.mark.parametrize("updated,noops,conflicts,ok", [(1, 2, 0, True), (0, 3, 0, True), (1, 1, 0, False), (3, 0, 1, False)])
+def test_elasticsearch_dsl_transport_acknowledgement(updated: int, noops: int, conflicts: int, ok: bool) -> None:
+    from elastic_transport import ObjectApiResponse
+    from elasticsearch_dsl.response import UpdateByQueryResponse
+
+    payload = dict(SUCCESS, updated=updated, noops=noops, version_conflicts=conflicts)
+    transport = ObjectApiResponse(body=payload, meta=None)
+    assert complete_availability_update(UpdateByQueryResponse(None, transport)) is ok

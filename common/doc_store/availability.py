@@ -89,7 +89,8 @@ else { ctx._source.available_int = target; }
 
 
 def complete_availability_update(response: Any) -> bool:
-    raw = response.to_dict() if hasattr(response, "to_dict") else getattr(response, "body", response)
+    raw = response.to_dict() if hasattr(response, "to_dict") else response
+    raw = getattr(raw, "body", raw)
     if not isinstance(raw, Mapping) or raw.get("timed_out") is not False or raw.get("failures") != []:
         return False
     counts = [raw.get(key) for key in ("total", "updated", "noops", "version_conflicts")]
