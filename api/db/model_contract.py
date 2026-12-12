@@ -4,7 +4,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"]
 ModelStatus = Literal["active", "inactive"]
@@ -83,18 +83,21 @@ class ConnectionCandidate(ModelInput):
         return value
 
 
-class InstanceInput(ConnectionCandidate):
-    instance_name: StrictStr = Field(min_length=1, max_length=128)
+def validate_instance_name(value: str) -> str:
+    if value != value.strip() or value in {".", ".."} or any(char in value for char in "@/") or not value.isprintable():
+        raise ValueError("Invalid instance name")
+    return value
 
-    @field_validator("instance_name")
-    @classmethod
-    def valid_name(cls, value: str) -> str:
-        if value != value.strip() or not value or "@" in value or "/" in value:
-            raise ValueError("Invalid instance name")
-        return value
+
+InstanceName = Annotated[StrictStr, Field(min_length=1, max_length=128), AfterValidator(validate_instance_name)]
+
+
+class InstanceInput(ConnectionCandidate):
+    instance_name: InstanceName
 
 
 class InstancePatch(ModelInput):
+    instance_name: InstanceName | None = None
     api_key: StrictStr | None = Field(default=None, repr=False)
     clear_api_key: StrictBool = False
     base_url: StrictStr | None = Field(default=None, max_length=2048)

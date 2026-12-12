@@ -55,3 +55,17 @@ def test_remote_model_batch_keeps_explicit_selection_and_rejects_ambiguity() -> 
         InstanceInput(instance_name="local", api_key="", model_ids=[], custom_model=models[0], custom_models=[models[1]])
     with pytest.raises(ValidationError):
         InstanceInput(instance_name="local", api_key="", model_ids=[], custom_models=[{**models[0], "model_name": str(index)} for index in range(101)])
+
+
+@pytest.mark.parametrize("name", [None, 42, "", " ", " leading", "trailing ", "a/b", "a@b", ".", "..", "invalid\x00name", "a" * 129])
+def test_create_and_rename_validate_the_same_instance_name(name: object) -> None:
+    for contract in (InstanceInput, InstancePatch):
+        with pytest.raises(ValidationError):
+            contract.model_validate({"instance_name": name, "api_key": "fixture"})
+
+
+def test_rename_does_not_supply_a_credential_or_accept_model_aliases() -> None:
+    assert InstancePatch(instance_name="备份 2").model_dump(exclude_unset=True) == {"instance_name": "备份 2"}
+    for alias in ("llm_name", "model_name"):
+        with pytest.raises(ValidationError):
+            InstancePatch.model_validate({alias: "backup", "api_key": "fixture"})

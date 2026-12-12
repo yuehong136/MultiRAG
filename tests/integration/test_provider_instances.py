@@ -415,6 +415,45 @@ def test_instances_preserve_credentials_capabilities_defaults_and_secret_project
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
 
 
+def test_instance_rename_keeps_references_and_is_atomic_per_owner(http: tuple[Any, ...]) -> None:
+    from api.utils.api_utils import async_current_user
+
+    client, owner, engine, _module = http
+    primary = create(client, "primary")
+    taken = create(client, "taken")
+    prefix = "/api/v1/providers/OpenAI/instances/"
+    model_id = client.get(prefix + "primary/models").json()["data"]["items"][0]["id"]
+    assert client.patch("/api/v1/models/default", json={"model_type": "chat", "model_id": model_id}).status_code == 200
+    for name, status in (("taken", 409), (taken["id"], 409), ("", 422), ("new@bad", 422)):
+        failed = client.put(prefix + "primary", json={"instance_name": name, "api_key": "never-saved", "status": "inactive"})
+        assert failed.status_code == status and "never-saved" not in failed.text
+    with Session(engine) as db:
+        saved = db.get(TenantModelInstance, primary["id"])
+        assert saved is not None and (saved.instance_name, saved.api_key, saved.status) == ("primary", "fixture-shared-key", "active")
+        other = uuid4().hex
+        db.add(tenant(other))
+        db.commit()
+    client.app.dependency_overrides[async_current_user] = lambda: SimpleNamespace(id=other)
+    foreign = create(client, "primary")
+    assert client.put(prefix + primary["id"], json={"instance_name": "forbidden", "api_key": "never-saved"}).status_code == 404
+    assert client.get(prefix + primary["id"] + "/connection").status_code == 404
+    client.app.dependency_overrides[async_current_user] = lambda: SimpleNamespace(id=owner)
+    response = client.put(prefix + primary["id"], json={"instance_name": "backup"})
+    assert response.status_code == 200 and response.json()["data"] == {**primary, "instance_name": "backup"}
+    assert "fixture-shared-key" not in response.text
+    assert client.put(prefix + "primary", json={"instance_name": "stale"}).status_code == 404
+    assert client.put(prefix + "backup", json={"instance_name": "backup"}).status_code == 200
+    assert client.get(prefix + "backup/models").json()["data"]["items"][0]["id"] == model_id
+    default = client.get("/api/v1/models/default").json()["data"]["models"][0]
+    assert default["model_instance"] == "backup" and default["model_id"] == model_id
+    assert client.request("DELETE", prefix.rstrip("/"), json={"instances": ["backup"]}).status_code == 409
+    with Session(engine) as db:
+        assert db.get(TenantModelInstance, foreign["id"]).instance_name == "primary"
+        assert db.get(TenantModelInstance, primary["id"]).api_key == "fixture-shared-key"
+        assert db.get(TenantModel, model_id).instance_id == primary["id"]
+        assert db.get(Tenant, owner).tenant_llm_id == model_id
+
+
 def test_batch_instance_model_types_drive_inventory_defaults_and_inference(http: tuple[Any, ...]) -> None:
     from api.db.joint_services.tenant_model_service import resolve_model_type
 
@@ -1201,6 +1240,17 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
             assert "probe-SECRET-key" not in saved.text
         assert counts() == (1, 2, 2)
         assert requests_seen == ["custom-zero"] * 5  # Verify + two failed creates + two actual revalidations.
+        path = endpoint + "/instances/first"
+        state["failure"] = True
+        failed = client.get(path + "/connection")
+        assert failed.status_code == 400 and "probe-SECRET-key" not in failed.text
+        state["failure"] = False
+        checked = client.get(path + "/connection")
+        assert checked.status_code == 200 and checked.json() == verified.json()
+        assert checked.headers["cache-control"] == "no-store"
+        assert client.put(path, json={"status": "inactive"}).status_code == 200
+        assert client.get(path + "/connection").status_code == 400
+        assert len(requests_seen) == 7
         before = len(requests_seen)
         assert client.post(endpoint + "/instances", json={"instance_name": "first", **candidate}).status_code == 409
         assert client.post(endpoint + "/instances", json={"instance_name": "empty", **candidate, "custom_model": None}).status_code == 400

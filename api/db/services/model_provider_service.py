@@ -283,6 +283,18 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
     return models
 
 
+async def require_available_instance_name(db: AsyncSession, provider_id: str, name: str, *, exclude_id: str | None = None) -> None:
+    # Both names and IDs are accepted in paths. A name must not shadow a sibling ID.
+    conflict = select(TenantModelInstance.id).where(
+        TenantModelInstance.provider_id == provider_id,
+        or_(TenantModelInstance.instance_name == name, TenantModelInstance.id == name),
+    )
+    if exclude_id is not None:
+        conflict = conflict.where(TenantModelInstance.id != exclude_id)
+    if await db.scalar(conflict):
+        raise ModelConflict("Instance already exists")
+
+
 async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str, request: ConnectionCandidate) -> dict[str, Any]:
     from api.db.services.provider_verification import verify_model
 
@@ -308,13 +320,36 @@ async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str,
     if provider is not None and provider.status != "active":
         raise ValueError("Provider is inactive")
     if provider is not None and isinstance(request, InstanceInput):
-        if await db.scalar(select(TenantModelInstance.id).where(TenantModelInstance.provider_id == provider.id, TenantModelInstance.instance_name == request.instance_name)):
-            raise ModelConflict("Instance already exists")
+        await require_available_instance_name(db, provider.id, request.instance_name)
     # Read-only checks have taken no row locks. Release their transaction before
     # external I/O; creation rechecks owner/status/uniqueness under its write lock.
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
     return await verify_model(provider_name, key, base, probe)
+
+
+async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:
+    """Probe one enabled model with the saved endpoint and credential only."""
+    from api.db.services.provider_verification import verify_model
+
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("Connection verification requires a clean transaction")
+    provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    owner = await db.get(Tenant, tenant_id)
+    if owner is None or owner.status != "1":
+        raise LookupError("Tenant not found")
+    if provider.status != "active" or instance.status != "active":
+        raise ValueError("Provider or instance is inactive")
+    model = await db.scalar(
+        select(TenantModel).where(TenantModel.instance_id == instance.id, TenantModel.provider_id == provider.id, TenantModel.status == "active").order_by(TenantModel.registration_order).limit(1)
+    )
+    if model is None or not model.model_types:
+        raise ValueError("No active model to verify")
+    probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools)
+    name = provider.provider_name
+    key, base, _region = provider_transport(name, instance.api_key, instance.base_url, instance.region, stored=True)
+    await db.rollback()
+    return await verify_model(name, key, base, probe)
 
 
 async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, request: InstanceInput) -> dict[str, Any]:
@@ -332,8 +367,7 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         await db.flush()
     if provider.status != "active":
         raise ValueError("Provider is inactive")
-    if await db.scalar(select(TenantModelInstance.id).where(TenantModelInstance.provider_id == provider.id, TenantModelInstance.instance_name == request.instance_name)):
-        raise ModelConflict("Instance already exists")
+    await require_available_instance_name(db, provider.id, request.instance_name)
     instance = TenantModelInstance(
         id=uuid4().hex, provider_id=provider.id, instance_name=request.instance_name, api_key=request.api_key, base_url=request.base_url, region=request.region, status="active"
     )
@@ -347,6 +381,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    if request.instance_name is not None and request.instance_name != instance.instance_name:
+        await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
     provider_transport(
         provider.provider_name,
         request.api_key if request.api_key else instance.api_key,
@@ -360,7 +396,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     elif request.api_key:
         validate_key(provider.provider_name, request.api_key)
         instance.api_key = request.api_key
-    for field in ("base_url", "region", "status"):
+    for field in ("instance_name", "base_url", "region", "status"):
         if field in request.model_fields_set:
             setattr(instance, field, getattr(request, field))
     await db.flush()
