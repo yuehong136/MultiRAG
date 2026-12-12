@@ -84,7 +84,7 @@ def runtime_headers(env: dict[str, Any], binding: str, generation: int) -> dict[
 def test_real_management_roundtrip_encrypts_every_new_provider(channel_http: dict[str, Any]) -> None:
     env = channel_http
     providers = request(env, "GET", "/chat-channels/providers")["data"]["items"]
-    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
+    assert {item["provider"] for item in providers} == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot", "whatsapp"}
     for provider, credential in [
         ("discord", {"bot_id": "123", "bot_token": "discord-secret"}),
         ("telegram", {"bot_id": "123", "bot_token": "telegram-secret"}),
@@ -785,3 +785,117 @@ async def test_dingtalk_stream_admission_delivery_and_reconnect(channel_http: di
             await observer.delete(*owned)
             assert not await observer.exists(*owned)
             env["journal"].event("dingtalk-cleanup", leader_absent=True, messages_absent=True, transport_closed=True)
+
+
+def test_managed_crud_dialog_unbind_and_rollback(channel_http: dict[str, Any]) -> None:
+    env = channel_http
+    base = "/chat-channels"
+    target = env["dialogs"]["owner"]
+    foreign = env["dialogs"]["other"]
+    config = {"robot_code": "bot-a", "credential": {"client_id": "fixture", "client_secret": "write-only-value"}}
+    body = {"name": "bot-a", "channel": "dingtalk", "config": config, "chat_id": target}
+    assert requests.get(env["base"] + "/api/v1" + base, timeout=5).status_code == 401
+    assert request(env, "POST", base, body={**body, "chat_id": foreign})["data"]["error_code"] == "CHANNEL_TARGET_NOT_ACCESSIBLE"
+    assert request(env, "GET", base)["data"]["total"] == 0
+    original = request(env, "POST", base, body=body)["data"]
+    assert original["status"] == 0 and original["binding"]["target_id"] == target
+    channel = original["id"]
+    path = f"{base}/{channel}"
+    newer = request(env, "POST", base, body={**body, "name": "bot-b"})["data"]
+    listing = request(env, "GET", base)["data"]
+    assert [item["id"] for item in listing["items"]] == [newer["id"], channel]
+    assert "write-only-value" not in json.dumps([original, listing, request(env, "GET", path)])
+    assert request(env, "DELETE", f"{base}/{newer['id']}")["data"] is True
+
+    def readback() -> tuple[str, int, str | None, str, int, int | None]:
+        with Session(env["engine"]) as db:
+            row = db.get(ChatChannel, channel)
+            secret = db.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == channel))
+            binding = db.scalar(select(ChannelBinding).where(ChannelBinding.channel_id == channel))
+            assert row is not None and secret is not None
+            assert "write-only-value" not in secret.ciphertext and "client_secret" not in row.config["credential"]
+            return row.name, row.status, row.chat_id, secret.ciphertext, secret.version, binding.generation if binding else None
+
+    before = readback()
+    assert before[:3] == ("bot-a", 0, target) and before[4:] == (1, 1)
+    for method in ("GET", "PATCH", "DELETE"):
+        assert request(env, method, path, actor="other", body={"name": "forbidden"} if method == "PATCH" else None)["retcode"] == 109
+    patch = {"name": "rejected", "config": {"credential": {"client_secret": "not-committed"}}, "chat_id": foreign}
+    assert request(env, "PATCH", path, body=patch)["data"]["error_code"] == "CHANNEL_TARGET_NOT_ACCESSIBLE"
+    assert readback() == before
+    renamed = request(env, "PATCH", path, body={"name": "updated"})["data"]
+    assert renamed["name"] == "updated" and readback()[1:] == before[1:]
+    assert request(env, "POST", path + "/enable")["data"]["binding"]["enabled"]
+    assert readback()[5] == 2
+    unbound = request(env, "PATCH", path, body={"chat_id": None})["data"]
+    assert unbound["binding"] is None and readback() == ("updated", 0, None, before[3], 1, None)
+    assert request(env, "POST", path + "/enable")["retcode"] != 0
+    restored = request(env, "PUT", path + "/binding", body={"target_type": "multirag.dialog", "target_id": target})["data"]
+    assert restored["binding"]["id"] != original["binding"]["id"] and readback()[1:] == before[1:]
+    assert request(env, "DELETE", path)["data"] is True
+    assert request(env, "GET", path)["retcode"] == 109
+    with Session(env["engine"]) as db:
+        assert db.get(ChatChannel, channel) is None
+        assert db.scalar(select(ChannelSecret.id).where(ChannelSecret.channel_id == channel)) is None
+        assert db.scalar(select(ChannelBinding.id).where(ChannelBinding.channel_id == channel)) is None
+    env["journal"].event("managed-crud-readback", ordered=True, rollback=True, unbound=True, renewed=True, cascade_absent=True)
+
+
+def test_whatsapp_pairing_requires_current_authorized_binding(channel_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.channel_control import service
+
+    env = channel_http
+    monkeypatch.setenv("WHATSAPP_GATEWAY_TOKEN", "fixture-only-" * 4)
+    body = {"name": "paired", "channel": "whatsapp", "chat_id": env["dialogs"]["owner"]}
+    for key in ("session_key", "account_id", "gateway_base_url", "credential"):
+        assert request(env, "POST", "/chat-channels", body={**body, "config": {key: "forbidden"}})["retcode"] == 101
+    assert request(env, "GET", "/chat-channels")["data"]["total"] == 0
+    row = request(env, "POST", "/chat-channels", body=body)["data"]
+    assert row["secret"] == {"configured": False, "version": None} and row["config"] == {} and row["status"] == 0
+    channel, binding = row["id"], row["binding"]["id"]
+    path = f"/chat-channels/{channel}"
+    pairing = f"{path}/pairing?binding_id={binding}&generation="
+    assert request(env, "GET", pairing + "1")["retcode"] == 101
+    with monkeypatch.context() as missing_config:
+        missing_config.delenv("WHATSAPP_GATEWAY_TOKEN")
+        unavailable = request(env, "POST", path + "/enable")
+        assert unavailable["retcode"] == 105 and unavailable["data"]["error_code"] == "CHANNEL_PAIRING_UNAVAILABLE"
+        with Session(env["engine"]) as db:
+            assert db.get(ChatChannel, channel).status == 0
+            assert db.get(ChannelBinding, binding).generation == 1
+    assert request(env, "POST", path + "/enable")["data"]["binding"]["generation"] == 2
+    assert request(env, "GET", pairing + "2")["data"]["status"] == "waiting"
+    private = env["base"] + f"/api/v1/internal/channel-bindings/{binding}"
+    headers = runtime_headers(env, binding, 2)
+    assert requests.get(private + "/runtime-config", headers=runtime_headers(env, binding, 1), timeout=5).status_code == 409
+    fields = requests.get(private + "/runtime-config", headers=headers, timeout=5).json()["credential"]["fields"]
+    assert set(fields) == {"session_key", "gateway_token"}
+    assert requests.put(private + "/runtime-status", headers=headers, json={"state": "starting", "observed_generation": 2}, timeout=5).status_code == 204
+    calls: list[bool] = []
+
+    async def during_read(credentials: dict[str, str]) -> dict[str, Any]:
+        assert credentials == fields
+        calls.append(True)
+        if len(calls) == 2:
+            # A different request commits a disable while the gateway is replying.
+            with env["engine"].begin() as db:
+                db.execute(sa.update(ChannelBinding).where(ChannelBinding.id == binding).values(enabled=False, generation=3))
+                db.execute(sa.update(ChatChannel).where(ChatChannel.id == channel).values(status=0, generation=3))
+        return {"status": "qr", "qr_data_url": "synthetic-only", "expires_at": time.time() + 10}
+
+    monkeypatch.setattr(service, "get_runtime_snapshot", during_read)
+    assert request(env, "GET", pairing + "2", actor="other")["retcode"] == 109
+    assert request(env, "GET", pairing + "1")["retcode"] == 101
+    assert request(env, "GET", pairing.replace(binding, "bad") + "2")["retcode"] == 101
+    assert not calls
+    response = requests.get(env["base"] + "/api/v1" + pairing + "2", headers={"Authorization": "Bearer " + env["tokens"]["owner"]}, timeout=5)
+    assert "no-store" in response.headers["Cache-Control"]
+    assert response.json()["data"]["qr_data_url"] == "synthetic-only"
+    for endpoint in (path, path + "/runtime", "/chat-channels"):
+        public = json.dumps(request(env, "GET", endpoint))
+        assert all(value not in public for value in ("synthetic-only", "qr_data_url", *fields.values()))
+    assert request(env, "GET", pairing + "2")["retcode"] == 101
+    assert len(calls) == 2
+    with Session(env["engine"]) as db:
+        assert db.scalar(select(ChannelSecret).where(ChannelSecret.channel_id == channel)) is None
+    assert request(env, "DELETE", path)["data"] is True

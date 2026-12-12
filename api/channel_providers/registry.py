@@ -48,6 +48,7 @@ class _Registration(NamedTuple):
 
 
 _PROVIDERS: Final[dict[str, _Registration]] = {
+    "whatsapp": _Registration(spec="api.channel_providers.whatsapp", transport="api.channels.whatsapp.provider"),
     "discord": _Registration(spec="api.channel_providers.discord", transport="api.channels.discord.provider"),
     "telegram": _Registration(spec="api.channel_providers.telegram", transport="api.channels.telegram.provider"),
     "line": _Registration(spec="api.channel_providers.line", transport="api.channels.line.provider"),

@@ -9,7 +9,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
 
 from api.channel_control.dependencies import get_channel_control_service
 from api.channel_control.schemas import (
@@ -23,6 +24,7 @@ from api.channel_control.service import (
     ChannelControlError,
     ChannelControlService,
     ChannelCredentialUnavailable,
+    ChannelPairingUnavailable,
     ChannelVerificationInconclusive,
     ChannelVerificationThrottled,
 )
@@ -34,7 +36,7 @@ LOGGER = logging.getLogger(__name__)
 ResultT = TypeVar("ResultT")
 
 
-async def _respond(operation: Callable[[], Awaitable[ResultT]]):
+async def _respond(operation: Callable[[], Awaitable[ResultT]]) -> JSONResponse:
     """Run one control-plane operation and shape its failure for the UI.
 
     Failures carry a machine-readable ``error_code`` in ``data``. The service
@@ -54,7 +56,7 @@ async def _respond(operation: Callable[[], Awaitable[ResultT]]):
             retmsg=error.safe_message,
             data={"error_code": error.error_code},
         )
-    except ChannelCredentialUnavailable as error:
+    except (ChannelCredentialUnavailable, ChannelPairingUnavailable) as error:
         return get_json_result(
             retcode=RetCode.CONNECTION_ERROR,
             retmsg=error.safe_message,
@@ -185,6 +187,19 @@ async def verify_chat_channel_credential(
     # No request body on purpose: the credential being checked is the stored
     # one. See ChannelControlService.verify_channel_credential.
     return await _respond(lambda: service.verify_channel_credential(user.id, channel_id))
+
+
+@router.get("/chat-channels/{channel_id}/pairing", summary="Read an ephemeral WhatsApp pairing code")
+async def get_chat_channel_pairing(
+    channel_id: str,
+    binding_id: str = Query(min_length=1, max_length=32),
+    generation: int = Query(ge=1),
+    service: ChannelControlService = Depends(get_channel_control_service),
+    user: Principal = Depends(async_current_user),
+) -> JSONResponse:
+    response = await _respond(lambda: service.get_pairing(user.id, channel_id, binding_id, generation))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @router.get("/chat-channels/{channel_id}/runtime", summary="Get sanitized channel runtime state")

@@ -144,6 +144,11 @@ def test_spec_paths_resolve_against_the_provider_config_model(spec: ProviderSpec
 
     empty = spec.config_model().model_dump(mode="python")
 
+    if spec.account_identity_path is None:
+        assert spec.name == "whatsapp" and spec.pairing == "qr"
+        assert not spec.secret_paths and not spec.credential_paths and empty == {}
+        assert spec.account_identity({"account_id": "injected"}) is None
+        return
     for path in {*spec.secret_paths, spec.account_identity_path}:
         parts = path.split(".")
         cursor: object = empty

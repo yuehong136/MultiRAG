@@ -44,8 +44,8 @@ def encrypted_wecom(message: bytes, *, corp: str = "corp-test", padding: int | N
 
 
 def test_registry_only_publishes_real_managed_providers() -> None:
-    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot"}
-    for provider in ("discord", "telegram", "line", "wecom", "qqbot"):
+    assert set(provider_names()) == {"feishu", "dingtalk", "discord", "telegram", "line", "wecom", "qqbot", "whatsapp"}
+    for provider in ("discord", "telegram", "line", "wecom", "qqbot", "whatsapp"):
         assert worker_provider(provider).name == provider
         assert provider_spec(provider).capabilities.progressive_reply is False
 
