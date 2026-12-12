@@ -74,17 +74,16 @@ def test_chat_get_denies_non_member(client, monkeypatch):
     _assert_sync_facade(records)
 
 
-def test_chat_delete_soft_deletes(client, monkeypatch):
+def test_chat_delete_soft_deletes(client: Any, monkeypatch: Any) -> None:
     records: list[dict] = []
-    monkeypatch.setattr(DialogService, "query", classmethod(lambda cls, s, **kw: _record(records, s) or [Obj(id="chat-1")]))
     updates: list[tuple] = []
-    monkeypatch.setattr(DialogService, "update_by_id", classmethod(lambda cls, s, cid, values: _record(records, s) or updates.append((cid, values)) or 1))
+    monkeypatch.setattr(DialogService, "filter_update", classmethod(lambda cls, s, filters, values: _record(records, s) or updates.append(([f.right.value for f in filters], values)) or True))
 
     body = client.delete("/api/v1/chats/chat-1").json()
 
     assert body["code"] == 0
     assert body["data"] is True
-    assert updates == [("chat-1", {"status": "0"})]  # 软删除置 INVALID
+    assert updates == [(["chat-1", "tenant-unit", "1"], {"status": "0"})]  # 软删除置 INVALID
     _assert_sync_facade(records)
 
 

@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -49,70 +50,48 @@ func NewChatService() *ChatService {
 // ChatWithKBNames chat with knowledge base names
 type ChatWithKBNames struct {
 	*entity.Chat
-	KBNames []string `json:"kb_names"`
+	KBNames    []string `json:"kb_names"`
+	DatasetIDs []string `json:"dataset_ids"`
 }
 
 // ListChatsResponse list chats response
 type ListChatsResponse struct {
+	Total int64              `json:"total"`
 	Chats []*ChatWithKBNames `json:"chats"`
 }
 
 // ListChats list chats for a user
 func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderby string, desc bool) (*ListChatsResponse, error) {
-	// Get tenant IDs by user ID
+	// Only active chats in the caller's own or joined workspaces may appear.
 	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
 	if err != nil {
 		return nil, err
 	}
-
-	// For now, use the first tenant ID (primary tenant)
-	// This matches the Python implementation behavior
-	var tenantID string
-	if len(tenantIDs) > 0 {
-		tenantID = tenantIDs[0]
-	} else {
-		tenantID = userID
-	}
-
-	// Query chats by tenant ID
-	chats, err := s.chatDAO.ListByTenantID(tenantID, status)
+	chats, total, err := s.chatDAO.ListByTenantIDs(tenantIDs, userID, page, pageSize, orderby, desc, keywords)
 	if err != nil {
 		return nil, err
-	}
-
-	total := int64(len(chats))
-
-	if page > 0 && pageSize > 0 {
-		start := (page - 1) * pageSize
-		end := start + pageSize
-		if start < int(total) {
-			if end > int(total) {
-				end = int(total)
-			}
-			chats = chats[start:end]
-		} else {
-			chats = []*entity.Chat{}
-		}
 	}
 
 	// Enrich with knowledge base names
 	chatsWithKBNames := make([]*ChatWithKBNames, 0, len(chats))
 	for _, chat := range chats {
-		kbNames := s.getKBNames(chat.KBIDs)
+		kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
 		chatsWithKBNames = append(chatsWithKBNames, &ChatWithKBNames{
-			Chat:    chat,
-			KBNames: kbNames,
+			Chat:       chat,
+			KBNames:    kbNames,
+			DatasetIDs: datasetIDs,
 		})
 	}
 
 	return &ListChatsResponse{
-		Chats: chatsWithKBNames,
+		Chats: chatsWithKBNames, Total: total,
 	}, nil
 }
 
-// getKBNames gets knowledge base names by IDs
-func (s *ChatService) getKBNames(kbIDs entity.JSONSlice) []string {
-	var names []string
+// getDatasetNamesAndIDs gets knowledge base names by IDs
+func (s *ChatService) getDatasetNamesAndIDs(kbIDs entity.JSONSlice) ([]string, []string) {
+	var names = make([]string, 0, len(kbIDs))
+	var ids = make([]string, 0, len(kbIDs))
 	for _, kbID := range kbIDs {
 		kbIDStr, ok := kbID.(string)
 		if !ok {
@@ -125,9 +104,10 @@ func (s *ChatService) getKBNames(kbIDs entity.JSONSlice) []string {
 		// Only include valid KBs
 		if kb.Status != nil && *kb.Status == "1" {
 			names = append(names, kb.Name)
+			ids = append(ids, kbIDStr)
 		}
 	}
-	return names
+	return names, ids
 }
 
 // ParameterConfig parameter configuration in prompt_config
@@ -486,7 +466,7 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 		}
 
 		// Get KB names
-		kbNames := s.getKBNames(chat.KBIDs)
+		kbNames, _ := s.getDatasetNamesAndIDs(chat.KBIDs)
 
 		return &SetDialogResponse{
 			Chat:    chat,
@@ -521,7 +501,7 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 	}
 
 	// Get KB names
-	kbNames := s.getKBNames(chat.KBIDs)
+	kbNames, _ := s.getDatasetNamesAndIDs(chat.KBIDs)
 
 	return &SetDialogResponse{
 		Chat:    chat,
@@ -577,50 +557,110 @@ func getEmbdIDs(kbs []*entity.Knowledgebase) []string {
 	return ids
 }
 
-// RemoveChats removes dialogs by setting their status to invalid (soft delete)
-// Only the owner of the chat can perform this operation
-func (s *ChatService) RemoveChats(userID string, chatIDs []string) error {
-	// Get user's tenants
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+var errNoChatAuthorization = errors.New("no authorization")
+
+func (s *ChatService) getOwnedValidChat(userID, chatID string) (*entity.Chat, error) {
+	chat, err := s.chatDAO.GetByIDAndStatus(chatID, string(entity.StatusValid))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errNoChatAuthorization
+	}
+	if err != nil {
+		return nil, err
+	}
+	if userID == "" || chat.TenantID != userID {
+		return nil, errNoChatAuthorization
+	}
+	return chat, nil
+}
+
+// DeleteChat only counts a transition from valid to invalid, even under a concurrent delete.
+func (s *ChatService) DeleteChat(userID, chatID string) error {
+	if _, err := s.getOwnedValidChat(userID, chatID); err != nil {
+		return err
+	}
+	changed, err := s.chatDAO.SoftDeleteOwned(userID, chatID)
 	if err != nil {
 		return err
 	}
-
-	// Build a set of user's tenant IDs for quick lookup
-	tenantIDSet := make(map[string]bool)
-	for _, tid := range tenantIDs {
-		tenantIDSet[tid] = true
+	if !changed {
+		return errNoChatAuthorization
 	}
-	// Also add userID itself as a tenant (for cases where tenant_id = user_id)
-	tenantIDSet[userID] = true
-
-	// Check each chat and build update list
-	var updates []map[string]interface{}
-	for _, chatID := range chatIDs {
-		// Get the chat to check ownership
-		chat, err := s.chatDAO.GetByID(chatID)
-		if err != nil {
-			return fmt.Errorf("chat not found: %s", chatID)
-		}
-
-		// Check if user is the owner (chat's tenant_id must be in user's tenants)
-		if !tenantIDSet[chat.TenantID] {
-			return errors.New("only owner of chat authorized for this operation")
-		}
-
-		// Add to update list (soft delete by setting status to "0")
-		updates = append(updates, map[string]interface{}{
-			"id":     chatID,
-			"status": "0",
-		})
-	}
-
-	// Batch update all dialogs
-	if err := s.chatDAO.UpdateManyByID(updates); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+// BulkDeleteChatsRequest matches DELETE /api/v1/chats request semantics.
+type BulkDeleteChatsRequest struct {
+	IDs       []string `json:"ids,omitempty"`
+	DeleteAll bool     `json:"delete_all,omitempty"`
+	ChatID    string   `json:"chat_id,omitempty"`
+}
+
+// checkDuplicateChatIDs
+func checkDuplicateChatIDs(ids []string) ([]string, []string) {
+	idCount := make(map[string]int, len(ids))
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		idCount[id]++
+		if idCount[id] == 1 {
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+
+	duplicateMessages := make([]string, 0)
+	for _, id := range uniqueIDs {
+		if idCount[id] > 1 {
+			duplicateMessages = append(duplicateMessages, fmt.Sprintf("Duplicate chat ids: %s", id))
+		}
+	}
+	return uniqueIDs, duplicateMessages
+}
+
+// BulkDeleteChats commits each authorized deletion and reports only failed IDs for retries.
+func (s *ChatService) BulkDeleteChats(userID string, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
+	ids := req.IDs
+	if req.DeleteAll {
+		if ids != nil || req.ChatID != "" {
+			return nil, errors.New("ambiguous selection")
+		}
+		chats, err := s.chatDAO.ListByTenantID(userID, string(entity.StatusValid))
+		if err != nil {
+			return nil, errors.New("Failed to list chats")
+		}
+		for _, chat := range chats {
+			ids = append(ids, chat.ID)
+		}
+	}
+	uniqueIDs, messages := checkDuplicateChatIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return map[string]interface{}{}, nil
+	}
+	failedIDs := make([]string, 0)
+	for _, id := range uniqueIDs {
+		err := s.DeleteChat(userID, id)
+		if err == nil {
+			continue
+		}
+		failedIDs = append(failedIDs, id)
+		if errors.Is(err, errNoChatAuthorization) {
+			messages = append(messages, fmt.Sprintf("Chat(%s) not found.", id))
+		} else {
+			messages = append(messages, fmt.Sprintf("Failed to delete chat %s", id))
+		}
+	}
+	count := len(uniqueIDs) - len(failedIDs)
+	if count == 0 {
+		return nil, errors.New(strings.Join(messages, "; "))
+	}
+	result := map[string]interface{}{"success_count": count}
+	if len(messages) > 0 {
+		result["errors"] = messages
+		result["failed_ids"] = failedIDs
+	}
+	return result, nil
 }
 
 // strPtr returns a pointer to a string
@@ -675,17 +715,7 @@ func (s *ChatService) GetChat(userID string, chatID string) (*GetChatResponse, e
 
 	// Step 4: Build response with kb_names (same as Python _build_chat_response)
 	// Resolve kb_ids to kb_names
-	kbNames := s.getKBNames(chat.KBIDs)
-
-	// Build dataset_ids from kb_ids (same as Python _resolve_kb_names returns ids)
-	var datasetIDs []string
-	for _, kbID := range chat.KBIDs {
-		datasetID, ok := kbID.(string)
-		if !ok {
-			continue
-		}
-		datasetIDs = append(datasetIDs, datasetID)
-	}
+	kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
 
 	return &GetChatResponse{
 		Chat:       chat,

@@ -19,7 +19,7 @@ from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.utils.api_utils import get_data_error_result, get_json_result, server_error_response
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
-from common.constants import RetCode, StatusEnum
+from common.constants import StatusEnum
 from common.misc_utils import get_uuid
 
 router = APIRouter()
@@ -170,11 +170,6 @@ class DialogRequest(BaseModel):
         mode_data = self.search_mode.model_dump()
         mode_type = mode_data.pop("type")
         return {mode_type: mode_data}
-
-
-class RemoveDialogRequest(BaseModel):
-    dialog_ids: list[str]
-    """要删除的对话ID列表。"""
 
 
 class ListDialogsRequest(BaseModel):
@@ -498,29 +493,6 @@ def list_dialogs_next(
 
     except HTTPException:
         raise
-    except Exception as e:
-        return server_error_response(e)
-
-
-@router.post(
-    "/rm",
-    summary="已过时：删除对话应用，请使用 /api/v1/chats 或 /api/v1/chats/{chat_id}",
-    response_description="成功删除对话应用",
-    deprecated=True,
-)
-def rm(request: RemoveDialogRequest, db: Session = Depends(get_db), user=Depends(manager)):
-    dialog_list = []
-    tenants = UserTenantService.query(db, user_id=user.id)
-    try:
-        for id in request.dialog_ids:
-            for tenant in tenants:
-                if DialogService.query(db, tenant_id=tenant.tenant_id, id=id):
-                    break
-            else:
-                return get_json_result(data=False, retmsg="Only owner of dialog authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
-            dialog_list.append({"id": id, "status": StatusEnum.INVALID.value})
-        DialogService.update_many_by_id(db, dialog_list)
-        return get_json_result(data=True)
     except Exception as e:
         return server_error_response(e)
 

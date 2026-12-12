@@ -17,7 +17,6 @@
 package dao
 
 import (
-	"fmt"
 	"strings"
 
 	"multirag/internal/entity"
@@ -55,32 +54,22 @@ func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pag
 	var chats []*entity.Chat
 	var total int64
 
-	// Build query with join to user table for nickname and avatar
 	query := DB.Model(&entity.Chat{}).
-		Select(`
-			t_ai_dialogs.*,
-			t_ai_users.nickname,
-			t_ai_users.avatar as tenant_avatar
-		`).
-		Joins("LEFT JOIN t_ai_users ON t_ai_dialogs.tenant_id = t_ai_users.id")
-
-	if len(tenantIDs) > 0 {
-		query = query.Where("(t_ai_dialogs.tenant_id IN ? OR t_ai_dialogs.tenant_id = ?) AND t_ai_dialogs.status = ?", tenantIDs, userID, "1")
-	} else {
-		query = query.Where("t_ai_dialogs.tenant_id = ? AND t_ai_dialogs.status = ?", userID, "1")
-	}
-
-	// Apply keyword filter
+		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_dialogs.tenant_id AND t_ai_tenants.status = ?", "1").
+		Where("t_ai_dialogs.tenant_id IN ? AND t_ai_dialogs.status = ?", tenantIDs, string(entity.StatusValid))
 	if keywords != "" {
 		query = query.Where("LOWER(t_ai_dialogs.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	}
-
-	// Apply ordering
-	orderDirection := "ASC"
-	if desc {
-		orderDirection = "DESC"
+	switch orderby {
+	case "name", "create_time", "update_time", "create_date", "update_date", "id":
+	default:
+		orderby = "create_time"
 	}
-	query = query.Order(orderby + " " + orderDirection)
+	direction := " ASC"
+	if desc {
+		direction = " DESC"
+	}
+	query = query.Order("t_ai_dialogs." + orderby + direction).Order("t_ai_dialogs.id" + direction)
 
 	// Count total
 	if err := query.Count(&total).Error; err != nil {
@@ -180,40 +169,10 @@ func (dao *ChatDAO) UpdateByID(id string, updates map[string]interface{}) error 
 	return DB.Model(&entity.Chat{}).Where("id = ?", id).Updates(updates).Error
 }
 
-// UpdateManyByID updates multiple chats by ID (batch update)
-func (dao *ChatDAO) UpdateManyByID(updates []map[string]interface{}) error {
-	if len(updates) == 0 {
-		return nil
-	}
-
-	// Use transaction for batch update
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return tx.Error
-	}
-
-	for _, update := range updates {
-		id, ok := update["id"].(string)
-		if !ok {
-			tx.Rollback()
-			return fmt.Errorf("invalid id in update")
-		}
-
-		// Remove id from updates map
-		updatesWithoutID := make(map[string]interface{})
-		for k, v := range update {
-			if k != "id" {
-				updatesWithoutID[k] = v
-			}
-		}
-
-		if err := tx.Model(&entity.Chat{}).Where("id = ?", id).Updates(updatesWithoutID).Error; err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	return tx.Commit().Error
+// SoftDeleteOwned repeats the scope at the write boundary to close the read/write race.
+func (dao *ChatDAO) SoftDeleteOwned(userID, chatID string) (bool, error) {
+	result := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, string(entity.StatusValid)).Update("status", string(entity.StatusInvalid))
+	return result.RowsAffected == 1, result.Error
 }
 
 // DeleteByTenantID deletes all chats by tenant ID (hard delete)
