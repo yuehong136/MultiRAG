@@ -83,11 +83,12 @@ export GOFLAGS=-mod=readonly
 ```
 
 CGO 需要真实的 `internal/cpp/cmake-build-release/librag_tokenizer_c_api.a`，
-以及与目标平台一致的 C/C++ 编译器和 PCRE2 静态库。当前 native 构建以 Linux amd64
-为 CI 验证平台，要求 CMake 4、PCRE2 和 SIMDe 开发头文件。依赖应预先安装；
-Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。Ubuntu 的 amd64 和
-arm64 发布任务分别链接 `/usr/lib/x86_64-linux-gnu/libpcre2-8.a` 和
-`/usr/lib/aarch64-linux-gnu/libpcre2-8.a`。CLI 也依赖原生分词库，构建时须启用 CGO。
+以及与目标平台一致的 C/C++ 编译器和 PCRE2 开发库。当前 native 构建以 Linux amd64
+为 CI 验证平台，要求 CMake 4、PCRE2 和 SIMDe 开发头文件。依赖应预先安装。
+Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。CLI 也依赖原生分词库，
+构建时须启用 CGO。Linux 的 `build.sh` 优先通过 `pkg-config` 探测 `libpcre2-8`，
+也检查常见的静态库和共享库路径。Go 通过 `-lpcre2-8` 链接。Linux 的 C++ 测试程序
+和 CLI 发布任务需要静态库，发布任务会检查运行时依赖。
 
 macOS 使用 Apple Clang，依赖可由 Homebrew 提前安装：`brew install cmake pcre2 simde`。
 CMake 仅在 macOS 查询 Homebrew prefix，并查找 PCRE2 静态库；使用自定义依赖目录时，
