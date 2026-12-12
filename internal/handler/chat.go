@@ -210,7 +210,15 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 		}
 		switch key {
 		case "ids":
-			err = json.Unmarshal(raw, &req.IDs)
+			var ids []*string
+			err = json.Unmarshal(raw, &ids)
+			for _, id := range ids {
+				if id == nil {
+					err = fmt.Errorf("null chat id")
+					break
+				}
+				req.IDs = append(req.IDs, *id)
+			}
 		case "chat_id":
 			err = json.Unmarshal(raw, &req.ChatID)
 		case "delete_all":

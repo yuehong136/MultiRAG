@@ -19,7 +19,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, Self
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
@@ -784,12 +784,18 @@ async def delete_chat(
 
 @router.delete("/chats", summary="Bulk delete chats")
 async def bulk_delete_chats(
+    raw_request: Request,
     request: DeleteChatsRequest | None = None,
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     if request is None:
         return get_result(data={})
+    # FastAPI has already parsed this object, retaining only the last value
+    # for repeated keys. Never turn a duplicate selector into a destructive call.
+    pairs = json.loads(await raw_request.body(), object_pairs_hook=list)
+    if len(pairs) != len(request.model_fields_set):
+        return JSONResponse(status_code=400, content={"code": 400, "message": "Duplicate selector"})
     if request.chat_id:
         return await delete_chat(request.chat_id, db, principal)
 
