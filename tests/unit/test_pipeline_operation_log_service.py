@@ -108,3 +108,20 @@ def test_regular_task_log_is_created_after_progress_refresh(monkeypatch: pytest.
     assert len(saved) == 1
     assert saved[0]["progress"] == 0.5
     assert saved[0]["document_name"] == "source.pdf"
+
+
+@pytest.mark.parametrize("raw", [None, "", "null", "[]", "{broken", [], 0, {}])
+def test_absent_or_unreadable_log_returns_empty_definition(raw: object) -> None:
+    assert PipelineOperationLogService.definition(raw) == {}
+
+
+def test_preserve_static_fields_even_when_names_match_runtime_slots() -> None:
+    import json
+
+    fields = {"file": "original", "chunks": "section", "state": "condition", "inputs": "choices"}
+    params = {"setups": fields, "outputs": {"json": {"value": "PRIVATE"}}, "inputs": {"file": "PRIVATE"}}
+    raw = {"components": {"Parser": {"obj": {"params": params}}}, "variables": fields, "state": {"Parser": "PRIVATE"}}
+    projected = PipelineOperationLogService.definition(json.dumps({"dsl": raw}))
+    assert projected == {"components": {"Parser": {"obj": {"params": {"setups": fields}}}}, "variables": fields}
+    assert PipelineOperationLogService.definition(raw) == PipelineOperationLogService.definition(projected) == projected
+    assert raw["components"]["Parser"]["obj"]["params"]["outputs"]["json"]["value"] == "PRIVATE"

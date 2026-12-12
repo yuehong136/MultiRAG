@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from starlette.convertors import StringConvertor, register_url_convertor
 
 from api.apps import manager
 from api.apps.services.agent_background_tasks import start_agent_task
@@ -33,7 +34,7 @@ from api.apps.services.agent_db_probe import DatabaseProbePolicyError, probe_dat
 from api.apps.services.agent_file_auth import require_agent_file_user, require_agent_upload_owner
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db import CanvasCategory
-from api.db.db_models import API4Conversation, Task, User, UserCanvas, UserCanvasVersion, async_db_connection, get_async_db, get_db
+from api.db.db_models import API4Conversation, User, UserCanvas, UserCanvasVersion, async_db_connection, get_async_db, get_db
 from api.db.services.agent_execution_service import execution_context, save_agent_session, save_agent_session_turn
 from api.db.services.canvas_service import (
     API4ConversationService,
@@ -48,12 +49,10 @@ from api.db.services.canvas_service import (
 from api.db.services.canvas_service import (
     completion as agent_completion,
 )
-from api.db.services.document_service import DocumentService
 from api.db.services.file_service import FileService, RuntimeAttachmentError, UploadInfoArgumentError
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
 from api.db.services.task_cancellation_service import bind_canvas_task, require_canvas
-from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, queue_dataflow
+from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, queue_dataflow
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.db.services.user_service import TenantService
 from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
@@ -61,11 +60,18 @@ from api.utils.agent_completion import AgentCompletionAccumulator, normalize_age
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
-from common import settings
 from common.constants import RetCode
 from common.misc_utils import get_uuid, thread_pool_exec
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
 
+
+class _CanvasID(StringConvertor):
+    # A retired collection action is not a canvas ID. Otherwise the dynamic
+    # GET/PUT/DELETE routes match it partially and turn POST into a 405.
+    regex = r"(?!rerun$)[^/]+"
+
+
+register_url_convertor("canvas_id", _CanvasID())
 router = APIRouter()
 
 
@@ -148,12 +154,6 @@ class CompletionRequest(BaseModel):
     files: list[dict] | None = Field([], description="文件列表")
     inputs: dict | None = Field({}, description="输入参数")
     user_id: str | None = Field(None, description="用户ID")
-
-
-class RerunRequest(BaseModel):
-    id: str = Field(..., description="Pipeline操作日志ID")
-    dsl: dict = Field(..., description="DSL配置")
-    component_id: str = Field(..., description="组件ID")
 
 
 class ResetRequest(BaseModel):
@@ -280,7 +280,7 @@ def templates(db: Session = Depends(get_db), user: User = Depends(manager)) -> J
     return get_json_result(data=CanvasTemplateService.list_for_tenant(db, user.id))
 
 
-@router.delete("/agents/{agent_id}", summary="删除Canvas", response_description="成功删除Canvas")
+@router.delete("/agents/{agent_id:canvas_id}", summary="删除Canvas", response_description="成功删除Canvas")
 def rm(agent_id: str, db: Session = Depends(get_db), user=Depends(manager)):
     """
     批量删除Canvas
@@ -427,7 +427,7 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: A
     return get_json_result(data=req)
 
 
-@router.put("/agents/{agent_id}", summary="更新Agent", response_description="成功更新Agent")
+@router.put("/agents/{agent_id:canvas_id}", summary="更新Agent", response_description="成功更新Agent")
 def update_agent(
     agent_id: str,
     request_body: UpdateAgentRequest,
@@ -1081,83 +1081,6 @@ async def exp_agent_completion(
     return AgentStreamingResponse(
         generate(), close_callback=answers.aclose, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
     )
-
-
-@router.post("/agents/rerun", summary="重新运行Pipeline", response_description="成功重新运行")
-def rerun(request_body: RerunRequest, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:
-    """
-    重新运行Pipeline处理任务
-
-    概要：清除文档的处理结果并重新执行Pipeline流程，从指定的组件开始运行。
-
-    参数：
-    - **request_body**: 请求体
-        - id: Pipeline操作日志ID
-        - dsl: DSL配置
-        - component_id: 要运行的组件ID
-
-    返回：
-    - dict: 操作结果
-        - data: True 表示成功提交重新运行任务
-
-    功能：
-    1. 获取文档信息
-    2. 检查文档处理状态（不能重复运行）
-    3. 删除向量数据库中的chunks
-    4. 清空文档的统计数据
-    5. 删除旧的任务记录
-    6. 更新DSL配置
-    7. 提交新的处理任务到队列
-
-    清理内容：
-    - 向量数据库中的所有chunks
-    - chunk_num、token_num统计
-    - 进度和错误信息
-    - 旧的任务记录
-
-    异常处理：
-    - 如果文档不存在，返回 "Document not found"
-    - 如果文档正在处理，返回 "is processing..."
-
-    注意：
-    - 只能重新运行已完成或失败的文档
-    - 重新运行会清除所有处理结果
-    - 任务会从指定组件开始执行
-    """
-    req = request_body.model_dump()
-    doc = PipelineOperationLogService.get_documents_info(db, req["id"])
-    if not doc:
-        return get_data_error_result(retmsg="Document not found.")
-
-    doc = doc[0]
-    if 0 < doc["progress"] < 1:
-        return get_data_error_result(retmsg=f"`{doc['name']}` is processing...")
-
-    # 删除向量数据库中的数据
-    from core.nlp import search
-
-    if settings.docStoreConn.index_exist(search.index_name(user.id, [doc["kb_name"]]), doc["kb_id"]):
-        settings.docStoreConn.delete({"doc_id": doc["id"]}, search.index_name(user.id, [doc["kb_name"]]), doc["kb_id"])
-
-    # 清空统计数据
-    doc["progress_msg"] = ""
-    doc["chunk_num"] = 0
-    doc["token_num"] = 0
-    DocumentService.clear_chunk_num_when_rerun(db, doc["id"])
-    DocumentService.update_by_id(db, doc["id"], doc)
-
-    # 删除旧任务
-    TaskService.filter_delete(db, [Task.doc_id == doc["id"]])
-
-    # 更新DSL配置
-    dsl = req["dsl"]
-    dsl["path"] = [req["component_id"]]
-    PipelineOperationLogService.update_by_id(db, req["id"], {"dsl": dsl})
-
-    # 提交新任务
-    queue_dataflow(db, tenant_id=user.id, flow_id=req["id"], task_id=get_uuid(), doc_id=doc["id"], priority=0, rerun=True)
-
-    return get_json_result(data=True)
 
 
 def cancel(task_id: str, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:
@@ -2033,7 +1956,7 @@ async def download(id: str = Query(..., pattern=r"^[0-9a-f]{32}$", description="
     return Response(content=blob, media_type="application/octet-stream", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
-@router.get("/agents/{canvas_id}", summary="获取Canvas详情", response_description="成功获取Canvas详情")
+@router.get("/agents/{canvas_id:canvas_id}", summary="获取Canvas详情", response_description="成功获取Canvas详情")
 def get_agent(canvas_id: str, db: Session = Depends(get_db), user=Depends(manager)):
     return get(canvas_id, db, user)
 

@@ -160,3 +160,42 @@ def test_dataflow_response_and_terminal(pipeline_api: dict[str, Any], monkeypatc
             assert task.progress == end["progress"] and payload.decode() not in task.progress_msg
             assert not reader.scalar(sa.select(PipelineOperationLog.id).where(PipelineOperationLog.pipeline_id == flow_id))
         print("preview", case, "JSON/queue/trace/SQL", end["progress"], read_binding(task_id)[1]["state"])
+
+
+def test_two_failed_terminal_writes_leave_failed_task_for_redelivery(pipeline_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = pipeline_api
+    base = env["base"] + "/api/v1/agents"
+    flow_id = env["flow_id"]
+    uploaded = env["client"].post(f"{base}/{flow_id}/upload", files={"file": ("source.txt", b"payload")}, timeout=30).json()
+    assert uploaded["retcode"] == 0
+    response = env["client"].post(f"{base}/chat/completions", json={"agent_id": flow_id, "files": [uploaded["data"]]}, timeout=30).json()
+    assert response["retcode"] == 0
+    task_id = response["data"]["message_id"]
+    key = f"{flow_id}-{task_id}-logs"
+    redis = REDIS_CONN.REDIS
+    original = REDIS_CONN.set_obj
+    failed: list[int] = []
+
+    def refuse_end(name: str, data: Any, *args: Any, **kwargs: Any) -> bool:
+        if name == key and data and data[-1]["component_id"] == "END":
+            failed.append(data[-1]["trace"][-1]["progress"])
+            return False
+        return original(name, data, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(REDIS_CONN, "set_obj", refuse_end)
+        with pytest.raises(ConnectionError, match="failure could not be stored"):
+            asyncio.run(task_executor.handle_task())
+    assert failed == [1, -1]
+    with Session(env["engine"]) as reader:
+        assert reader.get(Task, task_id).progress == -1
+    assert redis.xpending(env["queue"], SVR_CONSUMER_GROUP_NAME)["pending"] == 1
+    assert all(item["component_id"] != "END" for item in json.loads(redis.get(key)))
+    # Simulate the next worker start, which checks its pending stream first.
+    monkeypatch.setattr(task_executor, "UNACKED_ITERATOR", None)
+    with Session(env["engine"]) as db:
+        assert asyncio.run(task_executor.collect(db)) == (None, None)
+    trace = json.loads(redis.get(key))
+    assert trace[-1]["component_id"] == "END" and trace[-1]["trace"][-1]["progress"] == -1
+    assert redis.xpending(env["queue"], SVR_CONSUMER_GROUP_NAME)["pending"] == 0
+    print("failed success and failure writes", failed, "SQL=-1, redelivered END=-1, pending=0")

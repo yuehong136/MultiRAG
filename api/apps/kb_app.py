@@ -7,6 +7,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from api.apps import manager
@@ -245,8 +246,8 @@ def list_pipeline_logs(
     create_date_from: str = Query("", description="创建日期起始"),
     create_date_to: str = Query("", description="创建日期结束"),
     db: Session = Depends(get_db),
-    user=Depends(manager),
-):
+    user: Any = Depends(manager),
+) -> Response:
     """
     获取指定知识库的文件级Pipeline处理日志列表
 
@@ -302,6 +303,8 @@ def list_pipeline_logs(
     if not kb_id:
         return get_json_result(data=False, retmsg='Lack of "KB ID"', retcode=RetCode.ARGUMENT_ERROR)
 
+    if not KnowledgebaseService.accessible(db, kb_id, user.id):
+        return get_data_error_result(retmsg="No authorization.")
     page_number = int(page)
     items_per_page = int(page_size)
 
@@ -342,8 +345,8 @@ def list_pipeline_dataset_logs(
     create_date_from: str = Query("", description="创建日期起始"),
     create_date_to: str = Query("", description="创建日期结束"),
     db: Session = Depends(get_db),
-    user=Depends(manager),
-):
+    user: Any = Depends(manager),
+) -> Response:
     """
     获取指定知识库的数据集级Pipeline处理日志列表
 
@@ -399,6 +402,8 @@ def list_pipeline_dataset_logs(
     if not kb_id:
         return get_json_result(data=False, retmsg='Lack of "KB ID"', retcode=RetCode.ARGUMENT_ERROR)
 
+    if not KnowledgebaseService.accessible(db, kb_id, user.id):
+        return get_data_error_result(retmsg="No authorization.")
     page_number = int(page)
     items_per_page = int(page_size)
 
@@ -419,7 +424,7 @@ def list_pipeline_dataset_logs(
 
 
 @router.post("/delete_pipeline_logs", summary="删除Pipeline日志", response_description="成功删除Pipeline日志", deprecated=True)
-def delete_pipeline_logs(request_body: DeletePipelineLogsRequest, kb_id: str = Query(..., description="知识库ID"), db: Session = Depends(get_db), user=Depends(manager)):
+def delete_pipeline_logs(request_body: DeletePipelineLogsRequest, kb_id: str = Query(..., description="知识库ID"), db: Session = Depends(get_db), user: Any = Depends(manager)) -> Response:
     """
     批量删除指定的Pipeline处理日志
 
@@ -463,15 +468,23 @@ def delete_pipeline_logs(request_body: DeletePipelineLogsRequest, kb_id: str = Q
     if not kb_id:
         return get_json_result(data=False, retmsg='Lack of "KB ID"', retcode=RetCode.ARGUMENT_ERROR)
 
-    log_ids = request_body.log_ids
-
-    PipelineOperationLogService.delete_by_ids(db, log_ids)
-
+    if not KnowledgebaseService.accessible(db, kb_id, user.id) or not KnowledgebaseService.accessible4deletion(db, kb_id, user.id):
+        return get_data_error_result(retmsg="No authorization.")
+    log_ids = set(request_body.log_ids)
+    model = PipelineOperationLogService.model
+    scope = PipelineOperationLogService.dataset_scope(kb_id)
+    # One scoped statement, including the mixed-ID case. Roll back the entire
+    # selection if a row was absent or belonged to a different dataset.
+    deleted = db.scalars(delete(model).where(scope, model.id.in_(log_ids)).returning(model.id)).all()
+    if not log_ids or set(deleted) != log_ids:
+        db.rollback()
+        return get_data_error_result(retmsg="Invalid pipeline log ID")
+    db.commit()
     return get_json_result(data=True)
 
 
 @router.get("/pipeline_log_detail", summary="获取Pipeline日志详情", response_description="成功获取Pipeline日志详情", deprecated=True)
-def pipeline_log_detail(log_id: str = Query(..., description="日志ID"), db: Session = Depends(get_db), user=Depends(manager)):
+def pipeline_log_detail(log_id: str = Query(..., description="日志ID"), db: Session = Depends(get_db), user: Any = Depends(manager)) -> Response:
     """
     获取单条Pipeline日志的详细信息
 
@@ -523,11 +536,15 @@ def pipeline_log_detail(log_id: str = Query(..., description="日志ID"), db: Se
     if not log_id:
         return get_json_result(data=False, retmsg='Lack of "Pipeline log ID"', retcode=RetCode.ARGUMENT_ERROR)
 
-    log = PipelineOperationLogService.get_by_id(db, log_id)
+    model = PipelineOperationLogService.model
+    kb_id = db.scalar(select(model.kb_id).where(model.id == log_id))
+    if not kb_id or not KnowledgebaseService.accessible(db, kb_id, user.id):
+        return get_data_error_result(retmsg="Invalid pipeline log ID")
+    fields = PipelineOperationLogService.get_file_logs_fields()
+    log = db.execute(select(*fields).where(model.id == log_id, PipelineOperationLogService.dataset_scope(kb_id))).mappings().first()
     if not log:
         return get_data_error_result(retmsg="Invalid pipeline log ID")
-
-    return get_json_result(data=log.to_dict())
+    return get_json_result(data={**log, "dsl": PipelineOperationLogService.definition(log["dsl"])})
 
 
 @router.post("/run_mindmap", summary="运行思维导图", response_description="成功启动思维导图任务", deprecated=True)
