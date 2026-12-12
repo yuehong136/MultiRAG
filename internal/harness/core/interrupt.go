@@ -418,6 +418,7 @@ func buildResumeInfo(ctx context.Context, nextID string, info *ResumeInfo) (cont
 		EnableStreaming: info.EnableStreaming,
 		InterruptInfo:   info.InterruptInfo,
 		WasInterrupted:  info.WasInterrupted,
+		InterruptState:  info.InterruptState,
 		IsResumeTarget:  info.IsResumeTarget,
 		ResumeData:      info.ResumeData,
 	}
