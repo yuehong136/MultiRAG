@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"sync"
@@ -123,9 +124,12 @@ func (a *workflowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...Ru
 
 // ---- Sequential ----
 
+// createAndMarkHandled returns a CancelError even when a child already
+// acknowledged cancellation or finished. The parent still owns delivery.
 func (a *workflowAgent) runSeq(ctx context.Context, gen *AsyncGenerator[*AgentEvent], st *workflowState, info *ResumeInfo, opts ...RunOption) error {
 	start := 0
 	wfCtx := ctx
+	cc := getCancelContext(ctx)
 	if st != nil {
 		start = st.InterruptIdx
 		wfCtx = buildPath(ctx, a.subAgents, start, 0)
@@ -133,14 +137,19 @@ func (a *workflowAgent) runSeq(ctx context.Context, gen *AsyncGenerator[*AgentEv
 
 	for i := start; i < len(a.subAgents); i++ {
 		sa := a.subAgents[i]
-		if cc := getCancelContext(ctx); cc != nil && cc.shouldCancel() {
-			gen.Send(cancelTransition(ctx, "Sequential cancel", &workflowState{InterruptIdx: i}))
+		if cc.shouldCancel() {
+			err, _ := cc.createAndMarkHandled()
+			gen.Send(&AgentEvent{Err: err})
 			return nil
 		}
 		var si *AsyncIterator[*AgentEvent]
 		if st != nil {
-			if wfInfo, _ := info.Data.(*WorkflowInterruptInfo); wfInfo != nil && wfInfo.SequentialInfo != nil {
-				si = sa.Resume(wfCtx, &ResumeInfo{EnableStreaming: info.EnableStreaming, InterruptInfo: wfInfo.SequentialInfo}, opts...)
+			var wfInfo *WorkflowInterruptInfo
+			if info.InterruptInfo != nil {
+				wfInfo, _ = info.Data.(*WorkflowInterruptInfo)
+			}
+			if wfInfo != nil && wfInfo.SequentialInfo != nil {
+				si = sa.Resume(wfCtx, &ResumeInfo{EnableStreaming: info.EnableStreaming, InterruptInfo: wfInfo.SequentialInfo, WasInterrupted: true}, opts...)
 			} else {
 				si = sa.Run(wfCtx, nil, opts...)
 			}
@@ -151,6 +160,11 @@ func (a *workflowAgent) runSeq(ctx context.Context, gen *AsyncGenerator[*AgentEv
 
 		wfCtx = updateRunPathOnly(wfCtx, sa.Name(wfCtx))
 		last := drainEvents(si, gen)
+		if cc.shouldCancel() {
+			err, _ := cc.createAndMarkHandled()
+			gen.Send(&AgentEvent{Err: err})
+			return nil
+		}
 		if last != nil {
 			if last.Err != nil {
 				gen.Send(last)
@@ -182,6 +196,7 @@ func (a *workflowAgent) runLoop(ctx context.Context, gen *AsyncGenerator[*AgentE
 	}
 	startIter, startIdx := 0, 0
 	wfCtx := ctx
+	cc := getCancelContext(ctx)
 	if ls != nil {
 		startIter, startIdx = ls.Iter, ls.Idx
 		wfCtx = buildPath(ctx, a.subAgents, startIdx, startIter)
@@ -190,14 +205,19 @@ func (a *workflowAgent) runLoop(ctx context.Context, gen *AsyncGenerator[*AgentE
 	for i := startIter; i < a.maxIter || a.maxIter == 0; i++ {
 		for j := startIdx; j < len(a.subAgents); j++ {
 			sa := a.subAgents[j]
-			if cc := getCancelContext(ctx); cc != nil && cc.shouldCancel() {
-				gen.Send(cancelTransition(ctx, "Loop cancel", &workflowLoopState{Iter: i, Idx: j}))
+			if cc.shouldCancel() {
+				err, _ := cc.createAndMarkHandled()
+				gen.Send(&AgentEvent{Err: err})
 				return nil
 			}
 			var si *AsyncIterator[*AgentEvent]
 			if ls != nil {
-				if wfInfo, _ := info.Data.(*WorkflowInterruptInfo); wfInfo != nil && wfInfo.SequentialInfo != nil {
-					si = sa.Resume(wfCtx, &ResumeInfo{EnableStreaming: info.EnableStreaming, InterruptInfo: wfInfo.SequentialInfo}, opts...)
+				var wfInfo *WorkflowInterruptInfo
+				if info.InterruptInfo != nil {
+					wfInfo, _ = info.Data.(*WorkflowInterruptInfo)
+				}
+				if wfInfo != nil && wfInfo.SequentialInfo != nil {
+					si = sa.Resume(wfCtx, &ResumeInfo{EnableStreaming: info.EnableStreaming, InterruptInfo: wfInfo.SequentialInfo, WasInterrupted: true}, opts...)
 				} else {
 					si = sa.Run(wfCtx, nil, opts...)
 				}
@@ -207,9 +227,12 @@ func (a *workflowAgent) runLoop(ctx context.Context, gen *AsyncGenerator[*AgentE
 			}
 
 			wfCtx = updateRunPathOnly(wfCtx, sa.Name(wfCtx))
-			var breakEv *AgentEvent
-			_ = breakEv
 			last := drainEvents(si, gen)
+			if cc.shouldCancel() {
+				err, _ := cc.createAndMarkHandled()
+				gen.Send(&AgentEvent{Err: err})
+				return nil
+			}
 			if last != nil {
 				if last.Err != nil {
 					gen.Send(last)
@@ -251,14 +274,31 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 	var mu sync.Mutex
 	var signals []*InterruptSignal
 	dataMap := make(map[int]*InterruptInfo)
-	var names map[string]bool
+	cc := getCancelContext(ctx)
+	if cc.shouldCancel() {
+		err, _ := cc.createAndMarkHandled()
+		gen.Send(&AgentEvent{Err: err})
+		return nil
+	}
 
+	var names map[string]bool
+	var paused map[int]*InterruptInfo
 	if ps != nil {
-		n, err := getNextResumeAgents(ctx, info)
-		if err != nil {
-			return err
+		// A public Resume may have only the parent address. The saved
+		// branch indices identify exactly which children were interrupted.
+		if info.InterruptInfo != nil {
+			if wf, _ := info.Data.(*WorkflowInterruptInfo); wf != nil {
+				paused = wf.ParallelInfo
+			}
 		}
-		names = n
+		if paused == nil {
+			n, err := getNextResumeAgents(ctx, info)
+			if err != nil {
+				gen.Send(&AgentEvent{Err: err})
+				return nil
+			}
+			names = n
+		}
 	}
 	childCtxs := make([]context.Context, len(a.subAgents))
 	for i := range a.subAgents {
@@ -273,27 +313,20 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 			}
 		}
 	}
-	if cc := getCancelContext(ctx); cc != nil && cc.shouldCancel() {
-		gen.Send(cancelTransition(ctx, "Parallel cancel", &workflowParallelState{}))
-		return nil
-	}
 	for i := range a.subAgents {
 		wg.Add(1)
 		go func(idx int, ag *flowAgent) {
 			defer wg.Done()
+			if cc.shouldCancel() {
+				return
+			}
 			var it *AsyncIterator[*AgentEvent]
-			if names != nil {
-				if _, ok := names[ag.Name(ctx)]; ok {
-					ri := &ResumeInfo{EnableStreaming: info.EnableStreaming}
-					if wf, _ := info.Data.(*WorkflowInterruptInfo); wf != nil {
-						ri.InterruptInfo = wf.ParallelInfo[idx]
-					}
-					it = ag.Resume(childCtxs[idx], ri, opts...)
-				} else if ps != nil {
+			if ps != nil {
+				branch, ok := paused[idx]
+				if !ok && !names[ag.Name(ctx)] {
 					return
-				} else {
-					it = ag.Run(childCtxs[idx], nil, opts...)
 				}
+				it = ag.Resume(childCtxs[idx], &ResumeInfo{EnableStreaming: info.EnableStreaming, InterruptInfo: branch, WasInterrupted: true}, opts...)
 			} else {
 				it = ag.Run(childCtxs[idx], nil, opts...)
 			}
@@ -302,6 +335,11 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 				ev, ok := it.Next()
 				if !ok {
 					break
+				}
+				// The parent sends one terminal cancellation after all branches join.
+				var canceled *CancelError
+				if cc.shouldCancel() && errors.As(ev.Err, &canceled) {
+					continue
 				}
 				if ev.Action != nil && ev.Action.internalInterrupted != nil {
 					mu.Lock()
@@ -315,6 +353,11 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 		}(i, a.subAgents[i])
 	}
 	wg.Wait()
+	if cc.shouldCancel() {
+		err, _ := cc.createAndMarkHandled()
+		gen.Send(&AgentEvent{Err: err})
+		return nil
+	}
 	if len(signals) > 0 {
 		subEvts := make(map[int][]*agentEventWrap)
 		for i, cc := range childCtxs {
@@ -332,12 +375,6 @@ func (a *workflowAgent) runPar(ctx context.Context, gen *AsyncGenerator[*AgentEv
 		ev.AgentName = a.Name(ctx)
 		ev.RunPath = getRunCtx(ctx).getRunPath()
 		gen.Send(ev)
-	} else if cc := getCancelContext(ctx); cc != nil && cc.shouldCancel() {
-		// A request can arrive while child agents finish without an interrupt.
-		// Acknowledge it without checkpointing children that already ran.
-		if err, accepted := cc.createAndMarkHandled(); accepted {
-			gen.Send(&AgentEvent{Err: err})
-		}
 	}
 	return nil
 }
@@ -375,10 +412,6 @@ func drainEvents(ai *AsyncIterator[*AgentEvent], gen *AsyncGenerator[*AgentEvent
 		gen.Send(ev)
 	}
 	return last
-}
-
-func cancelTransition(ctx context.Context, msg string, state any) *AgentEvent {
-	return &AgentEvent{Action: &AgentAction{Interrupted: &InterruptInfo{Data: msg}, internalInterrupted: &InterruptSignal{Info: msg, State: state}}}
 }
 
 func inputFromCtx(ctx context.Context) *AgentInput {

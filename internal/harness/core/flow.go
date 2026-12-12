@@ -287,6 +287,17 @@ func (a *flowAgent) runLoop(ctx, subCtx context.Context, rc *runContext, ai *Asy
 
 func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...RunOption) *AsyncIterator[*AgentEvent] {
 	name := a.Name(ctx)
+	// Direct workflow resumes do not pass through Runner.loadCheckpoint.
+	// Restore the root input before rebuilding paths and recording events.
+	if _, workflow := a.Agent.(*workflowAgent); workflow && getRunCtx(ctx) == nil && info.WasInterrupted {
+		input := &AgentInput{EnableStreaming: info.EnableStreaming}
+		if info.InterruptInfo != nil {
+			if wf, _ := info.Data.(*WorkflowInterruptInfo); wf != nil && wf.OrigInput != nil {
+				input = wf.OrigInput
+			}
+		}
+		ctx = ctxWithNewTypedRunCtx(ctx, input, false)
+	}
 	ctx, info = buildResumeInfo(ctx, name, info)
 	o := getCommonOptions(nil, opts...)
 	cc := o.cancelCtx
