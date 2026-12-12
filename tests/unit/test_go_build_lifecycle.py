@@ -62,7 +62,7 @@ def test_optional_office_build_uses_prepared_platform_library(tmp_path: Path, pl
     command = [
         "bash",
         "-c",
-        f'source {shlex.quote(str(build))}\nuname() {{ echo {platform}; }}\nMULTIRAG_GO_BUILD_TAGS=office_oxide\nOFFICE_OXIDE_PREFIX={shlex.quote(str(prefix))}\nconfigure_office_oxide\necho "$CGO_CFLAGS"\necho "$CGO_LDFLAGS"',
+        f'source {shlex.quote(str(build))}\nuname() {{ echo {platform}; }}\nMULTIRAG_GO_BUILD_TAGS=office_oxide\nOFFICE_OXIDE_PREFIX={shlex.quote(str(prefix))}\nsetup_cgo_env\necho "$CGO_CFLAGS"\necho "$CGO_LDFLAGS"',
     ]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=True, timeout=5)
     assert f"-I{prefix}/include/office_oxide_c" in result.stdout
@@ -72,3 +72,33 @@ def test_optional_office_build_uses_prepared_platform_library(tmp_path: Path, pl
         assert "-loffice_oxide" not in result.stdout
     else:
         assert f"-L{prefix}/lib -loffice_oxide -Wl,-rpath,{prefix}/lib" in result.stdout
+
+
+def test_go_test_entrypoint_preserves_arguments_and_failure(tmp_path: Path) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"""
+source {shlex.quote(str(build))}
+go() {{
+    printf '<%s>' "$CGO_ENABLED" "$GOPROXY" "$@"
+    return 7
+}}
+main --test -- -run 'Example/with spaces' ./internal/harness/core
+"""
+    env = {**os.environ, "MULTIRAG_GO_BUILD_TAGS": "custom", "GOPROXY": "off", "CGO_ENABLED": "0"}
+    result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 7
+    assert result.stdout.endswith("<1><off><test><-count=1><-tags><custom><-run><Example/with spaces><./internal/harness/core>")
+
+
+def test_go_test_default_includes_server_and_all_package_trees(tmp_path: Path) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"""
+source {shlex.quote(str(build))}
+go() {{ echo "args=$*"; }}
+main -t
+"""
+    result = subprocess.run(["bash", "-c", command], cwd=tmp_path, env={**os.environ, "MULTIRAG_GO_BUILD_TAGS": ""}, capture_output=True, text=True, check=True, timeout=5)
+    assert [line for line in result.stdout.splitlines() if line.startswith("args=")] == [
+        "args=test -count=1 -tags  ./cmd/server_main.go ./cmd/server_shutdown_test.go",
+        "args=test -count=1 -tags  ./internal/... ./tools/... ./tests/...",
+    ]

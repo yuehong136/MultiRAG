@@ -450,59 +450,79 @@ func TestWorkflowComplex_CancelAtPositions(t *testing.T) {
 }
 
 // =====================================================================
-// Test 3: Pause → Resume with checkpoint verification
-//
-// Sequential workflow doesn't naturally interrupt (it's a for-loop, not
-// an interruptible state machine). This test verifies that if an interrupt
-// is somehow received, the checkpoint/resume path handles it correctly.
-// For cancel-based checkpoint testing, see Test 4.
+// Test 3: An actual business interrupt remains resumable.
 // =====================================================================
 
 func TestWorkflowComplex_PauseAndResume(t *testing.T) {
-	// Sequential workflows run synchronously in a goroutine — they don't
-	// pause mid-execution unless explicitly interrupted. This test verifies
-	// that a cancelled-then-resumed workflow via proxy channel handles
-	// the event stream closure correctly.
-	//
-	// Full pause/resume requires custom Agent implementations that emit
-	// Interrupted actions. Sequential workflow emits Interrupted only
-	// when cancelTransition is triggered (which is cancel, not pause).
-	t.Log("Sequential workflow: pause/resume requires custom Agent with Interrupted action. " +
-		"Skipping — cancel+checkpoint tested in Test 4.")
+	for _, mode := range []workflowMode{workflowModeSequential, workflowModeLoop, workflowModeParallel} {
+		var completed, resumed atomic.Int32
+		first := &dtTestAgent{name: "completed", runFn: func(context.Context, *AgentInput, ...RunOption) *AsyncIterator[*AgentEvent] {
+			completed.Add(1)
+			it, gen := NewAsyncIteratorPair[*AgentEvent]()
+			gen.Close()
+			return it
+		}}
+		second := &dtTestAgent{
+			name: "paused",
+			runFn: func(ctx context.Context, _ *AgentInput, _ ...RunOption) *AsyncIterator[*AgentEvent] {
+				it, gen := NewAsyncIteratorPair[*AgentEvent]()
+				gen.Send(StatefulInterrupt(ctx, "waiting", "leaf-state"))
+				gen.Close()
+				return it
+			},
+			resumeFn: func(ctx context.Context, info *ResumeInfo, _ ...RunOption) *AsyncIterator[*AgentEvent] {
+				if !info.WasInterrupted || info.Data != "waiting" || inputFromCtx(ctx).Messages[0].Content != "start" {
+					t.Error("resume lost the input or interrupt")
+				}
+				resumed.Add(1)
+				it, gen := NewAsyncIteratorPair[*AgentEvent]()
+				gen.Send(EventFromMessage(schema.AssistantMessage("resumed"), nil, schema.RoleAssistant, ""))
+				gen.Close()
+				return it
+			},
+		}
+		wf, err := newWf(t.Context(), "pause", "", []Agent{first, second}, mode, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := drainEventsInto(wf.Run(t.Context(), &AgentInput{Messages: []Message{schema.UserMessage("start")}}))
+		if len(events) != 1 || events[0].Action == nil || events[0].Action.internalInterrupted == nil {
+			t.Fatalf("mode %v: missing business interrupt: %+v", mode, events)
+		}
+		action := events[0].Action
+		result := drainEventsInto(wf.Resume(t.Context(), &ResumeInfo{WasInterrupted: true, InterruptState: action.internalInterrupted.State, InterruptInfo: action.Interrupted}))
+		if len(result) != 1 || result[0].Err != nil || msgFromEvent(result[0]) == nil || msgFromEvent(result[0]).Content != "resumed" || completed.Load() != 1 || resumed.Load() != 1 {
+			t.Fatalf("mode %v: unexpected resume or repeated branch: %+v", mode, result)
+		}
+	}
 }
 
 // =====================================================================
-// Test 4: Cancel with checkpoint — cancel after checkpoint was created
+// Test 4: Cancellation cannot create a resumable checkpoint.
 // =====================================================================
 
 func TestWorkflowComplex_CancelWithCheckpoint(t *testing.T) {
-	// Known bug: cancel doesn't work in Sequential workflow (see cancel test above).
-	// This test verifies the runner+checkpoint path completes without panic.
 	wf, _, err := buildTrackedDelayedWorkflow(5, time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	store := newAtomicStore()
-	ctx := context.Background()
-	cpID := "cancel_with_checkpoint"
-
-	runner := NewTypedRunner(RunnerConfig[*schema.Message]{
-		Agent:           wf,
-		CheckPointStore: store,
-	})
-	iter := runner.Run(ctx, []*schema.Message{schema.UserMessage("check")},
-		WithCheckPointID(cpID))
-
-	for {
-		ev, ok := iter.Next()
-		if !ok {
-			break
-		}
-		_ = ev
+	ctx := t.Context()
+	runner := NewTypedRunner(RunnerConfig[*schema.Message]{Agent: wf, CheckPointStore: store})
+	opt, cancel := WithCancel()
+	handle, accepted := cancel()
+	if !accepted {
+		t.Fatal("cancel request rejected")
 	}
-
-	t.Log("Cancel-with-checkpoint: workflow completed. Verify runner+checkpoint path is stable.")
+	const id = "cancel_with_checkpoint"
+	events := drainEventsInto(runner.Run(ctx, []*schema.Message{schema.UserMessage("check")}, WithCheckPointID(id), opt))
+	var ce *CancelError
+	if len(events) != 1 || !errors.As(events[0].Err, &ce) || handle.Wait() != nil {
+		t.Fatalf("expected cancellation: %+v", events)
+	}
+	if _, exists, err := store.Get(ctx, id); err != nil || exists {
+		t.Fatalf("cancel checkpoint exists=%v, err=%v", exists, err)
+	}
 }
 
 // =====================================================================
@@ -603,7 +623,6 @@ func TestWorkflowComplex_HighConcurrency(t *testing.T) {
 // =====================================================================
 
 func TestWorkflowComplex_ConcurrentWithCheckpoint(t *testing.T) {
-	// Known bug: cancel doesn't work in Sequential workflow.
 	// This test verifies concurrent Runner+checkpoint runs complete without error.
 	const numTenants = 15
 	const nodesPerWorkflow = 10
@@ -753,7 +772,6 @@ func TestWorkflowComplex_ImmediateCancel(t *testing.T) {
 // =====================================================================
 
 func TestWorkflowComplex_ConcurrentCancel(t *testing.T) {
-	// Known bug: delayed cancel in Sequential workflow doesn't work.
 	// This test verifies the workflow itself can handle concurrent start+complete.
 	const numTenants = 20
 	const nodesPerWorkflow = 15

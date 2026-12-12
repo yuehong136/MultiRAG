@@ -111,13 +111,7 @@ func (a *errorAgent) Run(_ context.Context, _ *AgentInput, _ ...RunOption) *Asyn
 	return it
 }
 
-// ---- Bug #2: cancelTransition uses Interrupted instead of CancelError (workflow.go:106) ----
-//
-// cancelTransition() creates an Interrupted action (business interrupt) when a cancel
-// is requested, rather than a CancelError. This means cancellation in a sequential
-// workflow is indistinguishable from a business interrupt. The upper AgentLoop treats
-// them differently — CancelError causes clean exit, Interrupted saves checkpoint.
-// This test verifies the distinction is correct.
+// A cancellation must not be saved as a resumable business interruption.
 func TestWorkflow_SequentialCancel_ShouldNotTriggerInterruptCheckpoint(t *testing.T) {
 	var execOrder []string
 	var mu sync.Mutex
@@ -163,21 +157,14 @@ func TestWorkflow_SequentialCancel_ShouldNotTriggerInterruptCheckpoint(t *testin
 	}
 
 	// After cancel, checkpoint should NOT have been saved for interrupt purposes.
-	// The cancelTransition creates an Interrupted action, which may trigger checkpoint save.
 	_, found, err := store.Get(ctx, cpID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// This assertion exposes the bug: if found == true, the cancel was incorrectly
-	// treated as an interrupt, saving an unnecessary checkpoint.
 	if found {
-		t.Errorf("BUG: cancel in sequential workflow saved a checkpoint. " +
-			"cancelTransition uses Interrupted action instead of CancelError, " +
-			"so the upper AgentLoop treats cancel as a business interrupt and saves checkpoint. " +
-			"Cancel should NOT produce an interrupt checkpoint.")
+		t.Error("sequential cancellation saved an interrupt checkpoint")
 	}
-	t.Logf("Cancel checkpoint found=%v (expected false if cancel is clean)", found)
 }
 
 // ---- Bug #3: AgentLoop goroutine leak detection ----
@@ -482,12 +469,7 @@ func (m *callTrackingMiddleware) WrapModel(ctx context.Context, model Model[*sch
 	return model, nil
 }
 
-// ---- Bug #9: workflow runSeq cancelTransition data leakage ----
-//
-// cancelTransition creates an Interrupted action with msg and state in
-// internalInterrupted. This state is used by the upper framework to determine
-// if a checkpoint should be saved. If cancel is confused with interrupt,
-// the state saved may be incorrect.
+// A cancellation must not leak workflow state via an Interrupted action.
 func TestWorkflow_SequentialCancel_StateConsistency(t *testing.T) {
 	var execOrder []string
 	var mu sync.Mutex
@@ -518,13 +500,7 @@ func TestWorkflow_SequentialCancel_StateConsistency(t *testing.T) {
 	}
 
 	if lastEvent != nil && lastEvent.Action != nil && lastEvent.Action.Interrupted != nil {
-		t.Logf("Cancel produced Interrupted action (may be a bug): Data=%v", lastEvent.Action.Interrupted.Data)
-		// Check if the interrupt data suggests it was treated as a business interrupt
-		if msg, ok := lastEvent.Action.Interrupted.Data.(string); ok && msg == "Sequential cancel" {
-			t.Errorf("BUG: cancel is represented as Interrupted with Data=%q. "+
-				"This causes the framework to save a checkpoint for a cancel, "+
-				"which is unnecessary and may confuse resume logic.", msg)
-		}
+		t.Errorf("cancel produced a business interrupt: %+v", lastEvent.Action.Interrupted)
 	}
 }
 

@@ -246,10 +246,17 @@ jobs:
           echo "ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb  $simde_dir/source.tar.gz" | sha256sum -c -
           tar xzf "$simde_dir/source.tar.gz" -C "$simde_dir" --strip-components=1
           test -s "$simde_dir/simde/x86/sse4.1.h"
+          # Ninja's native clang-scan-deps must see the same SIMDe headers
+          # as clang++. Install into the active CLANG64/CLANGARM64 toolchain.
+          test -d "${MINGW_PREFIX:?}/include"
+          cp -R "$simde_dir/simde" "$MINGW_PREFIX/include/"
+          test -s "$MINGW_PREFIX/include/simde/x86/sse4.1.h"
+          toolchain_include="$(cygpath -am "$MINGW_PREFIX/include")"
           build=internal/cpp/cmake-build-release
           cmake -S internal/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
-            "-DCMAKE_CXX_FLAGS=-DPCRE2_STATIC -I\"$(cygpath -am "$simde_dir")\" -I\"$pcre_include\""
+            "-DCMAKE_C_FLAGS=-I\"$toolchain_include\"" \
+            "-DCMAKE_CXX_FLAGS=-DPCRE2_STATIC -I\"$toolchain_include\" -I\"$pcre_include\""
           cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
           tokenizer="$(cygpath -am "$build/librag_tokenizer_c_api.a")"
           test -s "$tokenizer"
