@@ -84,7 +84,7 @@ jobs:
           # 与本地工具链、uv.lock 产出版本对齐（pyproject [tool.uv] required-version
           # 同区间）。CI 浮动装新版 uv 会让 `uv lock --check` 因锁格式重写而误报漂移。
           # 升级 uv 时同步 pyproject、CI、Renovate、主镜像构建和 uv.lock。
-          version: "0.13.10"
+          version: "0.13.15"
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --python ${{ matrix.python-version }} --only-group dev --frozen
@@ -266,7 +266,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
-          version: '0.13.10'
+          version: '0.13.15'
       - uses: ./.github/actions/setup-go-native
       - name: Private configuration for owned MinIO test buckets
         run: |
