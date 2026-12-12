@@ -302,12 +302,12 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 		vectorSimilarityWeight = 0.3
 	}
 
-	llmSetting := req.LLMSetting
+	llmSetting := entity.JSONMap(req.LLMSetting)
 	if llmSetting == nil {
 		llmSetting = make(map[string]interface{})
 	}
 
-	metaDataFilter := req.MetaDataFilter
+	metaDataFilter := entity.JSONMap(req.MetaDataFilter)
 	if metaDataFilter == nil {
 		metaDataFilter = make(map[string]interface{})
 	}
@@ -468,7 +468,7 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 			LLMID:                  llmID,
 			LLMSetting:             llmSetting,
 			PromptConfig:           promptConfigMap,
-			MetaDataFilter:         (*entity.JSONMap)(&metaDataFilter),
+			MetaDataFilter:         &metaDataFilter,
 			TopN:                   topN,
 			TopK:                   topK,
 			RerankID:               rerankID,
@@ -498,7 +498,7 @@ func (s *ChatService) SetDialog(userID string, req *SetDialogRequest) (*SetDialo
 		"llm_id":                   llmID,
 		"llm_setting":              llmSetting,
 		"prompt_config":            promptConfigMap,
-		"meta_data_filter":         metaDataFilter,
+		"meta_data_filter":         &metaDataFilter,
 		"top_n":                    topN,
 		"rerank_id":                rerankID,
 		"similarity_threshold":     similarityThreshold,
