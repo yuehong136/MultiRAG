@@ -159,8 +159,12 @@ def _resolve_api_key() -> str:
 # ---------------------------------------------------------------------------
 # MultiRAGConnector — async httpx-based backend API client
 # ---------------------------------------------------------------------------
+_MetadataCacheKey = tuple[bytes, str]  # Credential digest and dataset ID within one connector.
+
+
 class MultiRAGConnector:
     _MAX_DATASET_CACHE = 32
+    _MAX_DOCUMENT_CACHE = 32  # Per-dataset lists have a separate memory budget.
     _CACHE_TTL = 300
     # Match the public REST limit; list_datasets_structured walks every page.
     _DATASET_PAGE_SIZE = 100
@@ -170,8 +174,8 @@ class MultiRAGConnector:
         self.version = version
         self.api_url = f"{self.base_url}/api/{self.version}"
         self._client: httpx.AsyncClient | None = None
-        self._dataset_metadata_cache: OrderedDict[str, tuple[dict, float | int]] = OrderedDict()
-        self._document_metadata_cache: OrderedDict[str, tuple[list[tuple[str, dict]], float | int]] = OrderedDict()
+        self._dataset_metadata_cache: OrderedDict[_MetadataCacheKey, tuple[dict, float | int]] = OrderedDict()
+        self._document_metadata_cache: OrderedDict[_MetadataCacheKey, tuple[list[tuple[str, dict]], float | int]] = OrderedDict()
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -203,7 +207,7 @@ class MultiRAGConnector:
             headers={"Authorization": f"Bearer {api_key}"},
         )
 
-    # -- Cache helpers (unchanged logic) ------------------------------------
+    # -- Cache helpers ------------------------------------
 
     def _is_cache_valid(self, ts: float | int) -> bool:
         return time.time() < ts
@@ -212,33 +216,37 @@ class MultiRAGConnector:
         offset = random.randint(-30, 30)
         return time.time() + self._CACHE_TTL + offset
 
-    def _get_cached_dataset_metadata(self, dataset_id: str) -> dict | None:
-        entry = self._dataset_metadata_cache.get(dataset_id)
+    def _get_cached_dataset_metadata(self, key: _MetadataCacheKey) -> dict | None:
+        entry = self._dataset_metadata_cache.get(key)
         if entry:
             data, ts = entry
             if self._is_cache_valid(ts):
-                self._dataset_metadata_cache.move_to_end(dataset_id)
+                self._dataset_metadata_cache.move_to_end(key)
                 return data
+            del self._dataset_metadata_cache[key]
         return None
 
-    def _set_cached_dataset_metadata(self, dataset_id: str, metadata: dict):
-        self._dataset_metadata_cache[dataset_id] = (metadata, self._get_expiry_timestamp())
-        self._dataset_metadata_cache.move_to_end(dataset_id)
+    def _set_cached_dataset_metadata(self, key: _MetadataCacheKey, metadata: dict) -> None:
+        self._dataset_metadata_cache[key] = (metadata, self._get_expiry_timestamp())
+        self._dataset_metadata_cache.move_to_end(key)
         if len(self._dataset_metadata_cache) > self._MAX_DATASET_CACHE:
             self._dataset_metadata_cache.popitem(last=False)
 
-    def _get_cached_document_metadata_by_dataset(self, dataset_id: str) -> dict | None:
-        entry = self._document_metadata_cache.get(dataset_id)
+    def _get_cached_document_metadata_by_dataset(self, key: _MetadataCacheKey) -> dict | None:
+        entry = self._document_metadata_cache.get(key)
         if entry:
             data_list, ts = entry
             if self._is_cache_valid(ts):
-                self._document_metadata_cache.move_to_end(dataset_id)
+                self._document_metadata_cache.move_to_end(key)
                 return dict(data_list)
+            del self._document_metadata_cache[key]
         return None
 
-    def _set_cached_document_metadata_by_dataset(self, dataset_id: str, doc_id_meta_list: list):
-        self._document_metadata_cache[dataset_id] = (doc_id_meta_list, self._get_expiry_timestamp())
-        self._document_metadata_cache.move_to_end(dataset_id)
+    def _set_cached_document_metadata_by_dataset(self, key: _MetadataCacheKey, doc_id_meta_list: list[tuple[str, dict]]) -> None:
+        self._document_metadata_cache[key] = (doc_id_meta_list, self._get_expiry_timestamp())
+        self._document_metadata_cache.move_to_end(key)
+        if len(self._document_metadata_cache) > self._MAX_DOCUMENT_CACHE:
+            self._document_metadata_cache.popitem(last=False)
 
     # -- Public API ---------------------------------------------------------
 
@@ -440,66 +448,82 @@ class MultiRAGConnector:
         document_cache: dict = {}
         dataset_cache: dict = {}
 
-        try:
-            for dataset_id in dataset_ids:
-                dataset_meta = None if force_refresh else self._get_cached_dataset_metadata(dataset_id)
-                if not dataset_meta:
+        credential = hashlib.sha256(api_key.encode()).digest()
+        for dataset_id in dataset_ids:
+            key = (credential, dataset_id)
+            if force_refresh:
+                # A failed refresh must leave the next request free to retry.
+                self._dataset_metadata_cache.pop(key, None)
+                self._document_metadata_cache.pop(key, None)
+
+            try:
+                dataset_meta = self._get_cached_dataset_metadata(key)
+                if dataset_meta is None:
                     dataset_res = await self._get("/datasets", api_key, {"id": dataset_id, "page_size": 1})
-                    if dataset_res and dataset_res.status_code == 200:
+                    if dataset_res is not None and dataset_res.status_code == 200:
                         dataset_data = dataset_res.json()
-                        if dataset_data.get("code") == 0 and dataset_data.get("data"):
-                            dataset_info = dataset_data["data"][0]
-                            dataset_meta = {
-                                "name": dataset_info.get("name", "Unknown"),
-                                "description": dataset_info.get("description", ""),
-                            }
-                            self._set_cached_dataset_metadata(dataset_id, dataset_meta)
+                        rows = dataset_data.get("data") if isinstance(dataset_data, dict) and dataset_data.get("code") == 0 else None
+                        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                            dataset_meta = {"name": rows[0].get("name", "Unknown"), "description": rows[0].get("description", "")}
+                            self._set_cached_dataset_metadata(key, dataset_meta)
                 if dataset_meta:
                     dataset_cache[dataset_id] = dataset_meta
 
-                docs = None if force_refresh else self._get_cached_document_metadata_by_dataset(dataset_id)
+                docs = self._get_cached_document_metadata_by_dataset(key)
                 if docs is None:
-                    pg = 1
-                    pg_size = 30
+                    page = 1
+                    page_size = 30
                     doc_id_meta_list: list[tuple[str, dict]] = []
                     docs = {}
-                    while pg:
-                        docs_res = await self._get(f"/datasets/{dataset_id}/documents", api_key, {"page": pg})
+                    while True:
+                        # Batch imports can share create_time. Use a unique ordering across pages.
+                        params = {"page": page, "page_size": page_size, "orderby": "id"}
+                        docs_res = await self._get(f"/datasets/{dataset_id}/documents", api_key, params)
+                        if docs_res is None or docs_res.status_code != 200:
+                            raise ValueError("Document metadata request failed")
                         docs_data = docs_res.json()
-                        if docs_data.get("code") == 0 and docs_data.get("data", {}).get("docs"):
-                            for doc in docs_data["data"]["docs"]:
-                                doc_id = doc.get("id")
-                                if not doc_id:
-                                    continue
-                                doc_meta = {
-                                    "document_id": doc_id,
-                                    "name": doc.get("name", ""),
-                                    "location": doc.get("location", ""),
-                                    "type": doc.get("type", ""),
-                                    "size": doc.get("size"),
-                                    "chunk_count": doc.get("chunk_count"),
-                                    "create_date": doc.get("create_date", ""),
-                                    "update_date": doc.get("update_date", ""),
-                                    "token_count": doc.get("token_count"),
-                                    "thumbnail": doc.get("thumbnail", ""),
-                                    "dataset_id": doc.get("dataset_id", dataset_id),
-                                    "meta_fields": doc.get("meta_fields", {}),
-                                }
-                                doc_id_meta_list.append((doc_id, doc_meta))
-                                docs[doc_id] = doc_meta
+                        data = docs_data.get("data") if isinstance(docs_data, dict) and docs_data.get("code") == 0 else None
+                        page_docs = data.get("docs") if isinstance(data, dict) else None
+                        if not isinstance(page_docs, list) or len(page_docs) > page_size:
+                            raise ValueError("Invalid document metadata page")
+                        previous = len(docs)
+                        for doc in page_docs:
+                            if not isinstance(doc, dict):
+                                raise ValueError("Invalid document metadata entry")
+                            doc_id = doc.get("id")
+                            if not doc_id:
+                                continue
+                            if not isinstance(doc_id, str):
+                                raise ValueError("Invalid document ID")
+                            doc_meta = {
+                                "document_id": doc_id,
+                                "name": doc.get("name", ""),
+                                "location": doc.get("location", ""),
+                                "type": doc.get("type", ""),
+                                "size": doc.get("size"),
+                                "chunk_count": doc.get("chunk_count"),
+                                "create_date": doc.get("create_date", ""),
+                                "update_date": doc.get("update_date", ""),
+                                "token_count": doc.get("token_count"),
+                                "thumbnail": doc.get("thumbnail", ""),
+                                "dataset_id": doc.get("dataset_id", dataset_id),
+                                "meta_fields": doc.get("meta_fields", {}),
+                            }
+                            doc_id_meta_list.append((doc_id, doc_meta))
+                            docs[doc_id] = doc_meta
 
-                            pg += 1
-                            if docs_data.get("data", {}).get("total", 0) - pg * pg_size <= 0:
-                                pg = None
-                        else:
-                            pg = None
+                        # total may be stale or absent. Exact multiples need one final empty page.
+                        if len(page_docs) < page_size:
+                            break
+                        if len(docs) == previous:
+                            raise ValueError("Document pagination made no progress")
+                        page += 1
 
-                    self._set_cached_document_metadata_by_dataset(dataset_id, doc_id_meta_list)
-                if docs:
-                    document_cache.update(docs)
-
-        except Exception as e:
-            logging.error(f"Problem building the document metadata cache: {e}")
+                    self._set_cached_document_metadata_by_dataset(key, doc_id_meta_list)
+                document_cache.update(docs)
+            except (httpx.HTTPError, ValueError) as exc:
+                # Enrichment is optional. Discard this scan and continue with the next dataset.
+                logging.warning("Could not load MCP metadata (%s)", type(exc).__name__)
 
         return document_cache, dataset_cache
 
