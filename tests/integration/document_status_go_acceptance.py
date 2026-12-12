@@ -574,7 +574,8 @@ def test_go_dataset_chunk_management(go_status_api: dict[str, Any]) -> None:
     assert_enable_waits_for_document_lock(env, root, ids)
     assert [row["available_int"] for row in stored_rows(env) if row["doc_id"] == doc] == [0, 0]
     assert go_change(env, [doc], 0).json()["code"] == 0
-    assert requests.get(root, headers=headers, timeout=10).json()["data"]["total"] == 2
+    listing = requests.get(root, headers=headers, timeout=10).json()["data"]
+    assert listing["total"] == 2 and listing["doc"]["status"] == "0"
     assert requests.get(root + "/" + ids[0], headers=headers, timeout=10).json()["code"] == 0
     assert patch("/" + ids[0], content="edited while disabled").json()["code"] == 0
     assert patch("/" + ids[0], available=True).json()["code"] != 0
@@ -587,4 +588,10 @@ def test_go_dataset_chunk_management(go_status_api: dict[str, Any]) -> None:
         assert [row["available_int"] for row in rows] == [flag, flag]
         visible = env["es_client"].search(index=env["es_index"], query={"bool": {"filter": [{"term": {"kb_id": kb}}, {"term": {"doc_id": doc}}, {"term": {"available_int": 1}}]}})
         assert visible["hits"]["total"]["value"] == 2 * flag
+        # The Go tag directory uses the production Search default, not the
+        # explicit management override. The sibling remains visible throughout.
+        aggregated = requests.get(tags, headers=headers, params={"dataset_ids": kb}, timeout=10).json()
+        assert aggregated["data"] == [{"value": "stable", "count": 1 + 2 * flag}], aggregated
+        matches = requests.get(root, headers=headers, params={"keywords": "edited"}, timeout=10).json()
+        assert matches["data"]["total"] == 1 and matches["data"]["chunks"][0]["chunk_id"] == ids[0], matches
     print("Go disabled document list/get/edit/switch and ES available-only search 0 -> 2 after document enable")
