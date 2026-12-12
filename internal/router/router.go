@@ -184,6 +184,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
+		public.GET("/searchbots/detail", r.searchbotHandler.SearchbotDetail)
 		public.POST("/auth/login", r.userHandler.Login)
 		public.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
 		public.POST("/auth/password/forgot/otp", r.userHandler.ForgotSendOTP)
