@@ -398,7 +398,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		}
 		for _, doc := range docs {
 			if mode == "replace" && !selected[doc.KbID] {
-				if _, err = authorizeDocumentDelete(tx, doc.KbID, actor, false); err != nil {
+				if _, err = AuthorizeDocumentDelete(tx, doc.KbID, actor, false); err != nil {
 					return err
 				}
 				removals = append(removals, doc)
@@ -466,7 +466,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					if !safeStorageAddress(file.ParentID, location) {
 						return ErrLinkUnavailable
 					}
-					data, err := (&DocumentFileService{store: store}).readObject(ctx, file.ParentID, location)
+					data, err := (&DocumentFileService{store: store}).ReadObject(ctx, file.ParentID, location)
 					if err != nil {
 						return err
 					}

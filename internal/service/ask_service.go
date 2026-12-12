@@ -40,12 +40,19 @@ type answerRetrievalOptions struct {
 	config         map[string]interface{}
 }
 
+// Retriever supplies authorized retrieval and the vectors used to cite the
+// retrieved rows without constructing a second catalog for answer generation.
+type Retriever interface {
+	RetrievalTest(context.Context, *RetrievalTestRequest, string) (*RetrievalTestResponse, error)
+	FetchChunkVectors(context.Context, *ChunkVectorRequest, string) (*ChunkVectorResult, error)
+}
+
 type AskService struct {
-	chunks *ChunkService
+	chunks Retriever
 	models *ModelProviderService
 }
 
-func NewAskService(chunks *ChunkService, provider *ModelProviderService) *AskService {
+func NewAskService(chunks Retriever, provider *ModelProviderService) *AskService {
 	return &AskService{chunks: chunks, models: provider}
 }
 
@@ -157,7 +164,7 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 	if isNoAnswer(answer, "Sorry, no relevant information provided.") {
 		enabled = false
 	}
-	answer, refs, err := s.chunks.finalizeCitations(ctx, actor, answer, selected, result, enabled)
+	answer, refs, err := finalizeCitations(ctx, s.chunks, actor, answer, selected, result, enabled)
 	if err != nil {
 		return err
 	}

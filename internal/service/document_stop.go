@@ -64,11 +64,11 @@ func (s *DocumentStopService) StopParseDocuments(ctx context.Context, datasetID,
 	commitAttempted := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// All producers/deletion lock the whole document batch before any task.
-		documents, tasks, err := lockedDeleteDocuments(tx, datasetID, selected)
+		documents, tasks, err := LockedDeleteDocuments(tx, datasetID, selected)
 		if err != nil {
 			return err
 		}
-		kb, err := authorizeDocumentDelete(tx, datasetID, userID, true)
+		kb, err := AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
 		}

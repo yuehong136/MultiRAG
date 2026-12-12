@@ -713,7 +713,7 @@ func (s *ChatPipelineService) finalizeCompletion(ctx context.Context, actor stri
 		clean, referenced := cleanAnswerCitations(answer, knowledge.chunks, true)
 		return clean, answerReference(referenced), ctx.Err()
 	}
-	return s.chunks.finalizeCitations(ctx, actor, answer, knowledge.chunks, knowledge.retrieval, citations)
+	return finalizeCitations(ctx, s.chunks, actor, answer, knowledge.chunks, knowledge.retrieval, citations)
 }
 
 // SQL retrieval system + user prompts, dispatched by engine type.

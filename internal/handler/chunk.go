@@ -17,7 +17,10 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
+	"fmt"
+	"strconv"
+
 	"errors"
 	"multirag/internal/common"
 	"net/http"
@@ -28,14 +31,24 @@ import (
 	"multirag/internal/service"
 )
 
+type chunkService interface {
+	RetrievalTest(context.Context, *service.RetrievalTestRequest, string) (*service.RetrievalTestResponse, error)
+	Get(context.Context, *service.GetChunkRequest, string) (*service.GetChunkResponse, error)
+	List(context.Context, *service.ListChunksRequest, string) (*service.ListChunksResponse, error)
+	SwitchChunks(context.Context, string, string, string, int, []string) error
+	UpdateChunk(context.Context, *service.UpdateChunkRequest, string) error
+	RemoveChunks(context.Context, *service.RemoveChunksRequest, string) (int64, error)
+	Parse(context.Context, string, string, *service.ParseFileRequest) (map[string]any, common.ErrorCode, error)
+}
+
 // ChunkHandler chunk handler
 type ChunkHandler struct {
-	chunkService *service.ChunkService
+	chunkService chunkService
 	userService  *service.UserService
 }
 
 // NewChunkHandler create chunk handler
-func NewChunkHandler(chunkService *service.ChunkService, userService *service.UserService) *ChunkHandler {
+func NewChunkHandler(chunkService chunkService, userService *service.UserService) *ChunkHandler {
 	return &ChunkHandler{
 		chunkService: chunkService,
 		userService:  userService,
@@ -155,203 +168,164 @@ func (h *ChunkHandler) Get(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, response.Chunk, "success")
 }
 
-// List lists the chunks of a document
-// @Summary List Chunks
-// @Description List the chunks belonging to a document
-// @Tags chunks
-// @Accept json
-// @Produce json
-// @Param request body service.ListChunksRequest true "list chunks parameters"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/chunk/list [post]
-func (h *ChunkHandler) List(c *gin.Context) {
+// ListChunks retrieves chunks for a document from path/query parameters.
+func (h *ChunkHandler) ListChunks(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
 		return
 	}
 
-	var req service.ListChunksRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	datasetID := c.Param("dataset_id")
+	documentID := c.Param("document_id")
+	if datasetID == "" || documentID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
+			"code":    common.CodeArgumentError,
+			"message": "dataset_id and document_id are required",
 		})
 		return
 	}
 
-	// Set default values for optional parameters
-	if req.Page == nil {
-		defaultPage := 1
-		req.Page = &defaultPage
-	}
-	if req.Size == nil {
-		defaultSize := 30
-		req.Size = &defaultSize
-	}
-
-	resp, err := h.chunkService.List(&req, user.ID)
+	page, err := parsePositiveQueryInt(c, "page", 1)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    common.CodeArgumentError,
+			"message": err.Error(),
+		})
+		return
+	}
+	size, err := parsePositiveQueryInt(c, "page_size", 30)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    common.CodeArgumentError,
 			"message": err.Error(),
 		})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    resp,
-		"message": "success",
-	})
+	req := service.ListChunksRequest{
+		DatasetID: datasetID,
+		DocID:     documentID,
+		Page:      &page,
+		Size:      &size,
+		Keywords:  c.Query("keywords"),
+	}
+	available, ok, err := parseAvailableQuery(c.Query("available"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    common.CodeArgumentError,
+			"message": err.Error(),
+		})
+		return
+	}
+	if ok {
+		req.AvailableInt = &available
+	}
+
+	resp, err := h.chunkService.List(c.Request.Context(), &req, user.ID)
+	if err != nil {
+		chunkManagementError(c, err)
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, resp, "success")
+}
+func parsePositiveQueryInt(c *gin.Context, name string, defaultValue int) (int, error) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return defaultValue, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return value, nil
 }
 
-// UpdateChunk updates a chunk
-// @Summary Update Chunk
-// @Description Update chunk fields
-// @Tags chunks
-// @Accept json
-// @Produce json
-// @Param request body service.UpdateChunkRequest true "update chunk"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/chunk/update [post]
-func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
-		return
+func parseAvailableQuery(raw string) (int, bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return 0, false, nil
+	case "false", "0":
+		return 0, true, nil
+	case "true", "1":
+		return 1, true, nil
+	default:
+		return 0, true, fmt.Errorf("available must be one of: true, false, 1, 0")
 	}
+}
 
-	// Validate allowed update fields and get IDs from body
-	var rawBody map[string]interface{}
-	if err := json.NewDecoder(c.Request.Body).Decode(&rawBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "invalid JSON body: " + err.Error(),
-		})
-		return
+func chunkManagementError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrDatasetAccessDenied):
+		jsonError(c, common.CodeForbidden, "Dataset unavailable")
+	case errors.Is(err, service.ErrChunkNotFound):
+		jsonError(c, common.CodeNotFound, "Chunk or document unavailable")
+	case errors.Is(err, service.ErrInvalidChunkScope):
+		jsonError(c, common.CodeArgumentError, "Invalid chunk request")
+	default:
+		jsonError(c, common.CodeServerError, "Chunk operation failed")
 	}
+}
 
-	// Get required ID fields
-	datasetID, ok := rawBody["dataset_id"].(string)
-	if !ok || datasetID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "dataset_id is required",
-		})
+func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
 		return
 	}
-	chunkID, ok := rawBody["chunk_id"].(string)
-	if !ok || chunkID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "chunk_id is required",
-		})
+	datasetID, documentID := c.Param("dataset_id"), c.Param("document_id")
+	var body struct {
+		ChunkIDs     []string `json:"chunk_ids"`
+		AvailableInt *int     `json:"available_int"`
+		Available    *bool    `json:"available"`
+	}
+	if bindObjectJSON(c, &body) != nil || strings.TrimSpace(datasetID) == "" || strings.TrimSpace(documentID) == "" || len(body.ChunkIDs) == 0 || (body.Available == nil && body.AvailableInt == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Expected chunk_ids and availability"})
 		return
 	}
-
-	// Get document_id from request
-	documentID, ok := rawBody["document_id"].(string)
-	if !ok || documentID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "doc_id is required",
-		})
-		return
-	}
-
-	// Allowed fields for update (exclude ID fields)
-	allowedFields := map[string]bool{
-		"content":            true,
-		"important_keywords": true,
-		"questions":          true,
-		"available":          true,
-		"positions":          true,
-		"tag_kwd":            true,
-		"tag_feas":           true,
-	}
-	for field := range rawBody {
-		if field != "dataset_id" && field != "document_id" && field != "chunk_id" && !allowedFields[field] {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    400,
-				"message": "Update field '" + field + "' is not supported. Updatable fields: content, important_keywords, questions, available, positions, tag_kwd, tag_feas",
-			})
+	for _, id := range body.ChunkIDs {
+		if strings.TrimSpace(id) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid chunk ID"})
 			return
 		}
 	}
-
-	// Build UpdateChunkRequest from rawBody
-	var req service.UpdateChunkRequest
-	if content, ok := rawBody["content"].(string); ok {
-		req.Content = &content
+	value := 0
+	if body.Available != nil && *body.Available {
+		value = 1
 	}
-	if importantKwd, ok := rawBody["important_keywords"].([]interface{}); ok {
-		req.ImportantKwd = make([]string, len(importantKwd))
-		for i, v := range importantKwd {
-			if s, ok := v.(string); ok {
-				req.ImportantKwd[i] = s
-			}
+	if body.AvailableInt != nil {
+		if *body.AvailableInt < 0 || *body.AvailableInt > 1 || body.Available != nil && value != *body.AvailableInt {
+			c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid availability"})
+			return
 		}
+		value = *body.AvailableInt
 	}
-	if questions, ok := rawBody["questions"].([]interface{}); ok {
-		req.Questions = make([]string, len(questions))
-		for i, v := range questions {
-			if s, ok := v.(string); ok {
-				req.Questions[i] = s
-			}
-		}
-	}
-	if available, ok := rawBody["available"].(bool); ok {
-		req.Available = &available
-	}
-	if positions, ok := rawBody["positions"].([]interface{}); ok {
-		req.Positions = positions
-	}
-	if tagKwd, ok := rawBody["tag_kwd"].([]interface{}); ok {
-		req.TagKwd = make([]string, len(tagKwd))
-		for i, v := range tagKwd {
-			if s, ok := v.(string); ok {
-				req.TagKwd[i] = s
-			}
-		}
-	}
-	req.TagFeas = rawBody["tag_feas"]
-
-	// Set path parameters
-	req.DatasetID = datasetID
-	req.DocumentID = documentID
-	req.ChunkID = chunkID
-
-	err := h.chunkService.UpdateChunk(c.Request.Context(), &req, user.ID)
-	if err != nil {
-		code := common.CodeServerError
-		switch {
-		case errors.Is(err, service.ErrDatasetAccessDenied):
-			code = common.CodeForbidden
-		case errors.Is(err, service.ErrChunkNotFound):
-			code = common.CodeNotFound
-		case errors.Is(err, service.ErrInvalidChunkScope):
-			code = common.CodeDataError
-		}
-		jsonError(c, code, err.Error())
+	if err := h.chunkService.SwitchChunks(c.Request.Context(), user.ID, datasetID, documentID, value, body.ChunkIDs); err != nil {
+		chunkManagementError(c, err)
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "chunk updated successfully",
-	})
+	jsonResponse(c, common.CodeSuccess, true, "success")
 }
 
-// Remove handles chunk removal requests
-// @Summary Remove Chunks
-// @Description Remove chunks from a document
-// @Tags chunks
-// @Accept json
-// @Produce json
-// @Param request body service.RemoveChunksRequest true "remove chunks request"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks [delete]
+// UpdateChunk takes all three identities from the authenticated path.
+func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	req := service.UpdateChunkRequest{DatasetID: c.Param("dataset_id"), DocumentID: c.Param("document_id"), ChunkID: c.Param("chunk_id")}
+	if bindObjectJSON(c, &req) != nil || req.DatasetID == "" || req.DocumentID == "" || req.ChunkID == "" || (req.Content == nil && req.Available == nil && req.Questions == nil && req.ImportantKwd == nil && req.Positions == nil && req.TagKwd == nil && req.TagFeas == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid chunk update"})
+		return
+	}
+	if err := h.chunkService.UpdateChunk(c.Request.Context(), &req, user.ID); err != nil {
+		chunkManagementError(c, err)
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, nil, "chunk updated successfully")
+}
+
 func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {

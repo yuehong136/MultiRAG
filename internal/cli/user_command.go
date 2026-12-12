@@ -1493,12 +1493,13 @@ func (c *MultiRAGClient) UpdateChunk(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("chunk update must be a JSON object")
 	}
 
-	// Add IDs to payload
-	payload["dataset_id"] = datasetID
-	payload["document_id"] = docID
-	payload["chunk_id"] = chunkID
-
-	resp, err := c.HTTPClient.Request("POST", "/chunk/update", "api", nil, payload)
+	for _, key := range []string{"dataset_id", "document_id", "chunk_id"} {
+		if _, ok := payload[key]; ok {
+			return nil, fmt.Errorf("chunk identity belongs in the command, not the update")
+		}
+	}
+	path := "/datasets/" + url.PathEscape(datasetID) + "/documents/" + url.PathEscape(docID) + "/chunks/" + url.PathEscape(chunkID)
+	resp, err := c.HTTPClient.Request("PATCH", path, "api", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update chunk: %w", err)
 	}
