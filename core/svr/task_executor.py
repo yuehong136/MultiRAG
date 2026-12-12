@@ -305,6 +305,19 @@ def set_progress(db: Session, task_id, from_page=0, to_page=-1, prog=None, msg="
         logging.exception(f"set_progress({task_id}), progress: {prog}, progress_msg: {msg}, got exception: {e}")
 
 
+def _fail_dataflow_preview(task: dict[str, Any], *, cancelled: bool) -> None:
+    """Publish a terminal even for failures before the first component runs."""
+    key = f"{task['dataflow_id']}-{task['id']}-logs"
+    traces = json.loads(REDIS_CONN.get(key) or "[]")
+    if traces and traces[-1]["component_id"] == "END":
+        return
+    message = "[CANCEL] Dataflow cancelled." if cancelled else "[ERROR] Dataflow preview failed."
+    trace = {"progress": -1, "message": message, "datetime": datetime.now().strftime("%H:%M:%S"), "timestamp": timer(), "elapsed_time": 0}
+    traces.append({"component_id": "END", "trace": [trace]})
+    if not REDIS_CONN.set_obj(key, traces, 60 * 30):
+        raise ConnectionError("Dataflow failure could not be stored.")
+
+
 async def collect(db: Session) -> tuple[Any, Any]:
     global CONSUMER_NAME, DONE_TASKS, FAILED_TASKS
     global UNACKED_ITERATOR, _MEMORY_RETRY_PENDING
@@ -359,6 +372,11 @@ async def collect(db: Session) -> tuple[Any, Any]:
     # parsing/index writes again. Preserve the committed result on redelivery.
     if task_type not in {"analyze_v2", PipelineTaskType.MEMORY.lower()}:
         completed = TaskService.get_by_id(db, msg["id"])
+        if task_type == "dataflow" and completed is not None and completed.doc_id == CANVAS_DEBUG_DOC_ID and completed.progress < 0:
+            _fail_dataflow_preview(msg, cancelled=has_canceled(msg["id"]))
+            redis_msg.ack()
+            FAILED_TASKS += 1
+            return None, None
         if completed is not None and completed.progress >= 1:
             redis_msg.ack()
             DONE_TASKS += 1
@@ -505,6 +523,8 @@ async def collect(db: Session) -> tuple[Any, Any]:
     if task:
         canceled = has_canceled(task["id"])
     if not task or canceled:
+        if canceled and task and task_type == "dataflow" and task.get("doc_id") == CANVAS_DEBUG_DOC_ID:
+            _fail_dataflow_preview(task, cancelled=True)
         state = "is unknown" if not task else "has been cancelled"
         FAILED_TASKS += 1
         logging.warning(f"collect task {msg['id']} {state}")
@@ -3166,10 +3186,12 @@ async def handle_task() -> None:
                     except:
                         pass
 
+                if task_type.startswith("dataflow"):
+                    task_dict = {key: task[key] for key in ("id", "doc_id", "task_type", "dataflow_id")}
                 logging.info(f"handle_task begin for task {json.dumps(task_dict, default=str)}")
 
                 # 保存到 CURRENT_TASKS 前清理 base64（避免心跳日志膨胀）
-                task_for_tracking = copy.deepcopy(task)
+                task_for_tracking = copy.deepcopy(task_dict) if task_type.startswith("dataflow") else copy.deepcopy(task)
                 if "chunk_ids" in task_for_tracking:
                     try:
                         chunk_ids_data = json.loads(task_for_tracking["chunk_ids"])
@@ -3190,6 +3212,8 @@ async def handle_task() -> None:
                 task_done_dict = copy.deepcopy(task_dict)  # 复用之前清理过的 task_dict
                 logging.info(f"handle_task done for task {json.dumps(task_done_dict, default=str)}")
             except TaskCanceledException as e:
+                if task.get("doc_id") == CANVAS_DEBUG_DOC_ID:
+                    _fail_dataflow_preview(task, cancelled=True)
                 DONE_TASKS += 1
                 CURRENT_TASKS.pop(task_id, None)
                 logging.info(f"handle_task canceled for task {task_id}: {getattr(e, 'msg', str(e))}")
@@ -3200,6 +3224,8 @@ async def handle_task() -> None:
             except Exception as e:
                 FAILED_TASKS += 1
                 CURRENT_TASKS.pop(task_id, None)
+                if task.get("doc_id") == CANVAS_DEBUG_DOC_ID:
+                    _fail_dataflow_preview(task, cancelled=has_canceled(task_id))
                 try:
                     err_msg = str(e)
                     # py3.11+ 内置 ExceptionGroup（exceptiongroup 回填包已随

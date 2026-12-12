@@ -650,6 +650,11 @@ def queue_dataflow(
     task["file"] = file
 
     if not REDIS_CONN.queue_product(settings.get_svr_queue_name(priority), message=_task_queue_payload(task)):
+        # bulk_insert_into_db committed before the publish. Do not leave a
+        # permanently queued debug task when the broker rejected the request.
+        if doc_id == CANVAS_DEBUG_DOC_ID:
+            TaskService.update_progress(db, task_id, {"progress": -1, "progress_msg": "Dataflow enqueue failed."})
+            db.commit()
         return False, "Can't access Redis. Please check the Redis' status."
 
     return True, ""
