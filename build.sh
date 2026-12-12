@@ -54,7 +54,11 @@ check_go_deps() {
     echo "✓ Required tools are available"
 }
 
-configure_office_oxide() {
+# Builds and tests must use the same optional parser and native libraries.
+setup_cgo_env() {
+    export CGO_ENABLED=1
+    export GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}
+    MULTIRAG_GO_BUILD_TAGS="${MULTIRAG_GO_BUILD_TAGS:-}"
     case ",${MULTIRAG_GO_BUILD_TAGS// /,}," in
         *,office_oxide,*) ;;
         *) return 0 ;;
@@ -76,6 +80,7 @@ configure_office_oxide() {
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$prefix/lib/$library -framework Security -framework CoreFoundation -liconv -lpthread -lm"
     else
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L$prefix/lib -loffice_oxide -Wl,-rpath,$prefix/lib"
+        export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
 }
 
@@ -121,8 +126,7 @@ build_go() {
     
     cd "$PROJECT_ROOT"
 
-    MULTIRAG_GO_BUILD_TAGS="${MULTIRAG_GO_BUILD_TAGS:-}"
-    configure_office_oxide
+    setup_cgo_env
     
     # Check if C++ library exists
     if [ ! -f "$BUILD_DIR/librag_tokenizer_c_api.a" ]; then
@@ -142,10 +146,10 @@ build_go() {
     
     mkdir -p "$PROJECT_ROOT/bin"
     echo "Building Go binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, and $MULTIRAG_CLI_BINARY"
-    GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
-    GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
-    GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
-    GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag_cli.go
+    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
+    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
+    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
+    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag_cli.go
 
     if [ ! -f "$MultiRAG_SERVER_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG server binary${NC}"
@@ -171,6 +175,20 @@ build_go() {
     echo -e "${GREEN}✓ Go admin_server built successfully: $ADMIN_SERVER_BINARY${NC}"
     echo -e "${GREEN}✓ Go ingestor built successfully: $INGESTOR_BINARY${NC}"
     echo -e "${GREEN}✓ Go multirag_cli built successfully: $MULTIRAG_CLI_BINARY${NC}"
+}
+
+run_go_tests() {
+    print_section "Running Go tests"
+    cd "$PROJECT_ROOT"
+    setup_cgo_env
+
+    if [ "$#" -eq 0 ]; then
+        # cmd contains four independent mains. Compile its test with the
+        # server entry point, then discover every other package with Go.
+        go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" ./cmd/server_main.go ./cmd/server_shutdown_test.go
+        set -- ./internal/... ./tools/... ./tests/...
+    fi
+    go test -count=1 -tags "$MULTIRAG_GO_BUILD_TAGS" "$@"
 }
 
 # Clean build artifacts
@@ -236,8 +254,8 @@ run() {
 
 # Show help
 show_help() {
-    cat << EOF
-Usage: $0 [OPTIONS]
+    cat << 'EOF'
+Usage: ./build.sh [OPTIONS]
 
 Build script for MultiRAG Go services and CLI with C++ bindings.
 
@@ -246,21 +264,24 @@ OPTIONS:
     --cpp, -c       Build only C++ static library
     --cpp-test      Build the C++ analyzer test executable
     --go, -g        Build Go services and CLI (requires C++ library to be built)
+    --test, -t      Run Go tests. Forward go test flags and packages after --.
     --clean, -C     Clean all build artifacts
     --run, -r       Build and run the Go services [--config PATH]
     --help, -h      Show this help message
 
 EXAMPLES:
-    $0              # Build everything
-    $0 --cpp        # Build only C++ library
-    $0 --cpp-test   # Build the C++ analyzer test executable
-    $0 --go         # Build Go services and CLI
-    $0 --run --config /absolute/path/to/go.yaml  # Build and run with a private Go configuration
-    $0 --clean      # Clean build artifacts
+    ./build.sh              # Build everything
+    ./build.sh --cpp        # Build only C++ library
+    ./build.sh --cpp-test   # Build the C++ analyzer test executable
+    ./build.sh --go         # Build Go services and CLI
+    ./build.sh --test       # Run all Go tests with native dependencies and test services ready
+    ./build.sh --test -- -race -run TestWorkflow ./internal/harness/core
+    ./build.sh --run --config /absolute/path/to/go.yaml  # Build and run with a private Go configuration
+    ./build.sh --clean      # Clean build artifacts
 
 DEPENDENCIES:
     - cmake >= 4.0
-    - go >= 1.25 (see go.mod and the pinned CI toolchain)
+    - go (see go.mod and the pinned CI toolchain)
     - g++ with C++17/23 support
     - libpcre2-dev
     - optional office_oxide 0.1.2: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
@@ -281,6 +302,14 @@ main() {
         --go|-g)
             check_go_deps
             build_go
+            ;;
+        --test|-t)
+            check_go_deps
+            shift
+            if [ "${1:-}" = "--" ]; then
+                shift
+            fi
+            run_go_tests "$@"
             ;;
         --clean|-C)
             clean
