@@ -52,6 +52,10 @@ class Pipeline(Graph):
 
         log_key = f"{self._flow_id}-{self.task_id}-logs"
         timestamp = timer()
+        # Parser/model exceptions can quote the file content. Only an
+        # authorized short-lived preview should include the full diagnostic.
+        if not self._debug and progress is not None and progress < 0:
+            message = f"{component_name} failed."
         if has_canceled(self.task_id):
             progress = -1
             message += "[CANCEL]"
@@ -199,7 +203,7 @@ class Pipeline(Graph):
         if self._debug:
             raise RuntimeError("Dataflow preview failed.")
         with db_connection() as db:
-            TaskService.update_progress(db, self.task_id, {"progress": -1, "progress_msg": f"[ERROR]: {self.error}"})
+            TaskService.update_progress(db, self.task_id, {"progress": -1, "progress_msg": "[ERROR] Dataflow component failed."})
             db.commit()
 
         return {}

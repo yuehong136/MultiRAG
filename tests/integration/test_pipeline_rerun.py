@@ -14,7 +14,7 @@ import uvicorn  # noqa: F401 -- load before Canvas patches asyncio
 from sqlalchemy.orm import Session
 
 from api.apps import app
-from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task
+from api.db.db_models import Document, Knowledgebase, PipelineOperationLog, Task, UserCanvas
 from api.db.services import document_task_service, task_service
 from common import settings
 from common.constants import TaskStatus
@@ -91,7 +91,7 @@ def test_history_authorization_and_retired_rerun(logs_api: dict[str, Any], monke
 
     def state() -> list[Any]:
         with Session(env["engine"]) as reader:
-            return [[dict(row) for row in reader.execute(sa.select(model.__table__).order_by(model.id)).mappings()] for model in (Knowledgebase, PipelineOperationLog, Task, Document)] + [
+            return [[dict(row) for row in reader.execute(sa.select(model.__table__).order_by(model.id)).mappings()] for model in (Knowledgebase, PipelineOperationLog, Task, UserCanvas, Document)] + [
                 REDIS_CONN.REDIS.dump(trace_key)
             ]
 
@@ -139,12 +139,28 @@ def test_history_authorization_and_retired_rerun(logs_api: dict[str, Any], monke
     print("404 x 4, no queue/index/SQL delta, authorized REST & kb history filtered, mixed delete rolled back")
 
 
-@pytest.mark.parametrize("case", ["normal", "inflight", "failure"])
+@pytest.mark.parametrize("case", ["normal", "text", "inflight", "failure", "empty", "blank", "parser_failure"])
 def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     env = logs_api
     task_id, doc, kb, owner = uuid4().hex, env["doc"], env["kb"], env["owners"][0]
     env["journal"].event("reserve-worker", task=task_id, doc=doc, dataset=kb, case=case)
-    payload = b"PRIVATE-binary-content"
+    # A punctuation-only source parses to an empty JSON array. Whitespace
+    # alone is rejected by the text parser before it can produce output.
+    payload = {"empty": b"!!", "blank": b"\n"}.get(case, b"PRIVATE-binary-content")
+    expected = pipeline_dsl()
+    if case == "text":
+        expected["components"]["Parser:initial"]["obj"]["params"]["setups"]["text&code"]["output_format"] = "text"
+        expected["graph"]["nodes"][1]["data"]["form"]["setups"][0]["output_format"] = "text"
+        source = pipeline_dsl()
+        source["components"]["Parser:initial"]["obj"]["params"].update(setups=expected["components"]["Parser:initial"]["obj"]["params"]["setups"], outputs={"json": {"value": []}})
+        source["graph"] = expected["graph"]
+        with Session(env["engine"]) as writer:
+            writer.get(UserCanvas, env["flow_id"]).dsl = source
+            writer.commit()
+    if case == "parser_failure":
+        with Session(env["engine"]) as writer:
+            writer.get(Document, doc).name = "input.unsupported"
+            writer.commit()
     assert settings.STORAGE_IMPL.put(kb, "input.txt", payload)
     if case == "inflight":
         assert settings.STORAGE_IMPL.put(kb, "old.txt", payload)
@@ -156,7 +172,7 @@ def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkey
         def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
             assert texts == [payload.decode()]
             if case == "failure":
-                raise ValueError("Controlled embedding failure")
+                raise ValueError("Controlled embedding failure: " + payload.decode())
             return np.array([[0.2, 0.3]]), 7
 
     async def index(_db: Session, tid: str, tenant: str, dataset: str, chunks: list[dict[str, Any]], *args: Any) -> bool:
@@ -188,12 +204,14 @@ def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkey
         ).one()
         assert reader.get(PipelineOperationLog, env["old"]).dsl == env["legacy"]
         assert "PRIVATE" not in json.dumps(row.dsl) and "outputs" not in json.dumps(row.dsl)
-        assert row.dsl["components"] == pipeline_dsl()["components"] and row.dsl["graph"] == pipeline_dsl()["graph"]
+        assert row.dsl["components"] == expected["components"] and row.dsl["graph"] == expected["graph"]
         assert row.dsl["path"] == ["File", "Parser:initial"] and row.dsl["task_id"] == task_id
         assert Pipeline(row.dsl).get_component_obj("Parser:initial").component_name == "Parser"
-        assert row.progress == reader.get(Task, task_id).progress == (-1 if case == "failure" else 1)
-        assert row.operation_status == (TaskStatus.FAIL if case == "failure" else TaskStatus.DONE)
-        assert reader.get(Document, doc).chunk_num == len(indexed) == (0 if case == "failure" else 1)
+        assert "PRIVATE" not in row.progress_msg
+        failed = case in {"failure", "parser_failure", "blank"}
+        assert row.progress == reader.get(Task, task_id).progress == (-1 if failed else 1)
+        assert row.operation_status == (TaskStatus.FAIL if failed else TaskStatus.DONE)
+        assert reader.get(Document, doc).chunk_num == len(indexed) == (0 if failed or case == "empty" else 1)
         if indexed:
             assert indexed[0]["content_with_weight"] == payload.decode()
         result = env["client"].get(f"{env['base']}/api/v1/datasets/{kb}/ingestions/{row.id}", timeout=30).json()
