@@ -195,10 +195,8 @@ class EngineMetadataStore(MetadataStore):
 
         from common.doc_store.doc_store_base import OrderByExpr
 
-        # Add sort by id for ES to enable search_after on large data
-        order_by = OrderByExpr()
-        if not settings.DOC_ENGINE_INFINITY and not settings.DOC_ENGINE_OCEANBASE:
-            order_by.asc("id")
+        # Offset pages need a stable, unique order, including on OceanBase.
+        order_by = OrderByExpr().asc("id")
         page_size = 1000
         all_docs: list[dict] = []
         page = 0
@@ -216,7 +214,7 @@ class EngineMetadataStore(MetadataStore):
                 knowledgebase_ids=kb_ids,
             )
             if results is None:
-                break
+                raise RuntimeError("Missing metadata search response")
 
             page_docs: list[dict] = []
             total_count = None
@@ -242,7 +240,11 @@ class EngineMetadataStore(MetadataStore):
                 total_count = total_raw.get("value", len(page_docs)) if isinstance(total_raw, dict) else total_raw
             elif hasattr(results, "__iter__") and not isinstance(results, dict):
                 page_docs = list(results)
+            else:
+                raise RuntimeError("Malformed metadata search response")
 
+            if total_count is not None and len(all_docs) + len(page_docs) < total_count and len(page_docs) < page_size:
+                raise RuntimeError("Incomplete metadata search")
             if not page_docs:
                 break
 

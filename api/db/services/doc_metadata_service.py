@@ -28,6 +28,8 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import closing
 from copy import deepcopy
 from typing import Any
 
@@ -274,17 +276,38 @@ class DocMetadataService:
         """
         if not kb_ids:
             return {}
-        if settings.DOC_ENGINE.lower() == "infinity":
-            groups = cls._metadata_groups(db, kb_ids)
-            if groups is None:
+        if len(kb_ids) == 1:
+            owner = cls._kb_tenant(db, kb_ids[0])
+            if not owner:
                 return {}
-            store = cls._store()
-            return aggregate_metadata_rows(row for tenant_id, selected in groups.items() for row in store.list_by_kb_ids(db, tenant_id, selected))
-        tenant_id = cls._kb_tenant(db, kb_ids[0])
-        if not tenant_id:
-            return {}
-        rows = cls._store().list_by_kb_ids(db, tenant_id, kb_ids)
-        return aggregate_metadata_rows(rows)
+            groups = {owner: kb_ids}
+        else:
+            # Each authorized KB belongs to its owner's metadata index.
+            groups = cls._metadata_groups(db, kb_ids)
+            if not groups:
+                return {}
+
+        store = cls._store()
+        doc_count = 0
+
+        def rows() -> Iterator[tuple[str, dict[str, Any]]]:
+            nonlocal doc_count
+            for tenant_id, selected in groups.items():
+                if isinstance(store, SqlMetadataStore):
+                    with closing(store.iter_by_kb_ids(db, tenant_id, selected)) as stream:
+                        for row in stream:
+                            doc_count += 1
+                            yield row
+                else:
+                    batch = store.list_by_kb_ids(db, tenant_id, selected)
+                    doc_count += len(batch)
+                    yield from batch
+
+        with closing(rows()) as source:
+            metadata = aggregate_metadata_rows(source)
+        if doc_count >= 100_000:
+            logger.warning("Large metadata scan across %d datasets returned %d documents", len(set(kb_ids)), doc_count)
+        return metadata
 
     @staticmethod
     def _metadata_groups(db: Session, kb_ids: list[str]) -> dict[str, list[str]] | None:
