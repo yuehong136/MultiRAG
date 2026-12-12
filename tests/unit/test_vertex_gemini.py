@@ -1,0 +1,217 @@
+"""Exercise Vertex URL, auth, body and response handling below the real GenAI SDK."""
+
+import base64
+import json
+import logging
+from typing import Any
+
+import httpx
+import pytest
+from google.genai import _api_client
+from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
+
+from api.db.services.llm_service import LLMBundle
+from api.db.services.tenant_llm_service import PreparedTenantLLM
+from core.llm.chat import GoogleChat
+from core.llm.cv import GoogleCV
+from core.utils.base64_image import test_image as IMAGE
+
+
+def envelope(region: str, account: str) -> str:
+    return json.dumps({"google_project_id": "vertex-project", "google_region": region, "google_service_account_key": account})
+
+
+@pytest.fixture
+def wire(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    requests: list[dict[str, Any]] = []
+
+    def account(info: dict[str, Any], *, scopes: list[str]) -> Credentials:
+        assert scopes == ["https://www.googleapis.com/auth/cloud-platform"]
+        if info.get("type") != "service_account":
+            raise ValueError("private-diagnostic")
+        return Credentials("controlled-account")
+
+    def send(_self: Any, request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert "private-diagnostic" not in request.content.decode()
+        auth = request.headers.get("authorization")
+        assert auth in {"Bearer controlled-account", "Bearer controlled-default"}
+        body = json.loads(request.content)
+        requests.append({"path": request.url.path, "host": request.url.host, "body": body, "default": auth == "Bearer controlled-default"})
+        if "deny" in request.url.path:
+            return httpx.Response(403, json={"error": {"code": 403, "message": "private-diagnostic"}})
+
+        def response(text: str) -> dict[str, Any]:
+            return {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}], "usageMetadata": {"totalTokenCount": 12}}
+
+        if request.url.path.endswith(":streamGenerateContent"):
+            data = "".join("data: " + json.dumps(response(text)) + "\n\n" for text in ("one", "two"))
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=httpx.ByteStream(data.encode()))
+        return httpx.Response(200, json=response("ok"))
+
+    async def async_send(transport: Any, request: httpx.Request) -> httpx.Response:
+        return send(transport, request)
+
+    monkeypatch.setattr(service_account.Credentials, "from_service_account_info", account)
+    monkeypatch.setattr(_api_client, "load_auth", lambda project: (Credentials("controlled-default"), project))
+    monkeypatch.setattr(_api_client, "has_aiohttp", False)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", async_send)
+    monkeypatch.setattr(LLMBundle, "_record_usage", lambda self, count: True)
+
+    async def record(_bundle: LLMBundle, count: int) -> bool:
+        return count > 0
+
+    monkeypatch.setattr(LLMBundle, "_record_usage_async", record)
+    return requests
+
+
+def bundle_for(capability: str, region: str, encoding: str, model: str = "gemini-2.5-flash") -> LLMBundle:
+    raw = json.dumps({"type": "service_account", "private_key": "private-diagnostic"})
+    if encoding == "base64":
+        raw = base64.b64encode(raw.encode()).decode()
+    elif encoding == "default":
+        raw = base64.b64encode(b"{}").decode()
+    config = {"mdl_type": capability, "llm_factory": "Google Cloud", "llm_name": model, "api_key": envelope(region, raw), "api_base": ""}
+    return LLMBundle.from_prepared(PreparedTenantLLM("owner", config, None), max_retries=0)
+
+
+@pytest.mark.parametrize("capability", ["chat", "image2text"])
+@pytest.mark.parametrize(
+    ("region", "encoding", "host", "version"),
+    [
+        (" Eu ", "json", "aiplatform.eu.rep.googleapis.com", "v1"),
+        ("\tUS\n", "base64", "aiplatform.us.rep.googleapis.com", "v1"),
+        ("eu", "default", "aiplatform.eu.rep.googleapis.com", "v1"),
+        ("us", "json", "aiplatform.us.rep.googleapis.com", "v1"),
+        ("us-central1", "base64", "us-central1-aiplatform.googleapis.com", "v1beta1"),
+        ("global", "json", "aiplatform.googleapis.com", "v1beta1"),
+    ],
+)
+async def test_vertex_bundle_transport(wire: list[dict[str, Any]], capability: str, region: str, encoding: str, host: str, version: str) -> None:
+    bundle = bundle_for(capability, region, encoding)
+    history = [{"role": "user", "content": "ask"}, {"role": "assistant", "content": "reply"}]
+    options = {"max_tokens": 42, "temperature": 0.5, "top_p": 0.7, "thinking_budget": 128}
+    media = {"images": [IMAGE]} if capability == "image2text" else {}
+    try:
+        assert await bundle.async_chat("rules", history.copy(), options, **media) == "ok"
+        assert [text async for text in bundle.async_chat_streamly("rules", history.copy(), options, **media)] == ["one", "onetwo"]
+        assert bundle.chat("rules", history.copy(), options, **media) == "ok"
+        assert list(bundle.chat_streamly("rules", history.copy(), options, **media)) == ["one", "onetwo"]
+        if capability == "image2text":
+            assert bundle.describe(IMAGE) == "ok"
+            assert bundle.describe_with_prompt(IMAGE, "rules") == "ok"
+        else:
+            assert bundle.mdl._chat([{"role": "system", "content": "rules"}, *history], options) == ("ok", 12)
+            assert list(bundle.mdl.chat_streamly("rules", history, options)) == ["one", "two", 2]
+    finally:
+        await bundle.aclose()
+    assert len(wire) == 6
+    for index, request in enumerate(wire):
+        assert request["host"] == host
+        assert request["default"] == (encoding == "default")
+        action = "streamGenerateContent" if index in (1, 3) or (index == 5 and capability == "chat") else "generateContent"
+        assert request["path"] == f"/{version}/projects/vertex-project/locations/{region.strip().lower()}/publishers/google/models/gemini-2.5-flash:{action}"
+        body = request["body"]
+        if capability == "image2text":
+            parts = body["contents"][0]["parts"]
+            assert any("text" in part for part in parts)
+            images = [part["inline_data"] for part in parts if "inline_data" in part]
+            assert len(images) == 1 and base64.urlsafe_b64decode(images[0]["data"]) == IMAGE
+        else:
+            assert body["systemInstruction"]["parts"][0]["text"] == "rules"
+            assert [item["role"] for item in body["contents"]] == ["user", "model"]
+            config = body["generationConfig"]
+            assert (config["maxOutputTokens"], config["temperature"], config["topP"], config["thinkingConfig"]["thinking_budget"]) == (42, 0.5, 0.7, 128)
+
+
+@pytest.mark.parametrize("adapter", [GoogleChat, GoogleCV])
+@pytest.mark.parametrize("bad", ["", "private-diagnostic", "{bad", "{}", "[]", '{"private_key":"private-diagnostic"}'])
+def test_vertex_rejects_malformed_credentials(wire: list[dict[str, Any]], adapter: type[Any], bad: str) -> None:
+    with pytest.raises(ValueError, match=r"^Invalid Google Cloud project, region or service account credentials$"):
+        adapter(envelope("eu", bad), "gemini-2.5-flash")
+    assert not wire
+
+
+@pytest.mark.parametrize("capability", ["chat", "image2text"])
+async def test_vertex_denied_does_not_echo(wire: list[dict[str, Any]], capability: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    bundle = bundle_for(capability, "us", "json", "gemini-deny")
+    try:
+        answer = await bundle.async_chat("", [{"role": "user", "content": "test"}])
+        stream = [part async for part in bundle.async_chat_streamly("", [{"role": "user", "content": "test"}])]
+        for result in (answer, *stream):
+            assert "**ERROR**" in result and "403" in result and "private-diagnostic" not in result
+        assert "private-diagnostic" not in caplog.text
+        assert len(wire) == 2
+    finally:
+        await bundle.aclose()
+
+
+@pytest.mark.parametrize("adapter", [GoogleChat, GoogleCV])
+async def test_vertex_claude_stays_on_anthropic(wire: list[dict[str, Any]], adapter: type[Any]) -> None:
+    from anthropic import AnthropicVertex, AsyncAnthropicVertex
+
+    assert adapter._vertex_http_options("") is None
+    model = adapter(envelope("eu", "e30="), "claude-model")
+    try:
+        assert isinstance(model.client, AnthropicVertex)
+        assert isinstance(model.async_client, AsyncAnthropicVertex)
+        assert model.client.base_url.host == model.async_client.base_url.host == "eu-aiplatform.googleapis.com"
+        assert not wire
+    finally:
+        model.client.close()
+        await model.async_client.close()
+
+
+@pytest.mark.parametrize("adapter", [GoogleChat, GoogleCV])
+async def test_vertex_claude_sends_anthropic_messages(wire: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, adapter: type[Any]) -> None:
+    paths: list[str] = []
+
+    async def send(_transport: Any, request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "us-aiplatform.googleapis.com"
+        assert request.headers.get("authorization") == "Bearer controlled-account"
+        body = json.loads(request.content)
+        assert "contents" not in body and body["messages"][0]["role"] == "user" and body["system"] == "rules"
+        if adapter is GoogleCV:
+            assert body["messages"][0]["content"][1]["type"] == "image"
+        paths.append(request.url.path)
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 1}, "stop_reason": "end_turn"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(Credentials, "refresh", lambda self, request: None)
+    model = adapter(envelope("us", '{"type":"service_account"}'), "claude-model", max_retries=0)
+    try:
+        media = {"images": [IMAGE]} if adapter is GoogleCV else {}
+        assert await model.async_chat("rules", [{"role": "user", "content": "ask"}], {"max_tokens": 16}, **media) == ("ok", 3)
+        assert paths == ["/v1/projects/vertex-project/locations/us/publishers/anthropic/models/claude-model:rawPredict"]
+    finally:
+        model.client.close()
+        await model.async_client.close()
+
+
+def test_google_patch_retains_private_fields(wire: list[dict[str, Any]]) -> None:
+    from api.db.provider_catalog import google_instance_patch, provider_transport
+
+    old = {**json.loads(envelope(" EU ", "e30=")), "extra": {"private": 1}, "is_tools": True}
+    original = json.dumps(old)
+    assert provider_transport("Google Cloud", original, "", "us", stored=True) == (original, "", "eu")
+    assert provider_transport("Google Cloud", "broken", "", "us", stored=True)[2] == ""
+    assert provider_transport("Gemini", original, "", "us", stored=True) == (original, "", "us")
+    edited, region = google_instance_patch(original, region=" US ")
+    assert region == "us"
+    assert json.loads(edited) == {**old, "google_region": "us"}
+    replacement = json.dumps({"type": "service_account"})
+    rotated, region = google_instance_patch(original, api_key=replacement)
+    assert region == "eu"
+    assert json.loads(rotated) == {**old, "google_service_account_key": replacement}
+    assert not wire
+
+
+@pytest.mark.parametrize(("region", "account"), [("a/b", None), (" ", None), ("eu", "private-diagnostic"), ("eu", "{}"), ("eu", "e30=")])
+def test_google_patch_invalid(region: str, account: str | None) -> None:
+    from api.db.provider_catalog import google_instance_patch
+
+    with pytest.raises(ValueError, match=r"^Invalid Google Cloud connection settings$"):
+        google_instance_patch(envelope("eu", "e30="), region=region, api_key=account)

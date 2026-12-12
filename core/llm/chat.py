@@ -45,6 +45,7 @@ from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
+from core.llm.vertex_auth import vertex_credentials, vertex_request_error
 from core.llm.volc_auth import decode_volc_key
 from core.nlp import is_chinese, is_english
 
@@ -179,10 +180,13 @@ def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
 
 
 class Base(ToolHistoryMixin, ABC):
-    def __init__(self, key, model_name, base_url, **kwargs):
-        timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
-        self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout)
+    _use_openai_clients = True
+
+    def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
+        if self._use_openai_clients:
+            timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
+            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout)
+            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout)
         self.model_name = model_name
         # Configure retry parameters
         self.max_retries = kwargs.get("max_retries", int(os.environ.get("LLM_MAX_RETRIES", 5)))
@@ -1050,52 +1054,63 @@ class SparkChat(Base):
 class GoogleChat(Base):
     _FACTORY_NAME = "Google Cloud"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
+    # Never hand a service account envelope to the inherited OpenAI transport.
+    _use_openai_clients = False
+
+    @staticmethod
+    def _vertex_http_options(region: str) -> Any:
+        region_norm = (region or "").strip().lower()
+        multipoint_hosts = {
+            "eu": "https://aiplatform.eu.rep.googleapis.com/",
+            "us": "https://aiplatform.us.rep.googleapis.com/",
+        }
+        base_url = multipoint_hosts.get(region_norm)
+        if base_url:
+            from google.genai.types import HttpOptions
+
+            return HttpOptions(base_url=base_url, api_version="v1")
+        return None
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(key, model_name, base_url=base_url, **kwargs)
-
-        import base64
-
-        from google.oauth2 import service_account
-
-        key = json.loads(key)
-        access_token = json.loads(base64.b64decode(key.get("google_service_account_key", "")))
-        project_id = key.get("google_project_id", "")
-        region = key.get("google_region", "")
-
-        scopes = ["https://www.googleapis.com/auth/cloud-platform"]
-        self.model_name = model_name
-
+        project_id, region, credits = vertex_credentials(key)
         if "claude" in self.model_name:
-            from anthropic import AnthropicVertex
+            from anthropic import AnthropicVertex, AsyncAnthropicVertex
             from google.auth.transport.requests import Request
 
-            if access_token:
-                credits = service_account.Credentials.from_service_account_info(access_token, scopes=scopes)
-                request = Request()
-                credits.refresh(request)
-                token = credits.token
-                self.client = AnthropicVertex(region=region, project_id=project_id, access_token=token)
-            else:
-                self.client = AnthropicVertex(region=region, project_id=project_id)
+            options: dict[str, Any] = {"region": region, "project_id": project_id}
+            if credits is not None:
+                try:
+                    credits.refresh(Request())
+                except Exception as error:
+                    raise vertex_request_error(error) from None
+                options["access_token"] = credits.token
+            self.client = AnthropicVertex(**options)
+            self.async_client = AsyncAnthropicVertex(**options)
         else:
             from google import genai
 
-            if access_token:
-                credits = service_account.Credentials.from_service_account_info(access_token, scopes=scopes)
-                self.client = genai.Client(vertexai=True, project=project_id, location=region, credentials=credits)
-            else:
-                self.client = genai.Client(vertexai=True, project=project_id, location=region)
+            client_kwargs: dict[str, Any] = {"vertexai": True, "project": project_id, "location": region}
+            http_options = self._vertex_http_options(region)
+            if http_options is not None:
+                # The SDK also puts location in the URL path.
+                client_kwargs["location"] = region.strip().lower()
+                client_kwargs["http_options"] = http_options
+            if credits is not None:
+                client_kwargs["credentials"] = credits
+            self.client = genai.Client(**client_kwargs)
+            # The bundle and connection probe close the two transports separately.
+            self.async_client = self.client.aio
 
-    def _clean_conf(self, gen_conf):
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         if "claude" in self.model_name:
-            if "max_tokens" in gen_conf:
-                del gen_conf["max_tokens"]
+            gen_conf.setdefault("max_tokens", 8192)
         else:
             if "max_tokens" in gen_conf:
                 gen_conf["max_output_tokens"] = gen_conf["max_tokens"]
                 del gen_conf["max_tokens"]
             for k in list(gen_conf.keys()):
-                if k not in ["temperature", "top_p", "max_output_tokens"]:
+                if k not in ["temperature", "top_p", "max_output_tokens", "thinking_budget"]:
                     del gen_conf[k]
         return gen_conf
 
@@ -1105,13 +1120,16 @@ class GoogleChat(Base):
 
         if "claude" in self.model_name:
             gen_conf = self._clean_conf(gen_conf)
-            response = self.client.messages.create(
-                model=self.model_name,
-                messages=[h for h in history if h["role"] != "system"],
-                system=system,
-                stream=False,
-                **gen_conf,
-            ).json()
+            try:
+                response = self.client.messages.create(
+                    model=self.model_name,
+                    messages=[h for h in history if h["role"] != "system"],
+                    system=system,
+                    stream=False,
+                    **gen_conf,
+                ).to_dict()
+            except Exception as error:
+                raise vertex_request_error(error) from None
             ans = response["content"][0]["text"]
             if response["stop_reason"] == "max_tokens":
                 ans += "...\nFor the content length reason, it stopped, continue?" if is_english([ans]) else "······\n由于长度的原因，回答被截断了，要继续吗？"
@@ -1163,11 +1181,10 @@ class GoogleChat(Base):
             )
             contents.append(content)
 
-        response = self.client.models.generate_content(
-            model=self.model_name,
-            contents=contents,
-            config=config,
-        )
+        try:
+            response = self.client.models.generate_content(model=self.model_name, contents=contents, config=config)
+        except Exception as error:
+            raise vertex_request_error(error) from None
 
         ans = response.text
         # Get token count from response
@@ -1181,8 +1198,7 @@ class GoogleChat(Base):
     def chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> Iterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         if "claude" in self.model_name:
-            if "max_tokens" in gen_conf:
-                del gen_conf["max_tokens"]
+            gen_conf = self._clean_conf(gen_conf)
             ans = ""
             total_tokens = 0
             try:
@@ -1200,7 +1216,7 @@ class GoogleChat(Base):
                         ans = text
                         total_tokens += num_tokens_from_string(text)
             except Exception as e:
-                yield ans + "\n**ERROR**: " + str(e)
+                yield "\n**ERROR**: " + str(vertex_request_error(e))
 
             yield total_tokens
         else:
@@ -1255,14 +1271,67 @@ class GoogleChat(Base):
                     config=config,
                 ):
                     text = chunk.text
+                    if not text:
+                        continue
                     ans = text
                     total_tokens += num_tokens_from_string(text)
                     yield ans
 
             except Exception as e:
-                yield ans + "\n**ERROR**: " + str(e)
+                yield "\n**ERROR**: " + str(vertex_request_error(e))
 
             yield total_tokens
+
+    async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
+        history = [h for h in history if h["role"] != "system"]
+        gen_conf = self._clean_conf(dict(gen_conf or {}))
+        if "claude" in self.model_name:
+            try:
+                message = await self.async_client.messages.create(model=self.model_name, messages=history, system=system, stream=False, **gen_conf)
+            except Exception as error:
+                raise vertex_request_error(error) from None
+            return "".join(block.text for block in message.content if block.type == "text"), message.usage.input_tokens + message.usage.output_tokens
+
+        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
+
+        thinking_budget = gen_conf.pop("thinking_budget", 0)
+        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
+        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        try:
+            response = await self.client.aio.models.generate_content(model=self.model_name, contents=contents, config=config)
+        except Exception as error:
+            raise vertex_request_error(error) from None
+        answer = response.text or ""
+        usage = response.usage_metadata
+        return answer, usage.total_token_count if usage and usage.total_token_count is not None else num_tokens_from_string(answer)
+
+    async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
+        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
+        history = [h for h in history if h["role"] != "system"]
+        gen_conf = self._clean_conf(dict(gen_conf or {}))
+        if "claude" in self.model_name:
+            try:
+                async with self.async_client.messages.stream(model=self.model_name, messages=history, system=system, **gen_conf) as stream:
+                    async for text in stream.text_stream:
+                        yield text, num_tokens_from_string(text)
+            except Exception as error:
+                raise vertex_request_error(error) from None
+            return
+
+        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
+
+        thinking_budget = gen_conf.pop("thinking_budget", 0)
+        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
+        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        try:
+            chunks = await self.client.aio.models.generate_content_stream(model=self.model_name, contents=contents, config=config)
+            async with aclosing(chunks):
+                async for chunk in chunks:
+                    if text := chunk.text:
+                        yield text, num_tokens_from_string(text)
+        except Exception as error:
+            raise vertex_request_error(error) from None
 
 
 class TokenPonyChat(Base):
