@@ -3,6 +3,7 @@ import logging
 import random
 import re
 from collections import Counter, defaultdict
+from typing import Any
 
 import chardet
 import roman_numbers as r
@@ -1269,10 +1270,12 @@ def naive_merge_with_images(texts, images, chunk_token_num=128, delimiter="\n。
     return cks, result_images
 
 
-def docx_question_level(p, bull=-1):
+def docx_question_level(p: Any, bull: int = -1) -> tuple[int, str]:
     txt = re.sub(r"\u3000", " ", p.text).strip()
-    if hasattr(p.style, "name") and p.style.name and p.style.name.startswith("Heading"):
-        return int(p.style.name.split(" ")[-1]), txt
+    style_name = getattr(p.style, "name", None)
+    if style_name and style_name.startswith("Heading"):
+        level = re.search(r"\d+", style_name)
+        return (int(level.group()) if level else 1), txt
     else:
         if bull < 0:
             return 0, txt
