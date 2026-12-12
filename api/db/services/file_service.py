@@ -150,12 +150,28 @@ class FileService(CommonService):
 
     @classmethod
     def get_all_innermost_file_ids(cls, db: Session, folder_id: str, result_ids: list[str]) -> list[str]:
-        subfolders = db.query(cls.model).filter_by(parent_id=folder_id).all()
-        if subfolders:
-            for subfolder in subfolders:
-                cls.get_all_innermost_file_ids(db, subfolder.id, result_ids)
-        else:
-            result_ids.append(folder_id)
+        """Expand only ordinary file leaves, even for self-parented roots and cyclic trees."""
+        root = db.get(cls.model, folder_id)
+        if not root or root.type != FileType.FOLDER.value:
+            return result_ids
+        pending = [folder_id]
+        seen = set(result_ids)
+        while pending:
+            parent = pending.pop()
+            if parent in seen:
+                continue
+            seen.add(parent)
+            children = select(cls.model).where(cls.model.parent_id == parent, cls.model.id != parent).order_by(cls.model.id)
+            for child in db.scalars(children):
+                if child.id in seen or child.source_type in (*SKILL_SOURCES, "python_skill_space_core"):
+                    continue
+                if child.type == FileType.FOLDER.value:
+                    if child.tenant_id != root.tenant_id:
+                        raise PermissionError("Folder ownership mismatch.")
+                    pending.append(child.id)
+                else:
+                    seen.add(child.id)
+                    result_ids.append(child.id)
         return result_ids
 
     @classmethod

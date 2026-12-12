@@ -17,6 +17,7 @@ from api.db.services.document_service import DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.skills.file_guard import is_python_core, is_skill_managed
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_json_result, server_error_response
 from common.constants import RetCode
 
@@ -36,12 +37,13 @@ async def link_to_datasets(
     try:
 
         def _collect(session: Session) -> tuple[list[str] | None, JSONResponse | None]:
-            files = FileService.get_by_ids(session, file_ids)
+            selected = list(dict.fromkeys(file_ids))
+            files = FileService.get_by_ids(session, selected)
             files_by_id = {file.id: file for file in files}
-            for file_id in file_ids:
+            for file_id in selected:
                 if file_id not in files_by_id:
                     return None, get_json_result(retmsg="File not found!", retcode=RetCode.NOT_FOUND)
-                if not check_file_team_permission(session, files_by_id[file_id], tenant_id):
+                if not check_file_team_permission(session, files_by_id[file_id], tenant_id) or is_skill_managed(session, file_id) or is_python_core(session, file_id):
                     return None, get_error_data_result(retmsg="No authorization.")
 
             knowledgebases = {}
@@ -52,10 +54,13 @@ async def link_to_datasets(
                 knowledgebases[kb_id] = knowledgebase
 
             expanded_file_ids: list[str] = []
-            for file_id in file_ids:
+            for file_id in selected:
                 file = files_by_id[file_id]
                 if file.type == FileType.FOLDER.value:
-                    expanded_file_ids.extend(FileService.get_all_innermost_file_ids(session, file_id, []))
+                    try:
+                        expanded_file_ids.extend(FileService.get_all_innermost_file_ids(session, file_id, []))
+                    except PermissionError:
+                        return None, get_error_data_result(retmsg="No authorization.")
                 else:
                     expanded_file_ids.append(file_id)
 
@@ -85,7 +90,8 @@ async def link_to_datasets(
         if error is not None:
             return error
 
-        background_tasks.add_task(convert_files_with_new_session, expanded_file_ids, kb_ids, tenant_id, mode)
+        if expanded_file_ids:
+            background_tasks.add_task(convert_files_with_new_session, expanded_file_ids, kb_ids, tenant_id, mode)
         return get_json_result(data=True)
     except Exception as exc:
         return server_error_response(exc)
