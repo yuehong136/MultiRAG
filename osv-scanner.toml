@@ -58,3 +58,22 @@ reason = "cryptography 修复线 49.0.0，同上被 <49.0.0 挡死（别名 CVE-
 id = "GHSA-g6cj-pr64-35w5"
 reason = "cryptography 修复线 50.0.0（Renovate PR #9 追的就是这条，因结构性不可达已关闭）；别名 CVE-2026-69247，severity high。受影响面是 pkcs7_decrypt_der/pem/smime 解密不可信 EnvelopedData 时暴露 Bleichenbacher 预言机，利用前提是 S/MIME 网关那类自动解密并高频回显结果的服务。我方不解密 PKCS#7 EnvelopedData——代码里的 PKCS7 只是 AES-CBC 的分组填充（common/crypto_utils.py），是同名不同物。复查：上游放开 cryptography 上界。"
 
+# orjson 三条（2026-12-12 分诊，公告 12-08/12-10 收录）：受影响范围到 PyPI 最新的 3.13.0，
+# 没有任何修复版本；也无法降级躲开——pymilvus 要求 >=3.10.15，mistralai==0.4.2 要求 <3.11，
+# 可选区间只剩 3.10.15–3.10.x，全部受影响。仓库代码不直接 import orjson，调用全在
+# pymilvus（Milvus 客户端）、mistralai（Mistral 响应解析）和 ranx（评测文件读写）里。
+# 复查：orjson 发布修复版时立即升级并删除这三条；mistralai 的 <3.11 上界仍挡着时随批次 3
+# 一并处理，届时重新评估而非续期。
+
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"
+reason = "orjson.dumps 以默认紧凑格式序列化嵌套数组时可越界写 ']' 破坏堆（别名 PYSEC-2026-4406 / CVE-2026-120506），3.10.6–3.13.0 全平台受影响，无修复版。有实际暴露面：默认文档引擎 Milvus 的集合开了动态字段，分块里不在表结构中的字段由 pymilvus 打包进动态字段并用 orjson.dumps 序列化，嵌套数组可来自文档解析结果；task_executor 写 JSON 列时已先用标准库 json 转成字符串，不经此路径。复查：orjson 发布修复版时立即升级。"
+
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"
+reason = "orjson.loads 按 64 位哈希缓存对象键、碰撞时不比较字符串，可让值落到错误字段（别名 PYSEC-2026-4403 / CVE-2026-111182），2.0.10–3.13.0 全部受影响，无修复版。我方经 pymilvus 解析 Milvus 返回的参数与 JSON 字段、经 mistralai 解析 Mistral 流式响应，授权不读这些 JSON：知识库隔离靠 Milvus 服务端对 kb_id 标量列的过滤，访问权限在 API 层查数据库。复查：orjson 发布修复版时立即升级。"
+
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"
+reason = "orjson.loads 收到已释放的 memoryview 时读已释放内存（别名 PYSEC-2026-4405 / CVE-2026-111189），3.5.0–3.13.0 全部受影响，无修复版。触发前提是调用方传入 memoryview；pymilvus、mistralai、ranx 传入的都是 str/bytes，仓库代码不直接调用。复查：orjson 发布修复版时立即升级。"
+
