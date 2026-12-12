@@ -17,12 +17,15 @@
 package handler
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
-	"multirag/internal/common"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"multirag/internal/common"
 	"multirag/internal/service"
 )
 
@@ -155,61 +158,85 @@ func (h *ChatHandler) SetDialog(c *gin.Context) {
 	})
 }
 
-// RemoveDialogsRequest remove dialogs request
-type RemoveDialogsRequest struct {
-	DialogIDs []string `json:"dialog_ids" binding:"required"`
-}
-
-// RemoveChats remove/delete dialogs (soft delete by setting status to invalid)
-// @Summary Remove Dialogs
-// @Description Remove dialogs by setting their status to invalid. Only the owner of the dialog can perform this operation.
-// @Tags chat
-// @Accept json
-// @Produce json
-// @Param request body RemoveDialogsRequest true "dialog IDs to remove"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/dialog/rm [post]
-func (h *ChatHandler) RemoveChats(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+// DeleteChat soft deletes a chat by ID.
+func (h *ChatHandler) DeleteChat(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
 		return
 	}
-	userID := user.ID
-
-	// Parse request body
-	var req RemoveDialogsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
+	chatID := strings.TrimSpace(c.Param("chat_id"))
+	if chatID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "chat_id is required"})
 		return
 	}
-
-	// Call service to remove dialogs
-	if err := h.chatService.RemoveChats(userID, req.DialogIDs); err != nil {
-		// Check if it's an authorization error
-		if err.Error() == "only owner of chat authorized for this operation" {
-			c.JSON(http.StatusForbidden, gin.H{
-				"code":    403,
-				"data":    false,
-				"message": err.Error(),
-			})
+	if err := h.chatService.DeleteChat(user.ID, chatID); err != nil {
+		if err.Error() == "no authorization" {
+			jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
+		jsonError(c, common.CodeDataError, "Failed to delete chat")
 		return
 	}
+	jsonResponse(c, common.CodeSuccess, true, "success")
+}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    true,
-		"message": "success",
-	})
+// BulkDeleteChats requires an explicit, unambiguous selection for delete_all.
+func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	if c.Request.Body == nil || c.Request.ContentLength == 0 {
+		jsonResponse(c, common.CodeSuccess, gin.H{}, "success")
+		return
+	}
+	// Decode exact field names. "ids":null still counts as an explicit selector.
+	var req service.BulkDeleteChatsRequest
+	var fields map[string]json.RawMessage
+	err := bindObjectJSONNullable(c, &fields, map[string]bool{"ids": true, "chat_id": true})
+	for key, raw := range fields {
+		if err != nil {
+			break
+		}
+		switch key {
+		case "ids":
+			err = json.Unmarshal(raw, &req.IDs)
+		case "chat_id":
+			err = json.Unmarshal(raw, &req.ChatID)
+		case "delete_all":
+			err = json.Unmarshal(raw, &req.DeleteAll)
+		default:
+			err = fmt.Errorf("unknown field")
+		}
+	}
+	if err != nil || (fields["ids"] != nil && fields["chat_id"] != nil) || (req.DeleteAll && len(fields) != 1) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "Invalid request body"})
+		return
+	}
+	if id := strings.TrimSpace(req.ChatID); id != "" {
+		if err := h.chatService.DeleteChat(user.ID, id); err != nil {
+			if err.Error() == "no authorization" {
+				jsonResponse(c, common.CodeAuthenticationError, false, "No authorization.")
+				return
+			}
+			jsonError(c, common.CodeDataError, "Failed to delete chat")
+			return
+		}
+		jsonResponse(c, common.CodeSuccess, true, "success")
+		return
+	}
+	result, err := h.chatService.BulkDeleteChats(user.ID, &req)
+	if err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	message := "success"
+	if messages, ok := result["errors"].([]string); ok {
+		message = fmt.Sprintf("Partially deleted %d chats with %d errors", result["success_count"], len(messages))
+	}
+	jsonResponse(c, common.CodeSuccess, result, message)
 }
 
 // GetChat get chat detail
