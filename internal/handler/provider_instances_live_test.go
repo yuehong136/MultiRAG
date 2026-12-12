@@ -128,8 +128,8 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
-	router.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", h.AddCustomModel)
-	router.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", h.EnableOrDisableModel)
+	router.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", h.AddModel)
+	router.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", h.AlterModel)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", h.ListInstanceModels)
 	router.POST("/api/v1/chat/completions", h.ChatToModel)
 	router.DELETE("/api/v1/providers/:provider_name/instances/:instance_name/models", h.DropInstanceModels)
@@ -417,8 +417,14 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if _, err := svc.GetChatModel("owner-tenant", ""); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Fatal("empty default not explicit", err)
 	}
-	if code, err := svc.AlterProviderInstance("vllm", "default", "renamed", "", "owner"); err == nil || code == common.CodeSuccess {
-		t.Fatal("unsupported rename succeeded")
+	if code, err := svc.AlterProviderInstance("owner", "vllm", "default", "renamed", nil); err != nil || code != common.CodeSuccess {
+		t.Fatal("rename failed", err)
+	}
+	if _, err := svc.GetChatModel("owner-tenant", "default-model@renamed@vllm"); err != nil {
+		t.Fatal("renamed model not found", err)
+	}
+	if code, err := svc.AlterProviderInstance("owner", "vllm", "renamed", "default", nil); err != nil || code != common.CodeSuccess {
+		t.Fatal("rename back failed", err)
 	}
 
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "Qwen/custom").Update("extra", "invalid").Error; err != nil {

@@ -27,7 +27,7 @@ func TestProviderDiscoveryAndConnectionTokenAuth(t *testing.T) {
 		} else {
 			c.HTTPClient.APIKey = "fixture"
 		}
-		for _, syntax := range []string{`LIST SUPPORTED MODELS FROM "LocalAI" "one";`, `CHECK INSTANCE "one" FROM "LocalAI";`} {
+		for _, syntax := range []string{`LIST PROVIDER "LocalAI" INSTANCE "one" MODELS SYNC;`, `CHECK INSTANCE "one" FROM "LocalAI";`} {
 			cmd, err := NewParser(syntax).Parse(false)
 			if err != nil {
 				t.Fatal(err)

@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -435,50 +436,48 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 }
 
 type AlterProviderInstanceRequest struct {
-	LLMName string `json:"llm_name" binding:"required"`
+	InstanceName string  `json:"instance_name"`
+	APIKey       *string `json:"api_key"`
 }
 
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
 		return
 	}
-
-	instanceName := c.Param("instance_name")
-	if instanceName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Instance name is required",
-		})
+	fields, err := objectRequest(c)
+	if err != nil || len(fields) == 0 {
+		jsonError(c, common.CodeBadRequest, "Invalid instance changes")
 		return
 	}
-
 	var req AlterProviderInstanceRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-		})
+	for field, raw := range fields {
+		var value *string
+		if json.Unmarshal(raw, &value) != nil || value == nil {
+			jsonError(c, common.CodeBadRequest, "Invalid instance field")
+			return
+		}
+		switch field {
+		case "instance_name":
+			if *value == "" {
+				jsonError(c, common.CodeBadRequest, "Empty instance name")
+				return
+			}
+			req.InstanceName = *value
+		case "api_key":
+			req.APIKey = value
+		default:
+			jsonError(c, common.CodeBadRequest, "Unexpected instance field")
+			return
+		}
+	}
+	code, err = h.modelProviderService.AlterProviderInstance(user.ID, c.Param("provider_name"), c.Param("instance_name"), req.InstanceName, req.APIKey)
+	if err != nil {
+		jsonError(c, code, "Unable to update provider instance")
 		return
 	}
-
-	userID := c.GetString("user_id")
-	if userID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeUnauthorized,
-			"message": "Unauthorized",
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeNotFound,
-		"message": "success",
-	})
+	jsonResponse(c, common.CodeSuccess, nil, "success")
 }
 
 type DropProviderInstanceRequest struct {
@@ -549,19 +548,30 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	})
 }
 
-type EnableOrDisableModelRequest struct {
-	ModelID string `json:"model_id"`
-	Status  string `json:"status"`
+type AlterModelRequest struct {
+	ModelType any            `json:"model_type"`
+	MaxTokens *int           `json:"max_tokens"`
+	Extra     map[string]any `json:"extra"`
+	ModelID   string         `json:"model_id"`
+	Status    string         `json:"status"`
 }
 
-func (h *ProviderHandler) EnableOrDisableModel(c *gin.Context) {
+func (h *ProviderHandler) AlterModel(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
 		return
 	}
-	var req EnableOrDisableModelRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	var req AlterModelRequest
+	fields, err := objectRequest(c)
+	for key, value := range fields {
+		if string(value) == "null" || (key != "model_id" && key != "model_type" && key != "max_tokens" && key != "extra" && key != "status") {
+			c.JSON(400, gin.H{"code": common.CodeBadRequest, "message": "Invalid model field"})
+			return
+		}
+	}
+	data, _ := json.Marshal(fields)
+	if err != nil || json.Unmarshal(data, &req) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Invalid model status request"})
 		return
 	}
@@ -571,11 +581,24 @@ func (h *ProviderHandler) EnableOrDisableModel(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "model_name or model_id is required"})
 		return
 	}
-	if status != "active" && status != "inactive" {
+	if _, present := fields["status"]; present && status != "active" && status != "inactive" {
 		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Status must be active or inactive"})
 		return
 	}
-	code, err := h.modelProviderService.UpdateModelStatus(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, status)
+	changes := map[string]any{}
+	if status != "" {
+		changes["status"] = status
+	}
+	if req.ModelType != nil {
+		changes["model_type"] = req.ModelType
+	}
+	if req.MaxTokens != nil {
+		changes["max_tokens"] = *req.MaxTokens
+	}
+	if req.Extra != nil {
+		changes["extra"] = req.Extra
+	}
+	code, err = h.modelProviderService.AlterModel(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
 	if err != nil {
 		message = err.Error()
 		if code == common.CodeServerError {

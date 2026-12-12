@@ -385,7 +385,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 					runCLI(t, "after775-d-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'q';`, prefix, composite(p.chat)), true, "answer-"+p.name+"-"+instance)
 					runCLI(t, "after775-d-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'bad';`, prefix, composite(p.chat)), false, "")
 				}
-				runCLI(t, "after775-d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+				runCLI(t, "after775-d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				runCLI(t, "after775-d-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				if p.rerank != "" {
 					b := map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.rerank, "query": "q", "documents": []string{"a", "b"}}

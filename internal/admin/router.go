@@ -200,12 +200,21 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Log level
 			protected.GET("/log_level", r.handler.GetLogLevel)
 			protected.PUT("/log_level", r.handler.SetLogLevel)
-			protected.GET("/all-models", r.handler.ListModelsOrShowModel)
+			protected.GET("/all-models", r.handler.ListAllModels)
+			protected.GET("/all-models/*model_name", r.handler.ShowModel)
 
 			// provider pool route group
 			provider := protected.Group("/providers")
 			{
 				provider.GET("", r.handler.ListModelProviders)
+				provider.GET("/:provider_name/instances", r.handler.ListModelInstances)
+				provider.GET("/:provider_name/instances/:instance_name", r.handler.ShowProviderInstance)
+				provider.GET("/:provider_name/instances/:instance_name/balance", r.handler.ShowProviderInstanceBalance)
+				provider.GET("/:provider_name/instances/:instance_name/connection", r.handler.CheckInstanceConnection)
+				provider.POST("/:provider_name/connection", r.handler.CheckProviderConnection)
+				provider.PUT("/:provider_name/instances/:instance_name", r.handler.AlterProviderInstance)
+				provider.GET("/:provider_name/instances/:instance_name/models", r.handler.ListInstanceModels)
+				provider.PATCH("/:provider_name/instances/:instance_name/models/*model_name", r.handler.EnableOrDisableModel)
 				provider.POST("", r.handler.AddModelProvider)
 				provider.DELETE("", r.handler.DeleteModelProvider)
 				provider.POST("/:provider_name/instances", r.handler.AddModelInstance)
@@ -214,7 +223,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				provider.DELETE("/:provider_name/instances/:instance_name/models", r.handler.DeleteModels)
 				provider.GET("/:provider_name", r.handler.ShowProvider)
 				provider.GET("/:provider_name/models", r.handler.ListModels)
-				provider.GET("/:provider_name/models/:model_name", r.handler.ShowModel)
+				provider.GET("/:provider_name/models/:model_name", r.handler.ShowProviderModel)
 			}
 		}
 	}

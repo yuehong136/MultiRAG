@@ -90,15 +90,29 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_show_provider":
 		return c.client.CommonShowProviderCommand(cmd)
 	case "admin_list_all_models":
-		return c.client.ListAllModels(cmd)
+		return c.client.CommonListAllModels(cmd)
 	case "admin_show_model":
-		return c.client.CommonShowModel(cmd)
+		return c.client.CommonShowModelCommand(cmd)
 	case "admin_list_provider_models":
 		return c.client.CommonListModelsCommand(cmd)
-	case "list_supported_models":
-		return c.client.ListSupportedModels(cmd)
-	case "list_instance_models":
-		return c.client.ListInstanceModels(cmd)
+	case "admin_list_provider_instance_models":
+		return c.client.CommonListInstanceModels(cmd)
+	case "admin_list_provider_instances":
+		return c.client.CommonListProviderInstances(cmd)
+	case "admin_show_provider_instance":
+		return c.client.CommonShowProviderInstanceCommand(cmd)
+	case "admin_show_provider_instance_balance":
+		return c.client.CommonShowProviderInstanceBalanceCommand(cmd)
+	case "admin_check_provider_instance":
+		return c.client.CommonCheckProviderConnection(cmd)
+	case "admin_check_provider_with_key":
+		return c.client.CommonCheckProviderWithKey(cmd)
+	case "admin_alter_provider_instance":
+		return c.client.CommonAlterProviderInstanceCommand(cmd)
+	case "admin_enable_model":
+		return c.client.CommonEnableOrDisableModel(cmd, "active")
+	case "admin_disable_model":
+		return c.client.CommonEnableOrDisableModel(cmd, "inactive")
 	case "admin_show_provider_model":
 		return c.client.CommonShowProviderModelCommand(cmd)
 	case "admin_show_user":

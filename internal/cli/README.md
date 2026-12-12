@@ -100,6 +100,26 @@ such as `search -t 0.5` and `ls -n 5` remain subcommand options. `RETRIEVE` uses
 same strict dataset-search grammar as the existing `SEARCH ... ON DATASETS` form;
 the filesystem `search` command keeps its current behavior and structured output.
 
+### Provider instances and defaults
+
+In user mode, add a provider before creating its instances. Renaming keeps model
+IDs, credentials and tenant defaults. Use an explicit empty key to clear a local
+credential. The stored connection check uses GET. A credential probe uses POST.
+
+```sql
+ADD PROVIDER 'vllm';
+ADD PROVIDER 'vllm' INSTANCE 'primary' KEY '' URL 'http://localhost:8000/v1';
+ALTER PROVIDER 'vllm' INSTANCE 'primary' NAME 'backup';
+CHECK INSTANCE 'backup' FROM 'vllm';
+LIST PROVIDER 'vllm' INSTANCE 'backup' MODELS SYNC;
+```
+
+Both modes can read the provider and model catalogs. In admin mode, role defaults
+(`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
+`RESET ROLE 'staff' DEFAULT CHAT;`), provider changes and instance operations
+require the enterprise edition. The open-source server returns HTTP 501 for them.
+User mode only changes models in the caller's owned tenant.
+
 ### Provider credential checks
 
 User mode can check a provider without saving an instance:
@@ -391,15 +411,14 @@ Custom models can be added or removed in one atomic request:
 
 ```sql
 ADD MODEL 'chat-model embed-model' TO PROVIDER 'vllm' INSTANCE 'local' WITH CHAT VISION THINK TOKENS 0, EMBEDDING;
-REMOVE MODEL 'chat-model embed-model' FROM PROVIDER 'vllm' INSTANCE 'local';
+DELETE PROVIDER 'vllm' INSTANCE 'local' MODELS 'chat-model embed-model';
 EMBED TEXT 'hello' WITH 'embed-model@local@vllm';
 EMBED TEXT 'hello' WITH 'embed-model@local@vllm' DIMENSION 0;
 ```
 
 Each whitespace-separated model name has one comma-separated option group.
 `TOKENS` is optional and defaults to explicit `0`; repeated options and duplicate
-names are rejected. Single-model syntax follows the same batch path. `DROP MODEL`
-also deletes a batch. Model or instance identifiers used by other commands retain
+names are rejected. Single-model syntax follows the same batch path. Model or instance identifiers used by other commands retain
 their existing numeric and composite selector contracts. Embedding `DIMENSION`
 may be omitted; explicit `0` is sent to request the provider default dimension.
 
@@ -494,7 +513,7 @@ model discovery for that instance. The instance name is never used as an AWS
 region. For example:
 
 ```sql
-CREATE PROVIDER 'Bedrock' INSTANCE 'office' KEY '{"auth_mode":"access_key_secret","bedrock_ak":"YOUR_ACCESS_KEY","bedrock_sk":"YOUR_SECRET_KEY","bedrock_region":"us-east-1"}';
+ADD PROVIDER 'Bedrock' INSTANCE 'office' KEY '{"auth_mode":"access_key_secret","bedrock_ak":"YOUR_ACCESS_KEY","bedrock_sk":"YOUR_SECRET_KEY","bedrock_region":"us-east-1"}';
 CHAT WITH 'anthropic.claude-3-5-sonnet-20241022-v2:0@office@Bedrock' MESSAGE 'hello';
 ```
 
@@ -505,8 +524,8 @@ selection remain bound to each SQL instance, including the existing two-part
 legacy model reference path.
 
 FuturMix instance creation saves its configuration without an inference probe.
-`LIST MODELS FROM 'FuturMix' 'office';` reads the static catalog with normal API
-authentication. Dynamic `LIST SUPPORTED MODELS` and `CHECK INSTANCE` remain
+`LIST PROVIDER 'FuturMix' INSTANCE 'office' MODELS;` reads the static catalog with normal API
+authentication. Dynamic `MODELS SYNC` and `CHECK INSTANCE` remain
 unsupported and do not call an undocumented endpoint or spend inference quota.
 
 ### Static model metadata
@@ -515,16 +534,16 @@ unsupported and do not call an undocumented endpoint or spend inference quota.
 looks up a canonical name or alias. These commands work in user and admin modes
 and use their corresponding authenticated endpoints. The catalog describes
 capabilities; entries do not identify configured tenant instances or authorize
-inference. `LIST MODELS FROM 'provider';`, the instance form, and
-`LIST SUPPORTED MODELS FROM 'provider' 'instance';` keep their provider scopes.
+inference. `LIST PROVIDER 'provider' MODELS;`, the instance form, and
+`LIST PROVIDER 'provider' INSTANCE 'instance' MODELS SYNC;` keep their provider scopes.
 The usual `-o json` and `\format json` output settings apply.
 
 HTTP consumers use `GET /api/v1/all-models` with optional zero-based `page` and
 `page_size` query parameters (size zero means all and requires page zero).
 Responses contain `data` and `total`; the last page is clamped and a page past
 the end returns an empty array. Negative, overflowing, repeated, empty or malformed
-parameters fail explicitly. Detail uses `/api/v1/all-models/detail?model_name=...`;
-URL-encode names, including aliases containing slashes. Admin consumers use the
+parameters fail explicitly. Detail uses `/api/v1/all-models/<selector>`.
+Encode the UTF-8 name or alias using standard base64 and escape it as a URL path segment. Admin consumers use the
 same paths beneath `/api/v1/admin`. No GET request body is required.
 
 ### Numeric model bindings and local ingestion

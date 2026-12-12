@@ -472,7 +472,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, _ := url.Parse(api.URL)
-		command := []string{"-h", u.Host, "-t", tokens["owner"], "-o", "json", `LIST SUPPORTED MODELS FROM "Gitee" "one";`}
+		command := []string{"-h", u.Host, "-t", tokens["owner"], "-o", "json", `LIST PROVIDER "Gitee" INSTANCE "one" MODELS SYNC;`}
 		j.Event("reserve-cli-process", map[string]any{"binary": binary, "sha256": fmt.Sprintf("%x", sha256.Sum256(content)), "syntax": command[len(command)-1]})
 		cmd := exec.CommandContext(t.Context(), binary, command...)
 		cmd.Dir = t.TempDir()

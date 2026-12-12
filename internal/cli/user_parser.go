@@ -92,20 +92,22 @@ func (p *Parser) parseListCommand() (*Command, error) {
 			return nil, err
 		}
 		return NewCommand("list_configs"), nil
-	case TokenModel:
-		return p.parseListModelProviders()
 	case TokenModels:
-		return p.parseListModelsOfProvider()
-	case TokenSupported:
-		return p.parseListModelsOfProvider()
+		p.nextToken()
+		return p.finishProviderCommand(NewCommand("api_list_all_models"))
+	case TokenProvider:
+		return p.parseProviderList("api_")
 	case TokenProviders:
 		return p.parseListProviders()
-	case TokenInstances:
-		return p.parseListInstances()
 	case TokenDefault:
 		return p.parseListDefaultModels()
 	case TokenAvailable:
-		return p.parseCommonListProviders()
+		p.nextToken()
+		if p.curToken.Type != TokenProviders {
+			return nil, fmt.Errorf("expected PROVIDERS")
+		}
+		p.nextToken()
+		return p.finishProviderCommand(NewCommand("api_list_available_providers"))
 	case TokenChats:
 		p.nextToken()
 		if err := p.expectSemicolon(); err != nil {
@@ -123,18 +125,6 @@ func (p *Parser) parseListCommand() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseListModelProviders() (*Command, error) {
-	p.nextToken() // consume MODEL
-	if p.curToken.Type != TokenProviders {
-		return nil, fmt.Errorf("expected PROVIDERS")
-	}
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return NewCommand("list_user_model_providers"), nil
-}
-
 func (p *Parser) parseListDefaultModels() (*Command, error) {
 	p.nextToken() // consume DEFAULT
 	if p.curToken.Type != TokenModels {
@@ -144,7 +134,7 @@ func (p *Parser) parseListDefaultModels() (*Command, error) {
 	if err := p.expectSemicolon(); err != nil {
 		return nil, err
 	}
-	return NewCommand("list_user_default_models"), nil
+	return NewCommand("api_list_default_models"), nil
 }
 
 func (p *Parser) parseListFiles() (*Command, error) {
@@ -208,13 +198,9 @@ func (p *Parser) parseShowCommand() (*Command, error) {
 			return nil, fmt.Errorf("expected USER or MODEL after CURRENT")
 		}
 	case TokenProvider:
-		return p.parseShowProvider()
+		return p.parseProviderShow("api_")
 	case TokenModel:
-		return p.parseShowModel()
-	case TokenInstance:
-		return p.parseShowInstance()
-	case TokenBalance:
-		return p.parseShowBalance()
+		return p.parseCatalogModel("api_")
 	default:
 		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
 	}
@@ -510,11 +496,8 @@ func (p *Parser) parseDropChat() (*Command, error) {
 
 // parseListProviders parses: LIST PROVIDERS;
 func (p *Parser) parseListProviders() (*Command, error) {
-	p.nextToken() // consume PROVIDERS
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return NewCommand("list_providers"), nil
+	p.nextToken()
+	return p.finishProviderCommand(NewCommand("api_list_providers"))
 }
 
 func (p *Parser) parseAPIAddProvider() (*Command, error) {
@@ -593,43 +576,10 @@ func (p *Parser) parseUserAlterCommand() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenProvider:
-		return p.parseAlterProvider()
-	case TokenInstance:
-		return p.parseAlterInstance()
+		return p.parseProviderAlter("api_")
 	default:
 		return nil, fmt.Errorf("unknown ALTER target: %s", p.curToken.Value)
 	}
-}
-
-// parseAlterProvider parses: ALTER PROVIDER '<name>' NAME '<new_name>';
-func (p *Parser) parseAlterProvider() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name: %w", err)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenName {
-		return nil, fmt.Errorf("expected NAME")
-	}
-	p.nextToken()
-
-	newName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected new provider name: %w", err)
-	}
-
-	cmd := NewCommand("alter_provider")
-	cmd.Params["provider_name"] = providerName
-	cmd.Params["new_name"] = newName
-
-	p.nextToken()
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
 }
 
 // ==================== User SET / RESET (default models) ====================
@@ -1078,148 +1028,6 @@ func (p *Parser) parseAddProviderInstance(providerName string) (*Command, error)
 	return cmd, nil
 }
 
-// parseListInstances parses LIST INSTANCES FROM PROVIDER <name> command
-
-func (p *Parser) parseListInstances() (*Command, error) {
-	p.nextToken() // consume INSTANCES
-
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name after FROM PROVIDER: %w", err)
-	}
-
-	cmd := NewCommand("list_provider_instances")
-	cmd.Params["provider_name"] = providerName
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-// parseShowInstance parses SHOW INSTANCE <name> FROM PROVIDER <name> command
-
-func (p *Parser) parseShowInstance() (*Command, error) {
-	p.nextToken() // consume INSTANCE
-
-	instanceName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected instance name: %w", err)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name after FROM PROVIDER: %w", err)
-	}
-
-	cmd := NewCommand("show_provider_instance")
-	cmd.Params["instance_name"] = instanceName
-	cmd.Params["provider_name"] = providerName
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-// parseShowBalance parses SHOW BALANCE FROM <provider_name> <instance_name> command
-
-func (p *Parser) parseShowBalance() (*Command, error) {
-	p.nextToken() // consume BALANCE
-
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name after FROM: %w", err)
-	}
-	p.nextToken()
-
-	instanceName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected instance name: %w", err)
-	}
-
-	cmd := NewCommand("show_instance_balance")
-	cmd.Params["instance_name"] = instanceName
-	cmd.Params["provider_name"] = providerName
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-// parseAlterInstance parses ALTER INSTANCE <name> NAME <new_name> FROM PROVIDER <name> command
-
-func (p *Parser) parseAlterInstance() (*Command, error) {
-	p.nextToken() // consume INSTANCE
-
-	instanceName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected instance name: %w", err)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenName {
-		return nil, fmt.Errorf("expected NAME")
-	}
-	p.nextToken()
-
-	newName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected new instance name: %w", err)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-
-	if p.curToken.Type != TokenProvider {
-		return nil, fmt.Errorf("expected PROVIDER after FROM")
-	}
-	p.nextToken()
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name after FROM PROVIDER: %w", err)
-	}
-
-	cmd := NewCommand("alter_provider_instance")
-	cmd.Params["instance_name"] = instanceName
-	cmd.Params["new_name"] = newName
-	cmd.Params["provider_name"] = providerName
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
 func (p *Parser) parseEnableCommand() (*Command, error) {
 	p.nextToken() // consume ENABLE
 
@@ -1250,17 +1058,11 @@ func (p *Parser) parseEnableCommand() (*Command, error) {
 		return nil, err
 	}
 	p.nextToken()
-
-	// Semicolon is optional for UNSET TOKEN
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-
 	cmd := NewCommand("enable_model")
 	cmd.Params["model_name"] = modelName
 	cmd.Params["instance_name"] = modelInstance
 	cmd.Params["provider_name"] = modelProvider
-	return cmd, nil
+	return p.finishProviderCommand(cmd)
 }
 
 func (p *Parser) parseDisableCommand() (*Command, error) {
@@ -1293,17 +1095,11 @@ func (p *Parser) parseDisableCommand() (*Command, error) {
 		return nil, err
 	}
 	p.nextToken()
-
-	// Semicolon is optional for UNSET TOKEN
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-
 	cmd := NewCommand("disable_model")
 	cmd.Params["model_name"] = modelName
 	cmd.Params["instance_name"] = modelInstance
 	cmd.Params["provider_name"] = modelProvider
-	return cmd, nil
+	return p.finishProviderCommand(cmd)
 }
 
 func (p *Parser) parseChatCommand() (*Command, error) {
@@ -1444,7 +1240,7 @@ func (p *Parser) parseUseCommand() (*Command, error) {
 	if p.curToken.Type != TokenEOF {
 		return nil, fmt.Errorf("unexpected argument after model")
 	}
-	cmd := NewCommand("use_model")
+	cmd := NewCommand("api_use_model")
 	cmd.Params["model_identifier"] = modelIdentifier
 	return cmd, nil
 }
@@ -1452,7 +1248,7 @@ func (p *Parser) parseUseCommand() (*Command, error) {
 func (p *Parser) parseCheckCommand() (*Command, error) {
 	p.nextToken() // consume CHECK
 	if p.curToken.Type == TokenProvider {
-		return p.parseCheckProviderWithKey()
+		return p.parseProviderCheck(false)
 	}
 	if p.curToken.Type != TokenInstance {
 		return nil, fmt.Errorf("expected INSTANCE after CHECK")
@@ -1472,65 +1268,11 @@ func (p *Parser) parseCheckCommand() (*Command, error) {
 		return nil, fmt.Errorf("expected provider name after FROM: %w", err)
 	}
 	p.nextToken()
-	if err = p.expectSemicolon(); err != nil {
-		return nil, err
-	}
 
 	cmd := NewCommand("check_provider_connection")
 	cmd.Params["provider_name"] = providerName
 	cmd.Params["instance_name"] = instanceName
-	return cmd, nil
-}
-
-// parseCheckProviderWithKey parses a credential probe without creating an instance.
-func (p *Parser) parseCheckProviderWithKey() (*Command, error) {
-	if strings.ContainsRune(p.lexer.input, 0) {
-		return nil, fmt.Errorf("invalid provider check input")
-	}
-	p.nextToken() // consume PROVIDER
-	cmd := NewCommand("check_provider_with_key")
-	for _, field := range []struct {
-		name string
-		next int
-	}{
-		{"provider_name", TokenRegion},
-		{"region", TokenKey},
-		{"api_key", TokenURL},
-	} {
-		if p.curToken.Type != TokenQuotedString {
-			return nil, fmt.Errorf("expected quoted %s", field.name)
-		}
-		cmd.Params[field.name] = p.curToken.Value
-		p.nextToken()
-		if field.name == "api_key" {
-			break
-		}
-		if p.curToken.Type != field.next {
-			return nil, fmt.Errorf("expected REGION then KEY after provider name")
-		}
-		p.nextToken()
-	}
-	if p.curToken.Type == TokenURL {
-		p.nextToken()
-		if p.curToken.Type != TokenQuotedString {
-			return nil, fmt.Errorf("expected quoted base URL")
-		}
-		cmd.Params["base_url"] = p.curToken.Value
-		p.nextToken()
-	}
-	// Check the current token explicitly: expectSemicolon also accepts a peek
-	// semicolon, which would otherwise swallow an unexpected credential token.
-	if p.curToken.Type != TokenSemicolon {
-		return nil, fmt.Errorf("expected semicolon after provider check")
-	}
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenEOF {
-		return nil, fmt.Errorf("unexpected trailing provider check option")
-	}
-	return cmd, nil
+	return p.finishProviderCommand(cmd)
 }
 
 // parseUpdateCommand shares the dataset/document/chunk identity with GET.

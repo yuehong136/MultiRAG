@@ -24,11 +24,11 @@ func TestProviderBalanceAuthenticatesAndRejectsFalseSuccess(t *testing.T) {
 					client.LoginToken = "test-credential"
 				}
 				c := &MultiRAGClient{HTTPClient: client, ServerType: "user"}
-				cmd, err := NewParser(`SHOW BALANCE FROM 'Novita' 'one';`).Parse(false)
+				cmd, err := NewParser(`SHOW PROVIDER 'Novita' INSTANCE 'one' BALANCE;`).Parse(false)
 				if err != nil {
 					t.Fatal(err)
 				}
-				response, err := c.ShowInstanceBalance(cmd)
+				response, err := c.CommonShowProviderInstanceBalanceCommand(cmd)
 				if test.valid {
 					if err != nil || response == nil {
 						t.Fatal(response, err)

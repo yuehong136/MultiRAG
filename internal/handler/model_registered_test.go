@@ -103,9 +103,9 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 			c.Set("user_id", user)
 		}
 	})
-	app.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.AddCustomModel)
+	app.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.AddModel)
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.ListInstanceModels)
-	app.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", modelHandler.EnableOrDisableModel)
+	app.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", modelHandler.AlterModel)
 	app.DELETE("/api/v1/providers/:provider_name/instances/:instance_name/models", modelHandler.DropInstanceModels)
 	app.POST("/api/v1/rerank", modelHandler.RerankDocument)
 	app.POST("/api/v1/embedding", modelHandler.EmbedText)

@@ -721,20 +721,20 @@ SQL Commands (User Mode):
   LIST DATASETS;                                         - List user datasets
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats
-  LIST MODEL PROVIDERS;                                  - List model providers
+  LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
-  LIST INSTANCES FROM PROVIDER 'name';                   - List provider instances
-  LIST MODELS FROM 'provider' 'instance';                - List models of a provider instance
+  LIST PROVIDER 'name' INSTANCES;                        - List provider instances
+  LIST PROVIDER 'p' INSTANCE 'i' MODELS [SYNC];          - Stored or supported models
   SHOW PROVIDER 'name';                                  - Show provider details
   SHOW CURRENT MODEL;                                    - Show current model settings
-  SHOW INSTANCE 'name' FROM PROVIDER 'provider';         - Show provider instance details
+  SHOW PROVIDER 'p' INSTANCE 'i' [BALANCE];              - Details or balance
   ADD PROVIDER 'name';                                   - Add a provider without API key
   DELETE PROVIDER 'name';                                - Delete a provider
-  ALTER PROVIDER 'name' NAME 'new_name';                 - Rename a provider (server-side pending)
+  LIST PROVIDER 'p' MODELS; SHOW PROVIDER 'p' MODEL 'm';
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key';  - Create a provider instance
-  ALTER INSTANCE 'name' NAME 'new' FROM PROVIDER 'p';    - Rename a provider instance
+  ALTER PROVIDER 'p' INSTANCE 'i' [NAME 'new'] [KEY 'key'];
   DELETE PROVIDER 'provider' INSTANCE 'name';         - Delete a provider instance
   ENABLE MODEL 'model' FROM 'provider' 'instance';       - Enable a model on an instance
   DISABLE MODEL 'model' FROM 'provider' 'instance';      - Disable a model on an instance
@@ -792,6 +792,16 @@ SQL Commands (Admin Mode):
   LIST USER 'email' PROVIDER 'name' INSTANCE 'name' MODELS;
   LIST USER 'email' DEFAULT MODELS;
   SHOW ROLE 'name' [PERMISSION];  ALTER ROLE 'name' SET DESCRIPTION 'description';
+  LIST MODELS;  SHOW MODEL 'name';  LIST AVAILABLE PROVIDERS;  LIST PROVIDERS;
+  SHOW PROVIDER 'p' [MODEL 'm']; LIST PROVIDER 'p' MODELS;
+  Enterprise edition:
+  SHOW ROLE 'r' DEFAULT MODELS; SET ROLE 'r' DEFAULT CHAT '42'; RESET ROLE 'r' DEFAULT CHAT;
+  ADD PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']]; DELETE PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']];
+  LIST PROVIDER 'p' INSTANCES; LIST PROVIDER 'p' INSTANCE 'i' MODELS;
+  SHOW PROVIDER 'p' INSTANCE 'i' [BALANCE]; CHECK PROVIDER 'p' INSTANCE 'i';
+  CHECK PROVIDER 'p' REGION 'region' KEY 'key' [URL 'url'];
+  ALTER PROVIDER 'p' INSTANCE 'i' [NAME 'new'] [KEY 'key'];
+  ENABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm'; DISABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm';
   GRANT 'actions' ON 'resource' TO ROLE 'name';
   REVOKE 'actions' ON 'resource' FROM ROLE 'name';
   START SERVICE <id>;  RESTART SERVICE <id>;  SHUTDOWN SERVICE <id>;

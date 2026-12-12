@@ -514,7 +514,7 @@ func TestAfter2836ModelsHTTPCLIAndSQL(t *testing.T) {
 					if p.name == "Azure-OpenAI" {
 						want = "resource-base-model"
 					}
-					runCLI("after2836-f-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, want)
+					runCLI("after2836-f-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, want)
 					runCLI("after2836-f-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				}
 				name, endpoint, body := p.chat, "/api/v1/chat/completions", map[string]any{"message": "q"}

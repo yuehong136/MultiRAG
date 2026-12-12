@@ -389,10 +389,10 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 						}
 					}
 				}
-				runCLI(t, "d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, "")
+				runCLI(t, "d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, "")
 				runCLI(t, "d-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				if p.name == "Novita" || p.name == "Moonshot" {
-					output := runCLI(t, "d-owner", fmt.Sprintf(`SHOW BALANCE FROM %q %q;`, p.name, instance), true, "")
+					output := runCLI(t, "d-owner", fmt.Sprintf(`SHOW PROVIDER %q INSTANCE %q BALANCE;`, p.name, instance), true, "")
 					want := "1.2345"
 					if p.name == "Moonshot" {
 						want = "CNY"

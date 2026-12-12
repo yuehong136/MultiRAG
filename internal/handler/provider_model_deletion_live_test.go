@@ -245,7 +245,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if err := dao.DB.Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "", "inactive"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AlterModel("Google", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
 	if code, err := svc.DropInstanceModels("Google", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
@@ -277,7 +277,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.UpdateModelStatus("Google", "catalog", "gemini-2.5-flash", "owner", "", "inactive")
+		code, err := svc.AlterModel("Google", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {

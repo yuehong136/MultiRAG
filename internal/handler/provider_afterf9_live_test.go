@@ -447,7 +447,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 						runCLI(t, "afterf9-i-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'q';`, prefix, composite(p.chat)), true, "answer-"+p.name+"-"+instance)
 						runCLI(t, "afterf9-i-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'bad';`, prefix, composite(p.chat)), false, "")
 					}
-					runCLI(t, "afterf9-i-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+					runCLI(t, "afterf9-i-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 					b := identity(p.chat)
 					b["messages"] = []map[string]any{{"role": "user", "content": "q"}}
 					success(http.MethodPost, "/api/v1/chat/completions", b)

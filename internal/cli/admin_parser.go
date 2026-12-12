@@ -65,7 +65,7 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 	case TokenIngestors:
 		return p.parseAdminListIngestors()
 	case TokenProvider:
-		return p.parseAdminListProviderModels()
+		return p.parseAdminListProviderCommands()
 	case TokenProviders:
 		return p.parseAdminListProviders()
 	default:
@@ -266,6 +266,8 @@ func (p *Parser) parseAdminAlterCommands() (*Command, error) {
 	p.nextToken() // consume ALTER
 
 	switch p.curToken.Type {
+	case TokenProvider:
+		return p.parseProviderAlter("admin_")
 	case TokenUser:
 		return p.parseAdminAlterUser()
 	case TokenRole:
@@ -1240,6 +1242,8 @@ func (p *Parser) parseAdminListResources() (*Command, error) {
 func (p *Parser) parseAdminCheck() (*Command, error) {
 	p.nextToken() // consume CHECK
 	switch p.curToken.Type {
+	case TokenProvider:
+		return p.parseAdminCheckProvider()
 	case TokenLicense:
 		return p.parseAdminCheckLicense()
 	default:
@@ -1532,79 +1536,11 @@ func (p *Parser) parseAdminListModels() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminListProviderModels() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken()
-
-	if p.curToken.Type != TokenModels {
-		return nil, fmt.Errorf("expected MODELS")
-	}
-	p.nextToken() // consume MODELS
-	cmd := NewCommand("admin_list_provider_models")
-	cmd.Params["provider_name"] = providerName
-
-	return cmd, nil
+func (p *Parser) parseAdminListProviderCommands() (*Command, error) {
+	return p.parseProviderList("admin_")
 }
-
-func (p *Parser) parseAdminShowProvider() (*Command, error) {
-	p.nextToken() // consume PROVIDER
-
-	providerName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected provider name: %w", err)
-	}
-	p.nextToken()
-
-	if p.curToken.Type == TokenModel {
-		// SHOW PROVIDER 'provider_name' MODEL 'model_name'
-		return p.parseAdminShowProviderModel(providerName)
-	}
-
-	// Semicolon is optional
-
-	cmd := NewCommand("admin_show_provider")
-	cmd.Params["provider_name"] = providerName
-	return cmd, nil
-}
-
-func (p *Parser) parseAdminShowProviderModel(providerName string) (*Command, error) {
-	p.nextToken() // consume MODEL
-
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected model name: %w", err)
-	}
-	p.nextToken() // consume model_name
-
-	cmd := NewCommand("admin_show_provider_model")
-	cmd.Params["model_name"] = modelName
-	cmd.Params["provider_name"] = providerName
-
-	// Semicolon is optional
-
-	return cmd, nil
-}
-
-func (p *Parser) parseAdminShowModel() (*Command, error) {
-	p.nextToken() // consume MODEL
-
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected model name: %w", err)
-	}
-	p.nextToken()
-
-	// Semicolon is optional
-
-	cmd := NewCommand("admin_show_model")
-	cmd.Params["model_name"] = modelName
-	return cmd, nil
-}
+func (p *Parser) parseAdminShowProvider() (*Command, error) { return p.parseProviderShow("admin_") }
+func (p *Parser) parseAdminShowModel() (*Command, error)    { return p.parseCatalogModel("admin_") }
 
 func (p *Parser) parseAdminShowRole() (*Command, error) {
 	p.nextToken() // consume ROLE
@@ -2119,5 +2055,26 @@ func (p *Parser) parseAdminDeleteModel(providerName, instanceName string) (*Comm
 	cmd.Params["instance_name"] = instanceName
 	cmd.Params["model_names"] = []string{modelName}
 
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminCheckProvider() (*Command, error) {
+	return p.parseProviderCheck(true)
+}
+func (p *Parser) parseAdminModelStatus() (*Command, error) {
+	kind := "admin_enable_model"
+	if p.curToken.Type == TokenDisable {
+		kind = "admin_disable_model"
+	}
+	p.nextToken()
+	cmd := NewCommand(kind)
+	for _, part := range []struct {
+		token int
+		field string
+	}{{TokenProvider, "provider_name"}, {TokenInstance, "instance_name"}, {TokenModel, "model_name"}} {
+		if err := p.providerArgument(cmd, part.token, part.field); err != nil {
+			return nil, err
+		}
+	}
 	return cmd, nil
 }

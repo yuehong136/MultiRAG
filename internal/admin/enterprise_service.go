@@ -816,23 +816,6 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 	return result, nil
 }
 
-func (s *Service) ListAllModels() ([]map[string]interface{}, error) {
-	return []map[string]interface{}{
-		{
-			"command": "list_all_models",
-			"error":   "'list all models' is implemented in enterprise edition",
-		},
-	}, nil
-}
-
-func (s *Service) GetModelByModelName(modelName string) (map[string]interface{}, error) {
-	return map[string]interface{}{
-		"command":    "get_model_by_model_name",
-		"model_name": modelName,
-		"error":      "'get model by model name' is implemented in enterprise edition",
-	}, nil
-}
-
 func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -948,5 +931,37 @@ func (s *Service) AddModels(userID, providerName, instanceName string, modelName
 }
 
 func (s *Service) DeleteModels(userID, providerName, instanceName string, models []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListModelInstances(userID, providerName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ShowProviderInstance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ShowProviderInstanceBalance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) CheckInstanceConnection(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) CheckProviderConnection(userID, providerName, region, apiKey, baseURL string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AlterProviderInstance(userID, providerName, instanceName, newInstanceName, newAPIKey string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListInstanceModels(userID, providerName, instanceName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) EnableOrDisableModel(userID, providerName, instanceName, modelName, modelID, status string) (map[string]interface{}, error) {
 	return nil, errEnterpriseModels
 }

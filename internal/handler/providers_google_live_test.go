@@ -202,7 +202,7 @@ func TestGoogleProviderLiveHTTPAndSQL(t *testing.T) {
 	router.POST(base+"/:provider_name/instances", h.CreateProviderInstance)
 	router.GET(base+"/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.GET(base+"/:provider_name/instances/:instance_name/models", h.ListInstanceModels)
-	router.PATCH(base+"/:provider_name/instances/:instance_name/models/*model_name", h.EnableOrDisableModel)
+	router.PATCH(base+"/:provider_name/instances/:instance_name/models/*model_name", h.AlterModel)
 	router.POST("/api/v1/chat/completions", h.ChatToModel)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

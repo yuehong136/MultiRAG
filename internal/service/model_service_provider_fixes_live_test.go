@@ -505,7 +505,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					}
 				}
 				if p.name == "LongCat" || p.name == "xAI" || p.name == "TokenHub" || p.name == "VolcEngine" {
-					runCLI("after0fb-d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, "discovered")
+					runCLI("after0fb-d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, "discovered")
 					discovered, err := svc.ListSupportedModels(t.Context(), p.name, instance, "after0fb-d-owner")
 					if err != nil || len(discovered) != 1 || discovered[0]["name"] != "discovered" {
 						t.Fatal("SQL-bound real discovery", discovered, err)

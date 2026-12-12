@@ -56,11 +56,11 @@ func TestParseChatModelIdentifierAndReasoningOptions(t *testing.T) {
 }
 
 func TestParseListSupportedModels(t *testing.T) {
-	cmd, err := NewParser(`LIST SUPPORTED MODELS FROM "deepseek" "default";`).Parse(false)
+	cmd, err := NewParser(`LIST PROVIDER "deepseek" INSTANCE "default" MODELS SYNC;`).Parse(false)
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	if cmd.Type != "list_supported_models" || cmd.Params["provider_name"] != "deepseek" || cmd.Params["instance_name"] != "default" {
+	if cmd.Type != "api_list_provider_instance_models_sync" || cmd.Params["provider_name"] != "deepseek" || cmd.Params["instance_name"] != "default" {
 		t.Fatalf("command = %#v", cmd)
 	}
 }

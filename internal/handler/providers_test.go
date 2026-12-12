@@ -12,12 +12,12 @@ import (
 	"multirag/internal/entity"
 )
 
-func TestProviderHandlerEnableOrDisableModelRejectsInvalidRequest(t *testing.T) {
+func TestProviderHandlerAlterModelRejectsInvalidRequest(t *testing.T) {
 	app := gin.New()
 	app.Use(func(c *gin.Context) {
 		c.Set("user", &entity.User{ID: "owner"})
 	})
-	app.PATCH("/providers/:provider_name/instances/:instance_name/models/*model_name", NewProviderHandler(nil, nil).EnableOrDisableModel)
+	app.PATCH("/providers/:provider_name/instances/:instance_name/models/*model_name", NewProviderHandler(nil, nil).AlterModel)
 	for _, test := range []struct{ name, suffix, body string }{
 		{"missing selector", "/", `{"status":"active"}`},
 		{"invalid status", "/some/model", `{"status":"disabled"}`},

@@ -1,10 +1,10 @@
 package service_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -28,7 +28,7 @@ func TestPaddleOCRGlobalAndProviderCatalogs(t *testing.T) {
 	}
 	h := handler.NewModelHandler(service.NewModelProviderServiceWithCatalog(catalog, nil))
 	api := gin.New()
-	api.GET("/api/v1/all-models/detail", func(c *gin.Context) {
+	api.GET("/api/v1/all-models/*model_name", func(c *gin.Context) {
 		c.Set("user", &entity.User{ID: "catalog-reader"})
 		h.ShowModel(c)
 	})
@@ -47,7 +47,7 @@ func TestPaddleOCRGlobalAndProviderCatalogs(t *testing.T) {
 	} {
 		t.Run(tc.lookup, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/all-models/detail?model_name="+url.QueryEscape(tc.lookup), nil))
+			api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/all-models/"+base64.StdEncoding.EncodeToString([]byte(tc.lookup)), nil))
 			var body struct {
 				Code common.ErrorCode `json:"code"`
 				Data *models.Model    `json:"data"`

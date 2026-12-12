@@ -372,7 +372,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("HTTP embedding changed persisted state")
 					}
 				}
-				runCLI("a-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, provider.name, instance), true, provider.chat)
+				runCLI("a-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, provider.name, instance), true, provider.chat)
 				if provider.name == "DeepInfra" || provider.name == "XunFei" {
 					runCLI("a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
 				}

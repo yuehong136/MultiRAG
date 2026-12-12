@@ -137,7 +137,7 @@ func TestSiliconFlowDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	client := cli.NewMultiRAGClient("user")
 	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-owner"
-	command, err := cli.NewParser(`LIST SUPPORTED MODELS FROM 'SiliconFlow' 'primary';`).Parse(false)
+	command, err := cli.NewParser(`LIST PROVIDER 'SiliconFlow' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

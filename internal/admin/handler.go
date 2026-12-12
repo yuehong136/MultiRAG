@@ -53,8 +53,10 @@ type Handler struct {
 
 // NewHandler create admin handler
 func NewHandler(svc *Service) *Handler {
-	return &Handler{
-		catalog:     dao.GetModelProviderManager(),
+	return NewHandlerWithCatalog(svc, dao.GetModelProviderManager())
+}
+func NewHandlerWithCatalog(svc *Service, catalog *models.ProviderManager) *Handler {
+	return &Handler{catalog: catalog,
 		service:     svc,
 		userService: service.NewUserService(),
 	}
@@ -1268,4 +1270,31 @@ func (h *Handler) StartService(c *gin.Context) {
 	}
 
 	success(c, result, "")
+}
+
+func (h *Handler) ListAllModels(c *gin.Context) {
+	page, size, err := common.CatalogPagination(c.Request.URL.RawQuery)
+	if err != nil {
+		errorResponse(c, "Invalid catalog pagination", 400)
+		return
+	}
+	rows, total, err := h.service.ListAllModels(h.catalog, page, size)
+	if err != nil {
+		errorResponse(c, "Model catalog unavailable", 500)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": rows, "total": total, "message": "success"})
+}
+func (h *Handler) ShowModel(c *gin.Context) {
+	name, err := common.CatalogModelName(c.Param("model_name"), c.Request.URL.RawQuery)
+	if err != nil {
+		errorResponse(c, "Model name required", 400)
+		return
+	}
+	model, err := h.service.GetModelByModelName(h.catalog, name)
+	if err != nil {
+		errorResponse(c, "Model not found", 404)
+		return
+	}
+	success(c, model, "success")
 }

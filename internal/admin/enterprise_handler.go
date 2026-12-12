@@ -1002,41 +1002,6 @@ type SetSystemLicenseConfigRequest struct {
 	TimeRecordTaskDuration int64 `json:"value2" binding:"required"`
 }
 
-func (h *Handler) ListModelsOrShowModel(c *gin.Context) {
-	var req ListModelsOrShowModelRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Invalid request body",
-		})
-		return
-	}
-
-	if req.ModelName == "" {
-		// List models
-		models, err := h.service.ListAllModels()
-		if err != nil {
-			errorResponse(c, err.Error(), 500)
-			return
-		}
-
-		success(c, models, "")
-	} else {
-		// Get model
-		model, err := h.service.GetModelByModelName(req.ModelName)
-		if err != nil {
-			errorResponse(c, err.Error(), 500)
-			return
-		}
-
-		success(c, model, "")
-	}
-}
-
-type ListModelsOrShowModelRequest struct {
-	ModelName string `json:"model_name"`
-}
-
 func (h *Handler) ListUserProviders(c *gin.Context) {
 	username := c.Param("username")
 	if username == "" {
@@ -1231,7 +1196,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 	})
 }
 
-func (h *Handler) ShowModel(c *gin.Context) {
+func (h *Handler) ShowProviderModel(c *gin.Context) {
 	if h.catalog == nil {
 		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
 		return
@@ -1439,6 +1404,111 @@ func (h *Handler) DeleteModels(c *gin.Context) {
 		return
 	}
 	result, err := h.service.DeleteModels(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"), req.ModelNames)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+type CheckConnectionRequest struct {
+	APIKey  *string `json:"api_key" binding:"required"`
+	Region  string  `json:"region"`
+	BaseURL string  `json:"base_url"`
+}
+type AlterProviderInstanceRequest struct {
+	InstanceName string  `json:"instance_name"`
+	APIKey       *string `json:"api_key"`
+}
+type EnableOrDisableModelRequest struct {
+	ModelID string `json:"model_id"`
+	Status  string `json:"status" binding:"required,oneof=active inactive"`
+}
+
+func (h *Handler) ListModelInstances(c *gin.Context) {
+	result, err := h.service.ListModelInstances(c.GetString("user_id"), c.Param("provider_name"))
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) ShowProviderInstance(c *gin.Context) {
+	result, err := h.service.ShowProviderInstance(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"))
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) ShowProviderInstanceBalance(c *gin.Context) {
+	result, err := h.service.ShowProviderInstanceBalance(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"))
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) CheckInstanceConnection(c *gin.Context) {
+	result, err := h.service.CheckInstanceConnection(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"))
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) CheckProviderConnection(c *gin.Context) {
+	var req CheckConnectionRequest
+	if c.ShouldBindJSON(&req) != nil {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.CheckProviderConnection(c.GetString("user_id"), c.Param("provider_name"), req.Region, *req.APIKey, req.BaseURL)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) AlterProviderInstance(c *gin.Context) {
+	var req AlterProviderInstanceRequest
+	if c.ShouldBindJSON(&req) != nil || (req.InstanceName == "" && req.APIKey == nil) {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	key := ""
+	if req.APIKey != nil {
+		key = *req.APIKey
+	}
+	result, err := h.service.AlterProviderInstance(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"), req.InstanceName, key)
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) ListInstanceModels(c *gin.Context) {
+	result, err := h.service.ListInstanceModels(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"))
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, result, "")
+}
+
+func (h *Handler) EnableOrDisableModel(c *gin.Context) {
+	var req EnableOrDisableModelRequest
+	if c.ShouldBindJSON(&req) != nil || c.Param("model_name") == "/" {
+		errorResponse(c, "invalid model request", 400)
+		return
+	}
+	result, err := h.service.EnableOrDisableModel(c.GetString("user_id"), c.Param("provider_name"), c.Param("instance_name"), strings.TrimPrefix(c.Param("model_name"), "/"), req.ModelID, req.Status)
 	if err != nil {
 		errorResponse(c, err.Error(), http.StatusNotImplemented)
 		return

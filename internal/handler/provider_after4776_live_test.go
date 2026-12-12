@@ -415,8 +415,8 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				if p.name == "FuturMix" {
 					count := calls.Load()
-					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST MODELS FROM 'FuturMix' %q;`, instance), true, p.chat)
-					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM 'FuturMix' %q;`, instance), false, "")
+					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST PROVIDER 'FuturMix' INSTANCE %q MODELS;`, instance), true, p.chat)
+					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST PROVIDER 'FuturMix' INSTANCE %q MODELS SYNC;`, instance), false, "")
 					runCLI(t, "after4776-g-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM 'FuturMix';`, instance), false, "")
 					if _, err := svc.ListSupportedModels(t.Context(), "FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("dynamic discovery must be explicit unsupported", err)
@@ -429,7 +429,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					}
 				}
 				if p.name == "Bedrock" || p.name == "ollama" {
-					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+					runCLI(t, "after4776-g-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				}
 				if p.embed != "" {
 					b := map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.embed, "texts": []string{"a", "b"}, "dimension": 2}

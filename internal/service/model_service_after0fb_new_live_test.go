@@ -429,7 +429,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("false HTTP completion", string(raw))
 					}
 				}
-				runCLI("after0fb-b-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+				runCLI("after0fb-b-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				runCLI("after0fb-b-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				if p.embed != "" {
 					output := runCLI("after0fb-b-owner", fmt.Sprintf(`EMBED TEXT %s WITH %q DIMENSION 2;`, strings.Repeat("'text' ", 33), composite(p.embed)), true, "")

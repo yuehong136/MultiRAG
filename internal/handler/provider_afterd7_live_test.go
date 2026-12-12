@@ -472,7 +472,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 							t.Fatal("cancelled Replicate SSE reported success", string(raw))
 						}
 					}
-					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, provider.name, instance), true, provider.chat)
+					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, provider.name, instance), true, provider.chat)
 					if provider.name != "CometAPI" {
 						runCLI("afterd7-a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
 					}
