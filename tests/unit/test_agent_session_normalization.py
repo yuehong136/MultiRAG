@@ -118,3 +118,22 @@ def test_filtered_history_chunks_keep_original_citation_numbers() -> None:
     result = _normalize_agent_session({"message": [{"role": "user"}, {"role": "assistant", "content": "[ID:1] [ID:3]"}], "reference": [{"chunks": [None, "legacy", False, 0]}]})
     actual = result["messages"][1]["reference"]
     assert [(chunk["citation_id"], chunk["id"]) for chunk in actual] == [("1", "legacy"), ("3", 0)]
+
+
+@pytest.mark.parametrize(
+    ("chunks", "keyed"),
+    [
+        ([{"id": "zero", "citation_id": 0}, {"id": "one", "citation_id": "1"}], True),
+        ([{"id": "zero", "citation_id": "0"}, {"id": "one"}], True),
+        ([{"id": "zero"}, {"id": "one"}], False),
+        ([{"id": "zero", "citation_id": False}, {"id": "one", "citation_id": " "}], False),
+    ],
+)
+def test_explicit_list_citations_survive_even_when_equal_to_position(chunks: list[dict[str, Any]], keyed: bool) -> None:
+    result = _normalize_agent_session({"message": [{"role": "user"}, {"role": "assistant"}], "reference": [{"chunks": chunks}]})
+    actual = result["messages"][1]["reference"]
+    assert [chunk["id"] for chunk in actual] == ["zero", "one"]
+    if keyed:
+        assert [chunk["citation_id"] for chunk in actual] == ["0", "1"]
+    else:
+        assert all("citation_id" not in chunk for chunk in actual)
