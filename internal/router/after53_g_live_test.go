@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -534,4 +535,240 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 		}
 	}
 	j.Event("acceptance-readback", map[string]any{"jwtHTTP": true, "independentSQL": true, "independentObjects": true, "concurrentBetaRequests": 12, "objectReads": spy.reads.Load(), "indexBoundary": "controlled scoped rows; real SQL ownership; real MinIO bytes", "readDenialsZeroMutation": snapshot() == before})
+}
+
+// The history reader has no object-store or worker dependency. Exercise SQL,
+// auth middleware and both response projections with an isolated schema.
+func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
+	dsn := os.Getenv("MULTIRAG_GO_TEST_POSTGRES_DSN")
+	if dsn == "" && os.Getenv("REQUIRE_SERVICES") != "1" {
+		t.Skip("requires owned scratch PostgreSQL")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme != "postgres" || u.Hostname() != "127.0.0.1" || u.Port() == "" || !strings.HasPrefix(u.Path, "/multirag_test_") || os.Getenv("MULTIRAG_RUN_ID") == "" {
+		t.Fatal("registered loopback scratch database required")
+	}
+	j := testsupport.NewCase(t)
+	schema := "history_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	control, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal("control connection")
+	}
+	t.Cleanup(func() { control.Close() })
+	j.Event("reserve-sql-schema", map[string]any{"schema": schema, "database": u.Path, "endpoint": u.Host, "tables": []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_knowledgebases", "t_pipeline_operation_log"}})
+	if _, err = control.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := control.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+		var absent bool
+		if err := control.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&absent); err != nil || !absent {
+			t.Error("scratch schema survived")
+		}
+		j.Event("schema-cleanup-readback", map[string]any{"absent": absent, "schema": schema})
+	})
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	db, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal("scratch connection")
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal("pool")
+	}
+	prev := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = prev; pool.Close() })
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.PipelineOperationLog{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := common.Init("error", common.FileOutput{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(os.Getenv("TMPDIR"), schema+".yaml")
+	j.Event("reserve-config", map[string]any{"path": cfg})
+	file, err := os.OpenFile(cfg, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(cfg); err != nil {
+			t.Error(err)
+		}
+		_, err := os.Lstat(cfg)
+		j.Event("file-cleanup-readback", map[string]any{"path": cfg, "absent": os.IsNotExist(err)})
+		if !os.IsNotExist(err) {
+			t.Error("config survived")
+		}
+	})
+	_, err = file.WriteString("multirag:\n  secret_key: " + uuid.NewString() + "\n")
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		t.Fatal("private signing config")
+	}
+	if server.FromConfigFile(cfg) != nil || server.InitVariables(nil) != nil {
+		t.Fatal("signing config")
+	}
+	oldAdmin := local.GetAdminStatus()
+	local.SetAdminStatus(0, "history test")
+	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
+	roles := []string{"owner", "member", "revoked", "foreign"}
+	kb := strings.ReplaceAll(uuid.NewString(), "-", "")
+	j.Event("reserve-sql-identities", map[string]any{"users": roles, "tenants": []string{"owner", "foreign"}, "dataset": kb, "logs": []string{"legacy", "empty", "dataset", "other-kb", "other-tenant"}})
+	active, session := "1", "owned-session"
+	tokens := map[string]string{}
+	create := func(value any) {
+		t.Helper()
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range roles {
+		create(&entity.User{ID: id, Email: id + "@history.invalid", Nickname: id, Status: &active, AccessToken: &session, IsActive: true, IsAuthenticated: true})
+		tenant, role, status := "owner", "normal", active
+		if id == "foreign" || id == "owner" {
+			tenant, role = id, "owner"
+			create(&entity.Tenant{ID: id, Status: &active})
+		}
+		if id == "revoked" {
+			status = "0"
+		}
+		create(&entity.UserTenant{ID: id, TenantID: tenant, UserID: id, Role: role, InvitedBy: tenant, Status: &status})
+		tokens[id], err = utility.SignUserJWT(id, server.GetSecretKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(&entity.Knowledgebase{ID: kb, Name: kb, TenantID: "owner", CreatedBy: "owner", Permission: "team", EmbdID: "none", ParserConfig: entity.JSONMap{}, Status: &active})
+	const sample = `{
+		"components":{
+			"File":{"obj":{"component_name":"File","params":{"outputs":{"file":{"value":{"id":"PRIVATE"}}}}},"downstream":["Parser:initial"]},
+			"Parser:initial":{
+				"obj":{"component_name":"Parser","params":{
+					"setups":{"text&code":{"suffix":["txt"],"output_format":"json"}},
+					"outputs":{"json":{"type":"array","value":[{"text":"PRIVATE"}]}},"custom_header":"PRIVATE"
+				}},
+				"upstream":["File"],"downstream":[]
+			}
+		},
+		"graph":{"nodes":[{"id":"Parser:initial","data":{"label":"Parser","name":"Parser_0",
+			"form":{"outputs":{"text":{"value":"PRIVATE"}},"setups":[{"fileFormat":"text&code"}]}
+		}}],"edges":[]},
+		"path":["File","Parser:initial"],"variables":{"mode":"default"},"history":["PRIVATE"],"state":{"File":"PRIVATE"}
+	}`
+	var legacy entity.JSONMap
+	if err := json.Unmarshal([]byte(sample), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct {
+		id, tenant, dataset, doc string
+		dsl                      entity.JSONMap
+	}{
+		{"legacy", "owner", kb, "doc", legacy}, {"empty", "owner", kb, "empty", nil}, {"dataset", "owner", kb, "graph_raptor_x", legacy}, {"other-kb", "owner", "unrelated", "doc", legacy}, {"other-tenant", "foreign", kb, "doc", legacy},
+	} {
+		create(&entity.PipelineOperationLog{ID: r.id, TenantID: r.tenant, KbID: r.dataset, DocumentID: r.doc, DSL: r.dsl, ParserID: "pipeline", DocumentName: "owned.txt", DocumentSuffix: "txt", DocumentType: "txt", SourceFrom: "local", OperationStatus: "3", TaskType: "parse"})
+	}
+	snapshot := func() string {
+		t.Helper()
+		var raw string
+		var nulls int
+		if err := control.QueryRow("SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text,count(*) FILTER (WHERE dsl IS NULL) FROM "+schema+".t_pipeline_operation_log t").Scan(&raw, &nulls); err != nil || nulls != 1 || !strings.Contains(raw, "PRIVATE") {
+			t.Fatal("history missing or overwritten")
+		}
+		return raw
+	}
+	before := snapshot()
+	app := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService())}).Setup(app)
+	srv := testsupport.NewHTTP(t, app)
+	get := func(user, suffix string, allowed bool) map[string]any {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/v1/datasets/"+kb+"/ingestions"+suffix, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user != "" {
+			req.Header.Set("Authorization", "Bearer "+tokens[user])
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || bytes.Contains(raw, []byte("PRIVATE")) || bytes.Contains(raw, []byte("outputs")) {
+			t.Fatal("unreadable response or historical payload exposed")
+		}
+		if user == "" {
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatal("missing authentication accepted")
+			}
+			return nil
+		}
+		var body struct {
+			Code *int
+			Data map[string]any
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Code == nil {
+			t.Fatalf("%s %s status=%d", user, suffix, resp.StatusCode)
+		}
+		if allowed && (*body.Code != 0 || body.Data == nil) || !allowed && (*body.Code != int(common.CodeDataError) || body.Data != nil) {
+			t.Fatalf("%s %s code=%d", user, suffix, *body.Code)
+		}
+		return body.Data
+	}
+	for _, role := range []string{"owner", "member"} {
+		summary := get(role, "", true)
+		if summary["total"] != float64(1) {
+			t.Fatal("wrong dataset summary scope")
+		}
+		if _, ok := summary["logs"].([]any)[0].(map[string]any)["dsl"]; ok {
+			t.Fatal("dataset summary exposed a DSL")
+		}
+		list := get(role, "?log_type=file", true)
+		rows := list["logs"].([]any)
+		if list["total"] != float64(2) || len(rows) != 2 {
+			t.Fatal("wrong tenant, dataset or file scope")
+		}
+		seen := map[string]bool{}
+		for _, item := range rows {
+			row := item.(map[string]any)
+			id := row["id"].(string)
+			seen[id] = true
+			dsl, ok := row["dsl"].(map[string]any)
+			if !ok || !reflect.DeepEqual(row, get(role, "/"+id, true)) {
+				t.Fatal("list/detail mismatch")
+			}
+			if id == "empty" && len(dsl) != 0 {
+				t.Fatal("empty DSL is not {}")
+			}
+			if id == "legacy" {
+				if role == "owner" {
+					j.Event("history-definition", map[string]any{"dsl": dsl})
+				}
+				component := dsl["components"].(map[string]any)["Parser:initial"].(map[string]any)
+				params := component["obj"].(map[string]any)["params"].(map[string]any)
+				if params["setups"] == nil || dsl["graph"] == nil || dsl["path"] == nil || dsl["variables"] == nil {
+					t.Fatal("lost pipeline definition")
+				}
+			}
+		}
+		if !seen["empty"] || !seen["legacy"] {
+			t.Fatal("incorrect log ids")
+		}
+		get(role, "/other-kb", false)
+		get(role, "/other-tenant", false)
+		get(role, "/missing", false)
+	}
+	for _, role := range []string{"", "foreign", "revoked"} {
+		get(role, "?log_type=file", false)
+		get(role, "/legacy", false)
+	}
+	if snapshot() != before {
+		t.Fatal("read projection mutated a stored log")
+	}
+	j.Event("history-sql-readback", map[string]any{"schema": schema, "unchanged": true, "legacyPayloadRetained": true, "nullRows": 1, "listDetailEqual": true, "authorized": roles[:2], "denied": roles[2:]})
 }
