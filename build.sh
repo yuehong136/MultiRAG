@@ -26,6 +26,17 @@ print_section() {
     echo -e "\n${YELLOW}>>> $1${NC}"
 }
 
+# Keep this in sync with the target-specific CGO flags in internal/binding/rag_analyzer.go.
+pcre2_archive() {
+    case "${GOOS:-$(uname -s)}/${GOARCH:-$(uname -m)}" in
+        [Ll]inux/amd64|[Ll]inux/x86_64) echo /usr/lib/x86_64-linux-gnu/libpcre2-8.a ;;
+        [Ll]inux/arm64|[Ll]inux/aarch64) echo /usr/lib/aarch64-linux-gnu/libpcre2-8.a ;;
+        [Dd]arwin/amd64|[Dd]arwin/x86_64) echo /usr/local/lib/libpcre2-8.a ;;
+        [Dd]arwin/arm64) echo /opt/homebrew/lib/libpcre2-8.a ;;
+        *) return 1 ;;
+    esac
+}
+
 # Check dependencies
 check_cpp_deps() {
     print_section "Checking c++ dependencies"
@@ -34,9 +45,7 @@ check_cpp_deps() {
     command -v g++ >/dev/null 2>&1 || { echo -e "${RED}Error: g++ is required but not installed.${NC}"; exit 1; }
 
     # Check for pcre2 library
-    if [ -f "/usr/lib/x86_64-linux-gnu/libpcre2-8.a" ] \
-       || [ -f "/usr/local/lib/libpcre2-8.a" ] \
-       || [ -f "/opt/homebrew/lib/libpcre2-8.a" ]; then
+    if [ -s "$(pcre2_archive)" ]; then
         echo "✓ pcre2 library found"
     else
         echo -e "${YELLOW}Warning: libpcre2-8.a not found. You may need to install libpcre2-dev:${NC}"
@@ -134,10 +143,7 @@ build_go() {
         exit 1
     fi
 
-    # Match the static PCRE2 paths used by internal/binding/rag_analyzer.go.
-    if [ -f "/usr/lib/x86_64-linux-gnu/libpcre2-8.a" ] \
-       || [ -f "/usr/local/lib/libpcre2-8.a" ] \
-       || [ -f "/opt/homebrew/lib/libpcre2-8.a" ]; then
+    if [ -s "$(pcre2_archive)" ]; then
         echo "✓ pcre2 library found"
     else
         echo -e "${RED}Error: libpcre2-8.a not found. Install PCRE2 development files before building.${NC}"
