@@ -767,7 +767,7 @@ func (s *UserService) GetUserByAPIToken(authorization string) (*entity.User, com
 }
 
 func validAuthenticatedUser(user *entity.User) bool {
-	return activeUser(user) && (user.AccessToken == nil || !strings.HasPrefix(*user.AccessToken, "INVALID_"))
+	return user.CanSignIn() && !user.SignedOut()
 }
 
 func (s *UserService) LoginAdmin(req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
@@ -779,5 +779,5 @@ func (s *UserService) LoginAdmin(req *EmailLoginRequest) (*entity.User, common.E
 }
 
 func activeUser(user *entity.User) bool {
-	return user != nil && user.Status != nil && *user.Status == "1" && user.IsActive && user.IsAuthenticated && !user.IsAnonymous
+	return user.CanSignIn()
 }

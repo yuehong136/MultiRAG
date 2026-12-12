@@ -76,7 +76,7 @@ func resolveDifyCredential(ctx context.Context, authorization []string, secret s
 			return nil, "", fmt.Errorf("credential user unavailable")
 		}
 		user = matches[0]
-		if user.AccessToken != nil && strings.HasPrefix(*user.AccessToken, "INVALID_") {
+		if user.SignedOut() {
 			return nil, "", fmt.Errorf("credential session invalidated")
 		}
 	} else {
@@ -93,7 +93,7 @@ func resolveDifyCredential(ctx context.Context, authorization []string, secret s
 			return nil, "", fmt.Errorf("credential user unavailable")
 		}
 	}
-	if user.ID == "" || user.Status == nil || *user.Status != "1" || !user.IsActive || !user.IsAuthenticated || user.IsAnonymous {
+	if user.ID == "" || !user.CanSignIn() {
 		return nil, "", fmt.Errorf("credential user inactive")
 	}
 	activeTenant := tokenTenant

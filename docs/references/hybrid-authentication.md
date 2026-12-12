@@ -5,7 +5,8 @@ Vite 的目标地址。两端使用同一启动密钥签发 HS256 JWT，`sub` �
 `exp` 为一天；每次请求按 ID 从当前 SQL 用户状态解析身份，从不按邮箱查找（飞书等外部身份
 账户可能没有邮箱）。以邮箱为 `sub` 的旧令牌不再被接受，升级后需要重新登录。两端拒绝
 缺少 subject、expiry、错误算法、错误签名、停用账户和已注销账户。重新登录恢复账户的正常
-登录状态。
+登录状态。Go 主 API、skills API 与 Dify 检索入口用同一判断：`entity.User.CanSignIn`
+（状态有效、已激活、已认证、非匿名）与 `SignedOut`（注销后 access_token 带 `INVALID_` 前缀）。
 
 网页飞书登录（`/api/v1/auth/feishu/*`）只在 Python 端实现，成功后签发同样的会话 JWT；
 流程、结果与配置见 [api/web_login](../../api/web_login/README.md)。Go 主 API 未提供这些入口。
