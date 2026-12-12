@@ -18,6 +18,7 @@ import io
 import logging
 import re
 from collections.abc import Callable
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -38,7 +39,18 @@ from common.string_utils import clean_markdown_block
 from core.nlp import attach_media_context, rag_tokenizer, tokenize
 from deepdoc.vision import OCR
 
-ocr = OCR()
+_ocr: OCR | None = None
+_ocr_lock = Lock()
+
+
+def _get_ocr() -> OCR:
+    """Only load local weights if the selected parser cannot supply text."""
+    global _ocr
+    with _ocr_lock:
+        if _ocr is None:
+            _ocr = OCR()
+        return _ocr
+
 
 # Gemini supported MIME types
 VIDEO_EXTS = [".mp4", ".mov", ".avi", ".flv", ".mpeg", ".mpg", ".webm", ".wmv", ".3gp", ".3gpp", ".mkv"]
@@ -79,30 +91,42 @@ def chunk(filename: str, binary: bytes, tenant_id: str, lang: str, callback: Cal
                     "doc_type_kwd": "image",
                 }
             )
-            txt = paddle_text
+            txt = paddle_text.strip()
             if not txt:
-                bxs = ocr(np.array(img))
-                txt = "\n".join(t[0] for _, t in bxs if t[0])
+                bxs = _get_ocr()(np.array(img))
+                txt = "\n".join(t[0] for _, t in bxs if t[0]).strip()
             callback(0.4, "Finish OCR: (%s ...)" % txt[:12])
             if (eng and len(txt.split()) > 32) or len(txt) > 32:
                 tokenize(doc, txt, eng)
                 callback(0.8, "OCR results is too long to use CV LLM.")
                 return attach_media_context([doc], 0, image_ctx)
 
+            callback(0.4, "Use CV LLM to describe the picture.")
             try:
-                callback(0.4, "Use CV LLM to describe the picture.")
                 model_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT)
                 cv_mdl = LLMBundle(db, tenant_id, model_config, lang=lang)
                 with io.BytesIO() as img_binary:
                     img.save(img_binary, format="JPEG")
-                    img_binary.seek(0)
-                    ans = cv_mdl.describe(img_binary.read())
+                    ans = cv_mdl.describe(img_binary.getvalue()).strip()
+                if not ans or ans.startswith("**ERROR**:"):
+                    raise ValueError("No usable image description")
+            except TaskCanceledException:
+                raise
+            except Exception as exc:
+                # Never put raw provider errors in the task log.
+                missing_default = f"No default {LLMType.IMAGE2TEXT.value} model is set."
+                reason = missing_default if isinstance(exc, LookupError) and str(exc) == missing_default else type(exc).__name__
+                if not txt:
+                    callback(prog=-1, msg=reason)
+                    return []
+                logging.warning("CV LLM unavailable (%s), indexing OCR text only", reason)
+                callback(msg=f"[WARN] CV LLM unavailable ({reason}), indexing OCR text only.")
+            else:
                 callback(0.8, "CV LLM respond: %s ..." % ans[:32])
-                txt += "\n" + ans
-                tokenize(doc, txt, eng)
-                return attach_media_context([doc], 0, image_ctx)
-            except Exception as e:
-                callback(prog=-1, msg=str(e))
+                if ans != txt:
+                    txt = f"{txt}\n{ans}" if txt else ans
+            tokenize(doc, txt, eng)
+            return attach_media_context([doc], 0, image_ctx)
 
     return []
 
@@ -125,8 +149,16 @@ def _try_paddleocr_image(filename: str, binary: bytes, tenant_id: str, parser_co
             config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, model_id)
             parser = LLMBundle(db, tenant_id, config).mdl
             db.commit()
-        # The picture chunk owns the remaining progress and fallback.
-        return parser.parse_image(filename, binary, callback=lambda progress, message: callback(progress * 0.4, message))
+        if not callable(getattr(parser, "parse_image", None)):
+            logging.warning("[PaddleOCR] parse_image unavailable; using local OCR")
+            return ""
+
+        # An optional provider failure must not mark the whole task as failed.
+        def report(progress: float | int, message: str) -> None:
+            if progress >= 0:
+                callback(progress * 0.4, message)
+
+        return parser.parse_image(filename, binary, callback=report)
     except TaskCanceledException:
         raise
     except (LookupError, RuntimeError, ValueError, OSError) as exc:

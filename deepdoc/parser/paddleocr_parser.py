@@ -23,6 +23,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, fields
 from io import BytesIO
+from itertools import zip_longest
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Literal, get_type_hints
@@ -598,10 +599,8 @@ class PaddleOCRParser(RAGFlowPdfParser):
 
     @staticmethod
     def _merge_job_results(jsonl: str, algorithm: AlgorithmType) -> dict[str, Any]:
-        preferred_key = "ocrResults" if algorithm in _TEXT_ALGORITHMS else "layoutParsingResults"
-        pages: list[dict[str, Any]] = []
-        records = 0
-        result_key = preferred_key
+        combined_result: dict[str, list[dict[str, Any] | None]] = {}
+        page_count = 0
         for line in jsonl.splitlines():
             if not line.strip():
                 continue
@@ -618,16 +617,23 @@ class PaddleOCRParser(RAGFlowPdfParser):
             if record.get("error") is not None:
                 raise RuntimeError("[PaddleOCR] job result contains a provider error")
             result = record["result"]
-            if not records and preferred_key == "layoutParsingResults" and not result.get(preferred_key) and result.get("ocrResults"):
-                result_key = "ocrResults"
-            batch = result.get(result_key)
-            if not isinstance(batch, list):
-                raise RuntimeError(f"[PaddleOCR] job result missing {result_key} array")
-            pages.extend(batch)
-            records += 1
-        if not records:
+            # Keep page positions across rows even when the representation changes.
+            row_pages = 0
+            for key in ("layoutParsingResults", "ocrResults"):
+                batch = result.get(key, [])
+                if not isinstance(batch, list) or any(not isinstance(page, dict) for page in batch):
+                    raise RuntimeError(f"[PaddleOCR] invalid {key} array")
+                if batch:
+                    pages = combined_result.setdefault(key, [])
+                    pages.extend([None] * (page_count - len(pages)))
+                    pages.extend(batch)
+                    row_pages = max(row_pages, len(batch))
+            if not row_pages:
+                raise RuntimeError(f"[PaddleOCR] {algorithm} job result missing page results")
+            page_count += row_pages
+        if not page_count:
             raise RuntimeError("[PaddleOCR] empty job result JSONL")
-        return {result_key: pages}
+        return combined_result
 
     def _send_job_request(self, data: bytes, config: PaddleOCRConfig, callback: Callable[[float, str], None] | None, *, filename: str, content_type: str) -> dict[str, Any]:
         if not config.access_token:
@@ -727,30 +733,35 @@ class PaddleOCRParser(RAGFlowPdfParser):
         sections: list[SectionTuple] = []
 
         _algorithm_defaults(algorithm)
-        use_ocr = algorithm in _TEXT_ALGORITHMS or (not result.get("layoutParsingResults") and isinstance(result.get("ocrResults"), list))
-        result_key = "ocrResults" if use_ocr else "layoutParsingResults"
-        page_results = result.get(result_key)
-        if not isinstance(page_results, list):
-            raise ValueError(f"[PaddleOCR] {algorithm} response missing {result_key} array")
+        layouts = result.get("layoutParsingResults", [])
+        recognition = result.get("ocrResults", [])
+        if not isinstance(layouts, list) or not isinstance(recognition, list) or not (layouts or recognition):
+            raise ValueError(f"[PaddleOCR] {algorithm} response missing page results")
 
-        for page_idx, page_result in enumerate(page_results):
-            if not isinstance(page_result, dict) or not isinstance(page_result.get("prunedResult"), dict):
-                raise ValueError(f"[PaddleOCR] invalid {result_key} page result")
-            pruned_result = page_result["prunedResult"]
-            if result_key == "ocrResults":
-                blocks = self._ocr_blocks(pruned_result)
-            else:
-                blocks = pruned_result.get("parsing_res_list")
-                if not isinstance(blocks, list):
+        for page_idx, (layout, ocr) in enumerate(zip_longest(layouts, recognition)):
+            if layout is None and ocr is None:
+                raise ValueError("[PaddleOCR] invalid empty page result")
+            blocks: list[dict[str, Any]] = []
+            if layout is not None:
+                if not isinstance(layout, dict) or not isinstance(layout.get("prunedResult", {}), dict):
+                    raise ValueError("[PaddleOCR] invalid layout page result")
+                layout_blocks = layout.get("prunedResult", {}).get("parsing_res_list", [] if ocr is not None else None)
+                if not isinstance(layout_blocks, list):
                     raise ValueError("[PaddleOCR] response missing parsing_res_list array")
+                for block in layout_blocks:
+                    if not isinstance(block, dict) or not isinstance(block.get("block_content"), str):
+                        raise ValueError("[PaddleOCR] invalid text block")
+                    text = _remove_images_from_markdown(block["block_content"]).strip()
+                    if text:
+                        blocks.append({**block, "block_content": text})
+
+            if not blocks and ocr is not None:
+                if not isinstance(ocr, dict) or not isinstance(ocr.get("prunedResult"), dict):
+                    raise ValueError("[PaddleOCR] invalid OCR page result")
+                blocks = self._ocr_blocks(ocr["prunedResult"])
 
             for block in blocks:
-                if not isinstance(block, dict) or not isinstance(block.get("block_content"), str):
-                    raise ValueError("[PaddleOCR] invalid text block")
-                block_content = _remove_images_from_markdown(block["block_content"]).strip()
-                if not block_content:
-                    continue
-
+                block_content = block["block_content"]
                 label = block.get("block_label", "")
                 block_bbox = block.get("block_bbox", [0, 0, 0, 0])
                 left, top, right, bottom = _normalize_bbox(block_bbox)
@@ -771,20 +782,27 @@ class PaddleOCRParser(RAGFlowPdfParser):
         texts = pruned_result.get("rec_texts")
         if not isinstance(texts, list) or any(not isinstance(text, str) for text in texts):
             raise ValueError("[PaddleOCR] response missing rec_texts string array")
-        boxes = pruned_result.get("rec_boxes", [])
+        boxes = pruned_result.get("rec_boxes")
+        if boxes is None:
+            boxes = []
         polygons = pruned_result.get("rec_polys", [])
         if not isinstance(boxes, list) or not isinstance(polygons, list):
             raise ValueError("[PaddleOCR] invalid OCR coordinates")
         blocks: list[dict[str, Any]] = []
         for index, text in enumerate(texts):
-            bbox = boxes[index] if index < len(boxes) else [0, 0, 0, 0]
-            if index >= len(boxes) and index < len(polygons):
+            text = _remove_images_from_markdown(text).strip()
+            if not text:
+                continue
+            bbox = boxes[index] if index < len(boxes) else None
+            if bbox is None and index < len(polygons):
                 points = polygons[index]
                 if not isinstance(points, list) or not points or any(not isinstance(point, list) or len(point) != 2 for point in points):
                     raise ValueError("[PaddleOCR] invalid OCR polygon")
                 xs, ys = zip(*points)
                 bbox = [min(xs), min(ys), max(xs), max(ys)]
-            blocks.append({"block_content": text, "block_label": "text", "block_bbox": bbox})
+            if bbox is not None and not isinstance(bbox, list):
+                raise ValueError("[PaddleOCR] invalid OCR box")
+            blocks.append({"block_content": text, "block_label": "text", "block_bbox": bbox or [0, 0, 0, 0]})
         return blocks
 
     def _transfer_to_tables(self, result: dict[str, Any]) -> list[TableTuple]:
