@@ -306,7 +306,7 @@ def test_file_download_denied(client, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_file_link_to_datasets_schedules_background_work(client, monkeypatch):
+def test_file_link_to_datasets_schedules_background_work(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     records: list[dict] = []
     folder = SimpleNamespace(id="folder-1", type="folder")
     inner = SimpleNamespace(id="inner-1", type="doc")
@@ -319,6 +319,8 @@ def test_file_link_to_datasets_schedules_background_work(client, monkeypatch):
     kb = SimpleNamespace(id="kb-1")
     monkeypatch.setattr(KnowledgebaseService, "get_by_id", classmethod(lambda cls, s, kid: _record(records, s) or kb))
     route_module = _link_route_module()
+    monkeypatch.setattr(route_module, "is_skill_managed", lambda *_args: False)
+    monkeypatch.setattr(route_module, "is_python_core", lambda *_args: False)
     monkeypatch.setattr(route_module.File2DocumentService, "get_by_file_id", lambda *args: [])
     monkeypatch.setattr(route_module, "check_file_team_permission", lambda *_args: True)
     monkeypatch.setattr(route_module, "check_kb_team_permission", lambda *_args: True)

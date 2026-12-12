@@ -25,6 +25,7 @@ from common.config_utils import CONFIGS
 from common.constants import RetCode
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.resource_journal import ResourceJournal
 from tests.support.runtime_upload import read_object
 
 
@@ -76,7 +77,7 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         with Session(env["engine"]) as db:
             db.execute(sa.delete(File).where(File.id == foreign_leaf))
             db.commit()
-        result = link([root, leaf, root], [dataset])
+        result = link([root, leaf, root], [dataset], env["jwts"][0])
         assert result.status_code == 200 and result.json().get("retcode", result.json().get("code")) == 0 and result.json()["data"] is True, result.text
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -90,6 +91,21 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         first_doc = docs[0]
         assert link([leaf], [dataset, dataset]).json()["retcode"] == 0
         assert snapshot()[0] == [first_doc]
+        # If attaching the new target fails, replace must not have removed the
+        # previous document or its mapping. Exercise the real conversion worker.
+        before_failure = snapshot()
+
+        def fail_new_link(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if context.isinsert and context.compiled.statement.table.name == File2Document.__tablename__:
+                raise RuntimeError("Controlled link failure")
+
+        sa.event.listen(env["engine"], "before_cursor_execute", fail_new_link)
+        try:
+            with Session(env["engine"]) as db, pytest.raises(RuntimeError, match="Controlled link failure"):
+                file_convert_service.convert_files(db, [leaf], [additional_dataset], owner, "replace")
+        finally:
+            sa.event.remove(env["engine"], "before_cursor_execute", fail_new_link)
+        assert snapshot() == before_failure
         assert link([leaf], [additional_dataset], mode="add").json()["retcode"] == 0
         deadline = time.monotonic() + 10
         while len(snapshot()[0]) != 2 and time.monotonic() < deadline:
@@ -115,32 +131,35 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
     """Check the complete batch before any destructive worker can be scheduled."""
     env = release_api
     owner, other = env["owners"][:2]
-    ids = {
-        name: uuid4().hex
-        for name in (
-            "root",
-            "nested",
-            "leaf",
-            "foreign_leaf",
-            "foreign_root",
-            "owned_child",
-            "shared_file",
-            "target",
-            "extra",
-            "private",
-            "team",
-            "old_doc",
-            "shared_doc",
-            "shared_private_doc",
-            "task",
-            "sibling_task",
-        )
-    }
-    files = [ids[name] for name in ("root", "nested", "leaf", "foreign_leaf", "foreign_root", "owned_child", "shared_file")]
+    file_names = (
+        "root",
+        "nested",
+        "empty",
+        "empty_child",
+        "self",
+        "cycle_a",
+        "cycle_b",
+        "branch_top",
+        "foreign_branch",
+        "branch_child",
+        "skills",
+        "skill_asset",
+        "core",
+        "core_asset",
+        "leaf",
+        "foreign_leaf",
+        "foreign_root",
+        "owned_child",
+        "shared_file",
+    )
+    ids = {name: uuid4().hex for name in (*file_names, "target", "extra", "private", "team", "old_doc", "shared_doc", "shared_private_doc", "task", "sibling_task")}
+    files = [ids[name] for name in file_names]
     datasets = [ids[name] for name in ("target", "extra", "private", "team")]
     bucket = f"file-auth-{uuid4().hex}"
     queue = f"file-auth:{uuid4().hex}:queue"
     cancel_key = f"{ids['task']}-cancel"
+    journal = ResourceJournal(request.node.nodeid)
+    journal.event("reserve-resources", database=env["engine"].url.database, ids=ids, bucket=bucket, queue=queue, cancel_key=cancel_key)
     evidence: dict[str, Any] = {"ids": ids, "database": env["engine"].url.database, "bucket": bucket, "queue": queue, "cancel_key": cancel_key, "cases": []}
     report = request.config.getoption("--test-report-dir")
     report_path = (Path(report) if report else tmp_path) / "file-link-authorization.json"
@@ -248,6 +267,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
                 storage_client.remove_object(bucket, item.object_name)
             storage_client.remove_bucket(bucket)
         assert not storage_client.bucket_exists(bucket)
+        journal.event("bucket-cleanup-readback", bucket=bucket, absent=True)
         evidence["bucket_removed"] = True
 
     def cleanup_redis() -> None:
@@ -277,15 +297,28 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
                 )
             db.add(UserTenant(id=uuid4().hex, user_id=owner, tenant_id=other, role="normal", invited_by=other))
             for name, parent, tenant, kind in (
-                ("root", "", owner, "folder"),
+                ("root", ids["root"], owner, "folder"),
                 ("nested", ids["root"], owner, "folder"),
+                ("empty", ids["nested"], owner, "folder"),
+                ("empty_child", ids["empty"], owner, "folder"),
+                ("self", ids["self"], owner, "folder"),
+                ("cycle_a", ids["cycle_b"], owner, "folder"),
+                ("cycle_b", ids["cycle_a"], owner, "folder"),
+                ("branch_top", "", owner, "folder"),
+                ("foreign_branch", ids["branch_top"], other, "folder"),
+                ("branch_child", ids["foreign_branch"], owner, "doc"),
+                ("skills", ids["root"], owner, "folder"),
+                ("skill_asset", ids["skills"], owner, "virtual"),
+                ("core", ids["root"], owner, "folder"),
+                ("core_asset", ids["core"], owner, "doc"),
                 ("leaf", ids["nested"], owner, "doc"),
                 ("foreign_leaf", ids["nested"], other, "doc"),
                 ("foreign_root", "", other, "folder"),
                 ("owned_child", ids["foreign_root"], owner, "doc"),
                 ("shared_file", "", other, "doc"),
             ):
-                db.add(File(id=ids[name], parent_id=parent, tenant_id=tenant, created_by=tenant, name=name + ".txt", location=ids[name], type=kind))
+                source = {"skills": "skill_space", "core": "python_skill_space_core"}.get(name, "")
+                db.add(File(id=ids[name], parent_id=parent, tenant_id=tenant, created_by=tenant, name=name + ".txt", location=ids[name], type=kind, source_type=source))
             for doc, file, kb in (("old_doc", "leaf", "private"), ("shared_doc", "shared_file", "team"), ("shared_private_doc", "shared_file", "private")):
                 db.add(
                     Document(id=ids[doc], kb_id=ids[kb], parser_id="naive", created_by=other, type="doc", name=doc + ".txt", location=ids[file], thumbnail="old-thumbnail" if doc == "old_doc" else "")
@@ -299,10 +332,25 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         initial = snapshot()
         assert len(initial["objects"]) == 2 and initial["cancel"] is None
         for mode in ("add", "replace"):
+            for key in ("empty", "empty_child", "self", "cycle_a"):
+                response = link([ids[key]], [ids["target"]], mode)
+                assert response.status_code == 200 and response.json()["retcode"] == 0 and response.json()["data"] is True
+                assert scheduled == [] and snapshot() == initial
+                evidence["cases"].append({"case": key, "mode": mode, "scheduled": 0, "unchanged": True})
+            deny("empty_with_private_target", [ids["empty"]], [ids["private"]], mode)
+            for key in ("skills", "skill_asset", "core", "core_asset"):
+                deny(key, [ids["leaf"], ids[key]], [ids["target"]], mode)
+            deny("foreign_intermediate_folder", [ids["branch_top"]], [ids["target"]], mode)
             deny("mixed_files", [ids["leaf"], ids["foreign_leaf"]], [ids["target"]], mode)
             deny("nested_folder_foreign_leaf", [ids["root"]], [ids["target"]], mode)
             deny("original_folder_with_owned_child", [ids["foreign_root"]], [ids["target"]], mode)
             deny("mixed_targets", [ids["leaf"]], [ids["target"], ids["private"]], mode)
+        assert link([ids["empty"]], [], "replace").json()["retcode"] == 0
+        assert scheduled == [] and snapshot() == initial
+        for key in ("root", "skill_asset", "core_asset"):
+            with Session(env["engine"]) as db, pytest.raises(PermissionError):
+                original_convert(db, [ids[key]], [ids["target"]], owner, "replace")
+            assert snapshot() == initial
         deny("owned_file_private_source", [ids["leaf"]], [ids["target"]], "replace")
         deny("team_file_private_source", [ids["shared_file"]], [ids["target"]], "replace")
 
@@ -331,7 +379,7 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         with Session(env["engine"]) as db:
             db.execute(sa.delete(File).where(File.id == ids["foreign_leaf"]))
             db.commit()
-        allow([ids["root"], ids["leaf"], ids["root"]], [ids["extra"], ids["extra"]], "add")
+        allow([ids["root"], ids["empty"], ids["leaf"], ids["cycle_b"], ids["root"]], [ids["extra"], ids["extra"]], "add")
         assert scheduled[-1] == ([ids["leaf"]], [ids["extra"], ids["extra"]], owner, "add")
         assert len(snapshot()["sql"][Document.__tablename__]) == 6
 
@@ -340,7 +388,8 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
             db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == ids["private"]).values(permission="team"))
             db.commit()
         before_replace = snapshot()
-        allow([ids["leaf"]], [ids["target"], ids["extra"]], "replace")
+        allow([ids["root"], ids["empty"], ids["leaf"]], [ids["target"], ids["extra"]], "replace")
+        assert scheduled[-1] == ([ids["leaf"]], [ids["target"], ids["extra"]], owner, "replace")
         replaced = snapshot()
         assert len(replaced["sql"][Document.__tablename__]) == len(replaced["sql"][File2Document.__tablename__]) == 5
         expected_tasks = [row for row in before_replace["sql"][Task.__tablename__] if row["id"] != ids["task"]]

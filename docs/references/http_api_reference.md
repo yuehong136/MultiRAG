@@ -327,9 +327,12 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 
 **POST** `/files/link-to-datasets?mode=replace`，body 为 `file_ids` 与 `kb_ids` 列表。
 支持 web JWT 或 API Key。目录和其展开文件、目标数据集以及 replace 待删除来源都须授权；
-全部预检通过后调度后台转换，`retcode=0,data=true` 仅表示已调度。
+目录只展开为普通文件，跳过空目录、自指、已访问的目录和 Skills 管理的子树。直接指定 Skills 资产会被拒绝。
+全部预检通过后，若没有可关联的文件，返回 `retcode=0,data=true` 且不调度任务、不改变原有关联。
+有文件时同一成功响应仅表示已调度后台转换。
 `mode=add` 添加缺失关联；默认 replace 移除未选中的关联，并保留仍选中的原文档与解析成果。
-重复 ID 不重复创建，重名文档自动取唯一名称；非法 mode 返回 HTTP 422。
+转换先创建缺失的关联，再清理不再选择的文档。中途失败时已创建的关联可能保留，重试会跳过已有项。
+重复 ID 不重复创建，重名文档自动取唯一名称。非法 mode 返回 HTTP 422。
 旧 `/file/convert` 已退出，返回 HTTP 404。
 
 ### 分享与嵌入 Agent 的补全
