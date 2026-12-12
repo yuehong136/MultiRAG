@@ -55,6 +55,17 @@ type ListSearchAppsResponse struct {
 	Total      int64                    `json:"total"`
 }
 
+type SearchShareDetail struct {
+	ID           string                 `json:"id"`
+	Avatar       *string                `json:"avatar"`
+	TenantID     string                 `json:"tenant_id"`
+	Name         string                 `json:"name"`
+	Description  *string                `json:"description,omitempty"`
+	CreatedBy    string                 `json:"created_by"`
+	SearchConfig map[string]interface{} `json:"search_config"`
+	UpdateTime   *int64                 `json:"update_time,omitempty"`
+}
+
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
 func (s *SearchService) ListSearches(userID string, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string) (*ListSearchAppsResponse, error) {
 	var searches []*entity.Search
@@ -203,7 +214,7 @@ func (s *SearchService) GetSearchDetail(userID string, searchID string) (*entity
 	for _, tenant := range tenants {
 		searches, err := s.searchDAO.QueryByTenantIDAndID(tenant.TenantID, searchID)
 		if err != nil {
-			continue // Try next tenant
+			return nil, err
 		}
 		if len(searches) > 0 {
 			hasPermission = true
@@ -222,6 +233,41 @@ func (s *SearchService) GetSearchDetail(userID string, searchID string) (*entity
 	}
 
 	return search, nil
+}
+
+// GetSearchShareDetail returns the joined share-detail payload for public
+// searchbot pages after verifying the caller can access the search app.
+func (s *SearchService) GetSearchShareDetail(userID, searchID string) (*SearchShareDetail, error) {
+	search, err := s.GetSearchDetail(userID, searchID)
+	if err != nil {
+		return nil, err
+	}
+
+	detail, err := s.searchDAO.GetDetailByID(searchID)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil || search.TenantID != detail.TenantID {
+		return nil, fmt.Errorf("can't find this Search App!")
+	}
+
+	// Search configurations can also contain provider credentials and dataset internals.
+	config := make(map[string]interface{})
+	for _, key := range []string{"summary", "related_search", "use_kg", "web_search", "query_mindmap", "use_rerank"} {
+		if value, ok := detail.SearchConfig[key].(bool); ok {
+			config[key] = value
+		}
+	}
+	return &SearchShareDetail{
+		ID:           detail.ID,
+		Avatar:       detail.Avatar,
+		TenantID:     detail.TenantID,
+		Name:         detail.Name,
+		Description:  detail.Description,
+		CreatedBy:    detail.CreatedBy,
+		SearchConfig: config,
+		UpdateTime:   detail.UpdateTime,
+	}, nil
 }
 
 // DeleteSearch deletes a search app by ID

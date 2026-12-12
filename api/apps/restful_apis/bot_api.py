@@ -75,13 +75,15 @@ def _label_question_with_conn(question: str, kbs: list) -> Any:
         return label_question(s, question, kbs)
 
 
-def _shared_search_detail(db: Session, search_id: str, tenant_id: str) -> dict[str, Any]:
+def _shared_search_detail(db: Session, search_id: str, tenant_id: str, *, owner_only: bool = False) -> dict[str, Any]:
     """Resolve a shared search only through a live, permitted membership."""
     detail = SearchService.get_detail(db, search_id)
     if not detail:
         raise PermissionError("No authorization for the search app.")
     membership = UserTenantService.get_membership(db, tenant_id=detail["tenant_id"], user_id=tenant_id)
     if membership is None or not UserTenantService.can_access_tenant_resources(membership.role):
+        raise PermissionError("No authorization for the search app.")
+    if owner_only and (membership.role != "owner" or detail["tenant_id"] != tenant_id or detail["created_by"] != tenant_id):
         raise PermissionError("No authorization for the search app.")
     return detail
 
@@ -956,7 +958,7 @@ async def manage_search_share(search_id: str, request: Request, db: AsyncSession
     return response
 
 
-def _search_detail_token(request: Request, db: Session = Depends(get_db)) -> str:
+def _search_detail_token(request: Request, db: Session = Depends(get_db)) -> tuple[str, bool]:
     """Keep general beta entitlements and detail-only links separate."""
     headers = request.headers.getlist("Authorization")
     parts = headers[0].split() if len(headers) == 1 else []
@@ -997,12 +999,17 @@ def _search_detail_token(request: Request, db: Session = Depends(get_db)) -> str
     if not active:
         raise invalid
     # An object reassigned to another workspace must not inherit its old link.
-    target = db.scalar(select(Search.tenant_id).join(Tenant, Tenant.id == Search.tenant_id).where(Search.id == request.query_params.get("search_id"), Tenant.status == StatusEnum.VALID.value))
+    target = db.scalar(
+        select(Search.tenant_id)
+        .join(Tenant, Tenant.id == Search.tenant_id)
+        .join(User, User.id == Search.tenant_id)
+        .where(Search.id == request.query_params.get("search_id"), Tenant.status == StatusEnum.VALID.value, User.is_active.is_(True))
+    )
     if scoped and target != active:
         raise invalid
     if not target:
         raise SDKAuthError("No authorization for the search app.")
-    return active
+    return active, scoped
 
 
 @router.get("/searchbots/detail", summary="获取搜索机器人详情")
@@ -1010,12 +1017,12 @@ def detail_share_embedded(
     request: Request,
     search_id: str = Query(...),
     db: Session = Depends(get_db),
-    tenant_id: str = Depends(_search_detail_token),
+    identity: tuple[str, bool] = Depends(_search_detail_token),
 ) -> JSONResponse:
     if not search_id.strip() or len(request.query_params.getlist("search_id")) != 1:
         return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="search_id is required")
     try:
-        detail = _shared_search_detail(db, search_id, tenant_id)
+        detail = _shared_search_detail(db, search_id, identity[0], owner_only=identity[1])
         public = {key: detail[key] for key in ("id", "avatar", "tenant_id", "name", "description", "created_by", "update_time")}
         config = detail.get("search_config") or {}
         public["search_config"] = {key: config[key] for key in ("summary", "related_search", "use_kg", "web_search", "query_mindmap", "use_rerank") if isinstance(config.get(key), bool)}

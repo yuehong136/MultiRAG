@@ -15,7 +15,7 @@ from api.utils.api_utils import async_beta_token_required, beta_token_required
 
 @pytest.fixture
 def shared_client(client: TestClient) -> TestClient:
-    client.app.dependency_overrides[sys.modules["api.apps.restful_apis.bot"]._search_detail_token] = lambda: "owner"
+    client.app.dependency_overrides[sys.modules["api.apps.restful_apis.bot"]._search_detail_token] = lambda: ("owner", False)
     client.app.dependency_overrides[beta_token_required] = lambda: "owner"
     client.app.dependency_overrides[async_beta_token_required] = lambda: "owner"
     return client

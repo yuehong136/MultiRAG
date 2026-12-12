@@ -20,11 +20,12 @@ import "encoding/json"
 
 // APIToken API token model
 type APIToken struct {
-	TenantID string  `gorm:"column:tenant_id;size:32;not null;primaryKey" json:"tenant_id"`
-	Token    string  `gorm:"column:token;size:255;not null;primaryKey" json:"token"`
-	DialogID *string `gorm:"column:dialog_id;size:32;index" json:"dialog_id,omitempty"`
-	Source   *string `gorm:"column:source;size:16;index" json:"source,omitempty"`
-	Beta     *string `gorm:"column:beta;size:255;index" json:"beta,omitempty"`
+	Description *string `gorm:"column:description;type:text" json:"-"`
+	TenantID    string  `gorm:"column:tenant_id;size:32;not null;primaryKey" json:"tenant_id"`
+	Token       string  `gorm:"column:token;size:255;not null;primaryKey" json:"token"`
+	DialogID    *string `gorm:"column:dialog_id;size:32;index" json:"dialog_id,omitempty"`
+	Source      *string `gorm:"column:source;size:16;index" json:"source,omitempty"`
+	Beta        *string `gorm:"column:beta;size:255;index" json:"beta,omitempty"`
 	BaseModel
 }
 

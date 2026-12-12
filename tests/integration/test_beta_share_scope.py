@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -254,3 +255,164 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
         journal.event("sql-cleanup-readback", database=engine.url.database, owned_rows_absent=True, remaining=remaining)
         report.update(cleanup=True, remaining=remaining)
         save()
+
+
+def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client, engine: sa.Engine) -> None:
+    """Run the same object-binding cases against either detail implementation."""
+    from api.apps import manager
+
+    journal = ResourceJournal("search-detail-links")
+    owner, peer, first, second, other, member = [uuid4().hex for _ in range(6)]
+    journal.event("reserve-sql", database=engine.url.database, owners=[owner, peer], searches=[first, second, other], membership=member)
+    key, beta, duplicate, ambiguous = [uuid4().hex for _ in range(4)]
+    with Session(engine) as db:
+        for account in (owner, peer):
+            db.add(User(id=account, email=account + "@detail.test", nickname="private-nick", access_token="active", avatar="private-avatar"))
+            db.add(Tenant(id=account, name="Search test", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
+            db.add(UserTenant(id=account, user_id=account, tenant_id=account, role="owner", invited_by=account))
+            db.add(APIToken(tenant_id=account, name="ambiguous", token=uuid4().hex, beta=duplicate))
+        db.add(APIToken(tenant_id=owner, name="general", token=key, beta=beta))
+        db.add(APIToken(tenant_id=owner, name="invalid", token=ambiguous, beta=ambiguous))
+        db.add(UserTenant(id=member, user_id=owner, tenant_id=peer, role="normal", invited_by=peer))
+        for obj, account in ((first, owner), (second, owner), (other, peer)):
+            db.add(
+                Search(
+                    id=obj,
+                    name="Public",
+                    tenant_id=account,
+                    created_by=account,
+                    avatar="public-avatar",
+                    search_config={"summary": True, "web_search": False, "kb_ids": ["private"], "chat_id": "private", "related_search": {"secret": True}},
+                )
+            )
+        db.commit()
+
+    def auth(value: str) -> dict[str, str]:
+        return {"Authorization": "Bearer " + value}
+
+    def sql_state() -> str:
+        with Session(engine) as db:
+            rows = [[dict(row) for row in db.execute(sa.select(table.__table__).order_by(*table.__table__.primary_key.columns)).mappings()] for table in (APIToken, Search, User, Tenant, UserTenant)]
+        return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+
+    def detail(credential: str, object_id: str, *, allow: bool = False) -> None:
+        response = visitor.get("/api/v1/searchbots/detail", params={"search_id": object_id}, headers=auth(credential))
+        body = response.json()
+        code = body.get("code", body.get("retcode"))
+        if not allow:
+            assert response.status_code in (200, 401) and code in (109, 401, 102, 103) and not body.get("data")
+            return
+        assert response.status_code == 200 and code == 0 and response.headers["Cache-Control"] == "no-store"
+        data = body["data"]
+        assert data["id"] == object_id and data["avatar"] == "public-avatar"
+        assert data["search_config"] == {"summary": True, "web_search": False}
+        assert not {"nickname", "tenant_avatar", "token", "beta"}.intersection(data)
+
+    owner_jwt = manager.create_access_token(data={"sub": owner})
+    peer_jwt = manager.create_access_token(data={"sub": peer})
+    path = "/api/v1/searches/" + first + "/share"
+
+    def issue() -> str:
+        response = owner_client.post(path, headers=auth(owner_jwt))
+        assert response.status_code == 200 and response.json()["code"] == 0 and response.headers["Cache-Control"] == "no-store"
+        value = str(response.json()["data"]["beta"])
+        with Session(engine) as db:
+            binding = db.scalars(sa.select(APIToken).where(APIToken.source == "search_detail", APIToken.dialog_id == first)).one()
+            assert binding.tenant_id == owner and binding.beta is None and binding.token != value
+            assert binding.description == hashlib.sha256(value.encode()).hexdigest()
+        return value
+
+    before = sql_state()
+    for invalid in (key, owner_jwt, duplicate, ambiguous, "missing"):
+        detail(invalid, first)
+    for invalid in (peer_jwt, key):
+        for method in ("POST", "DELETE"):
+            assert owner_client.request(method, path, headers=auth(invalid)).json()["code"] == 109
+    detail(beta, other, allow=True)
+    assert sql_state() == before
+    old = issue()
+    detail(old, first, allow=True)
+    link = issue()
+    before = sql_state()
+    detail(old, first)
+    detail(link, first, allow=True)
+    for wrong in (second, other, "missing"):
+        detail(link, wrong)
+    for method, url, payload in [
+        ("GET", "/api/v1/documents/" + first, None),
+        ("GET", "/v1/conversation/getsse/" + first, None),
+        ("POST", "/api/v1/agents/" + first + "/upload", None),
+        ("POST", "/api/v1/searchbots/ask", {"question": "q", "search_id": first, "kb_ids": []}),
+        ("POST", "/api/v1/searchbots/mindmap", {"question": "q", "search_id": first, "kb_ids": []}),
+        ("GET", "/api/v1/chats", None),
+    ]:
+        response = owner_client.request(method, url, json=payload, headers=auth(link))
+        result = response.json()
+        assert response.status_code == 401 or (response.status_code == 200 and result.get("code", result.get("retcode")) == 102 and "valid" in str(result).lower()), (method, url, response.status_code)
+    listing = owner_client.get("/api/v1/system/tokens", headers=auth(owner_jwt)).json()["data"]
+    assert all(row.get("source") != "search_detail" for row in listing)
+    assert sql_state() == before
+    journal.event(
+        "bound-link",
+        database=engine.url.database,
+        sql_unchanged=before,
+        checked=["JWT", "API", "duplicate", "ambiguous", "rotation", "cross-object", "cross-tenant", "document", "getsse", "agent-upload", "ask", "mindmap", "chat", "list"],
+    )
+    for model, row, credential, app_id in [(UserTenant, member, beta, other), (UserTenant, owner, link, first), (Search, first, link, first), (Tenant, owner, link, first), (User, owner, link, first)]:
+        with engine.begin() as writer:
+            writer.execute(sa.update(model).where(model.id == row).values(status="0"))
+        before = sql_state()
+        detail(credential, app_id)
+        assert sql_state() == before
+        with engine.begin() as writer:
+            writer.execute(sa.update(model).where(model.id == row).values(status="1"))
+        detail(credential, app_id, allow=True)
+    for model, row, field, changed, restored in [
+        (UserTenant, owner, "role", "normal", "owner"),
+        (UserTenant, owner, "role", "admin", "owner"),
+        (Search, first, "created_by", peer, owner),
+        (Search, first, "tenant_id", peer, owner),
+    ]:
+        with engine.begin() as writer:
+            writer.execute(sa.update(model).where(model.id == row).values({field: changed}))
+        before = sql_state()
+        detail(link, first)
+        detail(beta, first, allow=True)
+        assert owner_client.delete(path, headers=auth(owner_jwt)).json()["code"] == 109
+        assert sql_state() == before
+        with engine.begin() as writer:
+            writer.execute(sa.update(model).where(model.id == row).values({field: restored}))
+        detail(link, first, allow=True)
+        journal.event("owner-change", field=field, ordinary_beta_allowed=True, dedicated_denied=True, sql_unchanged=before)
+    for _ in range(2):
+        assert owner_client.delete(path, headers=auth(owner_jwt)).json()["data"] is True
+        detail(link, first)
+    with Session(engine) as reader:
+        assert reader.scalar(sa.select(sa.func.count()).select_from(APIToken).where(APIToken.dialog_id == first)) == 0
+    journal.event("revocation", remaining=0, disabled_checks=["joined-member", "owner-membership", "search", "tenant", "user"])
+
+
+def test_bound_search_detail_links(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps import app
+    from api.db import db_models
+
+    engine = bootstrapped_engine
+    async_engine = create_async_engine(engine.url, poolclass=NullPool, hide_parameters=True)
+
+    def sync_db() -> Iterator[Session]:
+        with Session(engine) as db:
+            yield db
+
+    async def async_db() -> AsyncIterator[AsyncSession]:
+        async with AsyncSession(async_engine, expire_on_commit=False) as db:
+            yield db
+
+    monkeypatch.setattr(db_models, "SessionLocal", lambda: Session(engine))
+    monkeypatch.setitem(app.dependency_overrides, get_db, sync_db)
+    monkeypatch.setitem(app.dependency_overrides, get_async_db, async_db)
+    client = TestClient(app)
+    try:
+        check_search_detail_links(client, client, engine)
+    finally:
+        client.close()
+        asyncio.run(async_engine.dispose())
