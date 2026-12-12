@@ -69,7 +69,7 @@ class _FakeDocStore:
         del index_name, dataset_ids
         if chunk_id != "c1":
             return None
-        return {"id": "c1", "doc_id": "doc1", "content_with_weight": "old content", "available_int": 1}
+        return {"id": "c1", "kb_id": "kb1", "doc_id": "doc1", "content_with_weight": "old content", "available_int": 1}
 
     def update(self, condition, patch, index_name, dataset_id):
         self.updates.append((condition, patch, index_name, dataset_id))

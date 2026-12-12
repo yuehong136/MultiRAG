@@ -117,7 +117,7 @@ def test_get_invalid_index_fails_before_storage(index_name: str | list[str]) -> 
 
 def test_chunk_detail_consumes_infinity_get_with_the_actual_index_list(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     module = sys.modules["api.apps.restful_apis.chunk"]
-    store, visited, releases, _ = connection({"multirag_tenant_dataset_kb": pd.DataFrame([{"id": "chunk", "doc_id": "doc", "content": "body", "q_2_vec": [0.0, 1.0]}])})
+    store, visited, releases, _ = connection({"multirag_tenant_dataset_kb": pd.DataFrame([{"id": "chunk", "kb_id": "kb", "doc_id": "doc", "content": "body", "q_2_vec": [0.0, 1.0]}])})
     monkeypatch.setattr(module, "_read_context", lambda *args: ({"tenant_id": "tenant", "name": "dataset"}, {}))
     monkeypatch.setattr(module.settings, "docStoreConn", store)
     response = client.get("/api/v1/datasets/kb/documents/doc/chunks/chunk")
