@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"multirag/internal/harness/core/schema"
@@ -73,10 +74,15 @@ func (w *eventSenderModelWrapper[M]) BindTools(tools []*schema.ToolInfo) error {
 // ---- CallbackInjectionModelWrapper (for tracing/monitoring) ----
 
 type callbackModelWrapper[M MessageType] struct {
-	inner Model[M]
+	buildErr error
+	inner    Model[M]
 }
 
 func (w *callbackModelWrapper[M]) Generate(ctx context.Context, msgs []M, opts ...ModelOption) (M, error) {
+	if w.buildErr != nil {
+		var zero M
+		return zero, w.buildErr
+	}
 	msgs = injectMessageID(msgs)
 	cbs := getCallbacks(ctx)
 	if len(cbs) > 0 {
@@ -121,6 +127,9 @@ func (w *callbackModelWrapper[M]) Generate(ctx context.Context, msgs []M, opts .
 	return resp, err
 }
 func (w *callbackModelWrapper[M]) Stream(ctx context.Context, msgs []M, opts ...ModelOption) (*schema.StreamReader[M], error) {
+	if w.buildErr != nil {
+		return nil, w.buildErr
+	}
 	cbs := getCallbacks(ctx)
 	if len(cbs) > 0 {
 		input := &AgentCallbackInput{}
@@ -200,7 +209,8 @@ func (w *callbackModelWrapper[M]) BindTools(tools []*schema.ToolInfo) error {
 //	base → failover → retry → eventSender → user wrappers → callback
 //
 // The chain is built from innermost (closest to model) to outermost.
-func BuildModelWrapperChain[M MessageType](base Model[M], ec *reActExecCtx, cfg *ReActConfig[M]) Model[M] {
+// allToolInfos contains the merged tool infos from config.Tools + ToolContributor middlewares.
+func BuildModelWrapperChain[M MessageType](base Model[M], ec *reActExecCtx, cfg *ReActConfig[M], allToolInfos []*schema.ToolInfo) Model[M] {
 	model := base
 
 	// 1. Event sender (skip if user middlewares provide their own to avoid duplicates)
@@ -225,12 +235,15 @@ func BuildModelWrapperChain[M MessageType](base Model[M], ec *reActExecCtx, cfg 
 			continue
 		}
 		mc := &TypedModelContext[M]{
-			Tools:               toolsToInfosTyped[M](cfg.Tools),
+			Tools:               allToolInfos,
 			ModelRetryConfig:    cfg.RetryConfig,
 			ModelFailoverConfig: cfg.FailoverConfig,
 		}
 		wrapped, err := mw.WrapModel(context.Background(), model, mc)
-		if err == nil && wrapped != nil {
+		if err != nil {
+			return &callbackModelWrapper[M]{inner: model, buildErr: fmt.Errorf("WrapModel: %w", err)}
+		}
+		if wrapped != nil {
 			model = wrapped
 		}
 	}

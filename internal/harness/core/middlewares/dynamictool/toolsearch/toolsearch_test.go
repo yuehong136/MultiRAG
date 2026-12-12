@@ -41,9 +41,10 @@ func TestNew_SmallToolset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeforeAgent: %v", err)
 	}
-	// With small toolset (<= threshold), all tools are passed through
-	t.Logf("tools count for small set: %d", len(newRc.Tools))
-	_ = newRc
+	contributed := mw.(core.ToolContributor[*schema.Message]).ContributeTools(t.Context())
+	if len(contributed) != 2 || len(newRc.Tools) != 0 {
+		t.Fatalf("unexpected contribution: %v", contributed)
+	}
 }
 
 func TestNew_LargeToolset(t *testing.T) {
@@ -62,9 +63,10 @@ func TestNew_LargeToolset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeforeAgent: %v", err)
 	}
-	// With large toolset, middleware registers a search tool
-	t.Logf("tools count for large set: %d", len(newRc.Tools))
-	_ = newRc
+	contributed := mw.(core.ToolContributor[*schema.Message]).ContributeTools(t.Context())
+	if len(contributed) != 6 || len(newRc.Tools) != 0 {
+		t.Fatalf("unexpected contribution: %v", contributed)
+	}
 }
 
 func TestBeforeModelRewrite_DeferredMode(t *testing.T) {
@@ -77,10 +79,14 @@ func TestBeforeModelRewrite_DeferredMode(t *testing.T) {
 		SearchThreshold: 3,
 		UseDeferred:     true,
 	})
-	rc := &core.ReActAgentContext{Instruction: "Help", Tools: make([]core.Tool, 0)}
-	_, _, err := mw.BeforeAgent(context.Background(), rc)
-	if err != nil {
-		t.Logf("deferred mode error: %v", err)
+	c := mw.(core.ToolContributor[*schema.Message])
+	actual, infos := c.ContributeTools(t.Context()), c.ContributeToolInfos(t.Context())
+	if len(actual) != 1 || len(infos) != 1 || actual[0].Name() != "search_tools" || infos[0].Name != actual[0].Name() || infos[0].InputSchema == nil {
+		t.Fatal("missing deferred search")
+	}
+	_, state, err := mw.BeforeModelRewrite(t.Context(), &core.TypedReActAgentState[*schema.Message]{}, &core.TypedModelContext[*schema.Message]{})
+	if err != nil || len(state.DeferredToolInfos) != len(tools) {
+		t.Fatalf("deferred catalog: %v %v", state, err)
 	}
 }
 
@@ -110,7 +116,12 @@ func TestSelectSyntax(t *testing.T) {
 		&searchableTool{name: "search", desc: "Search web"},
 		&searchableTool{name: "calc", desc: "Calculator"},
 	}
-	_ = tools
+	mw := New(&TypedConfig[*schema.Message]{AllTools: tools, SearchThreshold: 1, UseDeferred: true})
+	search := mw.(core.ToolContributor[*schema.Message]).ContributeTools(t.Context())[0]
+	got, err := search.Invoke(t.Context(), `{"query":"select:calc,weather"}`)
+	if err != nil || !strings.Contains(got, "Calculator") || !strings.Contains(got, "Get weather") || strings.Contains(got, "Search web") {
+		t.Fatalf("selection: %s %v", got, err)
+	}
 }
 
 func TestToolNames(t *testing.T) {
@@ -124,13 +135,9 @@ func TestToolNames(t *testing.T) {
 		SearchThreshold: 10,
 		MaxResults:      5,
 	})
-	rc := &core.ReActAgentContext{Instruction: "Help", Tools: make([]core.Tool, 0)}
-	_, newRc, err := mw.BeforeAgent(context.Background(), rc)
-	if err != nil {
-		t.Fatalf("BeforeAgent: %v", err)
-	}
-	if len(newRc.Tools) > 0 {
-		t.Logf("search tool added: %q", newRc.Tools[0].Name())
+	c := mw.(core.ToolContributor[*schema.Message])
+	if c.ContributeTools(t.Context())[0].Name() != "tool_search" || c.ContributeToolInfos(t.Context())[0].Name != "tool_search" {
+		t.Fatal("search name mismatch")
 	}
 }
 

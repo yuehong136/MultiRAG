@@ -143,13 +143,12 @@ type ModelContext = TypedModelContext[*schema.Message]
 // TypedReActMiddleware[M MessageType] is the interface for agent middleware.
 // Implement *BaseMiddleware[M] to get default no-op implementations, then override only what you need.
 //
-// Execution order (outermost to innermost wrapper chain):
-// Model call lifecycle:
-//  1. BeforeAgent (can modify instruction, tools, returnDirectly)
-//  2. BeforeModelRewrite (can modify state before model call)
-//  3. failover -> retry -> eventSender -> WrapModel -> model.Generate
-//  4. AfterModelRewrite (can modify state after model call)
-//  5. AfterAgent (final state after successful completion)
+// Contributions are collected once when the agent builds its execution context.
+// BeforeAgent runs once per invocation. WrapModel runs when building the chain
+// (once per invocation in the loop and per model node in graph mode).
+// BeforeModelRewrite and AfterModelRewrite surround each model request.
+// AfterAgent sees the final state after the last model or direct tool result.
+//
 // Tool call lifecycle: now handled by ToolInvokeMiddleware in ToolsNode (System C).
 // Cross-cutting tool concerns (timeout, retry, cancel, event sending) are
 // configured via ToolsNodeConfig.ToolInvokeMiddlewares.

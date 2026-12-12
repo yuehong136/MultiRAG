@@ -57,13 +57,16 @@ func NewTyped[M core.MessageType](cfg *Config) *middleware[M] {
 
 func New(cfg *Config) *middleware[*schema.Message] { return NewTyped[*schema.Message](cfg) }
 
-func (m *middleware[M]) BeforeAgent(ctx context.Context, rc *core.ReActAgentContext) (context.Context, *core.ReActAgentContext, error) {
+func (m *middleware[M]) ContributeTools(ctx context.Context) []core.Tool {
 	if m.cfg.Backend == nil {
-		return ctx, rc, nil
+		return nil
 	}
-	rc.Tools = append(rc.Tools, m.buildTools()...)
-	return ctx, rc, nil
+	return m.buildTools()
 }
+
+func (m *middleware[M]) ContributeToolInfos(ctx context.Context) []*schema.ToolInfo { return nil }
+
+func (m *middleware[M]) ContributeReturnDirectly(ctx context.Context) map[string]bool { return nil }
 
 func (m *middleware[M]) buildTools() []core.Tool {
 	tools := make([]core.Tool, 0, 7)

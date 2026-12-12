@@ -23,7 +23,7 @@
 //	    Model:       parentModel,
 //	    Middlewares: []core.ReActMiddleware{mw, filesystemMW},
 //	}
-//	mw.BindToConfig(ctx, cfg)  // injects sub-agent tools + forces inline dispatch
+//	mw.Init(ctx, cfg)  // enable inheritance before first use
 //	agent := core.NewReActAgent(cfg)
 //
 // The sub-agent automatically inherits the parent's non-subagent middlewares
@@ -54,7 +54,7 @@ type subAgentMarker interface{ isSubAgentMiddleware() }
 //
 // At least one of Agent or AgentConfig must be set:
 //   - Agent: a pre-built core.Agent instance.
-//   - AgentConfig: declarative config from which the Agent is built on BindToConfig.
+//   - AgentConfig: declarative config from which the Agent is built on Init.
 //
 // When both are nil, the spec is silently skipped.
 type SubAgentSpec struct {
@@ -68,10 +68,10 @@ type SubAgentSpec struct {
 	Agent core.Agent
 
 	// AgentConfig declaratively describes the sub-agent. The Agent is built
-	// from this config when BindToConfig is called. Overrides Agent when both set.
+	// from this config when Init is called. Overrides Agent when both set.
 	AgentConfig *AgentConfig
 
-	// AgentFactory is called on first use (inside BindToConfig) to create the
+	// AgentFactory is called on first use (inside Init) to create the
 	// Agent. Ignored when either Agent or AgentConfig is set.
 	AgentFactory func(ctx context.Context) (core.Agent, error)
 
@@ -126,89 +126,106 @@ type Config struct {
 
 // SubAgentMiddleware injects sub-agents as dynamic tools into a parent ReAct agent.
 //
-// Key design: AgentTool wrappers are created in BindToConfig (not lazily),
-// and added to the parent's Tools list. ToolsConfig is set to nil to force
-// inline tool dispatch (executeInlineTools), which searches rc.Tools and
-// can find middleware-injected tools.
-//
-// BeforeModelRewrite injects ToolInfo entries so the LLM sees sub-agents as
-// available tools.
+// Tool contribution is now handled via the ToolContributor interface (ContributeTools).
+// This eliminates the need to call Init in most cases. For specs that need
+// middleware inheritance (InheritParentMiddlewares), call Init(ctx, parentConfig)
+// after adding the middleware to the config's Middlewares slice.
 type SubAgentMiddleware struct {
 	core.BaseMiddleware[*schema.Message]
 
 	cfg        *Config
 	specs      []SubAgentSpec
 	mu         sync.Mutex
-	tools      []core.Tool // AgentTool wrappers, built in ensureBuilt
-	infos      []*schema.ToolInfo
+	tools      []core.Tool        // AgentTool wrappers, built in ensureBuilt
 	builtInfos []*schema.ToolInfo // only specs that were actually built
 	built      bool
+	parentCfg  *core.ReActConfig[*schema.Message] // stored by Init for middleware inheritance
 }
 
 // New creates a SubAgentMiddleware. Pass nil for cfg to use defaults.
 //
 // specs are validated immediately; AgentTool wrappers are created lazily in
-// BindToConfig (where the parent's ReActConfig is available for middleware
+// Init (where the parent's ReActConfig is available for middleware
 // inheritance).
 func New(specs []SubAgentSpec, cfg *Config) *SubAgentMiddleware {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	// Pre-build ToolInfo entries (names/descriptions are always available).
-	infos := make([]*schema.ToolInfo, 0, len(specs))
-	for _, spec := range specs {
-		infos = append(infos, &schema.ToolInfo{
-			Name:        spec.Name,
-			Description: spec.Description,
-		})
-	}
 	return &SubAgentMiddleware{
 		cfg:   cfg,
 		specs: specs,
-		infos: infos,
 	}
 }
 
-// BindToConfig adds sub-agent tools to the parent agent config.
+// ---- ToolContributor interface ----
 //
-// For each spec, it:
-//  1. Builds the Agent from AgentConfig (if provided) or uses pre-built Agent.
-//  2. Applies middleware inheritance if InheritParentMiddlewares is true.
-//  3. Creates an AgentTool wrapper with MaxDepth and EmitInternalEvents.
-//  4. Appends the tool to config.Tools.
-//
-// It also sets config.ToolsConfig = nil to force inline tool dispatch,
-// which searches rc.Tools (including middleware-injected tools).
-//
-// MUST be called before agent.Run().
-// The ctx is used for sub-agent construction (AgentFactory calls, AgentTool wrapping).
-// Pass the parent agent's build context or context.Background() if none is available.
-func (m *SubAgentMiddleware) BindToConfig(ctx context.Context, config *core.ReActConfig[*schema.Message]) {
+// ContributeTools returns AgentTool wrappers for all specs that can be built
+// without middleware inheritance. For specs needing InheritParentMiddlewares,
+// call Init(ctx, parentConfig) before the agent is built.
+func (m *SubAgentMiddleware) ContributeTools(ctx context.Context) []core.Tool {
 	m.mu.Lock()
-	if m.built {
-		m.mu.Unlock()
-		return // idempotent
+	defer m.mu.Unlock()
+	if m.parentCfg != nil {
+		m.ensureBuilt(ctx, m.parentCfg)
+	} else {
+		m.ensureBuiltSimple(ctx)
 	}
-	m.built = true
-	m.mu.Unlock()
+	tools := make([]core.Tool, len(m.tools))
+	copy(tools, m.tools)
+	return tools
+}
 
-	m.ensureBuilt(ctx, config)
-	config.Tools = append(config.Tools, m.tools...)
-	config.ToolsConfig = nil
+func (m *SubAgentMiddleware) ContributeToolInfos(ctx context.Context) []*schema.ToolInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.parentCfg != nil {
+		m.ensureBuilt(ctx, m.parentCfg)
+	} else {
+		m.ensureBuiltSimple(ctx)
+	}
+	infos := make([]*schema.ToolInfo, len(m.builtInfos))
+	copy(infos, m.builtInfos)
+	return infos
+}
+
+func (m *SubAgentMiddleware) ContributeReturnDirectly(ctx context.Context) map[string]bool {
+	// Sub-agent tools should not cause the parent to return directly.
+	return nil
+}
+
+// ensureBuiltSimple builds all specs without middleware inheritance.
+func (m *SubAgentMiddleware) ensureBuiltSimple(ctx context.Context) {
+	m.ensureBuilt(ctx, nil)
+}
+
+// Init initializes the middleware with the parent agent config, enabling
+// middleware inheritance for SubAgentSpecs with InheritParentMiddlewares.
+// Call this after adding the middleware to config.Middlewares, but before
+// calling NewReActAgent.
+//
+// Example:
+//
+//	mw := subagent.New(specs, &subagent.Config{EmitInternalEvents: true, MaxDepth: 5})
+//	cfg.Middlewares = append(cfg.Middlewares, mw)
+//	mw.Init(ctx, cfg)
+//	agent := core.NewReActAgent(cfg)
+func (m *SubAgentMiddleware) Init(ctx context.Context, config *core.ReActConfig[*schema.Message]) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.parentCfg = config
+	// ensureBuilt is deferred to ContributeTools (called during agent build).
 }
 
 func (m *SubAgentMiddleware) ensureBuilt(ctx context.Context, config *core.ReActConfig[*schema.Message]) {
+	if m.built {
+		return
+	}
+	m.built = true
 	for _, spec := range m.specs {
 		agent := m.resolveAgent(ctx, spec, config)
 		if agent == nil {
 			continue
 		}
-
-		// Track this spec as successfully built
-		m.builtInfos = append(m.builtInfos, &schema.ToolInfo{
-			Name:        spec.Name,
-			Description: spec.Description,
-		})
 
 		var toolOpts []core.AgentToolOption
 		if m.cfg.EmitInternalEvents {
@@ -219,6 +236,7 @@ func (m *SubAgentMiddleware) ensureBuilt(ctx context.Context, config *core.ReAct
 		}
 		tool := core.NewAgentTool(ctx, agent, toolOpts...)
 		m.tools = append(m.tools, tool)
+		m.builtInfos = append(m.builtInfos, &schema.ToolInfo{Name: tool.Name(), Description: tool.Description()})
 	}
 }
 
@@ -257,7 +275,7 @@ func (m *SubAgentMiddleware) resolveAgent(ctx context.Context, spec SubAgentSpec
 }
 
 // buildConfig creates a ReActConfig from an AgentConfig, applying middleware
-// inheritance when InheritParentMiddlewares is true.
+// inheritance when InheritParentMiddlewares is true and parentCfg is non-nil.
 func (m *SubAgentMiddleware) buildConfig(spec SubAgentSpec, parentCfg *core.ReActConfig[*schema.Message]) *core.ReActConfig[*schema.Message] {
 	cfg := spec.AgentConfig
 	subCfg := &core.ReActConfig[*schema.Message]{
@@ -267,8 +285,8 @@ func (m *SubAgentMiddleware) buildConfig(spec SubAgentSpec, parentCfg *core.ReAc
 		MaxIterations: cfg.MaxIterations,
 	}
 
-	// Apply middleware inheritance.
-	if spec.InheritParentMiddlewares {
+	// Apply middleware inheritance when parent config is available.
+	if spec.InheritParentMiddlewares && parentCfg != nil {
 		subCfg.Middlewares = m.inheritedMiddlewares(parentCfg, spec.ExcludedParentMiddlewareNames)
 	}
 	// Append sub-agent's own middlewares.
@@ -307,14 +325,6 @@ func (m *SubAgentMiddleware) inheritedMiddlewares(parentCfg *core.ReActConfig[*s
 		inherited = append(inherited, mw)
 	}
 	return inherited
-}
-
-// BeforeModelRewrite injects sub-agent ToolInfo entries into state.ToolInfos
-// so the LLM sees the sub-agents as available tools. Only tools that were
-// successfully built in ensureBuilt are advertised.
-func (m *SubAgentMiddleware) BeforeModelRewrite(ctx context.Context, state *core.ReActAgentState, mc *core.ModelContext) (context.Context, *core.ReActAgentState, error) {
-	state.ToolInfos = append(state.ToolInfos, m.builtInfos...)
-	return ctx, state, nil
 }
 
 // isSubAgentMarker implements the subAgentMarker interface for self-identification

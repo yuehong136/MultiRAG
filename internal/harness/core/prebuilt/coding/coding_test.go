@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"multirag/internal/harness/internal/harnesstest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,7 +292,7 @@ func TestLocalShellBackend(t *testing.T) {
 	b := &localShellBackend{}
 
 	// Write a temp file.
-	tmpDir := t.TempDir()
+	tmpDir := harnesstest.TempDir(t)
 	tmpFile := tmpDir + "/test.txt"
 	err := b.Write(tmpFile, "hello world")
 	if err != nil {
@@ -375,7 +376,7 @@ func (m *dispatchFixtureModel) Generate(_ context.Context, messages []*schema.Me
 }
 
 func TestCodingAgentDispatchAndShellPolicy(t *testing.T) {
-	fixture := filepath.Join(t.TempDir(), "source.txt")
+	fixture := filepath.Join(harnesstest.TempDir(t), "source.txt")
 	if err := os.WriteFile(fixture, []byte("controlled fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"multirag/internal/harness/core/schema"
 	"multirag/internal/harness/graph/channels"
@@ -59,6 +61,8 @@ type ReActGraph struct {
 	compiled *graph.CompiledGraph
 	config   *ReActConfig[*schema.Message]
 	agent    *ReActAgent[*schema.Message]
+	allInfos []*schema.ToolInfo // merged config + contributor tool infos
+	allTools []Tool             // merged config + contributor tools
 }
 
 // ReActGraphConfig holds options for building a ReActGraph.
@@ -80,11 +84,20 @@ type ReActGraphConfig struct {
 //   - prepare_input: BeforeAgent
 //   - model_generate: BeforeModelRewrite → model call → AfterModelRewrite
 //   - check_done (on exit): AfterAgent
-func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*ReActGraph, error) {
+func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig, allToolInfos []*schema.ToolInfo) (*ReActGraph, error) {
 	if cfg == nil {
 		cfg = &ReActGraphConfig{}
 	}
 	agentCfg := agent.config
+	// Direct graph users must run the same once-only contributor collection
+	// as Agent.Run, including registry-only and ToolsConfig-only agents.
+	agent.buildRunFunc(context.Background())
+	if agent.exeCtx == nil {
+		return nil, fmt.Errorf("prepare ReAct agent failed")
+	}
+	if allToolInfos == nil {
+		allToolInfos = agent.exeCtx.toolInfos
+	}
 	sg := graph.NewStateGraph(&ReActGraphState{})
 
 	// Each node returns a full snapshot of these fields. Keep the last value
@@ -98,12 +111,14 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 
 	// --- Node: prepare_input ---
 	// Runs once at the start. Applies BeforeAgent middleware.
+	allTools := agent.exeCtx.allTools
+	allRD := agent.exeCtx.returnDirectly
 	sg.AddNode("prepare_input", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*ReActGraphState)
 		rc := &ReActAgentContext{
 			Instruction:    s.Instruction,
-			Tools:          agentCfg.Tools,
-			ReturnDirectly: agentCfg.ReturnDirectly,
+			Tools:          slices.Clone(allTools),
+			ReturnDirectly: maps.Clone(allRD),
 		}
 		for _, mw := range agentCfg.Middlewares {
 			if mw == nil {
@@ -126,22 +141,22 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 	sg.AddNode("model_generate", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*ReActGraphState)
 		if s.IterationsLeft <= 0 {
-			return s, nil
+			return nil, fmt.Errorf("exceeded max iterations (%d)", s.MaxIterations)
 		}
 		s.IterationsLeft--
 		// Clear tool cache at start of each iteration.
 		s.ToolExecutedCache = nil
 
-		model := BuildModelWrapperChain(agentCfg.Model, nil, agentCfg)
+		model := BuildModelWrapperChain(agentCfg.Model, nil, agentCfg, allToolInfos)
 
 		agentState := NewReActAgentState(
 			messageSliceToAny(s.Messages),
-			s.ToolInfos,
+			allToolInfos,
 			s.IterationsLeft+1,
 		)
 		typedState := (*TypedReActAgentState[*schema.Message])(agentState)
 		mc := &TypedModelContext[*schema.Message]{
-			Tools:               s.ToolInfos,
+			Tools:               allToolInfos,
 			ModelRetryConfig:    agentCfg.RetryConfig,
 			ModelFailoverConfig: agentCfg.FailoverConfig,
 		}
@@ -250,7 +265,15 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 		)
 		typedState := (*TypedReActAgentState[*schema.Message])(agentState)
 
-		tn := NewToolsNode[*schema.Message](agentCfg.ToolsConfig)
+		// Build ToolsNode from config ToolsConfig (for ToolInvokeMiddlewares etc.)
+		// but overlay allTools (config + contributor).
+		tnCfg := &ToolsNodeConfig{}
+		if agentCfg.ToolsConfig != nil {
+			*tnCfg = *agentCfg.ToolsConfig
+		}
+		tnCfg.Tools = allTools
+		tnCfg.ReturnDirectly = allRD
+		tn := NewToolsNode[*schema.Message](tnCfg)
 
 		// Execute pending calls one at a time so we can track per-call results.
 		// Each call uses a single-tool-call message to keep tracking simple.
@@ -350,7 +373,7 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 	// Conditional: if no tool calls → check_done (which goes to end), else → execute_tools
 	sg.AddConditionalEdges("model_generate", func(ctx context.Context, state interface{}) (interface{}, error) {
 		s := state.(*ReActGraphState)
-		if s.IterationsLeft <= 0 || !s.HasToolCall {
+		if !s.HasToolCall {
 			return "check_done", nil
 		}
 		return "execute_tools", nil
@@ -359,12 +382,23 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 		"execute_tools": "execute_tools",
 	})
 
-	sg.AddEdge("execute_tools", "model_generate") // loop back for next iteration
-	sg.AddEdge("check_done", constants.End)       // terminal node
+	sg.AddConditionalEdges("execute_tools", func(_ context.Context, state any) (any, error) {
+		if !state.(*ReActGraphState).HasToolCall {
+			return "check_done", nil
+		}
+		return "model_generate", nil
+	}, map[string]string{"check_done": "check_done", "model_generate": "model_generate"})
+	sg.AddEdge("check_done", constants.End) // terminal node
+
+	// A graph step may call a model or execute a tool. Retry only via the
+	// configured model or tool middleware, never by replaying a whole step.
+	for _, node := range sg.GetNodes() {
+		node.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
+	}
 
 	// --- Compile with checkpoint and interrupt ---
 	interrupts := cfg.InterruptBefore
-	if len(interrupts) == 0 {
+	if interrupts == nil {
 		interrupts = []string{"execute_tools"}
 	}
 	rl := cfg.RecursionLimit
@@ -391,6 +425,8 @@ func NewReActGraph(agent *ReActAgent[*schema.Message], cfg *ReActGraphConfig) (*
 		compiled: compiled,
 		config:   agentCfg,
 		agent:    agent,
+		allInfos: allToolInfos,
+		allTools: allTools,
 	}, nil
 }
 
@@ -458,14 +494,9 @@ func (rg *ReActGraph) buildInitialState(input *AgentInput) *ReActGraphState {
 		AgentName:      rg.agent.name,
 		Instruction:    rg.config.Instruction,
 	}
-	state.ToolInfos = make([]*schema.ToolInfo, len(rg.config.Tools))
-	for i, t := range rg.config.Tools {
-		if p, ok := t.(ToolInfoProvider); ok {
-			state.ToolInfos[i] = p.ToolInfo()
-		} else {
-			state.ToolInfos[i] = &schema.ToolInfo{Name: t.Name(), Description: t.Description()}
-		}
-	}
+	// Use merged tool infos (config + contributor).
+	state.ToolInfos = make([]*schema.ToolInfo, len(rg.allInfos))
+	copy(state.ToolInfos, rg.allInfos)
 	return state
 }
 

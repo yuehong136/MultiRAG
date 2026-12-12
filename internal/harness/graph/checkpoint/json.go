@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// decodeCheckpointJSON keeps the historical float64 representation wherever it
+// DecodeCheckpointJSON keeps the historical float64 representation wherever it
 // round-trips. Integers that would lose decimal digits retain their JSON token.
-func decodeCheckpointJSON(data []byte) (interface{}, error) {
+func DecodeCheckpointJSON(data []byte) (interface{}, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var value interface{}
@@ -57,7 +57,7 @@ func checkpointNumbers(value interface{}) (interface{}, error) {
 }
 
 func decodeCheckpointMap(data []byte) (map[string]interface{}, error) {
-	value, err := decodeCheckpointJSON(data)
+	value, err := DecodeCheckpointJSON(data)
 	if err != nil || value == nil {
 		return nil, err
 	}

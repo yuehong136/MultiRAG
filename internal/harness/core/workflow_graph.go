@@ -16,6 +16,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
+	"multirag/internal/harness/graph/channels"
+	"slices"
 	"sync"
 
 	"multirag/internal/harness/core/schema"
@@ -38,7 +41,7 @@ type WorkflowGraphState struct {
 	MaxLoopIter   int      // for loop mode
 	Done          bool
 
-	mu sync.Mutex // protects Messages from concurrent access in inline execution
+	mu sync.Mutex // protects Messages from concurrent access
 }
 
 // AppendMessage safely appends a message to the Messages slice.
@@ -65,6 +68,7 @@ func (s *WorkflowGraphState) MessagesLen() int {
 // WorkflowGraph wraps a CompiledGraph that runs sub-agents as graph nodes.
 type WorkflowGraph struct {
 	compiled *graph.CompiledGraph
+	threadID string
 }
 
 // ---- Sequential ----
@@ -83,6 +87,11 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.C
 		return nil, fmt.Errorf("SequentialConfig requires at least one sub-agent")
 	}
 	sg := graph.NewStateGraph(&WorkflowGraphState{})
+	sg.AddChannel("Messages", channels.NewLastValue([]*schema.Message{}))
+	sg.AddChannel("SubAgentNames", channels.NewLastValue([]string{}))
+	sg.AddChannel("CurrentStep", channels.NewLastValue(0))
+	sg.AddChannel("LoopIter", channels.NewLastValue(0))
+	sg.AddChannel("MaxLoopIter", channels.NewLastValue(0))
 
 	names := make([]string, len(cfg.SubAgents))
 	for i, a := range cfg.SubAgents {
@@ -126,6 +135,9 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.C
 	}
 	sg.AddEdge(fmt.Sprintf("sub_%d", len(cfg.SubAgents)-1), constants.End)
 
+	for _, n := range sg.GetNodes() {
+		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
+	}
 	compileOpts := []graph.CompileOption{
 		graph.WithRecursionLimit(len(cfg.SubAgents) + 2),
 	}
@@ -141,7 +153,7 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.C
 		return nil, fmt.Errorf("compile sequential graph: %w", err)
 	}
 
-	return &WorkflowGraph{compiled: compiled}, nil
+	return &WorkflowGraph{compiled: compiled, threadID: uuid.NewString()}, nil
 }
 
 // ---- Parallel ----
@@ -160,6 +172,13 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 		return nil, fmt.Errorf("ParallelConfig requires at least one sub-agent")
 	}
 	sg := graph.NewStateGraph(&WorkflowGraphState{})
+	sg.AddChannel("Messages", channels.NewBinaryOperatorAggregate([]*schema.Message{}, func(a, b any) any {
+		return slices.Concat(a.([]*schema.Message), b.([]*schema.Message))
+	}))
+	sg.AddChannel("SubAgentNames", channels.NewLastValue([]string{}))
+	sg.AddChannel("CurrentStep", channels.NewLastValue(0))
+	sg.AddChannel("LoopIter", channels.NewLastValue(0))
+	sg.AddChannel("MaxLoopIter", channels.NewLastValue(0))
 
 	names := make([]string, len(cfg.SubAgents))
 	for i, a := range cfg.SubAgents {
@@ -168,7 +187,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 
 	// Add a split node that fans out to all sub-agents via multiple outgoing edges.
 	sg.AddNode("__wf_split__", func(ctx context.Context, state interface{}) (interface{}, error) {
-		return state, nil
+		return nil, nil
 	})
 	sg.AddEdge(constants.Start, "__wf_split__")
 
@@ -180,6 +199,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 		sg.AddNode(nodeName, func(ctx context.Context, state interface{}) (interface{}, error) {
 			s := state.(*WorkflowGraphState)
 			msgCopy := s.SnapshotMessages()
+			s.Messages = nil
 			iter := ag.Run(ctx, &AgentInput{Messages: msgCopy})
 			for {
 				ev, ok := iter.Next()
@@ -203,8 +223,11 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 		sg.AddEdge(nodeName, constants.End)
 	}
 
+	for _, n := range sg.GetNodes() {
+		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
+	}
 	compileOpts := []graph.CompileOption{
-		graph.WithRecursionLimit(len(cfg.SubAgents) * 2),
+		graph.WithRecursionLimit(3),
 	}
 	if cptr != nil {
 		compileOpts = append(compileOpts, graph.WithCheckpointer(cptr))
@@ -218,7 +241,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 		return nil, fmt.Errorf("compile parallel graph: %w", err)
 	}
 
-	return &WorkflowGraph{compiled: compiled}, nil
+	return &WorkflowGraph{compiled: compiled, threadID: uuid.NewString()}, nil
 }
 
 // ---- Loop ----
@@ -236,6 +259,11 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 		return nil, fmt.Errorf("LoopConfig requires at least one sub-agent")
 	}
 	sg := graph.NewStateGraph(&WorkflowGraphState{})
+	sg.AddChannel("Messages", channels.NewLastValue([]*schema.Message{}))
+	sg.AddChannel("SubAgentNames", channels.NewLastValue([]string{}))
+	sg.AddChannel("CurrentStep", channels.NewLastValue(0))
+	sg.AddChannel("LoopIter", channels.NewLastValue(0))
+	sg.AddChannel("MaxLoopIter", channels.NewLastValue(0))
 
 	maxIter := cfg.MaxIterations
 	if maxIter <= 0 {
@@ -273,6 +301,11 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 				}
 			}
 			s.CurrentStep = idx + 1
+			if idx == len(cfg.SubAgents)-1 {
+				s.LoopIter++
+				s.MaxLoopIter = maxIter
+				s.Done = s.LoopIter >= maxIter
+			}
 			return s, nil
 		})
 	}
@@ -288,12 +321,10 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 	sg.AddConditionalEdges(lastNode,
 		func(ctx context.Context, state interface{}) (interface{}, error) {
 			s := state.(*WorkflowGraphState)
-			s.LoopIter++
-			if s.LoopIter >= maxIter {
-				s.Done = true
+			if s.Done {
 				return constants.End, nil
 			}
-			s.CurrentStep = 0 // Reset for next iteration.
+
 			return "sub_0", nil
 		},
 		map[string]string{
@@ -305,6 +336,9 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 	// conditional edge to End is the actual runtime termination path.
 	sg.SetFinishPoint(lastNode)
 
+	for _, n := range sg.GetNodes() {
+		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
+	}
 	compileOpts := []graph.CompileOption{
 		graph.WithRecursionLimit(maxIter*len(cfg.SubAgents) + 5),
 	}
@@ -320,7 +354,7 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 		return nil, fmt.Errorf("compile loop graph: %w", err)
 	}
 
-	return &WorkflowGraph{compiled: compiled}, nil
+	return &WorkflowGraph{compiled: compiled, threadID: uuid.NewString()}, nil
 }
 
 // ---- Invocation ----
@@ -387,7 +421,7 @@ func (wg *WorkflowGraph) Invoke(ctx context.Context, input *AgentInput) (*Workfl
 		Messages:    input.Messages,
 		CurrentStep: 0,
 	}
-	result, err := wg.compiled.Invoke(ctx, state)
+	result, err := wg.compiled.Invoke(ctx, state, &types.RunnableConfig{ThreadID: wg.threadID})
 	if err != nil {
 		return nil, err
 	}
@@ -403,16 +437,16 @@ func (wg *WorkflowGraph) Stream(ctx context.Context, input *AgentInput, mode typ
 		Messages:    input.Messages,
 		CurrentStep: 0,
 	}
-	return wg.compiled.Stream(ctx, state, mode)
+	return wg.compiled.Stream(ctx, state, mode, &types.RunnableConfig{ThreadID: wg.threadID})
 }
 
-// Resume resumes a previously interrupted workflow.
-// Resume resumes a previously interrupted workflow graph from its checkpoint.
-// Note: this is a thin wrapper that invokes the compiled graph with an empty state.
-// For proper checkpoint resume, ensure the compiled graph was configured with a
-// checkpointer and the config has the correct ThreadID for checkpoint lookup.
+// Resume continues the last pause of this workflow instance. For multiple
+// independent threads on one graph use Compile().Invoke with explicit configs.
 func (wg *WorkflowGraph) Resume(ctx context.Context) (*WorkflowGraphState, error) {
-	result, err := wg.compiled.Invoke(ctx, &WorkflowGraphState{})
+	if wg == nil || wg.compiled == nil || wg.compiled.GetCheckpointer() == nil {
+		return nil, fmt.Errorf("workflow resume requires a checkpointer")
+	}
+	result, err := wg.compiled.Invoke(ctx, nil, &types.RunnableConfig{ThreadID: wg.threadID})
 	if err != nil {
 		return nil, err
 	}

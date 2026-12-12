@@ -126,8 +126,10 @@ The framework is organized into three logical layers:
 ├─────────────────────────────────────────────────────────────────┤
 │ Layer 2: AgentCore ADK (ReActAgent, Runner, Middleware, Tools)   │
 │           ├─ ReActAgent with iterate-loop or graph-backed exec   │
-│           ├─ Middleware system (9 hook points)                   │
+│           ├─ Middleware system (5 hooks + ToolContributor)       │
 │           ├─ Tool system (standard + enhanced + tool_registry)   │
+│           │   └─ ToolInvokeMiddleware (onion model: timeout,     │
+│           │       retry, fallback, approval, rate-limit)         │
 │           ├─ flowAgent (sub-agent management, transfer routing)  │
 │           └─ workflowAgent (Sequential / Parallel / Loop)       │
 ├─────────────────────────────────────────────────────────────────┤
@@ -378,7 +380,9 @@ Builds a ReAct (Reasoning + Acting) loop:
 **Simple for-loop** (default): `buildReActRunFunc` runs the loop inline.
 
 ```
+Collect ToolContributor methods (once per agent)
 BeforeAgent (middleware)
+BuildModelWrapperChain → WrapModel
   └─> Loop (RemainingIterations > 0):
         ├─ BeforeModelRewrite (middleware)
         ├─ StateModifier (optional)
@@ -386,7 +390,7 @@ BeforeAgent (middleware)
         ├─ model.Generate (with wrapper chain)
         ├─ AfterModelRewrite (middleware)
         ├─ extractToolCalls
-        ├─ if tool calls → ToolsNode.Execute (or executeInlineTools)
+        ├─ if tool calls → ToolsNode.Execute (exit on a direct result)
         └─ if no tool calls → break
 AfterAgent (middleware)
 ```
@@ -398,6 +402,10 @@ cfg := &agentcore.ReActConfig[*schema.Message]{Model: model}
 cfg.GraphReAct = true
 cfg.GraphReActCheckpointer = checkpoint.NewMemorySaver()
 ```
+
+The graph builds its wrapper chain at each model node. The simple loop builds it once per run. Both pass the selected tool schemas through `ModelTools(opts...)` for each request so shared provider defaults stay unchanged. In graph mode, a nil `GraphReActInterruptBefore` pauses before executing tools. An explicit empty slice disables these breakpoints.
+
+Graph execution uses Pregel. The root harness and core packages load it automatically. Code using only the graph builder must also import `_ "multirag/internal/harness/graph/pregel"`. To resume an interrupted graph, invoke it with nil input, its original thread ID and the same checkpointer. Non-nil input starts a fresh run.
 
 The model wrapper chain layers on top of the base model:
 
@@ -475,19 +483,27 @@ ToolsConfig: &agentcore.ToolsNodeConfig{
 
 ### Middleware System
 
-**ReActMiddleware** provides 9 hook points:
+**TypedReActMiddleware[M]** — the core middleware interface with 5 hook points:
 
 | Hook | Signature | Purpose |
 |---|---|---|
-| `BeforeAgent` | `(ctx, *ReActAgentContext)` | Modify instruction, tools, return-directly map |
-| `AfterAgent` | `(ctx, state)` | Post-execution cleanup |
+| `BeforeAgent` | `(ctx, *ReActAgentContext)` | Adjust instructions and inspect merged tools |
 | `BeforeModelRewrite` | `(ctx, state, *ModelContext)` | Transform state before model call |
 | `AfterModelRewrite` | `(ctx, state, *ModelContext)` | Transform state after model call |
-| `WrapModel` | `(ctx, ChatModel[M], *ModelContext)` → ChatModel[M] | Wrap the model call |
-| `WrapToolInvoke` | `(ctx, InvokableToolEndpoint, *ToolContext)` | Wrap sync tool invoke |
-| `WrapToolStream` | `(ctx, StreamableToolEndpoint, *ToolContext)` | Wrap streaming tool invoke |
-| `WrapEnhancedInvokableToolCall` | `(ctx, EnhancedInvokableToolEndpoint, *ToolContext)` | Wrap enhanced sync tool |
-| `WrapEnhancedStreamableToolCall` | `(ctx, EnhancedStreamableToolEndpoint, *ToolContext)` | Wrap enhanced streaming tool |
+| `AfterAgent` | `(ctx, state)` | Post-execution cleanup |
+| `WrapModel` | `(ctx, Model[M], *ModelContext)` → Model[M] | Decorate the model call |
+
+**ToolContributor[M]** — an **optional interface** that middlewares can implement to contribute tools to the agent. The agent loop automatically collects contributed tools during build before `BeforeAgent`:
+
+| Method | Purpose |
+|---|---|
+| `ContributeTools(ctx) []Tool` | Returns tools to add to the agent's tool set |
+| `ContributeToolInfos(ctx) []*schema.ToolInfo` | Returns structured ToolInfo entries to bind to the model |
+| `ContributeReturnDirectly(ctx) map[string]bool` | Returns tool names that cause the agent to exit immediately |
+
+Tool contribution is automatically merged with `config.Tools`. Middleware that contributed tools will have them available in the `ReActAgentContext.Tools` during `BeforeAgent` for inspection.
+
+**ToolInvokeMiddleware** (onion model) — a separate orthogonal system for tool-call level cross-cutting concerns (see [Tools section](#tools)).
 
 Embed `BaseMiddleware[*schema.Message]` and override only needed hooks:
 
@@ -495,26 +511,44 @@ Embed `BaseMiddleware[*schema.Message]` and override only needed hooks:
 type LoggingMiddleware struct {
     agentcore.BaseMiddleware[*schema.Message]
 }
-func (m *LoggingMiddleware) BeforeModelRewrite(ctx, state, mc) (context.Context, *agentcore.ReActAgentState, error) {
+func (m *LoggingMiddleware) BeforeModelRewrite(ctx context.Context, state *agentcore.TypedReActAgentState[*schema.Message], mc *agentcore.TypedModelContext[*schema.Message]) (context.Context, *agentcore.TypedReActAgentState[*schema.Message], error) {
     log.Printf("model input: %d messages", len(state.Messages))
     return ctx, state, nil
 }
 ```
 
+For middlewares that contribute tools, implement `ToolContributor` and optionally override `BeforeAgent` for non-tool configuration:
+
+```go
+type FilesystemMiddleware struct {
+    agentcore.BaseMiddleware[*schema.Message]
+    tools []agentcore.Tool
+}
+
+func (m *FilesystemMiddleware) ContributeTools(context.Context) []agentcore.Tool {
+    return m.tools
+}
+func (m *FilesystemMiddleware) ContributeToolInfos(context.Context) []*schema.ToolInfo {
+    return nil // use the tools' own schemas
+}
+func (m *FilesystemMiddleware) ContributeReturnDirectly(context.Context) map[string]bool {
+    return nil
+}
+```
+
 **Prebuilt middlewares** (in `core/middlewares/`):
 
-| Middleware | Purpose |
-|---|---|
-| `subagent` | Injects sub-agents as callable tools (LLM-driven delegation) |
-| `summarization` | Auto-compresses long conversation history on token overflow |
-| `reduction` | Offloads large tool results to backend storage |
-| `filesystem` | Provides read/write/edit/ls/grep/execute tools |
-| `skill` | Loads and executes skills from SKILL.md files |
-| `patchtoolcalls` | Fixes dangling tool calls in message history |
-| `plantask` | Task management CRUD for coding sessions |
-| `agentsmd` | Injects AGENTS.md file contents into model input |
-| `telemetry` | OpenTelemetry tracing/monitoring middleware *(removed in internal copy)* |
-| `dynamictool` | Dynamic tool registration and invocation |
+| Middleware | Tool Contribution | Purpose |
+|---|---|---|
+| `filesystem` | `ContributeTools` | Provides read/write/edit/ls/grep/execute tools |
+| `skill` | `ContributeTools` (Fork mode) + `BeforeAgent` (Inline mode) | Loads and executes skills from SKILL.md files |
+| `dynamictool/toolsearch` | `ContributeTools` + `ContributeToolInfos` | Dynamic tool search for large tool libraries |
+| `subagent` | `ContributeTools` (or `Init` for inheritance) | Injects sub-agents as callable tools |
+| `summarization` | — | Auto-compresses long conversation history |
+| `reduction` | — | Truncates large tool results |
+| `patchtoolcalls` | — | Fixes dangling tool calls in message history |
+| `plantask` | — | Task management CRUD for coding sessions |
+| `telemetry` | — (uses `WrapModel`) | OpenTelemetry tracing/monitoring |
 
 ### Runner
 
@@ -572,14 +606,30 @@ Dynamically injects sub-agents as callable tools that the parent LLM can invoke 
 
 ```
 Parent Agent (ReActAgent)
-  ├─ Tools: [..., researcher_AgentTool, coder_AgentTool] ← injected by SubAgentMiddleware
+  ├─ Tools: [..., researcher_AgentTool, coder_AgentTool] ← auto-injected via ToolContributor
   ├─ Middlewares: [SubAgentMiddleware, ...]
-  └─ Tool dispatch: executeInlineTools (ToolsConfig = nil→force inline)
+  └─ Tool dispatch: ToolsNode (merged config + contributed tools)
 
   When LLM calls "researcher":
     └─ researcher_AgentTool.Invoke(ctx, args)
          └─ Runner.Run(runCtx_with_depth_1)
               └─ Researcher Agent (independent ReAct loop)
+```
+
+Sub-agent tools are automatically contributed via the `ToolContributor` interface. For basic usage, register the middleware on the parent:
+
+```go
+saMW := subagent.New(specs, &subagent.Config{
+    EmitInternalEvents: true,
+    MaxDepth:           5,
+})
+
+// Just add to Middlewares — tools are auto-collected.
+cfg := &agentcore.ReActConfig[*schema.Message]{
+    Model:       parentModel,
+    Middlewares: []agentcore.ReActMiddleware{saMW},
+}
+agent := agentcore.NewReActAgent(cfg)
 ```
 
 Three ways to declare sub-agents:
@@ -624,7 +674,16 @@ mw := subagent.New(specs, &subagent.Config{
 })
 ```
 
-**Design principle**: `BindToConfig()` sets `config.ToolsConfig = nil` to force inline tool dispatch (the only path that finds middleware-injected tools in `rc.Tools`). Both `BindToConfig` and middleware build are idempotent.
+**Middleware inheritance** — when a spec has `InheritParentMiddlewares: true`, call `Init(ctx, config)` after adding the middleware to `config.Middlewares`:
+
+```go
+saMW := subagent.New(specs, &subagent.Config{MaxDepth: 5})
+cfg.Middlewares = append(cfg.Middlewares, saMW)
+saMW.Init(ctx, cfg)  // enables middleware inheritance for sub-agents
+agent := agentcore.NewReActAgent(cfg)
+```
+
+Use `Init(ctx, config)` before first use for sub-agent middleware inheritance.
 
 ### Sub-Agent Architecture: flowAgent vs SubAgentMiddleware
 
@@ -823,6 +882,8 @@ The ReAct state machine runs: **Input → Model.Generate → ParseAction → (An
 - [Harness entry point](harness.go) connects compiled graphs to Pregel.
 - [Graph engine](graph) handles channels, state graphs, execution, checkpoint storage, interrupts, and tasks.
 - [Prebuilt graph nodes](prebuilt) provide common node factories.
+- [Tool contributors](core/tool_contributor.go) supply tools, schemas and direct returns.
+- [Loop](graph/graph/loop.go) and [Parallel](graph/graph/parallel.go) run interruptible subgraphs.
 - [Agent core](core) contains the Runner, ReAct and push-based loops, tool registry, and workflows.
 - [Middleware](core/middlewares), [prebuilt agents](core/prebuilt), and [profiles](core/profile) supply reusable components.
 
@@ -901,7 +962,7 @@ cfg := &agentcore.ReActConfig[*schema.Message]{
     Model:       parentModel,
     Middlewares: []agentcore.ReActMiddleware{saMW, filesystem.New(...)},
 }
-saMW.BindToConfig(cfg) // mandatory: injects tools, forces inline dispatch
+saMW.Init(ctx, cfg) // enables middleware inheritance
 agent := agentcore.NewReActAgent(cfg)
 ```
 

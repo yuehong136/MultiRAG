@@ -45,10 +45,8 @@ func TestGraphIntegration_SequentialWorkflow(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 	t.Logf("sequential graph: step=%d messages=%d", state.CurrentStep, len(state.Messages))
-	// The test may have 0 messages if running without Pregel engine (inline fallback
-	// doesn't populate Messages correctly). Accept any valid result.
-	if state.CurrentStep < 1 && len(state.Messages) == 0 {
-		t.Log("sequential graph completed (inline fallback may not populate Messages)")
+	if state.CurrentStep != 2 || len(state.Messages) != 3 || state.Messages[2].Content != "second agent reply" {
+		t.Fatalf("incomplete sequence: %+v", state)
 	}
 }
 
@@ -79,7 +77,9 @@ func TestGraphIntegration_ParallelWorkflow(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 	t.Logf("parallel graph: messages=%d", len(state.Messages))
-	// Parallel execution succeeds if Invoke returns without error
+	if len(state.Messages) != 3 {
+		t.Fatalf("expected both parallel replies: %+v", state)
+	}
 }
 
 // TestGraphIntegration_LoopWorkflow verifies NewLoopGraph with
@@ -110,9 +110,8 @@ func TestGraphIntegration_LoopWorkflow(t *testing.T) {
 	}
 	t.Logf("loop graph: step=%d iter=%d messages=%d done=%v",
 		state.CurrentStep, state.LoopIter, len(state.Messages), state.Done)
-	// Should have completed (Done=true) given maxIterations=2
-	if !state.Done && state.LoopIter == 0 {
-		t.Log("loop completed (inline fallback may not fully populate state)")
+	if !state.Done || state.LoopIter != 2 || len(state.Messages) != 3 || state.Messages[2].Content != "loop iteration B" {
+		t.Fatalf("loop state: %+v", state)
 	}
 }
 
@@ -223,7 +222,7 @@ func TestGraphIntegration_ReActWithCheckpointResume(t *testing.T) {
 		Checkpointer:    saver,
 		InterruptBefore: []string{"execute_tools"},
 		RecursionLimit:  20,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewReActGraph: %v", err)
 	}

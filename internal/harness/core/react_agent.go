@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -208,10 +210,16 @@ func (ec *reActExecCtx) send(ev any) {
 type execContext struct {
 	instruction        string
 	returnDirectly     map[string]bool
-	toolInfos          []*schema.ToolInfo
+	toolInfos          []*schema.ToolInfo // from config.Tools + contributor ToolInfos
 	deferredToolInfos  []*schema.ToolInfo
 	toolSearchTool     *schema.ToolInfo
 	emitInternalEvents bool
+
+	// ToolContributor results (collected once in once.Do).
+	allTools              []Tool
+	contribTools          []Tool
+	contribToolInfos      []*schema.ToolInfo
+	contribReturnDirectly map[string]bool
 }
 
 // ---- Run function builder ----
@@ -221,13 +229,12 @@ func (a *ReActAgent[M]) buildRunFunc(ctx context.Context) typedRunFunc[M] {
 	a.once.Do(func() {
 		ec, err := a.prepareExecContext(ctx)
 		if err != nil {
-			onceRun = func(_ context.Context, _ *typedRunParams[M]) {}
+			onceRun = func(_ context.Context, p *typedRunParams[M]) { p.generator.Send(&TypedAgentEvent[M]{Err: err}) }
 			a.run = onceRun
 			return
 		}
 		a.exeCtx = ec
-		hasTools := len(a.config.Tools) > 0 || (a.config.ToolsConfig != nil && (len(a.config.ToolsConfig.Tools) > 0 || a.config.ToolsConfig.Registry != nil))
-		if !hasTools && len(a.config.Middlewares) == 0 {
+		if len(ec.allTools) == 0 && len(ec.toolInfos) == 0 && len(a.config.Middlewares) == 0 && !a.config.GraphReAct {
 			onceRun = a.buildNoToolsRunFunc()
 		} else if a.config.GraphReAct {
 			onceRun = a.buildGraphReActRunFunc()
@@ -239,7 +246,7 @@ func (a *ReActAgent[M]) buildRunFunc(ctx context.Context) typedRunFunc[M] {
 	return a.run
 }
 
-func (a *ReActAgent[M]) prepareExecContext(_ context.Context) (*execContext, error) {
+func (a *ReActAgent[M]) prepareExecContext(ctx context.Context) (*execContext, error) {
 	instruction := a.config.Instruction
 	if instruction == "" {
 		instruction = internal.DefaultSystemPrompt
@@ -248,7 +255,47 @@ func (a *ReActAgent[M]) prepareExecContext(_ context.Context) (*execContext, err
 	if rd == nil {
 		rd = make(map[string]bool)
 	}
-	return &execContext{instruction: instruction, returnDirectly: rd, toolInfos: toolsToInfosTyped[M](a.config.Tools), emitInternalEvents: a.config.EmitInternalEvents}, nil
+
+	// Collect from ToolContributor middlewares.
+	contribTools := collectContributorTools(ctx, a.config.Middlewares)
+	contribInfos := collectContributorToolInfos(ctx, a.config.Middlewares)
+	contribRD := collectContributorReturnDirectly(ctx, a.config.Middlewares)
+
+	// Merge return-directly.
+	mergedRD := make(map[string]bool, len(rd)+len(contribRD))
+	for k, v := range rd {
+		mergedRD[k] = v
+	}
+	for k, v := range contribRD {
+		mergedRD[k] = v
+	}
+
+	// Build the same name-indexed set used by dispatch. Explicit tools take
+	// precedence over registry entries, including the automatic ToolsConfig.
+	tc := ToolsNodeConfig{}
+	if a.config.ToolsConfig != nil {
+		tc = *a.config.ToolsConfig
+		maps.Copy(mergedRD, tc.ReturnDirectly)
+		maps.Copy(mergedRD, contribRD)
+	}
+	tc.Tools = slices.Concat(a.config.Tools, tc.Tools, contribTools)
+	node := NewToolsNode[M](&tc)
+	allTools := make([]Tool, 0, len(node.toolMap))
+	for _, name := range slices.Sorted(maps.Keys(node.toolMap)) {
+		allTools = append(allTools, node.toolMap[name])
+	}
+	allInfos := mergeToolInfos(toolsToInfosTyped[M](allTools), contribInfos)
+
+	return &execContext{
+		instruction:           instruction,
+		returnDirectly:        mergedRD,
+		toolInfos:             allInfos,
+		allTools:              allTools,
+		contribTools:          contribTools,
+		contribToolInfos:      contribInfos,
+		contribReturnDirectly: contribRD,
+		emitInternalEvents:    a.config.EmitInternalEvents,
+	}, nil
 }
 
 // ---- No-tools run function ----
@@ -256,12 +303,12 @@ func (a *ReActAgent[M]) prepareExecContext(_ context.Context) (*execContext, err
 func (a *ReActAgent[M]) buildNoToolsRunFunc() typedRunFunc[M] {
 	return func(ctx context.Context, p *typedRunParams[M]) {
 		// BeforeAgent middleware
-		rc := &ReActAgentContext{Instruction: a.exeCtx.instruction, Tools: a.config.Tools, ReturnDirectly: a.exeCtx.returnDirectly}
+		rc := &ReActAgentContext{Instruction: a.exeCtx.instruction, Tools: slices.Clone(a.exeCtx.allTools), ReturnDirectly: maps.Clone(a.exeCtx.returnDirectly)}
 		if err := a.runBeforeAgent(&ctx, rc, p.generator); err != nil {
 			return
 		}
 
-		model := BuildModelWrapperChain(a.config.Model, nil, a.config)
+		model := BuildModelWrapperChain(a.config.Model, nil, a.config, a.exeCtx.toolInfos)
 		state := NewReActAgentState(p.input.Messages, a.exeCtx.toolInfos, a.config.MaxIterations)
 
 		// BeforeModelRewrite middleware
@@ -280,7 +327,7 @@ func (a *ReActAgent[M]) buildNoToolsRunFunc() typedRunFunc[M] {
 		}
 
 		modelMsgs := buildModelInputFromState[M](state.Messages, rc.Instruction)
-		resp, err := model.Generate(ctx, modelMsgs)
+		resp, err := model.Generate(ctx, modelMsgs, modelToolsOption{tools: mc.Tools})
 		if err != nil {
 			p.generator.Send(&TypedAgentEvent[M]{Err: err})
 			return
@@ -589,7 +636,11 @@ func (a *ReActAgent[M]) buildGraphReActRunFunc() typedRunFunc[M] {
 		graphCfg := &ReActGraphConfig{
 			Checkpointer:    a.config.GraphReActCheckpointer,
 			InterruptBefore: a.config.GraphReActInterruptBefore,
-			RecursionLimit:  a.config.MaxIterations * 2, // each iter = 2 nodes, so allow extra
+			RecursionLimit:  a.config.MaxIterations*2 + 4,
+		}
+
+		if a.config.MaxIterations <= 0 {
+			graphCfg.RecursionLimit = 24
 		}
 
 		// Type-assert the agent to *ReActAgent[*schema.Message].
@@ -599,7 +650,7 @@ func (a *ReActAgent[M]) buildGraphReActRunFunc() typedRunFunc[M] {
 			return
 		}
 
-		rg, err := NewReActGraph(msgAgent, graphCfg)
+		rg, err := NewReActGraph(msgAgent, graphCfg, a.exeCtx.toolInfos)
 		if err != nil {
 			p.generator.Send(&TypedAgentEvent[M]{Err: fmt.Errorf("NewReActGraph: %w", err)})
 			return

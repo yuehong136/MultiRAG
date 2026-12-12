@@ -3,13 +3,18 @@ package providers
 import (
 	"context"
 	"encoding/json"
+
 	"net/http"
-	"net/http/httptest"
+	"sync"
+
 	"testing"
 
 	"multirag/internal/harness/core"
+	"multirag/internal/harness/core/middlewares/filesystem"
+	"multirag/internal/harness/core/middlewares/skill"
 	"multirag/internal/harness/core/profile"
 	"multirag/internal/harness/core/schema"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 // ---- Anthropic provider tests ----
@@ -29,7 +34,7 @@ func TestAnthropicProvider_Registration(t *testing.T) {
 
 func TestAnthropicModel_Generate(t *testing.T) {
 	// Mock Anthropic API server.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify headers.
 		if r.Header.Get("x-api-key") != "secret-key" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -81,7 +86,7 @@ func TestAnthropicModel_Generate(t *testing.T) {
 }
 
 func TestAnthropicModel_ToolCalls(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"content": []map[string]any{
 				{
@@ -138,7 +143,7 @@ func TestOpenAIProvider_Registration(t *testing.T) {
 }
 
 func TestOpenAIModel_Generate(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk-secret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -176,7 +181,7 @@ func TestOpenAIModel_Generate(t *testing.T) {
 }
 
 func TestOpenAIModel_ToolCalls(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"choices": []map[string]any{
 				{
@@ -228,7 +233,7 @@ func TestProfileWithAnthropicProvider(t *testing.T) {
 	resetProfileRegistries()
 
 	// Setup mock Anthropic API.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"content": []map[string]any{
 				{"type": "text", "text": "Profile integration works"},
@@ -310,7 +315,7 @@ func TestToolSchemaReachesProvider(t *testing.T) {
 	for _, provider := range []string{"openai", "anthropic"} {
 		t.Run(provider, func(t *testing.T) {
 			requests := make(chan json.RawMessage, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ Tools json.RawMessage }
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					http.Error(w, "invalid request", http.StatusBadRequest)
@@ -350,6 +355,116 @@ func TestToolSchemaReachesProvider(t *testing.T) {
 				var tools []anthropicToolDef
 				if err := json.Unmarshal(wire, &tools); err != nil || len(tools) != 1 || tools[0].Name != "fixture_tool" || tools[0].InputSchema == nil {
 					t.Fatalf("unexpected Anthropic tools: %s (%v)", wire, err)
+				}
+			}
+		})
+	}
+}
+
+// The fixture only supports read_file. Other filesystem calls would panic.
+type requestFS struct {
+	filesystem.Backend
+	reads []string
+}
+
+func (f *requestFS) Read(path string) (string, error) {
+	f.reads = append(f.reads, path)
+	return "fixture-result", nil
+}
+
+func TestContributorSchemasAndDispatchOnWire(t *testing.T) {
+	for _, provider := range []string{"openai", "anthropic"} {
+		t.Run(provider, func(t *testing.T) {
+			var wire []map[string]any
+			var mu sync.Mutex
+			server := harnesstest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, "invalid body", 400)
+					return
+				}
+				mu.Lock()
+				wire = append(wire, req)
+				mu.Unlock()
+				if provider == "openai" {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"read_file","arguments":"{\"input\":\"example.txt\"}"}}]}}]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"content":[{"type":"tool_use","id":"1","name":"read_file","input":{"input":"example.txt"}}]}`))
+				}
+			}))
+			defer server.Close()
+			options := map[string]any{"api_base": server.URL}
+			var m core.Model[*schema.Message] = newOpenAIModel("fixture", options)
+			if provider == "anthropic" {
+				m = newAnthropicModel("fixture", options)
+			}
+			if err := m.BindTools([]*schema.ToolInfo{{Name: "default_tool"}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, graphMode := range []bool{false, true} {
+				fs := &requestFS{}
+				a := core.NewReActAgent(&core.ReActConfig[*schema.Message]{
+					Model: m, GraphReAct: graphMode, GraphReActInterruptBefore: []string{},
+					ReturnDirectly: map[string]bool{"read_file": true}, MaxIterations: 1,
+					Middlewares: []core.ReActMiddleware{filesystem.New(&filesystem.Config{Backend: fs}),
+						skill.New(&skill.TypedConfig[*schema.Message]{Skills: []skill.Config{{Name: "review", ExecutionMode: skill.ModeFork}}})},
+				})
+				it := a.Run(t.Context(), &core.AgentInput{Messages: []core.Message{schema.UserMessage("read")}})
+				var result string
+				for ev, ok := it.Next(); ok; ev, ok = it.Next() {
+					if ev.Err != nil {
+						t.Fatal(ev.Err)
+					}
+					if ev.Output != nil && ev.Output.MessageOutput != nil && ev.Output.MessageOutput.Message != nil {
+						result = ev.Output.MessageOutput.Message.Content
+					}
+				}
+				if result != "     1: fixture-result" || len(fs.reads) != 1 || fs.reads[0] != "example.txt" {
+					t.Fatalf("result %s reads %v", result, fs.reads)
+				}
+			}
+			// An independent call must retain the model's original binding.
+			if _, err := m.Generate(t.Context(), []*schema.Message{schema.UserMessage("independent")}); err != nil {
+				t.Fatal(err)
+			}
+			server.Close()
+			if len(wire) != 3 {
+				t.Fatalf("requests: %d", len(wire))
+			}
+			for i, req := range wire {
+				tools := map[string]any{}
+				for _, item := range req["tools"].([]any) {
+					def := item.(map[string]any)
+					key := "input_schema"
+					if provider == "openai" {
+						def = def["function"].(map[string]any)
+						key = "parameters"
+					}
+					name := def["name"].(string)
+					if _, exists := tools[name]; exists {
+						t.Fatalf("duplicate %s", name)
+					}
+					tools[name] = def[key]
+				}
+				_, bound := tools["default_tool"]
+				if i == 2 {
+					if !bound || len(tools) != 1 {
+						t.Fatalf("shared binding changed: %v", tools)
+					}
+					continue
+				}
+				if bound {
+					t.Fatal("model default leaked into agent request")
+				}
+				for name, field := range map[string]string{"read_file": "input", "execute": "command", "skill_review": "input"} {
+					schema, ok := tools[name].(map[string]any)
+					if !ok || schema["type"] != "object" {
+						t.Fatalf("missing %s schema: %v", name, tools)
+					}
+					required := schema["required"].([]any)
+					if len(required) != 1 || required[0] != field || schema["properties"].(map[string]any)[field].(map[string]any)["type"] != "string" {
+						t.Fatalf("%s: %v", name, schema)
+					}
 				}
 			}
 		})

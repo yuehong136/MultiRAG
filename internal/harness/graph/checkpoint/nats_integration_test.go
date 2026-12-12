@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +21,10 @@ import (
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/graph"
+	"multirag/internal/harness/graph/interrupt"
 	"multirag/internal/harness/graph/pregel"
 	"multirag/internal/harness/graph/types"
+	"multirag/internal/harness/internal/harnesstest"
 )
 
 func TestNATSSaverJetStream(t *testing.T) {
@@ -81,6 +84,27 @@ func TestNATSSaverJetStream(t *testing.T) {
 		t.Fatalf("wrong initial state: %v (%v)", state, err)
 	}
 
+	review := graph.NewStateGraph(map[string]any{"id": nil})
+	var writes int
+	review.AddNode("commit", func(_ context.Context, state any) (any, error) {
+		writes++
+		return state, nil
+	})
+	review.AddEdge(constants.Start, "commit")
+	review.AddEdge("commit", constants.End)
+	approval := &types.RunnableConfig{ThreadID: "review:checkpoint", Durability: types.DurabilityAsync}
+	compileReview := func(cp graph.Checkpointer) *graph.CompiledGraph {
+		cg, err := review.Compile(graph.WithCheckpointer(cp), graph.WithInterrupts("commit"), graph.WithInterruptsAfter("commit"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cg
+	}
+	number := json.Number("9007199254740993")
+	if _, err := compileReview(saver).Invoke(ctx, map[string]any{"id": number}, approval); !interrupt.IsInterrupt(err) || writes != 0 {
+		t.Fatalf("before: %v writes=%d", err, writes)
+	}
+
 	if err := saver.Close(); err != nil || owner.IsClosed() {
 		t.Fatalf("saver close must leave its connection to the caller: %v", err)
 	}
@@ -99,9 +123,21 @@ func TestNATSSaverJetStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
+	reviewed := compileReview(reopened)
+	if _, err := reviewed.Invoke(ctx, nil, approval); !interrupt.IsInterrupt(err) || writes != 1 {
+		t.Fatalf("after: %v writes=%d", err, writes)
+	}
+	final, err := reviewed.Invoke(ctx, nil, approval)
+	if err != nil || writes != 1 || final.(map[string]any)["id"] != number {
+		t.Fatalf("resume: %v %v writes=%d", final, err, writes)
+	}
+	t.Logf("JetStream approvals across clients, id=%s writes=%d", number, writes)
 	latest, err := reopened.Get(ctx, thread)
 	if err != nil || latest["id"] != "latest" {
 		t.Fatalf("wrong durable checkpoint: %v (%v)", latest, err)
+	}
+	if _, err := reopened.Get(ctx, map[string]any{constants.ConfigKeyThreadID: thread[constants.ConfigKeyThreadID], constants.ConfigKeyCheckpointID: "absent"}); err == nil {
+		t.Fatal("loaded latest in place of missing checkpoint")
 	}
 	resumed := pregel.NewEngine(compiled.GetGraph(), pregel.WithCheckpointer(reopened), pregel.WithConfig(runConfig))
 	state, err = resumed.RunSync(ctx, nil)
@@ -144,6 +180,7 @@ func TestNATSSaverJetStream(t *testing.T) {
 	if _, err := readerJS.KeyValue(ctx, cfg.Bucket); !errors.Is(err, jetstream.ErrBucketNotFound) {
 		t.Fatalf("scratch bucket still present: %v", err)
 	}
+	harnesstest.Record(t, "released", "bucket", url+"/harness_test")
 	t.Log("validated JetStream persistence, retained history, Pregel resume, cancellation, tenant isolation and bucket release")
 }
 
@@ -153,14 +190,24 @@ func startNATS(t *testing.T) string {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("MULTIRAG_HARNESS_NATS_SERVER must point to a local nats-server executable")
 	}
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 	logPath := filepath.Join(dir, "server.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
-	cmd := exec.Command(binary, "-a", "127.0.0.1", "-p", "-1", "-js", "-sd", dir, "--ports_file_dir", dir)
+	ln, addr := harnesstest.Loopback(t)
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnesstest.Record(t, "reserve", "nats", addr+" "+dir)
+	harnesstest.Record(t, "reserve", "bucket", addr+"/harness_test")
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "-a", "127.0.0.1", "-p", port, "-js", "-sd", dir, "--ports_file_dir", dir)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -172,8 +219,10 @@ func startNATS(t *testing.T) string {
 			content, _ := os.ReadFile(logPath)
 			t.Logf("NATS server log:\n%s", content)
 		}
+		harnesstest.Record(t, "reaped", "nats-pid", fmt.Sprint(cmd.Process.Pid))
 		t.Logf("reaped loopback NATS server PID %d", cmd.Process.Pid)
 	})
+	harnesstest.Record(t, "started", "nats-pid", fmt.Sprint(cmd.Process.Pid))
 	path := filepath.Join(dir, fmt.Sprintf("%s_%d.ports", filepath.Base(binary), cmd.Process.Pid))
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
@@ -186,6 +235,9 @@ func startNATS(t *testing.T) string {
 		case <-poll.C:
 			var ports struct{ Nats []string }
 			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &ports) == nil && len(ports.Nats) == 1 {
+				if ports.Nats[0] != "nats://"+addr {
+					t.Fatalf("unexpected NATS listener %q", ports.Nats[0])
+				}
 				t.Logf("owned NATS server PID %d at %s", cmd.Process.Pid, ports.Nats[0])
 				return ports.Nats[0]
 			}

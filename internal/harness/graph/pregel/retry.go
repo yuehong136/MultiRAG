@@ -3,9 +3,12 @@ package pregel
 
 import (
 	"context"
+	stdErrors "errors"
 	"fmt"
 	"time"
 
+	"multirag/internal/harness/graph/errors"
+	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
 )
 
@@ -24,7 +27,7 @@ func NewRetryExecutor(policy *types.RetryPolicy) *RetryExecutor {
 }
 
 // Execute executes a function with retry logic.
-func (e *RetryExecutor) Execute(ctx context.Context, name string, fn func(context.Context) (interface{}, error)) (output interface{}, err error) {
+func (e *RetryExecutor) Execute(ctx context.Context, name string, fn func(context.Context) (any, error)) (output any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			output = nil
@@ -33,9 +36,12 @@ func (e *RetryExecutor) Execute(ctx context.Context, name string, fn func(contex
 	}()
 
 	var lastErr error
-	var lastOutput interface{}
+	var lastOutput any
 
 	for attempt := 1; attempt <= e.policy.MaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Execute the function
 		output, err = fn(ctx)
 		if err == nil {
@@ -43,6 +49,13 @@ func (e *RetryExecutor) Execute(ctx context.Context, name string, fn func(contex
 		}
 
 		// Check if this is a non-retryable error
+		// Retrying a macro would also repeat already completed children.
+		if errors.IsGraphInterrupt(err) || stdErrors.Is(err, context.Canceled) || stdErrors.Is(err, context.DeadlineExceeded) ||
+			stdErrors.Is(err, graph.ErrParallelItemFailed) || stdErrors.Is(err, graph.ErrParallelResumeStateInvalid) ||
+			stdErrors.Is(err, graph.ErrLoopExecutionFailed) || stdErrors.Is(err, graph.ErrLoopMaxIterationsExceeded) ||
+			stdErrors.Is(err, graph.ErrLoopResumeStateInvalid) {
+			return nil, err
+		}
 		if e.policy.RetryOn != nil && !e.policy.RetryOn(err) {
 			return nil, fmt.Errorf("node %s failed with non-retryable error: %w", name, err)
 		}
@@ -90,7 +103,7 @@ type RetryExhaustedError struct {
 	NodeName   string
 	Attempts   int
 	LastErr    error
-	LastOutput interface{}
+	LastOutput any
 }
 
 // Error implements the error interface.

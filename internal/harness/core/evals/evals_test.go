@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"multirag/internal/harness/internal/harnesstest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -177,7 +178,7 @@ func TestSteps(t *testing.T) {
 
 // TestFileContentEquals verifies the FileContentEquals scorer.
 func TestFileContentEquals(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 	path := filepath.Join(dir, "test.txt")
 	os.WriteFile(path, []byte("hello world"), 0644)
 
@@ -196,7 +197,7 @@ func TestFileContentEquals(t *testing.T) {
 
 // TestFileContains verifies the FileContains scorer.
 func TestFileContains(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 	path := filepath.Join(dir, "test.txt")
 	os.WriteFile(path, []byte("hello world foo bar"), 0644)
 
@@ -372,7 +373,7 @@ func TestRun_Parallel(t *testing.T) {
 
 // TestReportOutput verifies report file generation.
 func TestReportOutput(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 	model := &mockEvalModel{}
 	model.addResp("report test")
 

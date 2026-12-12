@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -538,9 +539,10 @@ func TestGraph_CheckpointInterruptResume(t *testing.T) {
 	ctx := context.Background()
 
 	// Phase 1: invoke — should interrupt before step2
+	cfg := &types.RunnableConfig{ThreadID: "three-steps"}
 	_, err = compiled.Invoke(ctx, &dagState{
 		Messages: []string{"start"},
-	})
+	}, cfg)
 	if err == nil {
 		t.Fatal("expected interrupt error")
 	}
@@ -555,18 +557,12 @@ func TestGraph_CheckpointInterruptResume(t *testing.T) {
 	// Phase 2: resume from checkpoint
 	// NOTE: Resume via compiled.Invoke with the same compiled graph + checkpointer.
 	// The checkpointer stores the interrupt state, and Invoke should detect it.
-	result, err := compiled.Invoke(ctx, &dagState{})
-	if err != nil {
-		// KNOWN: Invoke may return the interrupt again depending on checkpointer
-		// behavior. The checkpointer tracks resume state; Invoke with empty state
-		// may not resume correctly. Using compiled.Resume() is not available.
-		t.Logf("Phase 2 resume returned error (may need explicit resume API): %v", err)
-		t.Logf("Phase 2 order: %v", order)
-	} else {
-		t.Logf("After phase 2 (resume): %v", order)
-		if m, ok := result.(map[string]interface{}); ok {
-			t.Logf("Messages after resume: %v", m["Messages"])
-		}
+	result, err := compiled.Invoke(ctx, nil, cfg)
+	if err != nil || !slices.Equal(order, []string{"step1", "step2", "step3"}) {
+		t.Fatalf("resume order=%v error=%v", order, err)
+	}
+	if got := result.(*dagState).Messages; !slices.Equal(got, []string{"start", "step1 done", "step2 done", "step3 done"}) {
+		t.Fatalf("messages after resume: %v", got)
 	}
 }
 
@@ -1214,17 +1210,12 @@ func TestGraph_100NodeChain(t *testing.T) {
 
 	state, err := compiled.Invoke(context.Background(), &dagState{})
 	if err != nil {
-		// Large chains may fail under inline execution (buffer limits).
-		// This is expected — the test verifies the engine doesn't panic/crash.
-		t.Logf("100-node chain: Invoke error (expected in inline mode): %v", err)
-		return
+		t.Fatal(err)
 	}
 	s, ok := state.(*dagState)
-	if !ok || s == nil {
-		t.Log("100-node chain completed (state unavailable)")
-		return
+	if !ok || s == nil || len(s.Messages) != n || s.Messages[n-1] != names[n-1] {
+		t.Fatalf("incomplete chain: %v", state)
 	}
-	t.Logf("100-node chain: %d messages, final step %d", len(s.Messages), s.Step)
 }
 
 // TestGraph_50WayFanIn verifies 50 parallel branches merging via AllPredecessor.

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"multirag/internal/harness/core"
+	"multirag/internal/harness/core/schema"
 )
 
 // ---- Test Backend ----
@@ -46,35 +47,30 @@ func (b *testBackend) Execute(command string) (string, error) { return "done", n
 
 // ---- Tests ----
 
+// getTools is a helper that calls ContributeTools and returns the tool list.
+func getTools(mw *middleware[*schema.Message]) []core.Tool {
+	return mw.ContributeTools(context.Background())
+}
+
 func TestNew_NilBackend(t *testing.T) {
 	mw := New(nil)
-	rc := &core.ReActAgentContext{Instruction: "base", Tools: make([]core.Tool, 0)}
-	_, newRc, err := mw.BeforeAgent(context.Background(), rc)
-	if err != nil {
-		t.Fatalf("BeforeAgent: %v", err)
-	}
-	if len(newRc.Tools) != 0 {
+	tools := getTools(mw)
+	if len(tools) != 0 {
 		t.Error("nil backend should not add tools")
 	}
 }
 
 func TestNew_AddsAllTools(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{readResult: "hello"}})
-	rc := &core.ReActAgentContext{Instruction: "base", Tools: make([]core.Tool, 0)}
-	_, newRc, err := mw.BeforeAgent(context.Background(), rc)
-	if err != nil {
-		t.Fatalf("BeforeAgent: %v", err)
-	}
-	if len(newRc.Tools) != 7 {
-		t.Errorf("expected 7 tools, got %d", len(newRc.Tools))
+	tools := getTools(mw)
+	if len(tools) != 7 {
+		t.Errorf("expected 7 tools, got %d", len(tools))
 	}
 }
 
 func TestTool_Read_Function(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{readResult: "file content"}})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "read_file" {
 			result, err := tool.Invoke(context.Background(), "test.txt")
 			if err != nil {
@@ -92,9 +88,7 @@ func TestTool_Read_Function(t *testing.T) {
 func TestTool_Write_Function(t *testing.T) {
 	backend := &testBackend{}
 	mw := New(&Config{Backend: backend})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "write_file" {
 			result, err := tool.Invoke(context.Background(), "file.txt|Hello World")
 			if err != nil {
@@ -110,9 +104,7 @@ func TestTool_Write_Function(t *testing.T) {
 func TestTool_Edit_Function(t *testing.T) {
 	backend := &testBackend{}
 	mw := New(&Config{Backend: backend})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "edit_file" {
 			result, err := tool.Invoke(context.Background(), "file.txt|old text|new text")
 			if err != nil {
@@ -128,9 +120,7 @@ func TestTool_Edit_Function(t *testing.T) {
 func TestTool_Ls_Function(t *testing.T) {
 	backend := &testBackend{lsResult: []string{"a.txt", "b.txt"}}
 	mw := New(&Config{Backend: backend})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "ls" {
 			result, err := tool.Invoke(context.Background(), ".")
 			if err != nil {
@@ -147,9 +137,7 @@ func TestTool_Ls_Function(t *testing.T) {
 
 func TestTool_Glob_Function(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{}})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "glob" {
 			result, err := tool.Invoke(context.Background(), "*.txt")
 			if err != nil {
@@ -166,9 +154,7 @@ func TestTool_Glob_Function(t *testing.T) {
 
 func TestTool_Grep_Function(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{}})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "grep" {
 			result, err := tool.Invoke(context.Background(), "pattern|.")
 			if err != nil {
@@ -185,9 +171,7 @@ func TestTool_Grep_Function(t *testing.T) {
 
 func TestTool_Execute_Function(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{}})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "execute" {
 			result, err := tool.Invoke(context.Background(), "ls -la")
 			if err != nil {
@@ -204,9 +188,7 @@ func TestTool_Execute_Function(t *testing.T) {
 
 func TestTool_ReadError(t *testing.T) {
 	mw := New(&Config{Backend: &testBackend{readErr: errors.New("permission denied")}})
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "read_file" {
 			_, err := tool.Invoke(context.Background(), "secret.txt")
 			if err != nil {
@@ -225,9 +207,7 @@ func TestTool_Config_DisableTool(t *testing.T) {
 		},
 	}
 	mw := New(cfg)
-	rc := &core.ReActAgentContext{Tools: make([]core.Tool, 0)}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "execute" {
 			t.Error("execute tool should be disabled")
 		}
@@ -240,9 +220,7 @@ func TestTool_ReadBytesLimit(t *testing.T) {
 		ReadBytes: 100,
 	}
 	mw := New(cfg)
-	rc := &core.ReActAgentContext{}
-	_, newRc, _ := mw.BeforeAgent(context.Background(), rc)
-	for _, tool := range newRc.Tools {
+	for _, tool := range getTools(mw) {
 		if tool.Name() == "read_file" {
 			result, err := tool.Invoke(context.Background(), "short.txt")
 			if err != nil {

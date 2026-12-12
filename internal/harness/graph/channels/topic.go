@@ -2,6 +2,7 @@ package channels
 
 import (
 	"multirag/internal/harness/graph/errors"
+	"reflect"
 )
 
 // Topic is a configurable PubSub Topic.
@@ -42,6 +43,10 @@ func flatten(values []interface{}) []interface{} {
 	for _, v := range values {
 		if list, ok := v.([]interface{}); ok {
 			result = append(result, list...)
+		} else if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() != reflect.Uint8 {
+			for i := 0; i < rv.Len(); i++ {
+				result = append(result, rv.Index(i).Interface())
+			}
 		} else {
 			result = append(result, v)
 		}

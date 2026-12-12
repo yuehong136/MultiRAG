@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -17,10 +19,8 @@ import (
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/graph"
+	"multirag/internal/harness/graph/interrupt"
 	"multirag/internal/harness/graph/types"
-
-	"go.uber.org/zap"
-	"multirag/internal/common"
 )
 
 // Engine implements the Pregel (bulk-synchronous parallel) execution model
@@ -38,6 +38,7 @@ type Engine struct {
 	graph               *graph.StateGraph
 	checkpointer        graph.Checkpointer
 	interrupts          map[string]bool
+	interruptsAfter     map[string]bool
 	recursionLimit      int
 	debug               bool
 	config              *types.RunnableConfig
@@ -56,15 +57,7 @@ type deferredCheckpoint struct {
 	ThreadID     string
 	CheckpointID string
 	Step         int
-	Checkpoint   map[string]interface{}
-}
-
-const interruptCursorKey = "__pregel_interrupt_cursor__"
-
-type interruptCursor struct {
-	Step              int
-	CompletedTasks    map[string]bool
-	LastCompletedNode string
+	Checkpoint   map[string]any
 }
 
 // NewEngine creates a new Pregel engine bound to a StateGraph.
@@ -76,6 +69,7 @@ func NewEngine(g *graph.StateGraph, opts ...EngineOption) *Engine {
 	eng := &Engine{
 		graph:           g,
 		interrupts:      make(map[string]bool),
+		interruptsAfter: make(map[string]bool),
 		recursionLimit:  25,
 		debug:           false,
 		config:          types.NewRunnableConfig(),
@@ -96,30 +90,6 @@ func NewEngine(g *graph.StateGraph, opts ...EngineOption) *Engine {
 	}
 
 	return eng
-}
-
-// RunCompiledGraph runs a compiled graph using its configured Pregel engine options.
-func RunCompiledGraph(
-	ctx context.Context,
-	cg *graph.CompiledGraph,
-	input interface{},
-	config *types.RunnableConfig,
-	_ types.StreamMode,
-) (interface{}, error) {
-	// Extract interrupt node names from the set
-	interruptKeys := make([]string, 0, len(cg.GetInterrupts()))
-	for k := range cg.GetInterrupts() {
-		interruptKeys = append(interruptKeys, k)
-	}
-
-	engine := NewEngine(cg.GetGraph(),
-		WithCheckpointer(cg.GetCheckpointer()),
-		WithInterrupts(interruptKeys...),
-		WithRecursionLimit(cg.GetRecursionLimit()),
-		WithDebug(cg.IsDebug()),
-		WithConfig(config),
-	)
-	return engine.RunSync(ctx, input)
 }
 
 // EngineOption is an option for configuring the Pregel engine.
@@ -144,6 +114,15 @@ func WithInterrupts(nodes ...string) EngineOption {
 	}
 }
 
+// WithInterruptsAfter sets the after-execution interrupt nodes.
+func WithInterruptsAfter(nodes ...string) EngineOption {
+	return func(e *Engine) {
+		for _, node := range nodes {
+			e.interruptsAfter[node] = true
+		}
+	}
+}
+
 // WithRecursionLimit sets the recursion limit.
 func WithRecursionLimit(limit int) EngineOption {
 	return func(e *Engine) {
@@ -161,7 +140,9 @@ func WithDebug(debug bool) EngineOption {
 // WithConfig sets the runnable config.
 func WithConfig(cfg *types.RunnableConfig) EngineOption {
 	return func(e *Engine) {
-		e.config = cfg
+		if cfg != nil {
+			e.config = cfg
+		}
 	}
 }
 
@@ -198,11 +179,11 @@ func WithBackgroundExecutor(exec *BackgroundExecutor) EngineOption {
 // ExecuteResult represents the result of graph execution.
 type ExecuteResult struct {
 	// Final state of the graph.
-	State interface{}
+	State any
 	// Checkpoint ID for this execution.
 	CheckpointID string
 	// Metadata about the execution.
-	Metadata map[string]interface{}
+	Metadata map[string]any
 }
 
 // Run executes the graph using the Pregel algorithm and returns streaming events.
@@ -212,15 +193,22 @@ type ExecuteResult struct {
 //
 // The caller MUST read from outputCh until it is closed to prevent goroutine leaks.
 // For synchronous execution, use RunSync instead.
-func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMode) (<-chan interface{}, <-chan error) {
-	outputCh := make(chan interface{}, 100)
+func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-chan any, <-chan error) {
+	outputCh := make(chan any, 100)
 	errCh := make(chan error, 1)
 
+	// A run owns all execution and checkpoint state. Engines may be reused
+	// by concurrent callers with a shared immutable graph and checkpointer.
+	run := *e
+	e = &run
 	go func() {
 		defer close(errCh)
 
 		// Create stream manager for event streaming
 		streamManager := NewStreamManager(mode, 100)
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		streamManager.done = ctx.Done()
 
 		// WaitGroup ensures the forward goroutine exits before we close outputCh,
 		// preventing a data race between close(outputCh) and outputCh <- event.
@@ -284,42 +272,89 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 		// Get thread ID for checkpointing
 		threadID := e.getThreadID()
 
-		cursor := interruptCursor{CompletedTasks: make(map[string]bool)}
-		resumingInterrupt := false
-		// Load checkpoint only when resuming (input == nil).
-		// New executions (input != nil) start from scratch — checkpoint is not loaded,
-		// preventing state from bleeding across independent runs on the same Engine.
+		pipelineCtx = context.WithValue(pipelineCtx, interrupt.ThreadIDCtxKey{}, threadID)
+		if !interrupt.IsInterruptContext(pipelineCtx) {
+			pipelineCtx = interrupt.WithInterruptContext(pipelineCtx)
+		}
+		step := 0
+		completedTasks := make(map[string]bool)
+		lastCompletedNode := ""
+		lastState := input
+		skipBefore := false
+		var pending []string
+		var subStates map[string]json.RawMessage
 		if input == nil && e.checkpointer != nil {
-			cpData, err := e.checkpointer.Get(ctx, map[string]interface{}{
-				constants.ConfigKeyThreadID: threadID,
-			})
+			cpConfig := map[string]any{constants.ConfigKeyThreadID: threadID}
+			if id, ok := e.config.Get(constants.ConfigKeyCheckpointID); ok {
+				cpConfig[constants.ConfigKeyCheckpointID] = id
+			}
+			data, err := e.checkpointer.Get(ctx, cpConfig)
 			if err != nil {
 				errCh <- fmt.Errorf("failed to load checkpoint: %w", err)
 				return
 			}
-			if cpData != nil {
-				if raw, ok := cpData[interruptCursorKey]; ok {
-					encoded, ok := raw.(string)
-					if !ok {
-						errCh <- fmt.Errorf("invalid interrupt checkpoint cursor: %T", raw)
-						return
-					}
-					if err := json.Unmarshal([]byte(encoded), &cursor); err != nil {
-						errCh <- fmt.Errorf("decode interrupt checkpoint cursor: %w", err)
-						return
-					}
-					delete(cpData, interruptCursorKey)
-					resumingInterrupt = true
-				}
-				if err := channelRegistry.RestoreFromCheckpoint(cpData); err != nil {
-					errCh <- fmt.Errorf("failed to restore from checkpoint: %w", err)
+			if data == nil {
+				errCh <- fmt.Errorf("resume checkpoint not found")
+				return
+			}
+			cpData := maps.Clone(data)
+			if raw, ok := cpData["__step__"]; ok {
+				step, err = strconv.Atoi(fmt.Sprint(raw))
+				if err != nil || step < 0 {
+					errCh <- fmt.Errorf("invalid checkpoint step")
 					return
 				}
-				// Load checkpoint object
-				if cp, err := checkpoint.FromMap(cpData); err == nil {
-					e.currentCheckpoint = cp
+				lastCompletedNode, ok = cpData["__last_completed_node__"].(string)
+				if !ok {
+					errCh <- fmt.Errorf("invalid checkpoint last node")
+					return
+				}
+				encoded, ok := cpData["__completed_tasks__"].(string)
+				if !ok {
+					errCh <- fmt.Errorf("invalid completed tasks")
+					return
+				}
+				if encoded != "" {
+					completedTasks = deserializeStringSet(encoded)
+				}
+				if lastCompletedNode != "" && (!completedTasks[lastCompletedNode] || e.getNode(lastCompletedNode) == nil) {
+					errCh <- fmt.Errorf("invalid completed node")
+					return
+				}
+				if names, ok := cpData["__pending__"].(string); ok && names != "" {
+					pending = strings.Split(names, "\x00")
+					skipBefore = true
+				}
+				if raw, ok := cpData["__sub_state__"]; ok {
+					encoded, ok := raw.(string)
+					if !ok || json.Unmarshal([]byte(encoded), &subStates) != nil {
+						errCh <- fmt.Errorf("invalid subgraph checkpoint")
+						return
+					}
+				}
+				if encoded, ok := cpData["__last_state__"].(string); ok {
+					dec := json.NewDecoder(strings.NewReader(encoded))
+					dec.UseNumber()
+					if err := dec.Decode(&lastState); err != nil {
+						errCh <- fmt.Errorf("invalid last state: %w", err)
+						return
+					}
+				}
+				for _, k := range []string{"__step__", "__completed_tasks__", "__last_completed_node__", "__last_state__", "__pending__", "__sub_state__"} {
+					delete(cpData, k)
 				}
 			}
+			e.registerMapKeys(channelRegistry, cpData)
+			if err := channelRegistry.RestoreFromCheckpoint(cpData); err != nil {
+				errCh <- fmt.Errorf("failed to restore from checkpoint: %w", err)
+				return
+			}
+			state, err := e.buildOutput(channelRegistry, lastState)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			lastState = e.mergeStates(lastState, state)
 		}
 
 		// Initialize new checkpoint if none exists
@@ -334,17 +369,53 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 		// Replace engine-level backgroundExec reference for use by async pipeline
 		e.backgroundExec = backgroundExec
 
-		step := cursor.Step
-		completedTasks := cursor.CompletedTasks
-		lastCompletedNode := cursor.LastCompletedNode
-		lastState := input
-		if resumingInterrupt {
-			var err error
-			lastState, err = e.buildOutput(channelRegistry, nil)
-			if err != nil {
-				errCh <- fmt.Errorf("restore interrupted state: %w", err)
-				return
+		// Interrupts are synchronous barriers, including in exit/async mode.
+		// Save the remaining tasks so a before-breakpoint need not re-evaluate
+		// a branch or replay completed siblings on resume.
+		var asyncWrite <-chan error
+		waitWrite := func() error {
+			if asyncWrite == nil {
+				return nil
 			}
+			err := <-asyncWrite
+			asyncWrite = nil
+			return err
+		}
+		defer waitWrite()
+		pause := func(nextStep int, names []string, states map[string]json.RawMessage) error {
+			if e.checkpointer == nil {
+				return nil
+			}
+			if err := waitWrite(); err != nil {
+				return err
+			}
+			cp := channelRegistry.CreateCheckpoint()
+			for _, k := range []string{"__step__", "__completed_tasks__", "__last_completed_node__", "__last_state__", "__pending__", "__sub_state__"} {
+				if _, exists := channelRegistry.Get(k); exists {
+					return fmt.Errorf("reserved checkpoint key %s", k)
+				}
+			}
+			cp["__step__"] = nextStep
+			cp["__completed_tasks__"] = serializeStringSet(completedTasks)
+			cp["__last_completed_node__"] = lastCompletedNode
+			if len(names) > 0 {
+				cp["__pending__"] = strings.Join(names, "\x00")
+			}
+			if len(states) > 0 {
+				b, err := json.Marshal(states)
+				if err != nil {
+					return err
+				}
+				cp["__sub_state__"] = string(b)
+			}
+			if state, ok := lastState.(map[string]any); ok {
+				b, err := json.Marshal(state)
+				if err != nil {
+					return fmt.Errorf("encode last state: %w", err)
+				}
+				cp["__last_state__"] = string(b)
+			}
+			return e.saveCheckpoint(ctx, threadID, uuid.NewString(), nextStep, cp)
 		}
 
 		for {
@@ -366,54 +437,47 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 			streamManager.EmitCheckpoint(step, channelRegistry.CreateCheckpoint())
 
 			// Determine next tasks
-			tasks, triggers, err := e.prepareNextTasks(channelRegistry, completedTasks, lastCompletedNode, lastState)
+			var tasks []*Task
+			var err error
+			triggers := make(map[string]struct{})
+			if len(pending) > 0 {
+				for _, name := range pending {
+					node := e.getNode(name)
+					if node == nil {
+						errCh <- &errors.NodeNotFoundError{NodeName: name}
+						return
+					}
+					tasks = append(tasks, e.createTask(node, lastState, e.getTriggers(node), nil))
+				}
+				pending = nil
+			} else {
+				tasks, triggers, err = e.prepareNextTasks(ctx, channelRegistry, completedTasks, lastCompletedNode, lastState)
+			}
 			if err != nil {
 				errCh <- fmt.Errorf("failed to prepare next tasks: %w", err)
 				return
 			}
 
 			// Emit task start events
-			for _, task := range tasks {
-				streamManager.EmitTaskStart(step, task.Name, task.ID)
-			}
-
-			// If no tasks, we're done
 			if len(tasks) == 0 {
 				break
 			}
 
 			// Check for interrupts
 			interruptedTasks := e.shouldInterrupt(tasks)
-			if resumingInterrupt {
-				// Continue past the checkpoint's existing breakpoint once.
+			if skipBefore {
 				interruptedTasks = nil
-				resumingInterrupt = false
+				skipBefore = false
 			}
 			if len(interruptedTasks) > 0 {
-				// Save checkpoint
-				if e.checkpointer != nil {
-					checkpoint := channelRegistry.CreateCheckpoint()
-					if _, exists := checkpoint[interruptCursorKey]; exists {
-						errCh <- fmt.Errorf("channel name %q is reserved for the interrupt cursor", interruptCursorKey)
-						return
-					}
-					encoded, err := json.Marshal(interruptCursor{
-						Step: step, CompletedTasks: completedTasks, LastCompletedNode: lastCompletedNode,
-					})
-					if err != nil {
-						errCh <- fmt.Errorf("encode interrupt checkpoint cursor: %w", err)
-						return
-					}
-					checkpoint[interruptCursorKey] = string(encoded)
-					if err := e.checkpointer.Put(ctx, map[string]interface{}{
-						constants.ConfigKeyThreadID: threadID,
-					}, checkpoint); err != nil {
-						errCh <- fmt.Errorf("failed to save checkpoint: %w", err)
-						return
-					}
+				names := make([]string, len(tasks))
+				for i, task := range tasks {
+					names[i] = task.Name
 				}
-
-				// Emit interrupt event
+				if err := pause(step, names, nil); err != nil {
+					errCh <- fmt.Errorf("failed to save checkpoint: %w", err)
+					return
+				}
 				interruptNames := make([]string, len(interruptedTasks))
 				for i, task := range interruptedTasks {
 					interruptNames[i] = task.Name
@@ -425,6 +489,11 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 			}
 
 			// Execute tasks using async pipeline
+			for _, task := range tasks {
+				task.subState = subStates[task.Name]
+				streamManager.EmitTaskStart(step, task.Name, task.ID)
+			}
+			subStates = nil
 			results, err := e.executeTasksAsync(pipelineCtx, tasks, channelRegistry, asyncPipeline, streamManager, step)
 			if err != nil {
 				errCh <- fmt.Errorf("failed to execute tasks: %w", err)
@@ -432,25 +501,38 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 			}
 
 			// Mark tasks as completed and track last state
-			allFailed := len(results) > 0
-			for _, result := range results {
-				if result.Err == nil {
-					allFailed = false
-					completedTasks[result.Name] = true
-					lastCompletedNode = result.Name
-					// Merge result into lastState
-					lastState = e.mergeStates(lastState, result.Output)
-				}
-			}
-			// If every task in this step failed, the graph cannot make progress.
-			// Terminate immediately rather than infinitely re-scheduling the
-			// same failing nodes (e.g. a panicking node caught by recover()).
-			if allFailed {
-				errCh <- fmt.Errorf("all %d tasks failed in step %d: %w", len(results), step, results[0].Err)
+			if err := ctx.Err(); err != nil {
+				errCh <- err
 				return
 			}
+			var interrupted error
+			var interruptTaskNames []string
+			states := make(map[string]json.RawMessage)
+			for _, result := range results {
+				if errors.IsGraphInterrupt(result.Err) {
+					interruptTaskNames = append(interruptTaskNames, result.Name)
+					if interrupted == nil {
+						interrupted = result.Err
+					}
+					if value, ok := interrupt.GetInterruptValue(result.Err); ok {
+						data, err := json.Marshal(value)
+						if err != nil {
+							errCh <- fmt.Errorf("encode subgraph state: %w", err)
+							return
+						}
+						states[result.Name] = data
+					}
+					continue
+				}
+				if result.Err != nil {
+					errCh <- fmt.Errorf("node %s failed in step %d: %w", result.Name, step, result.Err)
+					return
+				}
+				completedTasks[result.Name] = true
+				lastCompletedNode = result.Name
+				lastState = e.mergeStates(lastState, result.Output)
+			}
 
-			// Apply writes to channels
 			_, err = e.applyWrites(channelRegistry, results, triggers)
 			if err != nil {
 				errCh <- fmt.Errorf("failed to apply writes: %w", err)
@@ -463,10 +545,28 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 				return
 			}
 			// Conditional edges must see reduced values, not just the last node's delta.
-			if _, mapState := lastState.(map[string]interface{}); mapState && len(values) > 0 {
+			if _, mapState := lastState.(map[string]any); mapState && len(values) > 0 {
 				lastState = e.mergeStates(lastState, values)
 			}
+			if interrupted != nil {
+				if err := pause(step, interruptTaskNames, states); err != nil {
+					errCh <- fmt.Errorf("save interrupted tasks: %w", err)
+					return
+				}
+				streamManager.EmitInterrupt(step, interruptTaskNames)
+				errCh <- interrupted
+				return
+			}
 			streamManager.EmitValues(step, values)
+			if e.shouldInterruptAfter(results) {
+				if err := pause(step+1, nil, nil); err != nil {
+					errCh <- fmt.Errorf("save after checkpoint: %w", err)
+					return
+				}
+				streamManager.EmitInterrupt(step, []string{lastCompletedNode})
+				errCh <- &errors.GraphInterrupt{}
+				return
+			}
 
 			// Save checkpoint based on durability mode
 			if e.checkpointer != nil {
@@ -481,13 +581,13 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 						return
 					}
 				case types.DurabilityAsync:
-					// Asynchronous save - don't block next step
-					go func(cp map[string]interface{}, cpID string, s int) {
-						if err := e.saveCheckpoint(context.Background(), threadID, cpID, s, cp); err != nil {
-							// Log async error but don't fail execution
-							common.Error("async checkpoint save failed", err, zap.String("thread_id", threadID), zap.String("checkpoint_id", cpID), zap.Int("step", s))
-						}
-					}(checkpoint, checkpointID, step)
+					if err := waitWrite(); err != nil {
+						errCh <- err
+						return
+					}
+					done := make(chan error, 1)
+					asyncWrite = done
+					go func(s int) { done <- e.saveCheckpoint(ctx, threadID, checkpointID, s, checkpoint) }(step)
 				case types.DurabilityExit:
 					// Defer save until exit - accumulate checkpoints in memory
 					// Will be saved in final state
@@ -520,6 +620,10 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 		}
 
 		// Emit final event
+		if err := waitWrite(); err != nil {
+			errCh <- err
+			return
+		}
 		streamManager.EmitFinal(step, finalState)
 	}()
 
@@ -529,12 +633,13 @@ func (e *Engine) Run(ctx context.Context, input interface{}, mode types.StreamMo
 // prepareNextTasks determines which tasks to execute next.
 // This is the standard version that prepares tasks for execution.
 func (e *Engine) prepareNextTasks(
+	ctx context.Context,
 	registry *channels.Registry,
 	completedTasks map[string]bool,
 	lastCompletedNode string,
-	currentState interface{},
+	currentState any,
 ) ([]*Task, map[string]struct{}, error) {
-	return e.prepareNextTasksWithMode(registry, completedTasks, lastCompletedNode, currentState, true)
+	return e.prepareNextTasksWithMode(ctx, registry, completedTasks, lastCompletedNode, currentState, true)
 }
 
 // prepareNextTasksWithMode determines which tasks to execute next with for_execution mode.
@@ -545,10 +650,11 @@ func (e *Engine) prepareNextTasks(
 // source nodes have completed. In AnyPredecessor (Pregel/BSP) mode (default), a node is
 // triggered when any predecessor completes. AllPredecessor does not support cycles.
 func (e *Engine) prepareNextTasksWithMode(
+	ctx context.Context,
 	registry *channels.Registry,
 	completedTasks map[string]bool,
 	lastCompletedNode string,
-	currentState interface{},
+	currentState any,
 	forExecution bool,
 ) ([]*Task, map[string]struct{}, error) {
 	tasks := make([]*Task, 0)
@@ -579,7 +685,15 @@ func (e *Engine) prepareNextTasksWithMode(
 
 		// Pass node Triggers as task Channels so the first task reads from
 		// registered channels rather than receiving a nil state.
+		// When the entry point has no explicit triggers, use all registered
+		// channel names so it can read the initial input values. This is
+		// needed by systems (e.g. canvas) that route data via context
+		// rather than channels but still register input channels for
+		// the engine's input validation.
 		triggers := e.getTriggers(node)
+		if len(triggers) == 0 {
+			triggers = registry.Names()
+		}
 		task := e.createTask(node, currentState, triggers, []string{})
 		tasks = append(tasks, task)
 		triggerToNodes["__start__"] = struct{}{}
@@ -588,9 +702,12 @@ func (e *Engine) prepareNextTasksWithMode(
 
 	// AnyPredecessor (Pregel/BSP) mode: determine next nodes from the
 	// last completed node's outgoing edges.
-	nextNodes := e.getNextNodes(lastCompletedNode, currentState)
+	nextNodes, err := e.getNextNodes(ctx, lastCompletedNode, currentState)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	for nodeName := range nextNodes {
+	for _, nodeName := range slices.Sorted(maps.Keys(nextNodes)) {
 		node := e.getNode(nodeName)
 		if node == nil {
 			continue
@@ -622,7 +739,7 @@ func (e *Engine) prepareNextTasksWithMode(
 // have all completed. This is O(n) per call but correct for fan-in patterns.
 func (e *Engine) prepareNextTasksDAG(
 	completedTasks map[string]bool,
-	currentState interface{},
+	currentState any,
 	forExecution bool,
 ) ([]*Task, map[string]struct{}, error) {
 	tasks := make([]*Task, 0)
@@ -631,7 +748,8 @@ func (e *Engine) prepareNextTasksDAG(
 	// Build reverse adjacency: for each node, which nodes have edges TO it.
 	incomingEdges := e.buildIncomingEdges()
 
-	for _, node := range e.graph.GetNodes() {
+	for _, name := range slices.Sorted(maps.Keys(e.graph.GetNodes())) {
+		node := e.getNode(name)
 		n := e.getNode(node.Name)
 		if n == nil {
 			continue
@@ -698,6 +816,25 @@ func (e *Engine) shouldInterrupt(tasks []*Task) []*Task {
 	return interrupted
 }
 
+// shouldInterruptAfter checks if any SUCCESSFULLY completed task's node name
+// is in interruptsAfter. Called AFTER execution and checkpoint save so the
+// checkpoint already captures the node's output.
+func (e *Engine) shouldInterruptAfter(results []*TaskResult) bool {
+	if len(e.interruptsAfter) == 0 {
+		return false
+	}
+	interruptAll := e.interruptsAfter[types.All]
+	for _, r := range results {
+		if r.Err != nil {
+			continue
+		}
+		if interruptAll || e.interruptsAfter[r.Name] {
+			return true
+		}
+	}
+	return false
+}
+
 // applyWrites applies task outputs to channels with version management and write merging.
 func (e *Engine) applyWrites(
 	registry *channels.Registry,
@@ -712,7 +849,7 @@ func (e *Engine) applyWrites(
 	})
 
 	// Group writes by channel with write merging
-	writesByChannel := make(map[string][]interface{})
+	writesByChannel := make(map[string][]any)
 	pendingWrites := make(map[string]*checkpoint.PendingWrite)
 
 	for _, result := range results {
@@ -735,6 +872,7 @@ func (e *Engine) applyWrites(
 			outputMap = applyFieldMapping(outputMap, node.FieldMapping)
 		}
 
+		e.registerMapKeys(registry, outputMap)
 		for key, value := range outputMap {
 			// Skip nil values
 			if value == nil {
@@ -743,6 +881,29 @@ func (e *Engine) applyWrites(
 
 			// Reducer channels need the overwrite marker to bypass aggregation.
 			write := value
+			// Typed nodes return the entire struct. Only append the new tail
+			// when a slice already contains this superstep's input snapshot.
+			if e.stateStructType() != nil && reflect.TypeOf(value).Kind() == reflect.Slice {
+				ch, _ := registry.Get(key)
+				switch ch.(type) {
+				case *channels.BinaryOperatorAggregate, *channels.Topic:
+					if current, err := ch.Get(); err == nil {
+						a, b := reflect.ValueOf(current), reflect.ValueOf(value)
+						if a.Kind() == reflect.Slice && a.Len() <= b.Len() {
+							same := true
+							for i := 0; i < a.Len(); i++ {
+								if !reflect.DeepEqual(a.Index(i).Interface(), b.Index(i).Interface()) {
+									same = false
+									break
+								}
+							}
+							if same {
+								write = b.Slice(a.Len(), b.Len()).Interface()
+							}
+						}
+					}
+				}
+			}
 			overwrite := false
 			if ow, ok := value.(*types.Overwrite); ok {
 				value = ow.Value
@@ -770,10 +931,10 @@ func (e *Engine) applyWrites(
 	for channelName, values := range writesByChannel {
 		if ch, ok := registry.Get(channelName); ok {
 			// Filter out nil values
-			filtered := make([]interface{}, 0, len(values))
-			for _, v := range values {
-				if v != nil {
-					filtered = append(filtered, v)
+			filtered := make([]any, 0, len(values))
+			for _, val := range values {
+				if val != nil {
+					filtered = append(filtered, val)
 				}
 			}
 
@@ -902,17 +1063,15 @@ func (e *Engine) executeTasksAsync(
 			}
 
 			// Define the function to execute
-			executeFn := func(ctx context.Context) (interface{}, error) {
+			executeFn := func(ctx context.Context) (any, error) {
+				if len(t.subState) > 0 {
+					ctx = context.WithValue(ctx, interrupt.SubGraphStateCtxKey, t.subState)
+				}
 				return t.Func(ctx, input)
 			}
 
 			// Use task's retry policy or default
-			retryPolicy := t.RetryPolicy
-			if retryPolicy == nil {
-				defaultPolicy := types.DefaultRetryPolicy()
-				retryPolicy = &defaultPolicy
-			}
-
+			retryPolicy := e.resolveRetryPolicy(t)
 			// Execute with async pipeline
 			resultCh := asyncPipeline.ExecuteNode(ctx, t.Name, executeFn, &RetryConfig{Policy: retryPolicy})
 
@@ -981,16 +1140,9 @@ func (e *Engine) executeTask(
 	}
 
 	// Use RetryExecutor for retry logic
-	retryPolicy := task.RetryPolicy
-	if retryPolicy == nil {
-		defaultPolicy := types.DefaultRetryPolicy()
-		retryPolicy = &defaultPolicy
-	}
-
-	retryExecutor := NewRetryExecutor(retryPolicy)
-
+	retryExecutor := NewRetryExecutor(e.resolveRetryPolicy(task))
 	// Define the function to execute
-	executeFn := func(ctx context.Context) (interface{}, error) {
+	executeFn := func(ctx context.Context) (any, error) {
 		return task.Func(ctx, input)
 	}
 
@@ -1027,7 +1179,7 @@ func (e *Engine) executeTask(
 }
 
 // readTaskInput reads the input for a task from channels.
-func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (interface{}, error) {
+func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (any, error) {
 	if len(task.Channels) == 0 {
 		values, err := registry.GetValues()
 		if err != nil {
@@ -1037,7 +1189,7 @@ func (e *Engine) readTaskInput(registry *channels.Registry, task *Task) (interfa
 	}
 
 	// Read values from specified channels
-	values := make(map[string]interface{})
+	values := make(map[string]any)
 	for _, channelName := range task.Channels {
 		if ch, ok := registry.Get(channelName); ok {
 			value, err := ch.Get()
@@ -1068,7 +1220,7 @@ func (e *Engine) stateStructType() reflect.Type {
 }
 
 // mapToStateSchema builds a node's typed state from the registered channels.
-func (e *Engine) mapToStateSchema(values map[string]interface{}) (interface{}, error) {
+func (e *Engine) mapToStateSchema(values map[string]any) (any, error) {
 	stateType := e.stateStructType()
 	if stateType == nil {
 		return values, nil
@@ -1083,7 +1235,14 @@ func (e *Engine) mapToStateSchema(values map[string]interface{}) (interface{}, e
 		}
 		source := reflect.ValueOf(value)
 		if source.Type().AssignableTo(target.Type()) {
-			target.Set(source)
+			// Each branch owns the backing array it may append to.
+			if source.Kind() == reflect.Slice && !source.IsNil() {
+				cloned := reflect.MakeSlice(source.Type(), source.Len(), source.Len())
+				reflect.Copy(cloned, source)
+				target.Set(cloned)
+			} else {
+				target.Set(source)
+			}
 			continue
 		}
 		// JetStream restores JSON values. Decode them into the declared field type.
@@ -1103,6 +1262,7 @@ func (e *Engine) mapToStateSchema(values map[string]interface{}) (interface{}, e
 
 // Task represents a task to execute.
 type Task struct {
+	subState    []byte
 	ID          string
 	Name        string
 	Func        types.NodeFunc
@@ -1115,7 +1275,7 @@ type Task struct {
 // TaskResult represents the result of executing a task.
 type TaskResult struct {
 	Name   string
-	Output interface{}
+	Output any
 	Err    error
 	Path   []string // Task path for deterministic ordering (like Python's task_path)
 }
@@ -1140,21 +1300,21 @@ func ParseTaskPath(pathStr string) []string {
 
 // BuildTaskPath builds a task path from components.
 // Supports nested paths like Python's tuple-based paths.
-func BuildTaskPath(components ...interface{}) []string {
+func BuildTaskPath(components ...any) []string {
 	path := make([]string, 0, len(components))
 	for _, comp := range components {
-		switch v := comp.(type) {
+		switch val := comp.(type) {
 		case string:
-			path = append(path, v)
+			path = append(path, val)
 		case int:
-			path = append(path, fmt.Sprintf("%d", v))
+			path = append(path, fmt.Sprintf("%d", val))
 		case []string:
-			path = append(path, v...)
+			path = append(path, val...)
 		default:
-			if s, ok := v.(fmt.Stringer); ok {
-				path = append(path, s.String())
+			if stringer, ok := val.(fmt.Stringer); ok {
+				path = append(path, stringer.String())
 			} else {
-				path = append(path, fmt.Sprintf("%v", v))
+				path = append(path, fmt.Sprintf("%v", val))
 			}
 		}
 	}
@@ -1171,50 +1331,87 @@ func (e *Engine) getEntryPoint() string {
 }
 
 func (e *Engine) getNode(name string) *graph.Node {
-	n, _ := e.graph.GetNode(name)
-	return n
+	node, _ := e.graph.GetNode(name)
+	return node
 }
 
-func (e *Engine) getNextNodes(node string, state interface{}) map[string]bool {
+func (e *Engine) getNextNodes(ctx context.Context, node string, state any) (map[string]bool, error) {
 	nextNodes := make(map[string]bool)
 
-	// Check conditional edges
+	// (1) Check conditional edges.  When a node has conditional edges,
+	// ONLY the matched target(s) are scheduled — the regular-edge
+	// fallback is skipped entirely so branchable nodes (Switch,
+	// Categorize) route exclusively via the _next value.
+	hasConditional := false
 	for _, condEdge := range e.graph.GetConditionalEdges() {
-		if condEdge.From == node {
-			conditionResult, err := condEdge.Condition(nil, state)
-			if err != nil {
-				continue
-			}
-			conditionKey := fmt.Sprintf("%v", conditionResult)
-			targetNode, ok := condEdge.Mapping[conditionKey]
-			if !ok {
-				continue
-			}
-			if targetNode == constants.End {
-				return nextNodes // Return empty to signal end
-			}
-			nextNodes[targetNode] = true
+		if condEdge.From != node {
+			continue
 		}
+		hasConditional = true
+		conditionResult, err := condEdge.Condition(ctx, state)
+		if err != nil {
+			return nil, fmt.Errorf("conditional edge from %s: %w", node, err)
+		}
+		conditionKey := fmt.Sprintf("%v", conditionResult)
+		targetNode, ok := condEdge.Mapping[conditionKey]
+		if !ok {
+			return nil, fmt.Errorf("unmapped condition %q from %s", conditionKey, node)
+		}
+		if targetNode == constants.End {
+			return nextNodes, nil
+		}
+		nextNodes[targetNode] = true
 	}
 
-	// Check regular edges if no conditional edge was found
-	if len(nextNodes) == 0 {
+	// (2) Regular edges: ONLY when this node has no conditional edges.
+	if !hasConditional && len(nextNodes) == 0 {
 		for _, edge := range e.graph.GetEdges() {
 			if edge.From == node {
 				if edge.To == constants.End {
-					return nextNodes
+					return nextNodes, nil
 				}
 				nextNodes[edge.To] = true
 			}
 		}
 	}
 
-	// Check branches
+	// (3) Resume fallback: when the last completed node has no outgoing
+	// edges but the graph state contains _next (persisted from a
+	// Switch/Categorize branch), route directly from _next.  This
+	// happens on checkpoint resume because the conditional edge is
+	// registered on the Switch node, not on __loop_init__.
+	if len(nextNodes) == 0 {
+		if st, ok := state.(map[string]any); ok {
+			if raw, has := st["_next"]; has && raw != nil {
+				add := func(name string) {
+					if _, ok := e.graph.GetNode(name); ok && name != node {
+						nextNodes[name] = true
+					}
+				}
+				switch tv := raw.(type) {
+				case string:
+					add(tv)
+				case []string:
+					for _, name := range tv {
+						add(name)
+					}
+				case []any:
+					for _, v := range tv {
+						if name, ok := v.(string); ok {
+							add(name)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// (4) Branches: always included on top of whatever was scheduled.
 	for _, branch := range e.graph.GetBranches() {
 		if branch.From == node {
-			branchResult, err := branch.Condition(nil, state)
+			branchResult, err := branch.Condition(ctx, state)
 			if err != nil {
-				continue
+				return nil, fmt.Errorf("branch from %s: %w", node, err)
 			}
 			targets := branch.Then(branchResult)
 			for _, target := range targets {
@@ -1226,7 +1423,7 @@ func (e *Engine) getNextNodes(node string, state interface{}) map[string]bool {
 		}
 	}
 
-	return nextNodes
+	return nextNodes, nil
 }
 
 func (e *Engine) getTriggers(node *graph.Node) []string {
@@ -1236,12 +1433,24 @@ func (e *Engine) getTriggers(node *graph.Node) []string {
 	return node.Triggers
 }
 
-func (e *Engine) createTask(node *graph.Node, state interface{}, channels []string, triggers []string) *Task {
+func (e *Engine) resolveRetryPolicy(task *Task) *types.RetryPolicy {
+	if task.RetryPolicy != nil {
+		return task.RetryPolicy
+	}
+	if e.retryPolicy != nil {
+		return e.retryPolicy
+	}
+	defaultPolicy := types.DefaultRetryPolicy()
+	return &defaultPolicy
+}
+
+func (e *Engine) createTask(node *graph.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
-		ID:       uuid.New().String(),
-		Name:     node.Name,
-		Channels: channels,
-		Triggers: make(map[string]struct{}),
+		ID:          uuid.New().String(),
+		Name:        node.Name,
+		RetryPolicy: node.RetryPolicy,
+		Channels:    channels,
+		Triggers:    make(map[string]struct{}),
 	}
 	if node.Function != nil {
 		task.Func = node.Function
@@ -1254,13 +1463,14 @@ func (e *Engine) createTask(node *graph.Node, state interface{}, channels []stri
 
 // createTaskInfo creates a task info object for inspection/planning (for_execution=false mode).
 // This is similar to Python's prepare_next_tasks with for_execution=False.
-func (e *Engine) createTaskInfo(node *graph.Node, state interface{}, channels []string, triggers []string) *Task {
+func (e *Engine) createTaskInfo(node *graph.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
-		ID:       uuid.New().String(),
-		Name:     node.Name,
-		Channels: channels,
-		Triggers: make(map[string]struct{}),
-		Func:     nil,
+		ID:          uuid.New().String(),
+		Name:        node.Name,
+		RetryPolicy: node.RetryPolicy,
+		Channels:    channels,
+		Triggers:    make(map[string]struct{}),
+		Func:        nil,
 	}
 	for _, trigger := range triggers {
 		task.Triggers[trigger] = struct{}{}
@@ -1271,15 +1481,28 @@ func (e *Engine) createTaskInfo(node *graph.Node, state interface{}, channels []
 // PrepareNextTasksForInspection prepares tasks for inspection/planning only (for_execution=false).
 // This corresponds to Python's prepare_next_tasks with for_execution=False.
 func (e *Engine) PrepareNextTasksForInspection(
+	ctx context.Context,
 	registry *channels.Registry,
 	completedTasks map[string]bool,
 	lastCompletedNode string,
-	currentState interface{},
+	currentState any,
 ) ([]*Task, map[string]struct{}, error) {
-	return e.prepareNextTasksWithMode(registry, completedTasks, lastCompletedNode, currentState, false)
+	return e.prepareNextTasksWithMode(ctx, registry, completedTasks, lastCompletedNode, currentState, false)
 }
 
-func (e *Engine) applyInput(registry *channels.Registry, input interface{}) error {
+// An empty map schema is open. Keep inferred keys local to this invocation
+// so concurrent threads never see one another's dynamic fields.
+func (e *Engine) registerMapKeys(registry *channels.Registry, values map[string]any) {
+	if fields, ok := e.graph.GetStateSchema().(map[string]any); ok && len(fields) == 0 {
+		for name, value := range values {
+			if _, exists := registry.Get(name); !exists {
+				registry.Register(name, channels.NewAnyValue(value))
+			}
+		}
+	}
+}
+
+func (e *Engine) applyInput(registry *channels.Registry, input any) error {
 	// Convert input to map
 	inputMap, err := toMap(input)
 	if err != nil {
@@ -1287,9 +1510,10 @@ func (e *Engine) applyInput(registry *channels.Registry, input interface{}) erro
 	}
 
 	// Apply each key to corresponding channel
-	writes := make(map[string][]interface{})
+	writes := make(map[string][]any)
+	e.registerMapKeys(registry, inputMap)
 	for key, value := range inputMap {
-		writes[key] = []interface{}{value}
+		writes[key] = []any{value}
 	}
 
 	return registry.UpdateChannels(writes)
@@ -1307,10 +1531,13 @@ func (e *Engine) getThreadID() string {
 	return uuid.New().String()
 }
 
-func (e *Engine) buildOutput(registry *channels.Registry, lastState interface{}) (interface{}, error) {
+func (e *Engine) buildOutput(registry *channels.Registry, lastState any) (any, error) {
 	values, err := registry.GetValues()
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := lastState.([]any); ok {
+		return lastState, nil
 	}
 	if len(values) > 0 {
 		return e.mapToStateSchema(values)
@@ -1319,55 +1546,55 @@ func (e *Engine) buildOutput(registry *channels.Registry, lastState interface{})
 	return lastState, nil
 }
 
-func (e *Engine) mergeStates(existing, new interface{}) interface{} {
+func (e *Engine) mergeStates(existing, next any) any {
 	if existing == nil {
-		return new
+		return next
 	}
 
-	if new == nil {
+	if next == nil {
 		return existing
 	}
 
 	// Try to merge maps
-	existingMap, ok1 := existing.(map[string]interface{})
-	newMap, ok2 := new.(map[string]interface{})
+	existingMap, ok1 := existing.(map[string]any)
+	nextMap, ok2 := next.(map[string]any)
 
 	if ok1 && ok2 {
-		result := make(map[string]interface{})
-		for k, v := range existingMap {
-			result[k] = v
+		result := make(map[string]any)
+		for key, val := range existingMap {
+			result[key] = val
 		}
-		for k, v := range newMap {
-			result[k] = v
+		for key, val := range nextMap {
+			result[key] = val
 		}
 		return result
 	}
 
-	return new
+	return next
 }
 
-// toMap converts a struct or map to a map[string]interface{}.
-func toMap(v interface{}) (map[string]interface{}, error) {
-	if v == nil {
+// toMap converts a struct or map to a map[string]any.
+func toMap(val any) (map[string]any, error) {
+	if val == nil {
 		return nil, fmt.Errorf("nil value")
 	}
 
 	// If it's already a map
-	if m, ok := v.(map[string]interface{}); ok {
+	if m, ok := val.(map[string]any); ok {
 		return m, nil
 	}
 
 	// Use reflection to convert struct to map
-	rv := reflect.ValueOf(v)
+	rv := reflect.ValueOf(val)
 	if rv.Kind() == reflect.Ptr {
 		rv = rv.Elem()
 	}
 
 	if rv.Kind() != reflect.Struct && rv.Kind() != reflect.Map {
-		return map[string]interface{}{"__root__": v}, nil
+		return map[string]any{"__root__": val}, nil
 	}
 
-	result := make(map[string]interface{})
+	result := make(map[string]any)
 
 	if rv.Kind() == reflect.Map {
 		for _, key := range rv.MapKeys() {
@@ -1384,21 +1611,21 @@ func toMap(v interface{}) (map[string]interface{}, error) {
 		if field.PkgPath != "" {
 			continue
 		}
-		value := rv.Field(i).Interface()
+		val := rv.Field(i).Interface()
 
 		// Struct channels are keyed by the declared field name.
-		result[field.Name] = value
+		result[field.Name] = val
 	}
 
 	return result, nil
 }
 
 // saveCheckpoint saves a checkpoint to the checkpointer.
-func (e *Engine) saveCheckpoint(ctx context.Context, threadID, checkpointID string, step int, checkpoint map[string]interface{}) error {
+func (e *Engine) saveCheckpoint(ctx context.Context, threadID, checkpointID string, step int, checkpoint map[string]any) error {
 	if e.checkpointer == nil {
 		return nil
 	}
-	return e.checkpointer.Put(ctx, map[string]interface{}{
+	return e.checkpointer.Put(ctx, map[string]any{
 		constants.ConfigKeyThreadID:     threadID,
 		constants.ConfigKeyCheckpointID: checkpointID,
 		"step":                          step,
@@ -1406,7 +1633,7 @@ func (e *Engine) saveCheckpoint(ctx context.Context, threadID, checkpointID stri
 }
 
 // deferCheckpoint defers a checkpoint save for DurabilityExit mode.
-func (e *Engine) deferCheckpoint(threadID, checkpointID string, step int, checkpoint map[string]interface{}) {
+func (e *Engine) deferCheckpoint(threadID, checkpointID string, step int, checkpoint map[string]any) {
 	e.deferredCheckpoints = append(e.deferredCheckpoints, deferredCheckpoint{
 		ThreadID:     threadID,
 		CheckpointID: checkpointID,
@@ -1436,11 +1663,16 @@ func (e *Engine) saveDeferredCheckpoints(ctx context.Context) error {
 
 // RunSync executes the graph synchronously and returns the final state.
 // This is a convenience wrapper around Run() for callers that want a blocking API.
-func (e *Engine) RunSync(ctx context.Context, input interface{}) (interface{}, error) {
+//
+// RunSync first drains all events from outputCh (reading until it is closed),
+// then checks errCh for any execution error. This ordering avoids a race
+// between the EventTypeFinal arriving on outputCh and errCh being closed
+// (the defer calling close(errCh) runs AFTER close(outputCh)).
+func (e *Engine) RunSync(ctx context.Context, input any) (any, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	outputCh, errCh := e.Run(ctx, input, types.StreamModeValues)
-	var finalState interface{}
+	var finalState any
 	for outputCh != nil || errCh != nil {
 		select {
 		case result, ok := <-outputCh:
@@ -1450,7 +1682,7 @@ func (e *Engine) RunSync(ctx context.Context, input interface{}) (interface{}, e
 			}
 			// Extract final state from StreamEvent wrapping.
 			if event, ok := result.(*StreamEvent); ok && event.Type == EventTypeFinal {
-				if data, ok := event.Data.(map[string]interface{}); ok {
+				if data, ok := event.Data.(map[string]any); ok {
 					finalState = data["state"]
 				}
 			}
@@ -1470,29 +1702,29 @@ func (e *Engine) RunSync(ctx context.Context, input interface{}) (interface{}, e
 // applyFieldMapping filters and remaps an output map according to FieldMapping rules.
 // If no mappings are specified, the entire output map is passed through unchanged.
 // Each mapping specifies a source field path (From) and a target field path (To).
-func applyFieldMapping(output map[string]interface{}, mappings []graph.FieldMapping) map[string]interface{} {
+func applyFieldMapping(output map[string]any, mappings []graph.FieldMapping) map[string]any {
 	if len(mappings) == 0 {
 		return output
 	}
-	result := make(map[string]interface{}, len(mappings))
-	for _, m := range mappings {
-		val := getNestedField(output, m.From)
+	result := make(map[string]any, len(mappings))
+	for _, mapping := range mappings {
+		val := getNestedField(output, mapping.From)
 		if val != nil {
-			setNestedField(result, m.To, val)
+			setNestedField(result, mapping.To, val)
 		}
 	}
 	return result
 }
 
 // getNestedField retrieves a value from a nested map using a dot-separated path.
-func getNestedField(m map[string]interface{}, path string) interface{} {
+func getNestedField(m map[string]any, path string) any {
 	if path == "" {
 		return m // return entire map
 	}
 	parts := strings.Split(path, ".")
-	var cur interface{} = m
+	var cur any = m
 	for _, part := range parts {
-		cm, ok := cur.(map[string]interface{})
+		cm, ok := cur.(map[string]any)
 		if !ok {
 			return nil
 		}
@@ -1505,9 +1737,9 @@ func getNestedField(m map[string]interface{}, path string) interface{} {
 }
 
 // setNestedField sets a value in a nested map using a dot-separated path.
-func setNestedField(m map[string]interface{}, path string, val interface{}) {
+func setNestedField(m map[string]any, path string, val any) {
 	if path == "" {
-		for k, v := range val.(map[string]interface{}) {
+		for k, v := range val.(map[string]any) {
 			m[k] = v
 		}
 		return
@@ -1516,16 +1748,51 @@ func setNestedField(m map[string]interface{}, path string, val interface{}) {
 	for i := 0; i < len(parts)-1; i++ {
 		sub, ok := m[parts[i]]
 		if !ok {
-			sub = make(map[string]interface{})
+			sub = make(map[string]any)
 			m[parts[i]] = sub
 		}
 		var ok2 bool
-		m, ok2 = sub.(map[string]interface{})
+		m, ok2 = sub.(map[string]any)
 		if !ok2 {
-			nm := make(map[string]interface{})
+			nm := make(map[string]any)
 			m[parts[i]] = nm
 			m = nm
 		}
 	}
 	m[parts[len(parts)-1]] = val
+}
+
+// serializeStringSet encodes a map[string]bool to a NUL-separated string
+// for storage in the checkpoint payload.
+func serializeStringSet(set map[string]bool) string {
+	if len(set) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]byte, 0, 256)
+	for i, key := range keys {
+		if i > 0 {
+			out = append(out, 0)
+		}
+		out = append(out, key...)
+	}
+	return string(out)
+}
+
+// deserializeStringSet decodes a NUL-separated string back to a
+// map[string]bool.
+func deserializeStringSet(encoded string) map[string]bool {
+	if encoded == "" {
+		return nil
+	}
+	parts := strings.Split(encoded, "\x00")
+	out := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		out[part] = true
+	}
+	return out
 }
