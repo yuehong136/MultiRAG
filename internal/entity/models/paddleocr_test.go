@@ -325,3 +325,16 @@ func TestPaddleOCRImageImmediatePollingAndBackoff(t *testing.T) {
 		t.Fatal("wrong default endpoint", endpoint, err)
 	}
 }
+
+func TestPaddleOCRMixedJSONLPages(t *testing.T) {
+	raw := `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["  甲 "," ","\t乙\n"]}},{"prunedResult":{"rec_texts":[]}}]}}
+{"result":{"layoutParsingResults":[{"markdown":{"text":"Layout"}},{"markdown":{"text":"  "}}],"ocrResults":[{"prunedResult":{"rec_texts":["duplicate"]}},{"prunedResult":{"rec_texts":[" OCR "]}}]}}
+{"result":{"layoutParsingResults":[],"ocrResults":[{"prunedResult":{"rec_texts":[" next "," ", " last "]}}]}}`
+	result, err := readPaddleJSONL(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "甲\n乙\nLayout\n\nOCR\nnext\nlast"; *result.Text != want {
+		t.Fatalf("expected %q, got %q", want, *result.Text)
+	}
+}

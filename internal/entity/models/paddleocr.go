@@ -282,75 +282,93 @@ func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *
 	return nil, fmt.Errorf("PaddleOCR job polling limit exceeded")
 }
 
+type paddleJsonlLine struct {
+	Error     json.RawMessage `json:"error"`
+	ErrorCode *int            `json:"errorCode"`
+	Code      *int            `json:"code"`
+	Result    *struct {
+		LayoutParsingResults []struct {
+			Markdown *struct {
+				Text *string `json:"text"`
+			} `json:"markdown"`
+			PrunedResult *struct {
+				Blocks *[]struct {
+					Content *string `json:"block_content"`
+				} `json:"parsing_res_list"`
+			} `json:"prunedResult"`
+		} `json:"layoutParsingResults"`
+		OcrResults []struct {
+			PrunedResult *struct {
+				RecTexts *[]*string `json:"rec_texts"`
+			} `json:"prunedResult"`
+		} `json:"ocrResults"`
+	} `json:"result"`
+}
+
 func readPaddleJSONL(reader io.Reader) (*OCRResponse, error) {
 	limited := &io.LimitedReader{R: reader, N: MaxMediaBytes + 1}
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 64*1024), MaxMediaBytes+1)
-	var parts []string
+	var fullMarkdown strings.Builder
 	for scanner.Scan() {
 		raw := bytes.TrimSpace(scanner.Bytes())
 		if len(raw) == 0 {
 			continue
 		}
-		var line struct {
-			Error     json.RawMessage `json:"error"`
-			ErrorCode *int            `json:"errorCode"`
-			Code      *int            `json:"code"`
-			Result    *struct {
-				Layout []struct {
-					Markdown *struct {
-						Text *string `json:"text"`
-					} `json:"markdown"`
-					Pruned *struct {
-						Blocks *[]struct {
-							Content *string `json:"block_content"`
-						} `json:"parsing_res_list"`
-					} `json:"prunedResult"`
-				} `json:"layoutParsingResults"`
-				OCR []struct {
-					Pruned *struct {
-						Texts *[]*string `json:"rec_texts"`
-					} `json:"prunedResult"`
-				} `json:"ocrResults"`
-			} `json:"result"`
-		}
+		var line paddleJsonlLine
 		if err := json.Unmarshal(raw, &line); err != nil || line.Result == nil {
 			return nil, fmt.Errorf("invalid PaddleOCR JSONL row")
 		}
 		if line.Code != nil && *line.Code != 0 || line.ErrorCode != nil && *line.ErrorCode != 0 || len(line.Error) > 0 && string(line.Error) != "null" {
 			return nil, fmt.Errorf("PaddleOCR JSONL provider error")
 		}
-		if len(line.Result.Layout) > 0 {
-			for _, page := range line.Result.Layout {
-				if page.Markdown != nil && page.Markdown.Text != nil {
-					parts = append(parts, *page.Markdown.Text)
-				} else if page.Pruned != nil && page.Pruned.Blocks != nil {
-					for _, block := range *page.Pruned.Blocks {
+		layout, ocr := line.Result.LayoutParsingResults, line.Result.OcrResults
+		if len(layout) == 0 && len(ocr) == 0 {
+			return nil, fmt.Errorf("missing PaddleOCR page results")
+		}
+		for i := range max(len(layout), len(ocr)) {
+			// A row can contain both representations of the same page.
+			if i < len(layout) {
+				page := layout[i]
+				if page.Markdown != nil && page.Markdown.Text != nil && strings.TrimSpace(*page.Markdown.Text) != "" {
+					fullMarkdown.WriteString(*page.Markdown.Text)
+					fullMarkdown.WriteString("\n\n")
+					continue
+				}
+				if page.PrunedResult != nil && page.PrunedResult.Blocks != nil {
+					before := fullMarkdown.Len()
+					for _, block := range *page.PrunedResult.Blocks {
 						if block.Content == nil {
 							return nil, fmt.Errorf("missing PaddleOCR block content")
 						}
-						parts = append(parts, *block.Content)
+						if strings.TrimSpace(*block.Content) != "" {
+							fullMarkdown.WriteString(*block.Content)
+							fullMarkdown.WriteString("\n\n")
+						}
 					}
-				} else {
+					if fullMarkdown.Len() > before {
+						continue
+					}
+				} else if (page.Markdown == nil || page.Markdown.Text == nil) && i >= len(ocr) {
 					return nil, fmt.Errorf("missing PaddleOCR layout text")
 				}
 			}
-		} else if len(line.Result.OCR) > 0 {
-			for _, page := range line.Result.OCR {
-				if page.Pruned == nil || page.Pruned.Texts == nil {
-					return nil, fmt.Errorf("missing PaddleOCR recognition text")
-				}
-				texts := make([]string, 0, len(*page.Pruned.Texts))
-				for _, text := range *page.Pruned.Texts {
-					if text == nil {
-						return nil, fmt.Errorf("invalid PaddleOCR recognition text")
-					}
-					texts = append(texts, *text)
-				}
-				parts = append(parts, strings.Join(texts, "\n"))
+			if i >= len(ocr) {
+				continue
 			}
-		} else {
-			return nil, fmt.Errorf("missing PaddleOCR page results")
+			pruned := ocr[i].PrunedResult
+			if pruned == nil || pruned.RecTexts == nil {
+				return nil, fmt.Errorf("missing PaddleOCR recognition text")
+			}
+			for _, rawText := range *pruned.RecTexts {
+				if rawText == nil {
+					return nil, fmt.Errorf("invalid PaddleOCR recognition text")
+				}
+				if text := strings.TrimSpace(*rawText); text != "" {
+					fullMarkdown.WriteString(text)
+					fullMarkdown.WriteString("\n")
+				}
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -359,7 +377,7 @@ func readPaddleJSONL(reader io.Reader) (*OCRResponse, error) {
 	if limited.N == 0 {
 		return nil, fmt.Errorf("PaddleOCR JSONL exceeds limit")
 	}
-	return ocrText(parts)
+	return ocrText([]string{fullMarkdown.String()})
 }
 
 var _ OCRDriver = (*PaddleOCRModel)(nil)
