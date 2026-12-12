@@ -6,12 +6,15 @@
 @desc: 搜索服务
 """
 
+import hashlib
+import secrets
 from typing import Any
 
-from sqlalchemy import and_, asc, desc, func, or_
+from sqlalchemy import and_, asc, delete, desc, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Search, User
+from api.db.db_models import APIToken, Search, Tenant, User, UserTenant
 from api.db.services.common_service import CommonService
 from common.constants import StatusEnum
 
@@ -77,6 +80,47 @@ class SearchService(CommonService):
                 "tenant_avatar": result.tenant_avatar,
             }
         return {}
+
+    @classmethod
+    async def replace_detail_share(cls, db: AsyncSession, search_id: str, owner_id: str, *, revoke: bool) -> str | None:
+        """Serialize rotation and revocation on the owned search row."""
+        owned = await db.scalar(
+            select(Search.id)
+            .join(Tenant, Tenant.id == Search.tenant_id)
+            .join(UserTenant, UserTenant.tenant_id == Search.tenant_id)
+            .where(
+                Search.id == search_id,
+                Search.tenant_id == owner_id,
+                Search.created_by == owner_id,
+                Search.status == StatusEnum.VALID.value,
+                Tenant.status == StatusEnum.VALID.value,
+                UserTenant.user_id == owner_id,
+                UserTenant.role == "owner",
+                UserTenant.status == StatusEnum.VALID.value,
+            )
+            .with_for_update(of=Search)
+        )
+        if not owned:
+            raise PermissionError("No authorization for the search app.")
+        await db.execute(delete(APIToken).where(APIToken.source == "search_detail", APIToken.tenant_id == owner_id, APIToken.dialog_id == search_id))
+        credential = None
+        if not revoke:
+            # Generic SDK, document and agent gateways look up token or beta directly.
+            # Neither column may contain a share credential or its computable digest.
+            credential = "sbd_" + secrets.token_urlsafe(32)
+            db.add(
+                APIToken(
+                    tenant_id=owner_id,
+                    dialog_id=search_id,
+                    source="search_detail",
+                    name="Search detail",
+                    token="search detail " + secrets.token_hex(16),
+                    beta=None,
+                    description=hashlib.sha256(credential.encode()).hexdigest(),
+                )
+            )
+        await db.commit()
+        return credential
 
     @classmethod
     def get_by_tenant_ids(

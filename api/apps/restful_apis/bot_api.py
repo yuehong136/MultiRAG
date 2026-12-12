@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -10,15 +11,15 @@ from contextlib import aclosing
 from io import BytesIO
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
-from api.db.db_models import TenantModel, TenantModelProvider, db_connection, get_async_db, get_db
+from api.db.db_models import APIToken, Search, Tenant, TenantModel, TenantModelProvider, User, db_connection, get_async_db, get_db
 from api.db.joint_services.tenant_model_service import (
     build_bundle_by_id_async,
     build_default_bundle_async,
@@ -37,10 +38,13 @@ from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, K
 from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
+from api.identity.principal import AuthenticationSource, Principal
 from api.utils.agent_completion import AgentCompletionAccumulator, normalize_agent_event, parse_agent_completion_chunk
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import (
+    SDKAuthError,
     async_beta_token_required,
+    async_current_user,
     async_token_required,
     beta_token_required,
     get_data_openai,
@@ -938,18 +942,91 @@ Related search terms:
     return get_json_result(data=[re.sub(r"^[0-9]\. ", "", a) for a in ans.split("\n") if re.match(r"^[0-9]\. ", a)])
 
 
-@router.get("/searchbots/detail", summary="获取搜索机器人详情")
-def detail_share_embedded(
-    search_id: str = Query(...),
-    db: Session = Depends(get_db),
-    tenant_id: str = Depends(beta_token_required),
-) -> JSONResponse:
+@router.post("/searches/{search_id}/share", summary="Create or replace a read-only search detail link")
+@router.delete("/searches/{search_id}/share", summary="Revoke the search detail link")
+async def manage_search_share(search_id: str, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> JSONResponse:
+    if user.authentication.source != AuthenticationSource.WEB_SESSION:
+        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="A web session is required.")
     try:
-        return get_json_result(data=_shared_search_detail(db, search_id, tenant_id))
+        key = await SearchService.replace_detail_share(db, search_id, user.platform_user_id, revoke=request.method == "DELETE")
     except PermissionError as error:
         return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg=str(error))
-    except Exception as e:
-        return server_error_response(e)
+    response = get_result(data=True if key is None else {"beta": key, "search_id": search_id})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _search_detail_token(request: Request, db: Session = Depends(get_db)) -> str:
+    """Keep general beta entitlements and detail-only links separate."""
+    headers = request.headers.getlist("Authorization")
+    parts = headers[0].split() if len(headers) == 1 else []
+    if len(parts) != 2 or parts[0].lower() != "bearer" or "," in parts[1]:
+        raise SDKAuthError("Authorization is not valid!")
+    key = parts[1]
+    invalid = SDKAuthError("Authentication error: API key is invalid!")
+    lookups = [APIToken.beta == key, APIToken.token == key]
+    scoped = key.startswith("sbd_")
+    if scoped:
+        lookups.append((APIToken.source == "search_detail") & (APIToken.description == hashlib.sha256(key.encode()).hexdigest()))
+    tokens = db.scalars(select(APIToken).where(or_(*lookups)).limit(2)).all()
+    if len(tokens) != 1:
+        raise invalid
+    token = tokens[0]
+    if token.token == key:
+        raise invalid
+    if scoped:
+        if token.source != "search_detail" or token.beta is not None or not token.dialog_id:
+            raise invalid
+    elif token.beta != key or token.source not in {None, "", "none", "search"} or (token.source == "search" and not token.dialog_id):
+        raise invalid
+    if token.dialog_id and token.dialog_id != request.query_params.get("search_id"):
+        raise invalid
+    active = db.scalar(
+        select(User.id)
+        .join(Tenant, Tenant.id == User.id)
+        .where(
+            User.id == token.tenant_id,
+            Tenant.status == StatusEnum.VALID.value,
+            User.status == StatusEnum.VALID.value,
+            User.is_active.is_(True),
+            User.is_authenticated.is_(True),
+            User.is_anonymous.is_(False),
+            User.access_token != "",
+        )
+    )
+    if not active:
+        raise invalid
+    # An object reassigned to another workspace must not inherit its old link.
+    target = db.scalar(select(Search.tenant_id).join(Tenant, Tenant.id == Search.tenant_id).where(Search.id == request.query_params.get("search_id"), Tenant.status == StatusEnum.VALID.value))
+    if scoped and target != active:
+        raise invalid
+    if not target:
+        raise SDKAuthError("No authorization for the search app.")
+    return active
+
+
+@router.get("/searchbots/detail", summary="获取搜索机器人详情")
+def detail_share_embedded(
+    request: Request,
+    search_id: str = Query(...),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(_search_detail_token),
+) -> JSONResponse:
+    if not search_id.strip() or len(request.query_params.getlist("search_id")) != 1:
+        return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg="search_id is required")
+    try:
+        detail = _shared_search_detail(db, search_id, tenant_id)
+        public = {key: detail[key] for key in ("id", "avatar", "tenant_id", "name", "description", "created_by", "update_time")}
+        config = detail.get("search_config") or {}
+        public["search_config"] = {key: config[key] for key in ("summary", "related_search", "use_kg", "web_search", "query_mindmap", "use_rerank") if isinstance(config.get(key), bool)}
+        response = get_json_result(data=public)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except PermissionError as error:
+        return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg=str(error))
+    except Exception as exc:
+        logging.error("Search detail failed (%s)", type(exc).__name__)
+        return get_error_data_result(retcode=RetCode.SERVER_ERROR, retmsg="Internal server error")
 
 
 @router.post("/searchbots/mindmap", summary="生成搜索机器人思维导图")
