@@ -13,8 +13,8 @@ from routes import admin_router
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.common.exceptions import setup_exception_handlers
+from api.middleware.request_context import AccessLogMiddleware
 from common import settings
-from common.config_utils import show_configs
 from common.constants import SERVICE_CONF
 from common.log_utils import init_root_logger
 from common.versions import get_multirag_version
@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 加载服务配置
     SERVICE_CONFIGS.configs = load_configurations(SERVICE_CONF)
 
-    show_configs()
+    logging.info("Loaded %d admin service configurations", len(SERVICE_CONFIGS.configs))
     logging.info(f"MultiRAG admin version: {get_multirag_version()}")
 
     # 初始化默认管理员账号
@@ -103,6 +103,8 @@ def create_app() -> FastAPI:
         expose_headers=["Authorization"],
     )
 
+    app.add_middleware(AccessLogMiddleware)
+
     # 注册路由
     app.include_router(admin_router, prefix="/api/v1/admin")
 
@@ -123,6 +125,8 @@ if __name__ == "__main__":
         port=8130,
         reload=False,
         log_level="info",
+        access_log=False,
+        log_config=None,
         limit_max_requests=10000,  # 最大请求数（进程重启前的请求数）
         timeout_keep_alive=5,  # Keep-Alive 超时
         # 请求体大小限制已通过 RequestSizeLimitMiddleware 实现
