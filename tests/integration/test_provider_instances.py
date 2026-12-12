@@ -1825,3 +1825,60 @@ def test_named_default_resolves_only_the_selected_active_registration(http: tupl
     assert client.patch(url, json={"model_type": "chat"}).status_code == 200
     with Session(engine) as reader:
         assert reader.get(Tenant, owner).tenant_llm_id is None
+
+
+def test_google_instance_patch_preserves_the_private_envelope(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    provider = "Google Cloud"
+    path = "/api/v1/providers/Google%20Cloud/instances"
+    model_name = "gemini-2.5-flash"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": [{"llm_name": model_name, "mdl_type": "chat", "max_tokens": 8192, "tags": "LLM,IMAGE2TEXT"}]}])
+    envelope = {"google_project_id": "fixture-project", "google_region": " EU ", "google_service_account_key": "e30=", "extra": {"code": "private-marker"}}
+    created = client.post(path, json={"instance_name": "first", "api_key": json.dumps(envelope), "region": "eu"})
+    assert created.status_code == 200 and created.json()["data"]["region"] == "eu"
+    instance_id = created.json()["data"]["id"]
+    model_id = client.get("/api/v1/models").json()["data"]["items"][0]["id"]
+
+    def readback() -> tuple[str, str, str]:
+        with Session(engine) as db:
+            instance = db.get(TenantModelInstance, instance_id)
+            assert instance is not None
+            for capability in ("chat", "image2text"):
+                config = get_model_config_by_id(db, model_id, tenant_id=owner, model_type=capability)
+                assert config["api_key"] == instance.api_key
+            return instance.api_key, instance.region, instance.status
+
+    # Older rows can have an empty or stale outer region. Only the envelope drives inference.
+    with Session(engine) as db:
+        db.execute(update(TenantModelInstance).where(TenantModelInstance.id == instance_id).values(region="stale"))
+        other = uuid4().hex
+        db.add(tenant(other))
+        db.flush()
+        foreign = register_model(db, tenant_id=other, provider_name=provider, model_name=model_name, api_key=json.dumps(envelope)).instance_id
+        db.commit()
+    listed = client.get(path)
+    assert [row["region"] for row in listed.json()["data"]["items"]] == ["eu"]
+    assert client.put(f"{path}/{foreign}", json={"region": "us"}).status_code == 404
+    before = readback()
+    assert client.put(f"{path}/first", json={"status": "active"}).status_code == 200
+    assert readback() == before
+    edited = client.put(f"{path}/{instance_id}", json={"region": " US "})
+    assert edited.status_code == 200 and edited.json()["data"]["region"] == "us"
+    key, region, status = readback()
+    assert region == "us" and status == "active"
+    assert json.loads(key) == {**envelope, "google_region": "us"}
+    assert client.put(f"{path}/first", json={"api_key": "", "region": "eu"}).status_code == 200
+    assert json.loads(readback()[0]) == {**envelope, "google_region": "eu"}
+
+    before = readback()
+    responses = [created, listed, edited]
+    for patch in ({"api_key": "raw-private-marker"}, {"api_key": "e30="}, {"api_key": json.dumps(envelope)}, {"region": "bad/region"}, {"clear_api_key": True}):
+        failed = client.put(f"{path}/first", json={**patch, "status": "inactive"})
+        assert failed.status_code == 400
+        assert readback() == before
+        responses.append(failed)
+    with Session(engine) as db:
+        other_instance = db.get(TenantModelInstance, foreign)
+        assert other_instance is not None and other_instance.region == "" and json.loads(other_instance.api_key) == envelope
+    for response in responses:
+        assert all(value not in response.text for value in ("fixture-project", "e30=", "private-marker", "google_service_account_key"))
