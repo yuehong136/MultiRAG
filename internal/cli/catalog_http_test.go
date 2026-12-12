@@ -68,7 +68,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 			c.Set("user", &entity.User{ID: "fixture"})
 		})
 		group.GET("/all-models", h.ListAllModels)
-		group.GET("/all-models/detail", h.ShowModel)
+		group.GET("/all-models/*model_name", h.ShowModel)
 	}
 	server := providerKeyServer(t, engine)
 	u, _ := url.Parse(server.URL)

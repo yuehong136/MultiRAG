@@ -65,11 +65,10 @@ func TestCustomModelBatchParserExecuteHTTP(t *testing.T) {
 	}
 }
 
-func TestDropRemoveModelBatchParserExecuteHTTP(t *testing.T) {
+func TestDeleteModelBatchParserExecuteHTTP(t *testing.T) {
 	for _, syntax := range []string{
-		`DROP MODEL 'a b' FROM 'p' 'i';`,
-		`REMOVE MODEL 'a b' FROM PROVIDER 'p' INSTANCE 'i';`,
-		`REMOVE MODEL 'a b' FROM 'p' 'i'`,
+		`DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'a b';`,
+		`DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'a b'`,
 	} {
 		t.Run(syntax, func(t *testing.T) {
 			var requests atomic.Int32
@@ -124,8 +123,8 @@ func TestCustomModelInvalidBatchHasZeroHTTP(t *testing.T) {
 		}
 	}
 	for _, syntax := range []string{
-		`DROP MODEL '' FROM 'p' 'i';`, `REMOVE MODEL 'a a' FROM 'p' 'i';`,
-		`DROP MODEL 'a b' FROM 'p' 'i'; trailing`,
+		`DELETE PROVIDER 'p' INSTANCE 'i' MODELS '';`, `DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'a a';`,
+		`DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'a b'; trailing`,
 	} {
 		if cmd, err := NewParser(syntax).Parse(false); err == nil {
 			_, _ = client.ExecuteUserCommand(cmd)
@@ -140,14 +139,14 @@ func TestCustomModelInvalidBatchHasZeroHTTP(t *testing.T) {
 		{{Name: "a", Types: []string{"unknown"}}},
 		{{Name: " "}},
 	} {
-		cmd := NewCommand("add_custom_model")
+		cmd := NewCommand("api_add_custom_model")
 		cmd.Params["provider_name"], cmd.Params["instance_name"], cmd.Params["models"] = "p", "i", models
 		if result, err := client.ExecuteUserCommand(cmd); err == nil || result != nil {
 			t.Error("invalid programmatic batch accepted", result, err)
 		}
 	}
 	for _, names := range [][]string{nil, {}, {"a", "a"}, {" "}} {
-		cmd := NewCommand("drop_instance_model")
+		cmd := NewCommand("api_delete_provider_instance_model")
 		cmd.Params["provider_name"], cmd.Params["instance_name"], cmd.Params["model_names"] = "p", "i", names
 		if result, err := client.ExecuteUserCommand(cmd); err == nil || result != nil {
 			t.Error("invalid programmatic deletion accepted", result, err)

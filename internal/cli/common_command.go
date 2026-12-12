@@ -18,6 +18,7 @@ package cli
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -443,29 +444,8 @@ func (c *MultiRAGClient) ListDefaultModels(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-// ListAllModels reads static metadata, independent of tenant instances.
-func (c *MultiRAGClient) ListAllModels(cmd *Command) (ResponseIf, error) {
-	if c.ServerType == "admin" {
-		payload := map[string]interface{}{}
-		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
-		if err != nil {
-			return nil, err
-		}
-		if err = checkResponse("catalog", resp, true); err != nil {
-			return nil, err
-		}
-		result, err := decodeAdminRows(cmd, resp, err)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range result.(*CommonResponse).Data {
-			if !validCatalogModel(row) {
-				return nil, fmt.Errorf("invalid catalog model")
-			}
-		}
-		return result, nil
-	}
-
+// CommonListAllModels reads static metadata, independent of tenant instances.
+func (c *MultiRAGClient) CommonListAllModels(cmd *Command) (ResponseIf, error) {
 	body, err := c.catalogRequest("/all-models")
 	if err != nil {
 		return nil, err
@@ -486,35 +466,12 @@ func (c *MultiRAGClient) ListAllModels(cmd *Command) (ResponseIf, error) {
 	return &CommonResponse{Data: rows}, nil
 }
 
-func (c *MultiRAGClient) CommonShowModel(cmd *Command) (ResponseIf, error) {
-	if c.ServerType == "admin" {
-		name, ok := cmd.Params["model_name"].(string)
-		if !ok || strings.TrimSpace(name) == "" {
-			return nil, fmt.Errorf("model_name required")
-		}
-		payload := map[string]interface{}{"model_name": name}
-		resp, err := c.HTTPClient.Request("GET", "/admin/all-models", "admin", nil, payload)
-		if err != nil {
-			return nil, err
-		}
-		if err = checkResponse("catalog", resp, true); err != nil {
-			return nil, err
-		}
-		result, err := decodeAdminObject(cmd, resp, err)
-		if err != nil {
-			return nil, err
-		}
-		if !validCatalogModel(result.(*CommonDataResponse).Data) {
-			return nil, fmt.Errorf("invalid catalog detail")
-		}
-		return result, nil
-	}
-
+func (c *MultiRAGClient) CommonShowModelCommand(cmd *Command) (ResponseIf, error) {
 	name, ok := cmd.Params["model_name"].(string)
 	if !ok || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("model_name required")
 	}
-	body, err := c.catalogRequest("/all-models/detail?" + url.Values{"model_name": {name}}.Encode())
+	body, err := c.catalogRequest("/all-models/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte(name))))
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +489,9 @@ func (c *MultiRAGClient) CommonShowModel(cmd *Command) (ResponseIf, error) {
 func (c *MultiRAGClient) catalogRequest(endpoint string) ([]byte, error) {
 	auth := "web"
 	if c.ServerType == "admin" {
+		if c.HTTPClient.LoginToken == "" {
+			return nil, fmt.Errorf("admin session required")
+		}
 		endpoint = "/admin" + endpoint
 		auth = "admin"
 	}
@@ -567,4 +527,109 @@ func catalogResponseData(body []byte) (json.RawMessage, error) {
 func validCatalogModel(row map[string]interface{}) bool {
 	name, ok := row["name"].(string)
 	return ok && strings.TrimSpace(name) != ""
+}
+
+// providerRequest selects the authenticated surface before sending any credentials.
+func (c *MultiRAGClient) providerRequest(cmd *Command, method, suffix string, instance bool, payload map[string]any) (*Response, error) {
+	provider, ok := cmd.Params["provider_name"].(string)
+	if !ok || strings.TrimSpace(provider) == "" {
+		return nil, fmt.Errorf("provider name required")
+	}
+	path := "/providers/" + url.PathEscape(provider)
+	if instance {
+		name, ok := cmd.Params["instance_name"].(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("instance name required")
+		}
+		path += "/instances/" + url.PathEscape(name)
+	}
+	auth := "api"
+	if c.ServerType == "admin" {
+		if c.HTTPClient.LoginToken == "" || !strings.HasPrefix(cmd.Type, "admin_") {
+			return nil, fmt.Errorf("admin session required")
+		}
+		path = "/admin" + path
+		auth = "admin"
+	} else if c.ServerType != "user" || strings.HasPrefix(cmd.Type, "admin_") || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	if method != http.MethodGet || suffix == "/connection" {
+		resp, err := c.HTTPClient.RequestBounded(method, path+suffix, auth, nil, payload, 64*1024)
+		if err != nil {
+			return nil, fmt.Errorf("provider request failed")
+		}
+		return resp, nil
+	}
+	return c.HTTPClient.Request(method, path+suffix, auth, nil, nil)
+}
+func (c *MultiRAGClient) CommonListProviderInstances(cmd *Command) (ResponseIf, error) {
+	resp, err := c.providerRequest(cmd, http.MethodGet, "/instances", false, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+func (c *MultiRAGClient) CommonShowProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
+	resp, err := c.providerRequest(cmd, http.MethodGet, "", true, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+func (c *MultiRAGClient) CommonShowProviderInstanceBalanceCommand(cmd *Command) (ResponseIf, error) {
+	resp, err := c.providerRequest(cmd, http.MethodGet, "/balance", true, nil)
+	return decodeAdminObject(cmd, resp, err)
+}
+func (c *MultiRAGClient) CommonListInstanceModels(cmd *Command) (ResponseIf, error) {
+	resp, err := c.providerRequest(cmd, http.MethodGet, "/models", true, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+func providerOperation(resp *Response, err error) (ResponseIf, error) {
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotImplemented {
+		return nil, fmt.Errorf("provider operation not implemented in the open-source edition")
+	}
+	if _, err := modelMutationResponse(resp.StatusCode, resp.Body, "provider operation"); err != nil {
+		return nil, err
+	}
+	// A remote message or data field can contain a credential.
+	return &SimpleResponse{Message: "success"}, nil
+}
+func (c *MultiRAGClient) CommonCheckProviderWithKey(cmd *Command) (ResponseIf, error) {
+	payload := make(map[string]interface{})
+	for _, field := range []string{"api_key", "region", "base_url"} {
+		value, present := cmd.Params[field]
+		if !present && field != "api_key" {
+			continue
+		}
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s must be a string", field)
+		}
+		payload[field] = text
+	}
+
+	return providerOperation(c.providerRequest(cmd, http.MethodPost, "/connection", false, payload))
+}
+func (c *MultiRAGClient) CommonCheckProviderConnection(cmd *Command) (ResponseIf, error) {
+	return providerOperation(c.providerRequest(cmd, http.MethodGet, "/connection", true, nil))
+}
+func (c *MultiRAGClient) CommonAlterProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
+	payload := map[string]any{}
+	for _, field := range []string{"instance_name", "api_key"} {
+		if value, present := cmd.Params["new_"+field]; present {
+			text, ok := value.(string)
+			if !ok || field == "instance_name" && strings.TrimSpace(text) == "" {
+				return nil, fmt.Errorf("invalid %s", field)
+			}
+			payload[field] = text
+		}
+	}
+	if len(payload) == 0 {
+		return nil, fmt.Errorf("instance changes required")
+	}
+	return providerOperation(c.providerRequest(cmd, http.MethodPut, "", true, payload))
+}
+func (c *MultiRAGClient) CommonEnableOrDisableModel(cmd *Command, status string) (ResponseIf, error) {
+	model, ok := cmd.Params["model_name"].(string)
+	if !ok || strings.TrimSpace(model) == "" || status != "active" && status != "inactive" {
+		return nil, fmt.Errorf("model name and status required")
+	}
+	return providerOperation(c.providerRequest(cmd, http.MethodPatch, "/models/"+url.PathEscape(model), true, map[string]any{"status": status}))
 }

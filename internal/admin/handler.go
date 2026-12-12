@@ -53,8 +53,10 @@ type Handler struct {
 
 // NewHandler create admin handler
 func NewHandler(svc *Service) *Handler {
-	return &Handler{
-		catalog:     dao.GetModelProviderManager(),
+	return NewHandlerWithCatalog(svc, dao.GetModelProviderManager())
+}
+func NewHandlerWithCatalog(svc *Service, catalog *models.ProviderManager) *Handler {
+	return &Handler{catalog: catalog,
 		service:     svc,
 		userService: service.NewUserService(),
 	}
@@ -592,138 +594,6 @@ func (h *Handler) RestartService(c *gin.Context) {
 	}
 
 	success(c, result, "")
-}
-
-func (h *Handler) ListProviders(c *gin.Context) {
-	if h.catalog == nil {
-		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	keywords := ""
-	if queryKeywords := c.Query("available"); queryKeywords != "" {
-		keywords = queryKeywords
-	}
-
-	// convert keywords to small case
-	keywords = strings.ToLower(keywords)
-	if keywords == "true" {
-		// list pool providers
-		providers, err := h.catalog.ListProviders()
-		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": err.Error(),
-			})
-			return
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"code":    0,
-			"message": "success",
-			"data":    providers,
-		})
-		return
-	}
-
-	providers, code, err := service.NewModelProviderServiceWithCatalog(h.catalog, nil).ListProvidersOfTenant(c.GetString("user_id"))
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error()})
-		return
-	}
-	success(c, providers, "")
-}
-
-func (h *Handler) ShowProvider(c *gin.Context) {
-	if h.catalog == nil {
-		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
-		return
-	}
-
-	provider, err := h.catalog.GetProviderByName(providerName)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    provider,
-	})
-}
-
-func (h *Handler) ListModels(c *gin.Context) {
-	if h.catalog == nil {
-		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
-		return
-	}
-	models, err := h.catalog.ListModels(providerName)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    models,
-	})
-}
-
-func (h *Handler) ShowModel(c *gin.Context) {
-	if h.catalog == nil {
-		errorResponse(c, "provider catalog unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
-		return
-	}
-	modelName := c.Param("model_name")
-	if modelName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Model name is required",
-		})
-		return
-	}
-	model, err := h.catalog.GetModelByName(providerName, modelName)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    model,
-	})
 }
 
 // ListVariables handle get variables
@@ -1400,4 +1270,31 @@ func (h *Handler) StartService(c *gin.Context) {
 	}
 
 	success(c, result, "")
+}
+
+func (h *Handler) ListAllModels(c *gin.Context) {
+	page, size, err := common.CatalogPagination(c.Request.URL.RawQuery)
+	if err != nil {
+		errorResponse(c, "Invalid catalog pagination", 400)
+		return
+	}
+	rows, total, err := h.service.ListAllModels(h.catalog, page, size)
+	if err != nil {
+		errorResponse(c, "Model catalog unavailable", 500)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": rows, "total": total, "message": "success"})
+}
+func (h *Handler) ShowModel(c *gin.Context) {
+	name, err := common.CatalogModelName(c.Param("model_name"), c.Request.URL.RawQuery)
+	if err != nil {
+		errorResponse(c, "Model name required", 400)
+		return
+	}
+	model, err := h.service.GetModelByModelName(h.catalog, name)
+	if err != nil {
+		errorResponse(c, "Model not found", 404)
+		return
+	}
+	success(c, model, "success")
 }

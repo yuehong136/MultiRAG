@@ -37,7 +37,7 @@ func TestServerSwitchGrammar(t *testing.T) {
 			}
 		}
 	}
-	if cmd, err := NewParser(`USE MODEL 'model@instance@provider';`).Parse(false); err != nil || cmd.Type != "use_model" {
+	if cmd, err := NewParser(`USE MODEL 'model@instance@provider';`).Parse(false); err != nil || cmd.Type != "api_use_model" {
 		t.Fatal("existing USE MODEL grammar changed")
 	}
 }

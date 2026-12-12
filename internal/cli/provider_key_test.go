@@ -57,8 +57,8 @@ func TestProviderKeyGrammar(t *testing.T) {
 			t.Fatalf("accepted invalid case %d", i)
 		}
 	}
-	if _, err := NewParser(`CHECK PROVIDER 'OpenAI' REGION 'default' KEY 'private';`).Parse(true); err == nil {
-		t.Fatal("admin grammar accepted user probe")
+	if _, err := NewParser(`CHECK PROVIDER 'OpenAI' REGION 'default' KEY 'private';`).Parse(true); err != nil {
+		t.Fatal("admin grammar rejected credential check")
 	}
 	for _, word := range []string{"CHECK", "PROVIDER", "REGION", "KEY", "URL"} {
 		if !isKeyword(NewLexer(word).NextToken().Type) {
@@ -175,7 +175,7 @@ func TestProviderKeyExecute(t *testing.T) {
 	}
 	client.HTTPClient.APIKey = "fixture"
 	client.ServerType = "admin"
-	if _, err := client.CheckProviderWithKey(cmd); err == nil {
+	if _, err := client.CommonCheckProviderWithKey(cmd); err == nil {
 		t.Fatal("probe in admin mode accepted")
 	}
 	client.ServerType = "user"
@@ -228,7 +228,7 @@ func TestProviderKeyHistoryAndErrors(t *testing.T) {
 		`CHECK PROVIDER 'OpenAI' REGION 'default' KEY private-key-canary;`,
 		`CHECK PROVIDER private-key-canary`,
 		"CHECK \x00PROVIDER 'OpenAI' REGION 'default' KEY 'private-key-canary';",
-		`CREATE PROVIDER 'OpenAI' INSTANCE 'one' KEY 'private-key-canary';`,
+		`ADD PROVIDER 'OpenAI' INSTANCE 'one' KEY 'private-key-canary';`,
 	} {
 		c.appendHistory(input)
 		if err := c.execute(input); err == nil || strings.Contains(err.Error(), "private-key-canary") {

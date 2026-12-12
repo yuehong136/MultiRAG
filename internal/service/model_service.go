@@ -94,7 +94,10 @@ func decodeModelInstanceRegion(extra string) (string, error) {
 
 func (m *ModelProviderService) AddModelProvider(providerName, userID string) (common.ErrorCode, error) {
 
-	_, err := dao.GetModelProviderManager().GetProviderByName(providerName)
+	if m.providerManager == nil {
+		return common.CodeServerError, errors.New("provider catalog unavailable")
+	}
+	_, err := m.providerManager.GetProviderByName(providerName)
 	if err != nil {
 		return common.CodeNotFound, err
 	}
@@ -173,22 +176,22 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) DeleteModelProvider(providerName, userID string) (common.ErrorCode, error) {
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return common.CodeServerError, err
+func (m *ModelProviderService) DeleteModelProvider(userID, providerName string) (common.ErrorCode, error) {
+	inUse := errors.New("remove provider instances first")
+	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		var count int64
+		if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ?", provider.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return inUse
+		}
+		return tx.Unscoped().Delete(provider).Error
+	})
+	if errors.Is(err, inUse) {
+		return common.CodeConflict, err
 	}
-	if len(tenants) == 0 {
-		return common.CodeNotFound, errors.New("user has no tenants")
-	}
-	tenantID := tenants[0].TenantID
-
-	_, err = m.modelProviderDAO.DeleteByTenantIDAndProviderName(tenantID, providerName)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	return common.CodeSuccess, nil
+	return code, err
 }
 
 // ListSupportedModels keeps SQL ownership checks and remote discovery
@@ -462,13 +465,73 @@ func (m *ModelProviderService) CheckProviderConnection(providerName, instanceNam
 		return common.CodeDataError, err
 	}
 	if err = driver.CheckConnection(apiConfig); err != nil {
-		return common.CodeServerError, err
+		return common.CodeServerError, errors.New("provider connection failed")
 	}
 	return common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) AlterProviderInstance(providerName, instanceName, newInstanceName, apiKey, userID string) (common.ErrorCode, error) {
-	return common.CodeBadRequest, errors.New("provider instance alteration is not implemented")
+var errDuplicateInstance = errors.New("instance name already exists")
+var errInvalidModelChange = errors.New("invalid model changes")
+
+// A nil key preserves the credential. An explicit empty key is valid for local providers.
+func (m *ModelProviderService) AlterProviderInstance(userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
+	if instanceName == "" || (newInstanceName == "" && apiKey == nil) || newInstanceName != strings.TrimSpace(newInstanceName) || len(newInstanceName) > 128 || strings.ContainsAny(newInstanceName, "@/") || apiKey != nil && len(*apiKey) > 512 {
+		return common.CodeBadRequest, errors.New("invalid instance changes")
+	}
+	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		var instance entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
+			return err
+		}
+		changes := map[string]any{}
+		if apiKey != nil {
+			changes["api_key"] = *apiKey
+		}
+		if newInstanceName != "" && newInstanceName != instanceName {
+			var count int64
+			if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ? AND instance_name = ?", provider.ID, newInstanceName).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 0 {
+				return errDuplicateInstance
+			}
+			if err := renameInstanceDefaults(tx, provider, instanceName, newInstanceName); err != nil {
+				return err
+			}
+			changes["instance_name"] = newInstanceName
+		}
+		if len(changes) == 0 {
+			return nil
+		}
+		result := tx.Model(&instance).Where("provider_id = ?", provider.ID).Updates(changes)
+		if result.Error == nil && result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return result.Error
+	})
+}
+
+// Model rows reference the stable instance ID. Only composite tenant defaults need rewriting.
+func renameInstanceDefaults(tx *gorm.DB, provider *entity.TenantModelProvider, oldName, newName string) error {
+	var tenant entity.Tenant
+	if err := tx.Where("id = ?", provider.TenantID).First(&tenant).Error; err != nil {
+		return err
+	}
+	changes := map[string]any{}
+	for column, selector := range map[string]string{"llm_id": tenant.LLMID, "embd_id": tenant.EmbdID, "asr_id": tenant.ASRID, "img2txt_id": tenant.Img2TxtID, "tts_id": tenant.TTSID, "rerank_id": tenant.RerankID, "ocr_id": tenant.OCRID} {
+		model, instance, name, err := splitModelInstance(selector)
+		if err == nil && instance == oldName && name == provider.ProviderName {
+			changes[column] = model + "@" + newName + "@" + name
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	result := tx.Model(&tenant).Updates(changes)
+	if result.Error == nil && result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func (m *ModelProviderService) getProviderInstancesByNames(tx *gorm.DB, providerID string, names []string) ([]entity.TenantModelInstance, []string, error) {
@@ -657,10 +720,22 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 	return allModels, nil
 }
 
-func (m *ModelProviderService) UpdateModelStatus(providerName, instanceName, modelName, userID, modelID, status string) (common.ErrorCode, error) {
-	modelName, modelID, status = strings.TrimSpace(modelName), strings.TrimSpace(modelID), strings.TrimSpace(status)
-	if status != "active" && status != "inactive" {
-		return common.CodeBadRequest, errors.New("status must be active or inactive")
+func (m *ModelProviderService) AlterModel(providerName, instanceName, modelName, userID, modelID string, updateDict map[string]any) (common.ErrorCode, error) {
+	modelName, modelID = strings.TrimSpace(modelName), strings.TrimSpace(modelID)
+	status, _ := updateDict["status"].(string)
+	if len(updateDict) == 0 {
+		return common.CodeBadRequest, errInvalidModelChange
+	}
+	for key := range updateDict {
+		switch key {
+		case "status":
+			if status != "active" && status != "inactive" {
+				return common.CodeBadRequest, errors.New("status must be active or inactive")
+			}
+		case "model_type", "max_tokens", "extra":
+		default:
+			return common.CodeBadRequest, errInvalidModelChange
+		}
 	}
 	if modelID == "" && modelName == "" {
 		return common.CodeBadRequest, errors.New("model name or model ID is required")
@@ -679,7 +754,7 @@ func (m *ModelProviderService) UpdateModelStatus(providerName, instanceName, mod
 		}
 		var model entity.TenantModel
 		err := query.First(&model).Error
-		if modelID == "" && errors.Is(err, gorm.ErrRecordNotFound) {
+		if modelID == "" && status != "" && len(updateDict) == 1 && errors.Is(err, gorm.ErrRecordNotFound) {
 			if m.providerManager == nil {
 				return errors.New("provider catalog unavailable")
 			}
@@ -705,15 +780,93 @@ func (m *ModelProviderService) UpdateModelStatus(providerName, instanceName, mod
 		if modelName != "" && modelName != model.ModelName {
 			return errModelSelectorMismatch
 		}
-		if model.Status == status {
+		changes := map[string]any{}
+		if status != "" && model.Status != status {
+			changes["status"] = status
+		}
+		if status == "" || len(updateDict) > 1 {
+			if err := alterModelMetadata(&model, updateDict, changes); err != nil {
+				return err
+			}
+		}
+		if len(changes) == 0 {
 			return nil
 		}
-		count, err := m.modelDAO.UpdateStatusByIDAndScope(tx, model.ID, provider.ID, instance.ID, status)
-		if err == nil && count != 1 {
+		result := tx.Model(&model).Where("provider_id = ? AND instance_id = ?", provider.ID, instance.ID).Updates(changes)
+		if result.Error == nil && result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		return err
+		return result.Error
 	})
+}
+
+func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]any) error {
+	var extra customModelExtra
+	if model.Extra != "" && json.Unmarshal([]byte(model.Extra), &extra) != nil {
+		return errInvalidModelChange
+	}
+	if value, ok := fields["extra"]; ok {
+		attrs, ok := value.(map[string]any)
+		if !ok || len(attrs) == 0 {
+			return errInvalidModelChange
+		}
+		for name, v := range attrs {
+			switch name {
+			case "thinking", "dimensions", "max_dimension", "max_tokens":
+				if v == nil {
+					return errInvalidModelChange
+				}
+			default:
+				return errInvalidModelChange
+			}
+		}
+		raw, err := json.Marshal(attrs)
+		if err != nil || json.Unmarshal(raw, &extra) != nil {
+			return errInvalidModelChange
+		}
+	}
+	if value, ok := fields["model_type"]; ok {
+		var types []string
+		if typ, ok := value.(string); ok {
+			types = []string{typ}
+		} else {
+			raw, err := json.Marshal(value)
+			if err != nil || json.Unmarshal(raw, &types) != nil {
+				return errInvalidModelChange
+			}
+		}
+		normalized, err := normalizeCustomModelTypes("", types)
+		if err != nil || len(normalized) == 0 {
+			return errInvalidModelChange
+		}
+		extra.ModelTypes = normalized
+		changes["model_type"] = normalized[0]
+	}
+	if value, ok := fields["max_tokens"]; ok {
+		tokens, ok := value.(int)
+		if !ok {
+			return errInvalidModelChange
+		}
+		extra.MaxTokens = tokens
+	}
+	types := extra.ModelTypes
+	if len(types) == 0 {
+		types = []string{model.ModelType}
+	}
+	if extra.MaxTokens < 0 || extra.MaxDimension < 0 || extra.Thinking != nil && !slices.Contains(types, "chat") && !slices.Contains(types, "image2text") {
+		return errInvalidModelChange
+	}
+	for _, dimension := range extra.Dimensions {
+		if dimension <= 0 || extra.MaxDimension > 0 && dimension > extra.MaxDimension {
+			return errInvalidModelChange
+		}
+	}
+	data, err := json.Marshal(extra)
+	if err != nil || len(data) > 1024 {
+		return errInvalidModelChange
+	}
+	changes["extra"] = string(data)
+	return nil
 }
 
 func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig) (*modelModule.ChatResponse, common.ErrorCode, error) {

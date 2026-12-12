@@ -44,7 +44,7 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 			return err
 		}
 		var tenant entity.Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND status = ?", owner.TenantID, "1").Take(&tenant).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", owner.TenantID, "1").Take(&tenant).Error; err != nil {
 			return err
 		}
 		var provider entity.TenantModelProvider
@@ -56,7 +56,7 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return common.CodeNotFound, err
 	}
-	if errors.Is(err, errCatalogModelDeletion) || errors.Is(err, errModelSelectorMismatch) {
+	if errors.Is(err, errInvalidModelChange) || errors.Is(err, errDuplicateInstance) || errors.Is(err, errCatalogModelDeletion) || errors.Is(err, errModelSelectorMismatch) {
 		return common.CodeBadRequest, err
 	}
 	if err != nil {

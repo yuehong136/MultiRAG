@@ -254,13 +254,13 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		c.Next()
 	})
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", handler.NewProviderHandler(nil, svc).ListInstanceModels)
-	app.GET("/api/v1/all-models/detail", handler.NewModelHandler(svc).ShowModel)
+	app.GET("/api/v1/all-models/*model_name", handler.NewModelHandler(svc).ShowModel)
 	api := deepSeekDiscoveryServer(t, j, "application", app)
 	u, _ := url.Parse(api.URL)
 	port, _ := strconv.Atoi(u.Port())
 	client := cli.NewMultiRAGClient("user")
 	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-catalog-owner"
-	command, err := cli.NewParser(`LIST SUPPORTED MODELS FROM 'Gitee' 'primary';`).Parse(false)
+	command, err := cli.NewParser(`LIST PROVIDER 'Gitee' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

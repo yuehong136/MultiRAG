@@ -30,6 +30,7 @@ import (
 	"multirag/internal/engine/elasticsearch"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/utility"
@@ -1855,4 +1856,11 @@ func heartbeatServices(firstID int) []map[string]interface{} {
 		result = append(result, serverItem)
 	}
 	return result
+}
+
+func (s *Service) ListAllModels(catalog *models.ProviderManager, page, size int) ([]*models.Model, int, error) {
+	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListAllModels(page, size)
+}
+func (s *Service) GetModelByModelName(catalog *models.ProviderManager, name string) (*models.Model, error) {
+	return service.NewModelProviderServiceWithCatalog(catalog, nil).ShowModel(name)
 }

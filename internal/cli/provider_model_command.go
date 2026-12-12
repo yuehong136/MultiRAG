@@ -58,40 +58,6 @@ func (c *MultiRAGClient) AddCustomModel(cmd *Command) (ResponseIf, error) {
 	return modelMutationResponse(resp.StatusCode, resp.Body, "add custom model")
 }
 
-func (c *MultiRAGClient) DropInstanceModel(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
-	}
-	if c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
-		return nil, fmt.Errorf("please login first")
-	}
-	values := make(map[string]string)
-	for _, field := range []string{"provider_name", "instance_name"} {
-		value, ok := cmd.Params[field].(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return nil, fmt.Errorf("%s is required", field)
-		}
-		values[field] = value
-	}
-	names, ok := cmd.Params["model_names"].([]string)
-	if !ok || len(names) == 0 || len(names) > 100 {
-		return nil, fmt.Errorf("between 1 and 100 models required")
-	}
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		if strings.TrimSpace(name) == "" || seen[name] {
-			return nil, fmt.Errorf("invalid or duplicate model name")
-		}
-		seen[name] = true
-	}
-	path := fmt.Sprintf("/providers/%s/instances/%s/models", url.PathEscape(values["provider_name"]), url.PathEscape(values["instance_name"]))
-	resp, err := c.HTTPClient.Request("DELETE", path, "api", nil, map[string]interface{}{"models": names})
-	if err != nil {
-		return nil, err
-	}
-	return modelMutationResponse(resp.StatusCode, resp.Body, "drop instance model")
-}
-
 func modelMutationResponse(status int, body []byte, operation string) (ResponseIf, error) {
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("%s: HTTP %d", operation, status)

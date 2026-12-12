@@ -275,7 +275,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 	for _, body := range []string{`{}`, `{"code":0}`, `{"code":0,"data":null}`, `{"code":0,"data":["raw"]}`, `{"code":0,"data":[{"model_name":"legacy"}]}`, `{"code":0,"data":[{"name":""}]}`} {
 		api := skillTestClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		client := &MultiRAGClient{HTTPClient: api, ServerType: "user"}
-		cmd, err := NewParser(`LIST SUPPORTED MODELS FROM 'LocalAI' 'one';`).Parse(false)
+		cmd, err := NewParser(`LIST PROVIDER 'LocalAI' INSTANCE 'one' MODELS SYNC;`).Parse(false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +286,7 @@ func TestSupportedModelResponseRequiresCanonicalName(t *testing.T) {
 	for _, body := range []string{`{"code":0,"data":[]}`, `{"code":0,"data":[{"name":"unknown"},{"name":"namespace/raw","max_tokens":0,"dimension":0,"model_types":[],"thinking":{"default_value":false,"clear_thinking":false}}]}`} {
 		api := skillTestClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		client := &MultiRAGClient{HTTPClient: api, ServerType: "user"}
-		cmd, _ := NewParser(`LIST SUPPORTED MODELS FROM 'LocalAI' 'one';`).Parse(false)
+		cmd, _ := NewParser(`LIST PROVIDER 'LocalAI' INSTANCE 'one' MODELS SYNC;`).Parse(false)
 		response, err := client.ExecuteUserCommand(cmd)
 		if err != nil {
 			t.Fatal(err)

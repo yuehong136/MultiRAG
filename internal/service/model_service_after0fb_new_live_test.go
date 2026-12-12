@@ -374,7 +374,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 				base += "/v1"
 			}
 			record(map[string]any{"action": "intent", "kind": "sql-instance", "provider_name": p.name, "instance_name": instance})
-			runCLI("after0fb-b-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI("after0fb-b-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.dynamic {
 				record(map[string]any{"action": "intent", "kind": "sql-model", "provider_name": p.name, "instance_name": instance, "model_name": p.chat})
 				runCLI("after0fb-b-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH CHAT TOKENS 2048;`, p.chat, p.name, instance), true, "")
@@ -429,7 +429,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("false HTTP completion", string(raw))
 					}
 				}
-				runCLI("after0fb-b-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+				runCLI("after0fb-b-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				runCLI("after0fb-b-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				if p.embed != "" {
 					output := runCLI("after0fb-b-owner", fmt.Sprintf(`EMBED TEXT %s WITH %q DIMENSION 2;`, strings.Repeat("'text' ", 33), composite(p.embed)), true, "")

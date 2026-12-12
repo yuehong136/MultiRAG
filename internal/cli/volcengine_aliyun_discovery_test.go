@@ -66,7 +66,7 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				}
 			})
 			client := &MultiRAGClient{HTTPClient: api, ServerType: "user"}
-			command, err := NewParser(fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q "primary";`, provider)).Parse(false)
+			command, err := NewParser(fmt.Sprintf(`LIST PROVIDER %q INSTANCE "primary" MODELS SYNC;`, provider)).Parse(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +84,7 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cli.RunSingleCommand(fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q "primary";`, provider)); err != nil {
+			if err := cli.RunSingleCommand(fmt.Sprintf(`LIST PROVIDER %q INSTANCE "primary" MODELS SYNC;`, provider)); err != nil {
 				t.Fatal(err)
 			}
 			fail.Store(true)

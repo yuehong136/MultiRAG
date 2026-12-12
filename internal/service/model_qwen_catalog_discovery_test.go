@@ -165,8 +165,10 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	})
 	h := handler.NewModelHandler(svc)
 	app.GET("/api/v1/all-models", h.ListAllModels)
-	app.GET("/api/v1/all-models/detail", h.ShowModel)
-	app.GET("/api/v1/admin/all-models", admin.NewHandler(admin.NewService()).ListModelsOrShowModel)
+	app.GET("/api/v1/all-models/*model_name", h.ShowModel)
+	ah := admin.NewHandlerWithCatalog(admin.NewService(), pm)
+	app.GET("/api/v1/admin/all-models", ah.ListAllModels)
+	app.GET("/api/v1/admin/all-models/*model_name", ah.ShowModel)
 	app.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", handler.NewProviderHandler(nil, svc).ListInstanceModels)
 	api := deepSeekDiscoveryServer(t, j, "qwen-application", app)
 	u, _ := url.Parse(api.URL)
@@ -190,11 +192,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		result, err := execute(command)
-		if mode == "admin" {
-			if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
-				t.Fatalf("admin LIST MODELS: %v", err)
-			}
-		} else {
+		{
 			list, ok := result.(*cli.CommonResponse)
 			if err != nil || !ok || len(list.Data) != testsupport.ShippedModelCount {
 				t.Fatalf("user LIST MODELS: %T, %v", result, err)
@@ -222,12 +220,6 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 				t.Fatal(err)
 			}
 			shown, err := execute(show)
-			if mode == "admin" {
-				if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
-					t.Fatalf("admin SHOW MODEL %q: %v", tc.alias, err)
-				}
-				continue
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -237,7 +229,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 			}
 		}
 		if mode == "user" {
-			command, err = cli.NewParser(`LIST SUPPORTED MODELS FROM 'Gitee' 'primary';`).Parse(false)
+			command, err = cli.NewParser(`LIST PROVIDER 'Gitee' INSTANCE 'primary' MODELS SYNC;`).Parse(false)
 			if err != nil {
 				t.Fatal(err)
 			}

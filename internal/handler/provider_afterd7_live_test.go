@@ -430,7 +430,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 			base := fixture.URL + "/instance"
 			if provider.name == "Xinference" && instance == "one" {
 				base += "/v1"
-				runCLI("afterd7-a-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY '' URL %q REGION 'office';`, provider.name, instance, base), true, "")
+				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY '' URL %q REGION 'office';`, provider.name, instance, base), true, "")
 			} else {
 				success(http.MethodPost, "/api/v1/providers/"+url.PathEscape(provider.name)+"/instances", map[string]any{"instance_name": instance, "api_key": key, "base_url": base, "region": "office"})
 			}
@@ -472,7 +472,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 							t.Fatal("cancelled Replicate SSE reported success", string(raw))
 						}
 					}
-					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, provider.name, instance), true, provider.chat)
+					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, provider.name, instance), true, provider.chat)
 					if provider.name != "CometAPI" {
 						runCLI("afterd7-a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
 					}

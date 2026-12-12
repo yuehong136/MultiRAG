@@ -1486,3 +1486,223 @@ func (c *CLI) AdminShutdownIngestor(cmd *Command) (ResponseIf, error) {
 	resp, err := c.AdminServerClient.Request("DELETE", "/admin/ingestors", "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
 }
+
+func (c *CLI) AdminShowRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminSetRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	kind, ok := cmd.Params["model_type"].(string)
+	if !ok || kind == "" {
+		return nil, fmt.Errorf("model type required")
+	}
+	payload := map[string]any{"model_type": kind}
+	if id, ok := cmd.Params["model_id"].(int64); ok && id > 0 {
+		payload["model_id"] = id
+	} else if name, ok := cmd.Params["composite_model_name"].(string); ok && name != "" {
+		payload["model_name"] = name
+	} else {
+		return nil, fmt.Errorf("model required")
+	}
+	resp, err := c.AdminServerClient.Request("PATCH", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminResetRoleDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	role, ok := cmd.Params["role_name"].(string)
+	if !ok || strings.TrimSpace(role) == "" {
+		return nil, fmt.Errorf("role name required")
+	}
+	kind, ok := cmd.Params["model_type"].(string)
+	if !ok || kind == "" {
+		return nil, fmt.Errorf("model type required")
+	}
+	payload := map[string]any{"model_type": kind}
+	resp, err := c.AdminServerClient.Request("DELETE", "/admin/roles/"+url.PathEscape(role)+"/default-models", "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminListProvidersCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	apiURL := "/admin/providers"
+
+	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
+	return decodeAdminRows(cmd, resp, err)
+}
+
+func (c *CLI) AdminAddProviderCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerName, ok := cmd.Params["provider_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("provider_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"provider_name": providerName,
+	}
+
+	apiURL := "/admin/providers"
+
+	resp, err := c.AdminServerClient.Request("POST", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminAddModelInstanceCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerName, ok := cmd.Params["provider_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("provider_name not provided")
+	}
+
+	instanceName, ok := cmd.Params["instance_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("instance_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"instance_name": instanceName,
+	}
+
+	apiURL := fmt.Sprintf("/admin/providers/%s/instances", url.PathEscape(providerName))
+
+	resp, err := c.AdminServerClient.Request("POST", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminAddModelsCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerName, ok := cmd.Params["provider_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("provider_name not provided")
+	}
+
+	instanceName, ok := cmd.Params["instance_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("instance_name not provided")
+	}
+
+	modelNames, ok := cmd.Params["model_names"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("model_names not provided")
+	}
+
+	payload := map[string]interface{}{
+		"model_names": modelNames,
+	}
+
+	apiURL := fmt.Sprintf("/admin/providers/%s/instances/%s/models", url.PathEscape(providerName), url.PathEscape(instanceName))
+
+	resp, err := c.AdminServerClient.Request("POST", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminDeleteProvidersCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerNames, ok := cmd.Params["provider_names"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("provider_names not provided")
+	}
+
+	payload := map[string]interface{}{
+		"provider_names": providerNames,
+	}
+
+	apiURL := "/admin/providers"
+
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminDeleteInstancesCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerName, ok := cmd.Params["provider_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("provider_name not provided")
+	}
+
+	instanceNames, ok := cmd.Params["instance_names"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("instance_name not provided")
+	}
+
+	payload := map[string]interface{}{
+		"instance_names": instanceNames,
+	}
+
+	apiURL := fmt.Sprintf("/admin/providers/%s/instances", url.PathEscape(providerName))
+
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}
+
+func (c *CLI) AdminDeleteModelsCommand(cmd *Command) (ResponseIf, error) {
+
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+
+	providerName, ok := cmd.Params["provider_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("provider_name not provided")
+	}
+
+	instanceName, ok := cmd.Params["instance_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("instance_name not provided")
+	}
+
+	modelNames, ok := cmd.Params["model_names"].([]string)
+	if !ok {
+		return nil, fmt.Errorf("model_names not provided")
+	}
+
+	payload := map[string]interface{}{
+		"model_names": modelNames,
+	}
+
+	apiURL := fmt.Sprintf("/admin/providers/%s/instances/%s/models", url.PathEscape(providerName), url.PathEscape(instanceName))
+
+	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
+	return decodeAdminObject(cmd, resp, err)
+}

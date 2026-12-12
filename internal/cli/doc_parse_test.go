@@ -26,7 +26,7 @@ func TestDocParseModelDeclaration(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantModels := []customModelDeclaration{{Name: "pipeline", Types: []string{"doc_parse"}, MaxTokens: test.maxTokens}}
-			if cmd.Type != "add_custom_model" || cmd.Params["provider_name"] != "mineru_local" || cmd.Params["instance_name"] != "one" || !reflect.DeepEqual(cmd.Params["models"], wantModels) {
+			if cmd.Type != "api_add_custom_model" || cmd.Params["provider_name"] != "mineru_local" || cmd.Params["instance_name"] != "one" || !reflect.DeepEqual(cmd.Params["models"], wantModels) {
 				t.Fatalf("document parsing declaration = %#v", cmd)
 			}
 			var requests atomic.Int32
@@ -76,7 +76,7 @@ func TestDocParseModelDeclaration(t *testing.T) {
 		{Name: "pipeline", Types: []string{"doc_parse", "doc_parse"}},
 		{Name: "pipeline", Types: []string{"doc_parse"}, Thinking: &thinking},
 	} {
-		cmd := NewCommand("add_custom_model")
+		cmd := NewCommand("api_add_custom_model")
 		cmd.Params["provider_name"], cmd.Params["instance_name"] = "mineru_local", "one"
 		cmd.Params["models"] = []customModelDeclaration{declaration}
 		if result, err := client.ExecuteUserCommand(cmd); err == nil || result != nil {

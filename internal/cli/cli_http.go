@@ -90,15 +90,29 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_show_provider":
 		return c.client.CommonShowProviderCommand(cmd)
 	case "admin_list_all_models":
-		return c.client.ListAllModels(cmd)
+		return c.client.CommonListAllModels(cmd)
 	case "admin_show_model":
-		return c.client.CommonShowModel(cmd)
+		return c.client.CommonShowModelCommand(cmd)
 	case "admin_list_provider_models":
 		return c.client.CommonListModelsCommand(cmd)
-	case "list_supported_models":
-		return c.client.ListSupportedModels(cmd)
-	case "list_instance_models":
-		return c.client.ListInstanceModels(cmd)
+	case "admin_list_provider_instance_models":
+		return c.client.CommonListInstanceModels(cmd)
+	case "admin_list_provider_instances":
+		return c.client.CommonListProviderInstances(cmd)
+	case "admin_show_provider_instance":
+		return c.client.CommonShowProviderInstanceCommand(cmd)
+	case "admin_show_provider_instance_balance":
+		return c.client.CommonShowProviderInstanceBalanceCommand(cmd)
+	case "admin_check_provider_instance":
+		return c.client.CommonCheckProviderConnection(cmd)
+	case "admin_check_provider_with_key":
+		return c.client.CommonCheckProviderWithKey(cmd)
+	case "admin_alter_provider_instance":
+		return c.client.CommonAlterProviderInstanceCommand(cmd)
+	case "admin_enable_model":
+		return c.client.CommonEnableOrDisableModel(cmd, "active")
+	case "admin_disable_model":
+		return c.client.CommonEnableOrDisableModel(cmd, "inactive")
 	case "admin_show_provider_model":
 		return c.client.CommonShowProviderModelCommand(cmd)
 	case "admin_show_user":
@@ -143,6 +157,26 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminPurgeUsersCommand(cmd)
 	case "admin_list_roles_command":
 		return c.AdminListRolesCommand(cmd)
+	case "admin_show_role_default_models":
+		return c.AdminShowRoleDefaultModelsCommand(cmd)
+	case "admin_set_role_default_model":
+		return c.AdminSetRoleDefaultModelsCommand(cmd)
+	case "admin_reset_role_default_model":
+		return c.AdminResetRoleDefaultModelsCommand(cmd)
+	case "admin_list_providers":
+		return c.AdminListProvidersCommand(cmd)
+	case "admin_add_provider":
+		return c.AdminAddProviderCommand(cmd)
+	case "admin_add_model_instance":
+		return c.AdminAddModelInstanceCommand(cmd)
+	case "admin_add_models":
+		return c.AdminAddModelsCommand(cmd)
+	case "admin_delete_model_providers":
+		return c.AdminDeleteProvidersCommand(cmd)
+	case "admin_delete_model_instance":
+		return c.AdminDeleteInstancesCommand(cmd)
+	case "admin_delete_model":
+		return c.AdminDeleteModelsCommand(cmd)
 	case "admin_show_role":
 		return c.AdminShowRoleCommand(cmd)
 	case "admin_create_role":

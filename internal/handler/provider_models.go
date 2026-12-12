@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func (h *ProviderHandler) AddCustomModel(c *gin.Context) {
+func (h *ProviderHandler) AddModel(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})

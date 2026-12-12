@@ -532,7 +532,7 @@ func credentialInput(input string) bool {
 	lexer := NewLexer(input)
 	previous := TokenEOF
 	for token := lexer.NextToken(); token.Type != TokenEOF; token = lexer.NextToken() {
-		if token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || previous == TokenCheck && token.Type == TokenProvider {
+		if token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
 			return true
 		}
 		previous = token.Type
@@ -721,33 +721,32 @@ SQL Commands (User Mode):
   LIST DATASETS;                                         - List user datasets
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats
-  LIST MODEL PROVIDERS;                                  - List model providers
+  LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
-  LIST INSTANCES FROM PROVIDER 'name';                   - List provider instances
-  LIST MODELS FROM 'provider' 'instance';                - List models of a provider instance
+  LIST PROVIDER 'name' INSTANCES;                        - List provider instances
+  LIST PROVIDER 'p' INSTANCE 'i' MODELS [SYNC];          - Stored or supported models
   SHOW PROVIDER 'name';                                  - Show provider details
   SHOW CURRENT MODEL;                                    - Show current model settings
-  SHOW INSTANCE 'name' FROM PROVIDER 'provider';         - Show provider instance details
+  SHOW PROVIDER 'p' INSTANCE 'i' [BALANCE];              - Details or balance
   ADD PROVIDER 'name';                                   - Add a provider without API key
-  ADD PROVIDER 'name' 'api_key';                         - Add a provider with API key
   DELETE PROVIDER 'name';                                - Delete a provider
-  ALTER PROVIDER 'name' NAME 'new_name';                 - Rename a provider (server-side pending)
-  CREATE PROVIDER 'name' INSTANCE 'instance' 'api_key';  - Create a provider instance
-  ALTER INSTANCE 'name' NAME 'new' FROM PROVIDER 'p';    - Rename a provider instance
-  DROP INSTANCE 'name' FROM PROVIDER 'provider';         - Delete a provider instance
+  LIST PROVIDER 'p' MODELS; SHOW PROVIDER 'p' MODEL 'm';
+  ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key';  - Create a provider instance
+  ALTER PROVIDER 'p' INSTANCE 'i' [NAME 'new'] [KEY 'key'];
+  DELETE PROVIDER 'provider' INSTANCE 'name';         - Delete a provider instance
   ENABLE MODEL 'model' FROM 'provider' 'instance';       - Enable a model on an instance
   DISABLE MODEL 'model' FROM 'provider' 'instance';      - Disable a model on an instance
-  USE MODEL 'provider/instance/model';                   - Set current model for chat
+  USE MODEL 'model@instance@provider';                   - Set current model for chat
   ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT TOKENS 0, EMBEDDING;
-  REMOVE MODEL 'm1 m2' FROM PROVIDER 'p' INSTANCE 'i';    - Atomic batch deletion (DROP also accepted)
+  DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm1 m2';    - Atomic batch deletion
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   SEARCH 'query' ON DATASETS 'name' [WITH option value ...];
   GET METADATA OF DATASET 'name' 'another name';
   OPENAI_CHAT 'chat_id' 'message' [options];             - Chat with a dialog (OPENAI_CHAT -h for options)
   CHAT 'message';                                        - Chat using current model
-  CHAT 'provider/instance/model' 'message';              - Chat with specified model
+  CHAT 'model@instance@provider' 'message';              - Chat with specified model
   CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;             - Create dataset table in doc engine
   DROP CHUNK STORE FOR DATASET 'name';                             - Drop dataset table in doc engine
   CREATE METADATA STORE;                                 - Create doc metadata table
@@ -793,6 +792,16 @@ SQL Commands (Admin Mode):
   LIST USER 'email' PROVIDER 'name' INSTANCE 'name' MODELS;
   LIST USER 'email' DEFAULT MODELS;
   SHOW ROLE 'name' [PERMISSION];  ALTER ROLE 'name' SET DESCRIPTION 'description';
+  LIST MODELS;  SHOW MODEL 'name';  LIST AVAILABLE PROVIDERS;  LIST PROVIDERS;
+  SHOW PROVIDER 'p' [MODEL 'm']; LIST PROVIDER 'p' MODELS;
+  Enterprise edition:
+  SHOW ROLE 'r' DEFAULT MODELS; SET ROLE 'r' DEFAULT CHAT '42'; RESET ROLE 'r' DEFAULT CHAT;
+  ADD PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']]; DELETE PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']];
+  LIST PROVIDER 'p' INSTANCES; LIST PROVIDER 'p' INSTANCE 'i' MODELS;
+  SHOW PROVIDER 'p' INSTANCE 'i' [BALANCE]; CHECK PROVIDER 'p' INSTANCE 'i';
+  CHECK PROVIDER 'p' REGION 'region' KEY 'key' [URL 'url'];
+  ALTER PROVIDER 'p' INSTANCE 'i' [NAME 'new'] [KEY 'key'];
+  ENABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm'; DISABLE PROVIDER 'p' INSTANCE 'i' MODEL 'm';
   GRANT 'actions' ON 'resource' TO ROLE 'name';
   REVOKE 'actions' ON 'resource' FROM ROLE 'name';
   START SERVICE <id>;  RESTART SERVICE <id>;  SHUTDOWN SERVICE <id>;

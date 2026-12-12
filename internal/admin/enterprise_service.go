@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/service"
 )
 
 // ListRoles list all roles
@@ -813,23 +816,6 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 	return result, nil
 }
 
-func (s *Service) ListAllModels() ([]map[string]interface{}, error) {
-	return []map[string]interface{}{
-		{
-			"command": "list_all_models",
-			"error":   "'list all models' is implemented in enterprise edition",
-		},
-	}, nil
-}
-
-func (s *Service) GetModelByModelName(modelName string) (map[string]interface{}, error) {
-	return map[string]interface{}{
-		"command":    "get_model_by_model_name",
-		"model_name": modelName,
-		"error":      "'get model by model name' is implemented in enterprise edition",
-	}, nil
-}
-
 func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, error) {
 	user, err := s.enterpriseUser(email)
 	if err != nil {
@@ -903,4 +889,79 @@ func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{},
 	}
 
 	return result, nil
+}
+
+// Role defaults are not tenant defaults. Never write a tenant model for a role.
+var errEnterpriseModels = errors.New("model administration requires the enterprise edition")
+
+func (s *Service) ShowRoleDefaultModels(roleName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) SetRoleDefaultModel(roleName, modelID, modelType string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ResetRoleDefaultModel(roleName, modelType string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListModelProviders(userID string, catalog *models.ProviderManager) ([]map[string]interface{}, common.ErrorCode, error) {
+	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListProvidersOfTenant(userID)
+}
+
+func (s *Service) AddModelProvider(userID, providerName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModelProviders(userID string, providerNames []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AddModelInstance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModelInstances(userID, providerName string, instances []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AddModels(userID, providerName, instanceName string, modelNames []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) DeleteModels(userID, providerName, instanceName string, models []string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListModelInstances(userID, providerName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ShowProviderInstance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ShowProviderInstanceBalance(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) CheckInstanceConnection(userID, providerName, instanceName string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) CheckProviderConnection(userID, providerName, region, apiKey, baseURL string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) AlterProviderInstance(userID, providerName, instanceName, newInstanceName, newAPIKey string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) ListInstanceModels(userID, providerName, instanceName string) ([]map[string]interface{}, error) {
+	return nil, errEnterpriseModels
+}
+
+func (s *Service) EnableOrDisableModel(userID, providerName, instanceName, modelName, modelID, status string) (map[string]interface{}, error) {
+	return nil, errEnterpriseModels
 }

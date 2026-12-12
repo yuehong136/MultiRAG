@@ -149,6 +149,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.DELETE("/roles/:role_name/permission", r.handler.RevokeRolePermission)
 
 			protected.GET("/roles/resource", r.handler.ListResources)
+			protected.GET("/roles/:role_name/default-models", r.handler.ShowRoleDefaultModels)
+			protected.PATCH("/roles/:role_name/default-models", r.handler.SetRoleDefaultModel)
+			protected.DELETE("/roles/:role_name/default-models", r.handler.ResetRoleDefaultModel)
 			protected.GET("/system/fingerprint", r.handler.GetSystemFingerprint)
 			protected.POST("/system/license", r.handler.SetSystemLicense)
 			protected.GET("/system/license", r.handler.ShowSystemLicense)
@@ -197,15 +200,30 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Log level
 			protected.GET("/log_level", r.handler.GetLogLevel)
 			protected.PUT("/log_level", r.handler.SetLogLevel)
-			protected.GET("/all-models", r.handler.ListModelsOrShowModel)
+			protected.GET("/all-models", r.handler.ListAllModels)
+			protected.GET("/all-models/*model_name", r.handler.ShowModel)
 
 			// provider pool route group
 			provider := protected.Group("/providers")
 			{
-				provider.GET("/", r.handler.ListProviders)
+				provider.GET("", r.handler.ListModelProviders)
+				provider.GET("/:provider_name/instances", r.handler.ListModelInstances)
+				provider.GET("/:provider_name/instances/:instance_name", r.handler.ShowProviderInstance)
+				provider.GET("/:provider_name/instances/:instance_name/balance", r.handler.ShowProviderInstanceBalance)
+				provider.GET("/:provider_name/instances/:instance_name/connection", r.handler.CheckInstanceConnection)
+				provider.POST("/:provider_name/connection", r.handler.CheckProviderConnection)
+				provider.PUT("/:provider_name/instances/:instance_name", r.handler.AlterProviderInstance)
+				provider.GET("/:provider_name/instances/:instance_name/models", r.handler.ListInstanceModels)
+				provider.PATCH("/:provider_name/instances/:instance_name/models/*model_name", r.handler.EnableOrDisableModel)
+				provider.POST("", r.handler.AddModelProvider)
+				provider.DELETE("", r.handler.DeleteModelProvider)
+				provider.POST("/:provider_name/instances", r.handler.AddModelInstance)
+				provider.DELETE("/:provider_name/instances", r.handler.DeleteModelInstance)
+				provider.POST("/:provider_name/instances/:instance_name/models", r.handler.AddModels)
+				provider.DELETE("/:provider_name/instances/:instance_name/models", r.handler.DeleteModels)
 				provider.GET("/:provider_name", r.handler.ShowProvider)
 				provider.GET("/:provider_name/models", r.handler.ListModels)
-				provider.GET("/:provider_name/models/:model_name", r.handler.ShowModel)
+				provider.GET("/:provider_name/models/:model_name", r.handler.ShowProviderModel)
 			}
 		}
 	}

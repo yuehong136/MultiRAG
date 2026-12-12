@@ -27,9 +27,17 @@ type PasswordPromptFunc func(prompt string) (string, error)
 
 // CurrentModel holds the current model configuration
 type CurrentModel struct {
+	ModelID  int64
 	Provider string
 	Instance string
 	Model    string
+}
+
+func (m CurrentModel) String() string {
+	if m.ModelID > 0 {
+		return fmt.Sprint(m.ModelID)
+	}
+	return m.Model + "@" + m.Instance + "@" + m.Provider
 }
 
 // httpClientAdapter adapts *HTTPClient to ce.HTTPClientInterface so the Context
@@ -122,53 +130,53 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.ListTokens(cmd)
 	case "drop_token":
 		return c.DropToken(cmd)
-	case "list_available_providers":
+	case "api_list_available_providers":
 		return c.CommonAvailableProvidersCommand(cmd)
-	case "show_provider":
+	case "api_show_provider":
 		return c.CommonShowProviderCommand(cmd)
-	case "list_all_models":
-		return c.ListAllModels(cmd)
-	case "show_catalog_model":
-		return c.CommonShowModel(cmd)
-	case "list_provider_models":
+	case "api_list_all_models":
+		return c.CommonListAllModels(cmd)
+	case "api_show_model":
+		return c.CommonShowModelCommand(cmd)
+	case "api_list_provider_models":
 		return c.CommonListModelsCommand(cmd)
-	case "list_supported_models":
+	case "api_list_provider_instance_models_sync":
 		return c.ListSupportedModels(cmd)
-	case "list_instance_models":
-		return c.ListInstanceModels(cmd)
-	case "show_model":
+	case "api_list_provider_instance_models":
+		return c.CommonListInstanceModels(cmd)
+	case "api_show_provider_model":
 		return c.CommonShowProviderModelCommand(cmd)
 	// Provider commands
-	case "add_provider":
-		return c.AddProvider(cmd)
-	case "list_providers":
+	case "api_add_provider":
+		return c.APIAddProviderCommand(cmd)
+	case "api_list_providers":
 		return c.ListProviders(cmd)
-	case "delete_provider":
-		return c.DeleteProvider(cmd)
+	case "api_delete_provider":
+		return c.APIDeleteProvider(cmd)
 	// Provider instance commands
-	case "create_provider_instance":
-		return c.CreateProviderInstance(cmd)
-	case "list_provider_instances":
-		return c.ListProviderInstances(cmd)
-	case "show_provider_instance":
-		return c.ShowProviderInstance(cmd)
-	case "show_instance_balance":
-		return c.ShowInstanceBalance(cmd)
+	case "api_add_provider_instance":
+		return c.APIAddProviderInstanceCommand(cmd)
+	case "api_list_provider_instances":
+		return c.CommonListProviderInstances(cmd)
+	case "api_show_provider_instance":
+		return c.CommonShowProviderInstanceCommand(cmd)
+	case "api_show_provider_instance_balance":
+		return c.CommonShowProviderInstanceBalanceCommand(cmd)
 	case "check_provider_connection":
-		return c.CheckProviderConnection(cmd)
+		return c.CommonCheckProviderConnection(cmd)
 	case "check_provider_with_key":
-		return c.CheckProviderWithKey(cmd)
-	case "alter_provider_instance":
-		return c.AlterProviderInstance(cmd)
-	case "drop_instance_model":
-		return c.DropInstanceModel(cmd)
-	case "drop_provider_instance":
-		return c.DropProviderInstance(cmd)
+		return c.CommonCheckProviderWithKey(cmd)
+	case "api_alter_provider_instance":
+		return c.CommonAlterProviderInstanceCommand(cmd)
+	case "api_delete_provider_instance_model":
+		return c.APIDeleteProviderInstanceModelCommand(cmd)
+	case "api_delete_provider_instance":
+		return c.APIDeleteProviderInstanceCommand(cmd)
 	case "enable_model":
-		return c.EnableOrDisableModel(cmd, "active")
+		return c.CommonEnableOrDisableModel(cmd, "active")
 	case "disable_model":
-		return c.EnableOrDisableModel(cmd, "inactive")
-	case "add_custom_model":
+		return c.CommonEnableOrDisableModel(cmd, "inactive")
+	case "api_add_custom_model":
 		return c.AddCustomModel(cmd)
 	case "embed_user_text":
 		return c.ModelInference(cmd, false)
@@ -194,13 +202,13 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.ProviderTaskCommand(cmd, true)
 	case "chat_to_model":
 		return c.ChatToModel(cmd)
-	case "use_model":
+	case "api_use_model":
 		return c.UseModel(cmd)
 	case "show_current_model":
 		return c.ShowCurrentModel(cmd)
 	case "set_default_model":
 		return c.SetDefaultModel(cmd)
-	case "list_user_default_models":
+	case "api_list_default_models":
 		return c.ListDefaultModels(cmd)
 	// Dataset, metadata commands
 	case "create_chunk_store":

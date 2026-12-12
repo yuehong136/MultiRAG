@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -123,5 +124,51 @@ func TestAdminResponseDuration(t *testing.T) {
 			t.Fatalf("%s: duration %.6fs", stmt, result.TimeCost())
 		}
 		t.Logf("%s elapsed %.4f s", stmt, result.TimeCost())
+	}
+}
+
+func TestAdminRoleDefaultModels(t *testing.T) {
+	for _, tc := range []struct{ sql, method, body string }{
+		{"SHOW ROLE 'staff' DEFAULT MODELS;", "GET", ""},
+		{"SET ROLE 'staff' DEFAULT VISION '42';", "PATCH", `{"model_id":42,"model_type":"vision"}`},
+		{"SET ROLE 'staff' DEFAULT CHAT 'm@i@p';", "PATCH", `{"model_name":"m@i@p","model_type":"chat"}`},
+		{"RESET ROLE 'staff' DEFAULT RERANK;", "DELETE", `{"model_type":"rerank"}`},
+	} {
+		t.Run(tc.sql, func(t *testing.T) {
+			cmd, err := NewParser(tc.sql).Parse(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = NewParser(tc.sql).Parse(false); err == nil {
+				t.Fatal("accepted user command")
+			}
+			var calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				data, _ := io.ReadAll(r.Body)
+				if r.URL.Path != "/api/v1/admin/roles/staff/default-models" || r.Method != tc.method || string(data) != tc.body || r.Header.Get("Authorization") != "local" {
+					t.Error("invalid role request", r.URL.Path, r.Method, string(data))
+				}
+				w.WriteHeader(501)
+			}))
+			defer server.Close()
+			client := NewMultiRAGClient("admin")
+			app := newTestCLIWithClient(t, client)
+			u, _ := url.Parse(server.URL)
+			client.HTTPClient.Host = u.Hostname()
+			client.HTTPClient.Port, _ = strconv.Atoi(u.Port())
+			if _, err = app.ExecuteCommand(cmd); err == nil || calls != 0 {
+				t.Fatal("missing admin auth accepted")
+			}
+			client.HTTPClient.LoginToken = "local"
+			if _, err = app.ExecuteCommand(cmd); err == nil || calls != 1 {
+				t.Fatal("expected enterprise failure", err, calls)
+			}
+		})
+	}
+	for _, bad := range []string{"SET DEFAULT CHAT '42';", "RESET DEFAULT CHAT;", "SET ROLE 'staff' DEFAULT CHAT '0';", "SHOW ROLE 'staff' DEFAULT;", "RESET ROLE 'staff' DEFAULT CHAT 'bad';", "STARTUP SERVICE 1;"} {
+		if _, err := NewParser(bad).Parse(true); err == nil {
+			t.Error("unexpected success", bad)
+		}
 	}
 }

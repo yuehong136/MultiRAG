@@ -416,7 +416,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 			}))
 			base := fixture.URL + "/instance"
-			runCLI(t, "afterf9-i-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI(t, "afterf9-i-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.name == "TokenHub" {
 				success(http.MethodPost, "/api/v1/providers/TokenHub/instances/"+instance+"/models", map[string]any{"model_name": p.embedding, "model_type": "embedding", "max_tokens": 1024})
 			}
@@ -447,7 +447,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 						runCLI(t, "afterf9-i-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'q';`, prefix, composite(p.chat)), true, "answer-"+p.name+"-"+instance)
 						runCLI(t, "afterf9-i-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'bad';`, prefix, composite(p.chat)), false, "")
 					}
-					runCLI(t, "afterf9-i-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+					runCLI(t, "afterf9-i-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 					b := identity(p.chat)
 					b["messages"] = []map[string]any{{"role": "user", "content": "q"}}
 					success(http.MethodPost, "/api/v1/chat/completions", b)

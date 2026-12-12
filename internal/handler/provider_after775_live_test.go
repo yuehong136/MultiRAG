@@ -369,7 +369,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 			}))
 			base := fixture.URL + "/instance"
-			runCLI(t, "after775-d-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI(t, "after775-d-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			var stored, extra string
 			if err := readback.QueryRow(`SELECT i.api_key,i.extra FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND p.tenant_id='after775-d-owner-tenant'`, p.name, instance).Scan(&stored, &extra); err != nil || stored != key || !strings.Contains(extra, base) {
 				t.Fatal("committed instance readback", p.name, instance, err)
@@ -385,7 +385,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 					runCLI(t, "after775-d-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'q';`, prefix, composite(p.chat)), true, "answer-"+p.name+"-"+instance)
 					runCLI(t, "after775-d-owner", fmt.Sprintf(`%sCHAT WITH %q MESSAGE 'bad';`, prefix, composite(p.chat)), false, "")
 				}
-				runCLI(t, "after775-d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, p.chat)
+				runCLI(t, "after775-d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				runCLI(t, "after775-d-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
 				if p.rerank != "" {
 					b := map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.rerank, "query": "q", "documents": []string{"a", "b"}}

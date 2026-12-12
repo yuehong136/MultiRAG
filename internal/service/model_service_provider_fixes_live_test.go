@@ -417,7 +417,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 			}))
 			base := fixture.URL + "/instance"
 			record(map[string]any{"action": "intent", "kind": "sql-instance", "case": activeCase, "run_id": caseID, "tenant": "after0fb-d-owner-tenant", "provider": p.name, "instance": instance})
-			runCLI("after0fb-d-owner", fmt.Sprintf(`CREATE PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
+			runCLI("after0fb-d-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.name == "TokenHub" {
 				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH EMBEDDING TOKENS 2048;`, p.embed, p.name, instance), true, "")
 			}
@@ -505,7 +505,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					}
 				}
 				if p.name == "LongCat" || p.name == "xAI" || p.name == "TokenHub" || p.name == "VolcEngine" {
-					runCLI("after0fb-d-owner", fmt.Sprintf(`LIST SUPPORTED MODELS FROM %q %q;`, p.name, instance), true, "discovered")
+					runCLI("after0fb-d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, "discovered")
 					discovered, err := svc.ListSupportedModels(t.Context(), p.name, instance, "after0fb-d-owner")
 					if err != nil || len(discovered) != 1 || discovered[0]["name"] != "discovered" {
 						t.Fatal("SQL-bound real discovery", discovered, err)

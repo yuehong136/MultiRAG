@@ -28,7 +28,7 @@ func TestReplicateCatalogCLIHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	command, err := NewParser(`LIST MODELS FROM "Replicate";`).Parse(false)
+	command, err := NewParser(`LIST PROVIDER "Replicate" MODELS;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestReplicateCatalogCLIHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.RunSingleCommand(`LIST MODELS FROM "Replicate";`); err != nil {
+	if err := cli.RunSingleCommand(`LIST PROVIDER "Replicate" MODELS;`); err != nil {
 		t.Fatal(err)
 	}
 }
