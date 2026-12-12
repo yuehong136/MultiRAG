@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-12 · b777e502 后二十项本地集成
+
+20 项、145 条路径变动已按固定组合完成本地定向验收。已派末项与连续验收均到 `5046626c1796ae832b391a2cfd09d716d349b040`。固定 Web `3f9294773497f963c69aae3bb72e2d19c302a9ea`。企业占位、受控对端、空库 SQL 警告和原生平台边界见[本批账本](batch-after-b777e502.md)。远程 `ci-required` 待运行。
+
 ## 2026-12-05 · 6beae949 后二十项本地集成
 
 #15 补验完成，连续本地验收与已派末项均为 #20 `b777e5029139ba875ba5cb59a309312ed5a0be03`。逐项状态、固定 Web 和运行边界见[本批账本](batch-after-6beae949.md)。远程 `ci-required` 待运行。
