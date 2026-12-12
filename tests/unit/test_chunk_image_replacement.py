@@ -125,7 +125,7 @@ def chunk_patch(client: Any, monkeypatch: pytest.MonkeyPatch, db: Any, image_sto
     row = {"id": "c1", "kb_id": "kb1", "doc_id": "doc1", "img_id": "kb1-c1", "content_with_weight": "old", "available_int": 1}
     monkeypatch.setattr(module, "db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(module, "image_write_locks", lambda *_args: nullcontext())
-    monkeypatch.setattr(module, "_write_context", lambda *_args, **_kwargs: (SimpleNamespace(tenant_id="owner", name="kb"), SimpleNamespace(name="doc", parser_id="naive")))
+    monkeypatch.setattr(module, "_write_context", lambda *_args, **_kwargs: (SimpleNamespace(tenant_id="owner", name="kb"), SimpleNamespace(name="doc", parser_id="naive", status="1")))
     monkeypatch.setattr(module, "_embedding_model", lambda *_args: SimpleNamespace(db=None, encode=lambda _texts: (np.ones((2, 3)), 0)))
     monkeypatch.setattr(settings, "docStoreConn", SimpleNamespace(get=lambda *_args: dict(row), update=lambda _where, patch, *_args: row.update(patch) or True))
     return client, row

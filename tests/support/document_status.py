@@ -157,3 +157,29 @@ def assert_retired_status_has_no_work(env: dict[str, Any], monkeypatch: pytest.M
     schema = requests.get(env["base"] + "/openapi.json", timeout=30).json()
     assert "/v1/document/change_status" not in schema["paths"] and "ChangeStatusRequest" not in schema["components"]["schemas"]
     assert "post" in schema["paths"]["/api/v1/datasets/{dataset_id}/documents/batch-update-status"]
+
+
+def assert_enable_waits_for_document_lock(env: dict[str, Any], url: str, ids: list[str]) -> None:
+    """Queue an enable while an uncommitted disable owns the SQL row."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    headers = {"Authorization": f"Bearer {env['owner_key']}"}
+    assert requests.patch(url, headers=headers, json={"chunk_ids": ids, "available_int": 0}, timeout=15).json()["code"] == 0
+    with ThreadPoolExecutor(max_workers=1) as pool, env["engine"].connect() as db:
+        tx = db.begin()
+        db.execute(sa.update(Document).where(Document.id == env["doc"]).values(status="0"))
+        enable = pool.submit(requests.patch, url, headers=headers, json={"chunk_ids": ids, "available_int": 1}, timeout=20)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            db.execute(sa.text("SELECT pg_stat_clear_snapshot()"))
+            if db.scalar(sa.text("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")):
+                break
+            assert not enable.done()
+            time.sleep(0.05)
+        else:
+            pytest.fail("chunk mutation did not wait for the document status lock")
+        tx.commit()
+        assert enable.result(timeout=10).json()["code"] != 0
+    assert sql_rows(env)[env["doc"]]["status"] == "0"
+    print("PostgreSQL confirmed blocked chunk enable; after lock release the committed disable won")
