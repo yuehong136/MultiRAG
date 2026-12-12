@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException
 from api.db.db_models import User, get_db
+from api.model_catalog import router as catalog_router
 from api.utils.api_utils import generate_confirmation_token
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
@@ -99,6 +100,7 @@ class ServiceResponse(BaseModel):
 # ========== 路由定义 ==========
 
 admin_router = APIRouter(tags=["admin"])
+admin_router.include_router(catalog_router, dependencies=[Depends(admin_manager)])
 
 
 @admin_router.get("/ping", summary="健康检查", description="简单的健康检查端点，返回 PONG")

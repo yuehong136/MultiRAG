@@ -65,6 +65,12 @@ def catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
     return sorted(merged.values(), key=lambda model: model.model_name)
 
 
+def public_catalog(provider_name: str, region: str = "") -> list[ModelRegistration]:
+    if provider_name not in {factory["name"] for factory in public_factories()}:
+        raise LookupError("Provider not found")
+    return catalog(provider_name, region)
+
+
 def supported_capabilities(provider_name: str) -> set[str]:
     """Expose provider capabilities even when model declarations are supplied by users."""
     capabilities: set[str] = {capability for model in catalog(provider_name) for capability in model.model_types}
