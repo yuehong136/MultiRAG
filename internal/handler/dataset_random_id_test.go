@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	chunkservice "multirag/internal/service/chunk"
 	"strings"
 	"testing"
 
@@ -107,7 +108,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 		t.Fatal("document listing rejected v4", page, code, err)
 	}
 	store := &datasetIDStoreProbe{}
-	chunks := service.NewChunkService(store)
+	chunks := chunkservice.NewChunkService(store)
 	scope := &service.GetChunkRequest{DatasetID: id, DocumentID: docID, ChunkID: "controlled"}
 	if _, err := chunks.Get(t.Context(), scope, "dataset-owner"); !errors.Is(err, errDatasetStoreBoundary) || store.reads != 1 {
 		t.Fatal("authorized chunk did not reach external boundary", err, store.reads)

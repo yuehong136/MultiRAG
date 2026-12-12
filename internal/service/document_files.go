@@ -43,9 +43,15 @@ type DocumentFileService struct {
 	bindingReader func(context.Context, string) (string, error)
 }
 
-func NewDocumentFileService() *DocumentFileService { return &DocumentFileService{db: dao.DB} }
+func NewDocumentFileService(transaction ...*gorm.DB) *DocumentFileService {
+	db := dao.DB
+	if len(transaction) > 0 {
+		db = transaction[0]
+	}
+	return &DocumentFileService{db: db}
+}
 
-func (s *DocumentFileService) readObject(ctx context.Context, bucket, key string) ([]byte, error) {
+func (s *DocumentFileService) ReadObject(ctx context.Context, bucket, key string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -158,11 +164,11 @@ func safeStorageAddress(bucket, key string) bool {
 }
 
 func (s *DocumentFileService) readDocument(ctx context.Context, doc *entity.Document) (*DocumentFile, error) {
-	bucket, key, err := s.getDocumentStorageAddress(ctx, doc)
+	bucket, key, err := s.GetDocumentStorageAddress(ctx, doc)
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.readObject(ctx, bucket, key)
+	data, err := s.ReadObject(ctx, bucket, key)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +238,7 @@ func (s *DocumentFileService) GetDocumentArtifact(ctx context.Context, userID, f
 	if bucket == "" {
 		bucket = "sandbox-artifacts"
 	}
-	data, err := s.readObject(ctx, bucket, filename)
+	data, err := s.ReadObject(ctx, bucket, filename)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +253,7 @@ func sameArtifactSession(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-func (s *DocumentFileService) getDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
+func (s *DocumentFileService) GetDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
 	var links []entity.File2Document
 	if err := s.db.WithContext(ctx).Where("document_id=?", doc.ID).Limit(2).Find(&links).Error; err != nil {
 		return "", "", err

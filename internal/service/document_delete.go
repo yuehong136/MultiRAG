@@ -37,7 +37,7 @@ var (
 	ErrDocumentDeleteCommitted      = errors.New("documents deleted; graph writer lease cleanup could not be confirmed")
 )
 
-const documentDeletePageSize = 256
+const DocumentDeletePageSize = 256
 
 // DocumentDeleteService keeps SQL parents until every external deletion has
 // acknowledged success. Cancellation is a separate durable phase: a failed
@@ -142,7 +142,7 @@ func (s *DocumentDeleteService) DeleteDocuments(ctx context.Context, datasetID, 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if _, err := authorizeDocumentDelete(s.db.WithContext(ctx), datasetID, userID, false); err != nil {
+	if _, err := AuthorizeDocumentDelete(s.db.WithContext(ctx), datasetID, userID, false); err != nil {
 		return 0, err
 	}
 	if deleteAll {
@@ -154,7 +154,7 @@ func (s *DocumentDeleteService) DeleteDocuments(ctx context.Context, datasetID, 
 	if len(selected) == 0 {
 		return 0, nil
 	}
-	kb, err := authorizeDocumentDelete(s.db.WithContext(ctx), datasetID, userID, false)
+	kb, err := AuthorizeDocumentDelete(s.db.WithContext(ctx), datasetID, userID, false)
 	if err != nil {
 		return 0, err
 	}
@@ -188,7 +188,7 @@ func (s *DocumentDeleteService) DeleteDocuments(ctx context.Context, datasetID, 
 	return len(selected), nil
 }
 
-func authorizeDocumentDelete(tx *gorm.DB, datasetID, userID string, lock bool) (*entity.Knowledgebase, error) {
+func AuthorizeDocumentDelete(tx *gorm.DB, datasetID, userID string, lock bool) (*entity.Knowledgebase, error) {
 	query := tx.Where("id = ? AND status = ?", datasetID, "1")
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
@@ -227,7 +227,7 @@ func (s *DocumentDeleteService) documentIDs(ctx context.Context, datasetID strin
 			if last != "" {
 				query = query.Where("id > ?", last)
 			}
-			if err := query.Order("id").Limit(documentDeletePageSize).Pluck("id", &page).Error; err != nil {
+			if err := query.Order("id").Limit(DocumentDeletePageSize).Pluck("id", &page).Error; err != nil {
 				return err
 			}
 			if len(page) == 0 {
@@ -240,11 +240,11 @@ func (s *DocumentDeleteService) documentIDs(ctx context.Context, datasetID strin
 	return ids, err
 }
 
-func lockedDeleteDocuments(tx *gorm.DB, datasetID string, ids []string) ([]entity.Document, []entity.Task, error) {
+func LockedDeleteDocuments(tx *gorm.DB, datasetID string, ids []string) ([]entity.Document, []entity.Task, error) {
 	documents := make([]entity.Document, 0, len(ids))
 	// Every participant, including Python producers, locks Doc before Task.
-	for start := 0; start < len(ids); start += documentDeletePageSize {
-		end := min(start+documentDeletePageSize, len(ids))
+	for start := 0; start < len(ids); start += DocumentDeletePageSize {
+		end := min(start+DocumentDeletePageSize, len(ids))
 		var page []entity.Document
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ? AND kb_id = ?", ids[start:end], datasetID).Order("id").Find(&page).Error; err != nil {
 			return nil, nil, err
@@ -255,8 +255,8 @@ func lockedDeleteDocuments(tx *gorm.DB, datasetID string, ids []string) ([]entit
 		documents = append(documents, page...)
 	}
 	tasks := []entity.Task{}
-	for start := 0; start < len(ids); start += documentDeletePageSize {
-		end := min(start+documentDeletePageSize, len(ids))
+	for start := 0; start < len(ids); start += DocumentDeletePageSize {
+		end := min(start+DocumentDeletePageSize, len(ids))
 		var page []entity.Task
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("doc_id IN ?", ids[start:end]).Order("doc_id, id").Find(&page).Error; err != nil {
 			return nil, nil, err
@@ -270,11 +270,11 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 	snapshot := &documentDeleteSnapshot{}
 	receipts := []documentCancelReceipt{}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		documents, tasks, err := lockedDeleteDocuments(tx, datasetID, ids)
+		documents, tasks, err := LockedDeleteDocuments(tx, datasetID, ids)
 		if err != nil {
 			return err
 		}
-		kb, err := authorizeDocumentDelete(tx, datasetID, userID, false)
+		kb, err := AuthorizeDocumentDelete(tx, datasetID, userID, false)
 		if err != nil {
 			return err
 		}
@@ -290,7 +290,7 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 		if err != nil {
 			return err
 		}
-		kb, err = authorizeDocumentDelete(tx, datasetID, userID, true)
+		kb, err = AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
 		}
@@ -360,8 +360,8 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 				return err
 			}
 		}
-		for start := 0; start < len(ids); start += documentDeletePageSize {
-			end := min(start+documentDeletePageSize, len(ids))
+		for start := 0; start < len(ids); start += DocumentDeletePageSize {
+			end := min(start+DocumentDeletePageSize, len(ids))
 			if err := tx.Model(&entity.Document{}).Where("id IN ? AND kb_id = ?", ids[start:end], datasetID).Updates(map[string]any{"run": "2", "progress": 0}).Error; err != nil {
 				return err
 			}
@@ -450,7 +450,7 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		}
 	}()
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		documents, tasks, err := lockedDeleteDocuments(tx, datasetID, ids)
+		documents, tasks, err := LockedDeleteDocuments(tx, datasetID, ids)
 		if err != nil {
 			return err
 		}
@@ -464,7 +464,7 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		if !slices.Equal(recovery, snapshot.recovery) {
 			return errors.New("source recovery material changed after cancellation")
 		}
-		kb, err := authorizeDocumentDelete(tx, datasetID, userID, false)
+		kb, err := AuthorizeDocumentDelete(tx, datasetID, userID, false)
 		if err != nil {
 			return err
 		}
@@ -489,7 +489,7 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		if err := lockDocumentDeleteObjects(tx, objects); err != nil {
 			return err
 		}
-		lockedKB, err := authorizeDocumentDelete(tx, datasetID, userID, true)
+		lockedKB, err := AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
 		}
@@ -566,8 +566,8 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 				return err
 			}
 		}
-		for start := 0; start < len(ids); start += documentDeletePageSize {
-			end := min(start+documentDeletePageSize, len(ids))
+		for start := 0; start < len(ids); start += DocumentDeletePageSize {
+			end := min(start+DocumentDeletePageSize, len(ids))
 			batch := ids[start:end]
 			if err := tx.Where("doc_id IN ?", batch).Delete(&entity.Task{}).Error; err != nil {
 				return err
@@ -864,11 +864,11 @@ func (s *DocumentDeleteService) walkDocumentDeleteRows(ctx context.Context, kb *
 	}
 	var expected int64 = -1
 	for offset := 0; ; {
-		result, err := s.index.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb.ID}, Filter: filter, Offset: offset, Limit: documentDeletePageSize, SelectFields: []string{"id", "doc_id", "kb_id", "img_id", "source_id", "knowledge_graph_kwd", "removed_kwd"}, IncludeUnavailable: true, OrderBy: (&types.OrderByExpr{}).Asc("id")})
+		result, err := s.index.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb.ID}, Filter: filter, Offset: offset, Limit: DocumentDeletePageSize, SelectFields: []string{"id", "doc_id", "kb_id", "img_id", "source_id", "knowledge_graph_kwd", "removed_kwd"}, IncludeUnavailable: true, OrderBy: (&types.OrderByExpr{}).Asc("id")})
 		if err != nil {
 			return err
 		}
-		if result == nil || result.Total < 0 || int64(len(result.Chunks)) > result.Total || len(result.Chunks) > documentDeletePageSize {
+		if result == nil || result.Total < 0 || int64(len(result.Chunks)) > result.Total || len(result.Chunks) > DocumentDeletePageSize {
 			return errors.New("invalid document index page")
 		}
 		if expected == -1 {
@@ -1033,11 +1033,11 @@ func (s *DocumentDeleteService) deleteDocumentIndexes(ctx context.Context, kb *e
 		return err
 	}
 	if exists {
-		for start := 0; start < len(ids); start += documentDeletePageSize {
+		for start := 0; start < len(ids); start += DocumentDeletePageSize {
 			if err := lease.check(ctx); err != nil {
 				return err
 			}
-			end := min(start+documentDeletePageSize, len(ids))
+			end := min(start+DocumentDeletePageSize, len(ids))
 			count, err := s.index.DeleteChunks(ctx, map[string]any{"doc_id": ids[start:end]}, base, kb.ID)
 			if err != nil {
 				return err
@@ -1061,11 +1061,11 @@ func (s *DocumentDeleteService) deleteDocumentIndexes(ctx context.Context, kb *e
 		return err
 	}
 	if exists {
-		for start := 0; start < len(ids); start += documentDeletePageSize {
+		for start := 0; start < len(ids); start += DocumentDeletePageSize {
 			if err := lease.check(ctx); err != nil {
 				return err
 			}
-			end := min(start+documentDeletePageSize, len(ids))
+			end := min(start+DocumentDeletePageSize, len(ids))
 			count, err := s.index.DeleteMetadata(ctx, map[string]any{"id": ids[start:end], "kb_id": kb.ID}, kb.TenantID)
 			if err != nil {
 				return err

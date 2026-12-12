@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	chunkservice "multirag/internal/service/chunk"
 	"net/http"
 	"net/url"
 	"os"
@@ -493,7 +494,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 		journal.Event("citation-vectors-SQL-ES-independent-readback", map[string]interface{}{"dataset_id": kb, "document_id": documentID, "index": index, "hydrated_ids": selected.ChunkIDs[:2], "fallback_ids": []string{"afteraab-g-missing"}, "fallback_reason": "missing_chunk", "actual_vector": source.Source.Vector, "one_projected_search": true, "denied_or_cancelled_engine_delta": 0, "full_Go_ask_connected": false})
 	}
 	users := service.NewUserService()
-	chunks := handler.NewChunkHandler(service.NewChunkService(counter), users)
+	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(counter), users)
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())

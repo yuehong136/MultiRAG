@@ -68,7 +68,7 @@ func TestDocumentFileReadObjectDistinguishesEmptyMissingAndFailure(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			objects := &documentFileObjects{data: test.data, err: test.err}
 			svc := &DocumentFileService{store: objects}
-			got, err := svc.readObject(context.Background(), "bucket", "key")
+			got, err := svc.ReadObject(context.Background(), "bucket", "key")
 			if !errors.Is(err, test.want) || len(objects.reads) != 1 || objects.reads[0] != (documentFileRead{"bucket", "key"}) {
 				t.Fatalf("read result: err=%v reads=%v", err, objects.reads)
 			}
@@ -84,13 +84,13 @@ func TestDocumentFileReadObjectDistinguishesEmptyMissingAndFailure(t *testing.T)
 	cancel()
 	objects := &documentFileObjects{data: []byte("source")}
 	svc := &DocumentFileService{store: objects}
-	if got, err := svc.readObject(ctx, "bucket", "key"); !errors.Is(err, context.Canceled) || got != nil || len(objects.reads) != 0 {
+	if got, err := svc.ReadObject(ctx, "bucket", "key"); !errors.Is(err, context.Canceled) || got != nil || len(objects.reads) != 0 {
 		t.Fatal("pre-canceled read reached storage")
 	}
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	objects.after = cancel
-	if got, err := svc.readObject(ctx, "bucket", "key"); !errors.Is(err, context.Canceled) || got != nil || len(objects.reads) != 1 {
+	if got, err := svc.ReadObject(ctx, "bucket", "key"); !errors.Is(err, context.Canceled) || got != nil || len(objects.reads) != 1 {
 		t.Fatal("in-flight cancellation exposed bytes")
 	}
 }

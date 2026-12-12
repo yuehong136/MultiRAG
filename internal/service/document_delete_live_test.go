@@ -675,13 +675,13 @@ func TestDocumentDeleteLiveAllSelectionReadsEveryPage(t *testing.T) {
 	f := documentDeleteLiveFixture(t)
 	ids := []string{}
 	documents := []entity.Document{}
-	for index := 0; index < documentDeletePageSize+12; index++ {
+	for index := 0; index < DocumentDeletePageSize+12; index++ {
 		id := fmt.Sprintf("%sn%03d", f.prefix, index)
 		ids = append(ids, id)
 		documents = append(documents, entity.Document{ID: id, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "doc", Suffix: "txt"})
 	}
 	f.journal.Event("reserve-sql-documents", map[string]any{"dataset_id": f.kb, "ids": ids})
-	if err := f.db.CreateInBatches(&documents, documentDeletePageSize).Error; err != nil {
+	if err := f.db.CreateInBatches(&documents, DocumentDeletePageSize).Error; err != nil {
 		t.Fatal(err)
 	}
 	total := len(documents) + 2
@@ -696,7 +696,7 @@ func TestDocumentDeleteLiveAllSelectionReadsEveryPage(t *testing.T) {
 		t.Fatal("delete_all remaining SQL", remaining)
 	}
 	f.assertDeleted()
-	f.journal.Event("all-pages-readback", map[string]any{"selected": total, "remaining": remaining, "page_size": documentDeletePageSize})
+	f.journal.Event("all-pages-readback", map[string]any{"selected": total, "remaining": remaining, "page_size": DocumentDeletePageSize})
 }
 
 func TestDocumentDeleteLiveAttachWaitsForFileRetirement(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"io"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
+	chunkservice "multirag/internal/service/chunk"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,7 +49,7 @@ func (e *batchGReadEngine) Search(_ context.Context, req *types.SearchRequest) (
 	if len(req.KbIDs) == 0 || req.Filter["doc_id"] != "g-shared-doc" {
 		return nil, fmt.Errorf("invalid read scope")
 	}
-	return &types.SearchResult{Total: 1, Chunks: []map[string]any{{"id": "g-chunk", "content": "owned content"}}}, nil
+	return &types.SearchResult{Total: 1, Chunks: []map[string]any{{"id": "g-chunk", "kb_id": "g-kb-team", "doc_id": "g-shared-doc", "content": "owned content"}}}, nil
 }
 
 // TestBatchGoAPI exercises real JWT routes and PostgreSQL, with separate SQL readback.
@@ -155,7 +156,7 @@ func TestBatchGoAPI(t *testing.T) {
 	ts := service.NewTenantService()
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
-	chunkService := service.NewChunkService(readEngine)
+	chunkService := chunkservice.NewChunkService(readEngine)
 	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, nil, handler.NewSystemHandler(service.NewSystemService()), handler.NewKnowledgebaseHandler(ks, us, nil), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil)
 	routes.Setup(app)
 	api := newOwnedOptInHTTPServer(t, "batch-api", app)
@@ -359,7 +360,7 @@ func TestBatchGoAPI(t *testing.T) {
 		if err := dao.DB.Create(&entity.Document{ID: "g-shared-doc", KbID: "g-kb-team", Name: utility.StringPtr("owned"), ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", CreatedBy: "g-owner", Suffix: "txt", MetaFields: &metadata, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
-		paths := []struct{ method, path, body string }{{"GET", "/api/v1/chats/g-shared-chat", ""}, {"GET", "/api/v1/searches/g-shared-search", ""}, {"POST", "/v1/chunk/list", `{"doc_id":"g-shared-doc"}`}}
+		paths := []struct{ method, path, body string }{{"GET", "/api/v1/chats/g-shared-chat", ""}, {"GET", "/api/v1/searches/g-shared-search", ""}, {"GET", "/api/v1/datasets/g-kb-team/documents/g-shared-doc/chunks", ""}}
 		before := permissionSnapshot()
 		calls := readEngine.calls.Load()
 		for _, req := range paths {

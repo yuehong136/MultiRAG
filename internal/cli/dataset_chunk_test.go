@@ -146,3 +146,41 @@ func TestDatasetMutationUsesAPITokenAndRejectsFalseSuccess(t *testing.T) {
 		}
 	}
 }
+
+func TestDatasetChunkUpdateScopedPatch(t *testing.T) {
+	const id = "018f42ce5f007b44b33743e18f115169"
+	var methods []string
+	srv := support.RegisteredHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/datasets/"+id+"/documents/doc/chunks/c" || r.Header.Get("Authorization") != "Bearer owned" {
+			t.Error("scope or session lost", r.URL.Path)
+		}
+		methods = append(methods, r.Method)
+		switch r.Method {
+		case "GET":
+			fmt.Fprint(w, `{"code":0,"data":{"id":"c","doc_id":"doc","kb_id":"`+id+`"}}`)
+		case "PATCH":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body, map[string]any{"available": false}) {
+				t.Error("body", body)
+			}
+			fmt.Fprint(w, `{"code":0,"data":null}`)
+		default:
+			t.Error("unexpected method", r.Method)
+		}
+	}))
+	defer srv.Close()
+	address, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(address.Port())
+	client := NewMultiRAGClient("user")
+	client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = address.Hostname(), port, "owned"
+	cmd, err := NewParser(`UPDATE CHUNK 'c' OF DOCUMENT 'doc' IN DATASET '018f42ce-5f00-7b44-b337-43e18f115169' SET '{"available":false}';`).Parse(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ExecuteUserCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(methods, []string{"GET", "PATCH"}) {
+		t.Fatal(methods)
+	}
+}

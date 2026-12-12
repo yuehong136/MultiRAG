@@ -539,7 +539,7 @@ func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, index
 		if found != nil && !errors.Is(found, gorm.ErrRecordNotFound) {
 			return found
 		}
-		kb, err := authorizeDocumentDelete(tx, datasetID, userID, true)
+		kb, err := AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
 		}

@@ -115,7 +115,7 @@ func cleanAnswerCitations(answer string, chunks []SourcedChunk, enabled bool) (s
 
 // finalizeCitations uses the exact owner-bound embedder from retrieval and
 // scoped vector hydration. Missing/zero stored vectors never create evidence.
-func (s *ChunkService) finalizeCitations(ctx context.Context, actor, answer string, chunks []SourcedChunk, result *RetrievalTestResponse, enabled bool) (string, map[string]interface{}, error) {
+func finalizeCitations(ctx context.Context, s Retriever, actor, answer string, chunks []SourcedChunk, result *RetrievalTestResponse, enabled bool) (string, map[string]interface{}, error) {
 	answer, referenced := cleanAnswerCitations(answer, chunks, enabled)
 	if strings.TrimSpace(answer) == "" || !enabled || len(chunks) == 0 {
 		return answer, answerReference(nil), ctx.Err()

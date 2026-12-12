@@ -9,6 +9,7 @@ import (
 	"io"
 	"multirag/internal/cli"
 	"multirag/internal/engine"
+	chunkservice "multirag/internal/service/chunk"
 	"net"
 	"net/http"
 	"net/url"
@@ -236,7 +237,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	datasets := handler.NewDatasetsHandler(service.NewDatasetsService())
 	app.GET("/api/v1/datasets/:dataset_id", datasets.GetDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)
-	chunks := handler.NewChunkHandler(service.NewChunkService(), nil)
+	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(), nil)
 	app.POST("/api/v1/datasets/search", chunks.SearchDatasets)
 	api := newOwnedOptInHTTPServer(t, "dataset-api", app)
 	defer api.Close()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	chunkservice "multirag/internal/service/chunk"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -258,7 +259,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 	}
 	counter := &datasetChunkEngine{DocEngine: store}
 	datasets := handler.NewDatasetsHandler(service.NewDatasetsService(), counter)
-	chunks := handler.NewChunkHandler(service.NewChunkService(counter), service.NewUserService())
+	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(counter), service.NewUserService())
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())
@@ -482,7 +483,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			t.Fatal(failed, err)
 		}
 		before := counter.writes.Load()
-		request(t, "POST", "/api/v1/chunk/update", "owner", fmt.Sprintf(`{"dataset_id":%q,"document_id":"doc-a","chunk_id":"chunk-other","content":"forbidden"}`, a), 404)
+		request(t, "PATCH", "/api/v1/datasets/"+a+"/documents/doc-a/chunks/chunk-other", "owner", `{"content":"forbidden"}`, 404)
 		request(t, "DELETE", "/api/v1/datasets/"+cfg.DatasetIDs["private"]+"/documents/doc-private/chunks", "member", `{"delete_all":true}`, 403)
 		if before != counter.writes.Load() {
 			t.Fatal("invalid mutation reached store")

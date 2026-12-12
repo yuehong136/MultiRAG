@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package service
+package chunk
 
 import (
 	"archive/zip"
@@ -22,8 +22,10 @@ import (
 	"encoding/csv"
 	"encoding/xml"
 	"github.com/cespare/xxhash/v2"
+	"github.com/google/uuid"
 	"io"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/service"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -36,590 +38,56 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 	"multirag/internal/entity"
-	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"strings"
-
-	"go.uber.org/zap"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 
-	"multirag/internal/service/kg"
-	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
 
-// ChunkService chunk service
+// ChunkService owns document-scoped management operations. Answer generation
+// shares the same retrieval instance and request-bound model catalog.
 type ChunkService struct {
-	models         *ModelProviderService
-	docEngine      engine.DocEngine
-	engineType     server.EngineType
-	embeddingCache *utility.EmbeddingLRU
-	kbDAO          *dao.KnowledgebaseDAO
-	userTenantDAO  *dao.UserTenantDAO
-	searchService  *SearchService
+	*service.ChunkService
+	docEngine  engine.DocEngine
+	engineType server.EngineType
+	kbDAO      *dao.KnowledgebaseDAO
 }
 
-// NewChunkService creates chunk service
-func NewChunkService(documentEngines ...engine.DocEngine) *ChunkService {
-	return NewChunkServiceWithModels(NewModelProviderService(), documentEngines...)
+func NewChunkService(stores ...engine.DocEngine) *ChunkService {
+	return NewChunkServiceWithModels(service.NewModelProviderService(), stores...)
 }
 
-// NewChunkServiceWithModels shares the same catalog and request-scoped bindings
-// with answer generation; retrieval never constructs a second provider catalog.
-func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines ...engine.DocEngine) *ChunkService {
-	cfg := server.GetConfig()
-	var engineType server.EngineType
-	if cfg != nil {
-		engineType = cfg.DocEngine.Type
-	}
+func NewChunkServiceWithModels(provider *service.ModelProviderService, stores ...engine.DocEngine) *ChunkService {
 	store := engine.Get()
-	if len(documentEngines) > 0 {
-		store = documentEngines[0]
+	if len(stores) > 0 {
+		store = stores[0]
 	}
-	return &ChunkService{
-		models:         provider,
-		docEngine:      store,
-		engineType:     engineType,
-		embeddingCache: utility.NewEmbeddingLRU(1000), // default capacity
-		kbDAO:          dao.NewKnowledgebaseDAO(),
-		userTenantDAO:  dao.NewUserTenantDAO(),
-		searchService:  NewSearchService(),
+	var kind server.EngineType
+	if cfg := server.GetConfig(); cfg != nil {
+		kind = cfg.DocEngine.Type
 	}
+	return &ChunkService{ChunkService: service.NewChunkServiceWithModels(provider, store), docEngine: store, engineType: kind, kbDAO: dao.NewKnowledgebaseDAO()}
 }
-
-// RetrievalTestRequest retrieval test request
-type RetrievalTestRequest struct {
-	answer                 *answerRetrievalOptions
-	DatasetIDs             []string               `json:"dataset_ids" binding:"required"`
-	Question               string                 `json:"question" binding:"required"`
-	Page                   *int                   `json:"page,omitempty"`
-	Size                   *int                   `json:"size,omitempty"`
-	DocIDs                 []string               `json:"doc_ids,omitempty"`
-	UseKG                  *bool                  `json:"use_kg,omitempty"`
-	TopK                   *int                   `json:"top_k,omitempty"`
-	CrossLanguages         []string               `json:"cross_languages,omitempty"`
-	SearchID               *string                `json:"search_id,omitempty"`
-	Filter                 map[string]interface{} `json:"meta_data_filter,omitempty"`
-	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
-	RerankID               *string                `json:"rerank_id,omitempty"`
-	Keyword                *bool                  `json:"keyword,omitempty"`
-	SimilarityThreshold    *float64               `json:"similarity_threshold,omitempty"`
-	VectorSimilarityWeight *float64               `json:"vector_similarity_weight,omitempty"`
-	Highlight              *bool                  `json:"highlight,omitempty"`
-	// These fields are sent by the shared Web client to the richer Python
-	// backend. Keep their established acceptance without claiming Go execution.
-	SearchMode        json.RawMessage `json:"search_mode,omitempty"`
-	ReferenceMetadata json.RawMessage `json:"reference_metadata,omitempty"`
-	MetadataCondition json.RawMessage `json:"metadata_condition,omitempty"`
-}
-
-// RetrievalTestResponse retrieval test response
-type RetrievalTestResponse struct {
-	embedding *models.EmbeddingModel
-	Chunks    []map[string]interface{} `json:"chunks"`
-	DocAggs   []map[string]interface{} `json:"doc_aggs"`
-	Labels    *map[string]float64      `json:"labels"`
-	Total     int64                    `json:"total"`
-}
-
-// RetrievalTest performs retrieval test for a given question against specified knowledge bases.
-// Corresponds to Python's api/apps/chunk_app.py:retrieval_test()
-//
-// Flow:
-//  1. Validate kbs permissions and embedding model
-//  2. Apply metadata filter if specified (auto/semi_auto uses LLM, manual uses provided conditions)
-//  3. Apply cross_languages transformation if requested (translate question)
-//  4. Apply keyword extraction if requested (append keywords to question)
-//  5. Get rank features via LabelQuestion() - tag-based weights or pagerank_fld fallback
-//  6. Call RetrievalService.Retrieval() which:
-//     - Computes query embedding
-//     - Performs hybrid search (text + vector) with rank features
-//     - Reranks results
-//     - Builds doc_aggs by aggregating chunks per document
-//  7. scoped knowledge graph retrieval
-//  8. Apply retrieval by children to group child chunks under parent chunks
-func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequest, userID string) (*RetrievalTestResponse, error) {
-	if ctx == nil || !exactVectorID(userID) {
-		return nil, ErrDatasetAccessDenied
-	}
-	if err := validateRetrievalRequest(req); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	localRequest := *req
-	req = &localRequest
-	common.Info("RetrievalTest started", zap.String("userID", userID), zap.Any("kbID", req.DatasetIDs), zap.String("question", req.Question))
-
-	common.Debug(fmt.Sprintf("RetrievalTest request:\n"+
-		"    kbID=%v\n"+
-		"    question=%s\n"+
-		"    page=%v, size=%v\n"+
-		"    docIDs=%v\n"+
-		"    useKG=%v, topK=%v\n"+
-		"    crossLanguages=%v\n"+
-		"    searchID=%v\n"+
-		"    filter=%v\n"+
-		"    tenantRerankID=%v\n"+
-		"    rerankID=%v\n"+
-		"    keyword=%v\n"+
-		"    similarityThreshold=%v, vectorSimilarityWeight=%v",
-		req.DatasetIDs, req.Question,
-		ptrString(req.Page), ptrString(req.Size), req.DocIDs,
-		ptrString(req.UseKG), ptrString(req.TopK), req.CrossLanguages, ptrString(req.SearchID),
-		req.Filter,
-		ptrString(req.TenantRerankID), ptrString(req.RerankID),
-		ptrString(req.Keyword),
-		ptrString(req.SimilarityThreshold), ptrString(req.VectorSimilarityWeight)))
-
-	if req.Question == "" {
-		return nil, fmt.Errorf("question is required")
-	}
-
-	if len(req.DatasetIDs) == 0 {
-		return nil, fmt.Errorf("dataset_ids must be a non-empty array")
-	}
-	kbIDs := make([]string, 0, len(req.DatasetIDs))
-	seen := make(map[string]bool, len(req.DatasetIDs))
-	for _, id := range req.DatasetIDs {
-		if strings.TrimSpace(id) == "" {
-			return nil, fmt.Errorf("dataset_ids must contain non-empty strings")
-		}
-		if !seen[id] {
-			kbIDs = append(kbIDs, id)
-			seen[id] = true
-		}
-	}
-	var err error
-	var tenantIDs []string
-	var kbRecords []*entity.Knowledgebase
-	for _, id := range kbIDs {
-		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, ErrDatasetAccessDenied
-			}
-			return nil, fmt.Errorf("read dataset failed: %w", err)
-		}
-		if _, err := searchbotTenant(ctx, kb.TenantID); err != nil {
-			return nil, ErrDatasetAccessDenied
-		}
-		tenantIDs = append(tenantIDs, kb.TenantID)
-		kbRecords = append(kbRecords, kb)
-	}
-
-	// Determine meta_data_filter
-	var chatID interface{}
-	chatTenantID := tenantIDs[0]
-	var chatModel *models.ChatModel
-	filter := req.Filter
-	if req.answer != nil {
-		chatTenantID, chatID = req.answer.chatTenantID, req.answer.chatID
-	}
-
-	if req.SearchID != nil && *req.SearchID != "" {
-		var searchDetail *entity.Search
-		var searchConfig map[string]interface{}
-		if req.answer != nil && req.answer.search != nil && req.answer.search.ID == *req.SearchID {
-			searchDetail, searchConfig = req.answer.search, req.answer.config
-		} else {
-			searchDetail, searchConfig, err = readableRetrievalConfig(ctx, userID, *req.SearchID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		req, err = savedRetrievalRequest(req, searchConfig)
-		if err != nil {
-			return nil, err
-		}
-		filter = req.Filter
-		chatTenantID = searchDetail.TenantID
-		if selector, exists := searchConfig["chat_id"]; exists && selector == nil {
-			return nil, fmt.Errorf("%w: invalid saved search model", ErrRetrievalArgument)
-		}
-		chatID = searchConfig["chat_id"]
-	}
-	if req.UseKG != nil && *req.UseKG && (req.DocIDs != nil || len(filter) > 0 || req.SearchID != nil && *req.SearchID != "") {
-		return nil, fmt.Errorf("%w: knowledge graph enhancement cannot be combined with document filters, metadata filters, or a saved search", ErrRetrievalArgument)
-	}
-	var rerankCompositeName string
-	var rerankModel *models.RerankModel
-	modelProvider := s.models
-	if modelProvider == nil {
-		modelProvider = NewModelProviderService()
-	}
-	rerankTenantID := tenantIDs[0]
-	if req.answer != nil && req.answer.rerankTenantID != "" {
-		rerankTenantID = req.answer.rerankTenantID
-	}
-	if req.TenantRerankID != nil || req.RerankID != nil && *req.RerankID != "" {
-		selector := ""
-		if req.RerankID != nil {
-			selector = *req.RerankID
-		}
-		rerankCompositeName, err = retrievalModelSelector(ctx, rerankTenantID, entity.ModelTypeRerank, req.TenantRerankID, selector)
-		if err != nil {
-			return nil, fmt.Errorf("selected rerank model unavailable: %w", err)
-		}
-		if req.TenantRerankID != nil {
-			rerankModel, err = modelProvider.GetRerankModelByIDWithContext(ctx, rerankTenantID, *req.TenantRerankID)
-		} else {
-			rerankModel, err = modelProvider.GetRerankModelWithContext(ctx, rerankTenantID, rerankCompositeName)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("selected rerank model unavailable: %w", err)
-		}
-	}
-	if chatID != nil {
-		chatModel, err = NewSearchbotService(modelProvider).chatModel(ctx, chatTenantID, chatID)
-		if err != nil {
-			return nil, fmt.Errorf("selected search model unavailable: %w", err)
-		}
-	}
-
-	if err := ValidateMetaDataFilter(filter); err != nil {
-		return nil, err
-	}
-
-	// Resolve every selected embedding binding before using one query vector.
-	var embdID string
-	var identity EmbeddingModelIdentity
-	for i, kb := range kbRecords {
-		selector, err := retrievalModelSelector(ctx, kb.TenantID, entity.ModelTypeEmbedding, kb.TenantEmbdID, kb.EmbdID)
-		if err != nil {
-			return nil, fmt.Errorf("embedding selector unavailable: %w", err)
-		}
-		var resolved EmbeddingModelIdentity
-		if kb.TenantEmbdID != nil {
-			resolved, err = modelProvider.ResolvedEmbeddingIdentityByID(ctx, kb.TenantID, *kb.TenantEmbdID)
-		} else {
-			resolved, err = modelProvider.ResolvedEmbeddingIdentity(ctx, kb.TenantID, selector)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("embedding binding unavailable: %w", err)
-		}
-		if i == 0 {
-			embdID, identity = selector, resolved
-		} else if resolved != identity {
-			return nil, fmt.Errorf("cannot retrieve across datasets with different embedding models")
-		}
-	}
-
-	graphChats := make(map[string]*models.ChatModel)
-	if req.UseKG != nil && *req.UseKG {
-		for _, kb := range kbRecords {
-			if _, found := graphChats[kb.TenantID]; found {
-				continue
-			}
-			bound, err := modelProvider.GetChatModelWithContext(ctx, kb.TenantID, "")
-			if err != nil {
-				return nil, fmt.Errorf("knowledge graph model unavailable: %w", err)
-			}
-			graphChats[kb.TenantID] = bound
-		}
-	}
-
-	// Every resource selector has been authorized before honoring empty scope.
-	if req.DocIDs != nil && len(req.DocIDs) == 0 {
-		return emptyRetrievalTestResponse(), nil
-	}
-	docIDs := req.DocIDs
-	if req.DocIDs != nil {
-		docIDs = append([]string{}, req.DocIDs...)
-	}
-	method, _ := filter["method"].(string)
-	manual, _ := filter["manual"].([]interface{})
-	activeFilter := method == "auto" || method == "semi_auto" || method == "manual" && len(manual) > 0
-	if activeFilter {
-		metadataSvc := &MetadataService{kbDAO: s.kbDAO, docEngine: s.docEngine}
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBsContext(ctx, kbIDs)
-		if err != nil {
-			return nil, fmt.Errorf("metadata filter data unavailable: %w", err)
-		}
-		// An invalid selected field set must not resolve or call a model.
-		if method == "semi_auto" {
-			if _, _, valid := semiAutoMetadata(filter["semi_auto"], flattedMeta); !valid {
-				return emptyRetrievalTestResponse(), nil
-			}
-		}
-		if method == "auto" || method == "semi_auto" {
-			chatModel, err = NewSearchbotService(modelProvider).chatModel(ctx, chatTenantID, chatID)
-			if err != nil {
-				return nil, fmt.Errorf("metadata filter model unavailable: %w", err)
-			}
-		}
-		filteredDocIDs, empty, err := ApplyMetaDataFilterChecked(ctx, filter, flattedMeta, req.Question, chatModel, req.DocIDs)
-		if err != nil {
-			return nil, err
-		}
-		if empty || filteredDocIDs != nil && len(filteredDocIDs) == 0 {
-			return emptyRetrievalTestResponse(), nil
-		}
-		docIDs = filteredDocIDs
-	}
-
-	// Apply cross_languages and keyword extraction with tenant default chat model
-	modifiedQuestion := req.Question
-
-	// Get chat model for cross_languages and keyword_extraction
-	if len(req.CrossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {
-		chatModel, err = modelProvider.GetChatModelWithContext(ctx, tenantIDs[0], "")
-		if err != nil {
-			return nil, fmt.Errorf("default chat model unavailable: %w", err)
-		} else {
-			common.Info("Fetched chat model (tenant default) for cross_languages/keyword_extraction",
-				zap.String("tenantID", tenantIDs[0]),
-				zap.String("providerName", chatModel.ModelDriver.Name()),
-				zap.String("modelName", *chatModel.ModelName))
-		}
-	}
-
-	// Apply cross_languages on the question (translate question)
-	if chatModel != nil && len(req.CrossLanguages) > 0 {
-		translated, err := CrossLanguages(ctx, chatModel, req.Question, req.CrossLanguages)
-		if err != nil {
-			return nil, err
-		} else {
-			modifiedQuestion = translated
-		}
-	}
-
-	// Apply keyword extraction on the question (append keywords to question)
-	if chatModel != nil && req.Keyword != nil && *req.Keyword {
-		extractedKeywords, err := KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-		if err != nil {
-			return nil, err
-		} else if extractedKeywords != "" {
-			modifiedQuestion = modifiedQuestion + " " + extractedKeywords
-		}
-	}
-
-	if modifiedQuestion != req.Question {
-		common.Info("Modified question after transformations",
-			zap.String("originalQuestion", req.Question),
-			zap.String("modifiedQuestion", modifiedQuestion),
-			zap.Strings("crossLanguages", req.CrossLanguages),
-			zap.Bool("keywordExtraction", req.Keyword != nil && *req.Keyword))
-	}
-
-	// Get tag-based rank features via LabelQuestion
-	metadataSvc := &MetadataService{kbDAO: s.kbDAO, docEngine: s.docEngine}
-	labels, err := metadataSvc.LabelQuestionContext(ctx, userID, modifiedQuestion, kbRecords)
-	if err != nil {
-		return nil, err
-	}
-	common.Debug("LabelQuestion result", zap.Any("labels", labels))
-
-	// Get embedding model for the tenant
-	var embeddingModel *models.EmbeddingModel
-	if kbRecords[0].TenantEmbdID != nil {
-		embeddingModel, err = modelProvider.GetEmbeddingModelByIDWithContext(ctx, tenantIDs[0], *kbRecords[0].TenantEmbdID)
-	} else {
-		embeddingModel, err = modelProvider.GetEmbeddingModelWithContext(ctx, tenantIDs[0], embdID)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get embedding model: %w", err)
-	}
-	embeddingModel.APIConfig.Context = ctx
-	common.Info("Fetched embedding model for retrieval",
-		zap.String("tenantID", tenantIDs[0]),
-		zap.String("embdID", embdID))
-
-	if rerankModel != nil {
-		rerankModel.APIConfig.Context = ctx
-		common.Info("Fetched rerank model",
-			zap.String("tenantID", tenantIDs[0]),
-			zap.String("rerankCompositeName", rerankCompositeName))
-	}
-
-	retrievalReq := &nlp.RetrievalRequest{
-		TenantIDs:              tenantIDs,
-		Question:               modifiedQuestion,
-		KbIDs:                  kbIDs,
-		DocIDs:                 docIDs,
-		Page:                   getPageNum(req.Page, 1),
-		PageSize:               getPageSize(req.Size, 30),
-		Top:                    req.TopK,
-		SimilarityThreshold:    req.SimilarityThreshold,
-		VectorSimilarityWeight: req.VectorSimilarityWeight,
-		RerankModel:            rerankModel,
-		RankFeature:            &labels,
-		EmbeddingModel:         embeddingModel,
-		Highlight:              req.Highlight,
-	}
-
-	// Call RetrievalService to perform retrieval
-	retrievalResult, err := nlp.NewRetrievalService(s.docEngine).Retrieval(ctx, retrievalReq)
-	if err != nil {
-		return nil, fmt.Errorf("retrieval search failed: %w", err)
-	}
-
-	filteredChunks := retrievalResult.Chunks
-
-	// Graph rows are trusted KB aggregates produced by a separate scoped
-	// pipeline. They do not claim document identity or measured similarity.
-	var graphChunks []map[string]interface{}
-	if req.UseKG != nil && *req.UseKG {
-		pipeline := kg.NewPipeline(s.docEngine)
-		for _, kb := range kbRecords {
-			graphChat := graphChats[kb.TenantID]
-			graph, err := pipeline.Retrieval(ctx, userID, []string{kb.ID}, modifiedQuestion, graphChat, embeddingModel)
-			if err != nil {
-				return nil, fmt.Errorf("knowledge graph retrieval failed: %w", err)
-			}
-			if graph != nil && graph.Content != "" {
-				graphChunks = append(graphChunks, map[string]interface{}{"chunk_id": "knowledge_graph_" + kb.ID, "kb_id": kb.ID, "doc_id": "", "content_with_weight": graph.Content, "content_ltks": "", "knowledge_graph": true, "similarity": 1.0, "vector_similarity": nil, "term_similarity": nil})
-			}
-		}
-	}
-
-	// Apply retrieval_by_children - aggregate child chunks into parent chunks
-	filteredChunks, err = nlp.RetrievalByChildrenChecked(ctx, filteredChunks, tenantIDs, s.docEngine)
-	if err != nil {
-		return nil, err
-	}
-
-	filteredChunks = append(graphChunks, filteredChunks...)
-
-	// Remove vector field from each chunk
-	for i := range filteredChunks {
-		delete(filteredChunks[i], "vector")
-	}
-
-	common.Info("RetrievalTest completed", zap.String("userID", userID), zap.Any("kbID", req.DatasetIDs), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
-
-	return &RetrievalTestResponse{
-		embedding: embeddingModel,
-		Chunks:    filteredChunks,
-		DocAggs:   retrievalResult.DocAggs,
-		Labels:    &labels,
-		Total:     retrievalResult.Total,
-	}, nil
-}
-
-func emptyRetrievalTestResponse() *RetrievalTestResponse {
-	labels := map[string]float64{}
-	return &RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &labels}
-}
-
-func retrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, numericID *int64, selector string) (string, error) {
-	if numericID == nil && (selector == "" || strings.Contains(selector, "@")) {
-		return selector, nil
-	}
-	query := dao.DB.WithContext(ctx).Where("tenant_id = ? AND status = ?", tenantID, "1")
-	if numericID != nil {
-		if *numericID <= 0 {
-			return "", fmt.Errorf("model binding must be positive")
-		}
-		query = query.Where("id = ?", *numericID)
-	} else {
-		query = query.Where("llm_name = ?", selector)
-	}
-	var bindings []entity.TenantLLM
-	if err := query.Find(&bindings).Error; err != nil {
-		return "", err
-	}
-	typed := make([]entity.TenantLLM, 0, len(bindings))
-	for _, binding := range bindings {
-		if binding.ModelType != nil && modelTypeMatches(*binding.ModelType, modelType) {
-			typed = append(typed, binding)
-		}
-	}
-	bindings = typed
-	if len(bindings) != 1 || bindings[0].LLMName == nil || *bindings[0].LLMName == "" || bindings[0].LLMFactory == "" {
-		return "", fmt.Errorf("active model binding unavailable")
-	}
-	return *bindings[0].LLMName + "@" + bindings[0].LLMFactory, nil
-}
-
-// Helper functions
-
-// ptrString converts a pointer to a formatted string
-func ptrString[T any](p *T) string {
-	if p == nil {
-		return "<nil>"
-	}
-	return fmt.Sprintf("%v", *p)
-}
-
-func getPageNum(page *int, defaultVal int) int {
-	if page != nil && *page > 0 {
-		return *page
-	}
-	return defaultVal
-}
-
-func getPageSize(size *int, defaultVal int) int {
-	if size != nil && *size > 0 {
-		return *size
-	}
-	return defaultVal
-}
-
-// buildRetrievalTestResults preserves the local retrieval response mapper for callers that
-// still provide engine-shaped chunks. The new retrieval service already emits these names,
-// so canonical fields pass through unchanged.
-func buildRetrievalTestResults(chunks []map[string]interface{}) []map[string]interface{} {
-	results := make([]map[string]interface{}, 0, len(chunks))
-	for _, chunk := range chunks {
-		result := make(map[string]interface{}, len(chunk)+2)
-		for key, value := range chunk {
-			result[key] = value
-		}
-		if _, ok := result["chunk_id"]; !ok {
-			if value, exists := chunk["id"]; exists {
-				result["chunk_id"] = value
-			} else if value, exists := chunk["_id"]; exists {
-				result["chunk_id"] = value
-			}
-		}
-		if value, ok := chunk["content"]; ok {
-			if _, exists := result["content_ltks"]; !exists {
-				result["content_ltks"] = value
-			}
-			if _, exists := result["content_with_weight"]; !exists {
-				result["content_with_weight"] = value
-			}
-		}
-		results = append(results, result)
-	}
-	return results
-}
-
-// GetChunkRequest request for getting a single chunk
-type GetChunkRequest struct {
-	ChunkID    string `json:"chunk_id"`
-	DatasetID  string `json:"dataset_id"`
-	DocumentID string `json:"document_id"`
-}
-
-// GetChunkResponse response for getting a single chunk
-type GetChunkResponse struct {
-	Chunk    map[string]interface{} `json:"chunk"`
-	tenantID string
-}
-
-var ErrChunkNotFound = errors.New("chunk not found in the requested document")
-var ErrInvalidChunkScope = errors.New("dataset, document and chunk IDs are required")
 
 // Get reads only the authorized dataset and validates the stored document binding.
-func (s *ChunkService) Get(ctx context.Context, req *GetChunkRequest, userID string) (*GetChunkResponse, error) {
+func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, userID string) (*service.GetChunkResponse, error) {
 	if req == nil || strings.TrimSpace(req.ChunkID) == "" || strings.TrimSpace(req.DocumentID) == "" || strings.TrimSpace(req.DatasetID) == "" {
-		return nil, ErrInvalidChunkScope
+		return nil, service.ErrInvalidChunkScope
 	}
-	datasetID, err := normalizeDatasetID(req.DatasetID)
-	if err != nil {
-		return nil, ErrInvalidChunkScope
+	parsed, err := uuid.Parse(req.DatasetID)
+	if err != nil || parsed == uuid.Nil {
+		return nil, service.ErrInvalidChunkScope
 	}
+	datasetID := strings.ReplaceAll(parsed.String(), "-", "")
 	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrDatasetAccessDenied
+		return nil, service.ErrDatasetAccessDenied
 	}
 	if err != nil {
 		return nil, fmt.Errorf("authorize dataset: %w", err)
@@ -630,7 +98,7 @@ func (s *ChunkService) Get(ctx context.Context, req *GetChunkRequest, userID str
 	var doc entity.Document
 	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status = ?", req.DocumentID, kb.ID, string(entity.StatusValid)).First(&doc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrChunkNotFound
+		return nil, service.ErrChunkNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read document: %w", err)
@@ -647,14 +115,14 @@ func (s *ChunkService) Get(ctx context.Context, req *GetChunkRequest, userID str
 		return nil, fmt.Errorf("read chunk: %w", err)
 	}
 	if raw == nil {
-		return nil, ErrChunkNotFound
+		return nil, service.ErrChunkNotFound
 	}
 	c, ok := raw.(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("invalid stored chunk object")
 	}
 	if c["id"] != req.ChunkID || c["doc_id"] != doc.ID {
-		return nil, ErrChunkNotFound
+		return nil, service.ErrChunkNotFound
 	}
 	scopes, _, err := types.ConditionValues(c["kb_id"])
 	if err != nil || len(scopes) != 1 || scopes[0] != kb.ID {
@@ -701,89 +169,58 @@ func (s *ChunkService) Get(ctx context.Context, req *GetChunkRequest, userID str
 		}
 	}
 	result["id"], result["doc_id"], result["kb_id"] = req.ChunkID, doc.ID, kb.ID
-	return &GetChunkResponse{Chunk: result, tenantID: kb.TenantID}, nil
-}
-
-// ListChunksRequest request for listing chunks of a document
-type ListChunksRequest struct {
-	DocID        string `json:"doc_id" binding:"required"`
-	Page         *int   `json:"page,omitempty"`
-	Size         *int   `json:"size,omitempty"`
-	Keywords     string `json:"keywords,omitempty"`
-	AvailableInt *int   `json:"available_int,omitempty"`
-}
-
-// ListChunksResponse response for listing chunks
-type ListChunksResponse struct {
-	Chunks []map[string]interface{} `json:"chunks"`
-	Doc    map[string]interface{}   `json:"doc"`
-	Total  int64                    `json:"total"`
+	return &service.GetChunkResponse{Chunk: result, TenantID: kb.TenantID}, nil
 }
 
 // List retrieves the chunks belonging to a document.
-func (s *ChunkService) List(req *ListChunksRequest, userID string) (*ListChunksResponse, error) {
+func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest, userID string) (*service.ListChunksResponse, error) {
 	if s.docEngine == nil {
 		return nil, fmt.Errorf("doc engine not initialized")
 	}
-	if req.DocID == "" {
-		return nil, fmt.Errorf("doc_id is required")
+	if req == nil || strings.TrimSpace(req.DocID) == "" || strings.TrimSpace(req.DatasetID) == "" {
+		return nil, service.ErrInvalidChunkScope
 	}
-
-	ctx := context.Background()
-
-	tenants, err := s.userTenantDAO.GetActiveByUserID(userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user tenants: %w", err)
-	}
-	if len(tenants) == 0 {
-		return nil, fmt.Errorf("user has no accessible tenants")
-	}
-
-	// Get document to find its tenant
-	docDAO := dao.NewDocumentDAO()
-	doc, err := docDAO.GetByID(req.DocID)
-	if err != nil || doc == nil {
-		return nil, fmt.Errorf("document not found")
-	}
-
-	// Get knowledge base to find tenant
-	kb, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
-	if err != nil || kb == nil {
-		return nil, fmt.Errorf("knowledge base not found")
-	}
-
-	// Find which tenant this document belongs to
-	var targetTenantID string
-	for _, tenant := range tenants {
-		if tenant.TenantID == kb.TenantID {
-			targetTenantID = tenant.TenantID
-			break
+	datasetID := req.DatasetID
+	if parsed, err := uuid.Parse(datasetID); err == nil {
+		if parsed == uuid.Nil {
+			return nil, service.ErrInvalidChunkScope
 		}
+		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
 	}
-	if targetTenantID == "" {
-		return nil, fmt.Errorf("user does not have access to this document")
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, service.ErrDatasetAccessDenied
 	}
-
-	kbIDs, err := s.kbDAO.GetKBIDsByTenantID(targetTenantID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get kb ids: %w", err)
+		return nil, err
 	}
-
-	indexName := fmt.Sprintf("multirag_%s", targetTenantID)
-	page := getPageNum(req.Page, 1)
-	size := getPageSize(req.Size, 30)
-	keywords := req.Keywords
-
-	// Build search request - same as retrieval test but filtered by doc_id
+	var doc entity.Document
+	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ?", req.DocID, kb.ID).Take(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, service.ErrChunkNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	indexName := "multirag_" + kb.TenantID
+	page, size := 1, 30
+	if req.Page != nil {
+		page = *req.Page
+	}
+	if req.Size != nil {
+		size = *req.Size
+	}
+	if page < 1 || size < 1 || size > 10000 || page > int(^uint(0)>>1)/size {
+		return nil, service.ErrInvalidChunkScope
+	}
 	searchReq := &types.SearchRequest{
-		IndexNames: []string{indexName},
-		MatchExprs: []interface{}{keywords},
-		KbIDs:      kbIDs,
-		Offset:     (page - 1) * size,
-		Limit:      size,
-		Filter: map[string]interface{}{
-			"doc_id": req.DocID,
-		},
+		IndexNames: []string{indexName}, KbIDs: []string{kb.ID},
+		Offset: (page - 1) * size, Limit: size, IncludeUnavailable: true,
+		Filter:  map[string]interface{}{"doc_id": doc.ID},
+		OrderBy: (&types.OrderByExpr{}).Asc("id"),
+	}
+	if req.Keywords != "" {
+		searchReq.MatchExprs = []any{&types.MatchTextExpr{MatchingText: req.Keywords, Fields: []string{"content_ltks", "content_with_weight"}, TopN: page * size}}
 	}
 	if req.AvailableInt != nil {
 		searchReq.Filter["available_int"] = *req.AvailableInt
@@ -794,9 +231,16 @@ func (s *ChunkService) List(req *ListChunksRequest, userID string) (*ListChunksR
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
 
-	// Format output to match Python
+	if searchResp == nil || searchResp.Total < 0 {
+		return nil, errors.New("invalid chunk list")
+	}
+	// Keep list keys stable for Go dataset consumers.
 	chunks := make([]map[string]interface{}, 0, len(searchResp.Chunks))
 	for _, chunk := range searchResp.Chunks {
+		ids, _, err := types.ConditionValues(chunk["kb_id"])
+		if err != nil || len(ids) != 1 || ids[0] != kb.ID || chunk["doc_id"] != doc.ID || chunk["id"] == nil {
+			return nil, service.ErrChunkNotFound
+		}
 		formatted := make(map[string]interface{})
 		skipFields := map[string]bool{
 			"_id": true, "authors": true, "_score": true, "SCORE": true,
@@ -821,9 +265,9 @@ func (s *ChunkService) List(req *ListChunksRequest, userID string) (*ListChunksR
 				formatted["content_with_weight"] = v
 			case "docnm":
 				formatted["docnm_kwd"] = v
-			case "important_keywords":
+			case "important_keywords", "important_kwd":
 				utility.SetFieldArray(formatted, "important_kwd", v)
-			case "questions":
+			case "questions", "question_kwd":
 				utility.SetFieldArray(formatted, "question_kwd", v)
 			case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 				"name_kwd", "raptor_kwd", "removed_kwd",
@@ -887,59 +331,75 @@ func (s *ChunkService) List(req *ListChunksRequest, userID string) (*ListChunksR
 		"update_date":      utility.FormatTimeToString(doc.UpdateDate, timeFormat),
 	}
 
-	return &ListChunksResponse{
+	return &service.ListChunksResponse{
 		Total:  searchResp.Total,
 		Chunks: chunks,
 		Doc:    docInfo,
 	}, nil
 }
 
-// UpdateChunkRequest request for updating a chunk
-type UpdateChunkRequest struct {
-	DatasetID    string        `json:"dataset_id"`
-	DocumentID   string        `json:"document_id"`
-	ChunkID      string        `json:"chunk_id"`
-	Content      *string       `json:"content,omitempty"`
-	ImportantKwd []string      `json:"important_keywords,omitempty"`
-	Questions    []string      `json:"questions,omitempty"`
-	Available    *bool         `json:"available,omitempty"`
-	Positions    []interface{} `json:"positions,omitempty"`
-	TagKwd       []string      `json:"tag_kwd,omitempty"`
-	TagFeas      interface{}   `json:"tag_feas,omitempty"`
+// SwitchChunks preflights the complete selection before the first mutation.
+func (s *ChunkService) SwitchChunks(ctx context.Context, userID, datasetID, documentID string, availableInt int, chunkIDs []string) error {
+	if len(chunkIDs) == 0 || (availableInt != 0 && availableInt != 1) {
+		return service.ErrInvalidChunkScope
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(chunkIDs))
+	var indexName, canonical string
+	for _, id := range chunkIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		read, err := s.Get(ctx, &service.GetChunkRequest{DatasetID: datasetID, DocumentID: documentID, ChunkID: id}, userID)
+		if err != nil {
+			return err
+		}
+		if indexName != "" && indexName != "multirag_"+read.TenantID {
+			return service.ErrInvalidChunkScope
+		}
+		indexName = "multirag_" + read.TenantID
+		canonical = read.Chunk["kb_id"].(string)
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		if err := s.docEngine.UpdateChunks(ctx, map[string]any{"id": id, "doc_id": documentID}, map[string]any{"available_int": availableInt}, indexName, canonical); err != nil {
+			return fmt.Errorf("switch chunk: %w", err)
+		}
+	}
+	return nil
 }
 
 // UpdateChunk updates a chunk's fields
-func (s *ChunkService) UpdateChunk(ctx context.Context, req *UpdateChunkRequest, userID string) error {
+func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunkRequest, userID string) error {
 	if req == nil {
-		return ErrInvalidChunkScope
+		return service.ErrInvalidChunkScope
 	}
-	read, err := s.Get(ctx, &GetChunkRequest{DatasetID: req.DatasetID, DocumentID: req.DocumentID, ChunkID: req.ChunkID}, userID)
+	read, err := s.Get(ctx, &service.GetChunkRequest{DatasetID: req.DatasetID, DocumentID: req.DocumentID, ChunkID: req.ChunkID}, userID)
 	if err != nil {
 		return err
 	}
 	existing := read.Chunk
 	datasetID := existing["kb_id"].(string)
-	indexName := "multirag_" + read.tenantID
+	indexName := "multirag_" + read.TenantID
 	// Build update dict like Python does (doc.py update_chunk)
 	d := make(map[string]interface{})
 
-	// Content - use new value or existing
 	if req.Content != nil {
-		d["content_with_weight"] = *req.Content
-	} else {
-		if v, ok := existing["content_with_weight"].(string); ok {
-			d["content_with_weight"] = v
-		} else if v, ok := existing["content"].(string); ok {
-			d["content_with_weight"] = v
-		} else {
-			d["content_with_weight"] = ""
+		if strings.TrimSpace(*req.Content) == "" {
+			return service.ErrInvalidChunkScope
 		}
+		tokens, err := tokenizer.Tokenize(*req.Content)
+		if err != nil {
+			return err
+		}
+		fine, err := tokenizer.FineGrainedTokenize(tokens)
+		if err != nil {
+			return err
+		}
+		d["content_with_weight"] = *req.Content
+		d["content_ltks"], d["content_sm_ltks"] = tokens, fine
 	}
-
-	// Tokenize content
-	contentStr := d["content_with_weight"].(string)
-	d["content_ltks"], _ = tokenizer.Tokenize(contentStr)
-	d["content_sm_ltks"], _ = tokenizer.FineGrainedTokenize(d["content_ltks"].(string))
 
 	// Important keywords - convert []string to []interface{} for TransformChunkFields
 	if req.ImportantKwd != nil {
@@ -987,6 +447,9 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *UpdateChunkRequest,
 		d["tag_feas"] = req.TagFeas
 	}
 
+	if len(d) == 0 {
+		return service.ErrInvalidChunkScope
+	}
 	// Call update
 	condition := map[string]interface{}{
 		"id":     req.ChunkID,
@@ -1001,20 +464,12 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *UpdateChunkRequest,
 	return nil
 }
 
-// RemoveChunksRequest request for removing chunks
-type RemoveChunksRequest struct {
-	DatasetID string   `json:"-"`
-	DocID     string   `json:"doc_id"`
-	ChunkIDs  []string `json:"chunk_ids,omitempty"`
-	DeleteAll bool     `json:"delete_all,omitempty"`
-}
-
 // RemoveChunks removes chunks from the dataset table.
 // If ChunkIDs is empty and DeleteAll is true, removes all chunks for the document.
 // Otherwise removes only the specified chunks.
-func (s *ChunkService) RemoveChunks(ctx context.Context, req *RemoveChunksRequest, userID string) (int64, error) {
+func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChunksRequest, userID string) (int64, error) {
 	if req == nil || strings.TrimSpace(req.DocID) == "" || strings.TrimSpace(req.DatasetID) == "" {
-		return 0, ErrInvalidChunkScope
+		return 0, service.ErrInvalidChunkScope
 	}
 	if (len(req.ChunkIDs) > 0) == req.DeleteAll {
 		return 0, fmt.Errorf("provide either chunk_ids or delete_all")
@@ -1029,14 +484,14 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *RemoveChunksReques
 	var doc entity.Document
 	err := dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status = ?", req.DocID, req.DatasetID, string(entity.StatusValid)).First(&doc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, ErrChunkNotFound
+		return 0, service.ErrChunkNotFound
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read document: %w", err)
 	}
 	kb, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, ErrDatasetAccessDenied
+		return 0, service.ErrDatasetAccessDenied
 	}
 	if err != nil {
 		return 0, fmt.Errorf("authorize dataset: %w", err)
@@ -1073,7 +528,10 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *RemoveChunksReques
 	return deletedCount, nil
 }
 
-const maximumPageNumber = 100000
+const (
+	maximumPageNumber     = 100000
+	maximumTaskPageNumber = int64(100000000)
+)
 
 func (s *ChunkService) buildParseTasks(ctx context.Context, doc *entity.Document, bucket, objectName string, priority int64) ([]*entity.Task, error) {
 	now := time.Now()
@@ -1120,7 +578,7 @@ func (s *ChunkService) parseTaskRanges(ctx context.Context, doc *entity.Document
 }
 
 func (s *ChunkService) pdfParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objectName string) ([]parsePageRange, error) {
-	binary, err := NewDocumentFileService().readObject(ctx, bucket, objectName)
+	binary, err := service.NewDocumentFileService().ReadObject(ctx, bucket, objectName)
 	if err != nil {
 		return nil, err
 	}
@@ -1165,7 +623,7 @@ func (s *ChunkService) pdfParseTaskRanges(ctx context.Context, doc *entity.Docum
 }
 
 func (s *ChunkService) tableParseTaskRanges(ctx context.Context, doc *entity.Document, bucket, objectName string) ([]parsePageRange, error) {
-	binary, err := NewDocumentFileService().readObject(ctx, bucket, objectName)
+	binary, err := service.NewDocumentFileService().ReadObject(ctx, bucket, objectName)
 	if err != nil {
 		return nil, err
 	}
@@ -1460,7 +918,7 @@ func docName(doc *entity.Document) string {
 	return *doc.Name
 }
 
-func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *ParseFileRequest) (map[string]any, common.ErrorCode, error) {
+func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {
 	if req == nil || len(req.DocumentIDs) == 0 {
 		return nil, common.CodeDataError, errors.New("`document_ids` is required")
 	}
@@ -1482,9 +940,9 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 	db := dao.GetDB().WithContext(ctx)
 	// Validate the complete selection before replacing any history. Document locks
 	// precede task and dataset locks, matching stop and delete.
-	if _, err := authorizeDocumentDelete(db, datasetID, userID, false); err != nil {
-		if errors.Is(err, ErrDocumentDeleteForbidden) {
-			return nil, common.CodeOperatingError, ErrDatasetAccessDenied
+	if _, err := service.AuthorizeDocumentDelete(db, datasetID, userID, false); err != nil {
+		if errors.Is(err, service.ErrDocumentDeleteForbidden) {
+			return nil, common.CodeOperatingError, service.ErrDatasetAccessDenied
 		}
 		return nil, common.CodeServerError, errors.New("Document authorization unavailable")
 	}
@@ -1493,15 +951,15 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 	var base, firstTaskID string
 	var deleteAttempted bool
 	err := db.Transaction(func(tx *gorm.DB) error {
-		docs, existingTasks, err := lockedDeleteDocuments(tx, datasetID, ids)
+		docs, existingTasks, err := service.LockedDeleteDocuments(tx, datasetID, ids)
 		if err != nil {
-			if errors.Is(err, ErrDocumentDeleteForbidden) {
+			if errors.Is(err, service.ErrDocumentDeleteForbidden) {
 				code = common.CodeDataError
 				return errors.New("Documents not found in dataset")
 			}
 			return err
 		}
-		kb, err := authorizeDocumentDelete(tx, datasetID, userID, true)
+		kb, err := service.AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
 		}
@@ -1532,13 +990,13 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 		if err != nil {
 			return err
 		}
-		files := &DocumentFileService{db: tx}
+		files := service.NewDocumentFileService(tx)
 		var tasks []*entity.Task
 		var streams []string
 		var messages []map[string]any
 		var tokens, chunks int64
 		for _, doc := range docs {
-			bucket, key, err := files.getDocumentStorageAddress(ctx, &doc)
+			bucket, key, err := files.GetDocumentStorageAddress(ctx, &doc)
 			if err != nil {
 				return err
 			}
@@ -1572,8 +1030,8 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 			return errors.New("invalid dataset counters")
 		}
 		now := time.Now()
-		for start := 0; start < len(ids); start += documentDeletePageSize {
-			part := ids[start:min(start+documentDeletePageSize, len(ids))]
+		for start := 0; start < len(ids); start += service.DocumentDeletePageSize {
+			part := ids[start:min(start+service.DocumentDeletePageSize, len(ids))]
 			// Index, analysis and managed dataflow tasks can share the same doc_id.
 			if err := tx.Where("doc_id IN ? AND task_type = ?", part, "").Delete(&entity.Task{}).Error; err != nil {
 				return err
@@ -1615,11 +1073,11 @@ func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req 
 			// A lost SQL commit acknowledgement can still mean success. Recheck under
 			// the dataset lock before restoring the previous index contents.
 			restore := dao.DB.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
-				docs, _, err := lockedDeleteDocuments(tx, datasetID, ids)
+				docs, _, err := service.LockedDeleteDocuments(tx, datasetID, ids)
 				if err != nil {
 					return err
 				}
-				if _, err := authorizeDocumentDelete(tx, datasetID, userID, true); err != nil {
+				if _, err := service.AuthorizeDocumentDelete(tx, datasetID, userID, true); err != nil {
 					return err
 				}
 				var count int64
@@ -1688,7 +1146,7 @@ func (s *ChunkService) parseChunkHistory(ctx context.Context, base, kb string, i
 	}
 	seen := map[string]bool{}
 	for offset := 0; ; {
-		page, err := s.docEngine.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb}, Filter: map[string]any{"doc_id": ids}, SelectFields: []string{"*"}, Limit: documentDeletePageSize, Offset: offset, OrderBy: (&types.OrderByExpr{}).Asc("id"), IncludeUnavailable: true})
+		page, err := s.docEngine.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb}, Filter: map[string]any{"doc_id": ids}, SelectFields: []string{"*"}, Limit: service.DocumentDeletePageSize, Offset: offset, OrderBy: (&types.OrderByExpr{}).Asc("id"), IncludeUnavailable: true})
 		if err != nil {
 			return nil, err
 		}
