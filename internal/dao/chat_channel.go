@@ -12,7 +12,42 @@ import (
 	"multirag/internal/entity"
 )
 
-type ChatChannelDAO struct{}
+var (
+	ErrChannelAccess = errors.New("No authorization.")
+	ErrChannelConfig = errors.New("channel config must contain public settings only")
+)
+
+type ChatChannelDAO struct {
+	actorID string
+}
+
+// ForActor returns a request-local copy. Recheck delegated writes under the row
+// lock so a revoked membership cannot authorize a previously queued mutation.
+func (dao ChatChannelDAO) ForActor(userID string) *ChatChannelDAO {
+	dao.actorID = userID
+	return &dao
+}
+
+// An authenticated user ID alone is not proof of ownership. Match the
+// personal-owner projection in api/identity/legacy_owner.py for JWT and SDK.
+func (dao *ChatChannelDAO) checkPersonalTenant(tx *gorm.DB) error {
+	if dao.actorID == "" {
+		return nil // Internal DAO operations have no request principal.
+	}
+	var owners []string
+	err := tx.Table("t_ai_user_tenants AS membership").
+		Joins("JOIN t_ai_tenants AS tenant ON tenant.id = membership.tenant_id").
+		Where("membership.user_id = ? AND tenant.id = ? AND membership.role = 'owner'", dao.actorID, dao.actorID).
+		Where("membership.status = '1' AND tenant.status = '1'").
+		Limit(2).Pluck("tenant.id", &owners).Error
+	if err != nil {
+		return err
+	}
+	if len(owners) != 1 {
+		return ErrChannelAccess
+	}
+	return nil
+}
 
 func NewChatChannel() *ChatChannelDAO {
 	return &ChatChannelDAO{}
@@ -28,6 +63,9 @@ func (dao *ChatChannelDAO) Create(channel *entity.ChatChannel) error {
 	}
 	channel.Config = config
 	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := dao.checkPersonalTenant(tx.Clauses(clause.Locking{Strength: "SHARE"})); err != nil {
+			return err
+		}
 		if err := checkChannelDialog(tx, channel.TenantID, channel.ChatID); err != nil {
 			return err
 		}
@@ -35,14 +73,28 @@ func (dao *ChatChannelDAO) Create(channel *entity.ChatChannel) error {
 	})
 }
 
+// GetByIDOnly is for service authorization and insert readback. It is not an access check.
+func (dao *ChatChannelDAO) GetByIDOnly(id string) (*entity.ChatChannel, error) {
+	if err := dao.checkPersonalTenant(DB); err != nil {
+		return nil, err
+	}
+	var channel entity.ChatChannel
+	if err := DB.Where("id = ?", id).First(&channel).Error; err != nil {
+		return nil, err
+	}
+	if err := protectChannel(DB, &channel); err != nil {
+		return nil, err
+	}
+	return &channel, nil
+}
+
 func (dao *ChatChannelDAO) GetByID(id string, tenantID string) (*entity.ChatChannel, error) {
 	var channel entity.ChatChannel
 	if err := DB.Where("id = ? AND tenant_id = ?", id, tenantID).First(&channel).Error; err != nil {
 		return nil, err
 	}
-	if _, err := publicChannelConfig(channel.Config); err != nil {
-		// A legacy public-config row can contain credentials. Keep it out of the DAO read result.
-		channel.Config = entity.JSONMap{}
+	if err := protectChannel(DB, &channel); err != nil {
+		return nil, err
 	}
 	return &channel, nil
 }
@@ -68,7 +120,7 @@ func (dao *ChatChannelDAO) UpdateByID(id string, tenantID string, updates map[st
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		scope := tx.Model(&entity.ChatChannel{}).Where("id = ? AND tenant_id = ?", id, tenantID)
-		if err := lockUnmanagedChannel(tx, id, tenantID); err != nil {
+		if err := dao.lockUnmanagedChannel(tx, id, tenantID); err != nil {
 			return err
 		}
 		if value, ok := values["chat_id"]; ok && value != nil {
@@ -91,7 +143,7 @@ func (dao *ChatChannelDAO) UpdateByID(id string, tenantID string, updates map[st
 
 func (dao *ChatChannelDAO) DeleteByID(id string, tenantID string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockUnmanagedChannel(tx, id, tenantID); err != nil {
+		if err := dao.lockUnmanagedChannel(tx, id, tenantID); err != nil {
 			return err
 		}
 		return tx.Where("id = ? AND tenant_id = ?", id, tenantID).Delete(&entity.ChatChannel{}).Error
@@ -99,10 +151,13 @@ func (dao *ChatChannelDAO) DeleteByID(id string, tenantID string) error {
 }
 
 func (dao *ChatChannelDAO) ListByTenantID(tenantID string) ([]*entity.ChatChannelListResponse, error) {
+	if err := dao.checkPersonalTenant(DB); err != nil {
+		return nil, err
+	}
 	results := make([]*entity.ChatChannelListResponse, 0)
 	err := DB.Table("t_ai_chat_channels AS channel").
 		Select("channel.id, channel.name, channel.channel, channel.chat_id, channel.status, dialog.name AS dialog_name").
-		Joins("LEFT JOIN t_ai_dialogs AS dialog ON dialog.id = channel.chat_id AND dialog.tenant_id = channel.tenant_id").
+		Joins("LEFT JOIN t_ai_dialogs AS dialog ON dialog.id = channel.chat_id AND dialog.tenant_id = channel.tenant_id AND dialog.status = '1'").
 		Where("channel.tenant_id = ?", tenantID).
 		Order("channel.create_time DESC, channel.id ASC").
 		Scan(&results).Error
@@ -113,27 +168,79 @@ func checkChannelDialog(tx *gorm.DB, tenantID string, chatID *string) error {
 	if chatID == nil {
 		return nil
 	}
-	return tx.Select("id").Where("id = ? AND tenant_id = ?", *chatID, tenantID).First(&entity.Chat{}).Error
+	return tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("id").Where("id = ? AND tenant_id = ? AND status = ?", *chatID, tenantID, "1").First(&entity.Chat{}).Error
 }
 
-func lockUnmanagedChannel(tx *gorm.DB, id, tenantID string) error {
+func (dao *ChatChannelDAO) lockUnmanagedChannel(tx *gorm.DB, id, tenantID string) error {
 	var row entity.ChatChannel
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Select("id").Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
+		return err
+	}
+	if err := dao.checkPersonalTenant(tx.Clauses(clause.Locking{Strength: "SHARE"})); err != nil {
+		return err
+	}
+	if dao.actorID != "" && dao.actorID != tenantID {
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("t_ai_user_tenants.id").
+			Joins("JOIN t_ai_tenants AS tenant ON tenant.id = t_ai_user_tenants.tenant_id AND tenant.status = '1'").
+			Where("tenant_id = ? AND user_id = ? AND t_ai_user_tenants.status = '1' AND role IN ?", tenantID, dao.actorID, []string{"owner", "admin"}).
+			First(&entity.UserTenant{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrChannelAccess
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := protectChannel(tx, &row); err != nil {
+		return err
+	}
+	if row.Managed {
+		return ErrChannelAccess
+	}
+	return nil
+}
+
+// HasChannelControl distinguishes a standalone Go install from Python's
+// managed schema. Never fall back to standalone mode during a partial migration.
+func HasChannelControl(tx *gorm.DB) (bool, error) {
+	var tables int
+	err := tx.Raw(`SELECT num_nonnulls(to_regclass('t_ai_channel_bindings'),
+		to_regclass('t_ai_channel_secrets'), to_regclass('t_ai_identity_provider_channel_links'))`).Scan(&tables).Error
+	if err != nil {
+		return false, err
+	}
+	switch tables {
+	case 0:
+		return false, nil
+	case 3:
+		return true, nil
+	default:
+		return false, errors.New("incomplete channel control schema")
+	}
+}
+
+// Never return historical plaintext, or allow replacement/deletion of a row
+// whose secrets, bindings or enterprise identity belong to the control plane.
+func protectChannel(tx *gorm.DB, row *entity.ChatChannel) error {
+	controlled, err := HasChannelControl(tx)
 	if err != nil {
 		return err
 	}
-	// The Python control plane owns generation changes, encrypted secrets and identity links.
-	var managed bool
-	err = tx.Raw(`SELECT EXISTS (SELECT 1 FROM t_ai_channel_bindings WHERE channel_id = ?)
-		OR EXISTS (SELECT 1 FROM t_ai_channel_secrets WHERE channel_id = ?)
-		OR EXISTS (SELECT 1 FROM t_ai_identity_provider_channel_links WHERE channel_id = ? AND tenant_id = ?)`,
-		id, id, id, tenantID).Scan(&managed).Error
-	if err != nil {
-		return err
+	if _, err := publicChannelConfig(row.Config); err != nil || row.Generation > 1 {
+		row.Managed = true
+	} else if controlled {
+		err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM t_ai_channel_bindings WHERE channel_id = ?)
+			OR EXISTS (SELECT 1 FROM t_ai_channel_secrets WHERE channel_id = ?)
+			OR EXISTS (SELECT 1 FROM t_ai_identity_provider_channel_links WHERE channel_id = ? AND tenant_id = ?)`,
+			row.ID, row.ID, row.ID, row.TenantID).Scan(&row.Managed).Error
+		if err != nil {
+			return err
+		}
 	}
-	if managed {
-		return errors.New("channel is managed by the channel control plane")
+	if row.Managed {
+		row.Config = entity.JSONMap{}
 	}
 	return nil
 }
@@ -151,7 +258,7 @@ func publicChannelConfig(value any) (entity.JSONMap, error) {
 		config = entity.JSONMap{}
 	}
 	if channelConfigContainsSecret(map[string]any(config)) {
-		return nil, fmt.Errorf("channel config must contain public settings only")
+		return nil, ErrChannelConfig
 	}
 	return config, nil
 }
@@ -161,7 +268,13 @@ func channelConfigContainsSecret(value any) bool {
 	case map[string]any:
 		for key, child := range nested {
 			key = strings.ToLower(strings.TrimSpace(key))
-			if key == "key" || strings.HasSuffix(key, "_key") ||
+			if key == "credential" {
+				if _, ok := child.(map[string]any); !ok {
+					return true
+				}
+			}
+			if key == "key" || strings.HasSuffix(key, "_key") || key == "apikey" || key == "api-key" ||
+				key == "credentials" || key == "ciphertext" || key == "qr" || key == "qr_data_url" || key == "pairing" ||
 				strings.Contains(key, "secret") || strings.Contains(key, "token") ||
 				strings.Contains(key, "password") || strings.Contains(key, "passwd") ||
 				strings.Contains(key, "authorization") || strings.Contains(key, "cookie") ||
