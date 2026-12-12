@@ -62,8 +62,18 @@ def check_chat_deletion(client: httpx.Client, engine: sa.Engine, credential: str
     for body in [{}, {"ids": []}, {"ids": None}, {"ids": ["  "]}, {"chat_id": ""}, {"delete_all": False}]:
         assert bulk(body).json()["data"] == {}
     assert client.delete(path, headers=headers).json()["data"] == {}
-    for body in [{"delete_all": "true"}, {"delete_all": 1}, {"ids": None, "delete_all": True}, {"ids": [], "delete_all": True}, {"chat_id": first, "ids": [peer]}, {"dialog_ids": [first]}]:
+    for body in [
+        {"ids": [first, None]},
+        {"delete_all": "true"},
+        {"delete_all": 1},
+        {"ids": None, "delete_all": True},
+        {"ids": [], "delete_all": True},
+        {"chat_id": first, "ids": [peer]},
+        {"dialog_ids": [first]},
+    ]:
         assert bulk(body).status_code in (400, 422)
+    repeated = client.request("DELETE", path, headers={**headers, "Content-Type": "application/json"}, content='{"delete_all":false,"delete_all":true}')
+    assert repeated.status_code == 400
     assert client.delete(path + "/" + peer, headers=headers).json()["code"] == 109
     assert snapshot() == before
     result = bulk({"ids": [first, peer, "missing", " " + first + " "]}).json()
@@ -80,6 +90,32 @@ def check_chat_deletion(client: httpx.Client, engine: sa.Engine, credential: str
     after = snapshot()
     assert after == {chat: "1" if chat == peer else "0" for chat in ids}
     journal.event("readback", credential=credential, partial=result["data"], before=before, after=after, conversation_and_token_preserved=True, filtered_ids=sorted(filtered()))
+
+    # A database constraint simulates a real per-row write error in the middle
+    # of a batch. The first commit and subsequent successful write must survive.
+    prefix, blocked, suffix = [uuid4().hex for _ in range(3)]
+    constraint = "test_delete_" + blocked
+    journal.event("reserve-constraint", constraint=constraint, chats=[prefix, blocked, suffix])
+    with Session(engine) as db:
+        for row in (prefix, blocked, suffix):
+            db.add(Dialog(id=row, tenant_id=owner, name=row, llm_id="local"))
+        db.commit()
+    with engine.begin() as writer:
+        writer.execute(sa.text(f"ALTER TABLE usr_ai.t_ai_dialogs ADD CONSTRAINT {constraint} CHECK (id <> '{blocked}' OR status = '1')"))
+    try:
+        result = bulk({"ids": [prefix, blocked, suffix]}).json()
+        assert result["code"] == 0 and result["data"] == {"success_count": 2, "failed_ids": [blocked], "errors": [f"Failed to delete chat {blocked}"]}
+        with Session(engine) as reader:
+            state = {row.id: row.status for row in reader.execute(sa.select(Dialog.id, Dialog.status).where(Dialog.id.in_([prefix, blocked, suffix])))}
+            assert state == {prefix: "0", blocked: "1", suffix: "0"}
+    finally:
+        with engine.begin() as writer:
+            writer.execute(sa.text(f"ALTER TABLE usr_ai.t_ai_dialogs DROP CONSTRAINT {constraint}"))
+    assert bulk({"ids": [blocked]}).json()["data"] == {"success_count": 1}
+    with Session(engine) as reader:
+        assert reader.get(Dialog, blocked).status == "0"
+        assert reader.scalar(sa.text("SELECT count(*) FROM pg_constraint WHERE conname=:name"), {"name": constraint}) == 0
+    journal.event("write-error-recovery", state=state, retried=blocked, remaining_constraints=0)
 
 
 @pytest.mark.parametrize("credential", ["jwt", "api"])
