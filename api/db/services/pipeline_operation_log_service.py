@@ -17,12 +17,15 @@ import json
 import logging
 import os
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import asc, func
+from sqlalchemy import asc, func, select
 from sqlalchemy import desc as sa_desc
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
-from api.db.db_models import Document, PipelineOperationLog
+from agent.persondata_input import redact_persondata_inputs
+from api.db.db_models import Knowledgebase, PipelineOperationLog
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
@@ -35,6 +38,56 @@ from common.time_utils import current_timestamp, datetime_format
 
 class PipelineOperationLogService(CommonService):
     model = PipelineOperationLog
+
+    @staticmethod
+    def definition(dsl: Any) -> dict[str, Any]:
+        """Project historical and new operation logs without touching the execution snapshot."""
+        if isinstance(dsl, str):
+            try:
+                dsl = json.loads(dsl)
+            except ValueError:
+                return {}
+        if not isinstance(dsl, dict):
+            return {}
+        if "components" not in dsl and isinstance(dsl.get("dsl"), dict):
+            dsl = dsl["dsl"]
+
+        # Executions can leave the same outputs in obj.params and in a graph
+        # node's form. Never feed those copies to a history reader or writer.
+        runtime = {"outputs", "inputs", "debug_inputs", "custom_header", "file", "files", "blob", "state", "chunks"}
+        transient = {"answer", "history", "messages", "memory", "retrieval", "reference", "trace", "result", "text", "html", "markdown", "json"}
+
+        # Only these containers are execution records. A variable or a
+        # parser's user-defined field can legitimately be named "file".
+        definition = redact_persondata_inputs({key: value for key, value in dsl.items() if key not in transient})
+
+        def clean(value: Any) -> dict[str, Any]:
+            if not isinstance(value, dict):
+                return {}
+            for key in list(value):
+                if key in runtime or key.startswith("sys."):
+                    del value[key]
+            return value
+
+        clean(definition)
+        clean(definition.get("globals"))
+        components = definition.get("components")
+        if isinstance(components, dict):
+            for component in components.values():
+                record = clean(component)
+                clean(record.get("params"))
+                clean(clean(record.get("obj")).get("params"))
+        nodes = clean(definition.get("graph")).get("nodes")
+        if isinstance(nodes, list):
+            for node in nodes:
+                data = clean(clean(node).get("data"))
+                clean(data.get("form"))
+        return definition
+
+    @classmethod
+    def dataset_scope(cls, kb_id: str) -> ColumnElement[bool]:
+        owner = select(Knowledgebase.tenant_id).where(Knowledgebase.id == kb_id).scalar_subquery()
+        return (cls.model.kb_id == kb_id) & (cls.model.tenant_id == owner)
 
     @classmethod
     def get_file_logs_fields(cls):
@@ -135,20 +188,16 @@ class PipelineOperationLogService(CommonService):
         process_begin_at = document.process_begin_at
         process_duration = document.process_duration
 
+        kb_info = KnowledgebaseService.get_by_id(db, document.kb_id)
+        if not kb_info:
+            raise RuntimeError(f"Cannot find dataset {document.kb_id} for referred_document {referred_document_id}")
+        tenant_id = kb_info.tenant_id
         if pipeline_id:
             user_pipeline = UserCanvasService.get_by_id(db, pipeline_id)
             if not user_pipeline:
                 raise RuntimeError(f"Pipeline {pipeline_id} not found")
-            tenant_id = user_pipeline.user_id
             title = user_pipeline.title
             avatar = user_pipeline.avatar
-        else:
-            kb_info = KnowledgebaseService.get_by_id(db, document.kb_id)
-            if not kb_info:
-                raise RuntimeError(f"Cannot find dataset {document.kb_id} for referred_document {referred_document_id}")
-
-            tenant_id = kb_info.tenant_id
-
         if task_type not in VALID_PIPELINE_TASK_TYPES:
             raise ValueError(f"Invalid task type: {task_type}")
 
@@ -200,7 +249,7 @@ class PipelineOperationLogService(CommonService):
             "progress_msg": progress_msg,
             "process_begin_at": process_begin_at,
             "process_duration": process_duration,
-            "dsl": json.loads(dsl),
+            "dsl": cls.definition(dsl),
             "task_type": task_type,
             "operation_status": operation_status,
             "avatar": avatar,
@@ -217,15 +266,15 @@ class PipelineOperationLogService(CommonService):
             obj = cls.save(db, **log)
 
             limit = int(os.getenv("PIPELINE_OPERATION_LOG_LIMIT", 1000))
-            total = db.query(func.count(cls.model.id)).filter(cls.model.kb_id == document.kb_id).scalar()
+            total = db.query(func.count(cls.model.id)).filter(cls.dataset_scope(document.kb_id)).scalar()
 
             if total > limit:
                 # Get IDs to keep
-                keep_ids_query = db.query(cls.model.id).filter(cls.model.kb_id == document.kb_id).order_by(sa_desc(cls.model.create_time)).limit(limit)
+                keep_ids_query = db.query(cls.model.id).filter(cls.dataset_scope(document.kb_id)).order_by(sa_desc(cls.model.create_time)).limit(limit)
                 keep_ids = [row.id for row in keep_ids_query.all()]
 
                 # Delete old logs
-                deleted = db.query(cls.model).filter(cls.model.kb_id == document.kb_id, cls.model.id.notin_(keep_ids)).delete(synchronize_session=False)
+                deleted = db.query(cls.model).filter(cls.dataset_scope(document.kb_id), cls.model.id.notin_(keep_ids)).delete(synchronize_session=False)
                 logging.info(f"[PipelineOperationLogService] Cleaned {deleted} old logs, kept latest {limit} for {document.kb_id}")
 
             db.commit()
@@ -256,7 +305,21 @@ class PipelineOperationLogService(CommonService):
         )
 
     @classmethod
-    def get_file_logs_by_kb_id(cls, db: Session, kb_id, page_number, items_per_page, orderby, is_desc, keywords, operation_status, types, suffix, create_date_from=None, create_date_to=None):
+    def get_file_logs_by_kb_id(
+        cls,
+        db: Session,
+        kb_id: str,
+        page_number: int,
+        items_per_page: int,
+        orderby: str,
+        is_desc: bool,
+        keywords: str,
+        operation_status: list[str],
+        types: list[str],
+        suffix: list[str],
+        create_date_from: str | None = None,
+        create_date_to: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
         fields = cls.get_file_logs_fields()
 
         # Build query
@@ -264,9 +327,9 @@ class PipelineOperationLogService(CommonService):
 
         # Apply filters
         if keywords:
-            query = query.filter(cls.model.kb_id == kb_id, func.lower(cls.model.document_name).contains(keywords.lower()))
+            query = query.filter(cls.dataset_scope(kb_id), func.lower(cls.model.document_name).contains(keywords.lower()))
         else:
-            query = query.filter(cls.model.kb_id == kb_id)
+            query = query.filter(cls.dataset_scope(kb_id))
 
         query = query.filter(cls.model.document_id != GRAPH_RAPTOR_FAKE_DOC_ID)
 
@@ -285,7 +348,7 @@ class PipelineOperationLogService(CommonService):
         count = query.count()
 
         # Apply ordering
-        order_column = getattr(cls.model, orderby)
+        order_column = {field.key: field for field in fields}[orderby]
         if is_desc:
             query = query.order_by(sa_desc(order_column))
         else:
@@ -297,22 +360,25 @@ class PipelineOperationLogService(CommonService):
             query = query.offset(offset).limit(items_per_page)
 
         # Execute and return results
-        results = query.all()
-        return [dict(zip([c.name for c in cls.model.__table__.columns], row)) for row in results], count
+        return [{**row._mapping, "dsl": cls.definition(row.dsl)} for row in query.all()], count
 
     @classmethod
-    def get_documents_info(cls, db: Session, id):
-        fields = [Document.id, Document.name, Document.progress, Document.kb_id]
-        query = db.query(*fields).select_from(cls.model).join(Document, cls.model.document_id == Document.id).filter(cls.model.id == id)
-        results = query.all()
-        return [dict(zip(["id", "name", "progress", "kb_id"], row)) for row in results]
-
-    @classmethod
-    def get_dataset_logs_by_kb_id(cls, db: Session, kb_id, page_number, items_per_page, orderby, is_desc, operation_status, create_date_from=None, create_date_to=None):
+    def get_dataset_logs_by_kb_id(
+        cls,
+        db: Session,
+        kb_id: str,
+        page_number: int,
+        items_per_page: int,
+        orderby: str,
+        is_desc: bool,
+        operation_status: list[str],
+        create_date_from: str | None = None,
+        create_date_to: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
         fields = cls.get_dataset_logs_fields()
 
         # Build query
-        query = db.query(*fields).filter(cls.model.kb_id == kb_id, cls.model.document_id == GRAPH_RAPTOR_FAKE_DOC_ID)
+        query = db.query(*fields).filter(cls.dataset_scope(kb_id), cls.model.document_id == GRAPH_RAPTOR_FAKE_DOC_ID)
 
         # Apply filters
         if operation_status:
@@ -326,7 +392,7 @@ class PipelineOperationLogService(CommonService):
         count = query.count()
 
         # Apply ordering
-        order_column = getattr(cls.model, orderby)
+        order_column = {field.key: field for field in fields}[orderby]
         if is_desc:
             query = query.order_by(sa_desc(order_column))
         else:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.services import dataset_api_service
 from api.db.db_models import Knowledgebase
@@ -170,11 +171,11 @@ async def test_get_ingestion_summary_reports_counts_and_status(async_db, monkeyp
     assert result["status"] == {"unstart_count": 0, "running_count": 0, "cancel_count": 0, "done_count": 4, "fail_count": 0}
 
 
-async def test_get_ingestion_log_scopes_lookup_to_the_dataset(async_db, monkeypatch):
+async def test_get_ingestion_log_scopes_lookup_to_the_dataset(async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(KnowledgebaseService, "accessible_async", AsyncMock(return_value=True))
     executed = AsyncMock(return_value=types.SimpleNamespace(mappings=lambda: types.SimpleNamespace(first=lambda: {"id": "log1"})))
     monkeypatch.setattr(async_db, "execute", executed)
-    assert await dataset_api_service.get_ingestion_log(async_db, "tenant-unit", "kb1", "log1") == (True, {"id": "log1"})
+    assert await dataset_api_service.get_ingestion_log(async_db, "tenant-unit", "kb1", "log1") == (True, {"id": "log1", "dsl": {}})
     params = executed.call_args.args[0].compile().params
     assert "kb1" in params.values() and "log1" in params.values()
 

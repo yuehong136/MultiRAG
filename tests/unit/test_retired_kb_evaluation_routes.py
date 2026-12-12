@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
 from common.constants import RetCode
 
@@ -74,6 +75,7 @@ def test_file_logs_keep_the_web_contract(client: TestClient, monkeypatch: pytest
         requested_kbs.append(kb_id)
         return logs, 1
 
+    monkeypatch.setattr(KnowledgebaseService, "accessible", lambda db, kb_id, user_id: kb_id == "kb1")
     monkeypatch.setattr(PipelineOperationLogService, "get_file_logs_by_kb_id", classmethod(get_logs))
     response = client.post("/v1/kb/list_pipeline_logs?kb_id=kb1&page=1&page_size=10", json={"operation_status": []})
     assert response.status_code == 200

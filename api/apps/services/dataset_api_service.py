@@ -821,7 +821,7 @@ async def list_ingestion_logs(
     model = PipelineOperationLogService.model
     fields = PipelineOperationLogService.get_file_logs_fields() if log_type == "file" else PipelineOperationLogService.get_dataset_logs_fields()
     document_scope = model.document_id != GRAPH_RAPTOR_FAKE_DOC_ID if log_type == "file" else model.document_id == GRAPH_RAPTOR_FAKE_DOC_ID
-    stmt = select(*fields).where(model.kb_id == dataset_id, document_scope)
+    stmt = select(*fields).where(PipelineOperationLogService.dataset_scope(dataset_id), document_scope)
     if keywords:
         stmt = stmt.where(func.lower(model.document_name).contains(keywords.lower(), autoescape=True))
     if log_type == "file":
@@ -844,6 +844,9 @@ async def list_ingestion_logs(
     if page and page_size:
         stmt = stmt.offset((page - 1) * page_size).limit(page_size)
     logs = [dict(row) for row in (await db.execute(stmt)).mappings()]
+    if log_type == "file":
+        for row in logs:
+            row["dsl"] = PipelineOperationLogService.definition(row.get("dsl"))
     return True, {"total": total, "logs": logs}
 
 
@@ -856,13 +859,12 @@ async def get_ingestion_log(db: AsyncSession, tenant_id: str, dataset_id: str, l
 
     model = PipelineOperationLogService.model
     # Reuse the existing file-log projection, not an unrestricted ORM dump.
-    # Executed pipeline DSL is persisted through Graph.__str__ redaction.
-    stmt = select(*PipelineOperationLogService.get_file_logs_fields()).where(model.id == log_id, model.kb_id == dataset_id)
+    stmt = select(*PipelineOperationLogService.get_file_logs_fields()).where(model.id == log_id, PipelineOperationLogService.dataset_scope(dataset_id))
     log = (await db.execute(stmt)).mappings().first()
     if not log:
         return False, "Log not found"
 
-    return True, dict(log)
+    return True, {**log, "dsl": PipelineOperationLogService.definition(log.get("dsl"))}
 
 
 # ==================== 标签 ====================

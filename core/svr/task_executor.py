@@ -1266,14 +1266,18 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     if doc_id == CANVAS_DEBUG_DOC_ID:
         return
 
+    # Record the static canvas, never the component objects mutated by run().
+    # Old queued reruns still consume the original snapshot before projection.
+    definition = PipelineOperationLogService.definition(dsl)
+    log_dsl = json.dumps({**definition, "path": pipeline.path, "task_id": task_id}, ensure_ascii=False)
     if not chunks:
-        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, str(pipeline)))
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
     chunks, embedding_token_consumption = _normalize_pipeline_output_chunks(chunks)
 
     if not chunks:
-        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, str(pipeline)))
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
     keys = [k for o in chunks for k in list(o.keys())]
@@ -1313,7 +1317,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
             raise
         except Exception as e:
             set_progress(db, task_id, prog=-1, msg=f"[ERROR]: {e}")
-            await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, str(pipeline)))
+            await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
             return
 
     metadata = {}
@@ -1371,7 +1375,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     chunks[0]["ingest_tokens_int"] = embedding_token_consumption
     e = await insert_chunks(db, task_id, task["tenant_id"], task["kb_id"], chunks, partial(set_progress, db, task_id, 0, MAXIMUM_TASK_PAGE_NUMBER), collection_name, schema)
     if not e:
-        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, str(pipeline)))
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
     time_cost = timer() - start_ts
@@ -1379,7 +1383,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     await finish_status_write(asyncio.to_thread(increment_task_document, db.get_bind(), task_id, doc_id, task_dataset_id, embedding_token_consumption, len(chunks), task_time_cost))
     set_progress(db, task_id, prog=1.0, msg=f"Indexing done ({time_cost:.2f}s). Task done ({task_time_cost:.2f}s)")
     logging.info(f"[Done], chunks({len(chunks)}), token({embedding_token_consumption}), elapsed:{task_time_cost:.2f}")
-    await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, str(pipeline)))
+    await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
 
 
 async def _raptor_history(doc_id: str, tenant_id: str, kb_id: str) -> list[dict[str, Any]]:

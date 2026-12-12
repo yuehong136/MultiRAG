@@ -617,9 +617,7 @@ def has_canceled(task_id: str) -> bool:
     return False
 
 
-def queue_dataflow(
-    db: Session, tenant_id: str, flow_id: str, task_id: str, doc_id: str = CANVAS_DEBUG_DOC_ID, file: list[dict] | None = None, priority: int = 0, rerun: bool = False
-) -> tuple[bool, str]:
+def queue_dataflow(db: Session, tenant_id: str, flow_id: str, task_id: str, doc_id: str = CANVAS_DEBUG_DOC_ID, file: list[dict] | None = None, priority: int = 0) -> tuple[bool, str]:
     """
     Returns a tuple (success: bool, error_message: str).
     """
@@ -629,7 +627,7 @@ def queue_dataflow(
         "doc_id": doc_id,
         "from_page": 0,
         "to_page": MAXIMUM_TASK_PAGE_NUMBER,
-        "task_type": "dataflow" if not rerun else "dataflow_rerun",
+        "task_type": "dataflow",
         "priority": priority,
         "begin_at": datetime.now(),
     }
