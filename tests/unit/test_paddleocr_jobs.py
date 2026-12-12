@@ -179,3 +179,39 @@ def test_saved_cloud_default_submits_to_official_origin(monkeypatch: pytest.Monk
     assert calls == [
         ("https://paddleocr.aistudio-app.com/api/v2/ocr/jobs", {"Authorization": "Bearer saved-key", "Client-Platform": "ragflow"}, False),
     ]
+
+
+@pytest.mark.parametrize("algorithm", ["PP-OCRv6", "PaddleOCR-VL"])
+def test_mixed_job_pages_use_layout_then_ocr_without_losing_positions(algorithm: AlgorithmType) -> None:
+    rows = [
+        {"ocrResults": [{"prunedResult": {"rec_texts": ["  甲 ", " ", "\t乙\n"], "rec_boxes": [[40, 80, 10, 20], [2] * 4, [5, 9, 17, 21]]}}, {"prunedResult": {"rec_texts": []}}]},
+        {
+            "layoutParsingResults": [
+                {"prunedResult": {"parsing_res_list": [{"block_content": " Layout ", "block_label": "title"}]}},
+                {"prunedResult": {"parsing_res_list": [{"block_content": " <img src='blank'/> "}]}},
+            ],
+            "ocrResults": [{"prunedResult": {"rec_texts": ["duplicate"]}}, {"prunedResult": {"rec_texts": [" OCR "], "rec_boxes": [None]}}],
+        },
+        {"layoutParsingResults": [{"prunedResult": {"parsing_res_list": []}}]},
+        {"layoutParsingResults": [], "ocrResults": [{"prunedResult": {"rec_texts": [" next ", " ", " last "], "rec_boxes": [[2, 4, 6, 8]]}}]},
+    ]
+    parser = PaddleOCRParser(algorithm=algorithm)
+    result = parser._merge_job_results("\n\n".join(json.dumps({"result": row}) for row in rows), algorithm)
+    assert parser._transfer_to_sections(result, algorithm, "pipeline") == [
+        ("甲", "text", "@@1\t5.0\t20.0\t10.0\t40.0##"),
+        ("乙", "text", "@@1\t2.0\t8.0\t4.0\t10.0##"),
+        ("Layout", "title", "@@3\t0.0\t0.0\t0.0\t0.0##"),
+        ("OCR", "text", "@@4\t0.0\t0.0\t0.0\t0.0##"),
+        ("next", "text", "@@6\t1.0\t3.0\t2.0\t4.0##"),
+        ("last", "text", "@@6\t0.0\t0.0\t0.0\t0.0##"),
+    ]
+
+
+def test_image_uses_usable_layout_or_same_page_ocr_for_sync_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    parser = PaddleOCRParser(api_url="http://ocr.local/service", algorithm="PP-OCRv6")
+    result = {
+        "layoutParsingResults": [{"prunedResult": {"parsing_res_list": [{"block_content": "Layout"}]}}, {"prunedResult": {"parsing_res_list": []}}],
+        "ocrResults": [{"prunedResult": {"rec_texts": ["duplicate"]}}, {"prunedResult": {"rec_texts": [" A ", " ", " B "]}}],
+    }
+    monkeypatch.setattr(paddle_module.requests, "post", lambda *_args, **_kwargs: _response({"errorCode": 0, "result": result}))
+    assert parser.parse_image("scan.png", b"fixture") == "Layout\nA\nB"
