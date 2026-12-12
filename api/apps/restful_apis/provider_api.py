@@ -30,6 +30,7 @@ from api.db.model_contract import (
 from api.db.provider_catalog import provider_order, provider_urls, public_factories
 from api.db.services import model_provider_service as service
 from api.db.services.provider_model_resolution import model_records
+from api.model_catalog import router as catalog_router
 from api.utils.api_utils import Principal, async_current_user
 
 
@@ -59,6 +60,7 @@ class ModelRoute(APIRoute):
 
 
 router = APIRouter(route_class=ModelRoute)
+router.include_router(catalog_router, dependencies=[Depends(async_current_user)])
 
 
 def result(data: Any = None) -> dict[str, Any]:
@@ -161,12 +163,10 @@ async def delete_provider(provider_name: str, db: AsyncSession = Depends(get_asy
 @router.get("/providers/{provider_name}/models")
 async def catalog_models(provider_name: str, request: Request, _user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
-        if provider_name not in {factory["name"] for factory in public_factories()}:
-            raise LookupError("Provider not found")
         regions = request.query_params.getlist("region")
         if len(regions) > 1:
             raise failure(422, "Duplicate region parameter")
-        return page([model.model_dump() for model in service.catalog(provider_name, regions[0] if regions else "")], request)
+        return page([model.model_dump() for model in service.public_catalog(provider_name, regions[0] if regions else "")], request)
     except ValueError:
         raise failure(422, "Invalid provider region") from None
     except LookupError:

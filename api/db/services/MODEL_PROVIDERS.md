@@ -68,6 +68,25 @@ execution configurations before deleting any model. Unrelated free text and
 other tenants' legacy names do not count as references. An empty provider can be
 deleted. A conflict leaves the whole request unchanged.
 
+## Read-only model catalog
+
+Authenticated clients can browse model specifications in Settings → Model
+providers → Model catalog. Both `/api/v1` and the separately authenticated
+`/api/v1/admin` prefix expose these GET routes without a request body.
+
+- `/all-models` returns public declarations from `configs/all_models.json` as
+  `data` with a top-level `total`. Omit pagination for all entries. A positive
+  `page_size` enables zero-based `page`, independent of one-based inventories.
+- `/all-models/{selector}` resolves a case-insensitive name or alias. Encode
+  the UTF-8 bytes with standard padded Base64 and URL-escape the path segment.
+- `/providers/{provider}/models/{name}` reads a public provider preset by
+  exact name, URL-escaped directly, with the same optional `region` as the
+  provider list. A provider that relies on discovery may have no presets.
+
+The catalog grants no inference capability. Use the owner's `/models`
+inventory and persisted model IDs for that. Invalid selectors return 400,
+missing entries 404, and an unreadable or ambiguous global catalog 503.
+
 ## Existing installations
 
 Alembic revision `f7a9c2e4b6d8` performs an atomic PostgreSQL cutover. It
