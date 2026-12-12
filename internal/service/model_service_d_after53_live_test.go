@@ -235,7 +235,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 		return result
 	}
 	dAfter53Record(t, map[string]any{"action": "intent", "kind": "sql-provider", "database": cfg.Database, "provider": "GPUStack", "tenant": "after53-d-owner-tenant"})
-	success("PUT", "/api/v1/providers/", map[string]any{"provider_name": "GPUStack"})
+	success("PUT", "/api/v1/providers", map[string]any{"provider_name": "GPUStack"})
 	var calls atomic.Int32
 	for _, instance := range []string{"one", "two"} {
 		key := "controlled-" + instance

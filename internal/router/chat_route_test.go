@@ -22,7 +22,7 @@ func TestModelChatRouteRequiresAuthentication(t *testing.T) {
 		}
 		if route.Method == http.MethodPost && route.Path == "/api/v1/providers/:provider_name/instances/:instance_name/models" {
 			foundDeclaration = true
-			if !strings.HasSuffix(route.Handler, ".AddCustomModel-fm") {
+			if !strings.HasSuffix(route.Handler, ".AddModel-fm") {
 				t.Fatalf("model declaration route bound to %s", route.Handler)
 			}
 		}

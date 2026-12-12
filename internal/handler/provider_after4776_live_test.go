@@ -218,7 +218,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range providers {
-		success("PUT", "/api/v1/providers/", map[string]any{"provider_name": p.name})
+		success("PUT", "/api/v1/providers", map[string]any{"provider_name": p.name})
 		definition := dao.GetModelProviderManager().FindProvider(p.name)
 		if definition == nil {
 			t.Fatal("catalog missing", p.name)

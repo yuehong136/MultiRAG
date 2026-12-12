@@ -271,7 +271,7 @@ func TestAfter2836ModelsHTTPCLIAndSQL(t *testing.T) {
 		if definition == nil {
 			t.Fatal("catalog missing", p.name)
 		}
-		success(http.MethodPut, "/api/v1/providers/", map[string]any{"provider_name": p.name})
+		success(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": p.name})
 		if p.name != "mineru_local" && p.name != "Xinference" {
 			previous := snapshot()
 			n := calls.Load()

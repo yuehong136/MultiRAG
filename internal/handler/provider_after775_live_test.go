@@ -241,7 +241,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 		{name: "OpenRouter", chat: "google/gemma-4-31b-it", asr: "openai/whisper-large-v3", tts: "openai/gpt-audio-mini"},
 	}
 	for _, p := range providers {
-		success(http.MethodPut, "/api/v1/providers/", map[string]any{"provider_name": p.name})
+		success(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": p.name})
 		definition := dao.GetModelProviderManager().FindProvider(p.name)
 		if definition == nil {
 			t.Fatal("catalog missing", p.name)

@@ -278,7 +278,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	for _, p := range providers {
 		before = ""
 		record(map[string]any{"action": "intent", "run_id": os.Getenv("MULTIRAG_AFTER0FB_D_RUN") + "/provider/" + p.name, "kind": "sql-provider", "tenant": "after0fb-d-owner-tenant", "provider": p.name})
-		success(http.MethodPut, "/api/v1/providers/", map[string]any{"provider_name": p.name})
+		success(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": p.name})
 		definition := dao.GetModelProviderManager().FindProvider(p.name)
 		if definition == nil {
 			t.Fatal("catalog missing", p.name)

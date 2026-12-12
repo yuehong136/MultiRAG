@@ -449,7 +449,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	cliHTTP.Host, cliHTTP.Port, cliHTTP.LoginToken = parsedHost, port, tokens[owner]
 	consumer := &cli.MultiRAGClient{HTTPClient: cliHTTP, ServerType: "user"}
 	defaultInstance := "url-default-" + suffix
-	createCommand, err := cli.NewParser("CREATE PROVIDER 'vllm' INSTANCE '" + defaultInstance + "' KEY '' URL 'http://127.0.0.1:9/v1';").Parse(false)
+	createCommand, err := cli.NewParser("ADD PROVIDER 'vllm' INSTANCE '" + defaultInstance + "' KEY '' URL 'http://127.0.0.1:9/v1';").Parse(false)
 	if err != nil {
 		t.Fatal("CLI URL-only instance parse failed")
 	}

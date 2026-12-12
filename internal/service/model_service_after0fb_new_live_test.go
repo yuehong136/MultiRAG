@@ -273,7 +273,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("catalog", p.name)
 		}
 		record(map[string]any{"action": "intent", "kind": "sql-provider", "provider_name": p.name, "tenant_id": "after0fb-b-owner-tenant"})
-		success(http.MethodPut, "/api/v1/providers/", map[string]any{"provider_name": p.name})
+		success(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": p.name})
 		if p.name != "ModelScope" {
 			previous, n := snapshot(), calls.Load()
 			_, result, _ := request(http.MethodPost, "/api/v1/providers/"+url.PathEscape(p.name)+"/instances", "after0fb-b-owner", map[string]any{"instance_name": "missing-key", "base_url": "http://127.0.0.1:1", "api_key": ""})

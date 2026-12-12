@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -223,7 +224,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	userRouter.SetModelHandler(modelHandler)
 	userEngine := gin.New()
 	userRouter.Setup(userEngine)
-	adminRouter := admin.NewRouter(admin.NewHandler(admin.NewService()))
+	adminRouter := admin.NewRouter(admin.NewHandlerWithCatalog(admin.NewService(), manager))
 	adminEngine := gin.New()
 	adminRouter.Setup(adminEngine)
 	start := func(address string, h http.Handler) *httptest.Server {
@@ -267,17 +268,8 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			} else if (identity == "administrator") != surface.admin {
 				want = http.StatusForbidden
 			}
-			for _, path := range []string{"/all-models", "/all-models/detail?model_name=" + url.QueryEscape("组织/a+b?")} {
-				var requestBody io.Reader
-				if surface.admin {
-					if strings.Contains(path, "/detail") {
-						requestBody = strings.NewReader(`{"model_name":"组织/a+b?"}`)
-					} else {
-						requestBody = strings.NewReader("{}")
-					}
-					path = "/all-models"
-				}
-				req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+path, requestBody)
+			for _, path := range []string{"/all-models", "/all-models/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte("组织/a+b?")))} {
+				req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+path, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -336,12 +328,6 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 				t.Fatal("actual CLI parse")
 			}
 			result, err := execute(command)
-			if surface.mode == "admin" {
-				if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
-					t.Fatalf("expected edition response, got %v", err)
-				}
-				continue
-			}
 			if err != nil {
 				t.Fatal("actual CLI HTTP dispatch")
 			}
