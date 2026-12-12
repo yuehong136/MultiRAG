@@ -5,6 +5,8 @@ tenant_id 由鉴权 user_loader 绑定（api/apps/__init__.py::load_user），
 两者经 common/log_ctx 的 contextvar 注入每条日志。
 """
 
+import logging
+import time
 import uuid
 
 from starlette.datastructures import MutableHeaders
@@ -44,3 +46,44 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send_with_request_id)
         finally:
             clear_log_context()
+
+
+class AccessLogMiddleware:
+    """按响应状态记录一次访问，不缓冲流，不记录查询内容、路径参数或请求头。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = time.monotonic()
+        status = 500
+        size = 0
+
+        async def track_response(message: Message) -> None:
+            nonlocal status, size
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body":
+                size += len(message.get("body", b""))
+            await send(message)
+
+        try:
+            await self.app(scope, receive, track_response)
+        finally:
+            level = logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+            query_len = len(scope.get("query_string", b""))
+            logging.getLogger("multirag.access").log(
+                level,
+                "HTTP request status=%d method=%s path=%s latency=%.6f size=%d has_query=%s query_len=%d",
+                status,
+                scope["method"],
+                getattr(scope.get("route"), "path", "<unmatched>"),
+                time.monotonic() - started,
+                size,
+                bool(query_len),
+                query_len,
+            )
