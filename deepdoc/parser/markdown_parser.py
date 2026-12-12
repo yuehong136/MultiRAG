@@ -17,8 +17,6 @@
 import re
 from typing import Any
 
-from markdown import markdown
-
 
 def _get_fence_marker(line: str) -> tuple[str, int] | None:
     match = re.match(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})(?:.*)$", line)
@@ -55,118 +53,27 @@ class RAGFlowMarkdownParser:
     def __init__(self, chunk_token_num=128):
         self.chunk_token_num = int(chunk_token_num)
 
-    def extract_tables_and_remainder(self, markdown_text: str, separate_tables: bool = True) -> tuple[str, list[str]]:
-        # Run the existing table grammar only outside fences. In particular,
-        # neither HTML attribute normalization nor table removal may touch code.
+    def extract_tables_and_remainder(self, markdown_text: str, separate_tables: bool = True, *, table_offsets: list[int] | None = None) -> tuple[str, list[str]]:
+        """Collect source occurrences in order. Offsets point into the table-free remainder."""
+        tables = []
         pieces = []
-        tables = []
-        last_end = 0
-        for start, end in _fenced_code_ranges(markdown_text):
-            remainder, extracted = self._extract_unfenced_tables_and_remainder(markdown_text[last_end:start], separate_tables)
-            pieces.extend((remainder, markdown_text[start:end]))
-            tables.extend(extracted)
-            last_end = end
-        remainder, extracted = self._extract_unfenced_tables_and_remainder(markdown_text[last_end:], separate_tables)
-        pieces.append(remainder)
-        tables.extend(extracted)
+        last_end = removed = 0
+        # Use the same table boundaries as custom delimiters. Separate passes by
+        # syntax can reorder mixed tables and parse a rendered table a second time.
+        extractor = MarkdownElementExtractor(markdown_text)
+        for start, end in extractor._protected_ranges(markdown_text, include_fences=False):
+            table = markdown_text[start:end]
+            if separate_tables:
+                pieces.append(markdown_text[last_end:start])
+                if table_offsets is not None:
+                    table_offsets.append(start - removed)
+                removed += end - start
+                last_end = end
+                # Normalize only the extracted HTML, never examples or surrounding prose.
+                table = re.sub(r"<(table|td|tr|th|tbody|thead|div)\b[^>]*>", r"<\1>", table, flags=re.IGNORECASE)
+            tables.append(table)
+        pieces.append(markdown_text[last_end:])
         return "".join(pieces), tables
-
-    def _extract_unfenced_tables_and_remainder(self, markdown_text: str, separate_tables: bool) -> tuple[str, list[str]]:
-        tables = []
-        working_text = markdown_text
-
-        def replace_tables_with_rendered_html(pattern: re.Pattern[str], table_list: list[str], render: bool = True) -> str:
-            new_text = ""
-            last_end = 0
-            for match in pattern.finditer(working_text):
-                raw_table = match.group()
-                table_list.append(raw_table)
-                if separate_tables:
-                    # Skip this match (i.e., remove it)
-                    new_text += working_text[last_end : match.start()] + "\n\n"
-                else:
-                    # Replace with rendered HTML
-                    html_table = markdown(raw_table, extensions=["markdown.extensions.tables"]) if render else raw_table
-                    new_text += working_text[last_end : match.start()] + html_table + "\n\n"
-                last_end = match.end()
-            new_text += working_text[last_end:]
-            return new_text
-
-        if "|" in markdown_text:  # for optimize performance
-            # Standard Markdown table
-            border_table_pattern = re.compile(
-                r"""
-                (?:\n|^)
-                (?:\|.*?\|.*?\|.*?\n)
-                (?:\|(?:\s*[:-]+[-| :]*\s*)\|.*?\n)
-                (?:\|.*?\|.*?\|.*?\n)+
-            """,
-                re.VERBOSE,
-            )
-            working_text = replace_tables_with_rendered_html(border_table_pattern, tables, render=separate_tables)
-
-            # Borderless Markdown table
-            no_border_table_pattern = re.compile(
-                r"""
-                (?:\n|^)
-                (?:\S.*?\|.*?\n)
-                (?:(?:\s*[:-]+[-| :]*\s*).*?\n)
-                (?:\S.*?\|.*?\n)+
-                """,
-                re.VERBOSE,
-            )
-            working_text = replace_tables_with_rendered_html(no_border_table_pattern, tables, render=separate_tables)
-
-        # Replace any TAGS e.g. <table ...> to <table>
-        TAGS = ["table", "td", "tr", "th", "tbody", "thead", "div"]
-        table_with_attributes_pattern = re.compile(rf"<(?:{'|'.join(TAGS)})[^>]*>", re.IGNORECASE)
-
-        def replace_tag(m: re.Match[str]) -> str:
-            tag_name = re.match(r"<(\w+)", m.group()).group(1)
-            return f"<{tag_name}>"
-
-        working_text = re.sub(table_with_attributes_pattern, replace_tag, working_text)
-
-        if "<table>" in working_text.lower():  # for optimize performance
-            # HTML table extraction - handle possible html/body wrapper tags
-            html_table_pattern = re.compile(
-                r"""
-            (?:\n|^)
-            \s*
-            (?:
-                # case1: <html><body><table>...</table></body></html>
-                (?:<html[^>]*>\s*<body[^>]*>\s*<table[^>]*>.*?</table>\s*</body>\s*</html>)
-                |
-                # case2: <body><table>...</table></body>
-                (?:<body[^>]*>\s*<table[^>]*>.*?</table>\s*</body>)
-                |
-                # case3: only<table>...</table>
-                (?:<table[^>]*>.*?</table>)
-            )
-            \s*
-            (?=\n|$)
-            """,
-                re.VERBOSE | re.DOTALL | re.IGNORECASE,
-            )
-
-            def replace_html_tables() -> None:
-                nonlocal working_text
-                new_text = ""
-                last_end = 0
-                for match in html_table_pattern.finditer(working_text):
-                    raw_table = match.group()
-                    tables.append(raw_table)
-                    if separate_tables:
-                        new_text += working_text[last_end : match.start()] + "\n\n"
-                    else:
-                        new_text += working_text[last_end : match.start()] + raw_table + "\n\n"
-                    last_end = match.end()
-                new_text += working_text[last_end:]
-                working_text = new_text
-
-            replace_html_tables()
-
-        return working_text, tables
 
 
 class MarkdownElementExtractor:
@@ -179,7 +86,8 @@ class MarkdownElementExtractor:
         toks = sorted(set(toks), key=lambda x: -len(x))
         return "|".join(re.escape(t) for t in toks if t)
 
-    def _table_cells(self, line: str) -> list[str]:
+    @staticmethod
+    def _table_cells(line: str) -> list[str]:
         stripped = line.strip()
         if "|" not in stripped:
             return []
@@ -187,15 +95,15 @@ class MarkdownElementExtractor:
             stripped = stripped[1:]
         if stripped.endswith("|"):
             stripped = stripped[:-1]
-        return [cell.strip() for cell in stripped.split("|")]
+        return [cell.strip() for cell in re.split(r"(?<!\\)\|", stripped)]
 
     def _is_table_row(self, line: str) -> bool:
         cells = self._table_cells(line)
-        return len(cells) >= 2
+        return len(cells) >= 2 or (len(cells) == 1 and line.strip().startswith("|") and line.strip().endswith("|"))
 
     def _is_table_separator_row(self, line: str) -> bool:
         cells = self._table_cells(line)
-        return len(cells) >= 2 and all(re.fullmatch(r":?-+:?", cell.replace(" ", "")) for cell in cells)
+        return self._is_table_row(line) and all(re.fullmatch(r":?-+:?", cell.replace(" ", "")) for cell in cells)
 
     def _markdown_table_ranges(self, text: str) -> list[tuple[int, int]]:
         lines = text.split("\n")
@@ -214,6 +122,8 @@ class MarkdownElementExtractor:
             end_line = i + 1
             # Empty cells are legal body rows and must not end protection.
             while end_line + 1 < len(lines) and self._is_table_row(lines[end_line + 1]):
+                if end_line + 2 < len(lines) and self._is_table_separator_row(lines[end_line + 2]):
+                    break
                 end_line += 1
             ranges.append((offsets[i], offsets[end_line] + len(lines[end_line])))
             i = end_line + 1
@@ -228,9 +138,9 @@ class MarkdownElementExtractor:
         )
         return [(match.start(), match.end()) for match in pattern.finditer(text)]
 
-    def _protected_ranges(self, text: str) -> list[tuple[int, int]]:
+    def _protected_ranges(self, text: str, *, include_fences: bool = True) -> list[tuple[int, int]]:
         fences = _fenced_code_ranges(text)
-        ranges = list(fences)
+        ranges = list(fences) if include_fences else []
         last_end = 0
         # Table examples in code must not match table markup outside the fence.
         for start, end in [*fences, (len(text), len(text))]:
@@ -240,7 +150,7 @@ class MarkdownElementExtractor:
 
         merged: list[tuple[int, int]] = []
         for start, end in sorted(ranges):
-            if not merged or start > merged[-1][1]:
+            if not merged or start >= merged[-1][1]:
                 merged.append((start, end))
             else:
                 merged[-1] = (merged[-1][0], max(merged[-1][1], end))
@@ -425,6 +335,12 @@ class MarkdownElementExtractor:
         i = start_pos + 1
         while i < len(self.lines):
             line = self.lines[i]
+            # A short borderless separator ("- | -") is not a list item.
+            if self._is_table_separator_row(line) and self._is_table_row(self.lines[i - 1]):
+                content_lines.append(line)
+                end_pos = i
+                i += 1
+                continue
             # stop if we encounter a block element
             if re.match(r"^#{1,6}\s+.*$", line) or _get_fence_marker(line) or re.match(r"^\s*[-*+]\s+.*$", line) or re.match(r"^\s*\d+\.\s+.*$", line) or line.strip().startswith(">"):
                 break

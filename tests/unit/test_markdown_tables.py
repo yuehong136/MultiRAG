@@ -92,9 +92,10 @@ def test_production_parser_keeps_fenced_examples_and_real_tables(real_table: str
     source = f"Before\n{fence}\n\n{real_table}\n\nAfter"
     sections, tables = naive.Markdown()("guide.md", binary=source.encode(), separate_tables=separate_tables, delimiter="`\n`")
     assert [section[0] for section in sections] == (["Before", fence, "After"] if separate_tables else ["Before", fence, real_table, "After"])
-    assert len(tables) == 1
-    assert "outside" in tables[0][0][1]
-    assert "example" not in tables[0][0][1]
+    assert len(tables) == int(separate_tables)
+    if separate_tables:
+        assert tables[0][0][1].count("<td>outside</td>") == 1
+        assert "example" not in tables[0][0][1]
 
 
 def test_table_images_remain_associated_with_their_sections(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,7 +112,16 @@ def test_table_images_remain_associated_with_their_sections(monkeypatch: pytest.
     assert section_images == [None, images["table.png"], images["after.png"]]
 
 
-def test_naive_chunk_preserves_whole_table_at_zero_chunk_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"chunk_token_num": 0},
+        {"chunk_token_num": 8, "overlapped_percent": 30},
+        {"children_delimiter": "`|`"},
+        {"table_context_size": 32},
+    ],
+)
+def test_naive_chunk_keeps_one_typed_table_in_order(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> None:
     def no_visual_model(*args: Any, **kwargs: Any) -> None:
         raise LookupError("No visual model configured for this unit test")
 
@@ -125,13 +135,23 @@ def test_naive_chunk_preserves_whole_table_at_zero_chunk_limit(monkeypatch: pyte
         lang="English",
         callback=lambda *args, **kwargs: None,
         tenant_id="unit-tenant",
-        parser_config={"chunk_token_num": 0, "delimiter": "`\n`"},
+        parser_config={"delimiter": "`\n`", **config},
     )
-    assert len(chunks) == 4
-    assert chunks[0]["doc_type_kwd"] == "table"
-    assert chunks[0]["content_with_weight"] == ("<table>\n<thead>\n<tr>\n<th>Name</th>\n<th>Value</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td>1</td>\n</tr>\n</tbody>\n</table>")
-    assert [chunk["content_with_weight"] for chunk in chunks[1:]] == ["Before", table, "After"]
+    html = "<table>\n<thead>\n<tr>\n<th>Name</th>\n<th>Value</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td>1</td>\n</tr>\n</tbody>\n</table>"
+    expected = "Before" + html + "After" if config.get("table_context_size") else html
+    assert [chunk["content_with_weight"] for chunk in chunks] == ["Before", expected, "After"]
+    assert [chunk.get("doc_type_kwd", "text") for chunk in chunks] == ["text", "table", "text"]
+    assert [chunk["page_num_int"] for chunk in chunks] == [[1], [2], [3]]
+    assert [chunk["position_int"] for chunk in chunks] == [[(i + 1, i, i, i, i)] for i in range(3)]
     assert all(chunk["content_ltks"] for chunk in chunks)
+
+
+def test_separate_remainder_has_no_table_and_preserves_both_sides() -> None:
+    source = "Before\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n| B | 2 |\n\nAfter"
+    remainder, tables = naive.Markdown().extract_tables_and_remainder(source)
+    assert [line for line in remainder.splitlines() if line] == ["Before", "After"]
+    assert len(tables) == 1 and tables[0].strip() == source.split("\n\n")[1]
+    assert len(MarkdownElementExtractor(remainder).extract_elements()) == 1
 
 
 @pytest.mark.parametrize("heading", ["## One", "# One\n## Two"])
@@ -151,3 +171,27 @@ def test_lone_delimited_headers_keep_body_and_full_line_range(heading: str) -> N
 @pytest.mark.parametrize("block", ["~~~txt\n# Example\n~~~", "First name | Value\n--- | ---", "<table><tr><td>A</td></tr></table>", "- item", "12. item", "> quote", "---"])
 def test_lone_headers_preserve_structural_boundaries(block: str) -> None:
     assert MarkdownElementExtractor("# First\n## Second\n" + block).extract_elements("`\n`") == ["# First", "## Second", block]
+
+
+def test_html_table_image_path_is_complete_and_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested = []
+    image = Image.new("RGB", (2, 2), "red")
+
+    def load_images(self: naive.Markdown, urls: list[str], cache: Any = None) -> tuple[list[Image.Image], Any]:
+        requested.extend(urls)
+        return [image], cache
+
+    monkeypatch.setattr(naive.Markdown, "load_images_from_urls", load_images)
+    source = '<table><tr><td><img src="assets/first.png"></td></tr></table>'
+    sections, tables = naive.Markdown()("table.md", source.encode())
+    assert not sections
+    assert requested == ["assets/first.png"]
+    assert tables[0][0][0] is image
+    assert tables[0][0][1].count("assets/first.png") == 1
+
+
+def test_short_borderless_separator_is_not_a_list_boundary() -> None:
+    source = "Label | Value\n- | -\nA | 1"
+    sections, tables = naive.Markdown()("short.md", source.encode(), separate_tables=False)
+    assert sections == [(source, "")]
+    assert tables == []

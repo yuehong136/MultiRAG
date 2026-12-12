@@ -17,7 +17,7 @@
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from functools import reduce
 from io import BytesIO
 from timeit import default_timer as timer
@@ -40,6 +40,7 @@ from common.float_utils import normalize_overlapped_percent
 from common.text_utils import normalize_arabic_presentation_forms
 from common.token_utils import num_tokens_from_string
 from core.nlp import (
+    _add_context,
     append_context2table_image4pdf,
     attach_media_context,
     concat_img,
@@ -57,6 +58,7 @@ from core.utils.file_utils import extract_embed_file, extract_html, extract_link
 from deepdoc.parser import DocxParser, EpubParser, ExcelParser, HtmlParser, JsonParser, MarkdownElementExtractor, MarkdownParser, PdfParser, TxtParser
 from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.figure_parser import VisionFigureParser, vision_figure_parser_docx_wrapper_naive, vision_figure_parser_pdf_wrapper
+from deepdoc.parser.markdown_parser import _fenced_code_ranges
 from deepdoc.parser.mineru_parser import MinerUParser
 from deepdoc.parser.pdf_parser import PlainParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
@@ -694,9 +696,9 @@ class Markdown(MarkdownParser):
             return {a.get("href") for a in soup.find_all("a") if a.get("href")}
         return []
 
-    def extract_image_urls_with_lines(self, text):
+    def extract_image_urls_with_lines(self, text: str) -> list[dict[str, Any]]:
         md_img_re = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
-        html_img_re = re.compile(r'src=["\\\']([^"\\\'>\\s]+)', re.IGNORECASE)
+        html_img_re = re.compile(r"""<img\b[^>]*?\s+src=["']([^"']+)["']""", re.IGNORECASE)
         urls = []
         seen = set()
         lines = text.splitlines()
@@ -793,40 +795,73 @@ class Markdown(MarkdownParser):
                 images.append(img_obj)
         return images, cache
 
-    def __call__(self, filename, binary=None, separate_tables=True, delimiter=None, return_section_images=False):
-        if binary:
-            encoding = find_codec(binary)
-            txt = binary.decode(encoding, errors="ignore")
+    @staticmethod
+    def ordered_sections(sections: list[tuple[str, str]], tables: list[Any], section_images: list[Image.Image | None]) -> Iterator[tuple[str, str, Image.Image | None]]:
+        """Restore source positions before either consumer builds its typed chunks."""
+        tables_by_position = {positions[0][0]: data for data, positions in tables}
+        text_sections = iter(zip(sections, section_images, strict=True))
+        for index in range(len(sections) + len(tables)):
+            if index in tables_by_position:
+                image, text = tables_by_position[index]
+                yield text, "table", image
+            else:
+                (text, _), image = next(text_sections)
+                yield text, "image" if image is not None else "text", image
+
+    def __call__(self, filename: str, binary: bytes | None = None, separate_tables: bool = True, delimiter: str | None = None, return_section_images: bool = False) -> tuple[list[Any], ...]:
+        """Keep tables inline or emit each once with its place in the section sequence."""
+        if binary is not None:
+            txt = binary.decode(find_codec(binary), errors="ignore") if binary else ""
         else:
             with open(filename) as f:
                 txt = f.read()
 
-        remainder, tables = self.extract_tables_and_remainder(f"{txt}\n", separate_tables=separate_tables)
-        parsing_text = remainder if separate_tables else txt
-        extractor = MarkdownElementExtractor(parsing_text)
-        image_refs = self.extract_image_urls_with_lines(parsing_text)
-        element_sections = extractor.extract_elements(delimiter, include_meta=True)
-
+        table_offsets: list[int] = []
+        remainder, tables = self.extract_tables_and_remainder(txt, separate_tables=separate_tables, table_offsets=table_offsets)
         sections = []
         section_images = []
-        image_cache = {}
-        for element in element_sections:
-            content = element["content"]
-            start_line = element["start_line"]
-            end_line = element["end_line"]
-            urls_in_section = [ref["url"] for ref in image_refs if start_line <= ref["line"] <= end_line]
-            imgs = []
-            if urls_in_section:
-                imgs, image_cache = self.load_images_from_urls(urls_in_section, image_cache)
-            combined_image = None
-            if imgs:
-                combined_image = reduce(concat_img, imgs) if len(imgs) > 1 else imgs[0]
-            sections.append((content, ""))
-            section_images.append(combined_image)
-
         tbls = []
-        for table in tables:
-            tbls.append(((None, markdown(table, extensions=["markdown.extensions.tables"])), ""))
+        image_cache: dict[str, Image.Image | None] = {}
+
+        def section_image(content: str) -> Image.Image | None:
+            nonlocal image_cache
+            if "![" not in content and "<img" not in content.lower():
+                return None
+            # Do not fetch image URLs shown as examples in code.
+            parts = []
+            last_end = 0
+            for start, end in _fenced_code_ranges(content):
+                parts.append(content[last_end:start])
+                last_end = end
+            parts.append(content[last_end:])
+            urls = [ref["url"] for ref in self.extract_image_urls_with_lines("\n".join(parts))]
+            if not urls:
+                return None
+            images, image_cache = self.load_images_from_urls(urls, image_cache)
+            return reduce(concat_img, images) if images else None
+
+        # A paragraph may span both sides of a removed table. Parse each side
+        # independently so it stays available to the downstream context window.
+        last = 0
+        for index, offset in enumerate([*table_offsets, len(remainder)]):
+            fragment = remainder[last:offset].strip("\r\n")
+            for content in MarkdownElementExtractor(fragment).extract_elements(delimiter):
+                content = content.removesuffix("\r")
+                sections.append((content, ""))
+                section_images.append(section_image(content))
+            if index < len(table_offsets):
+                table = tables[index]
+                html = markdown(table, extensions=["markdown.extensions.tables"])
+                if not table.lstrip().startswith("<"):
+                    # Python-Markdown silently discards cells wider than the header.
+                    rows = table.splitlines()
+                    width = len(MarkdownElementExtractor._table_cells(rows[0]))
+                    if any(len(MarkdownElementExtractor._table_cells(row)) > width for row in rows[2:]):
+                        html = table
+                # Use the same zero-based logical position as tokenize_chunks.
+                tbls.append(((section_image(table), html), [(len(sections) + index,) * 5]))
+            last = offset
+
         if return_section_images:
             return sections, tbls, section_images
         return sections, tbls
@@ -879,6 +914,7 @@ def chunk(
         cust_child_deli = "|".join(re.escape(t) for t in cust_child_deli if t)
         child_deli += cust_child_deli
 
+    overlapped_percent = normalize_overlapped_percent(parser_config.get("overlapped_percent", 0))
     is_markdown = False
     table_context_size = max(0, int(parser_config.get("table_context_size", 0) or 0))
     image_context_size = max(0, int(parser_config.get("image_context_size", 0) or 0))
@@ -1036,13 +1072,20 @@ def chunk(
     elif re.search(r"\.(md|markdown|mdx)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         markdown_parser = Markdown(int(parser_config.get("chunk_token_num", 128)))
+        # Keep prose and tables together by default. A standalone table needs
+        # its own type for context, and must not be split or copied into overlap.
+        separate_tables = bool(markdown_parser.chunk_token_num <= 0 or table_context_size or child_deli or overlapped_percent)
         sections, tables, section_images = markdown_parser(
             filename,
             binary,
-            separate_tables=False,
+            separate_tables=separate_tables,
             delimiter=parser_config.get("delimiter", "\n!?;。；！？"),
             return_section_images=True,
         )
+        if tables:
+            ordered = list(markdown_parser.ordered_sections(sections, tables, section_images))
+            sections = [(text, kind) for text, kind, _ in ordered]
+            section_images = [image for _, _, image in ordered]
         sections = _normalize_section_text_for_rtl_presentation_forms(sections)
 
         is_markdown = True
@@ -1083,7 +1126,6 @@ def chunk(
                 soup = markdown_parser.md_to_html(section_text)
                 hyperlink_urls = markdown_parser.get_hyperlink_urls(soup)
                 urls.update(hyperlink_urls)
-        res = tokenize_table(tables, doc, is_english)
         callback(0.8, "Finish parsing.")
 
     elif re.search(r"\.(htm|html)$", filename, re.IGNORECASE):
@@ -1136,10 +1178,10 @@ def chunk(
         raise NotImplementedError("file type not supported yet(pdf, xlsx, doc, docx, txt supported)")
 
     st = timer()
-    overlapped_percent = normalize_overlapped_percent(parser_config.get("overlapped_percent", 0))
     if is_markdown:
         merged_chunks = []
         merged_images = []
+        table_indices = set()
         chunk_limit = max(0, int(parser_config.get("chunk_token_num", 128)))
 
         current_text = ""
@@ -1147,10 +1189,19 @@ def chunk(
         current_image = None
 
         for idx, sec in enumerate(sections):
-            text = sec[0] if isinstance(sec, tuple) else sec
-            sec_tokens = num_tokens_from_string(text)
-            sec_image = section_images[idx] if section_images and idx < len(section_images) else None
+            text, kind = sec
+            sec_image = section_images[idx]
+            if kind == "table":
+                if current_text:
+                    merged_chunks.append(current_text)
+                    merged_images.append(current_image)
+                    current_text, current_tokens, current_image = "", 0, None
+                table_indices.add(len(merged_chunks))
+                merged_chunks.append(text)
+                merged_images.append(sec_image)
+                continue
 
+            sec_tokens = num_tokens_from_string(text)
             # Keep short headings with the next section. Once body
             # text is present, normal limits apply again, even for a long section.
             if current_text and current_tokens + sec_tokens > chunk_limit and not _is_short_header(current_text):
@@ -1181,7 +1232,16 @@ def chunk(
         chunks = merged_chunks
         has_images = merged_images and any(img is not None for img in merged_images)
 
-        if has_images:
+        if table_indices:
+            typed = [
+                {"text": text, "image": image, "ck_type": "table" if i in table_indices else "image" if image is not None else "text", "tk_nums": num_tokens_from_string(text)}
+                for i, (text, image) in enumerate(zip(merged_chunks, merged_images, strict=True))
+            ]
+            if table_context_size:
+                for index in table_indices:
+                    _add_context(typed, index, table_context_size)
+            res.extend(doc_tokenize_chunks_with_images(typed, doc, is_english, child_delimiters_pattern=child_deli))
+        elif has_images:
             res.extend(tokenize_chunks_with_images(chunks, doc, is_english, merged_images, child_delimiters_pattern=child_deli))
         else:
             res.extend(tokenize_chunks(chunks, doc, is_english, pdf_parser, child_delimiters_pattern=child_deli))

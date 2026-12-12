@@ -125,3 +125,13 @@ def test_delimited_long_title_keeps_body_at_extraction_and_chunking(parse_markdo
     title = "# " + "word " * 60
     source = title.rstrip() + "\nBody text"
     assert [chunk["content_with_weight"] for chunk in parse_markdown(source, limit=0, delimiter="`\n`")] == [source]
+
+
+@pytest.mark.parametrize("delimiter", ["\n", "`\n`"])
+def test_markdown_inline_table_stays_in_context_once(parse_markdown: Callable[..., Any], delimiter: str) -> None:
+    table = "| Name | Value |\n| --- | --- |\n| A | 1 |\n| B | 2 |"
+    source = f"Before\n{table}\nAfter"
+    chunks = parse_markdown(source, limit=128, delimiter=delimiter)
+    assert [chunk["content_with_weight"] for chunk in chunks] == [source]
+    assert chunks[0]["page_num_int"] == [1]
+    assert chunks[0]["content_ltks"]
