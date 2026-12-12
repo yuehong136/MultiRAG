@@ -67,16 +67,16 @@ func resolveDifyCredential(ctx context.Context, authorization []string, secret s
 	var user entity.User
 	tokenTenant := ""
 	if strings.Count(raw, ".") == 2 {
-		email, err := utility.UserJWTSubject("Bearer "+raw, secret)
+		userID, err := utility.UserJWTSubject("Bearer "+raw, secret)
 		if err != nil {
 			return nil, "", fmt.Errorf("invalid credential")
 		}
 		var matches []entity.User
-		if err := dao.DB.WithContext(ctx).Where("email = ?", email).Limit(2).Find(&matches).Error; err != nil || len(matches) != 1 {
+		if err := dao.DB.WithContext(ctx).Where("id = ?", userID).Limit(2).Find(&matches).Error; err != nil || len(matches) != 1 {
 			return nil, "", fmt.Errorf("credential user unavailable")
 		}
 		user = matches[0]
-		if user.AccessToken != nil && strings.HasPrefix(*user.AccessToken, "INVALID_") {
+		if user.SignedOut() {
 			return nil, "", fmt.Errorf("credential session invalidated")
 		}
 	} else {
@@ -93,7 +93,7 @@ func resolveDifyCredential(ctx context.Context, authorization []string, secret s
 			return nil, "", fmt.Errorf("credential user unavailable")
 		}
 	}
-	if user.ID == "" || user.Status == nil || *user.Status != "1" || !user.IsActive || !user.IsAuthenticated || user.IsAnonymous {
+	if user.ID == "" || !user.CanSignIn() {
 		return nil, "", fmt.Errorf("credential user inactive")
 	}
 	activeTenant := tokenTenant

@@ -170,7 +170,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if err := db.Create(&entity.User{ID: id, Email: email, Nickname: id, AccessToken: &access, Status: &active, IsActive: true, IsAuthenticated: true}).Error; err != nil {
 			t.Fatal(err)
 		}
-		tokens[id], err = utility.SignUserJWT(email, server.GetSecretKey())
+		tokens[id], err = utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -677,7 +677,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if err := db.Create(&entity.User{ID: cfg.Tenant, Email: email, Nickname: "store-owner", AccessToken: &access, Status: &active, IsActive: true, IsAuthenticated: true}).Error; err != nil {
 			t.Fatal(err)
 		}
-		token, err := utility.SignUserJWT(email, server.GetSecretKey())
+		token, err := utility.SignUserJWT(cfg.Tenant, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

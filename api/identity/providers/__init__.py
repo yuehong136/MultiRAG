@@ -24,7 +24,7 @@ from api.identity.providers.contracts import (
     ReconciliationIdentityProvider,
 )
 from api.identity.providers.feishu import FeishuEnterpriseIdentityProvider
-from api.identity.providers.lark_oapi import LarkOapiFeishuDirectoryClient
+from api.identity.providers.feishu_openapi import FeishuOpenApiDirectoryClient
 
 __all__ = [
     "EnterpriseIdentityProvider",
@@ -37,10 +37,10 @@ __all__ = [
     "FeishuDomain",
     "FeishuEnterpriseIdentityProvider",
     "FeishuGetUserResponse",
+    "FeishuOpenApiDirectoryClient",
     "FeishuProviderCredential",
     "FeishuTenantResponse",
     "FeishuTenantTokenResponse",
-    "LarkOapiFeishuDirectoryClient",
     "ProviderCredentialError",
     "ProviderCredentialResolver",
     "ProviderDirectoryStatus",

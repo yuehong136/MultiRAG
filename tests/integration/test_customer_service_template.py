@@ -137,7 +137,7 @@ def template_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
         monkeypatch.setattr(active_module, "get_uuid", lambda: ids["agent"])
         client = TestClient(apps.app)
         cleanup.callback(client.close)
-        client.headers["Authorization"] = "Bearer " + apps.manager.create_access_token(data={"sub": f"{ids['owner']}@template.example.com"})
+        client.headers["Authorization"] = "Bearer " + apps.manager.create_access_token(data={"sub": ids["owner"]})
         yield {
             "client": client,
             "ids": ids,
@@ -146,7 +146,7 @@ def template_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
             "messages": messages,
             "redis": redis,
             "canvas_inserts": canvas_inserts,
-            "foreign_jwt": apps.manager.create_access_token(data={"sub": f"{ids['foreign']}@template.example.com"}),
+            "foreign_jwt": apps.manager.create_access_token(data={"sub": ids["foreign"]}),
         }
 
 

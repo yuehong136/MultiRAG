@@ -18,6 +18,8 @@ import (
 )
 
 // Authenticate implements Python's JWT subject and API-token tenant contract.
+// A session or access token names a user who must still be able to sign in
+// (entity.User.CanSignIn): a disabled account's unexpired token is refused.
 func (s *Service) Authenticate(ctx context.Context, authorization, secret string) (string, error) {
 	parts := strings.Fields(authorization)
 	if len(parts) == 0 {
@@ -36,10 +38,10 @@ func (s *Service) Authenticate(ctx context.Context, authorization, secret string
 			return []byte(secret), nil
 		}, jwt.WithValidMethods([]string{"HS256"}))
 		if e == nil && parsed.Valid {
-			email, _ := claims["sub"].(string)
-			if email != "" {
+			userID, _ := claims["sub"].(string)
+			if userID != "" {
 				var user entity.User
-				if s.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error == nil && (user.AccessToken == nil || !strings.HasPrefix(*user.AccessToken, "INVALID_")) {
+				if s.DB.WithContext(ctx).Where("id = ?", userID).First(&user).Error == nil && user.CanSignIn() && !user.SignedOut() {
 					return user.ID, nil
 				}
 			}
@@ -47,7 +49,7 @@ func (s *Service) Authenticate(ctx context.Context, authorization, secret string
 		access, e := utility.ExtractAccessToken(authorization, secret)
 		if e == nil && len(access) >= 32 {
 			var user entity.User
-			if s.DB.WithContext(ctx).Where("access_token = ?", access).First(&user).Error == nil && !strings.HasPrefix(access, "INVALID_") {
+			if s.DB.WithContext(ctx).Where("access_token = ?", access).First(&user).Error == nil && !strings.HasPrefix(access, "INVALID_") && user.CanSignIn() {
 				return user.ID, nil
 			}
 		}

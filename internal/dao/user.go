@@ -43,6 +43,15 @@ func (dao *UserDAO) GetByID(id uint) (*entity.User, error) {
 	return &user, nil
 }
 
+// GetByUserID gets a user by its platform id (User.id), the web session subject.
+func (dao *UserDAO) GetByUserID(id string) (*entity.User, error) {
+	var user entity.User
+	if err := DB.Where("id = ?", id).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // GetByEmail get user by email
 func (dao *UserDAO) GetByEmail(email string) (*entity.User, error) {
 	var user entity.User

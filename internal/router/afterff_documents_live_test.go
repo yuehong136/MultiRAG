@@ -312,7 +312,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
 	tokens := map[string]string{}
 	for _, id := range []string{owner, other, member, inactive} {
-		token, err := utility.SignUserJWT(id+"@example.invalid", server.GetSecretKey())
+		token, err := utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("fixture JWT signing failed")
 		}

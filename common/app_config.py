@@ -212,11 +212,66 @@ class SmtpConfig(_Section):
     mail_frontend_url: str = ""
 
 
+class FeishuLoginConfig(_Section):
+    """部署级飞书网页登录（基础层，EIM-ADR-29）。
+
+    每一项都是可选的：留空的项由管理后台填写；部署配置写了的项优先生效，
+    并在后台显示为「由部署配置管理」、不可修改。
+    """
+
+    enabled: bool | None = None
+    app_id: str = ""
+    app_secret: SecretStr = SecretStr("")
+    domain: Literal["feishu", "lark"] | None = None
+    redirect_uri: str = ""
+    registration: Literal["closed", "approval", "open"] | None = None
+    allowed_tenant_keys: list[str] | None = None
+    # 飞书授权页写明使用 PKCE 时「暂时搭配 v2 换 token」，v3 收到 code_verifier
+    # 回 20049（2026-12-07 实测）。飞书支持后切 v3：两者请求与返回结构相同。
+    token_endpoint_version: Literal["v2", "v3"] = "v2"
+    # 企业 TLS 检查代理或私有 CA：PEM 证书（绝对路径），只追加给飞书登录的请求，
+    # 不改全局信任；仅部署配置可设。
+    extra_ca_bundle_file: str = ""
+    # 每个客户端地址（IPv6 按 /64）、每个登录用户每分钟最多发起几次飞书登录；0 不限。
+    # 发起无需登录，每次都在 Redis 留一条 10 分钟的流程记录。仅部署配置可设。
+    start_limit_per_minute: int = Field(default=120, ge=0)
+
+    @field_validator("app_id")
+    @classmethod
+    def validate_app_id(cls, value: str) -> str:
+        """App ID 原样参与身份键，拒绝首尾空白与超长值。"""
+        if value != value.strip() or len(value) > 128:
+            raise ValueError("feishu app_id must be a trimmed value of at most 128 characters")
+        return value
+
+    @field_validator("redirect_uri")
+    @classmethod
+    def validate_redirect_uri(cls, value: str) -> str:
+        """回调地址必须与飞书后台登记的重定向 URL 逐字一致。"""
+        return validate_login_redirect_uri(value, "feishu redirect_uri")
+
+    @field_validator("extra_ca_bundle_file")
+    @classmethod
+    def validate_extra_ca_bundle_file(cls, value: str) -> str:
+        if value and (value != value.strip() or not os.path.isabs(value)):
+            raise ValueError("feishu extra_ca_bundle_file must be a canonical absolute path")
+        return value
+
+    @field_validator("allowed_tenant_keys")
+    @classmethod
+    def validate_allowed_tenant_keys(cls, value: list[str] | None) -> list[str] | None:
+        """空列表与未配置同义：放行飞书应用可用范围内的所有组织。"""
+        if value is not None and any(not key or key != key.strip() for key in value):
+            raise ValueError("feishu allowed_tenant_keys must not contain empty or padded values")
+        return value
+
+
 class AuthenticationConfig(_Section):
     enable_register: bool = True
     client: dict[str, Any] = {}
     site: dict[str, Any] = {}
     disable_password_login: bool = False
+    feishu: FeishuLoginConfig = Field(default_factory=FeishuLoginConfig)
 
 
 _IDENTITY_HMAC_KEY_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
@@ -740,6 +795,30 @@ def _validate_http_origin(value: str, field_name: str) -> str:
         raise ValueError(f"{field_name} must not contain a query or fragment")
     if parsed.path not in {"", "/"}:
         raise ValueError(f"{field_name} must use the origin root path")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must contain a valid port") from exc
+    if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
+        raise ValueError(f"{field_name} requires https for non-loopback hosts")
+    return value
+
+
+def validate_login_redirect_uri(value: str, field_name: str) -> str:
+    """校验第三方登录回调地址：完整 http(s) URL，无凭据、查询串或片段。
+
+    片段会让提供方把 ``code`` 拼到 ``#`` 之后，查询串会让「逐字匹配」变得含糊，
+    所以两者都拒绝；非回环主机必须用 https。空串表示未配置。
+    """
+    if not value:
+        return value
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.hostname is None:
+        raise ValueError(f"{field_name} must be an http or https URL with a host")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{field_name} must not contain userinfo")
+    if parsed.query or parsed.fragment or "#" in value or "?" in value:
+        raise ValueError(f"{field_name} must not contain a query or fragment")
     try:
         _ = parsed.port
     except ValueError as exc:

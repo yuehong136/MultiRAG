@@ -203,7 +203,7 @@ def rest_documents(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             "datasets": datasets,
             "owners": owners,
             "keys": credentials,
-            "jwt": [manager.create_access_token(data={"sub": owner + "@rest-doc.test"}) for owner in owners],
+            "jwt": [manager.create_access_token(data={"sub": owner}) for owner in owners],
             "storage": storage,
             "bucket": bucket,
             "journal": journal,

@@ -385,12 +385,10 @@ I4.1 已完成并交接 I6。接手者必须保留以下边界：
 1. `api.identity.providers` 是框架无关边界；导出 `FeishuEnterpriseIdentityProvider`
    的 `resolve(context, assertion)`、`refresh(context, provider_user_id)` 与受信事件使用的
    `invalidate(context)`。它不 import Channel、SQLAlchemy、FastMCP 或 Principal。
-2. `LarkOapiFeishuDirectoryClient` 只在首次调用时 import `lark_oapi==1.7.2`；按 Auth V3 generated
-   async request/resource/transport + strict live top-level adapter -> Tenant V2/Contact V3 generated
-   typed nested response 顺序执行。
-   Tenant/Contact 显式携 project token，不走 SDK 同步 `TokenManager` cold path；没有自建
-   HTTP/签名客户端。1.7.2 生成 Auth response 期待 `data`，live 成功响应的 token/expire 位于
-   顶层；I4.1 已在不重写 transport/签名的前提下严格兼容真实 wire shape。
+2. `FeishuOpenApiDirectoryClient`（`api/identity/providers/feishu_openapi.py`）用 httpx 依次调用
+   Auth V3 -> Tenant V2 -> Contact V3，API 进程不加载 `lark_oapi`（[EIM-ADR-30](DECISIONS.md#eim-adr-30i4-通讯录调用直接走-https不在-api-进程加载-lark-oapi)）。
+   Tenant/Contact 显式携 project token，没有进程级 token 缓存。Auth V3 的 token/expire 位于响应
+   顶层，嵌套 `data` 形状按 response invalid 拒绝；I4.1 时期走 SDK generated transport 的实现已被取代。
 3. `api.identity_adapters.channel_credentials.ChannelProviderCredentialResolver` 是唯一知道
    I2.1 过渡 credential 形状的 composition seam。它用一条 account-rooted SQL 要求精确一条
    account/link/channel/secret，再用注入的 `SecretStore` 解密；不会 cache、commit、猜测

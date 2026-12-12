@@ -242,7 +242,7 @@ def assert_retired_upload_has_no_work(env: dict[str, Any], monkeypatch: pytest.M
         assert command.upper() in {"PING", "GET", "MGET", "EXISTS", "SCAN", "TYPE", "TTL", "XRANGE"}, command
         return execute(command, *args, **kwargs)
 
-    expired = manager.create_access_token(data={"sub": f"{env['owners'][0]}@upload.test"}, expires=timedelta(seconds=-1))
+    expired = manager.create_access_token(data={"sub": env["owners"][0]}, expires=timedelta(seconds=-1))
     url = env["base"] + "/v1/document/upload_and_parse"
     with monkeypatch.context() as scoped:
         for target, attribute in [

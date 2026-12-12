@@ -124,7 +124,7 @@ def connector_authorization_api(connector_sync_api: dict[str, Any]) -> Iterator[
             auth_docs=doc_ids,
             auth_logs=log_ids,
             auth_locations=locations,
-            auth_guest_jwt=manager.create_access_token(data={"sub": f"{guest}@upload.test"}),
+            auth_guest_jwt=manager.create_access_token(data={"sub": guest}),
         )
         yield env
 

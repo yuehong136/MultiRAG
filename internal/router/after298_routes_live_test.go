@@ -160,7 +160,7 @@ func TestAfter298RoutesHTTPAndSQL(t *testing.T) {
 		super := id == "administrator"
 		email := id + "@after298.invalid"
 		must(&entity.User{ID: id, Email: email, Nickname: id, Status: &status, AccessToken: &session, IsActive: true, IsAuthenticated: true, IsSuperuser: &super})
-		token, e := utility.SignUserJWT(email, server.GetSecretKey())
+		token, e := utility.SignUserJWT(id, server.GetSecretKey())
 		if e != nil {
 			t.Fatal(e)
 		}

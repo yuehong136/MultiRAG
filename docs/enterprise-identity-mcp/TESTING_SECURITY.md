@@ -1082,10 +1082,13 @@ EIM-I4.1 完成时的快速回路（不替代最终 `make verify`/integration）
 ```bash
 uv run pytest tests/unit/test_identity_provider_runtime.py \
   tests/unit/test_feishu_identity_provider.py \
-  tests/unit/test_lark_oapi_identity_adapter.py \
+  tests/unit/test_feishu_openapi_directory_client.py \
   tests/unit/test_identity_channel_credentials.py
 REQUIRE_SERVICES=1 uv run pytest tests/integration/test_identity_channel_credentials.py
 ```
+
+EIM-ADR-30 后，第三个文件由 `test_feishu_openapi_directory_client.py` 取代：用 httpx `MockTransport`
+固定同一 wire 契约，并在子进程里确认导入与调用都不加载 `lark_oapi`；下面的数字是 I4.1 当时的证据。
 
 最终命令覆盖 tenant mismatch、scope/status/error classification、identity cache、refresh/invalidate、
 live Auth 顶层 token/expire、三 endpoint envelope 与阶段化分类。完成证据：广义 I4+F1

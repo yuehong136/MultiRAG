@@ -1,0 +1,118 @@
+package skills
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"multirag/internal/utility"
+)
+
+const authTestSecret = "owned-skills-signing-key-32-bytes-minimum"
+
+func authService(t *testing.T) (*Service, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	handle, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stop after the user credentials: an API-token fallback is not under test.
+	t.Setenv("DISABLE_SDK", "1")
+	return &Service{DB: handle}, mock
+}
+
+type authUser struct {
+	status        string
+	active        bool
+	authenticated bool
+	anonymous     bool
+	accessToken   any
+}
+
+func (u authUser) rows(id string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "status", "is_active", "is_authenticated", "is_anonymous", "access_token"}).
+		AddRow(id, u.status, u.active, u.authenticated, u.anonymous, u.accessToken)
+}
+
+var validAuthUser = authUser{status: "1", active: true, authenticated: true, accessToken: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"}
+
+func refusals() map[string]authUser {
+	disabled, inactive, unauthenticated, anonymous, signedOut := validAuthUser, validAuthUser, validAuthUser, validAuthUser, validAuthUser
+	disabled.status = "0"
+	inactive.active = false
+	unauthenticated.authenticated = false
+	anonymous.anonymous = true
+	signedOut.accessToken = "INVALID_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+	return map[string]authUser{"disabled": disabled, "inactive": inactive, "unauthenticated": unauthenticated, "anonymous": anonymous, "signed out": signedOut}
+}
+
+func assertUnauthorized(t *testing.T, got string, err error) {
+	t.Helper()
+	var problem *Error
+	if got != "" || !errors.As(err, &problem) || problem.Status != 401 {
+		t.Fatalf("Authenticate = %q, %v; want 401", got, err)
+	}
+}
+
+func TestSessionTokensNameUsersWhoCanStillSignIn(t *testing.T) {
+	const userID = "0123456789abcdef0123456789abcdef"
+	session, err := utility.SignUserJWT(userID, authTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service, mock := authService(t)
+	mock.ExpectQuery(`FROM "t_ai_users" WHERE id = \$1`).WithArgs(userID, 1).WillReturnRows(validAuthUser.rows(userID))
+	if got, err := service.Authenticate(context.Background(), "Bearer "+session, authTestSecret); err != nil || got != userID {
+		t.Fatalf("valid user: Authenticate = %q, %v", got, err)
+	}
+
+	for name, user := range refusals() {
+		t.Run(name, func(t *testing.T) {
+			service, mock := authService(t)
+			mock.ExpectQuery(`FROM "t_ai_users" WHERE id = \$1`).WithArgs(userID, 1).WillReturnRows(user.rows(userID))
+			got, err := service.Authenticate(context.Background(), "Bearer "+session, authTestSecret)
+			assertUnauthorized(t, got, err)
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestAccessTokensNameUsersWhoCanStillSignIn(t *testing.T) {
+	const userID = "fedcba9876543210fedcba9876543210"
+	const access = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+	signed, err := utility.DumpAccessToken(access, authTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service, mock := authService(t)
+	mock.ExpectQuery(`FROM "t_ai_users" WHERE access_token = \$1`).WithArgs(access, 1).WillReturnRows(validAuthUser.rows(userID))
+	if got, err := service.Authenticate(context.Background(), signed, authTestSecret); err != nil || got != userID {
+		t.Fatalf("valid user: Authenticate = %q, %v", got, err)
+	}
+
+	for _, name := range []string{"disabled", "inactive", "unauthenticated", "anonymous"} {
+		user := refusals()[name]
+		t.Run(name, func(t *testing.T) {
+			service, mock := authService(t)
+			mock.ExpectQuery(`FROM "t_ai_users" WHERE access_token = \$1`).WithArgs(access, 1).WillReturnRows(user.rows(userID))
+			got, err := service.Authenticate(context.Background(), signed, authTestSecret)
+			assertUnauthorized(t, got, err)
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

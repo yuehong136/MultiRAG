@@ -238,17 +238,23 @@ Provider-neutral ReplySession 已管理 `begin/append/replace/complete/fail` 和
 - I6 JIT 同一事务只创建一条 active `UserTenant(NORMAL)`；数据库以 partial unique index
   `UNIQUE(tenant_id, user_id) WHERE status='1'` 拒绝同一用户在同一 Tenant 出现两条 active
   membership。该约束不删除历史 inactive membership，也不把普通成员提升为管理员。
+- 渠道 JIT 不建个人 Tenant。经企业连接的网页登录（EIM-ADR-29 第 5 点）不同：网页以个人 Tenant
+  为工作区，所以首次经 EIM 登录网页时补建个人 Tenant（OWNER）与根目录，之后不再重复。
 - 后续绑定本地/OIDC 登录时显式升级 `hybrid`；禁止按相同邮箱静默合并。
 - 密码登录、找回密码、邮件通知入口必须对 `email is null` 给出确定行为，不能 500。
 - `account_kind=external` 在数据库和 service 层都禁止本地密码；密码登录/找回只查
   `local/hybrid`，对 external-only 账号按无可用密码凭据 fail closed，不对 null 密码调用 bcrypt。
 - 新建密码账号显式写 `local`。I1 不新建 OAuth-only 账号；I6/JIT 只有在 Provider subject
   绑定验证完成后才可新建 `external`，或通过显式 ExternalIdentity→既有 User 绑定把该 User 升级为
-  `hybrid`；这不是两个 User 的 merge。
+  `hybrid`；这不是两个 User 的 merge。EIM-ADR-29 的基础层网页飞书登录是第二个合法入口：
+  App 范围 subject 经 OAuth 验证后，按注册方式新建 `external` 账号，或由本人证明拥有既有账号后
+  升级为 `hybrid`（[§3.15](#315-网页登录身份与注册申请)）。
 - 现有 Web OAuth callback 在 I1 期间完成 Provider 回调校验后固定返回
   `oauth_identity_binding_required`，**不按 email 登录、注册或合并任何平台账号**；OAuth `state`
   必须存在且逐字匹配 session 中的一次性值。I6 只提供显式身份绑定事务，不会自行重新开放 Web
   OAuth；未来仍须受控 OAuth adapter/composition 复用该绑定契约后，才可恢复相应账号动作。
+  飞书网页登录（`/auth/feishu/*`，EIM-ADR-29）就是这样的受控 adapter：它不走上述通用 callback，
+  只按 §3.15 的 App 范围身份认人，同样不读、不比对邮箱。
   Channel/JIT 也不得复用 email callback。存量 `login_channel != password` 账户仅由迁移保守分类为
   `external/hybrid`，不因此获得可用的 verified external identity。
 
@@ -293,6 +299,7 @@ credential vault 落地前，无 Channel link 的 account 不得调用 Provider 
 | `last_directory_event_at` | timestamptz/null | 最近可信目录事件；只允许保留或前进 |
 | `identity_health_state` | non-null | `pending/healthy/degraded/error/disabled` |
 | `identity_health_error_code` | string/null | 只在 `error` 状态存在的稳定脱敏错误码 |
+| `web_login_enabled` | boolean, default false | 该组织的飞书网页登录是否改走这条连接（EIM-ADR-29 第 5 点，迁移 `c7e9b1d3f5a7`）；只有 `provider_account_key` 等于登录 App ID 的飞书连接能开启，关闭总是允许 |
 
 数据库约束：
 
@@ -741,6 +748,11 @@ repository/application contract 是 append-only：没有 update/delete port；�
 nullable unique 按 PostgreSQL 语义只约束非 null code；JIT/preprovisioned 仍由 identity/request 唯一
 兜底。downgrade 只有 policy/code/event 三表全空时才允许，任何 provisioning 历史都拒绝销毁。
 
+迁移 `c7e9b1d3f5a7`（EIM-ADR-29 第 5 点）增加第四种方法 `login_identity`：首次绑定到已经用同一
+App 与 open_id 登录网页的账号，或关联流程里已登录的网页账号。它和 `preprovisioned` 一样要求绑定前
+account kind 并按同样规则升级，没有 link grant；actor 为空，或是本人在已登录会话里关联时等于目标
+User。该迁移的 downgrade 在存在任何开启网页登录的连接或 `login_identity` 事件时拒绝执行。
+
 I6 migration 只增加上述表、约束和索引，不创建 EnterpriseSubject；§3.7 是后续 EIM-I5 复用的 I2
 既有表，I6 自身始终不读取也不写 `employee_no`/`EnterpriseSubjectLink`。
 
@@ -804,6 +816,45 @@ raw checkpoint/account ID、provider tenant/natural key、employee ID、user/ide
 owner。当前 route module 只挂 default-disabled lifespan，`router.routes` 为空；这不是 public admin API。
 风险感知 freshness policy、C3 local fast path、真实 migration/config/restart/rollout 均仍 deferred，所以
 EIM-I8 保持 `🔵`。
+
+### 3.15 网页登录身份与注册申请
+
+EIM-ADR-29 基础层的两张表，迁移 `b4d6f8a0c2e4`。两表都不带 Tenant：基础层账号的个人 Tenant 在
+建号时才产生，企业连接的成员关系仍只由 §3.5 起的 EIM 表表达。
+
+`t_ai_user_login_identities` 把一个外部登录身份绑到一个平台 User：
+
+| 字段 | 类型/约束 | 说明 |
+|---|---|---|
+| `id` | string(32) PK | opaque ID，设置页解除关联用 |
+| `user_id` | FK `t_ai_users.id`，`ON DELETE CASCADE` | 平台主体；删除 User 时身份随之删除 |
+| `provider` | string(32) | `feishu` 或 `lark` |
+| `issuer` | string(128) | 飞书 App ID；open_id 只在本 App 内唯一 |
+| `subject` | string(128) | open_id |
+| `union_id`、`tenant_key` | nullable | 辅助字段，不参与认人；换 App 时可据 union_id 迁移 |
+| `display_name`、`avatar_url` | nullable | 最近一次登录的展示信息，只接受 https 头像 |
+| `last_login_at` | timestamptz | 最近一次经此身份登录 |
+
+- `UNIQUE(provider, issuer, subject)`：一个外部身份只属于一个 User。
+- `UNIQUE(user_id, provider, issuer)`：一个 User 在同一 App 下只绑一个飞书账号。
+- 解除关联不能移除账号最后一种登录方式（无密码的 `external` 账号的最后一个身份）；`hybrid`
+  账号失去最后一个登录身份且没有 §3.5 的 ExternalIdentity 时回到 `local`。
+
+`t_ai_login_registration_requests` 是注册方式为「需管理员审批」时的待办：
+
+| 字段 | 类型/约束 | 说明 |
+|---|---|---|
+| `provider`、`issuer`、`subject` 等 | 同上 | 申请时的身份与展示信息 |
+| `state` | `pending` / `approved` / `rejected`，CHECK 约束 | 默认 `pending` |
+| `requested_at`、`decided_at` | timestamptz | 申请与决定时间 |
+| `decided_by` | FK users，`ON DELETE SET NULL` | 审批管理员 |
+| `user_id` | FK users，`ON DELETE SET NULL` | 批准后建出的账号 |
+
+- `UNIQUE(provider, issuer, subject)`：一个身份同时只有一条申请；索引 `(state, requested_at)`
+  支撑审批队列。
+- 批准在一个事务里建 User、个人 Tenant、根目录、登录身份并标记 `approved`；失败则全部回滚，
+  申请保持 `pending`。拒绝后此人仍可关联已有账号；本人关联成功时删除其申请。
+- downgrade 遇到任一表非空即拒绝，不静默丢弃绑定或待办。
 
 ---
 
@@ -1063,23 +1114,25 @@ Feishu 运行时链固定为：
 ```text
 ProviderContext
   -> ProviderCredentialResolver.resolve(context)
-  -> official Auth V3 tenant_access_token.ainternal()
-  -> official Tenant V2 tenant.aquery() == context.provider_tenant_key
-  -> official Contact V3 user.aget(user_id_type=open_id|user_id)
+  -> Auth V3 POST /open-apis/auth/v3/tenant_access_token/internal
+  -> Tenant V2 GET /open-apis/tenant/v2/tenant/query == context.provider_tenant_key
+  -> Contact V3 GET /open-apis/contact/v3/users/{id}?user_id_type=open_id|user_id
   -> strict primitive/status validation
   -> allowlisted ProviderIdentityResult
 ```
 
-Auth V3 使用 `lark-oapi==1.7.2` generated async request/resource/transport + strict live top-level
-wire response adapter；Tenant V2/Contact V3 保持 generated typed nested response，并显式传递
-project-scoped `tenant_access_token`。不走 SDK 同步 `TokenManager` cold path，也不重写官方 HTTP/签名。
-SDK import 保持 lazy，只在实际 Provider call 发生，导入 `api.identity.providers` 本身不安装 SDK
-模块级 loop。
+三个调用由 `FeishuOpenApiDirectoryClient`（`api/identity/providers/feishu_openapi.py`）直接用
+httpx 发出（[EIM-ADR-30](DECISIONS.md#eim-adr-30i4-通讯录调用直接走-https不在-api-进程加载-lark-oapi)）。它们只需要 Bearer `tenant_access_token`，不需要请求签名；
+Tenant V2/Contact V3 每次显式带本 Provider Account 的 token，没有进程级 token 缓存。导入
+`api.identity.providers` 和发起调用都不加载 `lark_oapi`、不安装事件循环，所以重启后的首次调用
+没有额外开销。
 
-live contract 另有一个 1.7.2 generated-model mismatch：`InternalTenantAccessTokenResponse` 的生成
-类型只声明 `data: InternalTenantAccessTokenResponseBody`，但有效 Auth V3 成功响应将
-`tenant_access_token/expire` 放在 JSON 顶层。I4.1 继续复用官方 async transport/签名，同时对实际
-顶层字段做有界、严格、脱敏的兼容解析；production adapter sandbox 已验证该链。
+Auth V3 的成功响应把 `tenant_access_token/expire` 放在 JSON 顶层（`lark-oapi` 1.7.2 的生成类型
+声明在 `data` 下，I4.1 曾为此做兼容解析）。客户端只认顶层字段，嵌套 `data` 形状按 response
+invalid 拒绝；token 长度、有效期（1–86400 秒）、tenant_key、user_id 与状态五个布尔标志都做有界、
+严格的校验，失败信息不含 token、标识或响应体。响应不是 JSON 时，5xx 视为 transport 失败（可重试的
+unavailable），其余视为 response invalid；httpx 传输错误只保留类型，不带 URL。TLS 使用 httpx 默认
+信任，与原 SDK 相同；`authentication.feishu.extra_ca_bundle_file` 只作用于网页登录的 OAuth 请求。
 
 三个 endpoint 的 adapter response 都必须保留 `(http_status, business_code)` envelope：业务码为 0
 也不能覆盖非 2xx HTTP 失败。业务码只能结合 endpoint stage 解释，禁止使用跨 Auth/Tenant/Contact
@@ -1297,6 +1350,22 @@ fresh proof 与服务端权威行，避免外部网络调用占住数据库锁�
 | `preprovisioned` | 已存在 `pending_link` identity 的 `user_id` | 验证 live User + active membership，写 alias、activation、首次 event；local 变 hybrid | 创建 User/Tenant/membership；按显示字段找人 |
 | `link_only` | 只来自已登录 Principal 签发并锁住的 grant | 消费同 scope/revision 的 pending code，绑定/激活 identity，写首次 event；local 变 hybrid | caller 传 target、猜码枚举、把两个 User 合并 |
 | `jit` | repository 新生成 opaque User ID | 创建 external-only User + active `UserTenant(NORMAL)` + canonical identity + alias + 首次 event | email/password/access token、个人 Tenant、OWNER/ADMIN、employee_no/subject |
+
+EIM-ADR-29 第 5 点在三种模式之前插入一个已证明的账号：同一 App 与 asserted `open_id` 的
+§3.15 登录身份所属 User（只对飞书；issuer 即 `provider_account_key`），或网页关联流程里已登录的
+User（`WebSignInBinding.authenticated_user_id`）。两者都在且不同，或与已有 `pending_link` identity、
+link grant 的 target 不同，一律 `IDENTITY_LINK_CONFLICT`。没有 link code 时，它就是首次绑定的
+target，方法为 `login_identity`、结果为 `LOGIN_IDENTITY_BOUND`：
+
+- `jit` 可以给它补一条 active `UserTenant(NORMAL)`，不新建 User；
+- `link_only` 与 `preprovisioned` 要求它已是 active 成员，否则 `IDENTITY_MEMBERSHIP_REQUIRED`，
+  不写任何行；`preprovisioned` 没有管理员预置的 identity 时仍是 `IDENTITY_NOT_FOUND`；
+- 已 active 的绑定：渠道复核不受登录身份影响（存量机器人绑定照常工作）；网页登录要求登录身份
+  属于同一 User，否则 `IDENTITY_LINK_CONFLICT`。
+
+请求带 `web_sign_in` 时不得同时带 link code。结果为 RESOLVED 时，同一事务把登录身份同步到绑定
+User（新建或刷新 union_id、tenant_key、展示名、头像与 `last_login_at`）；登录身份属于别的 User，
+或该 User 在同一 App 下已有另一个飞书身份，整笔事务以 `IDENTITY_LINK_CONFLICT` 回滚。
 
 所有写要么一起提交，要么一起回滚。canonical identity 自然键和 reverse slot、active membership
 partial unique、advisory/row lock 共同保证并发首次消息收敛；数据库约束而不是“先查后插”承担最后

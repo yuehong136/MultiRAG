@@ -145,7 +145,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		create(&entity.User{ID: id, Email: id + "@after22.invalid", Nickname: "owned shared router", Status: &active, IsActive: true, IsAuthenticated: true})
 		create(&entity.Tenant{ID: id, Status: &active})
 		create(&entity.UserTenant{ID: after22SharedID(), UserID: id, TenantID: id, InvitedBy: id, Role: "owner", Status: &active})
-		token, err := utility.SignUserJWT(id+"@after22.invalid", server.GetSecretKey())
+		token, err := utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("sign actual user JWT")
 		}

@@ -195,7 +195,7 @@ func TestDocumentStopAfter67Live(t *testing.T) {
 		if db.Create(&user).Error != nil {
 			t.Fatal("seed user")
 		}
-		jwt[id], err = utility.SignUserJWT(user.Email, server.GetSecretKey())
+		jwt[id], err = utility.SignUserJWT(user.ID, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("sign JWT")
 		}

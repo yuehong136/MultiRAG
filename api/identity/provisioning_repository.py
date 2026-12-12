@@ -26,6 +26,7 @@ from api.db.db_models import (
     IdentityTenantPolicy,
     Tenant,
     User,
+    UserLoginIdentity,
     UserTenant,
 )
 from api.identity.contracts import (
@@ -50,6 +51,7 @@ from api.identity.provisioning_contracts import (
     ProvisioningStatus,
     VerifiedProvisioningAlias,
     VerifiedProvisioningCommand,
+    WebSignInBinding,
 )
 from api.identity.validation import (
     valid_alias,
@@ -306,19 +308,23 @@ class SqlAlchemyIdentityProvisioningRepository:
                     .with_for_update()
                 )
                 if canonical is not None:
-                    return await self._provision_existing(
+                    result = await self._provision_existing(
                         session,
                         command,
                         policy,
                         canonical,
                         operation_now,
                     )
-                return await self._provision_missing(
-                    session,
-                    command,
-                    policy,
-                    operation_now,
-                )
+                else:
+                    result = await self._provision_missing(
+                        session,
+                        command,
+                        policy,
+                        operation_now,
+                    )
+                if command.web_sign_in is not None and result.status is ProvisioningStatus.RESOLVED and result.identity is not None:
+                    await _sync_login_identity(session, command, result.identity.user_id)
+                return result
         except ProvisioningRepositoryError:
             raise
         except SQLAlchemyError:
@@ -334,7 +340,12 @@ class SqlAlchemyIdentityProvisioningRepository:
         identity: ExternalIdentity,
         operation_now: datetime,
     ) -> ProvisioningResult:
+        account_target = await _existing_account_target(session, command)
         if identity.state == ExternalIdentityState.ACTIVE.value:
+            # The bot keeps working for an identity bound before login identities
+            # existed; a web sign-in must write the login identity, so it must agree.
+            if command.web_sign_in is not None and account_target is not None and account_target != identity.user_id:
+                return _rejected(IdentityErrorCode.LINK_CONFLICT)
             await _advisory_lock(
                 session,
                 "target-user",
@@ -409,6 +420,9 @@ class SqlAlchemyIdentityProvisioningRepository:
             return _rejected(IdentityErrorCode.LINK_CONFLICT)
         if expected_mode is ProvisioningMode.PREPROVISIONED and command.link_code_digest is not None:
             return _rejected(IdentityErrorCode.LINK_CONFLICT)
+        # A first binding never leaves the person with two accounts for one app identity.
+        if account_target is not None and account_target != identity.user_id:
+            return _rejected(IdentityErrorCode.LINK_CONFLICT)
 
         await _advisory_lock(
             session,
@@ -425,7 +439,12 @@ class SqlAlchemyIdentityProvisioningRepository:
         link: IdentityLinkCode | None = None
         method = "preprovisioned"
         outcome = ProvisioningOutcome.PREPROVISIONED_BOUND
-        if expected_mode is ProvisioningMode.LINK_ONLY:
+        if expected_mode is ProvisioningMode.LINK_ONLY and command.link_code_digest is None and account_target == identity.user_id:
+            # The account already signs in with this app identity: that proves
+            # the person as well as a link code issued to it would.
+            method = "login_identity"
+            outcome = ProvisioningOutcome.LOGIN_IDENTITY_BOUND
+        elif expected_mode is ProvisioningMode.LINK_ONLY:
             link = await _link_grant_for_update(
                 session,
                 command,
@@ -477,7 +496,32 @@ class SqlAlchemyIdentityProvisioningRepository:
             return _rejected(IdentityErrorCode.NOT_FOUND)
 
         link: IdentityLinkCode | None = None
-        if expected_mode is ProvisioningMode.LINK_ONLY:
+        account_target = await _existing_account_target(session, command)
+        if account_target is not None and command.link_code_digest is None:
+            # EIM-ADR-29: no binding yet, but an account already signs in with
+            # this app identity (or a signed-in web session is linking it):
+            # bind that account instead of creating one. Only JIT may add the
+            # membership; the other modes keep membership an admin decision.
+            await _advisory_lock(
+                session,
+                "target-user",
+                command.context.tenant_id,
+                account_target,
+            )
+            user, membership = await _bindable_user_and_membership(
+                session,
+                command.context.tenant_id,
+                account_target,
+                add_normal_membership=expected_mode is ProvisioningMode.JIT,
+            )
+            reverse = await _reverse_slot(session, command, account_target)
+            if reverse is not None:
+                return _rejected(IdentityErrorCode.LINK_CONFLICT)
+            operation_now = await _recheck_write_time(session, command)
+            previous_kind, result_kind = _promote_account_kind(user)
+            outcome = ProvisioningOutcome.LOGIN_IDENTITY_BOUND
+            method = "login_identity"
+        elif expected_mode is ProvisioningMode.LINK_ONLY:
             target_user_id = await _peek_link_target(session, command)
             await _advisory_lock(
                 session,
@@ -500,6 +544,8 @@ class SqlAlchemyIdentityProvisioningRepository:
             )
             if link.target_user_id != target_user_id:
                 raise ProvisioningRepositoryError(IdentityErrorCode.LINK_REQUIRED)
+            if account_target is not None and account_target != target_user_id:
+                return _rejected(IdentityErrorCode.LINK_CONFLICT)
             reverse = await _reverse_slot(session, command, target_user_id)
             if reverse is not None:
                 return _rejected(IdentityErrorCode.LINK_CONFLICT)
@@ -679,6 +725,154 @@ async def _active_user_and_membership(
     if len(memberships) != 1 or memberships[0].role not in _MEMBER_ROLES:
         raise ProvisioningRepositoryError(IdentityErrorCode.INACTIVE)
     return user, memberships[0]
+
+
+async def _login_identity_owner(
+    session: AsyncSession,
+    command: VerifiedProvisioningCommand,
+) -> str | None:
+    """The account that signs in on the web with this exact app identity, if any.
+
+    Basic-tier login identities are keyed ``(feishu, App ID, open_id)``; the
+    Provider Account key is the App ID, so only the installation's own app
+    can match. Lark and other apps never do.
+    """
+
+    if command.context.provider != "feishu":
+        return None
+    return await session.scalar(
+        select(UserLoginIdentity.user_id)
+        .where(
+            UserLoginIdentity.provider == "feishu",
+            UserLoginIdentity.issuer == command.context.provider_account_key,
+            UserLoginIdentity.subject == command.asserted_alias.alias_value,
+        )
+        .with_for_update()
+    )
+
+
+async def _existing_account_target(
+    session: AsyncSession,
+    command: VerifiedProvisioningCommand,
+) -> str | None:
+    """An already-proven account for this person: login identity owner or the linking web user."""
+
+    owner = await _login_identity_owner(session, command)
+    claimed = command.web_sign_in.authenticated_user_id if command.web_sign_in is not None else None
+    if owner is not None and claimed is not None and owner != claimed:
+        raise ProvisioningRepositoryError(IdentityErrorCode.LINK_CONFLICT)
+    return owner or claimed
+
+
+async def _bindable_user_and_membership(
+    session: AsyncSession,
+    tenant_id: str,
+    user_id: str,
+    *,
+    add_normal_membership: bool,
+) -> tuple[User, UserTenant]:
+    """A live account and its one active membership, added as NORMAL only when allowed."""
+
+    user = await session.scalar(
+        select(User)
+        .where(
+            User.id == user_id,
+            User.status == StatusEnum.VALID.value,
+            User.is_active.is_(True),
+            User.is_anonymous.is_(False),
+        )
+        .with_for_update()
+    )
+    if user is None:
+        raise ProvisioningRepositoryError(IdentityErrorCode.INACTIVE)
+    memberships = (
+        await session.scalars(
+            select(UserTenant)
+            .where(
+                UserTenant.user_id == user_id,
+                UserTenant.tenant_id == tenant_id,
+                UserTenant.status == StatusEnum.VALID.value,
+            )
+            .with_for_update()
+        )
+    ).all()
+    if len(memberships) > 1 or (memberships and memberships[0].role not in _MEMBER_ROLES):
+        raise ProvisioningRepositoryError(IdentityErrorCode.INACTIVE)
+    if memberships:
+        return user, memberships[0]
+    if not add_normal_membership:
+        raise ProvisioningRepositoryError(IdentityErrorCode.MEMBERSHIP_REQUIRED)
+    await _require_active_tenant(session, tenant_id)
+    membership = UserTenant(
+        id=uuid.uuid4().hex,
+        user_id=user_id,
+        tenant_id=tenant_id,
+        role=UserTenantRole.NORMAL.value,
+        invited_by=user_id,
+        status=StatusEnum.VALID.value,
+    )
+    session.add(membership)
+    await session.flush()
+    return user, membership
+
+
+def _event_actor(command: VerifiedProvisioningCommand, method: str, target_user_id: str) -> str | None:
+    if method == "link_code":
+        return target_user_id
+    web = command.web_sign_in
+    if method == "login_identity" and web is not None and web.authenticated_user_id == target_user_id:
+        return target_user_id
+    return None
+
+
+async def _sync_login_identity(
+    session: AsyncSession,
+    command: VerifiedProvisioningCommand,
+    user_id: str,
+) -> None:
+    """Keep the basic tier's login identity with the bound account (EIM-ADR-29).
+
+    Turning the enterprise connection off later falls back to the basic tier,
+    which then finds the same account. A login identity of another account, or
+    a second Feishu account of this app on the same account, fails closed.
+    """
+
+    web = command.web_sign_in
+    if web is None:
+        return
+    issuer = command.context.provider_account_key
+    subject = command.asserted_alias.alias_value
+    row = await session.scalar(
+        select(UserLoginIdentity)
+        .where(
+            UserLoginIdentity.provider == "feishu",
+            UserLoginIdentity.issuer == issuer,
+            UserLoginIdentity.subject == subject,
+        )
+        .with_for_update()
+    )
+    if row is None:
+        sibling = await session.scalar(
+            select(UserLoginIdentity.id)
+            .where(
+                UserLoginIdentity.user_id == user_id,
+                UserLoginIdentity.provider == "feishu",
+                UserLoginIdentity.issuer == issuer,
+            )
+            .with_for_update()
+        )
+        if sibling is not None:
+            raise ProvisioningRepositoryError(IdentityErrorCode.LINK_CONFLICT)
+        row = UserLoginIdentity(id=uuid.uuid4().hex, user_id=user_id, provider="feishu", issuer=issuer, subject=subject)
+        session.add(row)
+    elif row.user_id != user_id:
+        raise ProvisioningRepositoryError(IdentityErrorCode.LINK_CONFLICT)
+    row.union_id = web.union_id
+    row.tenant_key = command.context.provider_tenant_key
+    row.display_name = web.display_name
+    row.avatar_url = web.avatar_url
+    row.last_login_at = await _database_now(session)
+    await session.flush()
 
 
 async def _advisory_lock(
@@ -899,7 +1093,7 @@ def _append_binding_event(
             provider_account_key=command.context.provider_account_key,
             external_identity_id=identity.id,
             target_user_id=target_user_id,
-            actor_user_id=target_user_id if method == "link_code" else None,
+            actor_user_id=_event_actor(command, method, target_user_id),
             link_code_id=None if link is None else link.id,
             binding_method=method,
             previous_account_kind=previous_account_kind,
@@ -1068,5 +1262,6 @@ def _validate_provisioning(command: VerifiedProvisioningCommand) -> None:
         and link_pair_valid
         and valid_text(command.request_digest_key_id, max_length=64)
         and _valid_digest(command.request_digest)
+        and (command.web_sign_in is None or (isinstance(command.web_sign_in, WebSignInBinding) and command.link_code_digest is None))
     ):
         raise ProvisioningRepositoryError(IdentityErrorCode.ASSERTION_INVALID)

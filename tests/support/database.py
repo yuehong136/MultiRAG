@@ -25,6 +25,25 @@ def _alembic_config() -> Any:
     return cfg
 
 
+# EIM-ADR-29 point 5 adds a Provider Account column and a binding method to
+# tables the I21 and I6 migrations validate exactly.
+ENTERPRISE_WEB_LOGIN_REVISION = "c7e9b1d3f5a7"
+_BEFORE_ENTERPRISE_WEB_LOGIN = "b4d6f8a0c2e4"
+
+
+def rewind_enterprise_web_login(cfg: Any) -> None:
+    """Give a model-first scratch DB the identity tables older revisions validate.
+
+    The DB is stamped at the web-login revision and taken back with that
+    revision's own downgrade; the caller then stamps the revision it tests.
+    ``cfg`` carries the open connection in ``attributes["connection"]``.
+    """
+    from alembic import command
+
+    command.stamp(cfg, ENTERPRISE_WEB_LOGIN_REVISION)
+    command.downgrade(cfg, _BEFORE_ENTERPRISE_WEB_LOGIN)
+
+
 def _pg_url(dbname: str) -> sa.engine.URL:
     pg = CONFIGS["postgresql"]
     return sa.engine.URL.create(

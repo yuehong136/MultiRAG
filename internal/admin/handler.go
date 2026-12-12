@@ -163,7 +163,7 @@ func (h *Handler) Login(c *gin.Context) {
 	}
 
 	secretKey := server.GetSecretKey()
-	authToken, err := utility.SignUserJWT(user.Email, secretKey)
+	authToken, err := utility.SignUserJWT(user.ID, secretKey)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    common.CodeServerError,

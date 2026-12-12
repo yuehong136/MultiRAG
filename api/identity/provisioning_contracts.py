@@ -34,6 +34,8 @@ class ProvisioningOutcome(StrEnum):
     LINK_CODE_BOUND = "link_code_bound"
     JIT_CREATED = "jit_created"
     ALREADY_BOUND = "already_bound"
+    # EIM-ADR-29: bound to the account that already signs in with this app-scoped identity.
+    LOGIN_IDENTITY_BOUND = "login_identity_bound"
 
 
 class LinkCodeIssueStatus(StrEnum):
@@ -50,6 +52,25 @@ class ProvisioningPolicyWriteOutcome(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class WebSignInBinding:
+    """The web sign-in adapter's share of one provisioning transaction (EIM-ADR-29).
+
+    Feishu OAuth has just verified the asserted ``open_id`` for the Provider
+    Account's own app, so the transaction also keeps the basic tier's login
+    identity ``(feishu, provider_account_key, open_id)`` in step with the
+    binding. The display fields only refresh that row and never select anyone.
+    ``authenticated_user_id`` is set only when a signed-in web session (or a
+    password it has just proved) links this Feishu account to itself: like a
+    link grant issued to a Principal, it is server-owned, never a message claim.
+    """
+
+    display_name: str | None = field(default=None, repr=False)
+    avatar_url: str | None = field(default=None, repr=False)
+    union_id: str | None = field(default=None, repr=False)
+    authenticated_user_id: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ProvisionIdentityRequest:
     """I3 plan plus I4 proof; target ownership is never caller-selected."""
 
@@ -57,6 +78,7 @@ class ProvisionIdentityRequest:
     resolution: IdentityResolutionResult
     provider_result: ProviderIdentityResult = field(repr=False)
     link_code: str | None = field(default=None, repr=False)
+    web_sign_in: WebSignInBinding | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +88,7 @@ class ReverifyResolvedIdentityRequest:
     resolution_request: IdentityResolutionRequest = field(repr=False)
     resolution: IdentityResolutionResult
     provider_result: ProviderIdentityResult = field(repr=False)
+    web_sign_in: WebSignInBinding | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +121,7 @@ class VerifiedProvisioningCommand:
     request_digest: str = field(repr=False)
     link_code_key_id: str | None = field(default=None, repr=False)
     link_code_digest: str | None = field(default=None, repr=False)
+    web_sign_in: WebSignInBinding | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,4 +247,5 @@ __all__ = [
     "ReverifyResolvedIdentityRequest",
     "VerifiedProvisioningAlias",
     "VerifiedProvisioningCommand",
+    "WebSignInBinding",
 ]

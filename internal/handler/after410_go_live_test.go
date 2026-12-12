@@ -98,7 +98,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.UserTenant{ID: "a410-" + id, UserID: "a410-" + id, TenantID: tenant, Role: role, InvitedBy: "a410-" + id, Status: &relation}).Error; err != nil {
 			t.Fatal(err)
 		}
-		token, err := utility.SignUserJWT(email, server.GetSecretKey())
+		token, err := utility.SignUserJWT("a410-"+id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

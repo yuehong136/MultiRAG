@@ -28,7 +28,7 @@ from api.identity.providers.contracts import (
     ProviderIdentityResult,
     ProviderIdentityStatus,
 )
-from api.identity.providers.lark_oapi import LarkOapiFeishuDirectoryClient
+from api.identity.providers.feishu_openapi import FeishuOpenApiDirectoryClient
 from api.identity.providers.runtime import (
     AsyncExpiringSingleFlightCache,
     PerKeyRateLimiter,
@@ -100,7 +100,7 @@ class FeishuEnterpriseIdentityProvider:
             raise ValueError("provider runtime limits must be finite and positive")
         self._credential_resolver = credential_resolver
         self._reconciliation_credential_resolver = reconciliation_credential_resolver
-        self._directory_client = directory_client or LarkOapiFeishuDirectoryClient(timeout_seconds=request_timeout_seconds)
+        self._directory_client = directory_client or FeishuOpenApiDirectoryClient(timeout_seconds=request_timeout_seconds)
         self._clock = clock
         self._now = now or (lambda: datetime.now(tz=UTC))
         self._request_timeout_seconds = request_timeout_seconds

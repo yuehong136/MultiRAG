@@ -678,3 +678,88 @@ Canvas/Agent loop、DSL 结构和事件协议保持现有接口。迁移、grant
 本地代码和门禁通过不代表真实环境已部署。
 
 当前行为、制品格式和迁移说明集中在 [MCP delegation README](../../api/identity/mcp_delegation/README.md)。
+
+
+---
+
+## EIM-ADR-29：网页飞书登录分两层，基础层按 App 范围身份认人
+
+**状态**：Accepted
+
+**日期**：2026-12-07
+
+EIM-ADR-24 为网页 OAuth/SSO 留了位置，[CONTRACTS §3.1](CONTRACTS.md#31-user-演进) 要求恢复网页 OAuth
+的账号动作必须经过受控的 OAuth adapter，且不按邮箱登录、注册或合并。开源部署通常只有一个企业
+自建应用的凭据，不应为了网页登录强制接入企业连接。因此网页飞书登录分两层：
+
+1. **基础层（默认）**：只需 App ID 与 App Secret，不需要通讯录权限。身份键是
+   `(provider, issuer, subject)` = (`feishu` 或 `lark`, App ID, open_id)，存
+   `t_ai_user_login_identities`（[CONTRACTS §3.15](CONTRACTS.md#315-网页登录身份与注册申请)）。
+   open_id 只在本 App 内有意义，不跨 App 或跨企业使用；union_id、tenant_key、姓名和头像只是
+   附带字段。永不按邮箱、姓名或手机号匹配、注册或合并账号。
+2. **未知账号**：服务端发一次性票据，同一浏览器可以注册或证明拥有已有账号。注册方式三档：
+   关闭、需管理员审批（默认）、开放。审批时只写 `t_ai_login_registration_requests`；批准或开放
+   注册时在一个事务里建 `external` User、个人 Tenant（OWNER）、根目录与登录身份。这是自助平台
+   账号，不是 EIM JIT 成员，JIT 禁止个人 Tenant 的约束不适用于它。
+3. **关联已有账号**只能由本人发起：在登录页用原密码证明，或在已登录会话里发起。`local` 升级为
+   `hybrid`，从不合并两个 User。解除关联不能移除账号最后一种登录方式。
+4. **不复用 `t_ai_external_identities`**：那张表按 MultiRAG Tenant 加已验证 Provider Tenant 建模，
+   前提就是企业连接；基础层恰恰不要这个前提。
+5. **企业连接（第二层）**：飞书（不含 Lark）登录的 tenant_key 命中一个开启了网页登录的企业连接，
+   且该连接的应用（Provider Account key）就是登录应用时，这次登录只走 EIM：I3 读绑定，I4 每次都查
+   通讯录在职，I6 在一个事务里绑定或复核，再由提交后的 I3 快照构造 Principal。基础层的注册方式和
+   允许组织对这些人不生效。open_id 只在签发它的应用内有意义，所以别的应用的企业连接不能接管。
+   连接不健康或缺身份密钥环时拒绝登录，不回落基础层；管理员关掉开关才回到基础层。
+   - **绑定目标**按序取：已有 EIM 绑定；管理员预置的身份；同一 App 与 open_id 的登录身份所属账号
+     （绑定方法 `login_identity`）；关联流程里已登录的网页账号。都没有时按开通策略：JIT 新建，
+     仅关联返回 LINK_REQUIRED（用原账号密码关联），预置返回 NOT_FOUND。几个来源指向不同账号时
+     一律拒绝，不替用户选择。
+   - **成员资格**：JIT 可以给已有账号补 NORMAL 成员；仅关联和预置要求账号已是该组织成员。
+   - **登录身份**在同一事务里同步到绑定账号；一个账号在一个登录应用下只有一个飞书身份。由组织管理的
+     登录身份不能在「登录方式」里解除，否则下次登录会被企业连接带回来。
+   - **个人工作区**：经 EIM 的网页登录总会有个人 Tenant，首次登录时补建；渠道 JIT 仍不建
+     （修订 [CONTRACTS §3.1](CONTRACTS.md#31-user-演进)）。
+   - 按登录身份绑定也用于机器人渠道的首次绑定：同一个人不会因为先用网页再用机器人而有两个账号。
+6. **配置与 Secret**：部署配置（`authentication.feishu`）逐字段优先并锁定后台；后台保存的
+   App Secret 用 Channel 密钥环 AES-256-GCM 加密，边界 `platform` / `login:feishu`，只写不读。
+7. **流程安全**：授权码 + PKCE S256，state 与浏览器持有的流程密钥都只以摘要存 Redis，一次性、
+   10 分钟；Web 与 API 跨源时不依赖 cookie。授权码、verifier 与 token 不进日志或异常。
+   飞书客户端内用 `tt.requestAccess` 取码（2026-12-08 补充）：没有跳转，飞书也不支持 PKCE，
+   所以流程类型由 start 记在服务端，complete 据此换 token、不带 verifier；授权码不经地址栏，
+   浏览器绑定仍靠流程密钥。不用已停止维护的 `tt.requestAuthCode`，旧客户端走整页授权。
+
+局限：基础层没有通讯录权限，离职只能靠飞书拒绝停用账号的授权，已签发会话到期才失效；需要即时
+失效的组织应启用企业连接。商店应用的跨组织登录没有实测条件，不宣称已验证。当前行为与排障边界
+见 [web_login README](../../api/web_login/README.md)。
+
+## EIM-ADR-30：I4 通讯录调用直接走 HTTPS，不在 API 进程加载 lark-oapi
+
+**状态**：Accepted（修订 I4 的「官方 SDK、不自建 HTTP」实现约定）
+
+**日期**：2026-12-08
+
+I4 只调三个接口：Auth V3 取企业自建应用的 `tenant_access_token`、Tenant V2 查 token 所属企业、
+Contact V3 查一个人。三者都只要 Bearer token，不需要请求签名。原实现用 `lark-oapi` 生成的异步
+request/transport，并在首次调用时 import SDK。
+
+EIM-I9 P3 真实验收暴露了这个选择的代价：`import lark_oapi`（1.7.2）在 Windows 主机上耗时
+15–20 秒、加载约一万个模块、多占约 150 MiB，原因是包初始化与 `Client` 会 eager 导入全部 API
+服务；上游 [oapi-sdk-python#175](https://github.com/larksuite/oapi-sdk-python/issues/175) 与
+[#121](https://github.com/larksuite/oapi-sdk-python/issues/121) 仍未关闭，当时最新稳定版 1.9.0 也
+没有改变。这次 import 落在事件循环上、又在 Provider 10 秒请求超时之内，重启后第一次企业登录必然
+`IDENTITY_PROVIDER_UNAVAILABLE`，导入期间整个 API 进程无响应。把 import 挪到线程只能消除阻塞，
+每个 API 进程仍要付这笔启动成本，并引入 SDK 的进程级 event loop。
+
+决定：
+
+1. `FeishuOpenApiDirectoryClient`（`api/identity/providers/feishu_openapi.py`）用 httpx 直接调这三个
+   接口，按 Feishu/Lark 选择 `open.feishu.cn` 或 `open.larksuite.com`。`FeishuDirectoryClient`
+   协议、Provider 行为、错误映射与脱敏约束不变（[CONTRACTS](CONTRACTS.md) I4 节）。
+2. API 进程（网页登录、MCP、onboarding、对账）不再 import `lark-oapi`；SDK 只留在 Channel worker，
+   它需要 SDK 的长连接与 IM/CardKit 能力（EIM-ADR-11/15 不变）。
+3. 与已有做法一致：网页登录 OAuth（`api/web_login/feishu_oauth.py`）与 Channel 凭据校验
+   （`api/channels/feishu/verify.py`）同样在 API 进程里用 httpx 调飞书开放平台。
+
+后果：响应解析由我们自己的严格校验承担（原来也是如此，I4.1 已为 Auth V3 绕过生成类型）；飞书接口
+变更不再随 SDK 升级获得，需要由接口契约测试与真实验收发现。不做启动预热：去掉 SDK 之后首次调用
+不再有导入成本，预热没有需要解决的问题。

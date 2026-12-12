@@ -527,7 +527,7 @@ python_version = "3.12"
 # 仅限 POSIX 的 scripts/secure_leave_e2e.py（fcntl、os.getpgid 等）照常受检；CI 不受影响。
 # 代价同 CI 现状：`sys.platform == "win32"` 分支视为不可达而不检查，可临时加 --platform win32。
 platform = "linux"
-files = ["common", "api/utils", "api/identity", "api/run_platform", "api/model_gateway", "scripts"]
+files = ["common", "api/utils", "api/identity", "api/run_platform", "api/model_gateway", "api/web_login", "scripts"]
 exclude = [
     "^server/", "^internal/", "^tests/", "^docker/", "^temp/", "^tmp/",
     # 燃尽目标：SaaS 连接器与向量库后端存量类型问题较多（各约 60/30 个），
@@ -563,6 +563,11 @@ disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
 module = ["api.model_gateway", "api.model_gateway.*"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["api.web_login", "api.web_login.*"]
 check_untyped_defs = true
 disallow_untyped_defs = true
 

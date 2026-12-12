@@ -146,7 +146,7 @@ api/identity/
 ├── providers/
 │   ├── contracts.py
 │   ├── runtime.py
-│   ├── lark_oapi.py
+│   ├── feishu_openapi.py
 │   └── feishu.py
 └── enterprise_subjects/
     ├── contracts.py
@@ -176,17 +176,16 @@ Provider runtime 的真实外部链是：
 ```mermaid
 flowchart LR
     PC["ProviderContext + assertion"] --> CR["exact credential resolver"]
-    CR --> TK["official Auth V3 async token"]
-    TK --> TV["official Tenant V2 verification"]
-    TV --> CU["official Contact V3 user lookup"]
+    CR --> TK["Auth V3 tenant token (HTTPS)"]
+    TK --> TV["Tenant V2 verification"]
+    TV --> CU["Contact V3 user lookup"]
     CU --> WL["strict primitive check + field allowlist"]
     WL --> PR["ProviderIdentityResult"]
 ```
 
-SDK 仅在首次调用时 lazy import。I4 显式传递 project-scoped tenant token，不走 SDK 同步/
-global TokenManager cold path。Auth V3 使用官方 generated async request/resource/transport，再由项目
-adapter 严格解析 live 顶层 wire response；Tenant V2/Contact V3 保持官方 generated typed nested
-response。I4.1 已兼容 1.7.2 生成 Auth response 期待 `data`、实际 token/expire 位于顶层的差异。
+三个调用由 `feishu_openapi.py` 直接用 httpx 发出，API 进程不加载 `lark-oapi`
+（[EIM-ADR-30](DECISIONS.md#eim-adr-30i4-通讯录调用直接走-https不在-api-进程加载-lark-oapi)）。I4 显式传递 project-scoped tenant token，没有进程级 token 缓存；
+Auth V3 的 token/expire 在响应顶层，由客户端严格解析。
 一次 account generation 由 account id/revision/scope marker + Secret version + domain
 组成，同 generation 的 token/directory cold miss single-flight，跨 generation 绝不共享。有界 cache
 使用 300 秒正向、30 秒负向 TTL，token 预留 600 秒安全窗；Contact 按 account

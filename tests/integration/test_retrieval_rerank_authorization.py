@@ -452,9 +452,9 @@ def test_mixed_retrieval_auth_sql_and_retired_operations(bootstrapped_engine: sa
     datasets = {role: uuid4().hex for role in ["owner", "foreign", "inactive"]}
     memberships = {role: uuid4().hex for role in roles if role != "missing_member"}
     emails = {role: ids[role] + "@mixed-auth.test" for role in roles}
-    jwt = manager.create_access_token(data={"sub": emails["owner"]})
-    inactive_jwt = manager.create_access_token(data={"sub": emails["inactive"]})
-    expired = manager.create_access_token(data={"sub": emails["owner"]}, expires=timedelta(seconds=-1))
+    jwt = manager.create_access_token(data={"sub": ids["owner"]})
+    inactive_jwt = manager.create_access_token(data={"sub": ids["inactive"]})
+    expired = manager.create_access_token(data={"sub": ids["owner"]}, expires=timedelta(seconds=-1))
     invalid_jwt = "invalid.jwt.signature"
     evidence = Path(os.environ.get("F_AUTH_EVIDENCE", str(tmp_path))) / "mixed-auth.json"
     sql_inputs = {

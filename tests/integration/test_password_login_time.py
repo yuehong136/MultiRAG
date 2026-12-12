@@ -93,7 +93,9 @@ async def test_successful_password_login_persists_time_and_rotates_token(passwor
     journal.event("reserve-login-update", user_id=user_id, expected="successful-authentication")
     response = await client.post("/api/v1/auth/login", json={"username": user_id + "@login.example.test", "password": crypt("correct-password")})
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
-    assert response.headers.get("authorization")
+    from api.apps import manager
+
+    assert manager._get_payload(response.headers["authorization"])["sub"] == user_id
     after = login_state(engine, user_id)
     assert after["last_login_time"] == expected
     assert after["access_token"] != before["access_token"]

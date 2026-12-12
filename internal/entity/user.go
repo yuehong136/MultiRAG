@@ -16,7 +16,10 @@
 
 package entity
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // User user model
 type User struct {
@@ -43,4 +46,17 @@ type User struct {
 // TableName specify table name
 func (User) TableName() string {
 	return "t_ai_users"
+}
+
+// CanSignIn reports whether the account may authenticate at all: a valid
+// status, active, authenticated and not anonymous. Every Go path that turns
+// a credential into a user checks it, as Python loads only valid accounts.
+func (u *User) CanSignIn() bool {
+	return u != nil && u.Status != nil && *u.Status == "1" && u.IsActive && u.IsAuthenticated && !u.IsAnonymous
+}
+
+// SignedOut reports whether the user's web sessions were ended: logout
+// prefixes the stored access token with INVALID_.
+func (u *User) SignedOut() bool {
+	return u != nil && u.AccessToken != nil && strings.HasPrefix(*u.AccessToken, "INVALID_")
 }

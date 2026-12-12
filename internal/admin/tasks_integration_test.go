@@ -135,7 +135,7 @@ func TestAdminTasksIntegration(t *testing.T) {
 	defer httpServer.Close()
 	tokens := map[string]string{}
 	for _, u := range users {
-		token, err := utility.SignUserJWT(u.Email, server.GetSecretKey())
+		token, err := utility.SignUserJWT(u.ID, server.GetSecretKey())
 		if err != nil {
 			t.Fatal(err)
 		}

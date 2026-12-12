@@ -69,6 +69,59 @@ def test_beta_auth_uses_request_transaction_without_global_sessions(bootstrapped
         assert reader.scalar(select(APIToken.token).where(APIToken.beta == beta)) is None
 
 
+def test_web_session_subject_is_the_user_id_so_email_less_accounts_sign_in(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    from common import resources
+
+    monkeypatch.setitem(resources._state, "secret_key", "test-only-session-subject-key")
+    from api.apps import create_session_token, manager
+    from api.utils.api_utils import _principal_for_token
+
+    external_id, local_id = uuid.uuid4().hex, uuid.uuid4().hex
+    local_email = local_id + "@session-subject.test"
+    connection = bootstrapped_engine.connect()
+    transaction = connection.begin()
+    session = Session(bind=connection)
+    try:
+        external = User(
+            id=external_id,
+            nickname="Feishu only",
+            email=None,
+            password=None,
+            account_kind=UserAccountKind.EXTERNAL.value,
+            login_channel="feishu",
+            access_token="active-session",
+            status=StatusEnum.VALID.value,
+        )
+        local = User(
+            id=local_id, nickname="Password user", email=local_email, password="unused", account_kind=UserAccountKind.LOCAL.value, access_token="active-session", status=StatusEnum.VALID.value
+        )
+        session.add_all([external, local, _tenant(external_id, "External personal"), _tenant(local_id, "Local personal")])
+        session.flush()
+        session.add_all([_membership(external_id, external_id), _membership(local_id, local_id)])
+        session.flush()
+
+        principal = _principal_for_token(session, create_session_token(external_id))
+        assert principal.id == external_id
+        assert principal.authentication.source is AuthenticationSource.WEB_SESSION
+        assert _principal_for_token(session, create_session_token(local_id)).id == local_id
+
+        # An email never names a session, even when it belongs to a live account.
+        with pytest.raises(HTTPException):
+            _principal_for_token(session, manager.create_access_token(data={"sub": local_email}))
+
+        external.access_token = "INVALID_logged-out"
+        session.flush()
+        with pytest.raises(HTTPException):
+            _principal_for_token(session, create_session_token(external_id))
+    finally:
+        session.close()
+        if transaction.is_active:
+            transaction.rollback()
+        connection.close()
+
+
 def test_legacy_owner_adapter_uses_one_live_personal_membership(
     bootstrapped_engine: Engine,
 ) -> None:

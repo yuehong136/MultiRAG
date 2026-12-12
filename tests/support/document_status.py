@@ -127,7 +127,7 @@ def assert_retired_status_has_no_work(env: dict[str, Any], monkeypatch: pytest.M
         calls.append("status write")
         raise AssertionError("retired status route executed a write")
 
-    expired = manager.create_access_token(data={"sub": f"{env['owners'][0]}@upload.test"}, expires=timedelta(seconds=-1))
+    expired = manager.create_access_token(data={"sub": env["owners"][0]}, expires=timedelta(seconds=-1))
     with monkeypatch.context() as scoped:
         for target, attribute in [
             (status_service, "change_document_status"),

@@ -62,7 +62,7 @@ def app_lists(bootstrapped_engine: sa.Engine) -> Iterator[dict[str, Any]]:
             "ids": ids,
             "engine": bootstrapped_engine,
             "async_engine": engine,
-            "credentials": {"jwt": manager.create_access_token(data={"sub": f"{actor}@list.test"}), "key": token},
+            "credentials": {"jwt": manager.create_access_token(data={"sub": actor}), "key": token},
         }
     finally:
         client.close()

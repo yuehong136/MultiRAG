@@ -169,7 +169,7 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
             ("duplicate-beta-rows", {"Authorization": "Bearer " + beta["duplicate"]}),
             ("inactive-tenant", {"Authorization": "Bearer " + beta["inactive"]}),
             ("API-token", {"Authorization": "Bearer " + tokens["owner"]}),
-            ("JWT", {"Authorization": "Bearer " + manager.create_access_token(data={"sub": owners["owner"] + "@beta-scope.test"})}),
+            ("JWT", {"Authorization": "Bearer " + manager.create_access_token(data={"sub": owners["owner"]})}),
             ("duplicate-headers", [("Authorization", "Bearer " + beta["owner"]), ("Authorization", "Bearer " + beta["foreign"])]),
         ]
         for label, headers in invalid:

@@ -860,7 +860,7 @@ def test_logout_persists_invalidation_and_commit_failure_rolls_back(owned_engine
         membership=TenantMembershipEvidence(platform_user_id=owner, tenant_id=owner),
         authentication=AuthenticationContext(source=AuthenticationSource.WEB_SESSION, assurance=IdentityAssurance.AUTHENTICATED, validated_at=datetime.now(UTC)),
     )
-    jwt = manager.create_access_token(data={"sub": email})
+    jwt = manager.create_access_token(data={"sub": owner})
 
     async def invoke(fail: bool = False) -> None:
         async_engine = create_async_engine(owned_engine.url)
@@ -881,7 +881,7 @@ def test_logout_persists_invalidation_and_commit_failure_rolls_back(owned_engine
         asyncio.run(invoke(True))
     with Session(owned_engine) as db:
         assert db.get(User, owner).access_token == "old-access"
-        assert load_user(email, db) is not None
+        assert load_user(owner, db) is not None
     asyncio.run(invoke())
     with Session(owned_engine) as db:
         assert db.get(User, owner).access_token.startswith("INVALID_")

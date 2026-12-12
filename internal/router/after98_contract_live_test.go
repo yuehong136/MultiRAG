@@ -213,7 +213,7 @@ func TestAfter98RouterContractsJWTAPIAndSQL(t *testing.T) {
 		if err = db.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id, Role: role, Status: &active}).Error; err != nil {
 			t.Fatal("seed owner membership", err)
 		}
-		tokens[id], err = utility.SignUserJWT(user.Email, secret)
+		tokens[id], err = utility.SignUserJWT(user.ID, secret)
 		if err != nil {
 			t.Fatal("sign JWT")
 		}
@@ -232,11 +232,11 @@ func TestAfter98RouterContractsJWTAPIAndSQL(t *testing.T) {
 		t.Fatal("disable fixture account", err)
 	}
 	tokens["invalid"] = "invalid"
-	tokens["wrong"], err = utility.SignUserJWT("owner@after98.invalid", "another-owned-signing-key")
+	tokens["wrong"], err = utility.SignUserJWT("owner", "another-owned-signing-key")
 	if err != nil {
 		t.Fatal("sign negative JWT", err)
 	}
-	tokens["expired"], err = jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "owner@after98.invalid", ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}).SignedString([]byte(secret))
+	tokens["expired"], err = jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "owner", ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}).SignedString([]byte(secret))
 	if err != nil {
 		t.Fatal("sign expired JWT", err)
 	}

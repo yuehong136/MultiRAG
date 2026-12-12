@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from api.db import UserAccountKind
 from api.db.db_models import Base, User
 from api.db.services.user_service import UserService
-from tests.support.database import scratch_database
+from tests.support.database import rewind_enterprise_web_login, scratch_database
 from tests.support.resource_journal import ResourceJournal
 
 _USER_ACCOUNT_REVISION = "7c8d9e0f1a2b"
@@ -127,6 +127,7 @@ def stored_schema_bootstrap_engine(
                 alembic_cfg.get_main_option("script_location"),
             )
             cfg.attributes["connection"] = connection
+            rewind_enterprise_web_login(cfg)
             command.stamp(cfg, _PRE_PROVIDER_REVISION)
             command.downgrade(cfg, _PRE_USER_ACCOUNT_REVISION)
         yield stored_engine

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException, UserNotFoundError
 from api.db import UserTenantRole
-from api.db.db_models import SessionLocal, get_db
+from api.db.db_models import SessionLocal, User, get_db
 from api.db.services import UserService
 from api.db.services.user_service import TenantService
 from api.utils.crypt import decrypt
@@ -39,9 +39,9 @@ admin_manager = LoginManager(settings.SECRET_KEY, token_url="/api/v1/admin/login
 
 
 @admin_manager.user_loader()
-def load_admin_user(email: str, db: Session = None):
+def load_admin_user(user_id: str, db: Session | None = None) -> User | None:
     """
-    加载管理员用户（用于 JWT token 验证）
+    按 JWT subject（``User.id``）加载管理员用户
     """
     if db is None:
         db = SessionLocal()
@@ -50,7 +50,7 @@ def load_admin_user(email: str, db: Session = None):
         close_db = False
 
     try:
-        users = UserService.query(db, email=email, status=StatusEnum.VALID.value)
+        users = UserService.query(db, id=user_id, status=StatusEnum.VALID.value)
         if not users:
             return None
 
@@ -58,17 +58,17 @@ def load_admin_user(email: str, db: Session = None):
 
         # 检查是否是管理员
         if not user.is_superuser:
-            logging.warning(f"User {email} is not admin")
+            logging.warning("User %s is not admin", user_id)
             return None
 
         # 检查是否被登出
         if user.access_token and user.access_token.startswith("INVALID_"):
-            logging.warning(f"Admin {email} has been logged out")
+            logging.warning("Admin %s has been logged out", user_id)
             return None
 
         # 检查是否被禁用
         if user.is_active == ActiveEnum.INACTIVE.value:
-            logging.warning(f"Admin {email} is inactive")
+            logging.warning("Admin %s is inactive", user_id)
             return None
 
         return user
@@ -174,7 +174,7 @@ def login_admin(db: Session, email: str, password: str):
     db.commit()
 
     # 生成 JWT token
-    jwt_token = admin_manager.create_access_token(data={"sub": email})
+    jwt_token = admin_manager.create_access_token(data={"sub": user.id})
 
     resp_data = user.to_dict()
     msg = "Welcome back!"

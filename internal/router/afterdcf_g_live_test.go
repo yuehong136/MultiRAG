@@ -85,7 +85,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 		if err := f.DB.Create(&entity.User{ID: id, Email: id + "@example.test", Nickname: id, AccessToken: &token, Status: &active, AccountKind: "local"}).Error; err != nil {
 			t.Fatal(err)
 		}
-		credential, err := utility.SignUserJWT(id+"@example.test", server.GetSecretKey())
+		credential, err := utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("sign controlled JWT")
 		}

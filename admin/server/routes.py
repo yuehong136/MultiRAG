@@ -1,18 +1,23 @@
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from auth import AdminAuth, admin_manager, login_admin, logout_admin
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from responses import APIResponse, error_response, success_response
 from roles import RoleMgr
 from services import ConfigMgr, EnvironmentsMgr, SandboxMgr, ServiceMgr, SettingsMgr, UserMgr, UserServiceMgr
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException
-from api.db.db_models import get_db
+from api.db.db_models import User, get_db
 from api.utils.api_utils import generate_confirmation_token
+from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
+from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
+from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
 from common.log_utils import get_log_levels, set_log_level
 from common.time_utils import current_timestamp, datetime_format
 from common.versions import get_multirag_version
@@ -717,3 +722,119 @@ def set_logger_level(data: LogLevelRequest, user=Depends(admin_manager)) -> APIR
         return error_response(f"Invalid log level: {data.level}", 400)
     except Exception as e:
         return error_response(str(e), 500)
+
+
+# ========== 飞书网页登录（基础层，EIM-ADR-29） ==========
+
+
+class FeishuLoginSettingsUpdate(BaseModel):
+    """飞书登录配置的部分更新；未出现的字段保持不变。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool | None = Field(default=None, description="是否在登录页提供飞书登录")
+    app_id: str | None = Field(default=None, max_length=128, description="飞书应用 App ID")
+    app_secret: str | None = Field(default=None, max_length=256, description="只写：新的 App Secret")
+    clear_app_secret: StrictBool = Field(default=False, description="删除后台保存的 App Secret")
+    domain: Literal["feishu", "lark"] | None = Field(default=None, description="飞书或 Lark 国际版")
+    redirect_uri: str | None = Field(default=None, max_length=1024, description="飞书后台登记的重定向 URL")
+    registration: Literal["closed", "approval", "open"] | None = Field(default=None, description="新用户注册方式")
+    allowed_tenant_keys: list[str] | None = Field(default=None, max_length=200, description="允许的飞书组织 tenant_key；空表示不限")
+
+
+@admin_router.get("/auth/feishu", response_model=APIResponse[dict], summary="获取飞书登录配置", description="返回生效配置；App Secret 只报告是否已设置")
+def get_feishu_login_settings(user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+    return success_response(load_feishu_settings_sync(db).admin_view())
+
+
+@admin_router.put("/auth/feishu", response_model=APIResponse[dict], summary="修改飞书登录配置", description="部署配置管理的字段不可修改")
+def update_feishu_login_settings(data: FeishuLoginSettingsUpdate, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+    changes = data.model_dump(exclude_unset=True, exclude={"clear_app_secret"})
+    try:
+        updated = save_admin_settings(db, changes, clear_app_secret=data.clear_app_secret)
+        db.commit()
+    except FeishuSettingsError as exc:
+        db.rollback()
+        return error_response(str(exc), 400)
+    logging.info("admin_event=feishu_login_settings_updated admin=%s fields=%s", user.id, ",".join(sorted(changes)) or "-")
+    return success_response(updated.admin_view(), "Feishu login settings updated")
+
+
+class EnterpriseConnectionUpdate(BaseModel):
+    """是否让该企业连接接管其组织的网页飞书登录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    web_login_enabled: StrictBool = Field(description="开启后该组织的人经企业连接登录网页")
+
+
+@admin_router.get(
+    "/auth/feishu/enterprise-connections",
+    response_model=APIResponse[list],
+    summary="可用于网页登录的企业连接",
+    description="列出飞书企业连接及能否接管网页登录；不返回 tenant_key 或 App ID",
+)
+def get_enterprise_connections(user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list]:
+    return success_response(list_enterprise_connections(db, load_feishu_settings_sync(db)))
+
+
+@admin_router.put(
+    "/auth/feishu/enterprise-connections/{account_id}",
+    response_model=APIResponse[dict],
+    summary="开关企业连接的网页登录",
+    description="只有登录应用本身的企业连接可以开启；关闭后该组织回到基础层",
+)
+def update_enterprise_connection(
+    account_id: Annotated[str, PathParam(min_length=1, max_length=32)],
+    data: EnterpriseConnectionUpdate,
+    user: User = Depends(admin_manager),
+    db: Session = Depends(get_db),
+) -> APIResponse[dict]:
+    try:
+        view = set_web_login(db, load_feishu_settings_sync(db), account_id, data.web_login_enabled)
+        db.commit()
+    except EnterpriseConnectionError as exc:
+        db.rollback()
+        # Like the registration review: the reason is the message the page translates.
+        return error_response(exc.reason, 404 if exc.reason == "not_found" else 409)
+    logging.info("admin_event=enterprise_web_login_updated admin=%s connection=%s enabled=%s", user.id, account_id, data.web_login_enabled)
+    return success_response(view, "Enterprise connection updated")
+
+
+@admin_router.get("/auth/registration-requests", response_model=APIResponse[dict], summary="注册申请列表", description="飞书新用户的注册申请，默认只列待审批")
+def list_registration_requests(
+    state: Literal["pending", "approved", "rejected"] | None = "pending",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(admin_manager),
+    db: Session = Depends(get_db),
+) -> APIResponse[dict]:
+    return success_response(list_requests(db, state=state, page=page, page_size=page_size))
+
+
+def _review(db: Session, action: str, request_id: str, admin_id: str) -> APIResponse[dict]:
+    try:
+        if action == "approve":
+            result = approve_request(db, request_id, decided_by=admin_id)
+        else:
+            result = reject_request(db, request_id, decided_by=admin_id)
+        db.commit()
+    except RegistrationReviewError as exc:
+        db.rollback()
+        status = 404 if exc.reason == "not_found" else 409
+        return error_response(exc.reason, status)
+    except IntegrityError:
+        db.rollback()
+        return error_response("identity_in_use", 409)
+    logging.info("admin_event=registration_request_%s admin=%s request=%s", action, admin_id, request_id)
+    return success_response(result)
+
+
+@admin_router.post("/auth/registration-requests/{request_id}/approve", response_model=APIResponse[dict], summary="批准注册申请", description="在一个事务里创建账号、个人空间和飞书登录身份")
+def approve_registration_request(request_id: str, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+    return _review(db, "approve", request_id, user.id)
+
+
+@admin_router.post("/auth/registration-requests/{request_id}/reject", response_model=APIResponse[dict], summary="拒绝注册申请", description="拒绝后此人仍可关联已有账号")
+def reject_registration_request(request_id: str, user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[dict]:
+    return _review(db, "reject", request_id, user.id)

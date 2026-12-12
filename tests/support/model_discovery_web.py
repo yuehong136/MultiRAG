@@ -179,7 +179,7 @@ def run_web_discovery(
     thread: threading.Thread | None = None
     address = ("127.0.0.1", 0)
     origin = ""
-    token = manager.create_access_token(data={"sub": email})
+    token = manager.create_access_token(data={"sub": owner})
     try:
         for _attempt in range(32):
             address = ("127.0.0.1", 30000 + int(uuid4().hex[:4], 16) % 20000)

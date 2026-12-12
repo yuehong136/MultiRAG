@@ -209,7 +209,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	api := start("127.0.0.1:18931", app)
 	tokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {
-		tokens[id], err = utility.SignUserJWT(id+"@after33.invalid", server.GetSecretKey())
+		tokens[id], err = utility.SignUserJWT(id, server.GetSecretKey())
 		if err != nil {
 			t.Fatal("JWT")
 		}

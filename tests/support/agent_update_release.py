@@ -328,7 +328,7 @@ def release_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch)
             time.sleep(0.05)
         assert server.started
         with HTTPSession() as client:
-            client.headers["Authorization"] = f"Bearer {apps.manager.create_access_token(data={'sub': f'{owners[0]}@release.example.com'})}"
+            client.headers["Authorization"] = f"Bearer {apps.manager.create_access_token(data={'sub': owners[0]})}"
             yield {
                 "base": base,
                 "owners": owners,
@@ -338,8 +338,8 @@ def release_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch)
                 "reserve_redis_keys": reserve_redis_keys,
                 "task_ids": task_ids,
                 "runtime_tenants": runtime_tenants,
-                "jwts": [apps.manager.create_access_token(data={"sub": f"{owner}@release.example.com"}) for owner in owners],
-                "foreign_jwt": apps.manager.create_access_token(data={"sub": f"{owners[1]}@release.example.com"}),
+                "jwts": [apps.manager.create_access_token(data={"sub": owner}) for owner in owners],
+                "foreign_jwt": apps.manager.create_access_token(data={"sub": owners[1]}),
             }
 
 

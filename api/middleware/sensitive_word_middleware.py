@@ -14,7 +14,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.db.db_models import SessionLocal
-from api.utils.api_utils import get_json_result
+from api.utils.api_utils import get_json_result, session_subject
 from common import settings
 from common.constants import RetCode
 
@@ -198,15 +198,15 @@ class SensitiveWordFilterMiddleware(BaseHTTPMiddleware):
                     from api.db.services.user_service import UserService
 
                     token = auth_header.split(" ")[1]
-                    # 直接解析JWT token
+                    # 直接解析JWT token；会话 subject 是平台用户 ID
                     payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-                    email = payload.get("sub")
+                    user_id = session_subject(payload)
 
-                    if email:
+                    if user_id:
                         # 从数据库获取用户信息
                         db = SessionLocal()
                         try:
-                            user = UserService.query_user_onlywith_email(db, email)
+                            user = UserService.query_session_user(db, user_id)
                             if user:
                                 return {"id": user.id, "email": user.email}
                         finally:

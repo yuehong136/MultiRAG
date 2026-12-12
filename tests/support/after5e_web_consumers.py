@@ -95,7 +95,7 @@ def after5e_consumer_http(request: pytest.FixtureRequest, postgres_service: None
                     db.add(Tenant(id=owner, name="After5e scratch", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive", status="1"))
                     db.add(UserTenant(id=membership, user_id=owner, tenant_id=owner, role="owner", invited_by=owner, status="1"))
                 db.commit()
-            tokens = [manager.create_access_token(data={"sub": email}) for email in emails]
+            tokens = [manager.create_access_token(data={"sub": owner}) for owner in owners]
             token_files = [private / "owner.token", private / "peer.token"]
             for path, token in zip(token_files, tokens, strict=True):
                 private_consumer_file(path, token, journal, private_paths)

@@ -130,7 +130,7 @@ def test_real_http_google_pkce_state_and_credentials(oauth_api: dict[str, Any], 
     assert verifier not in callback.text and len(env["exchanges"]) == 1
     assert env["exchanges"][0]["code_verifier"] == [verifier]
     assert not cache.exists(state_key) and 0 < cache.ttl(result_key) <= oauth.WEB_FLOW_TTL_SECS
-    other_token = apps.manager.create_access_token(data={"sub": f"{env['owners'][1]}@upload.test"})
+    other_token = apps.manager.create_access_token(data={"sub": env["owners"][1]})
     denied = requests.post(result_url, headers={"Authorization": f"Bearer {other_token}"}, params={"source": source}, json={"flow_id": state}, timeout=10)
     assert denied.status_code == 200 and denied.json()["retcode"] == RetCode.PERMISSION_ERROR and cache.exists(result_key)
     result = requests.post(result_url, headers=headers, params={"source": source}, json={"flow_id": state}, timeout=10)

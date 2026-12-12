@@ -12,7 +12,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.apps import manager
+from api.apps import create_session_token
 from api.apps.auth import get_auth_client
 from api.db import UserAccountKind
 from api.db.db_models import User, get_async_db
@@ -201,7 +201,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
         try:
             await db.commit()
             msg = "Welcome back!"
-            jwt_token = manager.create_access_token(data={"sub": email})
+            jwt_token = create_session_token(user.id)
             return construct_response(data=response_data, auth=jwt_token, retmsg=msg)
         except Exception as e:
             await db.rollback()
@@ -501,7 +501,7 @@ async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_asyn
         if len(users) > 1:
             raise Exception(f"Same email: {email_address} exists!")
         user = users[0]
-        access_token = manager.create_access_token(data={"sub": user.email})
+        access_token = create_session_token(user.id)
         return construct_response(data=user.to_dict(for_self=True), auth=access_token, retmsg=f"{nickname}, welcome aboard!")
     except Exception as e:
         await db.run_sync(lambda s: rollback_user_registration(s, user_id))  # TODO(async-phase4)

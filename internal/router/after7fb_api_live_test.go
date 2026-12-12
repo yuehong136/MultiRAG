@@ -279,7 +279,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if actor != "" {
-			token, err := utility.SignUserJWT(actor+"@example.invalid", server.GetSecretKey())
+			token, err := utility.SignUserJWT(actor, server.GetSecretKey())
 			if err != nil {
 				t.Fatal(err)
 			}
