@@ -34,7 +34,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.model_contract import parse_model_id
 from api.db.services.chunk_feedback_service import ChunkFeedbackService
 from api.db.services.conversation_service import ConversationService, structure_answer
-from api.db.services.dialog_service import DialogService, async_chat, gen_mindmap
+from api.db.services.dialog_service import DialogService, async_chat, gen_mindmap, valid_chat_top_k
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -416,6 +416,9 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if err := _reject_legacy_payload(req):
         return False, err
 
+    if "top_k" in req and not valid_chat_top_k(req["top_k"]):
+        return False, "`top_k` must be an integer between 1 and 2048."
+
     if req.get("tenant_id"):
         return False, "`tenant_id` must not be provided."
 
@@ -498,6 +501,12 @@ def _prepare_update_payload(
     if not current_chat:
         return False, "Chat not found!"
     current = current_chat.to_dict()
+    if "top_k" in req and not valid_chat_top_k(req["top_k"]):
+        value = req["top_k"]
+        if type(value) is not int or not 2048 < value <= 10000 or value != current.get("top_k"):
+            return False, "`top_k` must be an integer between 1 and 2048."
+        # Full form saves may echo an unchanged legacy value. Do not rewrite it.
+        req.pop("top_k")
 
     if "name" in req:
         name, err = _normalize_name(req.get("name"), required=not merge_nested)

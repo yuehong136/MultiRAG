@@ -51,7 +51,7 @@ def retrieval_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     embedding = SimpleNamespace(db=None)
 
     async def retrieval(*_args: Any, **kwargs: Any) -> dict[str, list[Any]]:
-        calls.append(kwargs)
+        calls.append({**kwargs, "top_n": _args[6]})
         return {"chunks": [], "doc_aggs": []}
 
     monkeypatch.setattr(dialog_service, "resolve_model_type", lambda *_args: ["chat"])
@@ -132,3 +132,27 @@ def test_chat_generates_with_null_llm_setting(retrieval_calls: list[dict[str, An
 
     with pytest.raises(_GenerationReached):
         list(dialog_service.chat(dialog, _MESSAGES, db, stream=False))
+
+
+_TOP_K_CASES = [(17, 3, 17), (83, 6, 83), (31, 3, 31), (73, 5, 73), (129, 8, 129), (1, 6, 1), (2048, 9, 2048), (3000, 8, 1024), (0, 8, 1024), (None, 8, 1024), (True, 8, 1024), ("5", 8, 1024)]
+
+
+def test_chat_retrieves_with_per_dialog_limits(retrieval_calls: list[dict[str, Any]], db: Session) -> None:
+    for stored, size, expected in _TOP_K_CASES:
+        dialog = _dialog(None)
+        dialog.top_k, dialog.top_n = stored, size
+        with pytest.raises(_GenerationReached):
+            list(dialog_service.chat(dialog, _MESSAGES, db, stream=False))
+        assert (retrieval_calls[-1]["top"], retrieval_calls[-1]["top_n"], dialog.top_k) == (expected, size, stored)
+    assert len(retrieval_calls) == len(_TOP_K_CASES)
+
+
+async def test_async_chat_retrieves_with_per_dialog_limits(retrieval_calls: list[dict[str, Any]], async_db: AsyncSession) -> None:
+    for stored, size, expected in _TOP_K_CASES:
+        dialog = _dialog(None)
+        dialog.top_k, dialog.top_n = stored, size
+        with pytest.raises(_GenerationReached):
+            async for _answer in dialog_service.async_chat(dialog, _MESSAGES, async_db, stream=False):
+                pass
+        assert (retrieval_calls[-1]["top"], retrieval_calls[-1]["top_n"], dialog.top_k) == (expected, size, stored)
+    assert len(retrieval_calls) == len(_TOP_K_CASES)
