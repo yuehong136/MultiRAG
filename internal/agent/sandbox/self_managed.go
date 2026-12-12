@@ -68,6 +68,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // selfManagedDefaultEndpoint is the canonical executor_manager
@@ -341,6 +344,7 @@ func (p *SelfManagedProvider) ExecuteCode(
 		"structured_result":   structured,
 	}
 
+	common.Debug("CodeExec self_managed", zap.Bool("has_result", structured != nil), zap.Int("stdout_len", len(stdout)), zap.Int("stderr_len", len(raw.Stderr)), zap.Int("exit_code", raw.ExitCode))
 	return &ExecutionResult{
 		Stdout:        stdout,
 		Stderr:        raw.Stderr,

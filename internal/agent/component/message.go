@@ -36,6 +36,9 @@ import (
 
 	"multirag/internal/agent/audio"
 	"multirag/internal/agent/runtime"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 const componentNameMessage = "Message"
@@ -208,6 +211,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 				MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: state.TaskID, SessionID: state.RunID,
 				UserInput: query, AgentResponse: rendered,
 			}); err != nil {
+				common.Error("Message: memory_save failed", nil, zap.String("error_type", fmt.Sprintf("%T", err)))
 				out["memory_error"] = "Unable to persist the message to memory."
 				if errors.Is(err, ErrMemoryServiceMissing) {
 					out["memory_error"] = ErrMemoryServiceMissing.Error()

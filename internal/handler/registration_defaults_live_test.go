@@ -34,7 +34,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Skip("requires owned SQL fixture")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("warn"); err != nil {
+	if err := common.Init("warn", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(configPath); err != nil {

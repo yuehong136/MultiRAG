@@ -26,6 +26,9 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // StreamEvent is the unit emitted by canvas components to the SSE writer.
@@ -70,10 +73,6 @@ func NewChannelEmitter(buffer int) StreamEmitter {
 	return &channelEmitter{ch: make(chan StreamEvent, buffer)}
 }
 
-// Emit pushes ev onto the channel. Non-blocking: if the buffer is full
-// the event is dropped and a warning is logged. Returning a nil error
-// on drop is intentional — the canvas run must keep going even if the
-// SSE consumer is slow or absent.
 var (
 	ErrStreamClosed = errors.New("canvas: stream closed")
 	ErrStreamFull   = errors.New("canvas: stream buffer full")
@@ -89,6 +88,7 @@ func (e *channelEmitter) Emit(ev StreamEvent) error {
 	case e.ch <- ev:
 		return nil
 	default:
+		common.Warn("canvas stream: dropping event (buffer full)", zap.String("event", ev.Event), zap.String("task", ev.TaskID))
 		return ErrStreamFull
 	}
 }

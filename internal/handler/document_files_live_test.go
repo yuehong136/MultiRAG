@@ -90,7 +90,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	t.Chdir("../..")
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal("test logger unavailable")
 	}
 	readConfig := func(path string, target any) {

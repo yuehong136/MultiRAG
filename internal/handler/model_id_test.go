@@ -101,7 +101,7 @@ func modelIDScratchDB(t *testing.T) (*gorm.DB, *sql.DB, *testsupport.CaseJournal
 
 func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	db, read, j := modelIDScratchDB(t)
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {

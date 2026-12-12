@@ -26,6 +26,9 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // ErrCodeExecSandboxMissing is returned when no sandbox client is
@@ -144,6 +147,7 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	// stub is in place, the call surfaces
 	// ErrCodeExecSandboxMissing; once a real client is
 	// installed via SetSandboxClient at boot, the script runs.
+	common.Debug("CodeExec tool invoke", zap.String("lang", lang), zap.Int("timeout", args.Timeout), zap.Int("arguments_keys", len(args.Args)), zap.Int("script_len", len(script)))
 	client := GetSandboxClient()
 	resp, err := client.ExecuteCode(ctx, SandboxRequest{
 		Lang:      lang,
@@ -191,6 +195,7 @@ func codeExecResultJSON(r *SandboxResponse) (string, error) {
 		out.ActualType = InferCodeExecActualType(out.RawResult)
 		out.Content = RenderCodeExecCanonicalContent(out.RawResult)
 	}
+	common.Debug("CodeExec tool", zap.String("actual_type", out.ActualType), zap.Int("content_len", len(out.Content)), zap.Int("stderr_len", len(r.Stderr)), zap.Int("stdout_len", len(r.Stdout)))
 	b, err := json.Marshal(out)
 	if err != nil {
 		return "", fmt.Errorf("code_exec: marshal result: %w", err)

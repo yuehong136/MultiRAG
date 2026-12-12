@@ -61,7 +61,9 @@ func TestSkillCoreLiveServer(t *testing.T) {
 	dao.DB = db
 	pool, _ := db.DB()
 	defer pool.Close()
-	_ = common.Init("error")
+	if err := common.Init("error", common.FileOutput{}); err != nil {
+		t.Fatal(err)
+	}
 	server.SetSecretKey(cfg.SecretKey)
 	blobs, e := skills.NewObjectStore(&cfg.Minio)
 	if e != nil {

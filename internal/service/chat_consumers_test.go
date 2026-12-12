@@ -27,7 +27,7 @@ func TestTenantDefaultModelNames(t *testing.T) {
 }
 
 func TestChatConsumersUseBoundInstanceAndContext(t *testing.T) {
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	var answer, reasoning atomic.Value

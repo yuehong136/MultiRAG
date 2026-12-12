@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"multirag/internal/harness/graph/constants"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // NATSSaver implements BaseCheckpointer using NATS KV Store (JetStream-backed).
@@ -334,15 +336,13 @@ func (s *NATSSaver) collectGarbage(ctx context.Context) {
 			if err := s.kv.Purge(ctx, key, jetstream.LastRevision(entry.Revision())); err == nil {
 				purged++
 			} else if ctx.Err() == nil && !errors.Is(err, jetstream.ErrKeyExists) {
-				log.Printf("[NATSSaver] GC: failed to purge checkpoint key: %v", err)
+				common.Warn("NATSSaver GC failed to purge checkpoint key", zap.Error(err))
 			}
 		}
 	}
 
 	if purged > 0 {
-		// TODO: Replace with application-level structured logger when available.
-		// Using log.Printf as a lightweight fallback for GC events.
-		log.Printf("[NATSSaver] GC: purged %d completed graph instances (keys)", purged)
+		common.Info("NATSSaver GC purged completed graph instances", zap.Int("purged", purged))
 	}
 }
 

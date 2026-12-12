@@ -22,7 +22,7 @@ import (
 
 func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 	db, read, journal := modelIDScratchDB(t)
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {

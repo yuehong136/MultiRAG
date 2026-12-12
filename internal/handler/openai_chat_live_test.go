@@ -83,7 +83,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	if err := scoped.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Chat{}, &entity.ChatSession{}, &entity.TenantLLM{}, &entity.TenantLangfuse{}, &entity.Knowledgebase{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1, DictPath: os.Getenv("RAG_DICT_PATH")}); err != nil {

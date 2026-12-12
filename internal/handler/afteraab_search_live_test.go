@@ -105,7 +105,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	// The source endpoint payload stays private. Register the derived server

@@ -29,6 +29,9 @@ import (
 
 	"multirag/internal/agent/component/prompts"
 	"multirag/internal/agent/runtime"
+
+	"go.uber.org/zap"
+	"multirag/internal/common"
 )
 
 // LLMComponent is a one-shot chat call.
@@ -289,10 +292,12 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	var err error
 	p.SystemPrompt, err = resolvePrompt(ctx, p.SystemPrompt)
 	if err != nil {
+		common.Warn("component: LLM: resolve system_prompt", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return nil, fmt.Errorf("LLM system prompt: %w", err)
 	}
 	p.UserPrompt, err = resolvePrompt(ctx, p.UserPrompt)
 	if err != nil {
+		common.Warn("component: LLM: resolve user_prompt", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return nil, fmt.Errorf("LLM user prompt: %w", err)
 	}
 	if p.Cite {
@@ -340,6 +345,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 			}
 			structured, matched = matchOutputStructure(retry.Content, p.OutputStructure)
 			if !matched {
+				common.Warn("component: LLM: output_structure missing after retry")
 				return nil, fmt.Errorf("LLM structured output is missing requested fields")
 			}
 			resp = retry
@@ -352,6 +358,8 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	if p.JSONOutput {
 		if object, ok := matchOutputStructure(resp.Content, nil); ok {
 			out["json"] = object
+		} else {
+			common.Warn("component: LLM: json_output=true but content is not valid JSON")
 		}
 	}
 	return out, nil

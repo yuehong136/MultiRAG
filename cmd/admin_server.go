@@ -50,7 +50,7 @@ func main() {
 	}
 
 	// Initialize logger
-	if err := common.Init("info"); err != nil {
+	if err := common.Init("info", common.FileOutput{}); err != nil {
 		panic("failed to initialize logger: " + err.Error())
 	}
 
@@ -70,21 +70,27 @@ func main() {
 		cfg.Log.Level = "debug"
 	}
 
-	// Update the shared level without replacing captured loggers
-	if cfg.Log.Level != "" && cfg.Log.Level != "info" {
-		if err := common.Init(cfg.Log.Level); err != nil {
-			common.Error("Failed to apply configured log level", err)
-		}
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = "info"
+	}
+	fileOut := common.FileOutput{
+		Path:       "admin_server.log",
+		MaxSize:    cfg.Log.MaxSize,
+		MaxBackups: cfg.Log.MaxBackups,
+		MaxAge:     cfg.Log.MaxAge,
+		Compress:   common.ResolveCompress(cfg.Log.Compress),
+	}
+	if cfg.Log.Path != "" {
+		fileOut.Path = cfg.Log.Path
+	}
+	if err := common.Init(cfg.Log.Level, fileOut); err != nil {
+		common.Fatal("Failed to configure logging", zap.Error(err))
 	}
 
 	common.Info("Server mode", zap.String("mode", cfg.Server.Mode))
 
-	// Set Gin mode
-	if cfg.Server.Mode == "release" {
-		gin.SetMode(gin.ReleaseMode)
-	} else {
-		gin.SetMode(gin.DebugMode)
-	}
+	// Gin debug redirects print raw URLs. The application level is controlled by zap.
+	gin.SetMode(gin.ReleaseMode)
 
 	// Initialize database
 	if err := dao.InitDB(); err != nil {
@@ -137,16 +143,7 @@ func main() {
 	// Create Gin engine
 	ginEngine := gin.New()
 
-	// Middleware
-	if cfg.Server.Mode == "debug" {
-		ginEngine.Use(gin.Logger())
-	}
-	ginEngine.Use(gin.Recovery())
-	// Log request URL for every request
-	ginEngine.Use(func(c *gin.Context) {
-		common.Info("HTTP Request", zap.String("url", c.Request.URL.String()), zap.String("method", c.Request.Method))
-		c.Next()
-	})
+	ginEngine.Use(common.GinLogger(), gin.RecoveryWithWriter(nil))
 
 	// Setup routes
 	r.Setup(ginEngine)
@@ -161,7 +158,7 @@ func main() {
 	// Print version
 	common.Info("MultiRAG version", zap.String("version", utility.GetMultiRAGVersion()))
 
-	// Print all configuration settings
+	// Report loaded sections without printing their values.
 	server.PrintAll()
 
 	// Print MultiRAG Admin logo

@@ -26,6 +26,8 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/parser"
+
+	"go.uber.org/zap"
 )
 
 const agentExecutionTTL = 24 * time.Hour
@@ -80,8 +82,10 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, id)
 	}
 	if err != nil {
+		common.Debug("llm credentials: tenant model lookup failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return nil, fmt.Errorf("Unable to resolve authorized agent model.")
 	}
+	common.Debug("llm credentials: tenant model resolved", zap.Bool("api_key_present", bound != nil && bound.APIConfig != nil && bound.APIConfig.APIKey != nil && *bound.APIConfig.APIKey != ""))
 	return bound, nil
 }
 
@@ -316,8 +320,10 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	runCtx = canvas.WithState(runCtx, state)
 	store := canvas.NewRedisCheckPointStoreWithClient(client, agentExecutionTTL)
+	common.Debug("RunAgent root", zap.String("canvas", canvasID), zap.String("run", runID), zap.Int("input_keys", len(record.Input)))
 	compiled, err := canvas.Compile(runCtx, graph, canvas.WithCheckPointStore(store))
 	if err != nil {
+		common.Debug("RunAgent compile err", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", err)))
 		cancel()
 		return nil, common.CodeNotImplemented, fmt.Errorf("Agent DSL cannot execute: %w", err)
 	}
@@ -416,6 +422,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			case out <- AgentRunEvent{Event: event, RunID: runID, Data: data, MessageID: messageID, TaskID: runID, SessionID: record.SessionID, CreatedAt: time.Now().Unix()}:
 			case <-ctx.Done():
 			case <-timer.C:
+				common.Warn("Agent event delivery timed out", zap.String("run", runID), zap.String("event", event))
 				cancel()
 			}
 		}
@@ -449,6 +456,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		persistCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 		status, err := finalizeAgentExecution(persistCtx, client, runID, token, record)
 		if err != nil {
+			common.Warn("RunAgent finalize failed", zap.String("run", runID), zap.String("type", fmt.Sprintf("%T", err)))
 			event = "error"
 			data = map[string]any{"message": "Unable to persist execution status."}
 		} else if status == "cancelled" {
