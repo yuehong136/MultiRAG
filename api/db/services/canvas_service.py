@@ -677,7 +677,7 @@ async def completion(
         user_message["metadata"] = metadata
     conv["message"].append(user_message)
     attempted_message_count = len(conv["message"])
-    prior_references = copy.deepcopy(conv.get("reference") or [])
+    prior_references = copy.deepcopy(conv.get("reference"))
 
     # 流式运行
     txt = ""
@@ -722,6 +722,26 @@ async def completion(
         round_persisted = True
 
     try:
+        # Pair packages with actual answers, excluding the opening greeting.
+        # Fail before running tools if the stored shape cannot be appended safely.
+        references = prior_references
+        if references is None:
+            references = []
+        if isinstance(references, dict):
+            if "chunks" in references or "reference" in references or "doc_aggs" in references:
+                references = [references]
+            else:
+                if not all(str(key).isascii() and str(key).isdecimal() for key in references):
+                    raise ValueError("Invalid stored Agent references.")
+                turns = [(str(key).lstrip("0"), value) for key, value in references.items()]
+                references = [value for _, value in sorted(turns, key=lambda item: (len(item[0]), item[0]))]
+        answer_count = sum(message.get("role") == "assistant" for message in conv["message"][1:])
+        if not isinstance(references, list) or len(references) > answer_count:
+            raise ValueError("Invalid stored Agent references.")
+        # Some legacy histories lack packages for the last few answers.
+        # Keep their slots empty so the current citations stay on this turn.
+        references = references + [{} for _ in range(answer_count - len(references))]
+
         async with aclosing(canvas.run(**run_kwargs)) as run_events:
             async for ans in run_events:
                 ans["session_id"] = session_id
@@ -789,13 +809,9 @@ async def completion(
                 "surface_ids": sorted(a2ui_surface_ids),
             }
         conv["message"].append(assistant_message)
-        prior_references = conv.get("reference") or []
-        if isinstance(prior_references, dict):
-            prior_references = [prior_references] if "chunks" in prior_references else [value for _, value in sorted(prior_references.items(), key=lambda item: int(item[0]))]
-        if not isinstance(prior_references, list):
-            raise ValueError("Invalid stored Agent references.")
         current_reference = canvas.get_reference()
-        conv["reference"] = copy.deepcopy(prior_references) + [copy.deepcopy(current_reference) if isinstance(current_reference, dict) else {}]
+        references.append(copy.deepcopy(current_reference) if isinstance(current_reference, dict) else {})
+        conv["reference"] = references
         conv["errors"] = canvas.error
         conv["dsl"] = str(canvas)
 
