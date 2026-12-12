@@ -8,7 +8,9 @@ import copy
 import json
 import os
 import subprocess
+import sys
 import threading
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -17,7 +19,9 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
+from api.db import db_models
 from api.db.db_models import Document, Knowledgebase, UserTenant
 from api.db.services import document_status_service as status_service
 from common import settings
@@ -490,26 +494,43 @@ def test_scoped_chunk_list_and_switch(status_api: dict[str, Any], monkeypatch: p
     assert index_rows(env) == before
     print("Python GET / PATCH owner, sibling denied, 0 / false, independent strong Milvus readback and full row restoration")
 
-    import sys
-
     calls: list[str] = []
     monkeypatch.setattr(sys.modules["api.apps.restful_apis.chunk"], "_embedding_model", lambda *_args: _ModelOutput("controlled", calls))
     assert_enable_waits_for_document_lock(env, url, ids)
     assert all(row["available_int"] == 0 for row in index_rows(env, env["doc"]))
     assert change(env, [env["doc"]], 0).json()["code"] == 0
     point = f"{url}/{ids[0]}"
-    assert requests.get(url, headers=headers, timeout=15).json()["data"]["total"] == 2
+    listing = requests.get(url, headers=headers, timeout=15).json()["data"]
+    assert listing["total"] == 2 and listing["doc"]["status"] == "0"
     assert requests.get(point, headers=headers, timeout=15).json()["code"] == 0
     assert requests.patch(point, headers=headers, json={"content": "edited while disabled"}, timeout=15).json()["code"] == 0
     assert calls == ["encode"]
     assert requests.patch(point, headers=headers, json={"available": True}, timeout=15).json()["code"] != 0
     assert requests.patch(url, headers=headers, json={"chunk_ids": ids, "available": False}, timeout=15).json()["code"] == 0
-    for flag in (0, 1):
-        if flag:
-            assert change(env, [env["doc"]], 1).json()["code"] == 0
-        rows = index_rows(env, env["doc"])
-        assert rows[0]["content_with_weight"] == "edited while disabled"
-        assert [row["available_int"] for row in rows] == [flag, flag]
-        result = settings.docStoreConn.search(["id"], [], {"doc_id": env["doc"], "available_int": 1}, [], OrderByExpr(), 0, 10, [env["collection"]], [env["kb"]])
-        assert settings.docStoreConn.get_total(result) == 2 * flag
-    print("Python disabled document list/get/edit/switch and Milvus available-only search 0 -> 2 after document enable; controlled embeddings")
+    created = requests.post(url, headers=headers, json={"content": "created while disabled"}, timeout=20).json()
+    assert created["code"] == 0 and created["data"]["chunk"]["available"] is False, created
+    with Session(env["engine"]) as db:
+        name = db.get(Knowledgebase, env["kb"]).name
+    model = _ModelOutput("controlled", calls)
+    embedder = SimpleNamespace(encode_queries=lambda text: (model.encode([text])[0][0], 1))
+    # Retrieval opens its own short-lived SQL session outside FastAPI's dependency override.
+    engine = create_async_engine(env["engine"].url, poolclass=NullPool)
+    monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(engine, expire_on_commit=False))
+    try:
+        for flag in (0, 1):
+            if flag:
+                assert change(env, [env["doc"]], 1).json()["code"] == 0
+            rows = index_rows(env, env["doc"])
+            assert next(row for row in rows if row["pk"] == ids[0])["content_with_weight"] == "edited while disabled"
+            assert [row["available_int"] for row in rows] == [flag] * 3
+            result = settings.docStoreConn.search(["id"], [], {"doc_id": env["doc"], "available_int": 1}, [], OrderByExpr(), 0, 10, [env["collection"]], [env["kb"]])
+            assert settings.docStoreConn.get_total(result) == 3 * flag
+            hits = event_loop.run(
+                settings.retriever.retrieval(
+                    "edited", None, embedder, env["owners"][0], [name], 1, 10, similarity_threshold=0.0, vector_similarity_weight=1.0, doc_ids=[env["doc"]], kb_ids=[env["kb"]]
+                )
+            )
+            assert len(hits["chunks"]) == 3 * flag
+    finally:
+        event_loop.run(engine.dispose())
+    print("Python disabled document list/get/edit/switch/create and Milvus retrieval 0 -> 3 after document enable; controlled embeddings")

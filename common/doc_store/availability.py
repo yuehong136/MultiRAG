@@ -93,9 +93,12 @@ def complete_availability_update(response: Any) -> bool:
     raw = getattr(raw, "body", raw)
     if not isinstance(raw, Mapping) or raw.get("timed_out") is not False or raw.get("failures") != []:
         return False
-    counts = [raw.get(key) for key in ("total", "updated", "noops", "version_conflicts")]
-    if any(type(value) is not int or value < 0 for value in counts):
-        return False
+    counts: list[int] = []
+    for key in ("total", "updated", "noops", "version_conflicts"):
+        value = raw.get(key)
+        if type(value) is not int or value < 0:
+            return False
+        counts.append(value)
     total, updated, noops, conflicts = counts
     return total > 0 and total == updated + noops and conflicts == 0 and raw.get("deleted", 0) == 0
 
