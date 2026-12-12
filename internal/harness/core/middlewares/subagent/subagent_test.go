@@ -335,7 +335,7 @@ func TestSubAgent_Basic(t *testing.T) {
 		"parent final answer",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -373,7 +373,7 @@ func TestSubAgent_DeclarativeConfig(t *testing.T) {
 		"parent ok",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -417,7 +417,7 @@ func TestSubAgent_DeclarativeWithOwnTools(t *testing.T) {
 		"parent done",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -454,7 +454,7 @@ func TestSubAgent_MultipleSubAgents(t *testing.T) {
 		"parent done",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -491,7 +491,7 @@ func TestSubAgent_AgentFactory(t *testing.T) {
 		"parent with factory",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -531,7 +531,7 @@ func TestSubAgent_MiddlewareChain(t *testing.T) {
 		Model:       parentModel,
 		Middlewares: []core.ReActMiddleware{tracker, mw},
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -568,7 +568,7 @@ func TestSubAgent_NestedSubAgent(t *testing.T) {
 		),
 		Middlewares: []core.ReActMiddleware{innerMW},
 	}
-	innerMW.BindToConfig(context.Background(), innerCfg)
+	innerMW.Init(context.Background(), innerCfg)
 	middleAgent := core.NewReActAgent(innerCfg).WithName("middle").WithDescription("Middle sub-agent")
 
 	// Top-level.
@@ -584,7 +584,7 @@ func TestSubAgent_NestedSubAgent(t *testing.T) {
 		),
 		Middlewares: []core.ReActMiddleware{outerMW},
 	}
-	outerMW.BindToConfig(context.Background(), outerCfg)
+	outerMW.Init(context.Background(), outerCfg)
 	topAgent := core.NewReActAgent(outerCfg)
 
 	ctx := context.Background()
@@ -626,7 +626,7 @@ func TestSubAgent_RecursionGuard(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{middleMW},
 	}
-	middleMW.BindToConfig(context.Background(), middleCfg)
+	middleMW.Init(context.Background(), middleCfg)
 	middleAgent := core.NewReActAgent(middleCfg).WithName("middle").WithDescription("Middle sub-agent")
 
 	// Top-level parent agent calls middle.
@@ -643,7 +643,7 @@ func TestSubAgent_RecursionGuard(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{topMW},
 	}
-	topMW.BindToConfig(context.Background(), topCfg)
+	topMW.Init(context.Background(), topCfg)
 	topAgent := core.NewReActAgent(topCfg)
 
 	ctx := context.Background()
@@ -688,7 +688,7 @@ func TestSubAgent_NestedWithinLimit(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{middleMW},
 	}
-	middleMW.BindToConfig(context.Background(), middleCfg)
+	middleMW.Init(context.Background(), middleCfg)
 	middleAgent := core.NewReActAgent(middleCfg).WithName("middle").WithDescription("Middle sub-agent")
 
 	// Top-level.
@@ -705,7 +705,7 @@ func TestSubAgent_NestedWithinLimit(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{topMW},
 	}
-	topMW.BindToConfig(context.Background(), topCfg)
+	topMW.Init(context.Background(), topCfg)
 	topAgent := core.NewReActAgent(topCfg)
 
 	ctx := context.Background()
@@ -747,7 +747,7 @@ func TestSubAgent_MiddlewareInheritance(t *testing.T) {
 		Model:       parentModel,
 		Middlewares: []core.ReActMiddleware{parentTracker, mw},
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -780,7 +780,7 @@ func TestSubAgent_NoParentTools(t *testing.T) {
 	parentModel.addResp("no tools needed")
 
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -817,7 +817,7 @@ func TestSubAgent_AgentFactoryOnly(t *testing.T) {
 		"parent legacy",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -831,9 +831,9 @@ func TestSubAgent_AgentFactoryOnly(t *testing.T) {
 	t.Logf("legacy factory: final=%q", final)
 }
 
-// TestSubAgent_BindIdempotent verifies BindToConfig can be called multiple times
+// TestSubAgent_InitIdempotent verifies Init can be called multiple times
 // without creating duplicate tools.
-func TestSubAgent_BindIdempotent(t *testing.T) {
+func TestSubAgent_InitIdempotent(t *testing.T) {
 	mw := New([]SubAgentSpec{
 		{
 			Name: "worker", Description: "Worker",
@@ -847,15 +847,19 @@ func TestSubAgent_BindIdempotent(t *testing.T) {
 		Model:       newForcedToolModel(&mockModel{}, nil, "done"),
 		Middlewares: []core.ReActMiddleware{mw},
 	}
-	// Call BindToConfig twice.
-	mw.BindToConfig(context.Background(), cfg)
-	mw.BindToConfig(context.Background(), cfg)
+	// Call Init twice.
+	mw.Init(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 
 	// Should have exactly 1 tool.
-	if len(cfg.Tools) != 1 {
-		t.Errorf("expected 1 tool after idempotent BindToConfig, got %d", len(cfg.Tools))
+	if len(cfg.Tools) != 0 {
+		t.Fatal("Init mutated parent tools")
 	}
-	t.Logf("idempotent: tools=%d", len(cfg.Tools))
+	for range 2 {
+		if tools := mw.ContributeTools(t.Context()); len(tools) != 1 || len(mw.ContributeToolInfos(t.Context())) != 1 {
+			t.Fatalf("unexpected contributions: %v", tools)
+		}
+	}
 }
 
 // TestSubAgent_RecursionErrorMessageDirect is covered by the direct test
@@ -885,7 +889,7 @@ func TestSubAgent_SubAgentOwnMiddlewares(t *testing.T) {
 		"parent tracked",
 	)
 	cfg := &core.ReActConfig[*schema.Message]{Model: parentModel, Middlewares: []core.ReActMiddleware{mw}}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -924,7 +928,7 @@ func TestSubAgent_MaxDepthDefault(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{middleMW},
 	}
-	middleMW.BindToConfig(context.Background(), middleCfg)
+	middleMW.Init(context.Background(), middleCfg)
 	middleAgent := core.NewReActAgent(middleCfg).WithName("middle").WithDescription("Middle")
 
 	topMW := New([]SubAgentSpec{
@@ -940,7 +944,7 @@ func TestSubAgent_MaxDepthDefault(t *testing.T) {
 		MaxIterations: 5,
 		Middlewares:   []core.ReActMiddleware{topMW},
 	}
-	topMW.BindToConfig(context.Background(), topCfg)
+	topMW.Init(context.Background(), topCfg)
 	topAgent := core.NewReActAgent(topCfg)
 
 	ctx := context.Background()
@@ -997,7 +1001,7 @@ func TestSubAgent_ToolInvokeReturnsError(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -1051,7 +1055,7 @@ func TestSubAgent_EnhancedToolReturnsError(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -1108,7 +1112,7 @@ func TestSubAgent_MaxIterationsExceeded(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -1152,7 +1156,7 @@ func TestSubAgent_ParentContextCancelled(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1222,7 +1226,7 @@ func TestSubAgent_ToolPanicRecovery(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -1255,10 +1259,10 @@ func TestSubAgent_AgentFactoryReturnsError(t *testing.T) {
 		Model:       &mockModel{responses: []string{"no tools needed"}},
 		Middlewares: []core.ReActMiddleware{mw},
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 
-	if len(cfg.Tools) != 0 {
-		t.Errorf("expected 0 tools (factory failed), got %d", len(cfg.Tools))
+	if tools := mw.ContributeTools(t.Context()); len(tools) != 0 || len(mw.ContributeToolInfos(t.Context())) != 0 {
+		t.Errorf("expected 0 tools (factory failed), got %d", len(tools))
 	}
 	if !called {
 		t.Error("AgentFactory was not called")
@@ -1324,7 +1328,7 @@ func TestSubAgent_ParallelToolCallsOneFails(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()
@@ -1382,7 +1386,7 @@ func TestSubAgent_EmitInternalEventsWithError(t *testing.T) {
 		Model: parentModel, Middlewares: []core.ReActMiddleware{mw},
 		MaxIterations: 5,
 	}
-	mw.BindToConfig(context.Background(), cfg)
+	mw.Init(context.Background(), cfg)
 	agent := core.NewReActAgent(cfg)
 
 	ctx := context.Background()

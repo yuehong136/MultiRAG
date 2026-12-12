@@ -141,7 +141,7 @@ func TestReActGraphPregelInterruptAndResume(t *testing.T) {
 	react, err := core.NewReActGraph(agent, &core.ReActGraphConfig{
 		Checkpointer:    NewMemorySaver(),
 		InterruptBefore: []string{"execute_tools"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

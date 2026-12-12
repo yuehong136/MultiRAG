@@ -169,6 +169,17 @@ func (c *BinaryOperatorAggregate) Checkpoint() interface{} {
 func (c *BinaryOperatorAggregate) decodeCheckpoint(value interface{}) (interface{}, error) {
 	target := reflect.ValueOf(c.value)
 	kind := target.Kind()
+	if kind == reflect.Slice && value != nil && reflect.TypeOf(value) != target.Type() {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		decoded := reflect.New(target.Type())
+		if err := json.Unmarshal(data, decoded.Interface()); err != nil {
+			return nil, err
+		}
+		return decoded.Elem().Interface(), nil
+	}
 	isInteger := kind >= reflect.Int && kind <= reflect.Uintptr
 	if !isInteger && kind != reflect.Float32 && kind != reflect.Float64 {
 		return value, nil
@@ -233,6 +244,11 @@ func IntAdd(a, b interface{}) interface{} {
 
 // ListAppend appends two lists for BinaryOperatorAggregate.
 func ListAppend(a, b interface{}) interface{} {
+	if typ := reflect.TypeOf(a); typ != nil && typ.Kind() == reflect.Slice && typ == reflect.TypeOf(b) {
+		av, bv := reflect.ValueOf(a), reflect.ValueOf(b)
+		out := reflect.MakeSlice(typ, 0, av.Len()+bv.Len())
+		return reflect.AppendSlice(reflect.AppendSlice(out, av), bv).Interface()
+	}
 	if al, ok := a.([]interface{}); ok {
 		if bl, ok := b.([]interface{}); ok {
 			result := make([]interface{}, len(al)+len(bl))

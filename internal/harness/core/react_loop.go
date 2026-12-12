@@ -38,15 +38,21 @@ func (a *ReActAgent[M]) buildReActRunFunc() typedRunFunc[M] {
 		if p.historyModifier != nil && len(state.Messages) > 0 {
 			switch any(state.Messages[0]).(type) {
 			case *schema.Message:
-				msgs := make([]Message, len(state.Messages))
-				for i, m := range state.Messages {
-					msgs[i] = any(m).(Message)
+				// Collect only successfully asserted messages to avoid zero-value holes.
+				var msgs []Message
+				for _, m := range state.Messages {
+					if msg, ok := any(m).(Message); ok {
+						msgs = append(msgs, msg)
+					}
 				}
 				modified := p.historyModifier(ctx, msgs)
-				state.Messages = make([]M, len(modified))
-				for i, m := range modified {
-					state.Messages[i] = any(m).(M)
+				var stateMsgs []M
+				for _, m := range modified {
+					if msg, ok := any(m).(M); ok {
+						stateMsgs = append(stateMsgs, msg)
+					}
 				}
+				state.Messages = stateMsgs
 			}
 		}
 
@@ -56,26 +62,19 @@ func (a *ReActAgent[M]) buildReActRunFunc() typedRunFunc[M] {
 		}
 		rc := &ReActAgentContext{
 			Instruction:    a.exeCtx.instruction,
-			Tools:          slices.Clone(toolsConfig.Tools),
-			ReturnDirectly: maps.Clone(toolsConfig.ReturnDirectly),
+			Tools:          slices.Clone(a.exeCtx.allTools),
+			ReturnDirectly: maps.Clone(a.exeCtx.returnDirectly),
 			ToolSearchTool: a.exeCtx.toolSearchTool,
 		}
 		if err := a.runBeforeAgent(&ctx, rc, p.generator); err != nil {
 			return
 		}
-
 		toolsConfig.Tools = rc.Tools
 		toolsConfig.ReturnDirectly = rc.ReturnDirectly
 		tn := NewToolsNode[M](&toolsConfig)
-		// Use the same tool set for model discovery and dispatch, including registry tools.
-		names := slices.Sorted(maps.Keys(tn.toolMap))
-		available := make([]Tool, 0, len(names))
-		for _, name := range names {
-			available = append(available, tn.toolMap[name])
-		}
-		state.ToolInfos = toolsToInfosTyped[M](available)
-		model := BuildModelWrapperChain(a.config.Model, nil, a.config)
-
+		state.ToolInfos = mergeToolInfos(toolsToInfosTyped[M](rc.Tools), a.exeCtx.contribToolInfos)
+		model := BuildModelWrapperChain(a.config.Model, nil, a.config, state.ToolInfos)
+		done := false
 		for state.RemainingIterations > 0 {
 			state.RemainingIterations--
 
@@ -119,6 +118,7 @@ func (a *ReActAgent[M]) buildReActRunFunc() typedRunFunc[M] {
 
 			toolCalls := extractToolCalls(resp)
 			if len(toolCalls) == 0 {
+				done = true
 				break
 			}
 
@@ -133,11 +133,17 @@ func (a *ReActAgent[M]) buildReActRunFunc() typedRunFunc[M] {
 			}
 			action = act
 			if action != nil && action.Exit {
+				done = true
+				for _, tr := range results {
+					if !isNilMessage(tr) {
+						p.generator.Send(typedModelOutputEvent(tr, nil))
+					}
+				}
 				break
 			}
 		}
 
-		if state.RemainingIterations <= 0 {
+		if !done && state.RemainingIterations <= 0 {
 			p.generator.Send(&TypedAgentEvent[M]{Err: fmt.Errorf("exceeded max iterations (%d)", a.config.MaxIterations)})
 		}
 		if a.config.OutputKey != "" && len(state.Messages) > 0 {

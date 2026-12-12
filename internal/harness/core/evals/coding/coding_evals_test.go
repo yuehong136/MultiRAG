@@ -11,6 +11,7 @@ package coding_test
 
 import (
 	"context"
+	"multirag/internal/harness/internal/harnesstest"
 	"sync"
 	"testing"
 
@@ -105,7 +106,7 @@ func (b *localBackend) Execute(command string) (string, error)    { return "", n
 
 // TestE2E_WriteFile creates a file via the coding agent and verifies content.
 func TestE2E_WriteFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 	workDir := dir + "/project"
 	// Use the evals framework.
 	report := evals.Run(context.Background(), &evals.EvalConfig{
@@ -145,7 +146,7 @@ func TestE2E_WriteFile(t *testing.T) {
 
 // TestE2E_WriteAndRead simulates write then read by the same agent.
 func TestE2E_WriteAndRead(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 
 	report := evals.Run(context.Background(), &evals.EvalConfig{
 		Cases: []evals.EvalCase{
@@ -188,7 +189,7 @@ func TestE2E_WriteAndRead(t *testing.T) {
 
 // TestE2E_ShellCommand simulates a shell build command.
 func TestE2E_ShellCommand(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 
 	report := evals.Run(context.Background(), &evals.EvalConfig{
 		Cases: []evals.EvalCase{
@@ -227,7 +228,7 @@ func TestE2E_ShellCommand(t *testing.T) {
 
 // TestE2E_MultipleCases runs several coding scenarios together.
 func TestE2E_MultipleCases(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 
 	report := evals.Run(context.Background(), &evals.EvalConfig{
 		MaxConcurrency: 2,
@@ -273,7 +274,7 @@ func TestE2E_MultipleCases(t *testing.T) {
 
 // TestE2E_MultiStepFlow tests a realistic multi-step coding workflow.
 func TestE2E_MultiStepFlow(t *testing.T) {
-	dir := t.TempDir()
+	dir := harnesstest.TempDir(t)
 
 	report := evals.Run(context.Background(), &evals.EvalConfig{
 		Cases: []evals.EvalCase{

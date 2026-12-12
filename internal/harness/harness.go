@@ -62,7 +62,7 @@ import (
 	"multirag/internal/harness/graph/errors"
 	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/interrupt"
-	"multirag/internal/harness/graph/pregel"
+	_ "multirag/internal/harness/graph/pregel"
 	"multirag/internal/harness/graph/types"
 	"multirag/internal/harness/prebuilt"
 )
@@ -348,12 +348,39 @@ var (
 	// WithInterrupts sets the nodes that should trigger interrupts.
 	WithInterrupts = graph.WithInterrupts
 
+	// WithInterruptsAfter sets the nodes that should trigger interrupts AFTER execution.
+	WithInterruptsAfter = graph.WithInterruptsAfter
+
 	// WithRecursionLimit sets the recursion limit.
 	WithRecursionLimit = graph.WithRecursionLimit
 
 	// WithDebug enables debug mode.
 	WithDebug = graph.WithDebug
+
+	// WithNodeTriggerMode sets the node trigger mode (AnyPredecessor / AllPredecessor).
+	WithNodeTriggerMode = graph.WithNodeTriggerMode
 )
+
+// Loop / Parallel option constructors.
+var (
+	// WithLoopMaxIterations sets the maximum number of iterations for a Loop node.
+	WithLoopMaxIterations = graph.WithLoopMaxIterations
+	// WithLoopCheckpointIDPrefix sets a stable checkpoint prefix for loop iterations.
+	WithLoopCheckpointIDPrefix = graph.WithLoopCheckpointIDPrefix
+	// WithParallelMaxConcurrency sets the maximum concurrency for a Parallel node.
+	WithParallelMaxConcurrency = graph.WithParallelMaxConcurrency
+)
+
+// Loop / Parallel node constructor functions.
+var (
+	// NewLoopNodeFunc creates a NodeFunc that repeatedly executes a sub-graph.
+	NewLoopNodeFunc = graph.NewLoopNodeFunc
+	// NewParallelNodeFunc creates a NodeFunc that fans out items to a sub-graph.
+	NewParallelNodeFunc = graph.NewParallelNodeFunc
+)
+
+// LoopCondition is the per-iteration exit predicate for loop nodes.
+type LoopCondition = graph.LoopCondition
 
 // Interrupt functions.
 var (
@@ -429,11 +456,4 @@ func NewCommand() *Command {
 // Users of the types package should use types.NewSend directly.
 func NewSend(node string, arg interface{}) *Send {
 	return &Send{Node: node, Arg: arg}
-}
-
-// init configures the graph package to use pregel.Engine as the Pregel runner.
-// This merges the two Pregel implementations: CompiledGraph.run() delegates
-// to pregel.Engine.RunSync() instead of its inline loop.
-func init() {
-	graph.SetPregelRunFunc(pregel.RunCompiledGraph)
 }

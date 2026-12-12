@@ -4,9 +4,7 @@ package graph
 import (
 	"context"
 	"fmt"
-	"reflect"
 
-	"github.com/google/uuid"
 	"multirag/internal/harness/graph/channels"
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
@@ -543,6 +541,15 @@ func (g *StateGraph) computeReachable(mode types.NodeTriggerMode) map[string]boo
 
 // configureChannelsFromSchema configures channels and reducers based on state schema annotations.
 func (g *StateGraph) configureChannelsFromSchema() error {
+	// A map schema declares the keys available to subagents even when it
+	// has no custom reducers. Never replace an explicitly defined channel.
+	if fields, ok := g.stateSchema.(map[string]any); ok {
+		for name, value := range fields {
+			if _, exists := g.channels[name]; !exists {
+				g.AddChannel(name, channels.NewAnyValue(value))
+			}
+		}
+	}
 	// Get field information from schema
 	fieldInfos, err := g.GetStateSchemaInfo()
 	if err != nil {
@@ -587,6 +594,7 @@ func (g *StateGraph) Compile(opts ...CompileOption) (*CompiledGraph, error) {
 		graph:           g,
 		checkpointer:    nil,
 		interrupts:      make(map[string]bool),
+		interruptsAfter: make(map[string]bool),
 		recursionLimit:  constants.DefaultRecursionLimit,
 		debug:           false,
 		nodeTriggerMode: types.NodeTriggerAnyPredecessor,
@@ -634,6 +642,18 @@ func WithInterrupts(nodes ...string) CompileOption {
 	}
 }
 
+// WithInterruptsAfter marks one or more nodes as interrupt-after points.
+// Execution pauses AFTER the named node completes, saving a checkpoint with
+// the node's output, then returns GraphInterrupt for resume.
+// Use "*" to interrupt after every node.
+func WithInterruptsAfter(nodes ...string) CompileOption {
+	return func(cg *CompiledGraph) {
+		for _, node := range nodes {
+			cg.interruptsAfter[node] = true
+		}
+	}
+}
+
 // WithRecursionLimit sets the maximum number of Pregel iterations before the
 // graph aborts with GraphRecursionError. The default is 25. Increase for deeply
 // nested or iterative graphs, decrease to catch runaway loops early.
@@ -669,15 +689,15 @@ type Checkpointer = checkpoint.BaseCheckpointer
 // ---- Pregel runner bridge ----
 //
 // PregelRunFunc is the pluggable execution function for CompiledGraph.
-// It allows the root harness package to inject a pregel.Engine-based runner
-// without creating an import cycle (graph → pregel → graph).
-//
-// The default value (nil) falls back to the inline Pregel loop.
-// Set it via SetPregelRunFunc, typically from an init() in the root harness package.
+// Pregel registers itself on import to break the graph → pregel → graph cycle.
+// The harness and core packages both load Pregel.
 var PregelRunFunc func(ctx context.Context, cg *CompiledGraph, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error)
 
+// PregelStreamFunc forwards the requested mode and event stream when Pregel is loaded.
+var PregelStreamFunc func(context.Context, *CompiledGraph, any, *types.RunnableConfig, types.StreamMode) (<-chan any, <-chan error)
+
 // SetPregelRunFunc replaces the default Pregel execution function.
-// Called from harness.go's init() to inject a pregel.Engine-based runner.
+// Called from pregel's init() to inject a pregel.Engine-based runner.
 // External consumers should compile graphs via sg.Compile() and call Invoke/Stream;
 // they do not need to call SetPregelRunFunc directly.
 func SetPregelRunFunc(fn func(ctx context.Context, cg *CompiledGraph, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error)) {
@@ -690,8 +710,7 @@ func SetPregelRunFunc(fn func(ctx context.Context, cg *CompiledGraph, input inte
 //   - Invoke: synchronous, returns final state
 //   - Stream: asynchronous, returns channels for streaming events
 //
-// Execution delegates to PregelRunFunc (production) or falls back to an inline
-// Pregel loop (backward compatibility).
+// Both paths use Pregel. Direct graph users must also import graph/pregel.
 //
 // Example:
 //
@@ -700,7 +719,8 @@ func SetPregelRunFunc(fn func(ctx context.Context, cg *CompiledGraph, input inte
 type CompiledGraph struct {
 	graph           *StateGraph
 	checkpointer    Checkpointer
-	interrupts      map[string]bool
+	interrupts      map[string]bool // nodes to interrupt BEFORE execution
+	interruptsAfter map[string]bool // nodes to interrupt AFTER execution
 	recursionLimit  int
 	debug           bool
 	nodeTriggerMode types.NodeTriggerMode
@@ -739,138 +759,29 @@ func (cg *CompiledGraph) Invoke(ctx context.Context, input interface{}, config .
 //   - StreamModeCheckpoints: checkpoint snapshots
 //   - StreamModeDebug: all event types
 func (cg *CompiledGraph) Stream(ctx context.Context, input interface{}, mode types.StreamMode, config ...*types.RunnableConfig) (<-chan interface{}, <-chan error) {
-	outputCh := make(chan interface{}, 1) // Buffer to reduce blocking
-	errCh := make(chan error, 1)
 
 	rc := &types.RunnableConfig{}
 	if len(config) > 0 && config[0] != nil {
 		rc = config[0]
 	}
 
-	go func() {
-		defer close(outputCh)
-		defer close(errCh)
-
-		result, err := cg.run(ctx, input, rc, mode)
-		if err != nil {
-			select {
-			case errCh <- err:
-			case <-ctx.Done():
-			}
-			return
-		}
-
-		select {
-		case outputCh <- result:
-		case <-ctx.Done():
-		}
-	}()
-
+	if PregelStreamFunc != nil {
+		return PregelStreamFunc(ctx, cg, input, rc, mode)
+	}
+	outputCh := make(chan any)
+	close(outputCh)
+	errCh := make(chan error, 1)
+	errCh <- fmt.Errorf("graph: Pregel stream runner unavailable, import graph/pregel")
+	close(errCh)
 	return outputCh, errCh
 }
 
-// run delegates to the configured Pregel runner, or falls back to the inline
-// Pregel loop when no external runner is set.
+// A second execution loop would silently change checkpoint and retry semantics.
 func (cg *CompiledGraph) run(ctx context.Context, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error) {
-	if PregelRunFunc != nil {
-		return PregelRunFunc(ctx, cg, input, config, streamMode)
+	if PregelRunFunc == nil {
+		return nil, fmt.Errorf("graph: Pregel runner unavailable, import graph/pregel")
 	}
-	return cg.inlineRun(ctx, input, config)
-}
-
-// inlineRun is the default inline Pregel loop kept as a fallback.
-// It is only used when no PregelRunFunc has been set via SetPregelRunFunc.
-// For production use, the pregel.Engine (injected via harness.init()) provides
-// full async pipeline, streaming, and checkpoint support.
-// TODO: Consider moving this to a separate file or removing entirely once
-// all consumers use the pregel engine path.
-func (cg *CompiledGraph) inlineRun(ctx context.Context, input interface{}, config *types.RunnableConfig) (interface{}, error) {
-	g := cg.graph
-	channelRegistry := channels.NewRegistry()
-	for name, ch := range g.GetChannels() {
-		channelRegistry.Register(name, ch.Copy())
-	}
-
-	if input != nil {
-		if err := inlineApplyInput(channelRegistry, input); err != nil {
-			return nil, fmt.Errorf("failed to apply input: %w", err)
-		}
-	}
-
-	if cg.checkpointer != nil {
-		threadID := getThreadID(config)
-		cp, err := cg.checkpointer.Get(ctx, map[string]interface{}{
-			constants.ConfigKeyThreadID: threadID,
-		})
-		if err == nil && cp != nil {
-			if err := channelRegistry.RestoreFromCheckpoint(cp); err != nil {
-				return nil, fmt.Errorf("failed to restore from checkpoint: %w", err)
-			}
-		}
-	}
-
-	step := 0
-	completedTasks := make(map[string]bool)
-	lastCompletedNode := ""
-	lastState := input
-
-	for {
-		if step >= cg.recursionLimit {
-			return nil, &errors.GraphRecursionError{Limit: cg.recursionLimit}
-		}
-
-		tasks, err := inlineGetNextTasks(ctx, channelRegistry, completedTasks, lastCompletedNode, lastState, g)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get next tasks: %w", err)
-		}
-		if len(tasks) == 0 {
-			break
-		}
-
-		interrupted := inlineShouldInterrupt(tasks, cg.interrupts)
-		if interrupted {
-			if cg.checkpointer != nil {
-				cp := channelRegistry.CreateCheckpoint()
-				_ = cg.checkpointer.Put(ctx, map[string]interface{}{
-					constants.ConfigKeyThreadID: getThreadID(config),
-				}, cp)
-			}
-			return nil, &errors.GraphInterrupt{}
-		}
-
-		results, err := inlineExecuteTasks(ctx, tasks, g)
-		if err != nil {
-			return nil, fmt.Errorf("failed to execute tasks: %w", err)
-		}
-
-		for _, result := range results {
-			if result.err != nil {
-				return nil, fmt.Errorf("node %s failed: %w", result.nodeName, result.err)
-			}
-			completedTasks[result.nodeName] = true
-			lastCompletedNode = result.nodeName
-			lastState = inlineMergeStates(lastState, result.output)
-		}
-
-		if err := inlineApplyWrites(channelRegistry, results); err != nil {
-			return nil, fmt.Errorf("failed to apply writes: %w", err)
-		}
-
-		if cg.checkpointer != nil {
-			cp := channelRegistry.CreateCheckpoint()
-			_ = cg.checkpointer.Put(ctx, map[string]interface{}{
-				constants.ConfigKeyThreadID: getThreadID(config),
-				"step":                      step,
-			}, cp)
-		}
-		step++
-	}
-
-	finalState, err := inlineBuildOutput(channelRegistry, lastState)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build output: %w", err)
-	}
-	return finalState, nil
+	return PregelRunFunc(ctx, cg, input, config, streamMode)
 }
 
 // GetGraph returns the underlying StateGraph for read-only inspection.
@@ -884,9 +795,15 @@ func (cg *CompiledGraph) GetCheckpointer() Checkpointer {
 }
 
 // GetInterrupts returns the set of node names that are configured to interrupt
-// execution (human-in-the-loop breakpoints).
+// execution (human-in-the-loop breakpoints) BEFORE node execution.
 func (cg *CompiledGraph) GetInterrupts() map[string]bool {
 	return cg.interrupts
+}
+
+// GetInterruptsAfter returns the set of node names that are configured to
+// interrupt execution AFTER node execution.
+func (cg *CompiledGraph) GetInterruptsAfter() map[string]bool {
+	return cg.interruptsAfter
 }
 
 // GetRecursionLimit returns the maximum number of Pregel steps before the
@@ -898,224 +815,4 @@ func (cg *CompiledGraph) GetRecursionLimit() int {
 // IsDebug reports whether debug mode is enabled for detailed execution logging.
 func (cg *CompiledGraph) IsDebug() bool {
 	return cg.debug
-}
-
-// ---- Inline Pregel execution helpers (fallback when no external runner is set) ----
-
-type inlineTask struct {
-	id       string
-	nodeName string
-	input    interface{}
-}
-
-type inlineTaskResult struct {
-	taskID   string
-	nodeName string
-	output   interface{}
-	err      error
-}
-
-func getThreadID(config *types.RunnableConfig) string {
-	if config != nil {
-		if threadID, ok := config.Configurable[constants.ConfigKeyThreadID].(string); ok && threadID != "" {
-			return threadID
-		}
-		if config.ThreadID != "" {
-			return config.ThreadID
-		}
-	}
-	return uuid.New().String()
-}
-
-func inlineApplyInput(registry *channels.Registry, input interface{}) error {
-	inputMap, err := inlineToMap(input)
-	if err != nil {
-		return err
-	}
-	writes := make(map[string][]interface{})
-	for key, value := range inputMap {
-		if _, ok := registry.Get(key); ok {
-			writes[key] = []interface{}{value}
-		}
-	}
-	if len(writes) > 0 {
-		return registry.UpdateChannels(writes)
-	}
-	return nil
-}
-
-func inlineGetNextTasks(ctx context.Context, registry *channels.Registry, completedTasks map[string]bool, lastCompletedNode string, currentState interface{}, g *StateGraph) ([]*inlineTask, error) {
-	tasks := make([]*inlineTask, 0)
-	if len(completedTasks) == 0 && g.entryPoint != "" {
-		node, ok := g.GetNode(g.entryPoint)
-		if !ok {
-			return nil, &errors.NodeNotFoundError{NodeName: g.entryPoint}
-		}
-		tasks = append(tasks, &inlineTask{id: uuid.New().String(), nodeName: node.Name, input: currentState})
-		return tasks, nil
-	}
-	if lastCompletedNode != "" {
-		nextNodes := make(map[string]bool)
-		for _, condEdge := range g.conditionalEdges {
-			if condEdge.From == lastCompletedNode {
-				conditionResult, err := condEdge.Condition(ctx, currentState)
-				if err != nil {
-					return nil, fmt.Errorf("condition evaluation failed for node %s: %w", lastCompletedNode, err)
-				}
-				conditionKey := fmt.Sprintf("%v", conditionResult)
-				targetNode, ok := condEdge.Mapping[conditionKey]
-				if !ok {
-					return nil, fmt.Errorf("no mapping for condition result %s from node %s", conditionKey, lastCompletedNode)
-				}
-				if targetNode == constants.End {
-					return tasks, nil
-				}
-				// BSP mode: always schedule conditional edge targets, even if previously completed.
-				// The conditional router can dynamically route to different nodes each time.
-				nextNodes[targetNode] = true
-			}
-		}
-		if len(nextNodes) == 0 {
-			for _, edge := range g.edges {
-				if edge.From == lastCompletedNode {
-					if edge.To == constants.End {
-						return tasks, nil
-					}
-					// BSP loop edges: always schedule, even if previously completed.
-					// completedTasks only prevents re-scheduling the SAME node,
-					// not nodes reached via outgoing edges (support loops).
-					nextNodes[edge.To] = true
-				}
-			}
-		}
-		for nodeName := range nextNodes {
-			node, ok := g.GetNode(nodeName)
-			if ok {
-				tasks = append(tasks, &inlineTask{id: uuid.New().String(), nodeName: node.Name, input: currentState})
-			}
-		}
-	}
-	return tasks, nil
-}
-
-func inlineShouldInterrupt(tasks []*inlineTask, interrupts map[string]bool) bool {
-	if len(interrupts) == 0 {
-		return false
-	}
-	interruptAll := interrupts[types.All]
-	for _, t := range tasks {
-		if interruptAll || interrupts[t.nodeName] {
-			return true
-		}
-	}
-	return false
-}
-
-func inlineExecuteTasks(ctx context.Context, tasks []*inlineTask, g *StateGraph) ([]*inlineTaskResult, error) {
-	results := make([]*inlineTaskResult, 0, len(tasks))
-	for _, t := range tasks {
-		node, ok := g.GetNode(t.nodeName)
-		if !ok {
-			return nil, &errors.NodeNotFoundError{NodeName: t.nodeName}
-		}
-		var output interface{}
-		var err error
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("node %s panic: %v", t.nodeName, r)
-				}
-			}()
-			output, err = node.Function(ctx, t.input)
-		}()
-		results = append(results, &inlineTaskResult{taskID: t.id, nodeName: t.nodeName, output: output, err: err})
-	}
-	return results, nil
-}
-
-func inlineApplyWrites(registry *channels.Registry, results []*inlineTaskResult) error {
-	writes := make(map[string][]interface{})
-	for _, result := range results {
-		if result.err != nil {
-			continue
-		}
-		outputMap, err := inlineToMap(result.output)
-		if err != nil {
-			return fmt.Errorf("failed to convert output to map: %w", err)
-		}
-		for key, value := range outputMap {
-			if _, ok := registry.Get(key); ok {
-				writes[key] = append(writes[key], value)
-			}
-		}
-	}
-	if len(writes) > 0 {
-		return registry.UpdateChannels(writes)
-	}
-	return nil
-}
-
-func inlineBuildOutput(registry *channels.Registry, lastState interface{}) (interface{}, error) {
-	values, err := registry.GetValues()
-	if err != nil {
-		return lastState, nil
-	}
-	if len(values) > 0 {
-		return values, nil
-	}
-	return lastState, nil
-}
-
-func inlineMergeStates(existing, new interface{}) interface{} {
-	if existing == nil {
-		return new
-	}
-	if new == nil {
-		return existing
-	}
-	existingMap, ok1 := existing.(map[string]interface{})
-	newMap, ok2 := new.(map[string]interface{})
-	if ok1 && ok2 {
-		result := make(map[string]interface{})
-		for k, v := range existingMap {
-			result[k] = v
-		}
-		for k, v := range newMap {
-			result[k] = v
-		}
-		return result
-	}
-	return new
-}
-
-func inlineToMap(v interface{}) (map[string]interface{}, error) {
-	if v == nil {
-		return nil, fmt.Errorf("nil value")
-	}
-	if m, ok := v.(map[string]interface{}); ok {
-		return m, nil
-	}
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Ptr {
-		rv = rv.Elem()
-	}
-	if rv.Kind() != reflect.Struct && rv.Kind() != reflect.Map {
-		return map[string]interface{}{"__root__": v}, nil
-	}
-	result := make(map[string]interface{})
-	if rv.Kind() == reflect.Map {
-		for _, key := range rv.MapKeys() {
-			result[fmt.Sprintf("%v", key.Interface())] = rv.MapIndex(key).Interface()
-		}
-		return result, nil
-	}
-	rt := rv.Type()
-	for i := 0; i < rv.NumField(); i++ {
-		field := rt.Field(i)
-		if field.PkgPath != "" {
-			continue
-		}
-		result[field.Name] = rv.Field(i).Interface()
-	}
-	return result, nil
 }

@@ -5,9 +5,9 @@ package toolsearch
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
-	"sync"
 
 	"multirag/internal/harness/core"
 	"multirag/internal/harness/core/schema"
@@ -23,8 +23,7 @@ type TypedConfig[M core.MessageType] struct {
 
 type middleware[M core.MessageType] struct {
 	core.BaseMiddleware[M]
-	cfg      *TypedConfig[M]
-	initOnce sync.Once
+	cfg *TypedConfig[M]
 }
 
 func NewTyped[M core.MessageType](cfg *TypedConfig[M]) core.TypedReActMiddleware[M] {
@@ -44,49 +43,41 @@ func New(cfg *TypedConfig[*schema.Message]) core.TypedReActMiddleware[*schema.Me
 	return NewTyped[*schema.Message](cfg)
 }
 
-func (m *middleware[M]) BeforeAgent(ctx context.Context, rc *core.ReActAgentContext) (context.Context, *core.ReActAgentContext, error) {
-	m.initOnce.Do(func() {})
-	// initOnce ensures tools are loaded into rc at least once per middleware instance.
-	// If a previous run already loaded tools, skip re-adding to avoid duplicates.
-	if len(rc.Tools) > 0 || rc.ToolSearchTool != nil {
-		return ctx, rc, nil
-	}
-
+func (m *middleware[M]) ContributeTools(ctx context.Context) []core.Tool {
 	if len(m.cfg.AllTools) <= m.cfg.SearchThreshold {
-		// Small toolset: pass all directly
-		rc.Tools = append(rc.Tools, m.cfg.AllTools...)
-		return ctx, rc, nil
+		return m.cfg.AllTools
 	}
-
-	// Large toolset: search or deferred mode
 	if m.cfg.UseDeferred {
-		// Model-native search mode
-		rc.ToolSearchTool = &schema.ToolInfo{
-			Name:        "search_tools",
-			Description: "Search for available tools by keyword",
-		}
-		return ctx, rc, nil
+		return []core.Tool{m.newSearchTool()}
 	}
-
 	// Client-side search mode: add search meta-tool + pass some directly
-	rc.Tools = append(rc.Tools, m.newSearchTool())
-
-	// Pass the first threshold/2 tools directly (commonly needed)
+	tools := []core.Tool{m.newSearchTool()}
 	passDirect := m.cfg.SearchThreshold / 2
 	if passDirect > len(m.cfg.AllTools) {
 		passDirect = len(m.cfg.AllTools)
 	}
-	rc.Tools = append(rc.Tools, m.cfg.AllTools[:passDirect]...)
-
-	return ctx, rc, nil
+	tools = append(tools, m.cfg.AllTools[:passDirect]...)
+	return tools
 }
+
+func (m *middleware[M]) ContributeToolInfos(ctx context.Context) []*schema.ToolInfo {
+	if len(m.cfg.AllTools) <= m.cfg.SearchThreshold {
+		return nil
+	}
+	tool := m.newSearchTool()
+	return []*schema.ToolInfo{{Name: tool.Name(), Description: tool.Description(), InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string"}}, "required": []string{"query"},
+	}}}
+}
+
+func (m *middleware[M]) ContributeReturnDirectly(ctx context.Context) map[string]bool { return nil }
 
 func (m *middleware[M]) BeforeModelRewrite(ctx context.Context, state *core.TypedReActAgentState[M], mc *core.TypedModelContext[M]) (context.Context, *core.TypedReActAgentState[M], error) {
 	if !m.cfg.UseDeferred {
 		return ctx, state, nil
 	}
 
-	// Deferred mode: build tool info list
+	// Deferred mode: build tool info list for all available tools.
 	infos := make([]*schema.ToolInfo, 0, len(m.cfg.AllTools))
 	for _, t := range m.cfg.AllTools {
 		infos = append(infos, &schema.ToolInfo{Name: t.Name(), Description: t.Description()})
@@ -96,10 +87,23 @@ func (m *middleware[M]) BeforeModelRewrite(ctx context.Context, state *core.Type
 }
 
 func (m *middleware[M]) newSearchTool() core.Tool {
-	return core.NewBaseTool("tool_search",
+	name := "tool_search"
+	if m.cfg.UseDeferred {
+		name = "search_tools"
+	}
+	return core.NewBaseTool(name,
 		"Search for available tools by keyword. Supports: keywords, select:name1,name2, +required.",
 		func(ctx context.Context, args string) (string, error) {
 			args = strings.TrimSpace(args)
+			if strings.HasPrefix(args, "{") {
+				var req struct {
+					Query string `json:"query"`
+				}
+				if err := json.Unmarshal([]byte(args), &req); err != nil {
+					return "", err
+				}
+				args = strings.TrimSpace(req.Query)
+			}
 
 			// Direct selection syntax
 			if strings.HasPrefix(args, "select:") {

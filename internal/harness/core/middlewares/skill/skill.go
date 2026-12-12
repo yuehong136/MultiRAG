@@ -4,6 +4,7 @@ package skill
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -60,9 +61,52 @@ func New(cfg *TypedConfig[*schema.Message]) core.TypedReActMiddleware[*schema.Me
 	return NewTyped[*schema.Message](cfg)
 }
 
+func (m *middleware[M]) ContributeTools(ctx context.Context) []core.Tool {
+	if m.cfg == nil {
+		return nil
+	}
+	var tools []core.Tool
+	for _, s := range m.loadSkills() {
+		switch s.ExecutionMode {
+		case ModeFork, ModeForkWithContext:
+			tools = append(tools, m.newSkillTool(s))
+		}
+	}
+	return tools
+}
+
+func (m *middleware[M]) ContributeToolInfos(ctx context.Context) []*schema.ToolInfo {
+	if m.cfg == nil {
+		return nil
+	}
+	var infos []*schema.ToolInfo
+	for _, s := range m.loadSkills() {
+		if s.ExecutionMode != ModeFork && s.ExecutionMode != ModeForkWithContext {
+			continue
+		}
+		infos = append(infos, &schema.ToolInfo{Name: "skill_" + s.Name, Description: fmt.Sprintf("Execute the '%s' skill. %s", s.Name, s.Description),
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"input": map[string]string{"type": "string"}}, "required": []string{"input"}}})
+	}
+	return infos
+}
+func (m *middleware[M]) ContributeReturnDirectly(ctx context.Context) map[string]bool { return nil }
+
 func (m *middleware[M]) BeforeAgent(ctx context.Context, rc *core.ReActAgentContext) (context.Context, *core.ReActAgentContext, error) {
 	if m.cfg == nil {
 		return ctx, rc, nil
+	}
+	for _, s := range m.loadSkills() {
+		if s.ExecutionMode == ModeInline {
+			rc.Instruction = applyCustomInstruction(rc.Instruction, s, m.cfg.CustomSystemPrompt)
+		}
+	}
+	return ctx, rc, nil
+}
+
+// loadSkills returns all skills from config and backend.
+func (m *middleware[M]) loadSkills() []Config {
+	if m.cfg == nil {
+		return nil
 	}
 	skills := m.cfg.Skills
 	if len(skills) == 0 && m.cfg.Backend != nil {
@@ -80,22 +124,22 @@ func (m *middleware[M]) BeforeAgent(ctx context.Context, rc *core.ReActAgentCont
 			}
 		}
 	}
-
-	for _, s := range skills {
-		switch s.ExecutionMode {
-		case ModeInline:
-			rc.Instruction = applyCustomInstruction(rc.Instruction, s, m.cfg.CustomSystemPrompt)
-		case ModeFork, ModeForkWithContext:
-			rc.Tools = append(rc.Tools, m.newSkillTool(s))
-		}
-	}
-	return ctx, rc, nil
+	return skills
 }
 
 func (m *middleware[M]) newSkillTool(s Config) core.Tool {
 	return core.NewBaseTool("skill_"+s.Name,
 		fmt.Sprintf("Execute the '%s' skill. %s", s.Name, s.Description),
 		func(ctx context.Context, args string) (string, error) {
+			if strings.HasPrefix(strings.TrimSpace(args), "{") {
+				var request struct {
+					Input *string `json:"input"`
+				}
+				if err := json.Unmarshal([]byte(args), &request); err != nil || request.Input == nil {
+					return "", fmt.Errorf("skill %s requires string input", s.Name)
+				}
+				args = *request.Input
+			}
 			if m.cfg.BuildContent != nil {
 				content, err := m.cfg.BuildContent(ctx, s)
 				if err != nil {

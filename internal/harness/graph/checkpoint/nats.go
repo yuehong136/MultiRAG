@@ -191,6 +191,13 @@ func (s *NATSSaver) Get(ctx context.Context, config map[string]interface{}) (map
 		return nil, fmt.Errorf("unmarshal checkpoint for %q: %w", key, err)
 	}
 
+	// This saver reads the latest revision. Never resume an unrelated
+	// revision when a caller pins a checkpoint.
+	if id, requested := config[constants.ConfigKeyCheckpointID]; requested {
+		if name, ok := id.(string); !ok || name == "" || result["id"] != name {
+			return nil, fmt.Errorf("requested checkpoint is not the latest revision for %q", threadID)
+		}
+	}
 	return result, nil
 }
 

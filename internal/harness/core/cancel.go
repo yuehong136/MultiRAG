@@ -472,6 +472,14 @@ func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M
 		for {
 			event, ok := iter.Next()
 			if !ok {
+				// Inner iterator closed. If cancel was requested but no interrupt
+				// event was produced (e.g., the goroutine never started), emit
+				// a CancelError so the caller can detect the cancellation.
+				if cc.isRoot() && cc.shouldCancel() {
+					if err, ok := cc.createAndMarkHandled(); ok {
+						gen.Send(&TypedAgentEvent[M]{Err: err})
+					}
+				}
 				break
 			}
 			if cc.isRoot() && event.Action != nil && event.Action.internalInterrupted != nil && cc.shouldCancel() {
@@ -555,7 +563,11 @@ func wrapStreamWithCancel[T any](s *schema.StreamReader[T], cc *cancelContext) *
 				r.Send(z, ErrStreamCanceled)
 				return
 			case v, ok := <-ch:
-				if !ok || v.Err != nil {
+				if !ok {
+					return
+				}
+				if v.Err != nil {
+					r.Send(v.Data, v.Err)
 					return
 				}
 				r.Send(v.Data, nil)

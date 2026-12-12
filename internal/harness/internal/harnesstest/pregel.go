@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"multirag/internal/harness/graph/graph"
-	"multirag/internal/harness/graph/pregel"
+	_ "multirag/internal/harness/graph/pregel"
 )
 
-// UsePregel installs the harness runner for one non-parallel test.
+// UsePregel verifies the production runner was registered during import.
 func UsePregel(t *testing.T) {
 	t.Helper()
-	previous := graph.PregelRunFunc
-	graph.SetPregelRunFunc(pregel.RunCompiledGraph)
-	t.Cleanup(func() { graph.SetPregelRunFunc(previous) })
+	if graph.PregelRunFunc == nil || graph.PregelStreamFunc == nil {
+		t.Fatal("Pregel not registered")
+	}
 }

@@ -44,7 +44,7 @@ func TestBeforeAgent_InlineSkill(t *testing.T) {
 
 	// Inline skill should modify instruction
 	if !strings.Contains(newRc.Instruction, "test_skill") && !strings.Contains(newRc.Instruction, "test assistant") {
-		t.Log("inline skill content should be reflected in instruction")
+		t.Error("inline skill content should be reflected in instruction")
 	}
 }
 
@@ -59,9 +59,13 @@ func TestBeforeAgent_ForkSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeforeAgent: %v", err)
 	}
-	// Fork skills should add a tool
-	if len(newRc.Tools) == 0 {
-		t.Log("fork skill should add a tool to the tool list")
+	tools := mw.(core.ToolContributor[*schema.Message]).ContributeTools(t.Context())
+	if len(newRc.Tools) != 0 || len(tools) != 1 || tools[0].Name() != "skill_fork_skill" {
+		t.Fatal("fork registration depends on BeforeAgent")
+	}
+	got, err := tools[0].Invoke(t.Context(), `{"input":"request"}`)
+	if err != nil || !strings.HasSuffix(got, "Args: request") {
+		t.Fatalf("fork: %q %v", got, err)
 	}
 }
 
