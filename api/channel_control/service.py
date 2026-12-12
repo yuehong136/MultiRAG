@@ -635,7 +635,7 @@ class ChannelControlService:
         async def current_state() -> str:
             channel = await self._require_channel(tenant_id, channel_id)
             binding = await self._repository.get_binding(channel_id)
-            if channel.channel != "whatsapp" or channel.status != 1 or binding is None or not binding.enabled or binding.id != binding_id or binding.generation != generation:
+            if channel.channel != "whatsapp" or channel.config or channel.status != 1 or binding is None or not binding.enabled or binding.id != binding_id or binding.generation != generation:
                 raise InvalidChannelConfiguration("An enabled current WhatsApp binding is required.")
             await self._validate_existing_binding(tenant_id, binding)
             status = await self._repository.get_runtime(binding_id)
@@ -1186,8 +1186,13 @@ class ChannelControlService:
         secret: ChannelSecret | None,
         binding: ChannelBinding,
     ) -> None:
-        if channel.channel == "whatsapp" and (channel.config or secret is not None):
-            raise InvalidChannelConfiguration("WhatsApp only supports managed pairing.")
+        if channel.channel == "whatsapp":
+            if channel.config or secret is not None:
+                raise InvalidChannelConfiguration("WhatsApp only supports managed pairing.")
+            try:
+                gateway_credentials(channel.tenant_id, channel.id, binding.id, binding.generation)
+            except ValueError:
+                raise ChannelPairingUnavailable from None
         spec = _spec_for(channel)
         missing = missing_required_fields(
             spec,

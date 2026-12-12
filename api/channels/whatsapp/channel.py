@@ -7,7 +7,6 @@ import base64
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import time
@@ -251,7 +250,7 @@ class WhatsAppChannel(Channel):
             return {"status": "waiting" if self._status == "stopped" else self._status}
         issued, expires = snapshot.get("qr_updated_at"), snapshot.get("qr_expires_at")
         now = time.time()
-        if not all(type(value) in (int, float) and math.isfinite(value) for value in (issued, expires)):
+        if not all(type(value) in (int, float) and 0 < value < 2**53 for value in (issued, expires)):
             return {"status": "expired"}
         if not issued <= now < expires <= issued + 60:
             return {"status": "expired"}

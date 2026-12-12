@@ -262,6 +262,7 @@ async def test_failed_stop_does_not_start_replacement_or_lose_worker() -> None:
 async def test_spawn_worker_removes_master_and_demo_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("WHATSAPP_GATEWAY_TOKEN", "gateway-key")
     monkeypatch.setenv("MULTIRAG_CHANNELS__CONTROL__SECRET_ENCRYPTION_KEY", "master-key")
     monkeypatch.setenv("MULTIRAG_CHANNELS__FEISHU__APP_SECRET", "app-secret")
     monkeypatch.setenv("MULTIRAG_CHANNELS__FEISHU__AGENT_API_TOKEN", "agent-token")
@@ -286,6 +287,7 @@ async def test_spawn_worker_removes_master_and_demo_secrets(
     assert await supervisor_module._spawn_worker(item) is process
 
     child_env = captured["env"]
+    assert "WHATSAPP_GATEWAY_TOKEN" not in child_env
     assert "MULTIRAG_CHANNELS__CONTROL__SECRET_ENCRYPTION_KEY" not in child_env
     assert "MULTIRAG_CHANNELS__FEISHU__APP_SECRET" not in child_env
     assert "MULTIRAG_CHANNELS__FEISHU__AGENT_API_TOKEN" not in child_env
@@ -375,3 +377,20 @@ async def test_signal_handlers_fall_back_on_windows_style_loop(monkeypatch: pyte
     assert set(registered) == {signal.SIGINT, signal.SIGTERM}
     registered[signal.SIGINT](signal.SIGINT, None)
     assert event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_desired_read_never_starts_gateway_or_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    stop = asyncio.Event()
+    client = _FakeRuntimeClient([[DesiredRuntime(binding_id="pending", provider="whatsapp", generation=1)]], on_call=lambda _: stop.set())
+    gateway: list[bool] = []
+
+    async def sync(enabled: bool) -> None:
+        gateway.append(enabled)
+
+    async def factory(_item: DesiredRuntime) -> _FakeProcess:
+        pytest.fail("stop requested during reconcile")
+
+    monkeypatch.setattr(supervisor_module, "sync_whatsapp_gateway", sync)
+    await _supervisor(client, factory).run(stop)
+    assert gateway == [False] and client.closed

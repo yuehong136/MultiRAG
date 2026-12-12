@@ -16,14 +16,18 @@ from pathlib import Path
 LOGGER = logging.getLogger(__name__)
 
 
-def gateway_credentials(tenant_id: str, channel_id: str, binding_id: str, generation: int) -> dict[str, str]:
-    """Issue a worker only the capability for its current generation."""
+def _gateway_secret() -> bytes:
     key = os.environ.get("WHATSAPP_GATEWAY_TOKEN", "")
     if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
         raise ValueError("WHATSAPP_GATEWAY_NOT_CONFIGURED")
+    return key.encode()
+
+
+def gateway_credentials(tenant_id: str, channel_id: str, binding_id: str, generation: int) -> dict[str, str]:
+    """Issue a worker only the capability for its current generation."""
     scope = json.dumps(["whatsapp", tenant_id, channel_id, binding_id, generation], separators=(",", ":"))
     session_key = hashlib.sha256(scope.encode()).hexdigest()
-    return {"session_key": session_key, "gateway_token": hmac.new(key.encode(), session_key.encode(), "sha256").hexdigest()}
+    return {"session_key": session_key, "gateway_token": hmac.new(_gateway_secret(), session_key.encode(), "sha256").hexdigest()}
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -87,8 +91,7 @@ class WhatsAppGatewayRuntime:
         # Do not forward the control token, database credentials or API keyring.
         allowed = {"PATH", "HOME", "USERPROFILE", "SystemRoot", "TMPDIR", "TEMP", "WHATSAPP_GATEWAY_DATA_DIR", "WHATSAPP_GATEWAY_HOST", "WHATSAPP_GATEWAY_PORT", "WHATSAPP_GATEWAY_TOKEN"}
         env = {key: value for key, value in os.environ.items() if key in allowed}
-        if not env.get("WHATSAPP_GATEWAY_TOKEN"):
-            raise RuntimeError("WHATSAPP_GATEWAY_NOT_CONFIGURED")
+        _gateway_secret()
         self._process = await asyncio.create_subprocess_exec(*cfg.command, cwd=cfg.cwd, env=env)
         LOGGER.info("channel_supervisor_event=whatsapp_gateway_started pid=%d", self._process.pid)
 

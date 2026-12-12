@@ -94,7 +94,7 @@ class ChannelRuntimeSupervisor:
         try:
             while not stop_event.is_set():
                 try:
-                    await self.reconcile()
+                    await self.reconcile(stop_event)
                 except ChannelRuntimeClientError as exc:
                     LOGGER.warning(
                         "channel_supervisor_event=reconcile_failed result=failed error_code=%s",
@@ -109,7 +109,7 @@ class ChannelRuntimeSupervisor:
         finally:
             await self.close()
 
-    async def reconcile(self) -> None:
+    async def reconcile(self, stop_event: asyncio.Event | None = None) -> None:
         desired_items = await self._client.list_desired()
         desired = {item.binding_id: item for item in desired_items}
 
@@ -126,6 +126,9 @@ class ChannelRuntimeSupervisor:
                     else:
                         self._record_failure(item)
 
+        # A stop signal can arrive during the control read or worker drain.
+        if stop_event is not None and stop_event.is_set():
+            return
         try:
             await sync_whatsapp_gateway(any(item.provider == "whatsapp" for item in desired_items))
         except (OSError, RuntimeError, ValueError):
@@ -135,6 +138,8 @@ class ChannelRuntimeSupervisor:
 
         now = time.monotonic()
         for binding_id, item in desired.items():
+            if stop_event is not None and stop_event.is_set():
+                return
             if binding_id in self._running:
                 continue
             if item.provider not in _SUPPORTED_PROVIDERS:

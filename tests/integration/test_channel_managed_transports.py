@@ -856,6 +856,13 @@ def test_whatsapp_pairing_requires_current_authorized_binding(channel_http: dict
     path = f"/chat-channels/{channel}"
     pairing = f"{path}/pairing?binding_id={binding}&generation="
     assert request(env, "GET", pairing + "1")["retcode"] == 101
+    with monkeypatch.context() as missing_config:
+        missing_config.delenv("WHATSAPP_GATEWAY_TOKEN")
+        unavailable = request(env, "POST", path + "/enable")
+        assert unavailable["retcode"] == 105 and unavailable["data"]["error_code"] == "CHANNEL_PAIRING_UNAVAILABLE"
+        with Session(env["engine"]) as db:
+            assert db.get(ChatChannel, channel).status == 0
+            assert db.get(ChannelBinding, binding).generation == 1
     assert request(env, "POST", path + "/enable")["data"]["binding"]["generation"] == 2
     assert request(env, "GET", pairing + "2")["data"]["status"] == "waiting"
     private = env["base"] + f"/api/v1/internal/channel-bindings/{binding}"
