@@ -173,7 +173,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	// Health check
 	engine.GET("/health", r.systemHandler.Health)
 
-	engine.POST("/api/v1/datasets/:dataset_id/documents/batch-update-status", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.BatchUpdateStatus)
+	engine.POST("/api/v1/datasets/:dataset_id/documents/batch-update-status", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.BatchUpdateDocumentStatus)
 	engine.GET("/api/v1/documents/:id/preview", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.GetDocumentPreview)
 	engine.GET("/api/v1/documents/:id/download", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.DownloadDocumentFile)
 	engine.GET("/api/v1/documents/artifact/:filename", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.GetDocumentArtifact)
