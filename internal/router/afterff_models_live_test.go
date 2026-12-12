@@ -49,7 +49,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned afterff G SQL config and listener")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {

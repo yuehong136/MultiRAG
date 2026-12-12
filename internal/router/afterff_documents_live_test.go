@@ -76,7 +76,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	address := "127.0.0.1:43853"
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {

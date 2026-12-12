@@ -33,7 +33,7 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	if err != nil || !strings.HasPrefix(strings.TrimPrefix(address.Path, "/"), "multirag_after9d_b_memory_") {
 		t.Fatal("unowned database")
 	}
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

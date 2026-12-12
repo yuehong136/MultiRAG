@@ -57,7 +57,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 	if reportDir == "" || address == "" {
 		t.Fatal("pre-registered report directory and listener required")
 	}
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

@@ -47,7 +47,7 @@ func TestRESTAliasesHTTPAndSQL(t *testing.T) {
 	if err != nil || !strings.HasPrefix(strings.TrimPrefix(parsed.Path, "/"), "multirag_after9d_b_aliases_") {
 		t.Fatal("unowned scratch database")
 	}
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

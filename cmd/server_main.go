@@ -77,7 +77,7 @@ func main() {
 	}
 
 	// Initialize logger with default level
-	if err := common.Init("info"); err != nil {
+	if err := common.Init("info", common.FileOutput{}); err != nil {
 		panic(fmt.Sprintf("Failed to initialize logger: %v", err))
 	}
 
@@ -104,21 +104,25 @@ func main() {
 		config.Log.Level = "debug"
 	}
 
-	// Update the shared level without replacing captured loggers
-	if config.Log.Level != "" && config.Log.Level != "info" {
-		if err := common.Init(config.Log.Level); err != nil {
-			common.Error("Failed to apply configured log level", err)
-		}
-	}
-	// Seed the log level from the active logger so `list configs` reports a value
-	// even when it is omitted from the config file.
 	if config.Log.Level == "" {
-		config.Log.Level = common.GetLevel()
+		config.Log.Level = "info"
+	}
+	fileOut := common.FileOutput{
+		Path:       "server_main.log",
+		MaxSize:    config.Log.MaxSize,
+		MaxBackups: config.Log.MaxBackups,
+		MaxAge:     config.Log.MaxAge,
+		Compress:   common.ResolveCompress(config.Log.Compress),
+	}
+	if config.Log.Path != "" {
+		fileOut.Path = config.Log.Path
+	}
+	if err := common.Init(config.Log.Level, fileOut); err != nil {
+		common.Fatal("Failed to configure logging", zap.Error(err))
 	}
 
 	common.Info("Server mode", zap.String("mode", config.Server.Mode))
 
-	// Print all configuration settings
 	server.PrintAll()
 
 	// Initialize database
@@ -175,12 +179,8 @@ func main() {
 
 func startServer(config *server.Config) {
 
-	// Set Gin mode
-	if config.Server.Mode == "release" {
-		gin.SetMode(gin.ReleaseMode)
-	} else {
-		gin.SetMode(gin.DebugMode)
-	}
+	// Gin debug redirects print raw URLs. The application level is controlled by zap.
+	gin.SetMode(gin.ReleaseMode)
 
 	// Initialize service layer
 	userService := service.NewUserService()
@@ -247,12 +247,6 @@ func startServer(config *server.Config) {
 
 	// Create Gin engine
 	ginEngine := gin.New()
-
-	// Middleware
-	if config.Server.Mode == "debug" {
-		ginEngine.Use(gin.Logger())
-	}
-	ginEngine.Use(gin.Recovery())
 
 	// Setup routes
 	r.Setup(ginEngine)

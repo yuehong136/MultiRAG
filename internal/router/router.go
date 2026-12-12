@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"strings"
 
+	"multirag/internal/common"
 	"multirag/internal/handler"
 	"multirag/internal/service"
 )
@@ -137,6 +138,8 @@ func documentBinaryPath(path string) bool {
 
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
+	// Recover inside the access logger without dumping request headers or URLs.
+	engine.Use(common.GinLogger(), gin.RecoveryWithWriter(nil))
 	engine.Use(handler.PasswordRecoveryOriginMiddleware())
 	// Mark even authentication denials before the protected middleware runs.
 	engine.Use(func(c *gin.Context) {

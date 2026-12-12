@@ -36,7 +36,7 @@ func (s *datasetIDStoreProbe) GetChunk(_ context.Context, _ string, _ string, _ 
 // external-store boundary. No fake success or provider credentials are used.
 func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	db, read, journal := modelIDScratchDB(t)
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {

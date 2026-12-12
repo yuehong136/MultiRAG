@@ -54,7 +54,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after1e-g.yaml")

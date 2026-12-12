@@ -77,7 +77,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		t.Fatal("unowned SQL fixture")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err = common.Init("error"); err != nil {
+	if err = common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	kind := server.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))

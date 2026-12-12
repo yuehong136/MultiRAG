@@ -73,7 +73,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	state := local.GetAdminStatus()

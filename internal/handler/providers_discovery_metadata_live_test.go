@@ -153,7 +153,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	if err = db.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = common.Init("error"); err != nil {
+	if err = common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = server.InitVariables(statusSigningStore{secret: strings.Repeat("owned-discovery-", 4)}); err != nil {

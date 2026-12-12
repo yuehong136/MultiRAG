@@ -145,7 +145,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	}
 	// Use the configured explicit signing key and existing server variable setup.
 	// Running this case alone keeps the global test configuration isolated.
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal("initialize stdout logger")
 	}
 	cfg := writePrivate("server.yaml", []byte("multirag:\n  secret_key: catalog-owned-test-signing-key-32-characters\n"))

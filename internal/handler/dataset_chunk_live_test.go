@@ -134,7 +134,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		t.Fatal("registered scratch HTTP port is required")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.InitVariables(statusSigningStore{secret: strings.Repeat("owned-chunk-", 4)}); err != nil {

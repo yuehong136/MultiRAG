@@ -116,7 +116,7 @@ func TestAfter298RoutesHTTPAndSQL(t *testing.T) {
 	if err = db.AutoMigrate(&entity.User{}, &entity.APIToken{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = common.Init("error"); err != nil {
+	if err = common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	private := filepath.Join(os.Getenv("TMPDIR"), schema+".yaml")

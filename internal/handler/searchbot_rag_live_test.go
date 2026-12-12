@@ -167,7 +167,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		t.Fatal("scratch schema migration", err)
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error"); err != nil {
+	if err := common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)
 	}
 	// Reserve the private signing configuration before creation, including its hash.
