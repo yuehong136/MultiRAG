@@ -116,6 +116,8 @@ class API4ConversationService(CommonService):
         from_date: str | None = None,
         to_date: str | None = None,
         exp_user_id: str | None = None,
+        *,
+        source: str | None = None,
     ) -> tuple[int, list[dict]]:
         """
         返回： (count, sessions_as_dicts)
@@ -127,6 +129,8 @@ class API4ConversationService(CommonService):
         fields = cls._all_columns() if include_dsl else cls._columns_excluding("dsl")
 
         base = select(*fields).where(cls.model.dialog_id == dialog_id)
+        if source is not None:
+            base = base.where(cls.model.source == source)
 
         if id:
             base = base.where(cls.model.id == id)
@@ -164,6 +168,7 @@ class API4ConversationService(CommonService):
             select(cls.model.id, cls.model.name)
             .where(
                 cls.model.dialog_id == dialog_id,
+                cls.model.source == "agent",
                 cls.model.exp_user_id == exp_user_id,
             )
             .order_by(sa_desc(cls.model.create_date))
