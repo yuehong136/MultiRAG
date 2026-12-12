@@ -1,6 +1,6 @@
 # Channel 前后端契约
 
-> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-06 · **变更提交**：见文末变更日志
+> **契约版本**：`channel-api/v1` · **最后变更**：2026-12-12 · **变更提交**：见文末变更日志
 >
 > 本文件是 channel 前后端接口的**唯一真源**。前端仓不得保存第二份契约描述。
 > 契约变更 = 改本文件 + 在本文件末尾的变更日志追加一行
@@ -43,6 +43,7 @@
 | POST | `/chat-channels/{id}/disable` | 停用 binding | `channelAPI.disable` | v1 |
 | POST | `/chat-channels/{id}/verify` | 用**已存**凭据向 provider 做一次连接自检 | `channelAPI.verify` | v1 |
 | GET | `/chat-channels/{id}/runtime` | 脱敏后的运行状态 | `channelAPI.runtime` | v1 |
+| GET | `/chat-channels/{id}/pairing?binding_id=…&generation=…` | 当前绑定的 WhatsApp 配对状态与短时码 | `channelAPI.pairing` | v1 |
 
 ⚠️ **`PUT /{id}/binding` 在前端是死代码**：`channelAPI.putBinding` 有定义、无生产调用点，
 而且 `channel.test.ts:219,252` 两处**主动断言 `putCalled === false`**。所有绑定修改都被塞进
@@ -338,6 +339,33 @@ cycle/lease 并拒绝 canonical 写入。状态收敛固定为：
 tenant/natural key 或 employee ID。关闭功能时 HTTP/lifespan composition 不应构造 DB/provider；当前
 没有配置启用、重启、真实目录 live 或 rollout。CHN-X22 的本地代码可标 `✅`，但风险感知 local fast
 path、公开管理员面与 rollout deferred，所以 EIM-I8 继续 `🔵`。
+
+---
+
+### WhatsApp 扫码配对（CHN-P19）
+
+仅在 `provider=whatsapp`、`pairing=qr`、`form.version=1` 且 `form.fields=[]` 时提供扫码流程。
+创建时省略 `config` 或发送空对象，沿用现有绑定、编辑与启停接口。服务端按租户、渠道、绑定和绑定代次确定网关会话。
+不得填写账号、网关地址或凭据。`secret.configured=false`、`secret.version=null` 是正常值，不调用凭据自检。
+启用前须配置服务端网关密钥。私聊默认开启，群聊仍需显式放开绑定的 `private_chat_only` 限制。
+
+用户主动查看配对时，请求路径中的 `id` 取渠道 ID，两个必填查询参数取当前 `binding.id` 和
+`binding.generation`。服务端在网关读操作前后复核渠道归属、绑定启用、代次、目标权限和发布版本。
+`runtime` 在扫码与重连期间可为 `starting`，过期心跳或代次不一致时不下发码。
+
+| 成功信封中的 data 字段 | 语义 |
+|---|---|
+| `binding_id`、`generation` | 本次授权的绑定与代次，页面切换后丢弃旧响应 |
+| `status` | `waiting`、`connecting`、`qr`、`connected`、`disconnected`、`expired`、`error` |
+| `qr_data_url`、`expires_at` | 仅 `qr` 时为 PNG data URL 和 Unix 到期秒数，最长 60 秒，其余状态均为 null |
+
+配对响应设置 `Cache-Control: private, no-store`。客户端仅在配对窗口中轮询。到期、关窗、出错、切换绑定或失权即清除图片。
+同一代次掉线可重连，登出后重新取码。停用再启用或更换目标会产生新代次，需要重新扫码。
+二维码不进入列表、详情、通用运行态、持久化存储或日志。浏览器不直连网关。
+
+跨租户返回 `109 CHANNEL_NOT_ACCESSIBLE`，非 WhatsApp、已停用或绑定不匹配返回
+`101 INVALID_CHANNEL_CONFIGURATION`。目标不可访问或版本过期沿用目标校验错误。
+启用时缺少服务端密钥或配对时网关不可用返回 `105 CHANNEL_PAIRING_UNAVAILABLE`，用户无需填写密钥。
 
 ---
 
@@ -638,3 +666,4 @@ JSON Schema（`config_schema`）仅用于服务端请求校验与 OpenAPI，**�
 | 2026-12-02 | v1（provider 加法） | CHN-P16 增加 `qqbot` manifest，使用现有 `text`、`password`、`string_list` 控件。App ID 是公开配置，Client Secret 由现有密钥库封存。管理与私有运行时字段沿用现有 v1。操作边界见 [managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
 | 2026-12-05 | v1（WeCom form v2） | CHN-P17 增加企业微信长连接与条件字段，飞书表单支持域名写入别名。WebSocket 重新订阅期间上报 starting，853000 和被替换事件抑制本代次重启。凭证、停机与回调合同见 [managed 文本渠道](MANAGED_TEXT_TRANSPORTS.md)。 | 本次提交 |
 | 2026-12-06 | v1（能力值更新） | CHN-P18 的钉钉 manifest 声明 `capabilities.group_chat=true`。绑定仍默认 `private_chat_only=true`，管理员显式关闭后才处理来自群聊的消息。 |
+| 2026-12-12 | v1（加法） | CHN-P19 新增可选 manifest 字段 `pairing`、受权 GET 配对端点及 `CHANNEL_PAIRING_UNAVAILABLE`。 | `42d641b2`、`094da406` |

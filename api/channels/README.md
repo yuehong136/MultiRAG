@@ -21,6 +21,22 @@ CHN-P15 至 CHN-P17 新增 Discord、Telegram、LINE、WeCom、QQ Bot 的 manage
 两种模式都必须作为独立进程运行，不能嵌入 Uvicorn worker。这样可避免 reload 或多
 worker 重复建立飞书长连接，也能隔离 `lark-oapi` 1.x 的进程级全局事件循环。
 
+## WhatsApp Web 配对（CHN-P19，本地候选）
+
+先按 `api/channels/whatsapp/gateway-node/README.md` 准备锁定的 Node 依赖和专用持久目录。
+在 API 与 supervisor 的秘密配置中设置相同的 `WHATSAPP_GATEWAY_TOKEN`（至少 32 个非空白可打印 ASCII 字符，随机生成）。
+worker 仅收到当前绑定代次的访问凭据。浏览器按[配对合同](../../docs/channel-program/CONTRACT.md)调用 API。
+
+- 默认在第一条 WhatsApp 绑定启用后由 supervisor 运行同目录的 `node index.js`。运行时不会安装依赖。
+  受管启动可由运维指定 `WHATSAPP_GATEWAY_WORKDIR` 和 `WHATSAPP_GATEWAY_COMMAND`，命令按参数拆分执行。
+- 默认网关为 `http://127.0.0.1:3005`。API 与 worker 必须可达同一网关。更换端口时三方配置同一
+  `WHATSAPP_GATEWAY_PORT`。使用独立网关时设 `WHATSAPP_GATEWAY_ENABLED=0` 关闭自动拉起，
+  指定 `WHATSAPP_GATEWAY_BASE_URL` 为回环 HTTP 或受保护的 HTTPS 源地址，转发需支持 WebSocket。
+- 同一网关数据目录只交给一个实例写入。最后一条绑定停用或 supervisor 退出时，先关闭 worker，再关闭其托管的网关。
+  同代次重启复用登录文件。换代后旧文件不再参与登录，运维按保留策略清理。解除真实设备授权还需在 WhatsApp 侧操作。
+- 支持私聊和经策略允许的群聊文本，使用原消息 ID 引用回复。网关事件重放受缓冲区限制。
+  Redis 去重有期限，发送结果不明时保留执行标记，避免重复执行工具。外部断连期间无法保证消息全量补回。
+
 ## MultiRAG 命名与系统边界
 
 Channel 运行时只允许以下 MultiRAG 目标类型：
