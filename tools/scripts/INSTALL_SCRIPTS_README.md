@@ -4,6 +4,11 @@ The release workflow prepares CLI binaries for Linux, macOS, and Windows on
 `amd64` and `arm64`. It uploads the binaries, `SHA256SUMS`, and both
 installers to the selected GitHub Release.
 
+The Python admin client also installs a command named `multirag-cli`. If you use
+both, choose a separate install directory below and invoke the Go binary by its
+full path. Check the destination before installing, as an existing executable
+there will be replaced after verification.
+
 ## Linux and macOS
 
 Download `install.sh` from the [MultiRAG Releases page](https://github.com/yuehong136/MultiRAG/releases) and run:
@@ -36,18 +41,18 @@ or `-Version` to select a specific tag. A pushed `nightly` tag uses a
 prerelease, so it requires an explicit selection.
 
 ```text
-multirag_cli-<tag>-linux-amd64
-multirag_cli-<tag>-linux-arm64
-multirag_cli-<tag>-darwin-amd64
-multirag_cli-<tag>-darwin-arm64
-multirag_cli-<tag>-windows-amd64.exe
-multirag_cli-<tag>-windows-arm64.exe
+multirag-cli-<tag>-linux-amd64
+multirag-cli-<tag>-linux-arm64
+multirag-cli-<tag>-darwin-amd64
+multirag-cli-<tag>-darwin-arm64
+multirag-cli-<tag>-windows-amd64.exe
+multirag-cli-<tag>-windows-arm64.exe
 SHA256SUMS
 install.sh
 install.ps1
 ```
 
-After installing, `multirag_cli --version` prints the tag and source commit.
+After installing, `multirag-cli --version` prints the tag and source commit.
 
 ## Runtime requirements
 

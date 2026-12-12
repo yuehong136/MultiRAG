@@ -117,6 +117,7 @@ func (c *CLI) executeFilesystemInner(args []string, output io.Writer) error {
 			Path: searchPath,
 			Params: map[string]interface{}{
 				"query":     searchOpts.Query,
+				"limit":     searchOpts.TopK,
 				"top_k":     searchOpts.TopK,
 				"threshold": searchOpts.Threshold,
 				"dirs":      searchOpts.Dirs,
@@ -486,8 +487,8 @@ func parseSearchCommandArgs(args []string) (*SearchCommandOptions, error) {
 				return nil, fmt.Errorf("missing value for %s flag", arg)
 			}
 			topK, err := strconv.Atoi(args[i+1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid top-k value: %s", args[i+1])
+			if err != nil || topK < 1 {
+				return nil, fmt.Errorf("%s requires a positive integer", arg)
 			}
 			opts.TopK = topK
 			i += 2
@@ -509,6 +510,8 @@ func parseSearchCommandArgs(args []string) (*SearchCommandOptions, error) {
 				opts.Query = arg
 			} else if len(opts.Dirs) == 0 {
 				opts.Dirs = append(opts.Dirs, arg)
+			} else {
+				return nil, fmt.Errorf("search accepts one positional path, use repeated -d flags for multiple datasets")
 			}
 			i++
 		}

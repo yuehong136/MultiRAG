@@ -19,7 +19,7 @@ set -eu
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 GITHUB_REPO="${GITHUB_REPO:-yuehong136/MultiRAG}"
-CLI_NAME="${CLI_NAME:-multirag_cli}"
+CLI_NAME="${CLI_NAME:-multirag-cli}"
 VERSION="${VERSION:-latest}"
 
 error() {

@@ -26,7 +26,7 @@ common.Fatal("Startup failed", zap.Error(err))
 `cmd/server_main.go` 和 `cmd/admin_server.go` 在读取配置前绑定日志，随后应用
 配置中的级别；失败时保留原级别并记录错误。正常退出 defer `common.Sync()`，
 显式 `os.Exit` 路径在退出前 Sync。Fatal 由 Zap core 在退出前同步。
-`cmd/multirag_cli.go` 已位于独立入口目录，默认 error 级别，帮助、单命令错误及正常
+`cmd/multirag-cli.go` 已位于独立入口目录，默认 warn 级别，帮助、单命令错误及正常
 返回均经统一退出路径 flush；SIGINT/SIGTERM 的直接退出也先清理终端并 flush。
 CLI 库的 `RunInteractive` 信号路径同样处理。SIGKILL 不执行清理。
 
@@ -43,5 +43,5 @@ go build ./internal/...
 go vet ./internal/...
 go build -o /tmp/multirag-server cmd/server_main.go
 go build -o /tmp/multirag-admin cmd/admin_server.go
-go build -o /tmp/multirag-cli cmd/multirag_cli.go
+go build -o /tmp/multirag-cli cmd/multirag-cli.go
 ```

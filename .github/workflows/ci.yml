@@ -302,7 +302,7 @@ jobs:
           git -C resource rev-parse HEAD >> .test-results/go/toolchain.txt
           go build ./internal/...
           go vet ./internal/...
-          for command in multirag_cli server_main admin_server ingestor; do
+          for command in multirag-cli server_main admin_server ingestor; do
             go build -o ".test-results/go/bin/$command" "./cmd/$command.go"
           done
       - name: Prepare owned Go SQL regression databases
@@ -459,9 +459,9 @@ jobs:
         env:
           MULTIRAG_SKILL_EMBEDDING_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_go_models_a_skills_ci?sslmode=disable
           MULTIRAG_AFTER33_G_DSN: postgres://ci_go:123456@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/multirag_after33_g_ci?sslmode=disable
-          MULTIRAG_AFTER33_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
+          MULTIRAG_AFTER33_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag-cli
           MULTIRAG_DEEPSEEK_CONFIG: ${{ runner.temp }}/go-after10bbe.json
-          MULTIRAG_DISCOVERY_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag_cli
+          MULTIRAG_DISCOVERY_CLI: ${{ github.workspace }}/.test-results/go/bin/multirag-cli
           MULTIRAG_QWEN_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTER10BBE_S_CONFIG: ${{ runner.temp }}/go-after10bbe.json
           MULTIRAG_AFTERDCF_G_CONFIG: ${{ runner.temp }}/go-afterdcf.json

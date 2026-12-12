@@ -72,7 +72,7 @@ worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支
 
 ### 工具链与 native 依赖
 
-从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.26.2；
+从仓库根目录执行命令。Go 版本以 [go.mod](../go.mod) 为准，当前要求 Go 1.26.4；
 CI 使用的 patch 版本和 native 准备步骤见
 [setup-go-native](../.github/actions/setup-go-native/action.yml)。
 
@@ -121,7 +121,7 @@ prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_o
 | --- | --- | --- |
 | `bin/server_main` | [`cmd/server_main.go`](../cmd/server_main.go) | Go API 服务 |
 | `bin/admin_server` | [`cmd/admin_server.go`](../cmd/admin_server.go) | Go 管理服务 |
-| `bin/multirag_cli` | [`cmd/multirag_cli.go`](../cmd/multirag_cli.go) | CLI 客户端 |
+| `bin/multirag-cli` | [`cmd/multirag-cli.go`](../cmd/multirag-cli.go) | CLI 客户端 |
 | `bin/ingestor` | [`cmd/ingestor.go`](../cmd/ingestor.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
 
 `cmd/` 下有多个 `main`，应逐文件构建，不能用 `go build ./cmd` 合并编译。
@@ -132,7 +132,7 @@ prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_o
 mkdir -p /absolute/path/to/owned-bin
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/server_main ./cmd/server_main.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/admin_server ./cmd/admin_server.go
-CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_cli ./cmd/multirag_cli.go
+CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag-cli ./cmd/multirag-cli.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/ingestor ./cmd/ingestor.go
 ```
 
@@ -171,8 +171,8 @@ API 和 ingestor 向管理服务报告心跳。端口由配置决定；CLI 默�
 连接 Go 实例时应显式传入其实际端口，例如独立配置的 `9384`：
 
 ```bash
-./bin/multirag_cli --help
-./bin/multirag_cli --host 127.0.0.1:9384
+./bin/multirag-cli --help
+./bin/multirag-cli --host 127.0.0.1:9384
 ```
 
 在交互模式中用 `\?` 查看命令、`\q` 退出。登录现有测试用户后，先检查本租户资源：
@@ -187,7 +187,16 @@ LIST DATASETS;
 登录命令会提示输入密码。自动化可通过 `--config /absolute/path/to/private-multirag.yml`
 读取私有连接配置（格式见 CLI `--help`）；该文件放在仓库外并设为 `0600`，不提交凭据。
 API token 与用户名/密码是两种互斥认证方式。CLI 也支持单条 SQL 命令和 Context Engine
-命令，详见 [CLI README](../internal/cli/README.md)。
+命令。Python 管理客户端也提供同名命令，使用 Go 版时显式指定二进制路径。
+
+以下示例使用 API 用户连接。将 `test` 换为可访问的数据集名，在交互模式下逐行执行。
+SQL 式检索支持分页和筛选，文件式检索用 `-n` 指定数量。多数据集、列表参数及两个入口的区别见
+[CLI 检索说明](../internal/cli/README.md#dataset-retrieval)。
+
+```text
+RETRIEVE 'AI' ON DATASETS 'test' WITH page 1 page_size 20 top_k 50;
+search "AI" datasets/test -n 20
+```
 
 登录后，将 `<chat_id>` 换成当前租户的助手 ID。省略 `model` 时会使用助手已绑定的模型：
 

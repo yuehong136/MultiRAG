@@ -3,15 +3,16 @@
 package admin
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"multirag/internal/engine"
-	"multirag/internal/entity/models"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,28 +32,26 @@ import (
 func TestAdminIngestionCLIExecutable(t *testing.T) {
 	binary := os.Getenv("MULTIRAG_GO_ADMIN_CLI_BIN")
 	if binary == "" {
-		binary = filepath.Join(t.TempDir(), "multirag_cli")
-		build := exec.Command("go", "build", "-o", binary, "./cmd/multirag_cli.go")
+		binary = filepath.Join(t.TempDir(), "multirag-cli")
+		build := exec.Command("go", "build", "-o", binary, "./cmd/multirag-cli.go")
 		build.Dir = filepath.Join("..", "..")
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build CLI: %v\n%s", err, out)
 		}
 	}
 	f := newAdminFixture(t)
-	catalog, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
-	if err != nil {
+	if err := f.handler.catalog.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	f.handler.catalog = catalog
-	if err = f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
+	if err := f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
 		t.Fatal(err)
 	}
 	active := "1"
-	if err = f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
+	if err := f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, provider := range []entity.TenantModelProvider{{ID: "one", TenantID: "owned", ProviderName: "OpenAI"}, {ID: "two", TenantID: "other", ProviderName: "OpenRouter"}} {
-		if err = f.db.Create(&provider).Error; err != nil {
+		if err := f.db.Create(&provider).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -164,8 +163,9 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"SHOW PROVIDER 'OpenRouter'", "OpenRouter", 0},
 		{"LIST PROVIDER 'OpenRouter' MODELS", "google/gemma-4-31b-it", 0},
 		{"SHOW PROVIDER 'OpenRouter' MODEL 'google/gemma-4-31b-it'", "google/gemma-4-31b-it", 0},
-		{"LIST MODELS", "enterprise edition", 1},
-		{"SHOW MODEL 'org/name'", "enterprise edition", 1},
+		{"LIST MODELS", "zzkj-think", 0},
+		{"SHOW MODEL 'WiseDiag-Z1 Think'", "zzkj-think", 0},
+		{"SHOW MODEL 'org/name'", "HTTP 404", 1},
 		{"LIST RESOURCES", "enterprise edition", 1},
 		{"CHECK LICENSE", "enterprise edition", 1},
 		{"SHOW LICENSE", "enterprise edition", 1},
@@ -194,12 +194,38 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"REMOVE INGESTION TASKS 'cli-job'", "success", 0},
 	} {
 		cmd := exec.CommandContext(t.Context(), binary, "--admin", "-f", "cli.yaml", "-o", "json", tc.text)
-		out, err := cmd.CombinedOutput()
-		if (err != nil) != (tc.code != 0) || cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(string(out), tc.want) {
-			t.Fatalf("%s: exit=%d expected output fragment %q missing=%t", tc.text, cmd.ProcessState.ExitCode(), tc.want, !strings.Contains(string(out), tc.want))
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if cmd.ProcessState == nil {
+			t.Fatalf("%s failed to start: %v", tc.text, err)
+		}
+		matched := bytes.Contains(out, []byte(tc.want))
+		if tc.code != 0 {
+			matched = matched || strings.Contains(stderr.String(), tc.want)
+		}
+		if (err != nil) != (tc.code != 0) || cmd.ProcessState.ExitCode() != tc.code || !matched {
+			t.Fatalf("%s: exit=%d expected output fragment %q missing=%t", tc.text, cmd.ProcessState.ExitCode(), tc.want, !matched)
+		}
+		if tc.code != 0 && strings.HasPrefix(tc.text, "SHOW MODEL ") && len(out) != 0 {
+			t.Fatal("failed model lookup wrote to stdout")
 		}
 		t.Logf("%s exit=%d matched=%q", tc.text, tc.code, tc.want)
 		switch {
+		case tc.text == "LIST MODELS", tc.text == "SHOW MODEL 'WiseDiag-Z1 Think'":
+			var rows []struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(out, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if tc.text == "LIST MODELS" {
+				if len(rows) != len(f.handler.catalog.ListAllModels()) {
+					t.Fatalf("incomplete model catalog: %d rows", len(rows))
+				}
+			} else if len(rows) != 1 || rows[0].Name != "zzkj-think" {
+				t.Fatal("model alias did not resolve to its canonical name")
+			}
 		case strings.HasPrefix(tc.text, "GRANT ADMIN"), strings.HasPrefix(tc.text, "REVOKE ADMIN"):
 			var enabled bool
 			if err := f.reader.QueryRow("SELECT is_superuser FROM t_ai_users WHERE id='member'").Scan(&enabled); err != nil || enabled != strings.HasPrefix(tc.text, "GRANT") {

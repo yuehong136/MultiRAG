@@ -80,7 +80,7 @@ def exercise_skill_core(env: dict[str, Any], directory: Path) -> str:
     assert call("POST", core + "/search", json={"space_id": sid, "query": "orange"})["skills"][0]["version"] == "1.0.0"
 
     executable = directory / "multirag-core-cli"
-    subprocess.run([os.environ.get("MULTIRAG_TEST_GO", "go"), "build", "-o", str(executable), "./cmd/multirag_cli.go"], check=True, capture_output=True, text=True, timeout=180)
+    subprocess.run([os.environ.get("MULTIRAG_TEST_GO", "go"), "build", "-o", str(executable), "./cmd/multirag-cli.go"], check=True, capture_output=True, text=True, timeout=180)
     address = urlsplit(origin)
 
     def cli(*arguments: str) -> str:

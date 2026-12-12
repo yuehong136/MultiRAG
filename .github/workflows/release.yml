@@ -91,7 +91,7 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
       GOOS: ${{ matrix.os }}
       GOARCH: ${{ matrix.arch }}
-      CLI_ASSET: multirag_cli-${{ needs.prepare.outputs.release_tag }}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.extension }}
+      CLI_ASSET: multirag-cli-${{ needs.prepare.outputs.release_tag }}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.extension }}
       CGO_ENABLED: '1'
       GOFLAGS: -mod=readonly
       GOTOOLCHAIN: local
@@ -174,7 +174,7 @@ jobs:
           output="dist/cli/$CLI_ASSET"
           go build -tags office_oxide -trimpath \
             -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
-            -o "$output" ./cmd/multirag_cli.go
+            -o "$output" ./cmd/multirag-cli.go
           if [[ "$GOOS" == linux ]]; then
             dependencies="$(ldd "$output")"
           else
@@ -281,7 +281,7 @@ jobs:
           mkdir -p dist/cli
           go build -tags office_oxide -trimpath \
             -ldflags="-s -w -X main.version=${RELEASE_TAG} -X main.commit=$(git rev-parse HEAD)" \
-            -o "dist/cli/$CLI_ASSET" ./cmd/multirag_cli.go
+            -o "dist/cli/$CLI_ASSET" ./cmd/multirag-cli.go
           for binary in "dist/cli/$CLI_ASSET" "$build/tokenizer-link-test.exe"; do
             details="$(llvm-readobj --file-headers --coff-imports "$binary")"
             case "$GOARCH" in
@@ -317,7 +317,7 @@ jobs:
               root = Path(tmp)
               binary = Path(shutil.copy2(Path("dist/cli") / os.environ["CLI_ASSET"], root))
               version = subprocess.check_output([binary, "--version"], cwd=root, env=env, text=True).strip()
-              assert version == f"multirag_cli {tag} ({commit})", version
+              assert version == f"multirag-cli {tag} ({commit})", version
               marker = "MultiRAG release native smoke"
               with ZipFile(root / "smoke.docx", "w") as docx:
                   docx.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
@@ -359,7 +359,7 @@ jobs:
           set -euo pipefail
           assets=()
           for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64.exe windows-arm64.exe; do
-            asset="multirag_cli-${RELEASE_TAG}-${platform}"
+            asset="multirag-cli-${RELEASE_TAG}-${platform}"
             test -s "$asset"
             assets+=("$asset")
           done
@@ -387,7 +387,7 @@ jobs:
           body_path: dist/release_body.md
           fail_on_unmatched_files: true
           files: |
-            dist/cli/multirag_cli-*
+            dist/cli/multirag-cli-*
             dist/cli/SHA256SUMS
             tools/scripts/install.sh
             tools/scripts/install.ps1
