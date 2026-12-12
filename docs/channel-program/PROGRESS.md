@@ -145,12 +145,13 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P10 | MR | **钉钉 provider**（`credential.client_id` + `credential.client_secret`）。零前端改动的验收 PR | ✅ | CHN-P9 | `api/channel_providers/dingtalk.py`、`api/channels/dingtalk/channel.py` |
 | CHN-P13 | MR+WEB | provider **可发现性**：manifest 加 `description` / `description_i18n_key`；前端把「一个新建按钮 + 抽屉里的下拉」改成「已接入 / 可接入」两段，可接入是服务端驱动的卡片画廊 | ✅ | CHN-P10 | `channel_providers/spec.py`、`web:components/provider-gallery.tsx` |
 | CHN-P11 | MR | 删除 legacy `RuntimeCredential.app_id/app_secret`（删字段三步的第三步）。`value()` 的 `legacy` 参数一并删，飞书 provider 的回退随之消失 | ✅ | CHN-P8 已浸泡 | `api/channel_runtime/schemas.py`、`channel_runtime_api.py:110-116`、`feishu/provider.py:81-85` |
-| CHN-P12 | — | ⏸ 交互式配对（QR / OAuth）。**不做**，但 `FormField.kind` 保持开放联合、前端渲染未知 kind 为 disabled，就是它的全部留缝成本 | ⏸ | — | — |
+| CHN-P12 | — | 通用交互式配对与 OAuth 挂起。WhatsApp 专用扫码单列 CHN-P19，未知字段仍按 disabled 处理 | ⏸ | — | — |
 | CHN-P14 | MR | 对官方 `lark-channel-sdk` 1.2.x 做 transport PoC；完整 OpenAPI 仍保留 `lark-oapi`。身份字段、公开生命周期、Redis 去重、凭据日志和回滚门禁全过才切换，失败则保留现有实现；先 `audit` 后 `strict` | ⬜ | CHN-X8、EIM-F1 | [EIM-C5](../enterprise-identity-mcp/ROADMAP.md)、`api/channels/feishu/` |
 | CHN-P15 | MR | 新增 Discord/Telegram/LINE/WeCom managed 文本 transport，API 统一接收签名回调，tenant/binding/generation 隔离有界 inbox；复用凭据加密、独立 worker、Dialog/Canvas 授权与历史事务 | ✅ 本地实现及验收，未部署 | 既有 P1–P13 / X13 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_channel_managed_transports.py`；真实供应商待验收 |
 | CHN-P16 | MR+WEB | 注册 QQ Bot managed 文本渠道，复用 binding、凭据与 manifest | ✅ | CHN-P15 | `api/channels/qqbot/channel.py`、`api/channel_providers/qqbot.py`、[managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md) |
 | CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
 | CHN-P18 | MR+WEB | 钉钉 Stream 回调确认、消息身份、群聊和会话回复 | ✅ 本地验收 | CHN-P10、CHN-P13 | `test_dingtalk_channel.py`、`test_dingtalk_stream_admission_delivery_and_reconnect` |
+| CHN-P19 | MR+WEB | WhatsApp Web 托管配对、按代次隔离的网关、Dialog 与已发布 Canvas 文本会话 | ✅ 本机受控验收，未部署 | CHN-P15、CHN-X13 | [配对合同](CONTRACT.md)、`test_channel_whatsapp.py`、`test_whatsapp_pairing_requires_current_authorized_binding` |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -217,7 +218,7 @@ import-linter 表达不了「不许第三方 SDK」，所以补一个子进程�
 | CHN-X1 | 从 `web:src/api/__tests__/channel.test.ts` 已有的断言反推出 [CONTRACT.md](CONTRACT.md)，标出其中编码了「今天的错误行为」而非「意图行为」的那几条 | ✅ | `CONTRACT.md` |
 | CHN-X2 | `channel-api/vN` 版本标记落地 + web 侧 5 行断言（唯一的工具预算） | ✅ | `web:src/api/__tests__/channel.test.ts` |
 | CHN-X3 | 端到端联调验收：钉钉注册后，CHN-P7 那次构建出来的前端不重新部署就能渲染并保存 | ✅ | — |
-| CHN-X4 | ⏸ Go 侧 channel。**不做**——JSON 形状本身就是缝，且已被下面的规则版本化 | ⏸ | — |
+| CHN-X4 | Go 侧托管运行时挂起。Go 独立管理接口不负责 Python 托管绑定和配对 | ⏸ | — |
 | CHN-X5 | private command **tolerate** 结构化 `ExternalIdentityAssertion`，保持旧 payload 逐字节不变并继续读 legacy `subject` | ✅ | `api/channel_execution/models.py::{ExternalIdentityIdentifier,ExternalIdentityAssertion,ChannelActor}`、`tests/unit/test_channel_identity_assertion.py`、[EIM-C1](../enterprise-identity-mcp/ROADMAP.md) |
 | CHN-X6 | 飞书 worker **emit** `tenant_key` 与全部类型化用户 ID；execution 仍不消费 identity 并保留 legacy 字段 | ✅ | `api/channels/core/base.py::{IncomingIdentityIdentifier,IncomingIdentityAssertion}`、`api/channels/feishu/channel.py::_normalize`、`api/channels/binding_bridge.py::BindingBridge`、`api/channels/runtime_client.py::MultiRAGBindingExecutionClient.stream`；[EIM-C2](../enterprise-identity-mcp/ROADMAP.md) |
 | CHN-X7 | execution resolver 只把 IdentityService 已验证主体提升为 Principal；外部 subject 永不直通 | ✅ | `api/identity_adapters/channel_runtime.py::ChannelIdentityResolver`、`api/channel_execution/service.py::ChannelExecutionService`、`tests/unit/test_channel_identity_resolution.py`、`tests/integration/test_channel_identity_resolution.py`；新 API smoke 与双 account 真实飞书 live 已完成；[EIM-C3](../enterprise-identity-mcp/ROADMAP.md) |
@@ -436,6 +437,7 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 | CHN-P16 | ✅ 本机 | CHN-P16 | ✅ 本机 | ARCH-6 | 后端先 | API 发布 v1 manifest 后，重启认识注册项的 supervisor；现有 Web 可渲染，候选 Web 补中英文案。真实 QQ 联调与生产发布待验收。 |
 | CHN-P17 | ✅ 本机 | CHN-P17 | ✅ 本机 | ARCH-6 | 同批 | 更新 Web 与 worker 后再开放长连接配置。旧 Web 会过滤企业微信 v2 manifest。 |
 | CHN-P18 | ✅ 本机 | CHN-P18 | ✅ 本机 | ARCH-6 | 后端先 | 现有 Web 消费钉钉 manifest，绑定默认仅私聊。管理员关闭仅私聊后，新 worker 可执行群消息。 |
+| CHN-P19 | ✅ 本机 | CHN-P19 | ✅ 本机配对 | ARCH-6 | 后端先 | 先准备网关依赖与密钥，再更新 API、supervisor 和 worker，最后启用新 Web 的扫码入口。旧版本无法完成配对。 |
 | CHN-U1 | ✅ | CHN-U2 | ✅ | ARCH-6 | 后端先 | 前端可先落地（无 `error_code` 时回落到今天的通用文案），后端补齐后自动变准 |
 | — | — | CHN-U3 | ✅ | ARCH-6 | 无依赖 | 服务端从今天起就只发 6 个状态，前端删幽灵条目不需要等后端 |
 | — | — | CHN-U6 | ✅ | SEC-4 | 无依赖 | 刻意做成纯前端，见阶段 U 的说明 |
@@ -725,10 +727,8 @@ CHN-X5～X20、CHN-U8～U15、CHN-O14 与 CHN-P14 属于 EIM 项目，不在本�
 
 ### 还未排期但已知的两条
 
-- **CHN-P12 · 交互式配对（扫码 / OAuth）**：⏸ 明确不做。留缝成本已经付过了——
-  `FormField.kind` 是开放联合、前端渲染未知 kind 为 disabled，将来只是多一个 kind 值
-  加一条回调路由。
-- **CHN-X4 · Go 侧 channel**：⏸ 明确不做。JSON 形状本身就是缝，且已被
+- **CHN-P12 · 通用交互式配对** 仍挂起。CHN-P19 单独实现 WhatsApp 的短时二维码。
+- **CHN-X4 · Go 侧托管运行时** 仍挂起。独立管理接口不承担 Python 运行态职责。字段契约按
   [CHN-ADR-06](DECISIONS.md) 版本化。要守的是 `api/channel_providers/` 保持纯数据 +
   pydantic（import-linter 契约与子进程纯度测试已强制）。
 
@@ -1048,3 +1048,4 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-12-02 | CHN-P16 受控网关验证 QQ 四类收发、Identify/Resume/重连与停机排空。隔离数据库验证七种 manifest、QQ 单独停用、旧代次拒绝与密钥封存。Web 接入和 SQL 独立读回见 ARCH-6。对应本次提交；真实厂商、生产与远程 CI 待验收。 | Codex |
 | 2026-12-05 | CHN-P17 受控 WebSocket 覆盖订阅确认、心跳、重连、事件收发与关闭。独立 worker 与 supervisor 验证临时掉线、同代永久失败和更新后恢复。真实 HTTP、PostgreSQL 和 Redis 回归旧回调，独立解密读回验证模式切换。飞书双实例 SDK 测试覆盖断线可见性与关停。Web 在浏览器完成新建、编辑和刷新。 | 本次提交（本地候选） | Codex |
 | 2026-12-06 | CHN-P18。受控网关经实际 worker 核对票据、回调确认、队列满后再次投递、执行中和完成后重复消息、回复拒绝、心跳与重连。独立 Redis 连接核对 processing、replied、executed 和停机释放租约。浏览器在中英文表单保存并重开，独立 SQL 读回配置与密钥版本。真实钉钉租户和生产发布待验。 | 本次提交 | Codex |
+| 2026-12-12 | **CHN-P19 本机受控验收。** Python 与 Node 接入按代次隔离的 WhatsApp Web 网关。管理面测试 `test_managed_crud_dialog_unbind_and_rollback`、`test_whatsapp_pairing_requires_current_authorized_binding` 覆盖 HTTP 权限、SQL 事务和取码撤权。隔离 PostgreSQL、Redis、API、独立 supervisor / worker 与真实 HTTP/WS 网关用合成设备和模型验证 Dialog 空知识、重复消息、发送失败、重启、登出换码、重绑已发布 Canvas 与停机。Web `2d099d0c`（ARCH-6）配合 `094da406`、`ef6d1dcb` 在浏览器验证首次配对、重连、登出换码和停用。真实服务商及生产发布待验。 | Python `42d641b2`、`094da406`、`f818b25e`，Node `ef6d1dcb`，Web `2d099d0c` | Codex |
