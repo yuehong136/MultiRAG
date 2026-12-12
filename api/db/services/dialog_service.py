@@ -164,6 +164,17 @@ async def _deep_research_events(
             await task
 
 
+def valid_chat_top_k(value: object) -> bool:
+    return type(value) is int and 1 <= value <= 2048
+
+
+def _retrieval_top_k(dialog: Any) -> int:
+    # Older forms accepted up to 10000. Retain those settings but keep the
+    # previous production retrieval budget until the user selects a valid value.
+    value = getattr(dialog, "top_k", None)
+    return value if valid_chat_top_k(value) else 1024
+
+
 def _retrieval_search_mode(dialog: Any) -> dict[str, Any] | None:
     """Chats saved through the REST API before it normalized writes hold the
     documented ``{"type": ...}`` shape; retrieval only accepts the keyed form."""
@@ -910,7 +921,7 @@ def chat(
                         dialog.similarity_threshold,
                         dialog.vector_similarity_weight,
                         doc_ids=attachments,
-                        top=1024,
+                        top=_retrieval_top_k(dialog),
                         aggs=True,
                         rerank_mdl=rerank_mdl,
                         rank_feature=label_question(db, " ".join(questions), kbs),
@@ -1333,7 +1344,7 @@ async def async_chat(
                     dialog.similarity_threshold,
                     dialog.vector_similarity_weight,
                     doc_ids=attachments,
-                    top=1024,
+                    top=_retrieval_top_k(dialog),
                     aggs=True,
                     rerank_mdl=rerank_mdl,
                     rank_feature=rank_feature,

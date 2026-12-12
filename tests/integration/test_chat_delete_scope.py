@@ -100,3 +100,90 @@ def test_delete_chats_scope(bootstrapped_engine: sa.Engine, monkeypatch: pytest.
     finally:
         client.close()
         asyncio.run(engine.dispose())
+
+
+def check_chat_top_k(client: httpx.Client, engine: sa.Engine, *, legacy: bool = False) -> dict[str, tuple[int, int]]:
+    """Round-trip the same settings through REST and the Go dialog form."""
+    from api.apps import manager
+
+    journal = ResourceJournal("chat-top-k")
+    owner = uuid4().hex
+    journal.event("reserve-sql", database=engine.url.database, owner=owner, chats="owned by reserved tenant")
+    with Session(engine) as db:
+        db.add(User(id=owner, email=owner + "@example.test", nickname="Settings", access_token="active"))
+        db.add(Tenant(id=owner, name="Chat settings", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
+        db.add(UserTenant(id=owner, user_id=owner, tenant_id=owner, role="owner", invited_by=owner))
+        db.commit()
+    headers = {"Authorization": "Bearer " + manager.create_access_token(data={"sub": owner})}
+    path = "/api/v1/chats"
+
+    def save(method: str, row: str, *, valid: bool = True, **settings: Any) -> str:
+        target = path + ("/" + row if row else "")
+        if legacy:
+            method, target = "POST", "/v1/dialog/set"
+            settings.update(dialog_id=row, prompt_config={"system": "Hello"})
+        response = client.request(method, target, json=settings, headers=headers)
+        body = response.json()
+        if not valid:
+            assert response.status_code in (200, 400, 422) and body.get("code", response.status_code) not in (0, 500), body
+            return ""
+        assert response.status_code == 200 and body["code"] == 0, body
+        return str(body["data"]["id"])
+
+    def snapshot() -> dict[str, tuple[int, int]]:
+        with Session(engine) as reader:
+            return {r.id: (r.top_k, r.top_n) for r in reader.execute(sa.select(Dialog.id, Dialog.top_k, Dialog.top_n).where(Dialog.tenant_id == owner))}
+
+    def readback(expected: dict[str, tuple[int, int]]) -> None:
+        assert snapshot() == expected
+        for row, values in expected.items():
+            body = client.get(path + "/" + row, headers=headers).json()
+            assert body["code"] == 0, body
+            assert (body["data"]["top_k"], body["data"]["top_n"]) == values
+        journal.event("http-sql-readback", legacy=legacy, settings=expected)
+
+    first = save("POST", "", name="A", top_k=17, top_n=3)
+    second = save("POST", "", name="B", top_k=83, top_n=6)
+    default = save("POST", "", name="C")
+    expected = {first: (17, 3), second: (83, 6), default: (1024, 6)}
+    readback(expected)
+    for method, row, top_k, top_n in [("PATCH", first, 31, 3), ("PUT", second, 129, 8), ("PATCH", first, 73, 5), ("PUT", first, 73, 5), ("PUT", default, 1, 6), ("PATCH", default, 2048, 6)]:
+        assert save(method, row, name=row, top_k=top_k, top_n=top_n) == row
+        expected[row] = (top_k, top_n)
+        readback(expected)
+    with engine.begin() as writer:
+        writer.execute(sa.update(Dialog).where(Dialog.id == default).values(top_k=3000))
+    expected[default] = (3000, 6)
+    readback(expected)
+    for row in (first, default):
+        assert save("PATCH", row, description="unrelated", top_n=expected[row][1]) == row
+        assert save("PUT", row, name="rename-" + row, top_k=expected[row][0], top_n=expected[row][1]) == row
+        readback(expected)
+        with Session(engine) as db:
+            assert db.scalar(sa.select(Dialog.name).where(Dialog.id == row)) == "rename-" + row
+    for value in (True, False, "8", 1.5, None, 0, -1, 2049, 3001, 10001):
+        for method, selected in (("POST", ""), ("PATCH", first), ("PUT", default)):
+            save(method, selected, valid=False, name="invalid", top_k=value)
+            assert snapshot() == expected
+    with Session(engine) as db:
+        assert db.scalar(sa.select(sa.func.count()).select_from(Dialog).where(Dialog.tenant_id == owner, Dialog.name == "invalid")) == 0
+    journal.event("invalid-settings", cases=30, unchanged=expected)
+    return expected
+
+
+def test_chat_top_k(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps import app
+
+    engine = create_async_engine(bootstrapped_engine.url, poolclass=NullPool, hide_parameters=True)
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_async_db, session)
+    client = TestClient(app)
+    try:
+        check_chat_top_k(client, bootstrapped_engine)
+    finally:
+        client.close()
+        asyncio.run(engine.dispose())
