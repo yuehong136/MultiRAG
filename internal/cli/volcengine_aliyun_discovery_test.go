@@ -80,7 +80,7 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				t.Fatalf("response = %#v", response)
 			}
 			// The real public entry consumes the typed catalog output through HTTP.
-			cli, err := NewCLIWithArgs(&ConnectionArgs{Host: api.Host, Port: api.Port, APIToken: api.APIKey, OutputFormat: "json"})
+			cli, err := NewCLIWithArgs(&ConnectionArgs{Host: api.Host, Port: api.Port, APIKey: api.APIKey, OutputFormat: "json"})
 			if err != nil {
 				t.Fatal(err)
 			}

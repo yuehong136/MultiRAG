@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -66,10 +67,10 @@ func validateOutputFormat(format string) error {
 // ConfigFile represents the multirag.yml connection config file structure.
 type ConfigFile struct {
 	Host          string                   `yaml:"host"`
-	APIToken      string                   `yaml:"api_token"`
+	APIKey        string                   `yaml:"api_key"`
 	UserName      string                   `yaml:"user_name"`
 	Password      string                   `yaml:"password"`
-	PublicKeyFile string                   `yaml:"public_key_file,omitempty"`
+	PublicKeyFile string                   `yaml:"key_file,omitempty"`
 	APIServers    map[string]*ServerConfig `yaml:"api_servers,omitempty"`
 	AdminServer   *ServerConfig            `yaml:"admin_server,omitempty"`
 }
@@ -79,7 +80,8 @@ type ConnectionArgs struct {
 	Host         string
 	Port         int
 	Password     string
-	APIToken     string
+	APIKey       string
+	KeyFile      string
 	UserName     string
 	Command      string   // single command to run non-interactively (empty -> REPL)
 	CommandArgs  []string // filesystem arguments already split by the shell
@@ -101,11 +103,7 @@ func LoadDefaultConfigFile() (*ConfigFile, error) {
 		return nil, err
 	}
 
-	var config ConfigFile
-	if err = yaml.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("failed to parse connection configuration")
-	}
-	return &config, nil
+	return decodeConnectionConfig(data)
 }
 
 // LoadConfigFileFromPath reads a connection config file from the given path.
@@ -115,11 +113,7 @@ func LoadConfigFileFromPath(path string) (*ConfigFile, error) {
 		return nil, fmt.Errorf("failed to read config file %s: %v", path, err)
 	}
 
-	var config ConfigFile
-	if err = yaml.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("failed to parse connection configuration")
-	}
-	return &config, nil
+	return decodeConnectionConfig(data)
 }
 
 // parseHostPort splits a "host:port" string into its host and port parts.
@@ -156,7 +150,7 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 			i++
 		case arg == "--admin" || arg == "-admin":
 			adminMode = true
-		case !foundCommand && (arg == "-h" || arg == "--host" || arg == "-t" || arg == "--token" || arg == "-u" || arg == "--user" || arg == "-p" || arg == "--password") || arg == "-o" || arg == "--output":
+		case !foundCommand && (arg == "-h" || arg == "--host" || arg == "-k" || arg == "--key" || arg == "-t" || arg == "--token" || arg == "-u" || arg == "--user" || arg == "-p" || arg == "--password") || arg == "-o" || arg == "--output":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("missing flag value")
 			}
@@ -193,7 +187,7 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 			}
 			result.UserName = config.UserName
 			result.Password = config.Password
-			result.APIToken = config.APIToken
+			result.APIKey = config.APIKey
 		}
 	}
 
@@ -210,7 +204,7 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 			nonFlagArgs = append(nonFlagArgs, arg)
 			continue
 		}
-		if arg == "-h" || arg == "--host" || arg == "-t" || arg == "--token" || arg == "-u" || arg == "--user" || arg == "-p" || arg == "--password" || arg == "-f" || arg == "--config" {
+		if arg == "-h" || arg == "--host" || arg == "-k" || arg == "--key" || arg == "-t" || arg == "--token" || arg == "-u" || arg == "--user" || arg == "-p" || arg == "--password" || arg == "-f" || arg == "--config" {
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return nil, fmt.Errorf("missing flag value")
 			}
@@ -226,9 +220,15 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 				result.Port = port
 				i++
 			}
+		case "-k", "--key":
+			if strings.TrimSpace(args[i+1]) == "" {
+				return nil, fmt.Errorf("missing public key file")
+			}
+			result.KeyFile = args[i+1]
+			i++
 		case "-t", "--token":
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				result.APIToken = args[i+1]
+				result.APIKey = args[i+1]
 				i++
 			}
 		case "-u", "--user":
@@ -293,14 +293,14 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 
 	if result.AdminMode {
 		// Admin uses the superuser login; API tokens do not apply.
-		result.APIToken = ""
+		result.APIKey = ""
 		if result.UserName == "" {
 			result.UserName = "admin@multirag.com"
 			result.Password = ""
 		}
 	} else {
 		// User mode: API token and username/password are mutually exclusive.
-		hasToken := result.APIToken != ""
+		hasToken := result.APIKey != ""
 		hasUserPass := result.UserName != "" || result.Password != ""
 		if hasToken && hasUserPass {
 			return nil, fmt.Errorf("cannot use both API token (-t/--token) and username/password (-u/--user, -p/--password); use one authentication method")
@@ -341,6 +341,7 @@ Usage: multirag_cli [options] [command]
 
 Options:
   -h, --host string      MultiRAG service address (host:port, default "127.0.0.1:9380")
+  -k, --key file         RSA public key for the initial server (before command)
   -t, --token string     API token for authentication
   -u, --user string      Username for authentication
   -p, --password string  Password for authentication
@@ -369,11 +370,12 @@ Configuration File:
 
   Config file format:
     host: 127.0.0.1:9380
-    api_token: your-api-token
+    api_key: your-api-token
+    key_file: path/to/public.pem
     user_name: your-username
     password: your-password
 
-  Note: api_token and user_name/password are mutually exclusive in the config file.
+  Note: api_key and user_name/password are mutually exclusive in the config file.
 
 Commands:
   SQL commands like: LOGIN USER 'email'; LIST USERS; etc.
@@ -424,8 +426,8 @@ func NewCLIWithArgs(args *ConnectionArgs) (*CLI, error) {
 		if args.Port > 0 {
 			client.HTTPClient.Port = args.Port
 		}
-		if args.APIToken != "" {
-			client.HTTPClient.APIKey = args.APIToken
+		if args.APIKey != "" {
+			client.HTTPClient.APIKey = args.APIKey
 		}
 	}
 
@@ -444,7 +446,7 @@ func NewCLIWithArgs(args *ConnectionArgs) (*CLI, error) {
 	// This makes single-command mode (and config-file credentials) authenticated
 	// without an interactive prompt. The "username without password" case is still
 	// handled by Run() -> verifyPassword().
-	if args != nil && args.UserName != "" && args.Password != "" && args.APIToken == "" {
+	if args != nil && args.UserName != "" && args.Password != "" && args.APIKey == "" {
 		if err := client.LoginUserInteractive(args.UserName, args.Password); err != nil {
 			line.Close()
 			return nil, fmt.Errorf("auto-login failed: %w", err)
@@ -475,7 +477,7 @@ func (c *CLI) Run() error {
 	// When a username was given without a password (admin mode defaults a
 	// username, or -u without -p), prompt for the password and verify before
 	// entering the REPL.
-	if c.args != nil && c.args.UserName != "" && c.args.Password == "" && c.args.APIToken == "" {
+	if c.args != nil && c.args.UserName != "" && c.args.Password == "" && c.args.APIKey == "" {
 		if err := c.verifyPassword(); err != nil {
 			return err
 		}
@@ -532,7 +534,7 @@ func credentialInput(input string) bool {
 	lexer := NewLexer(input)
 	previous := TokenEOF
 	for token := lexer.NextToken(); token.Type != TokenEOF; token = lexer.NextToken() {
-		if token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
+		if previous == TokenCreate && token.Type == TokenUser || token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
 			return true
 		}
 		previous = token.Type
@@ -724,6 +726,8 @@ SQL Commands (User Mode):
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
+  CREATE KEY; LIST KEYS; DELETE KEY 'api-key';
+  SET KEY 'api-key'; UNSET KEY;                          - Active API server only
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
   LIST PROVIDER 'name' INSTANCES;                        - List provider instances
   LIST PROVIDER 'p' INSTANCE 'i' MODELS [SYNC];          - Stored or supported models
@@ -890,7 +894,7 @@ func (c *CLI) VerifyAuth() error {
 	}
 
 	// API token auth is applied at client construction; nothing to verify here.
-	if c.args.APIToken != "" {
+	if c.args.APIKey != "" {
 		return nil
 	}
 
@@ -959,4 +963,18 @@ Examples:
   OPENAI_CHAT 'cid' 'Hello' extra_body '{"reference":true,"metadata_condition":{"logic":"and","conditions":[{"key":"doc_type","operator":"is","value":"faq"}]}}';
 `
 	fmt.Println(help)
+}
+
+func decodeConnectionConfig(data []byte) (*ConfigFile, error) {
+	var config ConfigFile
+	if len(bytes.TrimSpace(data)) == 0 {
+		return &config, nil
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	// A misspelled or obsolete key setting must never silently select the built-in key.
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil {
+		return nil, fmt.Errorf("invalid connection configuration (use api_key and key_file)")
+	}
+	return &config, nil
 }

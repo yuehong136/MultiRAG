@@ -202,6 +202,8 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 		return p.parseUserAlterCommand()
 	case TokenSet:
 		return p.parseSetCommand()
+	case TokenUnset:
+		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
 		return p.parseResetCommand()
 	case TokenImport:
@@ -446,36 +448,6 @@ func (p *Parser) parseListAgents() (*Command, error) {
 	return NewCommand("list_user_agents"), nil
 }
 
-// parseListTokens lists the current user’s tokens.
-func (p *Parser) parseListTokens() (*Command, error) {
-	p.nextToken() // consume TOKENS
-	cmd := NewCommand("list_tokens")
-
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseDropToken removes a token belonging to the current user.
-func (p *Parser) parseDropToken() (*Command, error) {
-	p.nextToken() // consume TOKEN
-	token, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("drop_token")
-	cmd.Params["token"] = token
-
-	p.nextToken()
-
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
 func (p *Parser) parseBenchmarkCommand() (*Command, error) {
 	cmd := NewCommand("benchmark")
 
@@ -522,6 +494,8 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 		return p.parseUserAlterCommand()
 	case TokenSet:
 		return p.parseSetCommand()
+	case TokenUnset:
+		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
 		return p.parseResetCommand()
 	case TokenList:

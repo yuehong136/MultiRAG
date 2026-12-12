@@ -122,24 +122,11 @@ func (c *MultiRAGClient) AdminCreateUserCommand(cmd *Command) (ResponseIf, error
 
 	resp, err := c.HTTPClient.Request("POST", "/admin/users", "admin", nil, payload)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create user: %w", err)
+		return nil, &authError{message: "user password request failed", cause: err}
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to create user: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse("user password request", resp, true); err != nil {
+		return nil, err
 	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to create user: %s", msg)
-	}
-
 	return &SimpleResponse{Code: 0, Message: fmt.Sprintf("User created successfully: %s", userName)}, nil
 }
 
@@ -219,24 +206,11 @@ func (c *MultiRAGClient) AdminAlterUserPassword(cmd *Command) (ResponseIf, error
 
 	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/password", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, payload)
 	if err != nil {
-		return nil, fmt.Errorf("failed to change user password: %w", err)
+		return nil, &authError{message: "user password request failed", cause: err}
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to change user password: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse("user password request", resp, true); err != nil {
+		return nil, err
 	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to change user password: %s", msg)
-	}
-
 	return &SimpleResponse{Code: 0, Message: fmt.Sprintf("Password changed for user: %s", userName)}, nil
 }
 

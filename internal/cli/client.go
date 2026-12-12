@@ -124,12 +124,16 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "search_help":
 		printSearchHelp()
 		return nil, nil
-	case "create_token":
-		return c.CreateToken(cmd)
-	case "list_tokens":
-		return c.ListTokens(cmd)
-	case "drop_token":
-		return c.DropToken(cmd)
+	case "api_set_api_key":
+		return c.APISetAPIKey(cmd)
+	case "api_unset_api_key":
+		return c.APIUnsetAPIKey(cmd)
+	case "api_create_api_key":
+		return c.APICreateAPIKeyCommand(cmd)
+	case "api_list_api_keys":
+		return c.APIListAPIKeysCommand(cmd)
+	case "api_delete_api_key":
+		return c.APIDeleteAPIKeyCommand(cmd)
 	case "api_list_available_providers":
 		return c.CommonAvailableProvidersCommand(cmd)
 	case "api_show_provider":

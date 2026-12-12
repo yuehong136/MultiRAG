@@ -68,16 +68,13 @@ admin mode; the existing `LOGIN USER` form remains usable. Admin logout uses POS
 A failed logout retains the session.
 
 The YAML file keeps the default API connection in the existing top-level `host`,
-`api_token`, `user_name`, `password` fields. Additional profiles are a mapping under
+`api_key`, `user_name`, `password`, `key_file` fields. Additional profiles are a mapping under
 `api_servers`, with the same connection fields. `admin_server` is a separate
 connection block; admin startup reads it only when `-f/--config` is explicit and
 never reads API credentials as admin credentials. Command flags override config.
 API tokens and username/password are mutually exclusive in each API profile.
-An optional `public_key_file` in the default, named or admin connection selects
-its RSA public key for login, registration and admin password operations. Relative
-paths resolve from the CLI working directory; without it, the CLI uses
-`configs/public.pem` under the project root. Switching never reads another
-profile's key. It does not log in automatically; use `LOGIN USER` or `LOGIN ADMIN`
+Relative `key_file` paths resolve from the CLI working directory. Switching
+preserves each profile's key. It does not log in automatically; use `LOGIN USER` or `LOGIN ADMIN`
 when the selected profile has no session.
 
 `SAVE CONFIG AS` writes a real YAML file by private temporary file, sync and atomic
@@ -99,6 +96,19 @@ login preserves the current session, and interactive startup retains three attem
 such as `search -t 0.5` and `ls -n 5` remain subcommand options. `RETRIEVE` uses the
 same strict dataset-search grammar as the existing `SEARCH ... ON DATASETS` form;
 the filesystem `search` command keeps its current behavior and structured output.
+
+### Server keys
+
+Login, registration and admin password operations use the built-in distribution
+RSA public key. Set `key_file` per profile for a different server. Before the
+command, `-k FILE` or `--key FILE` overrides the initial server's key. Invalid
+files fail the password operation. After `skills`, `--key` is an idempotency
+key. After `search`, `-k` sets the result count.
+
+For bearer authentication use `-t` or `api_key`. In the user REPL,
+`SET KEY 'value';` validates the credential against the current server before
+changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DELETE KEY 'value';` clears the selection if it was deleted. Saved configuration can
+contain credentials and should be kept private.
 
 ### Provider instances and defaults
 
