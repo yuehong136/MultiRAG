@@ -66,9 +66,11 @@ def test_production_markdown_keeps_fenced_examples_and_real_tables(marker: str, 
     sections, tables = Markdown()("guide.md", binary=source.encode(), separate_tables=separate_tables, delimiter="`\n`")
     contents = [section[0] for section in sections]
     assert fence in contents
-    assert len(tables) == 1
-    assert "outside" in tables[0][0][1]
-    assert any("outside" in content for content in contents) is not separate_tables
+    assert contents == (["Before", fence, "After"] if separate_tables else ["Before", fence, real_table, "After"])
+    assert len(tables) == int(separate_tables)
+    assert sum(content.count("outside") for content in contents) + sum(table[0][1].count("outside") for table in tables) == 1
+    if separate_tables:
+        assert "<td>outside</td>" in tables[0][0][1]
 
 
 @pytest.mark.parametrize("delimiter", [None, "`\n`"])
