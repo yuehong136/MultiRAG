@@ -98,6 +98,7 @@ async def test_event_cursor_advances_after_admission_and_survives_replay(channel
     assert channel._events_ws_url().endswith("?after=3")
     await channel._handle_event_item({**event, "seq": 4, "chat_id": "other", "chat_type": "group"})
     assert len(accepted) == 3
+    assert all(message.sender_type == "user" for message in accepted)
     assert accepted[0].request_id == accepted[1].request_id != accepted[2].request_id
     assert [m.chat_type for m in accepted] == ["p2p", "p2p", "group"]
     channel._apply_snapshot({**snapshot, "event_cursor": 0})
