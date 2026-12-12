@@ -114,8 +114,8 @@ def _apply_model_family_policies(
     sanitized_gen_conf = deepcopy(gen_conf) if gen_conf else {}
     sanitized_kwargs = dict(request_kwargs) if request_kwargs else {}
 
-    # Qwen3 family disables thinking by extra_body on non-stream chat requests.
-    if "qwen3" in model_name_lower:
+    # SiliconFlow applies this default after merging explicit options for all request modes.
+    if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
         sanitized_kwargs["extra_body"] = {"enable_thinking": False}
 
     if backend == "base":
@@ -1901,6 +1901,21 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                     "api_version": self.api_version,
                 }
             )
+
+        if self.provider == SupportedLiteLLMProvider.SILICONFLOW:
+            # The OpenAI-compatible endpoint expects a boolean, not a thinking object.
+            body = dict(completion_args.get("extra_body") or {})
+            thinking = completion_args.pop("thinking", None)
+            if isinstance(thinking, dict) and thinking.get("type") in ("enabled", "disabled"):
+                thinking = thinking["type"] == "enabled"
+            if thinking is not None:
+                body.setdefault("enable_thinking", thinking)
+            if "qwen3" in self.model_name.lower():
+                body.setdefault("enable_thinking", False)
+            if "enable_thinking" in body and not isinstance(body["enable_thinking"], bool):
+                raise ValueError("SiliconFlow enable_thinking must be a boolean.")
+            if body:
+                completion_args["extra_body"] = body
 
         # Ollama deployments commonly sit behind a reverse proxy that enforces
         # Bearer auth. Ensure the Authorization header is set when an API key
