@@ -1,11 +1,13 @@
 """Provider catalog identity, ordering and instance transport normalization."""
 
 import json
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from common import settings
 from core.llm.openrouter_auth import decode_openrouter_key
+from core.llm.vertex_auth import vertex_credentials
 
 TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"}
 
@@ -51,7 +53,40 @@ def _openrouter_transport_key(key: str) -> str:
     return json.dumps(decode_openrouter_key(key), ensure_ascii=False)
 
 
+def _google_region(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,128}", value.strip()):
+        raise ValueError("Invalid Google Cloud region")
+    region = value.strip()
+    return region.lower() if region.lower() in {"eu", "us"} else region
+
+
+def google_instance_patch(stored_key: str, *, region: str | None = None, api_key: str | None = None) -> tuple[str, str]:
+    """Edit only the location and/or service account inside a server-owned envelope."""
+    try:
+        envelope = json.loads(stored_key)
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("google_project_id"), str) or not envelope["google_project_id"].strip():
+            raise ValueError
+        location = _google_region(envelope.get("google_region") if region is None else region)
+        if region is not None:
+            envelope["google_region"] = location
+        if api_key is not None:
+            envelope["google_service_account_key"] = api_key.strip()
+            # A replacement must supply credentials, never switch to process defaults.
+            if vertex_credentials(json.dumps(envelope))[2] is None:
+                raise ValueError
+        return json.dumps(envelope, ensure_ascii=False), location
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("Invalid Google Cloud connection settings") from None
+
+
 def provider_transport(provider: str, key: str, base_url: str, region: str, *, stored: bool = False) -> tuple[str, str, str]:
+    if provider == "Google Cloud" and stored:
+        # Older instances only carry the effective location inside the private key.
+        try:
+            region = _google_region(json.loads(key)["google_region"])
+        except (ValueError, TypeError, KeyError):
+            region = ""
+        return key, base_url, region
     if provider == "Tongyi-Qianwen":
         regional_provider(provider, region)
         return key, base_url or TONGYI_URLS["intl" if region == "intl" else "cn"], region
