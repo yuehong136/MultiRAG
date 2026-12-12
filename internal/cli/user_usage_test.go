@@ -44,7 +44,7 @@ func TestUserUsageCommands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			email := "user@example.invalid"
 			api := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != "/api/v1/admin/users/"+common.EncodeEmail(email)+"/"+tc.name || r.Header.Get("Authorization") != "session" || r.ContentLength > 0 {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/admin/users/"+common.EncodeToBase64(email)+"/"+tc.name || r.Header.Get("Authorization") != "session" || r.ContentLength > 0 {
 					t.Error("incorrect admin usage request")
 				}
 				fmt.Fprintf(w, `{"code":0,"data":%s}`, tc.body)

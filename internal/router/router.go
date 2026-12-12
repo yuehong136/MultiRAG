@@ -339,7 +339,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				provider.GET("/:provider_name", r.providerHandler.ShowProvider)
 				provider.DELETE("/:provider_name", r.providerHandler.DeleteProvider)
 				provider.GET("/:provider_name/models", r.providerHandler.ListModels)
-				provider.GET("/:provider_name/models/:model_name", r.providerHandler.ShowModel)
+				// Gin matches the decoded URL.Path here, including escaped slashes in model IDs.
+				provider.GET("/:provider_name/models/*model_name", r.providerHandler.ShowModel)
 				provider.POST("/:provider_name/instances", r.providerHandler.CreateProviderInstance)
 				provider.GET("/:provider_name/instances", r.providerHandler.ListProviderInstances)
 				provider.GET("/:provider_name/instances/:instance_name", r.providerHandler.ShowProviderInstance)

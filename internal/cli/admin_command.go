@@ -36,7 +36,7 @@ func (c *MultiRAGClient) AdminGrantUserAdminCommand(cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeToBase64(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to grant admin: %w", err)
 	}
@@ -70,7 +70,7 @@ func (c *MultiRAGClient) AdminRevokeUserAdminCommand(cmd *Command) (ResponseIf, 
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s/admin", url.PathEscape(common.EncodeToBase64(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to revoke admin: %w", err)
 	}
@@ -156,7 +156,7 @@ func (c *MultiRAGClient) AdminActivateUser(cmd *Command) (ResponseIf, error) {
 		"activate_status": activateStatus,
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/activate", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, payload)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/activate", url.PathEscape(common.EncodeToBase64(userName))), "admin", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update user activate status: %w", err)
 	}
@@ -205,7 +205,7 @@ func (c *MultiRAGClient) AdminAlterUserPassword(cmd *Command) (ResponseIf, error
 		"new_password": encryptedPassword,
 	}
 
-	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/password", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, payload)
+	resp, err := c.HTTPClient.Request("PUT", fmt.Sprintf("/admin/users/%s/password", url.PathEscape(common.EncodeToBase64(userName))), "admin", nil, payload)
 	if err != nil {
 		return nil, &authError{message: "user password request failed", cause: err}
 	}
@@ -226,7 +226,7 @@ func (c *MultiRAGClient) AdminDropUserCommand(cmd *Command) (ResponseIf, error) 
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeEmail(userName))), "admin", nil, nil)
+	resp, err := c.HTTPClient.Request("DELETE", fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeToBase64(userName))), "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete user: %w", err)
 	}
@@ -321,7 +321,7 @@ func (c *CLI) AdminShowUserCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeEmail(userName)))
+	apiURL := fmt.Sprintf("/admin/users/%s", url.PathEscape(common.EncodeToBase64(userName)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -347,7 +347,7 @@ func (c *CLI) AdminShowUserActivityCommand(cmd *Command) (ResponseIf, error) {
 		"email": email,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/activity", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -363,7 +363,7 @@ func (c *CLI) AdminShowUserSummaryCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(common.EncodeEmail(userName)))
+	apiURL := fmt.Sprintf("/admin/users/%s/summary", url.PathEscape(common.EncodeToBase64(userName)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -388,7 +388,7 @@ func (c *CLI) AdminShowUserDatasetCommand(cmd *Command) (ResponseIf, error) {
 		"dataset": dataset,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/dataset", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -404,7 +404,7 @@ func (c *CLI) AdminShowUserStorageCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/storage", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	result, err := decodeUserUsage(cmd, resp, err, "files")
@@ -424,7 +424,7 @@ func (c *CLI) AdminShowUserQuotaCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/quota", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	result, err := decodeUserUsage(cmd, resp, err, "rows")
@@ -444,7 +444,7 @@ func (c *CLI) AdminShowUserIndexCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/index", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	result, err := decodeUserUsage(cmd, resp, err, "indices")
@@ -464,7 +464,7 @@ func (c *CLI) AdminShowUserPermissionCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(common.EncodeEmail(email)))
+	apiURL := fmt.Sprintf("/admin/users/%s/permission", url.PathEscape(common.EncodeToBase64(email)))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
 	return decodeAdminObject(cmd, resp, err)
@@ -617,7 +617,7 @@ func (c *CLI) AdminPurgeUserCommand(cmd *Command) (ResponseIf, error) {
 		"preview": preview,
 	}
 
-	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(common.EncodeEmail(userName)))
+	apiURL := fmt.Sprintf("/admin/users/%s/data", url.PathEscape(common.EncodeToBase64(userName)))
 
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, payload)
 	return decodeAdminObject(cmd, resp, err)
@@ -915,7 +915,7 @@ func (c *CLI) AdminListUserDatasetsCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/datasets", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/datasets", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -927,7 +927,7 @@ func (c *CLI) AdminListUserAgentsCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/agents", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/agents", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -939,7 +939,7 @@ func (c *CLI) AdminListUserChatsCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/chats", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/chats", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -951,7 +951,7 @@ func (c *CLI) AdminListUserSearchesCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/searches", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/searches", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -963,7 +963,7 @@ func (c *CLI) AdminListUserModelsCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/models", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/models", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -975,7 +975,7 @@ func (c *CLI) AdminListUserFilesCommand(cmd *Command) (ResponseIf, error) {
 	if !ok || userName == "" {
 		return nil, fmt.Errorf("user name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeEmail(userName))+"/files", "admin", nil, nil)
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/"+url.PathEscape(common.EncodeToBase64(userName))+"/files", "admin", nil, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
 
@@ -998,7 +998,7 @@ func (c *CLI) AdminCreateUserAPIKeyCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 
 	apiURL := fmt.Sprintf("/admin/users/%s/keys", encodedUserName)
 
@@ -1021,7 +1021,7 @@ func (c *CLI) AdminDropUserAPIKeyCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("api_key not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/keys/%s", encodedUserName, url.PathEscape(apiKey))
 
 	resp, err := c.AdminServerClient.Request("DELETE", apiURL, "admin", nil, nil)
@@ -1072,7 +1072,7 @@ func (c *CLI) AdminListUserKeysCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/keys", encodedUserName)
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
@@ -1318,7 +1318,7 @@ func (c *CLI) AdminListUserProvidersCommand(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/providers", encodedUserName)
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
@@ -1341,7 +1341,7 @@ func (c *CLI) AdminListUserProviderInstancesCommand(cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("provider_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/providers/%s/instances", encodedUserName, url.PathEscape(providerName))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
@@ -1367,7 +1367,7 @@ func (c *CLI) AdminListUserProviderInstanceModelsCommand(cmd *Command) (Response
 		return nil, fmt.Errorf("instance_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/providers/%s/instances/%s/models", encodedUserName, url.PathEscape(providerName), url.PathEscape(instanceName))
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)
@@ -1385,7 +1385,7 @@ func (c *CLI) AdminListUserDefaultModelsCommand(cmd *Command) (ResponseIf, error
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(common.EncodeEmail(userName))
+	encodedUserName := url.PathEscape(common.EncodeToBase64(userName))
 	apiURL := fmt.Sprintf("/admin/users/%s/default-models", encodedUserName)
 
 	resp, err := c.AdminServerClient.Request("GET", apiURL, "admin", nil, nil)

@@ -57,6 +57,7 @@ var (
 
 // Service admin service layer
 type Service struct {
+	modelCatalog        *service.ModelProviderService
 	userDAO             *dao.UserDAO
 	licenseDAO          *dao.LicenseDAO
 	timeRecordDAO       *dao.TimeRecordDAO
@@ -1858,9 +1859,18 @@ func heartbeatServices(firstID int) []map[string]interface{} {
 	return result
 }
 
-func (s *Service) ListAllModels(catalog *models.ProviderManager, page, size int) ([]*models.Model, int, error) {
-	return service.NewModelProviderServiceWithCatalog(catalog, nil).ListAllModels(page, size)
+func (s *Service) ListAllModels(pageIndex, pageSize int) ([]*models.Model, int, error) {
+	catalog := s.modelCatalog
+	if catalog == nil {
+		catalog = service.NewModelProviderService()
+	}
+	return catalog.ListAllModels(pageIndex, pageSize)
 }
-func (s *Service) GetModelByModelName(catalog *models.ProviderManager, name string) (*models.Model, error) {
-	return service.NewModelProviderServiceWithCatalog(catalog, nil).ShowModel(name)
+
+func (s *Service) GetModelByModelName(modelName string) (*models.Model, error) {
+	catalog := s.modelCatalog
+	if catalog == nil {
+		catalog = service.NewModelProviderService()
+	}
+	return catalog.ShowModel(modelName)
 }

@@ -93,8 +93,7 @@ func (p *Parser) parseListCommand() (*Command, error) {
 		}
 		return NewCommand("list_configs"), nil
 	case TokenModels:
-		p.nextToken()
-		return p.finishProviderCommand(NewCommand("api_list_all_models"))
+		return p.parseAPIListAllModels()
 	case TokenProvider:
 		return p.parseProviderList("api_")
 	case TokenProviders:
@@ -200,10 +199,23 @@ func (p *Parser) parseShowCommand() (*Command, error) {
 	case TokenProvider:
 		return p.parseProviderShow("api_")
 	case TokenModel:
-		return p.parseCatalogModel("api_")
+		return p.parseAPIShowModel()
 	default:
 		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
 	}
+}
+
+func (p *Parser) parseAPIListAllModels() (*Command, error) {
+	p.nextToken() // consume MODELS
+	return p.finishProviderCommand(NewCommand("api_list_all_models"))
+}
+
+func (p *Parser) parseAPIShowModel() (*Command, error) {
+	cmd := NewCommand("api_show_model")
+	if err := p.providerArgument(cmd, TokenModel, "model_name"); err != nil {
+		return nil, err
+	}
+	return p.finishProviderCommand(cmd)
 }
 
 // ==================== User CREATE ====================

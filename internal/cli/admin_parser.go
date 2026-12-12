@@ -1505,7 +1505,13 @@ func (p *Parser) parseAdminListProviderCommands() (*Command, error) {
 	return p.parseProviderList("admin_")
 }
 func (p *Parser) parseAdminShowProvider() (*Command, error) { return p.parseProviderShow("admin_") }
-func (p *Parser) parseAdminShowModel() (*Command, error)    { return p.parseCatalogModel("admin_") }
+func (p *Parser) parseAdminShowModel() (*Command, error) {
+	cmd := NewCommand("admin_show_model")
+	if err := p.providerArgument(cmd, TokenModel, "model_name"); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
 
 func (p *Parser) parseAdminShowRole() (*Command, error) {
 	p.nextToken() // consume ROLE

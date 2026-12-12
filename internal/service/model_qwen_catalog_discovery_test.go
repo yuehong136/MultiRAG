@@ -177,16 +177,19 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	for _, mode := range []string{"user", "admin"} {
 		client := cli.NewMultiRAGClient(mode)
 		client.HTTPClient.Host, client.HTTPClient.Port, client.HTTPClient.LoginToken = u.Hostname(), port, "fixture-qwen-owner"
-		execute := client.ExecuteUserCommand
-		if mode == "admin" {
-			application, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: u.Hostname(), Port: port})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(application.Cleanup)
-			application.AdminServerClient.LoginToken = "fixture-qwen-owner"
-			execute = application.ExecuteCommand
+		args := &cli.ConnectionArgs{AdminMode: mode == "admin", Host: u.Hostname(), Port: port}
+		if !args.AdminMode {
+			args.APIKey = "fixture-qwen-owner"
 		}
+		application, err := cli.NewCLIWithArgs(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(application.Cleanup)
+		if args.AdminMode {
+			application.AdminServerClient.LoginToken = "fixture-qwen-owner"
+		}
+		execute := application.ExecuteCommand
 		command, err := cli.NewParser(`LIST MODELS;`).Parse(mode == "admin")
 		if err != nil {
 			t.Fatal(err)

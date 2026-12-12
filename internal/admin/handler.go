@@ -56,8 +56,11 @@ func NewHandler(svc *Service) *Handler {
 	return NewHandlerWithCatalog(svc, dao.GetModelProviderManager())
 }
 func NewHandlerWithCatalog(svc *Service, catalog *models.ProviderManager) *Handler {
+	// Bind this handler's catalog once, without changing other users of svc.
+	bound := *svc
+	bound.modelCatalog = service.NewModelProviderServiceWithCatalog(catalog, nil)
 	return &Handler{catalog: catalog,
-		service:     svc,
+		service:     &bound,
 		userService: service.NewUserService(),
 	}
 }
@@ -1278,7 +1281,7 @@ func (h *Handler) ListAllModels(c *gin.Context) {
 		errorResponse(c, "Invalid catalog pagination", 400)
 		return
 	}
-	rows, total, err := h.service.ListAllModels(h.catalog, page, size)
+	rows, total, err := h.service.ListAllModels(page, size)
 	if err != nil {
 		errorResponse(c, "Model catalog unavailable", 500)
 		return
@@ -1286,12 +1289,13 @@ func (h *Handler) ListAllModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"code": 0, "data": rows, "total": total, "message": "success"})
 }
 func (h *Handler) ShowModel(c *gin.Context) {
-	name, err := common.CatalogModelName(c.Param("model_name"), c.Request.URL.RawQuery)
-	if err != nil {
+	// The wildcard includes its leading slash. Strip only that delimiter.
+	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("model_name"), "/"))
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" {
 		errorResponse(c, "Model name required", 400)
 		return
 	}
-	model, err := h.service.GetModelByModelName(h.catalog, name)
+	model, err := h.service.GetModelByModelName(name)
 	if err != nil {
 		errorResponse(c, "Model not found", 404)
 		return
