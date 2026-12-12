@@ -157,7 +157,7 @@ def check_chat_top_k(client: httpx.Client, engine: sa.Engine, *, legacy: bool = 
         target = path + ("/" + row if row else "")
         if legacy:
             method, target = "POST", "/v1/dialog/set"
-            settings.update(dialog_id=row, prompt_config={"system": "Hello"})
+            settings.update(dialog_id=row, prompt_config={"system": "Hello", "parameters": []})
         response = client.request(method, target, json=settings, headers=headers)
         body = response.json()
         if not valid:
