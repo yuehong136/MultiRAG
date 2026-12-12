@@ -117,7 +117,7 @@ mode follows its existing automatic semicolon behavior.
 ### Dataset chunks and metadata
 
 User-mode chunk reads and updates require the dataset and document identity.
-Dataset references may be historical UUIDv1 or random UUIDv4 IDs or exact, unambiguous names. Statements use
+Dataset references may be non-nil UUIDs (including 32 hexadecimal digits) or exact, unambiguous names. Statements use
 a terminating semicolon; single-command mode adds one when omitted.
 
 ```sql

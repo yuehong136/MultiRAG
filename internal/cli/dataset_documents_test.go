@@ -57,8 +57,8 @@ func TestDatasetDocumentNameResolution(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.documentDatasetID("9e235004-bd89-71f1-9fca-acde48001122"); err == nil {
-		t.Fatal("unsupported dataset ID version accepted")
+	if id, err := c.documentDatasetID("9e235004-bd89-71f1-9fca-acde48001122"); err != nil || id != "9e235004bd8971f19fcaacde48001122" {
+		t.Fatal("UUIDv7 dataset ID rejected")
 	}
 }
 
@@ -79,5 +79,17 @@ func TestDatasetDocumentClientErrorReturnsNilInterface(t *testing.T) {
 	result, err := c.ListDatasetDocuments(cmd)
 	if err == nil || result != nil {
 		t.Fatal("failed command returned a typed nil response", result, err)
+	}
+}
+
+func TestDocumentDatasetIDAllUUIDVersions(t *testing.T) {
+	c := &MultiRAGClient{}
+	for _, raw := range []string{"018F42CE-5F00-7B44-B337-43E18F115169", "018f42ce5f007b44b33743e18f115169"} {
+		if key, err := c.documentDatasetID(raw); err != nil || key != "018f42ce5f007b44b33743e18f115169" {
+			t.Fatal(key, err)
+		}
+	}
+	if _, err := c.documentDatasetID("00000000000000000000000000000000"); err == nil {
+		t.Fatal("accepted nil UUID")
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cespare/xxhash/v2"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/common"
@@ -640,4 +641,61 @@ func (s *DatasetsService) TraceIndex(ctx context.Context, datasetID, userID, ind
 		return nil, common.CodeServerError, errors.New("Database operation failed")
 	}
 	return &task, common.CodeSuccess, nil
+}
+
+// normalizeDatasetID maps UUIDs of any version to the storage key. Nil is reserved.
+func normalizeDatasetID(id string) (string, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed == uuid.Nil {
+		return "", errors.New("Invalid UUID format")
+	}
+	return strings.ReplaceAll(parsed.String(), "-", ""), nil
+}
+
+// AggregateTags authorizes every dataset before querying any tenant's index.
+func (s *DatasetsService) AggregateTags(ctx context.Context, datasetIDs []string, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
+	datasets := make(map[string]*entity.Knowledgebase)
+	for _, raw := range datasetIDs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		id, err := normalizeDatasetID(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		if datasets[id] != nil {
+			continue
+		}
+		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.CodeForbidden, ErrDatasetAccessDenied
+		}
+		if err != nil || kb == nil || kb.TenantID == "" {
+			return nil, common.CodeServerError, errors.New("Database operation failed")
+		}
+		datasets[id] = kb
+	}
+	if len(datasets) == 0 {
+		return nil, common.CodeDataError, errors.New("Lack of dataset_ids in query parameters")
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	metadata := MetadataService{docEngine: store}
+	merged := map[string]int64{}
+	for _, kb := range datasets {
+		if kb.DocNum <= 0 {
+			continue
+		}
+		counts, err := metadata.readTagCounts(ctx, kb, nil)
+		if err != nil || mergeTagCounts(merged, counts) != nil {
+			return nil, common.CodeServerError, errors.New("Failed to aggregate tags")
+		}
+	}
+	result := make([]map[string]interface{}, 0, len(merged))
+	for tag, count := range merged {
+		result = append(result, map[string]interface{}{"value": tag, "count": count})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i]["value"].(string) < result[j]["value"].(string) })
+	return result, common.CodeSuccess, nil
 }
