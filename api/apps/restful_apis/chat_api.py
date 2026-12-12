@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import tempfile
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from copy import deepcopy
@@ -19,8 +20,9 @@ from types import SimpleNamespace
 from typing import Any, Self
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
@@ -91,8 +93,18 @@ class ChatRequest(BaseModel):
 
 
 class DeleteChatsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     ids: list[str] | None = None
-    delete_all: bool = False
+    delete_all: StrictBool = False
+    chat_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        selectors = self.model_fields_set & {"ids", "chat_id"}
+        if len(selectors) > 1 or (self.delete_all and selectors):
+            raise ValueError("Use only one of ids, chat_id or delete_all")
+        return self
 
 
 class CreateSessionRequest(BaseModel):
@@ -737,67 +749,79 @@ async def patch_chat(
     return await db.run_sync(_patch)  # TODO(async-phase4)
 
 
+def _delete_owned_chat(db: Session, tenant_id: str, chat_id: str) -> bool:
+    # Keep authorization and the status transition in one conditional write.
+    return DialogService.filter_update(
+        db,
+        [Dialog.id == chat_id, Dialog.tenant_id == tenant_id, Dialog.status == StatusEnum.VALID.value],
+        {"status": StatusEnum.INVALID.value},
+    )
+
+
 @router.delete("/chats/{chat_id}", summary="Delete chat")
 async def delete_chat(
     chat_id: str,
     db: AsyncSession = Depends(get_async_db),
-    tenant_id: str = Depends(async_current_tenant_id),
-):
-    def _delete(s: Session) -> Response:
-        if not _owned_chat_exists(s, tenant_id, chat_id):
+    principal: Principal = Depends(async_current_user),
+) -> Response:
+    try:
+        if not await db.run_sync(lambda s: _delete_owned_chat(s, principal.tenant_id, chat_id)):  # TODO(async-phase4)
             return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
-        try:
-            if not DialogService.update_by_id(s, chat_id, {"status": StatusEnum.INVALID.value}):
-                return _error(f"Failed to delete chat {chat_id}")
-            return get_result(data=True)
-        except Exception as e:
-            logger.exception(e)
-            return _error("Internal server error")
-
-    return await db.run_sync(_delete)  # TODO(async-phase4)
+        return get_result(data=True)
+    except SQLAlchemyError as exc:
+        logger.error("Failed to delete chat (%s)", type(exc).__name__)
+        return _error("Internal server error")
 
 
 @router.delete("/chats", summary="Bulk delete chats")
 async def bulk_delete_chats(
-    request: DeleteChatsRequest,
+    request: DeleteChatsRequest | None = None,
     db: AsyncSession = Depends(get_async_db),
-    tenant_id: str = Depends(async_current_tenant_id),
-):
+    principal: Principal = Depends(async_current_user),
+) -> Response:
+    if request is None:
+        return get_result(data={})
+    if request.chat_id:
+        return await delete_chat(request.chat_id, db, principal)
+
     def _bulk_delete(s: Session) -> Response:
-        try:
-            req = request.model_dump()
-            ids = req.get("ids")
-            if not ids:
-                if req.get("delete_all") is True:
-                    ids = [chat.id for chat in DialogService.query(s, tenant_id=tenant_id, status=StatusEnum.VALID.value)]
-                    if not ids:
-                        return get_result(data={})
-                else:
-                    return get_result(data={})
+        ids = [chat_id for chat_id in request.ids or [] if chat_id]
+        if request.delete_all:
+            ids = [chat.id for chat in DialogService.query(s, tenant_id=principal.tenant_id, status=StatusEnum.VALID.value)]
+        if not ids:
+            return get_result(data={})
 
-            errors: list[str] = []
-            success_count = 0
-            unique_ids, duplicate_messages = check_duplicate_ids(ids, "chat")
-            for chat_id in unique_ids:
-                if not _owned_chat_exists(s, tenant_id, chat_id):
-                    errors.append(f"Chat({chat_id}) not found.")
+        unique_ids = Counter(ids)
+        errors = [f"Duplicate chat ids: {chat_id}" for chat_id, count in unique_ids.items() if count > 1]
+        failed_ids: list[str] = []
+        for chat_id in unique_ids:
+            try:
+                if _delete_owned_chat(s, principal.tenant_id, chat_id):
                     continue
-                success_count += DialogService.update_by_id(s, chat_id, {"status": StatusEnum.INVALID.value})
+                errors.append(f"Chat({chat_id}) not found.")
+            except SQLAlchemyError as exc:
+                # filter_update rolls back this ID. Earlier commits remain visible.
+                logger.error("Failed to delete chat (%s)", type(exc).__name__)
+                errors.append(f"Failed to delete chat {chat_id}")
+            failed_ids.append(chat_id)
+        success_count = len(unique_ids) - len(failed_ids)
+        if not success_count:
+            return _error("; ".join(errors))
+        if errors:
+            return JSONResponse(
+                content={
+                    "code": RetCode.SUCCESS,
+                    "data": {"success_count": success_count, "errors": errors, "failed_ids": failed_ids},
+                    "message": f"Partially deleted {success_count} chats with {len(errors)} errors",
+                }
+            )
+        return get_result(data={"success_count": success_count})
 
-            all_errors = errors + duplicate_messages
-            if all_errors:
-                if success_count > 0:
-                    return get_result(
-                        data={"success_count": success_count, "errors": all_errors},
-                        retmsg=f"Partially deleted {success_count} chats with {len(all_errors)} errors",
-                    )
-                return _error("; ".join(all_errors))
-            return get_result(data={"success_count": success_count})
-        except Exception as e:
-            logger.exception(e)
-            return _error("Internal server error")
-
-    return await db.run_sync(_bulk_delete)  # TODO(async-phase4)
+    try:
+        return await db.run_sync(_bulk_delete)  # TODO(async-phase4)
+    except SQLAlchemyError as exc:
+        logger.error("Failed to list chats for deletion (%s)", type(exc).__name__)
+        return _error("Internal server error")
 
 
 @router.post("/chat/audio/speech", summary="Text to speech")
