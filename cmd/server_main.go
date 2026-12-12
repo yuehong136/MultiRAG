@@ -192,6 +192,7 @@ func startServer(config *server.Config) {
 	askService := service.NewAskService(chunkService, modelProviderService)
 	tenantService := service.NewTenantServiceWithModels(modelProviderService)
 	chatService := service.NewChatService()
+	chatChannelService := service.NewChatChannelService()
 	chatSessionService := service.NewChatSessionServiceWithModels(modelProviderService, chunkService)
 	systemService := service.NewSystemService()
 	connectorService := service.NewConnectorService()
@@ -211,6 +212,7 @@ func startServer(config *server.Config) {
 	kbHandler := handler.NewKnowledgebaseHandler(kbService, userService, documentService)
 	chunkHandler := handler.NewChunkHandler(chunkService, userService)
 	chatHandler := handler.NewChatHandler(chatService, userService)
+	chatChannelHandler := handler.NewChatChannelHandler(chatChannelService)
 	chatSessionHandler := handler.NewChatSessionHandler(chatSessionService, userService)
 	openaiChatHandler := handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chatSessionService.ChatPipelineService))
 	connectorHandler := handler.NewConnectorHandler(connectorService, userService)
@@ -236,7 +238,7 @@ func startServer(config *server.Config) {
 	})
 
 	// Initialize router
-	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler)
+	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatChannelHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler)
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(service.NewFileCommitService()))

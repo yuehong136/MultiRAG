@@ -36,6 +36,7 @@ type Router struct {
 	chunkHandler         *handler.ChunkHandler
 	openaiChatHandler    *handler.OpenAIChatHandler
 	chatHandler          *handler.ChatHandler
+	chatChannelHandler   *handler.ChatChannelHandler
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
 	mcpHandler           *handler.MCPHandler
@@ -63,6 +64,7 @@ func NewRouter(
 	knowledgebaseHandler *handler.KnowledgebaseHandler,
 	chunkHandler *handler.ChunkHandler,
 	chatHandler *handler.ChatHandler,
+	chatChannelHandler *handler.ChatChannelHandler,
 	chatSessionHandler *handler.ChatSessionHandler,
 	connectorHandler *handler.ConnectorHandler,
 	searchHandler *handler.SearchHandler,
@@ -83,6 +85,7 @@ func NewRouter(
 		knowledgebaseHandler: knowledgebaseHandler,
 		chunkHandler:         chunkHandler,
 		chatHandler:          chatHandler,
+		chatChannelHandler:   chatChannelHandler,
 		chatSessionHandler:   chatSessionHandler,
 		connectorHandler:     connectorHandler,
 		searchHandler:        searchHandler,
@@ -480,6 +483,16 @@ func (r *Router) Setup(engine *gin.Engine) {
 		chat := authorized.Group("/v1/dialog")
 		{
 			chat.POST("/set", r.chatHandler.SetDialog)
+		}
+
+		// Chat channel management
+		channels := v1.Group("/chat-channels")
+		{
+			channels.POST("", r.chatChannelHandler.CreateChatChannel)
+			channels.GET("", r.chatChannelHandler.ListChatChannel)
+			channels.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
+			channels.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
+			channels.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
 		}
 
 		// Chat session (conversation) routes

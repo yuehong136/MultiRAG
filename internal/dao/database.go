@@ -149,6 +149,11 @@ func InitDB() error {
 		&entity.TenantModelGroup{},
 	}
 
+	// Bootstrap a missing channel table, but never remigrate Python's managed schema.
+	if DB.Dialector.Name() == "postgres" && !DB.Migrator().HasTable(&entity.ChatChannel{}) {
+		models = append(models, &entity.ChatChannel{})
+	}
+
 	for _, m := range models {
 		if err = autoMigrateSafely(DB, m); err != nil {
 			return fmt.Errorf("failed to migrate model %T: %w", m, err)

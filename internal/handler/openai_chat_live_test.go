@@ -165,7 +165,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	mp := service.NewModelProviderServiceWithCatalog(catalog, nil)
 	sess := service.NewChatSessionServiceWithModels(mp, service.NewChunkServiceWithModels(mp))
 	h := handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&sess.ChatPipelineService))
-	route := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(sess, nil), nil, nil, nil, nil, nil, nil, h)
+	route := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(sess, nil), nil, nil, nil, nil, nil, nil, h)
 	app := gin.New()
 	route.Setup(app)
 	api := httptest.NewServer(app)
