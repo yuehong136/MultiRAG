@@ -51,7 +51,7 @@ class ModelRoute(APIRoute):
                     response = JSONResponse(status_code=error.status_code, content=error.detail)
                 else:
                     raise
-            if request.url.path.endswith("/models/discovery"):
+            if request.url.path.endswith(("/models/discovery", "/connection")):
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -206,6 +206,16 @@ async def discover_models(provider_name: str, body: DiscoveryInput, request: Req
 async def connection(provider_name: str, body: ConnectionCandidate, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         return result(await service.verify_candidate(db, user.id, provider_name, body))
+    except LookupError:
+        raise failure(404, "Requested model resource not found") from None
+    except ValueError as error:
+        raise failure(400, str(error)) from None
+
+
+@router.get("/providers/{provider_name}/instances/{instance_name}/connection")
+async def instance_connection(provider_name: str, instance_name: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+    try:
+        return result(await service.verify_instance(db, user.id, provider_name, instance_name))
     except LookupError:
         raise failure(404, "Requested model resource not found") from None
     except ValueError as error:
