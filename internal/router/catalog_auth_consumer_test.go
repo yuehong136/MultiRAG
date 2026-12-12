@@ -73,7 +73,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if err := reader.QueryRowContext(t.Context(), "SELECT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&absent); err != nil || !absent {
 		t.Fatal("scratch schema precondition")
 	}
-	j.Event("reserve-sql-schema", map[string]any{"endpoint": u.Host, "database": strings.TrimPrefix(u.Path, "/"), "schema": schema, "tables": []string{"t_ai_users", "t_ai_api_tokens"}})
+	j.Event("reserve-sql-schema", map[string]any{"endpoint": u.Host, "database": strings.TrimPrefix(u.Path, "/"), "schema": schema, "tables": []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model"}})
 	if _, err := reader.ExecContext(t.Context(), `CREATE SCHEMA "`+schema+`"`); err != nil {
 		t.Fatal("create owned schema")
 	}
@@ -105,7 +105,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	oldDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = oldDB })
-	if err := db.AutoMigrate(&entity.User{}, &entity.APIToken{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.APIToken{}, &entity.Tenant{}, &entity.TenantModel{}); err != nil {
 		t.Fatal("minimal scratch schema migration")
 	}
 
@@ -156,8 +156,11 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if err := server.InitVariables(nil); err != nil {
 		t.Fatal("signing variables")
 	}
-	catalogPath := writePrivate("catalog.json", []byte(`[{"name":"canonical","alias":["组织/a+b?"],"max_tokens":0,"model_types":["embedding"]}]`))
-	manager := &modelModule.ProviderManager{}
+	catalogPath := writePrivate("catalog.json", []byte(`[{"name":"canonical","alias":["组织/a+b?","aa?aa>中文/模型a"],"max_tokens":0,"model_types":["embedding"]},{"name":"zzkj-think","alias":["WiseDiag-Z1 Think"],"model_types":["chat"],"max_tokens":32000}]`))
+	manager, err := modelModule.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := manager.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal("shipped catalog load", err)
 	}
@@ -175,6 +178,10 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 
 	if err := manager.LoadAllModels(catalogPath); err != nil {
 		t.Fatal("static catalog load")
+	}
+	conflict := writePrivate("collision.json", []byte(`[{"name":"one","alias":["Alias"]},{"name":"alias"}]`))
+	if err := manager.LoadAllModels(conflict); err == nil {
+		t.Fatal("catalog silently selected a duplicate name")
 	}
 	modelService := service.NewModelProviderServiceWithCatalog(manager, nil)
 	modelHandler := handler.NewModelHandler(modelService)
@@ -202,10 +209,23 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		}
 		tokens[name] = token
 	}
+	apiKey := uuid.NewString()
+	j.Event("reserve-inventory", map[string]any{"tenant": ids["ordinary"], "apiKeyCount": 1, "modelIDs": []string{"17", "18"}})
+	if err := db.Create(&entity.Tenant{ID: ids["ordinary"], Status: &active}).Error; err != nil {
+		t.Fatal("tenant seed")
+	}
+	if err := db.Create(&entity.APIToken{TenantID: ids["ordinary"], Token: apiKey}).Error; err != nil {
+		t.Fatal("api token seed")
+	}
+	for _, id := range []string{"17", "18"} {
+		if err := db.Create(&entity.TenantModel{ID: id, ModelName: "canonical", ProviderID: "provider-" + id, InstanceID: "instance-" + id, ModelType: "chat"}).Error; err != nil {
+			t.Fatal("model seed")
+		}
+	}
 	snapshot := func() string {
 		t.Helper()
 		parts := []string{}
-		for _, table := range []string{"t_ai_users", "t_ai_api_tokens"} {
+		for _, table := range []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model"} {
 			var value string
 			if err := reader.QueryRowContext(t.Context(), `SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]'::jsonb)::text FROM "`+schema+`"."`+table+`" t`).Scan(&value); err != nil {
 				t.Fatal("independent SQL snapshot")
@@ -220,7 +240,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldLicense.Status, oldLicense.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	userService := service.NewUserService()
-	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, nil, nil, nil)
+	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, handler.NewProviderHandler(userService, modelService), nil, nil)
 	userRouter.SetModelHandler(modelHandler)
 	userEngine := gin.New()
 	userRouter.Setup(userEngine)
@@ -239,7 +259,16 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal("bind owned listener")
 		}
-		srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: h}}
+		observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Old-Body") == "" && (r.Method != http.MethodGet || r.Body != http.NoBody || r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+				t.Error("non-empty catalog request")
+			}
+			if strings.Contains(r.URL.Path, "YWE/YWE+") && r.URL.RawPath != "" && !strings.Contains(r.RequestURI, "YWE%2FYWE") {
+				t.Error("incorrect segment escaping")
+			}
+			h.ServeHTTP(w, r)
+		})
+		srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: observed}}
 		srv.Start()
 		t.Cleanup(func() {
 			srv.Close()
@@ -304,54 +333,139 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	}
 	// These are the production compiled CLI parser, command dispatcher and HTTP
 	// client, pointed at the actual auth routers (not synthetic identity fixtures).
-	for _, surface := range []struct{ mode, base, identity string }{{"user", userHTTP.URL, "ordinary"}, {"admin", adminHTTP.URL, "administrator"}} {
+	for _, surface := range []struct{ mode, base, identity, prefix string }{
+		{"user", userHTTP.URL, "ordinary", "/api/v1"},
+		{"admin", adminHTTP.URL, "administrator", "/api/v1/admin"},
+	} {
 		parsed, _ := url.Parse(surface.base)
 		port, _ := strconv.Atoi(parsed.Port())
-		client := cli.NewMultiRAGClient(surface.mode)
-		client.HTTPClient.Host = parsed.Hostname()
-		client.HTTPClient.Port = port
-		connection := client.HTTPClient
-		execute := client.ExecuteUserCommand
-		if surface.mode == "admin" {
-			app, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: parsed.Hostname(), Port: port})
+		isAdmin := surface.mode == "admin"
+		newCLI := func(token string) *cli.CLI {
+			t.Helper()
+			args := &cli.ConnectionArgs{AdminMode: isAdmin, Host: parsed.Hostname(), Port: port}
+			if !isAdmin {
+				args.APIKey = token
+			}
+			app, err := cli.NewCLIWithArgs(args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer app.Cleanup()
-			connection = app.AdminServerClient
-			execute = app.ExecuteCommand
+			t.Cleanup(app.Cleanup)
+			if isAdmin {
+				app.AdminServerClient.LoginToken = token
+			}
+			return app
 		}
-		connection.LoginToken = tokens[surface.identity]
-		for _, syntax := range []string{`LIST MODELS;`, `SHOW MODEL '组织/a+b?';`} {
-			command, err := cli.NewParser(syntax).Parse(surface.mode == "admin")
+		credential := tokens[surface.identity]
+		if !isAdmin {
+			credential = apiKey
+		}
+		app := newCLI(credential)
+		denied := newCLI(tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]])
+		for _, tc := range []struct{ syntax, want string }{
+			{"LIST MODELS;", ""},
+			{"SHOW MODEL '组织/a+b?';", "canonical"},
+			{"SHOW MODEL 'aa?aa>中文/模型a';", "canonical"},
+			{"SHOW MODEL 'WiseDiag-Z1 Think';", "zzkj-think"},
+			{"SHOW MODEL 'CANONICAL';", "canonical"},
+			{"SHOW PROVIDER 'OpenRouter' MODEL 'google/gemma-4-31b-it';", "google/gemma-4-31b-it"},
+		} {
+			command, err := cli.NewParser(tc.syntax).Parse(isAdmin)
 			if err != nil {
-				t.Fatal("actual CLI parse")
+				t.Fatal(err)
 			}
-			result, err := execute(command)
+			result, err := app.ExecuteCommand(command)
 			if err != nil {
-				t.Fatal("actual CLI HTTP dispatch")
+				t.Fatalf("%s %s: %v", surface.mode, tc.syntax, err)
 			}
-			switch typed := result.(type) {
-			case *cli.CommonResponse:
-				if len(typed.Data) != 1 || typed.Data[0]["name"] != "canonical" || typed.Data[0]["max_tokens"] != float64(0) {
-					t.Fatal("CLI list metadata mismatch")
+			if result.TimeCost() <= 0 {
+				t.Fatal("actual request duration missing")
+			}
+			if tc.want == "" {
+				rows := result.(*cli.CommonResponse).Data
+				if len(rows) != 2 || rows[0]["name"] != "canonical" || rows[0]["max_tokens"] != float64(0) {
+					t.Fatal("list includes installed models or lost metadata")
 				}
-			case *cli.CommonDataResponse:
-				if typed.Data["name"] != "canonical" {
-					t.Fatal("CLI alias mismatch")
+			} else {
+				row := result.(*cli.CommonDataResponse).Data
+				if row["name"] != tc.want || row["id"] != nil || row["instance_id"] != nil {
+					t.Fatal("incorrect scope or alias", tc.syntax)
 				}
-			default:
-				t.Fatal("unexpected actual CLI result")
+			}
+			if _, err := denied.ExecuteCommand(command); err == nil {
+				t.Fatal("CLI crossed mode boundary", tc.syntax)
 			}
 		}
-		connection.LoginToken = tokens[map[string]string{"user": "administrator", "admin": "ordinary"}[surface.mode]]
-		denied, _ := cli.NewParser(`LIST MODELS;`).Parse(surface.mode == "admin")
-		if _, err := execute(denied); err == nil {
-			t.Fatal("CLI bypassed actual mode boundary")
+		for _, syntax := range []string{"SHOW MODEL '17';", "SHOW MODEL 'unknown';", "SHOW PROVIDER 'OpenAI' MODEL 'google/gemma-4-31b-it';"} {
+			command, err := cli.NewParser(syntax).Parse(isAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := app.ExecuteCommand(command); err == nil || result != nil {
+				t.Fatal("invalid lookup resolved", syntax)
+			}
 		}
+		for _, tc := range []struct {
+			path, body string
+			code       int
+			want       string
+		}{
+			{"/all-models/", "", 400, ""},
+			{"/all-models/!!", "", 400, ""},
+			{"/all-models/YR==", "", 400, ""},
+			{"/all-models/YQ==%0A", "", 400, ""},
+			{"/all-models/%2Fw==", "", 400, ""},
+			{"/all-models/IA==", "", 400, ""},
+			{"/all-models/YWE%252FYWE+5Lit5paHL+aooeWei2E=", "", 400, ""},
+			{"/all-models/YWE/YWE+5Lit5paHL+aooeWei2E=", "", 0, "canonical"},
+			{"/all-models/YWE%2FYWE%2B5Lit5paHL%2BaooeWei2E%3D", "", 0, "canonical"},
+			{"/all-models/MTc=", "", 404, ""},
+			{"/all-models?model_name=canonical", "", 400, ""},
+			{"/all-models?page=-1", "", 400, ""},
+			{"/all-models", `{"model_name":"canonical","page_size":1}`, 0, ""},
+			{"/all-models/V2lzZURpYWctWjEgVGhpbms=", `{"model_name":"canonical"}`, 0, "zzkj-think"},
+		} {
+			req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", tokens[surface.identity])
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Test-Old-Body", "1")
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Code  *int
+				Data  any
+				Total int
+			}
+			err = json.NewDecoder(resp.Body).Decode(&body)
+			resp.Body.Close()
+			status := 200
+			if isAdmin && tc.code != 0 {
+				status = tc.code
+			}
+			if err != nil || resp.StatusCode != status || body.Code == nil || *body.Code != tc.code {
+				t.Fatalf("%s %s: status %d, expected %d/%d, err %v", surface.mode, tc.path, resp.StatusCode, status, tc.code, err)
+			}
+			if tc.code != 0 && body.Data != nil {
+				t.Fatal("failed lookup leaked a row")
+			}
+			if tc.want != "" && body.Data.(map[string]any)["name"] != tc.want {
+				t.Fatal("body changed lookup")
+			}
+			if tc.path == "/all-models" && (body.Total != 2 || len(body.Data.([]any)) != 2) {
+				t.Fatal("old body changed catalog")
+			}
+		}
+		t.Logf("%s: verified CLI list/show/provider, mode denial, IDs, duplicate inventory names, invalid encodings, GET body isolation", surface.mode)
 	}
 	if after := snapshot(); after != before {
 		t.Fatal("catalog or auth requests wrote SQL")
 	}
-	j.Event("independent-sql-readback", map[string]any{"schema": schema, "unchanged": true, "userCount": len(ids), "catalogCount": 1, "realVendor": false, "actualAuth": true, "actualCLIHTTP": true})
+	j.Event("independent-sql-readback", map[string]any{"schema": schema, "unchanged": true, "userCount": len(ids), "catalogCount": 2, "duplicateSQLModels": 2, "apiKeyAuth": true, "oldGETBodiesIgnored": true, "realVendor": false, "actualAuth": true, "actualCLIHTTP": true})
 }

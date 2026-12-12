@@ -217,7 +217,7 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 		})
 		return
 	}
-	modelName := c.Param("model_name")
+	modelName := strings.TrimPrefix(c.Param("model_name"), "/")
 	if modelName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,

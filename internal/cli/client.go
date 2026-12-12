@@ -138,18 +138,12 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.CommonAvailableProvidersCommand(cmd)
 	case "api_show_provider":
 		return c.CommonShowProviderCommand(cmd)
-	case "api_list_all_models":
-		return c.CommonListAllModels(cmd)
-	case "api_show_model":
-		return c.CommonShowModelCommand(cmd)
 	case "api_list_provider_models":
 		return c.CommonListModelsCommand(cmd)
 	case "api_list_provider_instance_models_sync":
 		return c.ListSupportedModels(cmd)
 	case "api_list_provider_instance_models":
 		return c.CommonListInstanceModels(cmd)
-	case "api_show_provider_model":
-		return c.CommonShowProviderModelCommand(cmd)
 	// Provider commands
 	case "api_add_provider":
 		return c.APIAddProviderCommand(cmd)

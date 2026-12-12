@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"multirag/internal/testsupport"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
@@ -47,6 +47,8 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	control := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { control.Close() })
 	schema := "g_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	j := testsupport.NewCase(t)
+	j.Event("reserve-sql-schema", map[string]any{"schema": schema, "database": cfg.Database, "host": cfg.Host, "port": cfg.Port, "users": []string{"admin", "member"}})
 	if _, err = control.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +56,11 @@ func newAdminFixture(t *testing.T) *adminFixture {
 		if _, err := control.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
 			t.Error(err)
 		}
+		var absent bool
+		if err := control.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&absent); err != nil || !absent {
+			t.Error("scratch schema cleanup failed")
+		}
+		j.Event("schema-cleanup-readback", map[string]any{"schema": schema, "absent": absent})
 	})
 	cfg.RuntimeParams["search_path"] = schema
 	writer, reader := stdlib.OpenDB(*cfg), stdlib.OpenDB(*cfg)
@@ -87,8 +94,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 	app := gin.New()
 	h := NewHandler(NewService())
 	NewRouter(h).Setup(app)
-	httpServer := httptest.NewServer(app)
-	t.Cleanup(httpServer.Close)
+	httpServer := testsupport.NewHTTP(t, app)
 	addr, _ := url.Parse(httpServer.URL)
 	port, _ := strconv.Atoi(addr.Port())
 	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: addr.Hostname(), Port: port})
@@ -192,10 +198,10 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
-	f.request(t, "GET", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/activity", `{"email":"admin@example.invalid"}`, token, 400)
-	f.request(t, "GET", "/users/"+common.EncodeEmail("missing@example.invalid")+"/summary", "", token, 404)
-	f.request(t, "PUT", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/role", `{"role_name":"staff"}`, f.userToken, 403)
-	f.request(t, "DELETE", "/users/"+url.PathEscape(common.EncodeEmail(uid))+"/data", "{}", "", 401)
+	f.request(t, "GET", "/users/"+url.PathEscape(common.EncodeToBase64(uid))+"/activity", `{"email":"admin@example.invalid"}`, token, 400)
+	f.request(t, "GET", "/users/"+common.EncodeToBase64("missing@example.invalid")+"/summary", "", token, 404)
+	f.request(t, "PUT", "/users/"+url.PathEscape(common.EncodeToBase64(uid))+"/role", `{"role_name":"staff"}`, f.userToken, 403)
+	f.request(t, "DELETE", "/users/"+url.PathEscape(common.EncodeToBase64(uid))+"/data", "{}", "", 401)
 	if before != snapshot() {
 		t.Fatal("role, permission or purge requests changed committed users")
 	}

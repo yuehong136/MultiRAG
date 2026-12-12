@@ -40,8 +40,11 @@ func TestCatalogParserAndTransport(t *testing.T) {
 		}
 	}
 	server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.ContentLength > 0 {
+		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Body != http.NoBody {
 			t.Error("catalog needs bodyless GET")
+		}
+		if r.URL.RawQuery != "" && r.URL.RawQuery != "page=1&page_size=2" {
+			t.Error("invalid catalog query", r.URL.RawQuery)
 		}
 		switch r.URL.Path {
 		case "/api/v1/admin/all-models", "/api/v1/all-models", "/api/v1/providers/provider/models", "/api/v1/admin/providers/provider/models":
@@ -75,9 +78,22 @@ func TestCatalogParserAndTransport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result.SetOutputFormat(OutputFormatJSON)
 			if result == nil {
 				t.Fatal("nil response")
+			}
+			result.SetOutputFormat(OutputFormatJSON)
+		}
+		cmd, err := NewParser("LIST MODELS;").Parse(mode == "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Params["page"], cmd.Params["page_size"] = 1, 2
+		if _, err := app.ExecuteCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		for _, retired := range []string{"show_model", "list_all_models", "show_provider_model"} {
+			if _, err := app.ExecuteCommand(NewCommand(retired)); err == nil {
+				t.Fatalf("retired key %s", retired)
 			}
 		}
 	}

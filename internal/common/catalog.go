@@ -1,12 +1,10 @@
 package common
 
 import (
-	"encoding/base64"
 	"fmt"
 	"math"
 	"net/url"
 	"strconv"
-	"strings"
 )
 
 func catalogQuery(rawQuery string, allowed ...string) (url.Values, error) {
@@ -48,13 +46,4 @@ func CatalogPagination(rawQuery string) (int, int, error) {
 		return 0, 0, fmt.Errorf("invalid catalog pagination")
 	}
 	return page, size, nil
-}
-
-// CatalogModelName decodes the entire wildcard, including any slash in standard base64.
-func CatalogModelName(path, rawQuery string) (string, error) {
-	name, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(path, "/"))
-	if err != nil || strings.TrimSpace(string(name)) == "" || rawQuery != "" {
-		return "", fmt.Errorf("invalid catalog model name")
-	}
-	return string(name), nil
 }

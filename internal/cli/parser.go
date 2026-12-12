@@ -589,13 +589,6 @@ func (p *Parser) parseProviderList(prefix string) (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
-func (p *Parser) parseCatalogModel(prefix string) (*Command, error) {
-	cmd := NewCommand(prefix + "show_model")
-	if err := p.providerArgument(cmd, TokenModel, "model_name"); err != nil {
-		return nil, err
-	}
-	return p.finishProviderCommand(cmd)
-}
 func (p *Parser) parseProviderShow(prefix string) (*Command, error) {
 	cmd := NewCommand(prefix + "show_provider")
 	if err := p.providerArgument(cmd, TokenProvider, "provider_name"); err != nil {

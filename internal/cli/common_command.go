@@ -18,13 +18,15 @@ package cli
 
 import (
 	"bufio"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+
+	"multirag/internal/common"
 
 	"golang.org/x/term"
 )
@@ -339,40 +341,29 @@ func (c *MultiRAGClient) ListSupportedModels(cmd *Command) (ResponseIf, error) {
 	return &CommonResponse{Data: rows}, nil
 }
 
-func (c *MultiRAGClient) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
 	providerName, ok := cmd.Params["provider_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("provider_name not provided")
+	if !ok || strings.TrimSpace(providerName) == "" {
+		return nil, fmt.Errorf("provider_name required")
 	}
 	modelName, ok := cmd.Params["model_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("model_name not provided")
+	if !ok || strings.TrimSpace(modelName) == "" {
+		return nil, fmt.Errorf("model_name required")
 	}
-
-	endPoint := fmt.Sprintf("/providers/%s/models/%s", providerName, modelName)
-	if c.ServerType == "admin" {
-		endPoint = fmt.Sprintf("/admin/providers/%s/models/%s", url.PathEscape(providerName), url.PathEscape(modelName))
-	}
-
-	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
+	endpoint := fmt.Sprintf("/providers/%s/models/%s", url.PathEscape(providerName), url.PathEscape(modelName))
+	resp, err := c.catalogRequest(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("failed to show model: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to show model: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	data, err := catalogResponseData(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-
-	var result CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to show model: invalid JSON (%w)", err)
+	var row map[string]interface{}
+	if err := json.Unmarshal(data, &row); err != nil || !validCatalogModel(row) {
+		return nil, fmt.Errorf("invalid provider model")
 	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-	result.Duration = 0
-	return &result, nil
+	return &CommonDataResponse{Data: row, Duration: resp.Duration}, nil
 }
 
 func (c *MultiRAGClient) SetDefaultModel(cmd *Command) (ResponseIf, error) {
@@ -445,12 +436,29 @@ func (c *MultiRAGClient) ListDefaultModels(cmd *Command) (ResponseIf, error) {
 }
 
 // CommonListAllModels reads static metadata, independent of tenant instances.
-func (c *MultiRAGClient) CommonListAllModels(cmd *Command) (ResponseIf, error) {
-	body, err := c.catalogRequest("/all-models")
+func (c *CLI) CommonListAllModels(cmd *Command) (ResponseIf, error) {
+	endpoint := "/all-models"
+	query := url.Values{}
+	for _, key := range []string{"page", "page_size"} {
+		if value, exists := cmd.Params[key]; exists {
+			n, ok := value.(int)
+			if !ok {
+				return nil, fmt.Errorf("invalid %s", key)
+			}
+			query.Set(key, strconv.Itoa(n))
+		}
+	}
+	if len(query) != 0 {
+		if _, _, err := common.CatalogPagination(query.Encode()); err != nil {
+			return nil, err
+		}
+		endpoint += "?" + query.Encode()
+	}
+	resp, err := c.catalogRequest(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	data, err := catalogResponseData(body)
+	data, err := catalogResponseData(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -463,19 +471,20 @@ func (c *MultiRAGClient) CommonListAllModels(cmd *Command) (ResponseIf, error) {
 			return nil, fmt.Errorf("invalid catalog model")
 		}
 	}
-	return &CommonResponse{Data: rows}, nil
+	return &CommonResponse{Data: rows, Duration: resp.Duration}, nil
 }
 
-func (c *MultiRAGClient) CommonShowModelCommand(cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowModelCommand(cmd *Command) (ResponseIf, error) {
 	name, ok := cmd.Params["model_name"].(string)
 	if !ok || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("model_name required")
 	}
-	body, err := c.catalogRequest("/all-models/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte(name))))
+	encodedModelName := common.EncodeToBase64(name)
+	resp, err := c.catalogRequest("/all-models/" + url.PathEscape(encodedModelName))
 	if err != nil {
 		return nil, err
 	}
-	data, err := catalogResponseData(body)
+	data, err := catalogResponseData(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -483,30 +492,35 @@ func (c *MultiRAGClient) CommonShowModelCommand(cmd *Command) (ResponseIf, error
 	if err := json.Unmarshal(data, &row); err != nil || !validCatalogModel(row) {
 		return nil, fmt.Errorf("invalid catalog detail")
 	}
-	return &CommonDataResponse{Data: row}, nil
+	return &CommonDataResponse{Data: row, Duration: resp.Duration}, nil
 }
 
-func (c *MultiRAGClient) catalogRequest(endpoint string) ([]byte, error) {
+func (c *CLI) catalogRequest(endpoint string) (*Response, error) {
+	var httpClient *HTTPClient
 	auth := "web"
-	if c.ServerType == "admin" {
-		if c.HTTPClient.LoginToken == "" {
+	switch c.client.ServerType {
+	case "admin":
+		if !c.hasAdminSession() {
 			return nil, fmt.Errorf("admin session required")
 		}
+		httpClient = c.AdminServerClient
 		endpoint = "/admin" + endpoint
 		auth = "admin"
+	case "user":
+		httpClient = c.client.HTTPClient
+	default:
+		return nil, fmt.Errorf("invalid server type")
 	}
-	response, err := c.HTTPClient.Request("GET", endpoint, auth, nil, nil)
+	response, err := httpClient.Request(http.MethodGet, endpoint, auth, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("catalog request failed: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("catalog request failed: HTTP %d", response.StatusCode)
 	}
-	return response.Body, nil
+	return response, nil
 }
 
-// catalogResponseData requires an explicit business status and payload. Missing
-// fields and JSON null must never become successful zero-value responses.
 func catalogResponseData(body []byte) (json.RawMessage, error) {
 	var envelope struct {
 		Code *int            `json:"code"`

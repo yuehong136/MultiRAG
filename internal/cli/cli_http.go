@@ -30,22 +30,31 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 	case "admin":
 		return c.ExecuteAdminCommand(cmd)
 	case "user":
-		switch cmd.Type {
-		case "openai_chat":
-			return c.OpenaiChat(cmd)
-		case "openai_chat_help":
-			printOpenaiChatHelp()
-			return nil, nil
-		}
-		if cmd.Type == "show_current" {
-			return c.CommonShowCurrent(cmd)
-		}
-		if cmd.Type == "benchmark" {
-			return c.RunBenchmark(cmd)
-		}
-		return c.client.ExecuteUserCommand(cmd)
+		return c.ExecuteUserCommand(cmd)
 	default:
 		return nil, fmt.Errorf("invalid server type: %s", c.client.ServerType)
+	}
+}
+
+func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "api_list_all_models":
+		return c.CommonListAllModels(cmd)
+	case "api_show_model":
+		return c.CommonShowModelCommand(cmd)
+	case "api_show_provider_model":
+		return c.CommonShowProviderModelCommand(cmd)
+	case "openai_chat":
+		return c.OpenaiChat(cmd)
+	case "openai_chat_help":
+		printOpenaiChatHelp()
+		return nil, nil
+	case "show_current":
+		return c.CommonShowCurrent(cmd)
+	case "benchmark":
+		return c.RunBenchmark(cmd)
+	default:
+		return c.client.ExecuteUserCommand(cmd)
 	}
 }
 
@@ -90,9 +99,9 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_show_provider":
 		return c.client.CommonShowProviderCommand(cmd)
 	case "admin_list_all_models":
-		return c.client.CommonListAllModels(cmd)
+		return c.CommonListAllModels(cmd)
 	case "admin_show_model":
-		return c.client.CommonShowModelCommand(cmd)
+		return c.CommonShowModelCommand(cmd)
 	case "admin_list_provider_models":
 		return c.client.CommonListModelsCommand(cmd)
 	case "admin_list_provider_instance_models":
@@ -114,7 +123,7 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_disable_model":
 		return c.client.CommonEnableOrDisableModel(cmd, "inactive")
 	case "admin_show_provider_model":
-		return c.client.CommonShowProviderModelCommand(cmd)
+		return c.CommonShowProviderModelCommand(cmd)
 	case "admin_show_user":
 		return c.AdminShowUserCommand(cmd)
 	case "admin_show_user_activity_command":

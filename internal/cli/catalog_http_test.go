@@ -92,6 +92,14 @@ func TestCatalogCLIHTTP(t *testing.T) {
 		if len(list.Data) != 3 || list.Data[0]["max_tokens"] != float64(0) {
 			t.Fatalf("list lost metadata: %+v", list)
 		}
+		cmd.Params["page"], cmd.Params["page_size"] = 1, 2
+		page, err := app.ExecuteCommand(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := page.(*CommonResponse).Data; len(rows) != 1 || rows[0]["name"] != "last" {
+			t.Fatal("CLI pagination did not reach handler")
+		}
 		for _, name := range []string{"canonical", "组织/a+b?"} {
 			cmd, err := NewParser("SHOW MODEL '" + name + "';").Parse(mode == "admin")
 			if err != nil {

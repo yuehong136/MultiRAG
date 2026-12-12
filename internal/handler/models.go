@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"multirag/internal/common"
 	"multirag/internal/service"
@@ -40,8 +41,9 @@ func (h *ModelHandler) ShowModel(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Authentication required"})
 		return
 	}
-	name, err := common.CatalogModelName(c.Param("model_name"), c.Request.URL.RawQuery)
-	if err != nil {
+	// The wildcard includes its leading slash. Strip only that delimiter.
+	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("model_name"), "/"))
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" {
 		jsonError(c, common.CodeBadRequest, "Model name required")
 		return
 	}

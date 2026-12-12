@@ -281,7 +281,12 @@ func TestDeepSeekCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown, err := client.ExecuteUserCommand(show)
+	catalogCLI, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{Host: u.Hostname(), Port: port, APIKey: "fixture-catalog-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(catalogCLI.Cleanup)
+	shown, err := catalogCLI.ExecuteCommand(show)
 	if err != nil {
 		t.Fatal(err)
 	}
