@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from api.db.db_models import APIToken, Document, Knowledgebase, Search, Task, Tenant, User, UserCanvas, UserTenant, get_async_db, get_db
+from api.db.db_models import APIToken, Dialog, Document, Knowledgebase, Search, Task, Tenant, User, UserCanvas, UserTenant, get_async_db, get_db
 from common import resources
 from tests.support.resource_journal import ResourceJournal
 
@@ -260,10 +260,11 @@ def test_beta_share_credentials_and_resource_scope(bootstrapped_engine: sa.Engin
 def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client, engine: sa.Engine) -> None:
     """Run the same object-binding cases against either detail implementation."""
     from api.apps import manager
+    from api.db.services.file_service import FileService
 
     journal = ResourceJournal("search-detail-links")
     owner, peer, first, second, other, member = [uuid4().hex for _ in range(6)]
-    journal.event("reserve-sql", database=engine.url.database, owners=[owner, peer], searches=[first, second, other], membership=member)
+    journal.event("reserve-sql", database=engine.url.database, owners=[owner, peer], searches=[first, second, other], membership=member, dialog_document_canvas=first, dataset=second)
     key, beta, duplicate, ambiguous = [uuid4().hex for _ in range(4)]
     with Session(engine) as db:
         for account in (owner, peer):
@@ -271,6 +272,12 @@ def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client,
             db.add(Tenant(id=account, name="Search test", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
             db.add(UserTenant(id=account, user_id=account, tenant_id=account, role="owner", invited_by=account))
             db.add(APIToken(tenant_id=account, name="ambiguous", token=uuid4().hex, beta=duplicate))
+        # Reuse the same path ID across services. A missing object must never
+        # mask accidental recognition of a detail credential as a general beta.
+        db.add(Dialog(id=first, name="Legacy dialog", tenant_id=owner, llm_id="local"))
+        db.add(UserCanvas(id=first, title="Legacy agent", user_id=owner, dsl={}))
+        db.add(Knowledgebase(id=second, tenant_id=owner, created_by=owner, name="Legacy dataset", permission="me", embd_id="embedding", parser_config={}))
+        db.add(Document(id=first, kb_id=second, name="file.txt", location="file.txt", parser_id="naive", type="doc", created_by=owner))
         db.add(APIToken(tenant_id=owner, name="general", token=key, beta=beta))
         db.add(APIToken(tenant_id=owner, name="invalid", token=ambiguous, beta=ambiguous))
         db.add(UserTenant(id=member, user_id=owner, tenant_id=peer, role="normal", invited_by=peer))
@@ -292,7 +299,10 @@ def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client,
 
     def sql_state() -> str:
         with Session(engine) as db:
-            rows = [[dict(row) for row in db.execute(sa.select(table.__table__).order_by(*table.__table__.primary_key.columns)).mappings()] for table in (APIToken, Search, User, Tenant, UserTenant)]
+            rows = [
+                [dict(row) for row in db.execute(sa.select(table.__table__).order_by(*table.__table__.primary_key.columns)).mappings()]
+                for table in (APIToken, Search, User, Tenant, UserTenant, Dialog, Document, Knowledgebase, UserCanvas)
+            ]
         return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
     def detail(credential: str, object_id: str, *, allow: bool = False) -> None:
@@ -338,17 +348,44 @@ def check_search_detail_links(owner_client: httpx.Client, visitor: httpx.Client,
     detail(link, first, allow=True)
     for wrong in (second, other, "missing"):
         detail(link, wrong)
-    for method, url, payload in [
-        ("GET", "/api/v1/documents/" + first, None),
-        ("GET", "/v1/conversation/getsse/" + first, None),
-        ("POST", "/api/v1/agents/" + first + "/upload", None),
-        ("POST", "/api/v1/searchbots/ask", {"question": "q", "search_id": first, "kb_ids": []}),
-        ("POST", "/api/v1/searchbots/mindmap", {"question": "q", "search_id": first, "kb_ids": []}),
-        ("GET", "/api/v1/chats", None),
-    ]:
-        response = owner_client.request(method, url, json=payload, headers=auth(link))
-        result = response.json()
-        assert response.status_code == 401 or (response.status_code == 200 and result.get("code", result.get("retcode")) == 102 and "valid" in str(result).lower()), (method, url, response.status_code)
+    storage = Mock()
+    storage.get.return_value = b"controlled"
+    upload = AsyncMock(return_value={"id": "controlled", "created_by": owner})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(resources._state, "storage", storage)
+        patch.setattr(FileService, "upload_info", upload)
+        for method, url, payload in [
+            ("GET", "/api/v1/documents/" + first, None),
+            ("GET", "/v1/conversation/getsse/" + first, None),
+            ("POST", "/api/v1/agents/" + first + "/upload", None),
+            ("POST", "/api/v1/searchbots/ask", {"question": "q", "search_id": first, "kb_ids": []}),
+            ("POST", "/api/v1/searchbots/mindmap", {"question": "q", "search_id": first, "kb_ids": []}),
+            ("GET", "/api/v1/chats", None),
+        ]:
+            response = owner_client.request(method, url, json=payload, headers=auth(link))
+            result = response.json()
+            assert response.status_code == 401 or (response.status_code == 200 and result.get("code", result.get("retcode")) == 102 and "valid" in str(result).lower()), (
+                method,
+                url,
+                response.status_code,
+            )
+        assert not storage.mock_calls
+        upload.assert_not_awaited()
+        for credential, expected in [(link, 401), (beta, 200)]:
+            response = owner_client.post("/api/v1/agents/" + first + "/upload", files={"file": ("file.txt", b"controlled", "text/plain")}, headers=auth(credential))
+            assert response.status_code == expected
+            if expected == 200:
+                assert response.json()["retcode"] == 0
+            else:
+                upload.assert_not_awaited()
+        upload.assert_awaited_once()
+        assert upload.await_args.args[1] == owner
+        response = owner_client.get("/v1/conversation/getsse/" + first, headers=auth(beta))
+        assert response.json()["retcode"] == 0 and response.json()["data"]["id"] == first
+        response = owner_client.get("/api/v1/documents/" + first, headers=auth(beta))
+        assert response.content == b"controlled"
+        storage.get.assert_called_once_with(second, "file.txt")
+        journal.event("legacy-beta", existing_resources=True, dialog=True, authorized_document_reads=1, authorized_uploads=1, dedicated_io=0)
     listing = owner_client.get("/api/v1/system/tokens", headers=auth(owner_jwt)).json()["data"]
     assert all(row.get("source") != "search_detail" for row in listing)
     assert sql_state() == before
