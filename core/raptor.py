@@ -46,6 +46,9 @@ from core.utils.raptor_utils import (
     SUPPORTED_TREE_BUILDERS,
 )
 
+# Keep singleton and near-identical reduced points from collapsing a covariance.
+_GMM_REG_COVAR = 1e-4
+
 
 @dataclass
 class _PsiTreeNode:
@@ -237,15 +240,16 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
     def _get_optimal_clusters(self, embeddings: np.ndarray, random_state: int, task_id: str = "") -> int:
         """Choose the GMM cluster count with the lowest BIC score."""
-        max_clusters = min(self._max_cluster, len(embeddings) - 1)
+        max_clusters = min(self._max_cluster, len(embeddings))
         if max_clusters <= 1:
+            logging.info("RAPTOR GMM: returning 1 (max_clusters=%s, embeddings=%d)", max_clusters, len(embeddings))
             return 1
         n_clusters = np.arange(1, max_clusters + 1)
         bics = []
         for n in n_clusters:
             self._check_task_canceled(task_id, "get optimal clusters")
 
-            gm = GaussianMixture(n_components=n, random_state=random_state)
+            gm = GaussianMixture(n_components=n, random_state=random_state, covariance_type="diag", reg_covar=_GMM_REG_COVAR)
             gm.fit(embeddings)
             bics.append(gm.bic(embeddings))
         optimal_clusters = n_clusters[np.argmin(bics)]
@@ -710,27 +714,28 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                 n_clusters = len(unique_labels)
             else:
                 n_clusters = self._get_optimal_clusters(reduced_embeddings, random_state, task_id=task_id)
-                if n_clusters == 1:
-                    lbls = [0 for _ in range(len(reduced_embeddings))]
-                else:
-                    gm = GaussianMixture(n_components=n_clusters, random_state=random_state)
-                    gm.fit(reduced_embeddings)
-                    probs = gm.predict_proba(reduced_embeddings)
-                    lbls = [int(np.flatnonzero(prob > self._threshold)[0]) if np.any(prob > self._threshold) else int(np.argmax(prob)) for prob in probs]
+            # A singleton per input cannot shrink the tree. Collapse before
+            # fitting the final model or scheduling any summaries for this layer.
+            if n_clusters >= len(embeddings):
+                logging.warning("RAPTOR: collapsing %d clusters for %d inputs into one summary", n_clusters, len(embeddings))
+                n_clusters = 1
 
             if n_clusters == 1:
-                lbls = [0 for _ in range(len(reduced_embeddings))]
-            else:
-                lbls = [int(lbl[0]) if isinstance(lbl, np.ndarray) else int(lbl) for lbl in lbls]
+                lbls = [0] * len(embeddings)
+            elif self._clustering_method == GMM_CLUSTERING_METHOD:
+                gm = GaussianMixture(n_components=n_clusters, random_state=random_state, covariance_type="diag", reg_covar=_GMM_REG_COVAR)
+                gm.fit(reduced_embeddings)
+                probs = gm.predict_proba(reduced_embeddings)
+                lbls = [int(np.flatnonzero(prob > self._threshold)[0]) if np.any(prob > self._threshold) else int(np.argmax(prob)) for prob in probs]
 
             tasks = []
-            for c in range(n_clusters):
-                ck_idx = [i + start for i in range(len(lbls)) if lbls[i] == c]
-                if not ck_idx:
-                    continue
-                self._check_task_canceled(task_id, "before cluster processing")
-                tasks.append(asyncio.create_task(summarize(ck_idx)))
             try:
+                for c in range(n_clusters):
+                    ck_idx = [i + start for i in range(len(lbls)) if lbls[i] == c]
+                    if not ck_idx:
+                        continue
+                    self._check_task_canceled(task_id, "before cluster processing")
+                    tasks.append(asyncio.create_task(summarize(ck_idx)))
                 await asyncio.gather(*tasks, return_exceptions=False)
             except BaseException as e:
                 logging.error(f"Error in RAPTOR cluster processing: {e}")

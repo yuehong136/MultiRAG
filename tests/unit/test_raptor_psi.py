@@ -91,14 +91,23 @@ async def test_cancel_drains_psi_children(monkeypatch: pytest.MonkeyPatch) -> No
     assert drained.is_set()
 
 
-def test_gmm_single_cluster_and_upper_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    raptor = builder()
-    raptor._max_cluster = 1
-    assert raptor._get_optimal_clusters(np.ones((3, 2)), 0) == 1
+@pytest.mark.parametrize(("count", "limit"), [(0, 64), (1, 64), (4, 0), (4, 1)])
+def test_gmm_single_cluster_without_fit(monkeypatch: pytest.MonkeyPatch, count: int, limit: int) -> None:
+    def no_fit(**kwargs: Any) -> None:
+        pytest.fail("No GMM fit is needed with at most one candidate")
+
+    monkeypatch.setattr(module, "GaussianMixture", no_fit)
+    raptor = Raptor(limit, None, None, "")
+    optimal = raptor._get_optimal_clusters(np.ones((count, 2)), 0)
+    assert type(optimal) is int and optimal == 1
+
+
+@pytest.mark.parametrize(("count", "limit", "upper"), [(4, 3, 3), (3, 64, 3), (2, 2, 2)])
+def test_gmm_inclusive_upper_bound(monkeypatch: pytest.MonkeyPatch, count: int, limit: int, upper: int) -> None:
     tested = []
 
     class GMM:
-        def __init__(self, n_components: int, random_state: int) -> None:
+        def __init__(self, n_components: int, random_state: int, **kwargs: Any) -> None:
             self.n = n_components
             tested.append(n_components)
 
@@ -108,10 +117,64 @@ def test_gmm_single_cluster_and_upper_bound(monkeypatch: pytest.MonkeyPatch) -> 
         def bic(self, values: np.ndarray) -> float:
             return -float(self.n)
 
-    raptor._max_cluster = 2
     monkeypatch.setattr(module, "GaussianMixture", GMM)
-    assert raptor._get_optimal_clusters(np.ones((3, 2)), 0) == 2
-    assert tested == [1, 2]
+    optimal = Raptor(limit, None, None, "")._get_optimal_clusters(np.ones((count, 2)), 0)
+    assert type(optimal) is int and optimal == upper
+    assert tested == list(range(1, upper + 1))
+
+
+@pytest.mark.parametrize(("limit", "widths"), [(1, [4, 1]), (2, [4, 2, 1]), (64, [4, 1])])
+async def test_gmm_layers_reach_one_summary(monkeypatch: pytest.MonkeyPatch, limit: int, widths: list[int]) -> None:
+    raptor = Raptor(limit, SimpleNamespace(max_length=4096), None, "{cluster_content}")
+    fits = []
+    mixture = module.GaussianMixture
+
+    def record_fit(**kwargs: Any) -> Any:
+        model = mixture(**kwargs)
+        fits.append((model.n_components, model.covariance_type, model.reg_covar))
+        return model
+
+    async def chat(system: str, history: list[dict[str, str]], config: dict[str, Any]) -> str:
+        return history[0]["content"]
+
+    async def encode(text: str) -> np.ndarray:
+        return np.ones(2)
+
+    # Isolate dimensionality reduction. Use real BIC, posterior probabilities and summary layers.
+    reduced = np.array([[0, 0], [1, 1], [10, 10], [11, 11]], dtype=np.float32)
+    monkeypatch.setattr(module.umap.UMAP, "fit_transform", lambda self, vectors: reduced)
+    monkeypatch.setattr(module, "GaussianMixture", record_fit)
+    monkeypatch.setattr(raptor, "_chat", chat)
+    monkeypatch.setattr(raptor, "_embedding_encode", encode)
+    chunks, layers = await raptor([(str(i), v) for i, v in enumerate(reduced)], 0)
+    assert [end - start for start, end in layers] == widths
+    assert sorted(chunks[-1][0].splitlines()) == ["0", "1", "2", "3"]
+    if limit == 2:
+        assert fits == [(1, "diag", 1e-4), (2, "diag", 1e-4), (2, "diag", 1e-4)]
+    if limit == 64:
+        assert fits[-1] == (4, "diag", 1e-4)
+
+
+async def test_gmm_cancel_during_selection_stops_before_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    raptor = Raptor(3, None, None, "")
+    checks = iter([False, False, True])
+    monkeypatch.setattr(module, "has_canceled", lambda task_id: next(checks))
+    monkeypatch.setattr(module.umap.UMAP, "fit_transform", lambda self, vectors: np.asarray(vectors))
+    with pytest.raises(module.TaskCanceledException, match="cancel-gmm"):
+        await raptor([(str(i), np.array([float(i)])) for i in range(3)], 0, task_id="cancel-gmm")
+
+
+async def test_gmm_cancel_during_dispatch_drains_scheduled_summaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    raptor = Raptor(2, None, None, "")
+    reduced = np.array([[0.0], [0.001], [10.0], [10.001]])
+    monkeypatch.setattr(module.umap.UMAP, "fit_transform", lambda self, vectors: reduced)
+    # Layer start, BIC 1 and 2, first and second cluster.
+    checks = iter([False, False, False, False, True])
+    monkeypatch.setattr(module, "has_canceled", lambda task_id: next(checks))
+    initial = asyncio.all_tasks()
+    with pytest.raises(module.TaskCanceledException, match="cancel-dispatch"):
+        await raptor([(str(i), v) for i, v in enumerate(reduced)], 0, task_id="cancel-dispatch")
+    assert not asyncio.all_tasks() - initial
 
 
 def test_ahc_obeys_max_cluster() -> None:
