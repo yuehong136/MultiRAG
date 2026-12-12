@@ -690,12 +690,29 @@ async def test_failed_session_append_does_not_retain_uncommitted_references(comp
 
     monkeypatch.setattr(_FakeCanvas, "get_reference", lambda self: current)
     monkeypatch.setattr(API4ConversationService, "append_message", classmethod(persist))
-    prepared = canvas_service.PreparedAgentRun("agent-1", "tenant-unit", "tenant-unit", "{}", None, {"id": "sess-1", "message": [], "reference": [previous], "dsl": "{}"})
+    history = [{"role": "user", "content": "first"}, {"role": "assistant", "content": "previous answer"}]
+    prepared = canvas_service.PreparedAgentRun("agent-1", "tenant-unit", "tenant-unit", "{}", None, {"id": "sess-1", "message": deepcopy(history), "reference": [previous], "dsl": "{}"})
     frames = [json.loads(frame[5:]) async for frame in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", prepared_run=prepared, query="test")]
     assert saved[0]["reference"] == [previous, current]
     assert saved[1]["reference"] == [previous] and saved[1]["errors"]
-    assert [message["role"] for message in saved[1]["message"]] == ["user"]
+    assert saved[1]["message"][:-1] == history and saved[1]["message"][-1]["role"] == "user"
     assert frames[-1]["event"] == "error" and not any(frame["event"] == "message_end" for frame in frames)
+
+
+async def test_orphaned_reference_cannot_be_assigned_to_the_next_answer(completion_stubs: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+    previous = {"chunks": [{"id": "previous"}]}
+    saved: list[dict[str, Any]] = []
+
+    def persist(cls: type[API4ConversationService], db: Session, identifier: str, conversation: dict[str, Any]) -> int:
+        saved.append(conversation)
+        return 1
+
+    monkeypatch.setattr(API4ConversationService, "append_message", classmethod(persist))
+    prepared = canvas_service.PreparedAgentRun("agent-1", "tenant-unit", "tenant-unit", "{}", None, {"id": "sess-1", "message": [], "reference": [previous], "dsl": "{}"})
+    frames = [json.loads(frame[5:]) async for frame in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", prepared_run=prepared, query="test")]
+    assert len(saved) == 1 and saved[0]["reference"] == [previous] and saved[0]["errors"] == "Invalid stored Agent references."
+    assert [message["role"] for message in saved[0]["message"]] == ["user"]
+    assert [frame["event"] for frame in frames] == ["error"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
