@@ -231,6 +231,7 @@ def _normalize_agent_session(conversation: dict[str, Any]) -> dict[str, Any]:
         items = chunks.items() if isinstance(chunks, dict) else enumerate(chunks) if isinstance(chunks, list) else []
         normalized_references = []
         source_ids = []
+        keyed = isinstance(chunks, dict)
         for citation_id, chunk in items:
             item = _normalize_agent_reference_chunk(chunk)
             if item is None:
@@ -239,10 +240,11 @@ def _normalize_agent_session(conversation: dict[str, Any]) -> dict[str, Any]:
                 explicit_id = chunk.get("citation_id")
                 if (isinstance(explicit_id, str) and explicit_id.strip()) or type(explicit_id) is int:
                     citation_id = explicit_id
+                    keyed = True
             source_ids.append(str(citation_id))
             normalized_references.append(item)
         # Filtering malformed list entries must not rebind later [ID:n] markers.
-        if isinstance(chunks, dict) or any(source_id != str(index) for index, source_id in enumerate(source_ids)):
+        if keyed or any(source_id != str(index) for index, source_id in enumerate(source_ids)):
             for item, source_id in zip(normalized_references, source_ids, strict=True):
                 item["citation_id"] = source_id
         message["reference"] = normalized_references
