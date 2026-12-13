@@ -504,3 +504,21 @@ func TestDocumentMetadataBatchAndUploadHTTP(t *testing.T) {
 		}
 	}
 }
+
+func (r *documentRoutes) ListDatasetDocuments(_ context.Context, dataset, actor string, page, size int, keywords string, empty bool) (*service.DatasetDocuments, common.ErrorCode, error) {
+	r.actor = actor
+	return nil, common.CodeForbidden, service.ErrDatasetAccessDenied
+}
+
+func TestDatasetDocumentListDenied(t *testing.T) {
+	svc := &documentRoutes{}
+	app := gin.New()
+	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "actor"}) })
+	app.GET("/:dataset_id/documents", handler.NewDocumentHandler(svc).ListDatasetDocuments)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/other/documents", nil))
+	var data map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != 200 || data["code"] != float64(common.CodeAuthenticationError) || data["message"] != "No authorization to access the dataset." || svc.actor != "actor" {
+		t.Fatal(w.Code, w.Body.String(), svc.actor)
+	}
+}
