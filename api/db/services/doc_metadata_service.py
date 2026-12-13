@@ -27,6 +27,7 @@ Storage is delegated to MetadataStore implementations:
 import asyncio
 import json
 import logging
+import math
 import re
 from collections.abc import Iterator
 from contextlib import closing
@@ -68,6 +69,38 @@ def _get_engine_store() -> MetadataStore:
 
         _engine_store = EngineMetadataStore()
     return _engine_store
+
+
+def _metadata_scalars(value: Any) -> Iterator[Any]:
+    if isinstance(value, list):
+        for item in value:
+            yield from _metadata_scalars(item)
+    elif value is not None:
+        yield value
+
+
+def _normalize_metadata_update_value(value: Any, value_type: str) -> Any:
+    kind = value_type.strip().lower()
+    if kind == "list":
+        return list(_metadata_scalars(value))
+    if kind in {"number", "time", "string"}:
+        scalar = next(_metadata_scalars(value), None)
+        if kind != "number":
+            return "" if scalar is None else str(scalar)
+        if scalar is None:
+            return value
+        if isinstance(scalar, str):
+            scalar = scalar.strip()
+            try:
+                return int(scalar)
+            except ValueError:
+                try:
+                    number = float(scalar)
+                except ValueError:
+                    return scalar
+                return number if math.isfinite(number) else scalar
+        return scalar
+    return value
 
 
 class DocMetadataService:
@@ -390,10 +423,10 @@ class DocMetadataService:
         return sorted(keys)
 
     @classmethod
-    def get_metadata_summary(cls, db: Session, kb_id: str, doc_ids: list[str] | None = None) -> dict:
+    def get_metadata_summary(cls, db: Session, kb_id: str, doc_ids: list[str] | None = None) -> dict[str, Any]:
         """Return metadata summary with value frequencies and type inference."""
 
-        def _type(value):
+        def _type(value: Any) -> str | None:
             if value is None:
                 return None
             if isinstance(value, list):
@@ -429,9 +462,7 @@ class DocMetadataService:
                 vt = _type(v)
                 if vt:
                     type_counter.setdefault(k, {})[vt] = type_counter.get(k, {}).get(vt, 0) + 1
-                for vv in v if isinstance(v, list) else [v]:
-                    if vv is None:
-                        continue
+                for vv in _metadata_scalars(v):
                     summary.setdefault(k, {})[str(vv)] = summary.get(k, {}).get(str(vv), 0) + 1
 
         result = {}
@@ -443,7 +474,7 @@ class DocMetadataService:
         return result
 
     @classmethod
-    def batch_update_metadata(cls, db: Session, kb_id: str, doc_ids: list[str], updates: list[dict] | None = None, deletes: list[dict] | None = None) -> int:
+    def batch_update_metadata(cls, db: Session, kb_id: str, doc_ids: list[str], updates: list[dict[str, Any]] | None = None, deletes: list[dict[str, Any]] | None = None) -> int:
         """Batch update/delete metadata fields across multiple documents."""
         updates = updates or []
         deletes = deletes or []
@@ -462,7 +493,7 @@ class DocMetadataService:
             doc_ids_set = set(doc_ids)
             rows = [(did, meta) for did, meta in rows if did in doc_ids_set]
 
-        def _norm(meta):
+        def _norm(meta: Any) -> dict[str, Any]:
             if isinstance(meta, str):
                 try:
                     meta = json.loads(meta)
@@ -470,13 +501,13 @@ class DocMetadataService:
                     return {}
             return deepcopy(meta) if isinstance(meta, dict) else {}
 
-        def _apply_updates(meta: dict) -> bool:
+        def _apply_updates(meta: dict[str, Any]) -> bool:
             changed = False
             for upd in updates:
                 key = upd.get("key")
                 if not key:
                     continue
-                new_value = upd.get("value")
+                new_value = _normalize_metadata_update_value(upd.get("value"), upd.get("valueType") or "")
                 match_value = upd.get("match")
                 match_provided = match_value is not None and match_value != ""
                 if key not in meta:
@@ -493,7 +524,7 @@ class DocMetadataService:
                         new_list, replaced = [], False
                         for item in meta[key]:
                             if str(item) == str(match_value):
-                                new_list.append(new_value)
+                                new_list.extend(new_value if isinstance(new_value, list) else [new_value])
                                 replaced = True
                             else:
                                 new_list.append(item)
@@ -509,7 +540,7 @@ class DocMetadataService:
                         changed = True
             return changed
 
-        def _apply_deletes(meta: dict) -> bool:
+        def _apply_deletes(meta: dict[str, Any]) -> bool:
             changed = False
             for d in deletes:
                 key = d.get("key")
@@ -560,6 +591,7 @@ class DocMetadataService:
             for doc_id in missing:
                 meta: dict = {}
                 _apply_updates(meta)
+                _apply_deletes(meta)
                 if meta:
                     processed = cls._split_combined_values(meta)
                     if store.upsert(db, doc_id, tenant_id, kb_id, processed) is not True:

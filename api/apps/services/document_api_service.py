@@ -60,10 +60,12 @@ def batch_update_document_metadata(
     if raw_document_ids is not None and not isinstance(raw_document_ids, list):
         raise MetadataBatchUpdateError("document_ids must be a list.")
     for update in updates:
-        if not isinstance(update, dict) or not update.get("key") or "value" not in update:
+        if not isinstance(update, dict) or not isinstance(update.get("key"), str) or not update["key"].strip() or update.get("value") is None:
             raise MetadataBatchUpdateError("Each update requires key and value.")
+        if update.get("valueType") is not None and not isinstance(update["valueType"], str):
+            raise MetadataBatchUpdateError("valueType must be a string.")
     for delete in deletes:
-        if not isinstance(delete, dict) or not delete.get("key"):
+        if not isinstance(delete, dict) or not isinstance(delete.get("key"), str) or not delete["key"].strip():
             raise MetadataBatchUpdateError("Each delete requires key.")
 
     dataset_document_ids = set(KnowledgebaseService.list_documents_by_ids(db, [dataset_id]))

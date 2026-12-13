@@ -92,3 +92,37 @@ def test_metadata_update_routes_replace_removed_legacy_routes(client):
     assert "post" in schema["paths"]["/api/v1/datasets/{dataset_id}/metadata/update"]
     assert "/v1/document/metadata/update" not in schema["paths"]
     assert "put" not in schema["paths"]["/api/v1/datasets/{dataset_id}/documents/{document_id}"]
+
+
+def test_batch_typed_updates_summary_and_delete_on_insert(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    records: dict[str, Any] = {"a": {"tags": ["old", "keep"], "malformed": [[], [7, None]]}}
+
+    def save(_db: Any, identifier: str, tenant: str, kb: str, data: dict[str, Any]) -> bool:
+        assert (tenant, kb) == ("owner", "dataset")
+        records[identifier] = data
+        return True
+
+    store = SimpleNamespace(list_by_doc_ids=lambda _db, ids: {key: records[key] for key in ids if key in records}, upsert=save)
+    monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: store))
+    monkeypatch.setattr(DocMetadataService, "_kb_tenant", staticmethod(lambda *_: "owner"))
+    updates = [
+        {"key": "score", "valueType": "number", "value": [["42"]]},
+        {"key": "tags", "match": "old", "valueType": "list", "value": [["new", "new"], "keep"]},
+        {"key": "transient", "value": "remove"},
+    ]
+    assert DocMetadataService.batch_update_metadata(db, "dataset", ["a", "b"], updates, [{"key": "transient"}]) == 2
+    assert records["a"]["tags"] == ["new", "keep"]
+    assert "transient" not in records["a"]
+    assert records["b"] == {"score": 42}
+    summary = DocMetadataService.get_metadata_summary(db, "dataset", ["a", "b"])
+    assert summary["score"] == {"type": "number", "values": [("42", 2)]}
+    assert summary["malformed"]["values"] == [("7", 1)]
+
+
+@pytest.mark.parametrize("update", [{"key": "a", "valueType": [], "value": 1}, {"key": "a", "value": None}, {"key": " ", "value": "ignored"}])
+def test_batch_refuses_malformed_updates_before_reading_index(db: Any, monkeypatch: pytest.MonkeyPatch, update: dict[str, Any]) -> None:
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, db, kb_id, user_id: True))
+    with pytest.raises(document_api_service.MetadataBatchUpdateError):
+        document_api_service.batch_update_document_metadata(db, "kb", "owner", {}, [update], [])
