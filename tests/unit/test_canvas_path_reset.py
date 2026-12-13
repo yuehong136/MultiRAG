@@ -98,3 +98,15 @@ def test_full_reset_clears_every_component_and_pending_path(runtime: list[Canvas
     assert bool(canvas.history) is keep_memory and bool(canvas.memory) is keep_memory
     assert all(component["obj"].get_input_value("runtime") is None and component["obj"].output("runtime") is None for component in canvas.components.values())
     assert canvas.get_variable_value("Message:unvisited@content") is None
+
+
+async def test_missing_pending_component_cannot_restart_workflow(runtime: list[Canvas]) -> None:
+    canvas = load(runtime, paused_dsl())
+    assert [event async for event in canvas.run(query="first")][-1]["event"] == "user_inputs"
+    saved = json.loads(str(canvas))
+    saved["path"] = ["UserFillUp:missing"]
+    resumed = load(runtime, saved)
+    with pytest.raises(ValueError, match="missing pending component"):
+        await anext(resumed.run(query="continue"))
+    assert resumed.globals["sys.conversation_turns"] == 1
+    assert resumed.get_variable_value("Message:draft@content") == "Draft:first"
