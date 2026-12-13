@@ -28,31 +28,6 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 		}
 		return cmd, true, p.finishServerCommand()
 	}
-	if verb == TokenLogin && next == TokenAdmin {
-		p.nextToken()
-		p.nextToken()
-		email, err := p.parseQuotedString()
-		if err != nil {
-			return nil, true, err
-		}
-		p.nextToken()
-		cmd := NewCommand("login_admin")
-		cmd.Params["email"] = email
-		if p.curToken.Type == TokenWith {
-			p.nextToken()
-			if p.curToken.Type != TokenPassword {
-				return nil, true, fmt.Errorf("expected PASSWORD")
-			}
-			p.nextToken()
-			password, err := p.parseQuotedString()
-			if err != nil {
-				return nil, true, err
-			}
-			cmd.Params["password"] = password
-			p.nextToken()
-		}
-		return cmd, true, p.finishServerCommand()
-	}
 	if verb == TokenRetrieve {
 		cmd, err := p.parseSearchCommand()
 		return cmd, true, err

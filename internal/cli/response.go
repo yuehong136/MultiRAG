@@ -632,3 +632,63 @@ func (r *UserQuotaResponse) PrintOut() {
 	columns := []string{"Metric", "Used", "Limit"}
 	PrintTableSimpleByFormatWithOrder(r.metricDetails("rows", columns), columns, r.outputFormat)
 }
+
+type ListAgentsResponse struct {
+	Canvas       []map[string]any `json:"canvas"`
+	Total        *int64           `json:"total"`
+	Duration     float64          `json:"-"`
+	OutputFormat OutputFormat     `json:"-"`
+}
+
+func (r *ListAgentsResponse) Type() string                        { return "list_agents" }
+func (r *ListAgentsResponse) TimeCost() float64                   { return r.Duration }
+func (r *ListAgentsResponse) SetOutputFormat(format OutputFormat) { r.OutputFormat = format }
+func (r *ListAgentsResponse) PrintOut() {
+	if r.OutputFormat == OutputFormatJSON {
+		raw, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("Total: %d\n", *r.Total)
+	PrintTableSimpleByFormat(r.Canvas, r.OutputFormat)
+}
+
+type ListChatsResponse struct {
+	Chats        []map[string]any `json:"chats"`
+	Total        *int64           `json:"total"`
+	Duration     float64          `json:"-"`
+	OutputFormat OutputFormat     `json:"-"`
+}
+
+func (r *ListChatsResponse) Type() string                        { return "list_chats" }
+func (r *ListChatsResponse) TimeCost() float64                   { return r.Duration }
+func (r *ListChatsResponse) SetOutputFormat(format OutputFormat) { r.OutputFormat = format }
+func (r *ListChatsResponse) PrintOut() {
+	if r.OutputFormat == OutputFormatJSON {
+		raw, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("Total: %d\n", *r.Total)
+	PrintTableSimpleByFormat(r.Chats, r.OutputFormat)
+}
+
+type ListSearchesResponse struct {
+	SearchApps   []map[string]any `json:"search_apps"`
+	Total        *int64           `json:"total"`
+	Duration     float64          `json:"-"`
+	OutputFormat OutputFormat     `json:"-"`
+}
+
+func (r *ListSearchesResponse) Type() string                        { return "list_searches" }
+func (r *ListSearchesResponse) TimeCost() float64                   { return r.Duration }
+func (r *ListSearchesResponse) SetOutputFormat(format OutputFormat) { r.OutputFormat = format }
+func (r *ListSearchesResponse) PrintOut() {
+	if r.OutputFormat == OutputFormatJSON {
+		raw, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("Total: %d\n", *r.Total)
+	PrintTableSimpleByFormat(r.SearchApps, r.OutputFormat)
+}

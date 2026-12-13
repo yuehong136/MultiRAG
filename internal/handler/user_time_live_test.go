@@ -328,7 +328,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		}
 		oldWrites++
 		before := time.Now()
-		process := exec.CommandContext(t.Context(), binary, "-h", parsed.Host, "-o", "json", "LOGIN USER 'owner@time.invalid' WITH PASSWORD '"+password+"';")
+		process := exec.CommandContext(t.Context(), binary, "-h", parsed.Host, "-o", "json", "LOGIN USER 'owner@time.invalid' PASSWORD '"+password+"';")
 		if err := runCLI(process); err != nil {
 			t.Fatal("candidate CLI login failed", err)
 		}
@@ -337,7 +337,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("CLI login mutated more than once")
 		}
 		old, n := snapshot("owner"), writes("owner")
-		process = exec.CommandContext(t.Context(), binary, "-h", parsed.Host, "-o", "json", "LOGIN USER 'owner@time.invalid' WITH PASSWORD 'wrong-password';")
+		process = exec.CommandContext(t.Context(), binary, "-h", parsed.Host, "-o", "json", "LOGIN USER 'owner@time.invalid' PASSWORD 'wrong-password';")
 		if err := runCLI(process); err == nil || snapshot("owner") != old || writes("owner") != n {
 			t.Fatal("CLI login failure lost exit/SQL contract")
 		}
@@ -348,7 +348,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		}
 		client.HTTPClient.Host = parsed.Hostname()
 		client.HTTPClient.Port = port
-		command, err := cli.NewParser("LOGIN USER 'owner@time.invalid' WITH PASSWORD '" + password + "';").Parse(false)
+		command, err := cli.NewParser("LOGIN USER 'owner@time.invalid' PASSWORD '" + password + "';").Parse(false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +477,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		check("t_ai_tenants", "id", adminID)
 		check("t_ai_user_tenants", "user_id", adminID)
 		check("t_ai_files", "tenant_id", adminID)
-		apiToken, err := service.NewSystemService().CreateAPIToken(registeredID, &service.CreateAPITokenRequest{})
+		apiToken, err := service.NewSystemService().CreateAPIKey(registeredID, &service.CreateAPIKeyRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}

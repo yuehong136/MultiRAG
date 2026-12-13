@@ -235,7 +235,7 @@ func (c *CLI) CommonShowCurrent(cmd *Command) (ResponseIf, error) {
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "login_admin", "use_api_server", "use_admin_server":
+	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "use_api_server", "use_admin_server":
 	default:
 		return nil, false, nil
 	}
@@ -254,12 +254,6 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		if err := c.selectMode("admin"); err != nil {
 			return nil, true, err
 		}
-	case "login_admin":
-		if c.client.ServerType != "admin" {
-			return nil, true, fmt.Errorf("LOGIN ADMIN requires admin mode")
-		}
-		result, err := c.client.LoginUserByCommand(cmd)
-		return result, true, err
 	case "show_admin_server":
 		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":

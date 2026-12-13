@@ -157,9 +157,9 @@ func TestServerSwitchRoutesAuthContextAndInference(t *testing.T) {
 	defer c.Cleanup()
 	for _, name := range []string{"default", "named", "admin", "named", "default"} {
 		selection := fmt.Sprintf("USE API '%s';", name)
-		login := `LOGIN USER 'owned@example.invalid' WITH PASSWORD 'fixture-password';`
+		login := `LOGIN USER 'owned@example.invalid' PASSWORD 'fixture-password';`
 		if name == "admin" {
-			selection, login = `USE ADMIN;`, `LOGIN ADMIN 'owned@example.invalid' WITH PASSWORD 'fixture-password';`
+			selection, login = `USE ADMIN;`, `LOGIN ADMIN 'owned@example.invalid' PASSWORD 'fixture-password';`
 		}
 		if err := c.execute(selection); err != nil {
 			t.Fatal(err)

@@ -60,7 +60,7 @@ func TestLoginCommandRESTContract(t *testing.T) {
 			app := newTestCLIWithClient(t, client)
 			client.HTTPClient.Host = parsed.Hostname()
 			client.HTTPClient.Port = port
-			cmd, err := NewParser(`LOGIN USER 'owned@example.invalid' WITH PASSWORD 'owned-password';`).Parse(mode == "admin")
+			cmd, err := NewParser("LOGIN " + mode + ` 'owned@example.invalid' PASSWORD 'owned-password';`).Parse(mode == "admin")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +123,7 @@ func TestHTTPMethodsUseAPIBase(t *testing.T) {
 
 func TestRegisterGrammar(t *testing.T) {
 	cmd, err := NewParser(`REGISTER USER 'owned@example.invalid' AS 'Owned' PASSWORD 'owned-password';`).Parse(false)
-	if err != nil || cmd.Type != "register_user" || cmd.Params["user_name"] != "owned@example.invalid" {
+	if err != nil || cmd.Type != "api_register_user" || cmd.Params["user_name"] != "owned@example.invalid" {
 		t.Fatal(cmd, err)
 	}
 	for _, input := range []string{`REGISTER USER 'x' 'n' PASSWORD 'p';`, `REGISTER USER 'x' AS 'n' 'p';`} {

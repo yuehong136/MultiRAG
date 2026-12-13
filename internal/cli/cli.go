@@ -729,12 +729,14 @@ SQL Commands (User Mode):
   SHOW VERSION;                                          - Show version info
   PING;                                                  - Ping server
   LIST DATASETS;                                         - List user datasets
+  LIST DATASET 'id-or-name' DOCUMENTS;                   - List dataset documents
+  LIST SEARCHES;                                         - List search apps
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
-  CREATE KEY; LIST KEYS; DELETE KEY 'api-key';
+  CREATE KEY; LIST KEYS; DROP KEY 'api-key';
   SET KEY 'api-key'; UNSET KEY;                          - Active API server only
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
   LIST PROVIDER 'name' INSTANCES;                        - List provider instances
@@ -784,8 +786,7 @@ Media Commands (User Mode):
   SAVE/PLAY are explicit; default TTS creates no local file. PLAY uses afplay or mpv/ffplay.
 
 SQL Commands (Admin Mode):
-  LOGIN ADMIN 'email' [WITH PASSWORD 'password'];          - Login as admin
-  LOGIN USER 'email';                                    - Login as admin
+  LOGIN ADMIN 'email' [PASSWORD 'password'];          - Login as admin
   LOGOUT;                                                - End the current session
   LIST USERS;                                            - List all users
   SHOW USER 'email';                                     - Show user details

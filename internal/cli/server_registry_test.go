@@ -56,7 +56,7 @@ func registryConfigPath(t *testing.T) string {
 }
 
 func TestServerRegistryGrammar(t *testing.T) {
-	valid := []string{`ADD API 'b' HOST '127.0.0.1:9000';`, `ADD ADMIN HOST '127.0.0.1:9001';`, `DELETE API 'b';`, `DELETE ADMIN;`, `SHOW API SERVER 'b';`, `SHOW ADMIN SERVER;`, `LIST API SERVER;`, `SHOW CURRENT;`, `SAVE CONFIG AS 'private.yml';`, `LOGIN ADMIN 'a' WITH PASSWORD 'private';`, `RETRIEVE 'q' ON DATASETS 'a';`}
+	valid := []string{`ADD API 'b' HOST '127.0.0.1:9000';`, `ADD ADMIN HOST '127.0.0.1:9001';`, `DELETE API 'b';`, `DELETE ADMIN;`, `SHOW API SERVER 'b';`, `SHOW ADMIN SERVER;`, `LIST API SERVER;`, `SHOW CURRENT;`, `SAVE CONFIG AS 'private.yml';`, `RETRIEVE 'q' ON DATASETS 'a';`}
 	for _, mode := range []bool{false, true} {
 		for _, input := range valid {
 			if _, err := NewParser(input).Parse(mode); err != nil {

@@ -26,10 +26,55 @@ import (
 	"strings"
 )
 
+func (p *Parser) parseAPILoginUser() (*Command, error) {
+	cmd := NewCommand("api_login_user")
+
+	p.nextToken() // consume LOGIN
+	if p.curToken.Type != TokenUser {
+		return nil, fmt.Errorf("expected USER after LOGIN")
+	}
+
+	p.nextToken()
+	email, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Params["email"] = email
+
+	p.nextToken()
+	// Optional: PASSWORD 'password'
+	if p.curToken.Type == TokenPassword {
+		p.nextToken()
+		if p.curToken.Type != TokenQuotedString {
+			return nil, fmt.Errorf("expected quoted password")
+		}
+		var password string
+		password, err = p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["password"] = password
+		p.nextToken()
+	}
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPILogout() (*Command, error) {
+	cmd := NewCommand("api_logout")
+	p.nextToken()
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIPingServer() (*Command, error) {
+	cmd := NewCommand("api_ping_server")
+	p.nextToken()
+	return cmd, p.finishParseCommand()
+}
+
 // ==================== User REGISTER ====================
 
-func (p *Parser) parseRegisterCommand() (*Command, error) {
-	cmd := NewCommand("register_user")
+func (p *Parser) parseAPIRegisterCommand() (*Command, error) {
+	cmd := NewCommand("api_register_user")
 
 	if err := p.expectPeek(TokenUser); err != nil {
 		return nil, err
@@ -76,22 +121,18 @@ func (p *Parser) parseRegisterCommand() (*Command, error) {
 
 // ==================== User LIST ====================
 
-func (p *Parser) parseListCommand() (*Command, error) {
+func (p *Parser) parseAPIListCommands() (*Command, error) {
 	p.nextToken() // consume LIST
 
 	switch p.curToken.Type {
 	case TokenDatasets:
-		return p.parseListDatasets()
+		return p.parseAPIListDatasets()
 	case TokenAgents:
-		return p.parseListAgents()
+		return p.parseAPIListAgents()
 	case TokenKeys:
 		return p.parseAPIKeyCommand("api_list_api_keys", false)
 	case TokenConfigs:
-		p.nextToken() // consume CONFIGS
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_configs"), nil
+		return p.parseAPIListConfigs()
 	case TokenModels:
 		return p.parseAPIListAllModels()
 	case TokenProvider:
@@ -108,13 +149,11 @@ func (p *Parser) parseListCommand() (*Command, error) {
 		p.nextToken()
 		return p.finishProviderCommand(NewCommand("api_list_available_providers"))
 	case TokenChats:
-		p.nextToken()
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("list_user_chats"), nil
-	case TokenDocuments:
-		return p.parseListDatasetDocuments()
+		return p.parseAPIListChats()
+	case TokenSearches:
+		return p.parseAPIListSearches()
+	case TokenDataset:
+		return p.parseAPIListDatasetCommands()
 	case TokenFiles:
 		return p.parseListFiles()
 	case TokenQuotedString:
@@ -388,6 +427,8 @@ func (p *Parser) parseDropCommand() (*Command, error) {
 	p.nextToken() // consume DROP
 
 	switch p.curToken.Type {
+	case TokenKey:
+		return p.parseAPIKeyCommand("api_delete_api_key", true)
 	case TokenDataset:
 		return p.parseDropDataset()
 	case TokenChat:
@@ -405,8 +446,6 @@ func (p *Parser) parseDeleteCommand() (*Command, error) {
 	p.nextToken() // consume DELETE
 
 	switch p.curToken.Type {
-	case TokenKey:
-		return p.parseAPIKeyCommand("api_delete_api_key", true)
 	case TokenProvider:
 		return p.parseAPIDeleteProvider()
 	case TokenMetadata:
@@ -2000,4 +2039,51 @@ func (p *Parser) parseDeleteAdminServer() (*Command, error) {
 
 	cmd := NewCommand("delete_admin_server")
 	return cmd, p.finishServerCommand()
+}
+
+func (p *Parser) parseAPIListAgents() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_agents"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListChats() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_chats"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListSearches() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_searches"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListDatasets() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_datasets"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListConfigs() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_configs"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListDatasetCommands() (*Command, error) {
+	p.nextToken()
+	reference, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(reference) == "" {
+		return nil, fmt.Errorf("dataset ID or name required")
+	}
+	p.nextToken()
+	switch p.curToken.Type {
+	case TokenDocuments:
+		return p.parseAPIListDatasetDocuments(reference)
+	default:
+		return nil, fmt.Errorf("expected DOCUMENTS")
+	}
+}
+
+func (p *Parser) parseAPIListDatasetDocuments(datasetID string) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("api_list_dataset_documents")
+	cmd.Params["dataset_id"] = datasetID
+	return cmd, p.finishParseCommand()
 }

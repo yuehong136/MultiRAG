@@ -248,7 +248,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	client.HTTPClient.Host = endpoint.Hostname()
 	client.HTTPClient.Port = port
 	client.HTTPClient.APIKey = "document-token-doc-owner"
-	command, err := cli.NewParser("LIST DOCUMENTS FROM '" + ids["shared"] + "';").Parse(false)
+	command, err := cli.NewParser("LIST DATASET '" + ids["shared"] + "' DOCUMENTS;").Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, binary, "-h", endpoint.Host, "-t", "document-token-doc-owner", "-o", "json", "LIST DOCUMENTS FROM '"+ids["shared"]+"';").CombinedOutput()
+	output, err := exec.CommandContext(ctx, binary, "-h", endpoint.Host, "-t", "document-token-doc-owner", "-o", "json", "LIST DATASET '"+ids["shared"]+"' DOCUMENTS;").CombinedOutput()
 	if err != nil || !strings.Contains(string(output), `"token_count": 7`) {
 		t.Fatalf("CLI binary failed %v %s", err, output)
 	}

@@ -64,8 +64,8 @@ The active API profile cannot be deleted. Existing `\admin` / `\user` commands
 select the configured admin or most recently selected API profile. Selection
 preserves each connection's login token and model, closes the previous client's
 idle connections and rebinds HTTP, Context Engine and inference requests.
-`LOGIN ADMIN 'email' WITH PASSWORD 'password';` is available in
-admin mode; the existing `LOGIN USER` form remains usable. Admin logout uses POST.
+`LOGIN ADMIN 'email' PASSWORD 'password';` is available in
+admin mode. Use `LOGIN USER` on API connections. Admin logout uses POST.
 A failed logout retains the session.
 
 The YAML file keeps the default API connection in the existing top-level `host`,
@@ -107,7 +107,7 @@ key. After `search`, `-k` sets the result count.
 
 For bearer authentication use `-t` or `api_key`. In the user REPL,
 `SET KEY 'value';` validates the credential against the current server before
-changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DELETE KEY 'value';` clears the selection if it was deleted. Saved configuration can
+changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
 contain credentials and should be kept private.
 
 ### Provider instances and defaults
@@ -559,7 +559,7 @@ The [variable types and examples](../../admin/client/README.md#系统变量admin
 apply to both CLI implementations.
 
 
-`LIST DOCUMENTS FROM '<dataset-id-or-name>';` returns the authorized document page
+`LIST DATASET '<dataset-id-or-name>' DOCUMENTS;` returns the authorized document page
 with token/chunk counts, parser configuration, pipeline/author names and timestamps.
 Run states use `UNSTART`, `RUNNING`, `CANCEL`, `DONE`, and `FAIL`. Documents without
 file links remain visible, and multiple file links do not duplicate a document.

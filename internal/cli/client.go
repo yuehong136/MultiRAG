@@ -100,25 +100,31 @@ func NewMultiRAGClient(serverType string) *MultiRAGClient {
 // ExecuteUserCommand executes a command in user mode.
 func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
-	case "register_user":
+	case "api_register_user":
 		return c.RegisterUser(cmd)
-	case "login_user":
+	case "api_login_user":
 		return c.LoginUserByCommand(cmd)
-	case "logout":
+	case "api_logout":
 		return c.Logout()
-	case "ping_server":
+	case "api_ping_server":
 		return c.PingServer(cmd)
 	case "show_version":
 		return c.ShowServerVersion(cmd)
 	// Configuration commands
-	case "list_configs":
+	case "api_list_configs":
 		return c.ListConfigs(cmd)
 	case "set_log_level":
 		return c.SetLogLevel(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
-	case "list_user_datasets":
-		return c.ListUserDatasets(cmd)
+	case "api_list_datasets":
+		return c.APIListDatasetsCommand(cmd)
+	case "api_list_agents":
+		return c.APIListAgentsCommand(cmd)
+	case "api_list_chats":
+		return c.APIListChatsCommand(cmd)
+	case "api_list_searches":
+		return c.APIListSearchesCommand(cmd)
 	case "search_on_datasets":
 		return c.SearchOnDatasets(cmd)
 	case "search_help":
@@ -186,8 +192,8 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.MediaCommand(cmd, "tts")
 	case "ocr_user_command":
 		return c.MediaCommand(cmd, "ocr")
-	case "list_dataset_documents":
-		return c.ListDatasetDocuments(cmd)
+	case "api_list_dataset_documents":
+		return c.APIListDatasetDocumentsCommand(cmd)
 	case "user_chunk_command", "user_explain_chunk_command":
 		return c.LocalChunkCommand(cmd)
 	case "user_parse_local_file_command":

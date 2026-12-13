@@ -11,10 +11,10 @@ import (
 )
 
 func TestListDatasetDocumentsSyntaxAndEnvelope(t *testing.T) {
-	if cmd, err := NewParser("LIST DOCUMENTS FROM 'knowledge name';").Parse(false); err != nil || cmd.Type != "list_dataset_documents" || cmd.Params["dataset"] != "knowledge name" {
+	if cmd, err := NewParser("LIST DATASET 'knowledge name' DOCUMENTS;").Parse(false); err != nil || cmd.Type != "api_list_dataset_documents" || cmd.Params["dataset_id"] != "knowledge name" {
 		t.Fatal(cmd, err)
 	}
-	for _, input := range []string{"LIST DOCUMENTS 'x';", "LIST DOCUMENTS FROM '';", "LIST DOCUMENTS FROM 'x'; ignored", "LIST DOCUMENTS FROM 'x'"} {
+	for _, input := range []string{"LIST DOCUMENTS FROM 'x';", "LIST DATASET '' DOCUMENTS;", "LIST DATASET 'x' DOCUMENTS; ignored", "LIST DATASET 'x' DOCUMENTS", "LIST DOCUMENTS 'x';", "LIST DOCUMENTS FROM '';", "LIST DOCUMENTS FROM 'x'; ignored", "LIST DOCUMENTS FROM 'x'"} {
 		if _, err := NewParser(input).Parse(false); err == nil {
 			t.Fatal("bad syntax accepted", input)
 		}
@@ -74,9 +74,9 @@ func TestDatasetDocumentClientErrorReturnsNilInterface(t *testing.T) {
 	c.HTTPClient.Host = host
 	c.HTTPClient.Port = number
 	c.HTTPClient.LoginToken = "controlled"
-	cmd := NewCommand("list_dataset_documents")
-	cmd.Params["dataset"] = "9e235004bd8911f19fcaacde48001122"
-	result, err := c.ListDatasetDocuments(cmd)
+	cmd := NewCommand("api_list_dataset_documents")
+	cmd.Params["dataset_id"] = "9e235004bd8911f19fcaacde48001122"
+	result, err := c.APIListDatasetDocumentsCommand(cmd)
 	if err == nil || result != nil {
 		t.Fatal("failed command returned a typed nil response", result, err)
 	}

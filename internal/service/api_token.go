@@ -22,8 +22,8 @@ import (
 	"multirag/internal/utility"
 )
 
-// TokenResponse token response
-type TokenResponse struct {
+// APIKeyResponse key response
+type APIKeyResponse struct {
 	TenantID   string  `json:"tenant_id"`
 	Token      string  `json:"token"`
 	DialogID   *string `json:"dialog_id,omitempty"`
@@ -33,48 +33,48 @@ type TokenResponse struct {
 	UpdateTime *int64  `json:"update_time,omitempty"`
 }
 
-// ListAPITokens list all API tokens for a tenant
-func (s *SystemService) ListAPITokens(tenantID string) ([]*TokenResponse, error) {
+// ListAPIKeys list all API keys for a tenant
+func (s *SystemService) ListAPIKeys(tenantID string) ([]*APIKeyResponse, error) {
 	apiTokenDAO := dao.NewAPITokenDAO()
-	tokens, err := apiTokenDAO.GetByTenantID(tenantID)
+	keys, err := apiTokenDAO.GetByTenantID(tenantID)
 	if err != nil {
 		return nil, err
 	}
 
-	responses := make([]*TokenResponse, len(tokens))
-	for i, token := range tokens {
-		if token.Beta == nil || *token.Beta == "" {
-			beta, err := apiTokenDAO.BackfillBeta(tenantID, token.Token, utility.GenerateBetaAPIToken(utility.GenerateAPIToken()))
+	responses := make([]*APIKeyResponse, len(keys))
+	for i, key := range keys {
+		if key.Beta == nil || *key.Beta == "" {
+			beta, err := apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken(utility.GenerateAPIToken()))
 			if err != nil {
 				return nil, err
 			}
-			token.Beta = &beta
+			key.Beta = &beta
 		}
-		responses[i] = &TokenResponse{
-			TenantID:   token.TenantID,
-			Token:      token.Token,
-			DialogID:   token.DialogID,
-			Source:     token.Source,
-			Beta:       token.Beta,
-			CreateTime: token.CreateTime,
-			UpdateTime: token.UpdateTime,
+		responses[i] = &APIKeyResponse{
+			TenantID:   key.TenantID,
+			Token:      key.Token,
+			DialogID:   key.DialogID,
+			Source:     key.Source,
+			Beta:       key.Beta,
+			CreateTime: key.CreateTime,
+			UpdateTime: key.UpdateTime,
 		}
 	}
 
 	return responses, nil
 }
 
-// CreateAPITokenRequest create token request
-type CreateAPITokenRequest struct {
+// CreateAPIKeyRequest create key request
+type CreateAPIKeyRequest struct {
 	Name string `json:"name" form:"name"`
 }
 
-// CreateAPIToken creates a new API token for a tenant
-func (s *SystemService) CreateAPIToken(tenantID string, req *CreateAPITokenRequest) (*TokenResponse, error) {
+// CreateAPIKey creates a new API key for a tenant
+func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) (*APIKeyResponse, error) {
 	apiTokenDAO := dao.NewAPITokenDAO()
 
-	// Generate token and beta values
-	// token: "multirag-" + secrets.token_urlsafe(32)
+	// Generate key and beta values
+	// key: "multirag-" + secrets.token_urlsafe(32)
 	apiToken := utility.GenerateAPIToken()
 	// beta: generate_confirmation_token().replace("multirag-", "")[:32]
 	betaAPIKey := utility.GenerateBetaAPIToken(utility.GenerateAPIToken())
@@ -89,7 +89,7 @@ func (s *SystemService) CreateAPIToken(tenantID string, req *CreateAPITokenReque
 		return nil, err
 	}
 
-	return &TokenResponse{
+	return &APIKeyResponse{
 		TenantID:   apiTokenData.TenantID,
 		Token:      apiTokenData.Token,
 		DialogID:   apiTokenData.DialogID,
@@ -100,9 +100,9 @@ func (s *SystemService) CreateAPIToken(tenantID string, req *CreateAPITokenReque
 	}, nil
 }
 
-// DeleteAPIToken deletes an API token by tenant ID and token value
-func (s *SystemService) DeleteAPIToken(tenantID, token string) error {
+// DeleteAPIKey deletes an API key by tenant ID and key value
+func (s *SystemService) DeleteAPIKey(tenantID, key string) error {
 	apiTokenDAO := dao.NewAPITokenDAO()
-	_, err := apiTokenDAO.DeleteByTenantIDAndToken(tenantID, token)
+	_, err := apiTokenDAO.DeleteByTenantIDAndToken(tenantID, key)
 	return err
 }
