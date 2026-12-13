@@ -26,7 +26,7 @@ services:
       - minio_data:/minio_data
 
   standalone:
-    image: ${REHEARSAL_MILVUS_IMAGE:-milvusdb/milvus:v2.6.22}
+    image: ${REHEARSAL_MILVUS_IMAGE:-milvusdb/milvus:v2.6.28}
     mem_limit: ${REHEARSAL_MILVUS_MEMORY:-1g}
     cpus: 2
     security_opt:
