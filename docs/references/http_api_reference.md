@@ -533,7 +533,7 @@ GET /chats/{chat_id}/sessions/{session_id}
 
 ### 更新聊天会话
 
-更新指定会话名称。
+更新指定对话下的会话名称。请求体不能是空对象。名称去掉两端空白后不能为空，最多保存前 255 个字符。
 
 **请求**
 
@@ -974,6 +974,13 @@ DELETE /datasets/{dataset_id}
 团队 admin。缺请求体或缺文档 metadata 字段为 HTTP 422、`detail` 验证错误列表。
 缺失/无效凭证为 HTTP 401、`retcode:109`、`retmsg`、`data:false`；调用方应分别检查
 HTTP 状态与对应业务码。
+
+### 列出当前用户的文档摄取任务
+
+`GET /api/v1/datasets/ingestion/tasks` 使用 JWT 或 API Key。CLI 按此接口约定发送 JSON 请求体，
+查询全部可见任务时传 `{}`，限定数据集时传 `{"dataset_id":"<id>"}`。请确保代理保留 GET 请求体。
+结果 `data` 是按创建时间倒序排列的任务数组，含任务、数据集和文档 ID、状态与进度。
+仅返回当前用户上传、仍有权访问的文档的解析和 Dataflow 任务。指定无权访问的数据集会返回业务错误。
 
 ### 数据集摄取日志
 
@@ -1684,6 +1691,17 @@ DELETE /chats
 
 ## Agent API
 
+### Keenable 网页搜索
+
+可在画布添加 Keenable 节点，或将它配置为 Agent 工具。节点默认使用系统问题作为 `query`。
+`mode` 默认为 `pro`，可不带密钥访问公开接口。可选 `site` 限定站点，
+`top_n` 为正整数，默认最多返回 10 条。下游可引用 `formalized_content` 或 `json`。
+正文优先取 `snippet`，缺失时回退到 `description`。
+
+需要鉴权的 Pro 和实时模式可在执行服务配置 `KEENABLE_API_KEY`，并在表单中启用
+`use_server_key`。Web 仅保存开关。选择 `realtime` 时必须有密钥。
+`KEENABLE_API_URL` 默认为 `https://api.keenable.ai`，仅回环地址允许使用 HTTP。
+
 ### 保存画布标签
 
 `POST /agents`、`PUT /agents/{agent_id}` 接受最多 32 字符的 `canvas_type` 标签。
@@ -1737,6 +1755,18 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 `release: true` 选择最新发布快照，默认使用草稿。两种模式均可传 `session_id` 继续
 会话，并沿用会话首次执行时固定的 DSL。旧 `/agents/{agent_id}/completions` 和
 `/agents_openai/{agent_id}/chat/completions` 均已退出，返回 HTTP 404。
+
+## 模型提供商与实例 API（Python）
+
+`GET /api/v1/providers/{provider}` 按当前租户的提供商 ID 或厂商名称查询目录。
+内置厂商可直接按名称查询。实例详情使用 `GET /api/v1/providers/{provider}/instances/{instance}`。
+当前租户内优先按 ID 匹配，再按名称匹配。实例必须属于所选提供商。
+
+使用指定实例的聊天模型时，发送
+`POST /api/v1/providers/{provider}/instances/{instance}/models/{model}`。
+模型名可以包含斜杠。JSON 请求体中的 `message` 必须为非空文本，
+`stream` 和 `thinking` 均默认为 `false`。普通响应在 `data.answer` 返回回答。
+流式响应使用 SSE 的 `[MESSAGE]`、`[DONE]` 和 `[ERROR]` 标记，出错后不发送成功终帧。
 
 ## Go Provider API（并行实现）
 
@@ -1849,8 +1879,9 @@ CLI 同时接受 `CHAT WITH "model@instance@provider" MESSAGE "问题" IMAGE "ht
 `AUDIO` 明确报未支持，Skills 与 context engine 命令分流不变。
 旧 message 的 HTTP 请求仍受相同身份、实例和模型能力校验。真实图片理解取决于所选远程模型，
 本地 HTTP 合同通过不等同于远程多模态能力已验收。
-此 Go session 路径未接入 KB/Tavily 检索或附件文件转换；仅声明 image2text 的模型不可作为 chat 绑定。
-当前生产 Python session、LLMBundle 和 Web 合同不受本项影响。
+Go 会话的流式和普通回答共用授权检查和检索流程，按对话配置使用知识库或 Tavily。
+当前消息中的上传附件须通过用户归属校验，附件内容只参与本次请求。
+仅声明 image2text 的模型不可作为 chat 绑定。
 
 VolcEngine 使用 Ark 的 `chat/completions`、`models` 和 `files` 端点，支持普通文本聊天、
 完整角色历史、sender SSE、模型发现及连接检查。`thinking=true` 且未指定 effort 时用
@@ -2004,6 +2035,8 @@ GET /system/healthz
 ### 列出 API Tokens
 
 列出当前登录用户所属 owner 租户下的 API Tokens。
+CLI 使用的 `GET /system/keys`、`POST /system/keys` 和 `DELETE /system/keys/{token}`
+分别与下文的 tokens 接口共用相同处理器和权限。
 
 **请求**
 
