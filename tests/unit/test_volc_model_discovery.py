@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.model_contract import DiscoveryInput
 from api.db.services import model_provider_service
@@ -141,3 +143,24 @@ async def test_complete_inventory_exceeds_api_page_size(monkeypatch: pytest.Monk
     clients = transport(monkeypatch, lambda _: httpx.Response(200, json={"data": [{"id": f"model-{i}", "domain": "Embedding"} for i in range(125)]}))
     assert len(await VolcEngine("fixture").get_model_list()) == 125
     assert all(client.is_closed for client in clients)
+
+
+def test_task_embeddings_reach_discovery_route(client: TestClient, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from api.db.db_models import get_async_db
+
+    rows = [
+        {"id": "text", "task_type": ["TextEmbedding"]},
+        {"id": "mixed", "task_type": ["Generate", "ImageEmbedding"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "retired", "status": "Shutdown", "task_type": ["ImageEmbedding"]},
+        {"id": "chat", "task_type": ["Generate"], "modalities": {"output_modalities": ["text"]}},
+    ]
+    clients = transport(monkeypatch, lambda _: httpx.Response(200, json={"data": rows}))
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "VolcEngine", "llm": []}])
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
+    reply = client.post("/api/v1/providers/VolcEngine/models/discovery", json={"api_key": "fixture-ark"})
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    assert {row["model_name"]: row["model_types"] for row in reply.json()["data"]["items"]} == {"mixed": ["embedding"], "text": ["embedding"], "chat": ["chat"]}
+    assert clients and all(item.is_closed for item in clients)
