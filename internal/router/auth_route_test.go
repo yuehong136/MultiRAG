@@ -66,3 +66,37 @@ func TestCLIAPIRouteScope(t *testing.T) {
 		}
 	}
 }
+
+func TestProtectedResourceDispatch(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	app := gin.New()
+	var matched string
+	app.Use(func(c *gin.Context) { matched = c.HandlerName() })
+	r := &Router{authHandler: handler.NewAuthHandler()}
+	r.Setup(app)
+	for route, method := range map[string]string{
+		"GET /system/tokens":                      "ListAPIKeys",
+		"POST /system/tokens":                     "CreateKey",
+		"DELETE /system/tokens/id":                "DeleteKey",
+		"GET /system/keys":                        "ListAPIKeys",
+		"POST /system/keys":                       "CreateKey",
+		"DELETE /system/keys/id":                  "DeleteKey",
+		"GET /datasets/ingestion/tasks":           "ListIngestionTasks",
+		"POST /documents/upload":                  "UploadInfo",
+		"POST /documents/ingest":                  "Ingest",
+		"POST /datasets/kb/metadata/update":       "MetadataBatchUpdate",
+		"PATCH /datasets/kb/documents/metadatas":  "UpdateDocumentMetadatas",
+		"PATCH /datasets/kb/documents/id":         "UpdateDatasetDocument",
+		"DELETE /datasets/kb/documents":           "DeleteDocuments",
+		"DELETE /datasets/kb/chunks":              "StopParsing",
+		"DELETE /datasets/kb/documents/id/chunks": "RemoveChunks",
+	} {
+		verb, path, _ := strings.Cut(route, " ")
+		w := httptest.NewRecorder()
+		matched = ""
+		app.ServeHTTP(w, httptest.NewRequest(verb, "/api/v1"+path, nil))
+		if w.Code != http.StatusUnauthorized || !strings.HasSuffix(matched, "."+method+"-fm") {
+			t.Errorf("%s matched %q (HTTP %d), want %s with authentication", route, matched, w.Code, method)
+		}
+	}
+}

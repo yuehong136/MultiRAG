@@ -271,6 +271,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			documents := v1.Group("/documents")
 			{
 				documents.POST("", r.documentHandler.CreateDocument)
+				documents.POST("/upload", r.documentHandler.UploadInfo)
+				documents.POST("/ingest", r.documentHandler.Ingest)
 				documents.GET("", r.documentHandler.ListDocuments)
 				documents.GET("/:id", r.documentHandler.GetDocumentByID)
 				documents.PUT("/:id", r.documentHandler.UpdateDocument)
@@ -282,6 +284,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// RESTful dataset routes
 			datasets := v1.Group("/datasets")
 			{
+				datasets.GET("/ingestion/tasks", r.documentHandler.ListIngestionTasks)
+				datasets.POST("/:dataset_id/metadata/update", r.documentHandler.MetadataBatchUpdate)
+				datasets.PATCH("/:dataset_id/documents/metadatas", r.documentHandler.UpdateDocumentMetadatas)
 				datasets.PATCH("/:dataset_id/documents/:document_id", r.documentHandler.UpdateDatasetDocument)
 				datasets.DELETE("/:dataset_id/documents", r.documentHandler.DeleteDocuments)
 				datasets.POST("/:dataset_id/documents/stop", r.documentHandler.StopParseDocuments)
@@ -291,6 +296,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/index", r.datasetsHandler.TraceIndex)
 				datasets.POST("/:dataset_id/index", r.datasetsHandler.RunIndex)
 				datasets.POST("/:dataset_id/chunks", r.chunkHandler.Parse)
+				datasets.DELETE("/:dataset_id/chunks", r.chunkHandler.StopParsing)
 				datasets.GET("/:dataset_id/ingestions/summary", r.datasetsHandler.GetIngestionSummary)
 				datasets.GET("/:dataset_id/metadata/config", r.datasetsHandler.GetMetadataConfig)
 				datasets.PUT("/:dataset_id/metadata/config", r.datasetsHandler.UpdateMetadataConfig)
@@ -433,9 +439,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 				system.GET("/configs", r.systemHandler.GetConfigs)
 				system.GET("/status", r.systemHandler.GetStatus)
 				system.GET("/stats", r.systemHandler.GetStats)
-				system.GET("/tokens", r.systemHandler.ListTokens)
-				system.POST("/tokens", r.systemHandler.CreateToken)
-				system.DELETE("/tokens/:token", r.systemHandler.DeleteToken)
+				for _, path := range []string{"/keys", "/tokens"} {
+					system.GET(path, r.systemHandler.ListAPIKeys)
+					system.POST(path, r.systemHandler.CreateKey)
+					system.DELETE(path+"/:key", r.systemHandler.DeleteKey)
+				}
 
 				// Runtime log level: GET reads, PUT updates
 				log := system.Group("/log")
