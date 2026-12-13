@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.apps.services import dataset_api_service, dataset_embedding_service, dataset_search_service
+from api.apps.services import dataset_api_service, dataset_embedding_service, dataset_search_service, ingestion_task_service
 from api.db.db_models import Knowledgebase, get_async_db
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result, model_error_response
 from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
@@ -142,6 +142,11 @@ class DeleteDatasetRequest(BaseModel):
 
 class DeleteTagsRequest(BaseModel):
     tags: list[str]
+
+
+class ListIngestionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    dataset_id: str | None = Field(default=None, min_length=1)
 
 
 class RenameTagRequest(BaseModel):
@@ -306,6 +311,20 @@ async def list_datasets(
 
 # 注意：以下静态多段路径必须先于 /datasets/{dataset_id}/... 的变量段路由注册。
 # FastAPI 按注册顺序线性匹配，变量段会抢先吞掉同形状的静态路径。
+
+
+@router.get("/datasets/ingestion/tasks", summary="列出当前用户的文档摄取任务")
+async def list_ingestion_tasks(
+    request: ListIngestionsRequest,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: str = Depends(async_current_tenant_id),
+) -> Response:
+    try:
+        success, result = await ingestion_task_service.list_ingestion_tasks(db, tenant_id, request.dataset_id)
+        return _respond(success, result)
+    except Exception as e:
+        logger.exception(e)
+        return get_error_data_result(retmsg="Internal server error")
 
 
 @router.get("/datasets/tags/aggregation", summary="跨数据集聚合标签")
