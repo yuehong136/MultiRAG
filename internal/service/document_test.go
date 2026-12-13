@@ -104,9 +104,18 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		actor   string
 		ids     []string
 		updates []DocumentMetadataUpdate
-	}{{"other", []string{"a"}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []DocumentMetadataUpdate{{Key: "bad"}}}} {
+	}{{"other", []string{"a"}, update}, {owner, []string{"a", " "}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []DocumentMetadataUpdate{{Key: "bad"}}}} {
 		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, bad.actor, kb, &DocumentMetadataSelector{DocumentIDs: bad.ids}, bad.updates, nil); err == nil || code != common.CodeDataError {
 			t.Fatal(code, err)
+		}
+	}
+	for _, invalid := range []map[string]any{
+		{"logic": "bad", "conditions": []any{}},
+		{"condition": []any{}},
+		{"conditions": nil},
+	} {
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &DocumentMetadataSelector{MetadataCondition: invalid}, update, nil); err == nil || code != common.CodeDataError {
+			t.Fatal("invalid selector reached index", code, err)
 		}
 	}
 	if exists, err := store.MetadataStoreExists(ctx, owner); err != nil || exists {

@@ -462,6 +462,24 @@ func TestDocumentMetadataBatchAndUploadHTTP(t *testing.T) {
 	}
 	for method, route := range map[string]string{"POST": "/dataset/metadata/update", "PATCH": "/dataset/documents/metadatas"} {
 		send(httptest.NewRequest(method, route, nil), common.CodeUnauthorized)
+		for _, invalid := range []string{
+			`"document_ids":["a"]`,
+			`"selecter":{"document_ids":["a"]}`,
+			`"selector":{"doc_ids":["a"]}`,
+			`"selector":{"document_ids":null}`,
+			`"selector":{"document_ids":["a",null]}`,
+			`"selector":{"document_ids":["a"," "]}`,
+			`"selector":{"document_ids":["a",3]}`,
+			`"selector":{"document_ids":["a"],"document_ids":["a","b"]}`,
+			`"selector":{"document_ids":["a"],"metadata_condition":null}`,
+			`"selector":{"metadata_condition":{"conditions":null}}`,
+			`"selector":{"metadata_condition":{"conditions":[],"logic":"invalid"}}`,
+		} {
+			body := `{` + invalid + `,"updates":[{"key":"score","value":"1","valueType":"number"}],"deletes":[{"key":"extra"}]}`
+			req := httptest.NewRequest(method, route, strings.NewReader(body))
+			req.Header.Set("X-Actor", "1")
+			send(req, common.CodeDataError)
+		}
 		req := httptest.NewRequest(method, route, strings.NewReader(`{"selector":{"document_ids":["a","b"]},"updates":[{"key":"score","value":"1","valueType":"number"}],"deletes":[{"key":"extra"}]}`))
 		req.Header.Set("X-Actor", "1")
 		data := send(req, 0).(map[string]any)
