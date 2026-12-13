@@ -34,6 +34,7 @@ import (
 	"multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/scratch"
 	"multirag/internal/tokenizer"
 )
 
@@ -562,6 +563,69 @@ func TestDocumentIngestHTTP(t *testing.T) {
 		}
 		if test.code == 0 && (result["data"] != true || result["message"] != "success" || svc.actor != "actor" || strings.Join(svc.docs, ",") != "a,b") {
 			t.Fatal(result, svc.actor, svc.docs)
+		}
+	}
+}
+
+func TestListIngestionTasksHTTP(t *testing.T) {
+	f := scratch.New(t)
+	old := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = old })
+	if err := f.DB.AutoMigrate(&entity.IngestionTask{}, &entity.UserTenant{}, &entity.User{}, &entity.Tenant{}, &entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	active := "1"
+	for _, row := range []any{
+		&entity.User{ID: "actor", Email: "actor@example.invalid", Nickname: "actor", Status: &active, IsActive: true},
+		&entity.Tenant{ID: "actor", Status: &active},
+		&entity.UserTenant{ID: "m", TenantID: "actor", UserID: "actor", Role: "owner", Status: &active},
+		&entity.Knowledgebase{ID: "kb", TenantID: "actor", CreatedBy: "actor", Name: "kb", Status: &active, ParserConfig: entity.JSONMap{}},
+		&entity.IngestionTask{ID: "own", UserID: "actor", DocumentID: "a", DatasetID: "kb"},
+		&entity.IngestionTask{ID: "other", UserID: "actor", DocumentID: "b", DatasetID: "other"},
+		&entity.IngestionTask{ID: "private", UserID: "other", DocumentID: "c", DatasetID: "kb"},
+	} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := gin.New()
+	app.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Actor") != "" {
+			c.Set("user", &entity.User{ID: "actor"})
+		}
+	})
+	app.GET("/datasets/ingestion/tasks", handler.NewDocumentHandler(service.NewDocumentService()).ListIngestionTasks)
+	for _, test := range []struct {
+		body  string
+		code  common.ErrorCode
+		count int
+	}{
+		{"", common.CodeUnauthorized, 0},
+		{`{"dataset_id":null}`, 0, 2},
+		{`{"dataset_id":"kb"}`, 0, 1},
+		{`{"dataset_id":"other"}`, common.CodeAuthenticationError, 0},
+		{`{"dataset_id":""}`, common.CodeAuthenticationError, 0},
+		{`{"user_id":"other"}`, common.CodeBadRequest, 0},
+	} {
+		req := httptest.NewRequest("GET", "/datasets/ingestion/tasks", strings.NewReader(test.body))
+		if test.body != "" {
+			req.Header.Set("X-Actor", "1")
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		var result struct {
+			Code    common.ErrorCode
+			Data    []entity.IngestionTask
+			Message string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result.Code != test.code || len(result.Data) != test.count {
+			t.Fatal(test.body, w.Code, w.Body.String())
+		}
+		for _, task := range result.Data {
+			if task.UserID != "actor" || (test.count == 1 && task.DatasetID != "kb") {
+				t.Fatal(task)
+			}
 		}
 	}
 }

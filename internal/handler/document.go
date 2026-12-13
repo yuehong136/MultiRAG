@@ -43,6 +43,7 @@ type documentMetadataReader interface {
 
 type documentServiceIface interface {
 	documentMetadataReader
+	ListIngestionTasks(context.Context, string, *string, int, int) ([]*entity.IngestionTask, error)
 	Ingest(context.Context, string, *service.IngestDocumentRequest) (common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
@@ -895,4 +896,31 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		"message": "success",
 		"data":    true,
 	})
+}
+
+type ListIngestionsRequest struct {
+	DatasetID *string `json:"dataset_id"`
+}
+
+func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var req ListIngestionsRequest
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"dataset_id": true}); err != nil {
+		jsonError(c, common.CodeBadRequest, err.Error())
+		return
+	}
+	tasks, err := h.documentService.ListIngestionTasks(c.Request.Context(), user.ID, req.DatasetID, 0, 0)
+	if errors.Is(err, service.ErrDatasetAccessDenied) {
+		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		return
+	}
+	if err != nil {
+		jsonError(c, common.CodeExceptionError, "Failed to list ingestion tasks.")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, tasks, "success")
 }

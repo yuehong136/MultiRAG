@@ -2002,3 +2002,28 @@ func firstScalarMetadataValue(value interface{}) (interface{}, bool) {
 	}
 	return value, true
 }
+
+// ListIngestionTasks scopes both list variants to the authenticated principal.
+// The DAO accepts a page number, so it alone computes the SQL offset.
+func (s *DocumentService) ListIngestionTasks(ctx context.Context, userID string, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(userID) == "" {
+		return nil, ErrDatasetAccessDenied
+	}
+	tasks := dao.NewIngestionTaskDAO()
+	if datasetID == nil {
+		return tasks.ListByUserID(userID, page, pageSize)
+	}
+	if strings.TrimSpace(*datasetID) == "" {
+		return nil, ErrDatasetAccessDenied
+	}
+	if _, err := s.kbDAO.GetReadableByID(ctx, *datasetID, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrDatasetAccessDenied
+		}
+		return nil, err
+	}
+	return tasks.ListByUserIDAndDatasetID(userID, *datasetID, page, pageSize)
+}
