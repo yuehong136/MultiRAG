@@ -196,25 +196,9 @@ func (c *MultiRAGClient) CommonAvailableProvidersCommand(cmd *Command) (Response
 		endPoint = "/admin/providers?available=true"
 	}
 
-	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list providers: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list providers: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var result CommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to list providers: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-	result.Duration = 0
-	return &result, nil
+	return providerInventory(cmd.Type, endPoint, func(path string) (*Response, error) {
+		return c.HTTPClient.Request("GET", path, "web", nil, nil)
+	})
 }
 
 func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, error) {
@@ -223,7 +207,7 @@ func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("provider_name not provided")
 	}
 
-	endPoint := fmt.Sprintf("/providers/%s", providerName)
+	endPoint := fmt.Sprintf("/providers/%s", url.PathEscape(providerName))
 	if c.ServerType == "admin" {
 		endPoint = fmt.Sprintf("/admin/providers/%s", url.PathEscape(providerName))
 	}
@@ -255,30 +239,14 @@ func (c *MultiRAGClient) CommonListModelsCommand(cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("provider_name not provided")
 	}
 
-	endPoint := fmt.Sprintf("/providers/%s/models", providerName)
+	endPoint := fmt.Sprintf("/providers/%s/models", url.PathEscape(providerName))
 	if c.ServerType == "admin" {
 		endPoint = fmt.Sprintf("/admin/providers/%s/models", url.PathEscape(providerName))
 	}
 
-	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list models: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list models: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var result CommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to list models: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-	result.Duration = 0
-	return &result, nil
+	return providerInventory(cmd.Type, endPoint, func(path string) (*Response, error) {
+		return c.HTTPClient.Request("GET", path, "web", nil, nil)
+	})
 }
 
 func (c *CLI) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
@@ -516,8 +484,9 @@ func (c *MultiRAGClient) providerRequest(cmd *Command, method, suffix string, in
 	return c.HTTPClient.Request(method, path+suffix, auth, nil, nil)
 }
 func (c *MultiRAGClient) CommonListProviderInstances(cmd *Command) (ResponseIf, error) {
-	resp, err := c.providerRequest(cmd, http.MethodGet, "/instances", false, nil)
-	return decodeAdminRows(cmd, resp, err)
+	return providerInventory(cmd.Type, "/instances", func(path string) (*Response, error) {
+		return c.providerRequest(cmd, http.MethodGet, path, false, nil)
+	})
 }
 func (c *MultiRAGClient) CommonShowProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
 	resp, err := c.providerRequest(cmd, http.MethodGet, "", true, nil)
@@ -528,8 +497,9 @@ func (c *MultiRAGClient) CommonShowProviderInstanceBalanceCommand(cmd *Command) 
 	return decodeAdminObject(cmd, resp, err)
 }
 func (c *MultiRAGClient) CommonListInstanceModelsCommand(cmd *Command) (ResponseIf, error) {
-	resp, err := c.providerRequest(cmd, http.MethodGet, "/models", true, nil)
-	return decodeAdminRows(cmd, resp, err)
+	return providerInventory(cmd.Type, "/models", func(path string) (*Response, error) {
+		return c.providerRequest(cmd, http.MethodGet, path, true, nil)
+	})
 }
 
 // CommonListInstanceModelsSyncCommand reads the provider's supported inventory.
@@ -538,20 +508,86 @@ func (c *MultiRAGClient) CommonListInstanceModelsSyncCommand(cmd *Command) (Resp
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("SYNC requires user mode")
 	}
-	resp, err := c.providerRequest(cmd, http.MethodGet, "/models?supported=true", true, nil)
-	if err != nil {
-		return nil, err
-	}
-	result, err := decodeAPIRows("list supported models", resp)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range result.Data {
-		if !validCatalogModel(row) {
-			return nil, fmt.Errorf("supported model requires name")
+	return providerInventory(cmd.Type, "/models?supported=true", func(path string) (*Response, error) {
+		return c.providerRequest(cmd, http.MethodGet, path, true, nil)
+	})
+}
+
+// Go returns the complete array. The Python provider API returns a one-based
+// page of items. Read the remaining pages before rendering either as one list.
+func providerInventory(operation, path string, fetch func(string) (*Response, error)) (ResponseIf, error) {
+	result := &CommonResponse{Data: []map[string]any{}}
+	total, size := -1, 0
+	for page := 1; page <= 1000; page++ {
+		target := path
+		if page > 1 {
+			sep := "?"
+			if strings.Contains(path, "?") {
+				sep = "&"
+			}
+			target += fmt.Sprintf("%spage=%d&page_size=%d", sep, page, size)
+		}
+		resp, err := fetch(target)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusNotImplemented {
+			return nil, fmt.Errorf("%s: not implemented in the open-source edition", operation)
+		}
+		if err := checkResponse(operation, resp, true); err != nil {
+			return nil, err
+		}
+		var envelope struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(resp.Body, &envelope); err != nil || len(envelope.Data) == 0 {
+			return nil, fmt.Errorf("%s: missing inventory", operation)
+		}
+		var rows []map[string]any
+		if envelope.Data[0] == '[' && page == 1 {
+			if err := json.Unmarshal(envelope.Data, &rows); err != nil {
+				return nil, fmt.Errorf("%s: invalid inventory", operation)
+			}
+			total = len(rows)
+		} else {
+			var data struct {
+				Items    []map[string]any `json:"items"`
+				Page     int              `json:"page"`
+				PageSize int              `json:"page_size"`
+				Total    *int             `json:"total"`
+			}
+			if err := json.Unmarshal(envelope.Data, &data); err != nil || data.Items == nil || data.Total == nil || data.Page != page || data.PageSize < 1 || data.PageSize > 100 {
+				return nil, fmt.Errorf("%s: invalid inventory page", operation)
+			}
+			if page == 1 {
+				total, size = *data.Total, data.PageSize
+			}
+			if total != *data.Total || size != data.PageSize || total < len(result.Data) || len(data.Items) != min(size, total-len(result.Data)) {
+				return nil, fmt.Errorf("%s: inconsistent inventory page", operation)
+			}
+			rows = data.Items
+		}
+		for _, row := range rows {
+			if _, failed := row["error"]; row == nil || failed {
+				return nil, fmt.Errorf("%s: invalid inventory row", operation)
+			}
+			if strings.HasSuffix(operation, "_models_sync") || strings.HasSuffix(operation, "_provider_models") {
+				if name, ok := row["model_name"].(string); ok && size > 0 && row["name"] == nil {
+					row["name"] = name
+					delete(row, "model_name")
+				}
+				if !validCatalogModel(row) {
+					return nil, fmt.Errorf("supported model requires name")
+				}
+			}
+		}
+		result.Duration += resp.Duration
+		result.Data = append(result.Data, rows...)
+		if len(result.Data) == total {
+			return result, nil
 		}
 	}
-	return result, nil
+	return nil, fmt.Errorf("%s: inventory exceeds page limit", operation)
 }
 
 func decodeAPIRows(operation string, resp *Response) (*CommonResponse, error) {

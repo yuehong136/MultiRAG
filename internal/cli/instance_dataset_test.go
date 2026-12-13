@@ -118,3 +118,37 @@ func TestInstanceModelsInstalledAndSupported(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderPythonInventory(t *testing.T) {
+	for _, statement := range []string{"LIST PROVIDERS;", "LIST AVAILABLE PROVIDERS;", "LIST PROVIDER 'OpenAI' MODELS;", "LIST PROVIDER 'OpenAI' INSTANCES;", "LIST PROVIDER 'OpenAI' INSTANCE 'team-east' MODELS;", "LIST PROVIDER 'OpenAI' INSTANCE 'team-east' MODELS SYNC;"} {
+		t.Run(statement, func(t *testing.T) {
+			client := NewMultiRAGClient("user")
+			client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-credential" || strings.Contains(statement, "SYNC") != (q.Get("supported") == "true") || strings.Contains(statement, "AVAILABLE") != (q.Get("available") == "true") {
+					t.Error("provider query or auth lost")
+				}
+				page := 1
+				if q.Has("page") {
+					if q.Get("page") != "2" || q.Get("page_size") != "1" {
+						t.Error("wrong page")
+					}
+					page = 2
+				}
+				field := "name"
+				if strings.Contains(statement, "SYNC") || strings.HasSuffix(statement, "'OpenAI' MODELS;") {
+					field = "model_name"
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"items":[{"%s":"row-%d"}],"total":2,"page_size":1,"page":%d}}`, field, page, page)
+			})
+			result, err := registryCommand(t, newTestCLIWithClient(t, client), statement)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := result.(*CommonResponse).Data
+			if len(rows) != 2 || rows[0]["name"] != "row-1" || rows[1]["name"] != "row-2" {
+				t.Fatal("incomplete inventory", rows)
+			}
+		})
+	}
+}
