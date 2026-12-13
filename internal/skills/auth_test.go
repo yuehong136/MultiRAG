@@ -43,7 +43,11 @@ func (u authUser) rows(id string) *sqlmock.Rows {
 		AddRow(id, u.status, u.active, u.authenticated, u.anonymous, u.accessToken)
 }
 
-var validAuthUser = authUser{status: "1", active: true, authenticated: true, accessToken: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"}
+// A made-up access token, long enough for Authenticate (32+ characters) and
+// plainly not a secret, so secret scanners leave it alone.
+const fakeAccessToken = "fake-access-token-00000000000000000000"
+
+var validAuthUser = authUser{status: "1", active: true, authenticated: true, accessToken: fakeAccessToken}
 
 func refusals() map[string]authUser {
 	disabled, inactive, unauthenticated, anonymous, signedOut := validAuthUser, validAuthUser, validAuthUser, validAuthUser, validAuthUser
@@ -51,7 +55,7 @@ func refusals() map[string]authUser {
 	inactive.active = false
 	unauthenticated.authenticated = false
 	anonymous.anonymous = true
-	signedOut.accessToken = "INVALID_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+	signedOut.accessToken = "INVALID_" + fakeAccessToken
 	return map[string]authUser{"disabled": disabled, "inactive": inactive, "unauthenticated": unauthenticated, "anonymous": anonymous, "signed out": signedOut}
 }
 
@@ -91,7 +95,7 @@ func TestSessionTokensNameUsersWhoCanStillSignIn(t *testing.T) {
 
 func TestAccessTokensNameUsersWhoCanStillSignIn(t *testing.T) {
 	const userID = "fedcba9876543210fedcba9876543210"
-	const access = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+	const access = fakeAccessToken
 	signed, err := utility.DumpAccessToken(access, authTestSecret)
 	if err != nil {
 		t.Fatal(err)
