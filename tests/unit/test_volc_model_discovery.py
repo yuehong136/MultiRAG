@@ -26,6 +26,10 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
         },
         {"id": "embedding", "domain": "Embedding"},
         {"id": "embedding-task", "task_type": ["ImageEmbedding"]},
+        {"id": "text-task", "task_type": ["TextEmbedding"]},
+        {"id": "mixed-task", "task_type": ["Generate", "TextEmbedding", "ImageEmbedding"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "unrelated", "task_type": ["Generate"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "disabled-task", "task_type": ["TextEmbedding"], "status": "Shutdown"},
         {"id": "embedding-output", "modalities": {"output_modalities": ["embeddings"]}},
         {"id": "voice", "modalities": {"output_modalities": ["audio"]}},
         {"id": "shutdown", "status": "Shutdown"},
@@ -41,10 +45,11 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     assert ModelMeta["VolcEngine"] is VolcEngine
     items = await model_provider_service.discover_models("VolcEngine", DiscoveryInput(api_key=key))
     by_name = {item.model_name: item for item in items}
-    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output"}
+    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "text-task", "mixed-task", "unrelated"}
     assert by_name["vision"].model_types == ["chat", "image2text"]
     assert by_name["vision"].max_tokens == 0 and by_name["vision"].features == ["is_tools", "thinking"]
-    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name != "vision")
+    assert by_name["unrelated"].model_types == ["chat"]
+    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name not in {"vision", "unrelated"})
     assert all(item.source == "remote" for item in items) and all(client.is_closed for client in clients)
 
 
@@ -52,6 +57,8 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     "row",
     [
         {"id": "x", "task_type": None},
+        {"id": "x", "task_type": "TextEmbedding"},
+        {"id": "x", "task_type": ["ImageEmbedding", None]},
         {"id": "x", "modalities": []},
         {"id": "x", "token_limits": {"max_input_token_length": True}},
         {"id": "x", "token_limits": {"max_reasoning_token_length": float("inf")}},
