@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/service"
 	"net/http/httptest"
@@ -89,5 +91,56 @@ func TestChunkManagementRequests(t *testing.T) {
 	send("PATCH", "/c", `{"available":false,"important_keywords":[]}`, 200)
 	if r := store.update; r.DatasetID != "kb" || r.DocumentID != "doc" || r.ChunkID != "c" || r.Available == nil || *r.Available || r.ImportantKwd == nil {
 		t.Fatal(r)
+	}
+}
+
+func (r *chunkRecorder) StopParsing(_ context.Context, actor, kb string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error) {
+	if actor != "actor" || kb != "kb" {
+		return nil, common.CodeForbidden, service.ErrDatasetAccessDenied
+	}
+	if req.DocumentIDs[0] == "idle" {
+		return &service.StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, service.ErrDocumentStopInactive
+	}
+	if len(req.DocumentIDs) > 1 {
+		return &service.StopParsingResponse{Data: map[string]any{"success_count": 1}, Message: "partial"}, 0, nil
+	}
+	return nil, 0, nil
+}
+func TestChunkStopParsingHTTP(t *testing.T) {
+	app := gin.New()
+	app.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Actor") != "" {
+			c.Set("user", &entity.User{ID: "actor"})
+		}
+	})
+	app.DELETE("/:dataset_id/chunks", NewChunkHandler(&chunkRecorder{}, nil).StopParsing)
+	for _, test := range []struct {
+		body  string
+		code  common.ErrorCode
+		key   string
+		value any
+	}{
+		{"", common.CodeUnauthorized, "", nil},
+		{`{}`, common.CodeDataError, "", nil},
+		{`{"document_ids":[]}`, common.CodeDataError, "", nil},
+		{`{"document_ids":["a"],"document_ids":["b"]}`, common.CodeDataError, "", nil},
+		{`{"document_ids":["a"]}`, 0, "", nil},
+		{`{"document_ids":["a","a"]}`, 0, "success_count", float64(1)},
+		{`{"document_ids":["idle"]}`, common.CodeDataError, "error_code", "DOC_STOP_PARSING_INVALID_STATE"},
+	} {
+		req := httptest.NewRequest("DELETE", "/kb/chunks", strings.NewReader(test.body))
+		if test.body != "" {
+			req.Header.Set("X-Actor", "yes")
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		var result struct {
+			Code    common.ErrorCode
+			Data    map[string]any
+			Message string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result.Code != test.code || result.Data[test.key] != test.value || result.Message == "" {
+			t.Fatal(test.body, w.Code, w.Body.String())
+		}
 	}
 }

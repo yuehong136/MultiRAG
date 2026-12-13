@@ -38,6 +38,7 @@ type chunkService interface {
 	SwitchChunks(context.Context, string, string, string, int, []string) error
 	UpdateChunk(context.Context, *service.UpdateChunkRequest, string) error
 	RemoveChunks(context.Context, *service.RemoveChunksRequest, string) (int64, error)
+	StopParsing(context.Context, string, string, service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error)
 	Parse(context.Context, string, string, *service.ParseFileRequest) (map[string]any, common.ErrorCode, error)
 }
 
@@ -430,5 +431,58 @@ func (h *ChunkHandler) Parse(c *gin.Context) {
 		"code":    code,
 		"data":    data,
 		"message": "success",
+	})
+}
+
+func (h *ChunkHandler) StopParsing(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := c.Param("dataset_id")
+	if datasetID == "" {
+		jsonError(c, common.CodeDataError, "dataset_id is required")
+		return
+	}
+
+	var req service.StopParsingRequest
+	if err := bindObjectJSON(c, &req); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if len(req.DocumentIDs) == 0 {
+		jsonError(c, common.CodeDataError, "`document_ids` is required")
+		return
+	}
+
+	resp, code, err := h.chunkService.StopParsing(c.Request.Context(), user.ID, datasetID, req)
+	if err != nil {
+		var data interface{}
+		if resp != nil {
+			data = resp.Data
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code":    code,
+			"data":    data,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	message := "success"
+	var data interface{}
+	if resp != nil {
+		if resp.Message != "" {
+			message = resp.Message
+		}
+		data = resp.Data
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"data":    data,
+		"message": message,
 	})
 }

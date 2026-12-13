@@ -731,3 +731,56 @@ func answerReference(chunks []SourcedChunk) map[string]interface{} {
 type ParseFileRequest struct {
 	DocumentIDs []string `json:"document_ids"`
 }
+
+type StopParsingRequest struct {
+	DocumentIDs []string `json:"document_ids"`
+}
+
+type StopParsingResponse struct {
+	Data    map[string]interface{}
+	Message string
+}
+
+// CheckDuplicateIDs reports each duplicate once, preserving request order.
+func CheckDuplicateIDs(ids []string, kind string) ([]string, []string) {
+	seen := map[string]int{}
+	var unique, duplicates []string
+	for _, id := range ids {
+		seen[id]++
+		switch seen[id] {
+		case 1:
+			unique = append(unique, id)
+		case 2:
+			duplicates = append(duplicates, fmt.Sprintf("Duplicate %s ids: %s", kind, id))
+		}
+	}
+	return unique, duplicates
+}
+
+// StopParsing also removes indexed history, unlike documents/stop.
+func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string, req StopParsingRequest) (*StopParsingResponse, common.ErrorCode, error) {
+	ids, duplicates := CheckDuplicateIDs(req.DocumentIDs, "document")
+	selected, err := normalizedDocumentDeleteIDs(ids, false)
+	if err != nil || len(selected) == 0 {
+		return nil, common.CodeDataError, errors.New("`document_ids` is required")
+	}
+	docs := NewDocumentService(s.docEngine)
+	docs.engineType = s.engineType
+	if _, err := AuthorizeDocumentDelete(docs.db.WithContext(ctx), datasetID, userID, false); err != nil {
+		if errors.Is(err, ErrDocumentDeleteForbidden) {
+			return nil, common.CodeDataError, fmt.Errorf("You don't own the dataset %s", datasetID)
+		}
+		return nil, common.CodeServerError, errors.New("Document authorization unavailable")
+	}
+	code, err := docs.applyDocumentRun(ctx, userID, map[string][]string{datasetID: selected}, documentRun{run: string(entity.TaskStatusCancel), clear: true, strictStop: true})
+	switch {
+	case errors.Is(err, ErrDocumentStopInactive):
+		return &StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, errors.New("Can't stop parsing document that has not started or already completed")
+	case err != nil:
+		return nil, code, err
+	case len(duplicates) > 0:
+		return &StopParsingResponse{Message: fmt.Sprintf("Partially stopped %d documents with %d errors", len(ids), len(duplicates)), Data: map[string]any{"success_count": len(ids), "errors": duplicates}}, common.CodeSuccess, nil
+	default:
+		return nil, common.CodeSuccess, nil
+	}
+}

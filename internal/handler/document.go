@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime/multipart"
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"net/http"
@@ -42,6 +43,11 @@ type documentMetadataReader interface {
 
 type documentServiceIface interface {
 	documentMetadataReader
+	ListIngestionTasks(context.Context, string, *string, int, int) ([]*entity.IngestionTask, error)
+	Ingest(context.Context, string, *service.IngestDocumentRequest) (common.ErrorCode, error)
+	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
+	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
+	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
 	CreateDocument(*service.CreateDocumentRequest) (*entity.Document, error)
 	GetDocumentByID(string) (*service.DocumentResponse, error)
 	UpdateDocument(string, *service.UpdateDocumentRequest) error
@@ -750,4 +756,171 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"code": code, "message": message, "data": result})
+}
+
+func (h *DocumentHandler) UploadInfo(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	form, err := c.MultipartForm()
+	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		jsonError(c, common.CodeArgumentError, "Failed to parse multipart form: "+err.Error())
+		return
+	}
+
+	var fileHeaders []*multipart.FileHeader
+	if form != nil && form.File != nil {
+		fileHeaders = form.File["file"]
+	}
+	if form != nil && len(form.Value["file"]) != 0 {
+		jsonError(c, common.CodeArgumentError, "No file selected: every file field must have a filename.")
+		return
+	}
+	rawURL := strings.TrimSpace(c.Query("url"))
+
+	if len(fileHeaders) > 0 && c.Request.URL.Query().Has("url") {
+		jsonError(c, common.CodeArgumentError, "Provide either multipart file(s) or ?url=..., not both.")
+		return
+	}
+	if len(fileHeaders) == 0 && rawURL == "" {
+		jsonError(c, common.CodeArgumentError, "Missing input: provide multipart file(s) or url")
+		return
+	}
+
+	if rawURL != "" {
+		data, code, err := h.documentService.UploadDocumentInfoByURL(c.Request.Context(), user.ID, rawURL)
+		if err != nil {
+			jsonError(c, code, err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeSuccess,
+			"data":    data,
+			"message": "success",
+		})
+		return
+	}
+
+	data, code, err := h.documentService.UploadDocumentInfos(c.Request.Context(), user.ID, fileHeaders)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	var payload interface{}
+	if len(data) == 1 {
+		payload = data[0]
+	} else {
+		payload = data
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"data":    payload,
+		"message": "success",
+	})
+}
+
+type documentMetadataBatchRequest struct {
+	Selector *service.DocumentMetadataSelector `json:"selector"`
+	Updates  []service.DocumentMetadataUpdate  `json:"updates"`
+	Deletes  []service.DocumentMetadataDelete  `json:"deletes"`
+}
+
+func (h *DocumentHandler) MetadataBatchUpdate(c *gin.Context) {
+	h.handleBatchUpdateDocumentMetadatas(c)
+}
+
+func (h *DocumentHandler) UpdateDocumentMetadatas(c *gin.Context) {
+	h.handleBatchUpdateDocumentMetadatas(c)
+}
+
+func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		jsonError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
+	var req documentMetadataBatchRequest
+	if err := bindObjectJSON(c, &req); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	resp, code, err := h.documentService.BatchUpdateDocumentMetadatas(c.Request.Context(), user.ID, datasetID, req.Selector, req.Updates, req.Deletes)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"data":    resp,
+		"message": "success",
+	})
+}
+
+func (h *DocumentHandler) Ingest(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "No Authentication")
+		return
+	}
+
+	var req service.IngestDocumentRequest
+	if err := bindObjectJSON(c, &req); err != nil {
+		jsonError(c, common.CodeBadRequest, err.Error())
+		return
+	}
+
+	if code, err := h.documentService.Ingest(c.Request.Context(), userID, &req); err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"message": "success",
+		"data":    true,
+	})
+}
+
+type ListIngestionsRequest struct {
+	DatasetID *string `json:"dataset_id"`
+}
+
+func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var req ListIngestionsRequest
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"dataset_id": true}); err != nil {
+		jsonError(c, common.CodeBadRequest, err.Error())
+		return
+	}
+	tasks, err := h.documentService.ListIngestionTasks(c.Request.Context(), user.ID, req.DatasetID, 0, 0)
+	if errors.Is(err, service.ErrDatasetAccessDenied) {
+		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		return
+	}
+	if err != nil {
+		jsonError(c, common.CodeExceptionError, "Failed to list ingestion tasks.")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, tasks, "success")
 }

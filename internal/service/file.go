@@ -21,11 +21,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1098,6 +1103,15 @@ func (s *FileService) GetFileContents(ctx context.Context, actor string, files [
 		if !ok || id == "" {
 			return nil, nil, fmt.Errorf("invalid attachment ID")
 		}
+		if _, runtime := item["mime_type"]; runtime && item["created_by"] != nil && item["created_at"] != nil {
+			// An upload descriptor is not an ordinary file-tree ID. Restore it
+			// exclusively from the current actor's downloads namespace.
+			if item["created_by"] != actor || !runtimeUploadID.MatchString(id) {
+				return nil, nil, ErrAgentFileUnavailable
+			}
+			checked = append(checked, nil)
+			continue
+		}
 		f, err := s.GetFileContent(actor, id)
 		if err != nil {
 			return nil, nil, err
@@ -1111,7 +1125,31 @@ func (s *FileService) GetFileContents(ctx context.Context, actor string, files [
 	if !ok {
 		return nil, nil, fmt.Errorf("attachment storage unavailable")
 	}
-	for _, f := range checked {
+	for i, f := range checked {
+		if f == nil {
+			item := files[i]
+			descriptor, blob, err := readAgentUpload(ctx, actor, item["id"].(string), storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage()))
+			if err != nil {
+				return nil, nil, err
+			}
+			if descriptor.Name != item["name"] || descriptor.MIMEType != item["mime_type"] {
+				return nil, nil, ErrAgentFileUnavailable
+			}
+			if strings.HasPrefix(descriptor.MIMEType, "image/") {
+				if raw {
+					images = append(images, string(blob))
+				} else {
+					images = append(images, "data:"+descriptor.MIMEType+";base64,"+base64.StdEncoding.EncodeToString(blob))
+				}
+			} else {
+				content, err := parseAgentUploadContent(descriptor.Name, blob)
+				if err != nil {
+					return nil, nil, err
+				}
+				texts = append(texts, content)
+			}
+			continue
+		}
 		var address StorageAddress
 		if f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal {
 			address = StorageAddress{Bucket: f.ParentID, Name: *f.Location}
@@ -1233,4 +1271,284 @@ func parseAgentUploadContent(name string, data []byte) (string, error) {
 		return "", errors.New("agent attachment parser yielded no result")
 	}
 	return result.Text, nil
+}
+
+var (
+	assertURLSafe    = utility.AssertURLSafe
+	pinnedHTTPClient = utility.PinnedHTTPClient
+)
+
+// UploadInfos validates the whole batch before publishing its runtime descriptors.
+func (s *FileService) UploadInfos(ctx context.Context, userID string, files []*multipart.FileHeader) ([]AgentUploadDescriptor, error) {
+	if len(files) == 0 {
+		return nil, errors.New("No file selected!")
+	}
+	prepared := make([]preparedAgentUpload, 0, len(files))
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if file == nil || file.Size < 0 || file.Size > maxRemoteFileSize {
+			return nil, errors.New("Invalid upload size.")
+		}
+		src, err := file.Open()
+		if err != nil {
+			return nil, errors.New("Failed to open uploaded file.")
+		}
+		data, readErr := readUploadInfoData(src)
+		if err := errors.Join(readErr, src.Close()); err != nil || int64(len(data)) != file.Size {
+			return nil, errors.New("Failed to read uploaded file.")
+		}
+		name, media, data := normalizeUploadInfoContent(file.Filename, file.Header.Get("Content-Type"), data)
+		if err := s.checkUploadInfoHealth(userID, name); err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, preparedAgentUpload{content: data, descriptor: s.toUploadInfoResponse(userID, name, media, data)})
+	}
+	return s.storeUploadInfoBlob(ctx, userID, prepared)
+}
+
+func (s *FileService) toUploadInfoResponse(userID, name, media string, data []byte) AgentUploadDescriptor {
+	return AgentUploadDescriptor{Name: name, Size: int64(len(data)), MIMEType: media, Extension: strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), "."), CreatedBy: userID, CreatedAt: float64(time.Now().UnixMilli()) / 1000}
+}
+
+func (s *FileService) storeUploadInfoBlob(ctx context.Context, userID string, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
+	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
+	checker, ok := store.(agentUploadObjectChecker)
+	if !ok || store == nil {
+		return nil, errors.New("runtime upload storage is unavailable")
+	}
+	return storePreparedUploads(ctx, userID, store, checker, prepared)
+}
+
+func readUploadInfoData(r io.Reader) ([]byte, error) {
+	limited := &io.LimitedReader{R: r, N: maxRemoteFileSize + 1}
+	data, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxRemoteFileSize {
+		return nil, fmt.Errorf("file size exceeds %d bytes", maxRemoteFileSize)
+	}
+	return data, nil
+}
+
+const maxRemoteFileSize = 100 << 20
+
+func (s *FileService) UploadFromURL(ctx context.Context, userID, rawURL string) (*AgentUploadDescriptor, error) {
+	data, headers, finalURL, err := fetchRemoteFileSafely(ctx, rawURL, maxRemoteFileSize)
+	if err != nil {
+		return nil, err
+	}
+	media := headers.Get("Content-Type")
+	name := normalizeRemoteUploadFilename(finalURL, media, data)
+	name, media, data = normalizeUploadInfoContent(name, media, data)
+	if err := s.checkUploadInfoHealth(userID, name); err != nil {
+		return nil, err
+	}
+	result, err := s.storeUploadInfoBlob(ctx, userID, []preparedAgentUpload{{content: data, descriptor: s.toUploadInfoResponse(userID, name, media, data)}})
+	if err != nil {
+		return nil, err
+	}
+	return &result[0], nil
+}
+
+// fetchRemoteFileSafely downloads rawURL with SSRF protection, connect/overall
+// timeouts, and a hard size cap that rejects (rather than truncates) oversized
+// bodies.
+func fetchRemoteFileSafely(ctx context.Context, rawURL string, maxSize int64) ([]byte, http.Header, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	currentURL := rawURL
+	for redirects := 0; redirects < 10; redirects++ {
+		hostname, resolvedIP, err := assertURLSafe(ctx, currentURL)
+		if err != nil {
+			return nil, nil, "", errors.New("Invalid or unsafe URL.")
+		}
+		client := pinnedHTTPClient(hostname, resolvedIP, 10*time.Second)
+		defer client.CloseIdleConnections()
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, currentURL, nil)
+		if err != nil {
+			return nil, nil, "", errors.New("Invalid URL.")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, nil, "", errors.New("Failed to fetch URL.")
+		}
+
+		if resp.StatusCode == http.StatusMovedPermanently ||
+			resp.StatusCode == http.StatusFound ||
+			resp.StatusCode == http.StatusSeeOther ||
+			resp.StatusCode == http.StatusTemporaryRedirect ||
+			resp.StatusCode == http.StatusPermanentRedirect {
+			location := resp.Header.Get("Location")
+			resp.Body.Close()
+			if location == "" {
+				return nil, nil, "", fmt.Errorf("redirect response missing Location header")
+			}
+			baseURL, parseErr := url.Parse(currentURL)
+			if parseErr != nil {
+				return nil, nil, "", errors.New("Invalid URL.")
+			}
+			nextURL, resolveErr := baseURL.Parse(location)
+			if resolveErr != nil {
+				return nil, nil, "", errors.New("Invalid redirect URL.")
+			}
+			currentURL = nextURL.String()
+			continue
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return nil, nil, "", fmt.Errorf("remote URL returned HTTP %d", resp.StatusCode)
+		}
+
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, nil, "", fmt.Errorf("failed to read remote content: %w", readErr)
+		}
+		if int64(len(data)) > maxSize {
+			return nil, nil, "", fmt.Errorf("remote file exceeds the maximum allowed size of %d bytes", maxSize)
+		}
+		return data, resp.Header.Clone(), currentURL, nil
+	}
+	return nil, nil, "", fmt.Errorf("stopped after too many redirects")
+}
+
+func (s *FileService) checkUploadInfoHealth(userID, filename string) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(filename) == "" || len(filename) > agentUploadFilenameLimit || !utf8.ValidString(filename) {
+		return errors.New("Invalid upload filename or owner.")
+	}
+	if raw := os.Getenv("MAX_FILE_NUM_PER_USER"); raw != "" {
+		limit, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return errors.New("Invalid upload quota configuration.")
+		}
+		if limit > 0 {
+			count, err := s.GetDocCount(userID)
+			if err != nil {
+				return errors.New("Unable to check upload quota.")
+			}
+			if count >= limit {
+				return errors.New("Exceed the maximum file number of a free user!")
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeRemoteUploadFilename(rawURL, contentType string, data []byte) string {
+	parsed, err := url.Parse(rawURL)
+	filename := "download"
+	if err == nil {
+		filename = sanitizeFilename(filepath.Base(parsed.Path))
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	if ct == "application/pdf" || bytesLooksLikePDF(data) {
+		if !strings.HasSuffix(strings.ToLower(filename), ".pdf") {
+			filename += ".pdf"
+		}
+	}
+	return filename
+}
+
+func normalizeUploadInfoContent(filename, contentType string, data []byte) (string, string, []byte) {
+	lowerCT := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	if lowerCT == "" || lowerCT == "application/octet-stream" || strings.HasPrefix(lowerCT, "image/") {
+		lowerCT = strings.SplitN(http.DetectContentType(data), ";", 2)[0]
+	}
+
+	if lowerCT == "application/pdf" || bytesLooksLikePDF(data) {
+		if !strings.HasSuffix(strings.ToLower(filename), ".pdf") {
+			filename += ".pdf"
+		}
+		return filename, "application/pdf", data
+	}
+	if lowerCT == "text/html" || lowerCT == "application/xhtml+xml" || looksLikeHTML(data) {
+		data = htmlToReadableMarkdown(data)
+		lowerCT = "text/html"
+	}
+	return filename, lowerCT, data
+}
+
+func bytesLooksLikePDF(data []byte) bool {
+	return len(data) >= 4 && string(data[:4]) == "%PDF"
+}
+
+func looksLikeHTML(data []byte) bool {
+	snippet := strings.ToLower(string(data[:min(len(data), 512)]))
+	return strings.Contains(snippet, "<html") || strings.Contains(snippet, "<body") || strings.Contains(snippet, "<div")
+}
+
+var (
+	htmlScriptStyleRE = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	htmlTagRE         = regexp.MustCompile(`(?s)<[^>]+>`)
+	multiSpaceRE      = regexp.MustCompile(`[ \t]+`)
+	multiNewlineRE    = regexp.MustCompile(`\n{3,}`)
+)
+
+func htmlToReadableMarkdown(data []byte) []byte {
+	text := string(data)
+	text = htmlScriptStyleRE.ReplaceAllString(text, " ")
+	text = strings.ReplaceAll(text, "<br>", "\n")
+	text = strings.ReplaceAll(text, "<br/>", "\n")
+	text = strings.ReplaceAll(text, "<br />", "\n")
+	text = strings.ReplaceAll(text, "</p>", "\n\n")
+	text = strings.ReplaceAll(text, "</div>", "\n")
+	text = strings.ReplaceAll(text, "</li>", "\n")
+	text = htmlTagRE.ReplaceAllString(text, " ")
+	text = html.UnescapeString(text)
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = multiSpaceRE.ReplaceAllString(text, " ")
+	text = multiNewlineRE.ReplaceAllString(text, "\n\n")
+	text = strings.TrimSpace(text)
+	return []byte(text)
+}
+
+// reservedDeviceNames are Windows reserved filenames that must never be used.
+var reservedDeviceNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// sanitizeFilename produces a safe, filesystem-friendly filename from an
+// arbitrary URL path segment: it strips directory components, replaces unsafe /
+// control characters, rejects reserved names, bounds the length, and falls back
+// to "download".
+func sanitizeFilename(name string) string {
+	name = filepath.Base(name)
+	name = strings.TrimSpace(name)
+
+	name = strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', 0:
+			return '_'
+		}
+		if r < 0x20 { // control characters
+			return '_'
+		}
+		return r
+	}, name)
+
+	// Strip leading/trailing dots and spaces to avoid hidden or reserved forms.
+	name = strings.Trim(name, ". ")
+
+	if name == "" || name == "." || name == ".." {
+		return "download"
+	}
+	if stem := strings.SplitN(strings.ToUpper(name), ".", 2)[0]; reservedDeviceNames[stem] {
+		return "download"
+	}
+	if len(name) > 255 {
+		name = strings.ToValidUTF8(name[:255], "")
+	}
+	return name
 }

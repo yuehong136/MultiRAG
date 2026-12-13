@@ -1,8 +1,11 @@
 package handler
 
 import (
-	"multirag/internal/common"
+	"errors"
 	"strconv"
+
+	"multirag/internal/common"
+	"multirag/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -29,6 +32,10 @@ func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
 		return
 	}
 	result, code, err := h.documentService.ListDatasetDocuments(c.Request.Context(), c.Param("dataset_id"), user.ID, page, pageSize, c.Query("keywords"), emptyMetadata)
+	if errors.Is(err, service.ErrDatasetAccessDenied) {
+		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		return
+	}
 	if err != nil {
 		jsonError(c, code, err.Error())
 		return
