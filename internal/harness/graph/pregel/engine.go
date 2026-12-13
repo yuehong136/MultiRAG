@@ -35,6 +35,7 @@ import (
 //	    WithRecursionLimit(50),
 //	)
 type Engine struct {
+	callbacks           *CallbackManager
 	graph               *graph.StateGraph
 	checkpointer        graph.Checkpointer
 	interrupts          map[string]bool
@@ -49,6 +50,7 @@ type Engine struct {
 	versionsSeen        map[string]map[string]int
 	cache               Cache
 	backgroundExec      *BackgroundExecutor
+	dagChoices          map[string]map[string]bool
 	deferredCheckpoints []deferredCheckpoint // for DurabilityExit mode
 }
 
@@ -201,6 +203,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 	// by concurrent callers with a shared immutable graph and checkpointer.
 	run := *e
 	e = &run
+	e.dagChoices = make(map[string]map[string]bool)
 	go func() {
 		defer close(errCh)
 
@@ -355,6 +358,11 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				return
 			}
 			lastState = e.mergeStates(lastState, state)
+			if e.callbacks != nil {
+				id, _ := cpConfig[constants.ConfigKeyCheckpointID].(string)
+				e.callbacks.CheckpointLoad(ctx, threadID, id, step)
+				e.callbacks.Resume(ctx, threadID)
+			}
 		}
 
 		// Initialize new checkpoint if none exists
@@ -483,18 +491,37 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					interruptNames[i] = task.Name
 				}
 				streamManager.EmitInterrupt(step, interruptNames)
+				if e.callbacks != nil {
+					e.callbacks.Interrupt(ctx, interruptNames, step)
+				}
 
 				errCh <- &errors.GraphInterrupt{}
 				return
 			}
 
 			// Execute tasks using async pipeline
+			if e.callbacks != nil {
+				e.callbacks.StepStart(ctx, step, len(tasks))
+			}
 			for _, task := range tasks {
 				task.subState = subStates[task.Name]
+				if e.callbacks != nil {
+					e.callbacks.NodeStart(ctx, task.Name, step)
+				}
 				streamManager.EmitTaskStart(step, task.Name, task.ID)
 			}
 			subStates = nil
 			results, err := e.executeTasksAsync(pipelineCtx, tasks, channelRegistry, asyncPipeline, streamManager, step)
+			if e.callbacks != nil {
+				stepErr := err
+				for _, result := range results {
+					e.callbacks.NodeEnd(ctx, result.Name, step, result.Output, result.Err)
+					if stepErr == nil {
+						stepErr = result.Err
+					}
+				}
+				e.callbacks.StepEnd(ctx, step, stepErr)
+			}
 			if err != nil {
 				errCh <- fmt.Errorf("failed to execute tasks: %w", err)
 				return
@@ -554,6 +581,9 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					return
 				}
 				streamManager.EmitInterrupt(step, interruptTaskNames)
+				if e.callbacks != nil {
+					e.callbacks.Interrupt(ctx, interruptTaskNames, step)
+				}
 				errCh <- interrupted
 				return
 			}
@@ -564,6 +594,9 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					return
 				}
 				streamManager.EmitInterrupt(step, []string{lastCompletedNode})
+				if e.callbacks != nil {
+					e.callbacks.Interrupt(ctx, []string{lastCompletedNode}, step)
+				}
 				errCh <- &errors.GraphInterrupt{}
 				return
 			}
@@ -663,7 +696,7 @@ func (e *Engine) prepareNextTasksWithMode(
 	// AllPredecessor (DAG) mode: scan all uncompleted nodes and check if
 	// ALL of their incoming-edge source nodes have completed.
 	if e.graph.NodeTriggerMode == types.NodeTriggerAllPredecessor {
-		return e.prepareNextTasksDAG(completedTasks, currentState, forExecution)
+		return e.prepareNextTasksDAG(ctx, completedTasks, currentState, forExecution)
 	}
 
 	// If this is the first step
@@ -738,6 +771,7 @@ func (e *Engine) prepareNextTasksWithMode(
 // It scans all nodes and schedules those whose incoming-edge sources
 // have all completed. This is O(n) per call but correct for fan-in patterns.
 func (e *Engine) prepareNextTasksDAG(
+	ctx context.Context,
 	completedTasks map[string]bool,
 	currentState any,
 	forExecution bool,
@@ -747,6 +781,53 @@ func (e *Engine) prepareNextTasksDAG(
 
 	// Build reverse adjacency: for each node, which nodes have edges TO it.
 	incomingEdges := e.buildIncomingEdges()
+	// Keep all possible predecessors until a branch is decided. Afterwards,
+	// a join waits only for paths still reachable from the entry point.
+	var reachable map[string]bool
+	if conditional := e.graph.GetConditionalEdges(); len(conditional) != 0 {
+		outgoing := make(map[string][]string)
+		for _, edge := range e.graph.GetEdges() {
+			outgoing[edge.From] = append(outgoing[edge.From], edge.To)
+		}
+		for _, edge := range conditional {
+			delete(outgoing, edge.From)
+		}
+		for _, edge := range conditional {
+			if !completedTasks[edge.From] {
+				for _, target := range edge.Mapping {
+					outgoing[edge.From] = append(outgoing[edge.From], target)
+				}
+				continue
+			}
+			choices, ok := e.dagChoices[edge.From]
+			if !ok {
+				var err error
+				choices, err = e.getNextNodes(ctx, edge.From, currentState)
+				if err != nil {
+					return nil, nil, err
+				}
+				if forExecution {
+					e.dagChoices[edge.From] = choices
+				}
+			}
+			outgoing[edge.From] = slices.Collect(maps.Keys(choices))
+		}
+		reachable = map[string]bool{}
+		incomingEdges = map[string][]string{}
+		queue := []string{constants.Start, e.getEntryPoint()}
+		for len(queue) > 0 {
+			from := queue[0]
+			queue = queue[1:]
+			if reachable[from] {
+				continue
+			}
+			reachable[from] = true
+			for _, to := range outgoing[from] {
+				incomingEdges[to] = append(incomingEdges[to], from)
+				queue = append(queue, to)
+			}
+		}
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(e.graph.GetNodes())) {
 		node := e.getNode(name)
@@ -754,7 +835,7 @@ func (e *Engine) prepareNextTasksDAG(
 		if n == nil {
 			continue
 		}
-		if completedTasks[node.Name] {
+		if completedTasks[node.Name] || (reachable != nil && !reachable[node.Name]) {
 			continue
 		}
 
@@ -1625,11 +1706,15 @@ func (e *Engine) saveCheckpoint(ctx context.Context, threadID, checkpointID stri
 	if e.checkpointer == nil {
 		return nil
 	}
-	return e.checkpointer.Put(ctx, map[string]any{
+	err := e.checkpointer.Put(ctx, map[string]any{
 		constants.ConfigKeyThreadID:     threadID,
 		constants.ConfigKeyCheckpointID: checkpointID,
 		"step":                          step,
 	}, checkpoint)
+	if err == nil && e.callbacks != nil {
+		e.callbacks.CheckpointSave(ctx, threadID, checkpointID, step)
+	}
+	return err
 }
 
 // deferCheckpoint defers a checkpoint save for DurabilityExit mode.

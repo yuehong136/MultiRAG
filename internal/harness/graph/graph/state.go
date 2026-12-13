@@ -98,6 +98,11 @@ func processField(field reflect.StructField) (*fieldInfo, error) {
 	var reducer types.ReducerFunc
 	if info.Annotation != nil && info.Annotation.Reducer != nil {
 		reducer = info.Annotation.Reducer
+		// The default slice channel already appends. Wrapping it again
+		// nests the input slice and appends the existing state twice.
+		if field.Type.Kind() == reflect.Slice && info.Annotation.Metadata["reducer"] == "append" {
+			reducer = nil
+		}
 	}
 
 	// Create appropriate channel with reducer
@@ -137,6 +142,7 @@ func parseAnnotation(tag string) (*Annotation, error) {
 				return nil, fmt.Errorf("unknown reducer: %s", value)
 			}
 			annotation.Reducer = reducer
+			annotation.Metadata["reducer"] = value
 		default:
 			annotation.Metadata[key] = value
 		}

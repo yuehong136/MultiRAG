@@ -300,3 +300,39 @@ func TestScratchpad_LastAccess(t *testing.T) {
 		t.Error("LastAccess should be updated")
 	}
 }
+
+func TestScratchpadNodeIsolationSnapshotAndExpiry(t *testing.T) {
+	p := NewPregelScratchpad()
+	node := p.NodeContext("left")
+	node.Set("private", 1)
+	if _, ok := p.NodeContext("right").Get("private"); ok {
+		t.Fatal("node-local value leaked")
+	}
+	shared := map[string]any{"items": []any{"original"}}
+	p.Set("shared", shared)
+	p.SetStep(4)
+	p.IncrementCallCounter()
+	snap := p.Snapshot()
+	if len(snap.Data) != 1 {
+		t.Fatal("node context in snapshot")
+	}
+	shared["items"].([]any)[0] = "changed"
+	p.Restore(snap)
+	snap.Data["shared"].(map[string]any)["items"].([]any)[0] = "changed"
+	data, _ := p.Get("shared")
+	if data.(map[string]any)["items"].([]any)[0] != "original" || p.Step() != 4 || p.CallCounter() != 1 || node != p.NodeContext("left") {
+		t.Fatal("invalid restore")
+	}
+	other := NewPregelScratchpad()
+	other.IncrementCallCounter()
+	other.NodeContext("left").Set("private", 2)
+	p.MergeFrom(other)
+	if val, _ := p.NodeContext("left").Get("private"); val != 1 || p.CallCounter() != 2 {
+		t.Fatal("invalid parallel merge")
+	}
+	p.SetTimeout(time.Nanosecond)
+	time.Sleep(time.Millisecond)
+	if !p.IsExpired() || !p.ClearExpired() || p.Has("shared") || p.ClearExpired() {
+		t.Fatal("expiry must clear once")
+	}
+}
