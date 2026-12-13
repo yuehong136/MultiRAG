@@ -594,10 +594,10 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 	})
 
 	t.Run("dataset-documents", func(t *testing.T) {
-		if out := runCLI("LIST DOCUMENTS FROM 'a410-shared';", true); !strings.Contains(out, "approved") || !strings.Contains(out, `"total": 2`) {
+		if out := runCLI("LIST DATASET 'a410-shared' DOCUMENTS;", true); !strings.Contains(out, "approved") || !strings.Contains(out, `"total": 2`) {
 			t.Fatal(out)
 		}
-		runCLI("LIST DOCUMENTS FROM '"+datasetIDs["shared"]+"';", true)
+		runCLI("LIST DATASET '"+datasetIDs["shared"]+"' DOCUMENTS;", true)
 		for _, identity := range []string{"owner", "member"} {
 			out := request(identity, "GET", "/datasets/"+datasetIDs["shared"]+"/documents?page=2&page_size=1", nil)
 			if out["code"] != float64(0) {
@@ -795,7 +795,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		defer configuredAPI.Close()
 		t.Log("owned-configured-api-listener", configuredAPI.URL)
 		path := "/datasets/" + configuredDataset + "/documents"
-		out := runCLIAt(configuredAPI.URL, "LIST DOCUMENTS FROM '"+configuredDataset+"';", true)
+		out := runCLIAt(configuredAPI.URL, "LIST DATASET '"+configuredDataset+"' DOCUMENTS;", true)
 		if !strings.Contains(out, "real-Infinity") || strings.Contains(out, "SQL-fallback") || strings.Contains(out, "private-foreign") {
 			t.Fatal("configured metadata source leaked or missing", out)
 		}
@@ -840,7 +840,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if outMap["code"] == float64(0) || outMap["data"] != nil || strings.Contains(fmt.Sprint(outMap), "private-invalid") || strings.Contains(fmt.Sprint(outMap), "SQL-fallback") {
 			t.Fatal("malformed metadata success/leak", outMap)
 		}
-		runCLIAt(configuredAPI.URL, "LIST DOCUMENTS FROM '"+configuredDataset+"';", false)
+		runCLIAt(configuredAPI.URL, "LIST DATASET '"+configuredDataset+"' DOCUMENTS;", false)
 		if after := indexSnapshot(); !bytes.Equal(badBefore, after) {
 			t.Fatal("malformed metadata request changed Infinity")
 		}

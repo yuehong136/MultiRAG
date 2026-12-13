@@ -500,7 +500,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	if err := reader.QueryRow("SELECT beta FROM t_ai_api_tokens WHERE tenant_id='foreign' AND token='missing'").Scan(&other); err != nil || other != nil {
 		t.Fatal("foreign beta changed")
 	}
-	token, err := service.NewSystemService().CreateAPIToken("owner", &service.CreateAPITokenRequest{})
+	token, err := service.NewSystemService().CreateAPIKey("owner", &service.CreateAPIKeyRequest{})
 	if err != nil || token.Beta == nil || *token.Beta == utility.GenerateBetaAPIToken(token.Token) {
 		t.Fatal("beta is not independent")
 	}
