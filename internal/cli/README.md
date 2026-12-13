@@ -105,6 +105,9 @@ command, `-k FILE` or `--key FILE` overrides the initial server's key. Invalid
 files fail the password operation. After `skills`, `--key` is an idempotency
 key. After `search`, `-k` sets the result count.
 
+A host or port override does not forward saved credentials to a different endpoint.
+Switch profiles to change an authenticated connection in the REPL.
+
 For bearer authentication use `-t` or `api_key`. In the user REPL,
 `SET KEY 'value';` validates the credential against the current server before
 changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can

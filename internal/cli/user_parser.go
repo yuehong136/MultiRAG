@@ -136,18 +136,13 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 	case TokenModels:
 		return p.parseAPIListAllModels()
 	case TokenProvider:
-		return p.parseProviderList("api_")
+		return p.parseAPIListProviderCommands()
 	case TokenProviders:
-		return p.parseListProviders()
+		return p.parseAPIListProviders()
 	case TokenDefault:
-		return p.parseListDefaultModels()
+		return p.parseAPIListDefaultModels()
 	case TokenAvailable:
-		p.nextToken()
-		if p.curToken.Type != TokenProviders {
-			return nil, fmt.Errorf("expected PROVIDERS")
-		}
-		p.nextToken()
-		return p.finishProviderCommand(NewCommand("api_list_available_providers"))
+		return p.parseAPIListAvailableProviders()
 	case TokenChats:
 		return p.parseAPIListChats()
 	case TokenSearches:
@@ -163,7 +158,19 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseListDefaultModels() (*Command, error) {
+func (p *Parser) parseAPIListAvailableProviders() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenProviders {
+		return nil, fmt.Errorf("expected PROVIDERS")
+	}
+	p.nextToken()
+	return p.finishProviderCommand(NewCommand("api_list_available_providers"))
+}
+func (p *Parser) parseAPIListProviderCommands() (*Command, error) {
+	return p.parseProviderList("api_")
+}
+
+func (p *Parser) parseAPIListDefaultModels() (*Command, error) {
 	p.nextToken() // consume DEFAULT
 	if p.curToken.Type != TokenModels {
 		return nil, fmt.Errorf("expected MODELS")
@@ -534,8 +541,8 @@ func (p *Parser) parseDropChat() (*Command, error) {
 
 // ==================== User PROVIDER ====================
 
-// parseListProviders parses: LIST PROVIDERS;
-func (p *Parser) parseListProviders() (*Command, error) {
+// parseAPIListProviders parses: LIST PROVIDERS;
+func (p *Parser) parseAPIListProviders() (*Command, error) {
 	p.nextToken()
 	return p.finishProviderCommand(NewCommand("api_list_providers"))
 }
@@ -624,7 +631,7 @@ func (p *Parser) parseUserAlterCommand() (*Command, error) {
 
 // ==================== User SET / RESET (default models) ====================
 
-func (p *Parser) parseSetCommand() (*Command, error) {
+func (p *Parser) parseAPISetCommands() (*Command, error) {
 	p.nextToken() // consume SET
 	if p.curToken.Type == TokenKey {
 		return p.parseAPISetAPIKey()

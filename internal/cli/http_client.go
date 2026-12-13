@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -86,7 +87,7 @@ func (c *HTTPClient) Headers(authKind string, extra map[string]string) map[strin
 		} else if c.LoginToken != "" {
 			// Fallback to login token for API requests (user mode).
 			// The Go server's ExtractAccessToken strips the "Bearer " prefix.
-			headers["Authorization"] = fmt.Sprintf("Bearer %s", c.LoginToken)
+			headers["Authorization"] = "Bearer " + strings.TrimPrefix(c.LoginToken, "Bearer ")
 		}
 	case "web":
 		if c.LoginToken != "" {

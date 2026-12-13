@@ -201,7 +201,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenAlter:
 		return p.parseUserAlterCommand()
 	case TokenSet:
-		return p.parseSetCommand()
+		return p.parseAPISetCommands()
 	case TokenUnset:
 		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
@@ -411,10 +411,6 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 		return p.parseDropCommand()
 	case TokenAlter:
 		return p.parseUserAlterCommand()
-	case TokenSet:
-		return p.parseSetCommand()
-	case TokenUnset:
-		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
 		return p.parseResetCommand()
 	case TokenList:
