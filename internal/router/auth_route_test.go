@@ -81,6 +81,15 @@ func TestProtectedResourceDispatch(t *testing.T) {
 		"GET /system/keys":                        "ListAPIKeys",
 		"POST /system/keys":                       "CreateKey",
 		"DELETE /system/keys/id":                  "DeleteKey",
+		"GET /datasets/tags/aggregation":          "AggregateTags",
+		"GET /datasets/kb/tags":                   "ListTags",
+		"PUT /datasets/kb/tags":                   "RenameTag",
+		"DELETE /datasets/kb/tags":                "RemoveTags",
+		"DELETE /datasets/kb/index":               "DeleteIndex",
+		"DELETE /datasets/kb/graph":               "DeleteIndex",
+		"DELETE /datasets/kb/raptor":              "DeleteIndex",
+		"DELETE /datasets/kb/mindmap":             "DeleteIndex",
+		"POST /datasets/kb/embedding/check":       "CheckEmbedding",
 		"GET /datasets/ingestion/tasks":           "ListIngestionTasks",
 		"POST /documents/upload":                  "UploadInfo",
 		"POST /documents/ingest":                  "Ingest",
@@ -98,5 +107,11 @@ func TestProtectedResourceDispatch(t *testing.T) {
 		if w.Code != http.StatusUnauthorized || !strings.HasSuffix(matched, "."+method+"-fm") {
 			t.Errorf("%s matched %q (HTTP %d), want %s with authentication", route, matched, w.Code, method)
 		}
+	}
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb/embedding", nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("retired dataset embedding endpoint returned HTTP %d", w.Code)
 	}
 }
