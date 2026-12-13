@@ -164,6 +164,8 @@ class UpdateMetadataConfigRequest(BaseModel):
 
 
 class MetadataBatchUpdateRequest(BaseModel):
+    # A misspelled selector must never become an unrestricted update.
+    model_config = ConfigDict(extra="forbid")
     selector: Any = Field(default_factory=dict)
     updates: Any = Field(default_factory=list)
     deletes: Any = Field(default_factory=list)
