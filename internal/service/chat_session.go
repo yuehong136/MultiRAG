@@ -17,14 +17,21 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"multirag/internal/common"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -74,33 +81,26 @@ func (s *ChatSessionService) SetChatSession(userID string, req *SetChatSessionRe
 		name = "New chat session"
 	}
 	// Limit name length to 255 characters
-	if len(name) > 255 {
-		name = name[:255]
-	}
+	name = truncateSessionName(name)
 
 	if !req.IsNew {
-		// Update existing chat session
-		updates := map[string]interface{}{
-			"name":    name,
-			"user_id": userID,
-		}
-
-		if err := s.chatSessionDAO.UpdateByID(req.SessionID, updates); err != nil {
+		// The legacy caller may omit dialog_id. Resolve it server-side but
+		// never let a rename transfer the session to the requesting user.
+		session, err := s.chatSessionDAO.GetByID(req.SessionID)
+		if err != nil || req.DialogID != "" && req.DialogID != session.DialogID {
 			return nil, errors.New("Chat session not found")
 		}
-
-		// Get updated chat session
-		session, err := s.chatSessionDAO.GetByID(req.SessionID)
+		payload, _, err := s.UpdateSession(context.Background(), userID, session.DialogID, session.ID, map[string]any{"name": name})
 		if err != nil {
-			return nil, errors.New("Fail to update a chat session")
+			return nil, err
 		}
-
+		session.Name, session.UpdateTime, session.UpdateDate = payload.Name, payload.UpdateTime, payload.UpdateDate
 		return &SetChatSessionResponse{ChatSession: session}, nil
 	}
 
 	// Create new chat session
 	// Check if dialog exists
-	dialog, err := s.chatSessionDAO.GetDialogByID(req.DialogID)
+	dialog, err := s.ensureOwnedChat(dao.DB, userID, req.DialogID)
 	if err != nil {
 		return nil, errors.New("Dialog not found")
 	}
@@ -120,17 +120,10 @@ func (s *ChatSessionService) SetChatSession(userID string, req *SetChatSessionRe
 		}
 	}
 
-	// Create initial message - store as JSON object with messages array
-	messagesObj := map[string]interface{}{
-		"messages": []map[string]interface{}{
-			{
-				"role":    "assistant",
-				"content": prologue,
-			},
-		},
+	messagesJSON, err := json.Marshal([]map[string]any{{"role": "assistant", "content": prologue}})
+	if err != nil {
+		return nil, err
 	}
-	messagesJSON, _ := json.Marshal(messagesObj)
-
 	// Create reference - store as JSON array
 	referenceJSON, _ := json.Marshal([]interface{}{})
 
@@ -367,9 +360,12 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stored := s.buildSessionMessages(session, messages)
-	stored = append(stored, map[string]interface{}{"role": "assistant", "content": answer, "id": messageID})
-	raw, err := json.Marshal(map[string]interface{}{"messages": stored})
+	stored, err := s.buildSessionMessages(session, messages)
+	if err != nil {
+		return err
+	}
+	stored = append(stored, map[string]interface{}{"role": "assistant", "content": answer, "id": messageID, "created_at": time.Now().Unix()})
+	raw, err := json.Marshal(stored)
 	if err != nil {
 		return err
 	}
@@ -397,22 +393,24 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 
 // Helper methods
 
-func (s *ChatSessionService) buildSessionMessages(session *entity.ChatSession, messages []map[string]interface{}) []map[string]interface{} {
-	// Deep copy messages to session
-	sessionMessages := make([]map[string]interface{}, len(messages))
-	for i, msg := range messages {
-		sessionMessages[i] = make(map[string]interface{})
-		for k, v := range msg {
-			sessionMessages[i][k] = v
-		}
+func (s *ChatSessionService) buildSessionMessages(session *entity.ChatSession, messages []map[string]any) ([]map[string]any, error) {
+	existing, err := parseMessages(session.Message)
+	if err != nil {
+		return nil, err
 	}
-	return sessionMessages
+	stored := make([]map[string]any, 0, len(messages)+2)
+	if len(existing) > 0 && existing[0]["role"] == "assistant" && (len(messages) == 0 || messages[0]["role"] != "assistant") {
+		stored = append(stored, existing[0])
+	}
+	return append(stored, messages...), nil
 }
 
 func (s *ChatSessionService) initializeReference(session *entity.ChatSession) ([]interface{}, error) {
 	var reference []interface{}
 	if len(session.Reference) > 0 {
-		if err := json.Unmarshal(session.Reference, &reference); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(session.Reference))
+		dec.UseNumber()
+		if err := dec.Decode(&reference); err != nil {
 			return nil, errors.New("invalid stored references")
 		}
 	}
@@ -430,4 +428,251 @@ func (s *ChatSessionService) initializeReference(session *entity.ChatSession) ([
 	return filtered, nil
 }
 
-// buildSystemPrompt builds the system prompt from dialog configuration
+type ChatSessionPayload struct {
+	ID         string                   `json:"id"`
+	ChatID     string                   `json:"chat_id"`
+	Name       *string                  `json:"name,omitempty"`
+	Messages   []map[string]interface{} `json:"messages"`
+	Reference  []interface{}            `json:"reference"`
+	UserID     *string                  `json:"user_id,omitempty"`
+	Avatar     *string                  `json:"avatar,omitempty"`
+	CreateDate *time.Time               `json:"create_date,omitempty"`
+	UpdateDate *time.Time               `json:"update_date,omitempty"`
+	CreateTime *int64                   `json:"create_time,omitempty"`
+	UpdateTime *int64                   `json:"update_time,omitempty"`
+}
+
+func truncateSessionName(name string) string {
+	chars := []rune(name)
+	if len(chars) > 255 {
+		return string(chars[:255])
+	}
+	return name
+}
+
+// Like the production chat API, session management is limited to the owner
+// of an active chat. Joining a tenant does not grant its private history.
+func (s *ChatSessionService) ensureOwnedChat(tx *gorm.DB, userID, chatID string) (*entity.Chat, error) {
+	if userID == "" || chatID == "" {
+		return nil, ErrChatSessionAccessDenied
+	}
+	var chat entity.Chat
+	err := tx.Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, "1").Take(&chat).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrChatSessionAccessDenied
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &chat, nil
+}
+
+func (s *ChatSessionService) GetSession(ctx context.Context, userID, chatID, sessionID string) (*ChatSessionPayload, common.ErrorCode, error) {
+	return s.sessionPayload(ctx, userID, chatID, sessionID, nil, false)
+}
+
+func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, sessionID string, req map[string]any) (*ChatSessionPayload, common.ErrorCode, error) {
+	return s.sessionPayload(ctx, userID, chatID, sessionID, req, true)
+}
+
+func sessionUpdateFields(req map[string]any) (map[string]any, common.ErrorCode, error) {
+	if len(req) == 0 {
+		return nil, common.CodeArgumentError, errors.New("Request body cannot be empty")
+	}
+	for _, field := range []string{"message", "messages", "reference"} {
+		if _, ok := req[field]; ok {
+			if field == "reference" {
+				return nil, common.CodeDataError, errors.New("`reference` cannot be changed.")
+			}
+			return nil, common.CodeDataError, errors.New("`messages` cannot be changed.")
+		}
+	}
+	var unknown []string
+	for field := range req {
+		switch field {
+		case "id", "dialog_id", "chat_id", "user_id", "name":
+		default:
+			unknown = append(unknown, field)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, common.CodeExceptionError, fmt.Errorf("Unrecognized field name: %q", unknown[0])
+	}
+	updates := map[string]any{}
+	if value, present := req["name"]; present {
+		if value == nil {
+			updates["name"] = nil
+		} else {
+			name, ok := value.(string)
+			if !ok || strings.TrimSpace(name) == "" {
+				return nil, common.CodeDataError, errors.New("`name` can not be empty.")
+			}
+			updates["name"] = truncateSessionName(strings.TrimSpace(name))
+		}
+	}
+	return updates, common.CodeSuccess, nil
+}
+
+func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID, sessionID string, req map[string]any, update bool) (*ChatSessionPayload, common.ErrorCode, error) {
+	var payload *ChatSessionPayload
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Keep the chat's active owner stable until the payload is read back.
+		chat, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		if errors.Is(err, ErrChatSessionAccessDenied) {
+			code = common.CodeAuthenticationError
+			return errors.New("No authorization.")
+		}
+		if err != nil {
+			return err
+		}
+		query := tx
+		if update {
+			query = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(query, sessionID, chatID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if !update {
+				// Differentiate a wrong owned chat from an absent session without
+				// exposing whether another principal's session exists.
+				var count int64
+				if e := tx.Model(&entity.ChatSession{}).Where("id=? AND dialog_id IN (?)", sessionID, tx.Model(&entity.Chat{}).Select("id").Where("tenant_id=? AND status=?", userID, "1")).Count(&count).Error; e != nil {
+					return e
+				}
+				if count > 0 {
+					code = common.CodeDataError
+					return errors.New("Session does not belong to this chat!")
+				}
+			}
+			code = common.CodeDataError
+			return errors.New("Session not found!")
+		}
+		if err != nil {
+			return err
+		}
+		if update {
+			fields, invalid, err := sessionUpdateFields(req)
+			if err != nil {
+				code = invalid
+				return err
+			}
+			if len(fields) > 0 {
+				result := tx.Model(&entity.ChatSession{}).Where("id=? AND dialog_id=?", sessionID, chatID).Updates(fields)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					code = common.CodeDataError
+					return errors.New("Session not found!")
+				}
+				row, err = s.chatSessionDAO.GetBySessionIDAndChatID(tx, sessionID, chatID)
+				if err != nil {
+					return err
+				}
+			}
+			chat = nil
+		}
+		payload, err = buildSessionPayload(row, chat)
+		return err
+	})
+	if err != nil {
+		if code == common.CodeServerError {
+			err = errors.New("Unable to read or update chat session.")
+		}
+		return nil, code, err
+	}
+	return payload, common.CodeSuccess, nil
+}
+
+func (result *ListChatSessionsResponse) Payloads() ([]*ChatSessionPayload, error) {
+	rows := make([]*ChatSessionPayload, 0, len(result.Sessions))
+	for _, session := range result.Sessions {
+		row, err := buildSessionPayload(session, nil)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func parseMessages(raw json.RawMessage) ([]map[string]any, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return []map[string]any{}, nil
+	}
+	if raw[0] == '{' {
+		var wrapped struct {
+			Messages json.RawMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &wrapped); err != nil || len(wrapped.Messages) == 0 {
+			return nil, errors.New("invalid stored conversation messages")
+		}
+		raw = wrapped.Messages
+	}
+	var messages []map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&messages); err != nil || messages == nil {
+		return nil, errors.New("invalid stored conversation messages")
+	}
+	return messages, nil
+}
+
+func buildSessionPayload(session *entity.ChatSession, chat *entity.Chat) (*ChatSessionPayload, error) {
+	messages, err := parseMessages(session.Message)
+	if err != nil {
+		return nil, err
+	}
+	refs := []any{}
+	if len(session.Reference) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(session.Reference))
+		dec.UseNumber()
+		if err := dec.Decode(&refs); err != nil {
+			return nil, errors.New("invalid stored references")
+		}
+		if refs == nil {
+			refs = []any{}
+		}
+	}
+	for _, item := range refs {
+		if ref, ok := item.(map[string]any); ok {
+			ref["chunks"] = formatReferenceChunks(ref)
+		}
+	}
+	payload := &ChatSessionPayload{ID: session.ID, ChatID: session.DialogID, Name: session.Name, Messages: messages, Reference: refs, UserID: session.UserID, CreateDate: session.CreateDate, UpdateDate: session.UpdateDate, CreateTime: session.CreateTime, UpdateTime: session.UpdateTime}
+	if chat != nil {
+		avatar := ""
+		if chat.Icon != nil {
+			avatar = *chat.Icon
+		}
+		payload.Avatar = &avatar
+	}
+	return payload, nil
+}
+
+// Historical rows may contain raw retriever names or the public response
+// spelling. Expose only the public citation fields and never stored vectors.
+func formatReferenceChunks(ref map[string]any) []map[string]any {
+	rows, _ := ref["chunks"].([]any)
+	chunks := make([]SourcedChunk, 0, len(rows))
+	for _, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		chunk := SourcedChunk{ID: answerString(row, "chunk_id", "id"), Content: answerString(row, "content", "text", "content_with_weight"), DocID: answerString(row, "doc_id", "document_id"), DocName: answerString(row, "docnm_kwd", "document_name"), DatasetID: referenceKBID(row["kb_id"]), ImageID: answerString(row, "image_id", "img_id"), Positions: row["positions"], URL: answerString(row, "url"), Similarity: row["similarity"], VectorSimilarity: row["vector_similarity"], TermSimilarity: row["term_similarity"], RowID: row["row_id"], DocType: row["doc_type_kwd"], DocumentMetadata: row["document_metadata"]}
+		if chunk.DatasetID == "" {
+			chunk.DatasetID = answerString(row, "dataset_id")
+		}
+		if chunk.DocType == nil {
+			chunk.DocType = row["doc_type"]
+		}
+		if chunk.Positions == nil {
+			chunk.Positions = row["position_int"]
+		}
+		chunks = append(chunks, chunk)
+	}
+	return ChunksFormat(chunks)
+}

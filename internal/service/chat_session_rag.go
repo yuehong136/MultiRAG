@@ -69,23 +69,19 @@ func completionMessages(session *entity.ChatSession, incoming []map[string]inter
 	if len(incoming) != 1 || len(session.Message) == 0 {
 		return incoming, nil
 	}
-	var stored struct {
-		Messages []map[string]interface{} `json:"messages"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(session.Message))
-	decoder.UseNumber()
-	if err := decoder.Decode(&stored); err != nil {
-		return nil, errors.New("invalid stored conversation messages")
+	stored, err := parseMessages(session.Message)
+	if err != nil {
+		return nil, err
 	}
 	if id, ok := incoming[0]["id"].(string); ok && id != "" {
-		for i, message := range stored.Messages {
+		for i, message := range stored {
 			if message["role"] == "user" && message["id"] == id {
-				stored.Messages = stored.Messages[:i]
+				stored = stored[:i]
 				break
 			}
 		}
 	}
-	return append(stored.Messages, incoming...), nil
+	return append(stored, incoming...), nil
 }
 
 func completionQuestion(content any) string {

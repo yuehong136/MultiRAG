@@ -193,6 +193,15 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 		return
 	}
 
+	if c.Param("chat_id") != "" {
+		payloads, err := result.Payloads()
+		if err != nil {
+			jsonError(c, common.CodeServerError, "Invalid session history")
+			return
+		}
+		jsonResponse(c, common.CodeSuccess, payloads, "success")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    0,
 		"data":    result.Sessions,
@@ -340,4 +349,54 @@ func (h *ChatSessionHandler) Completion(c *gin.Context) {
 			"message": "",
 		})
 	}
+}
+
+func (h *ChatSessionHandler) GetSession(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := user.ID
+	chatID, sessionID := c.Param("chat_id"), c.Param("session_id")
+
+	result, code, err := h.chatSessionService.GetSession(c.Request.Context(), userID, chatID, sessionID)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := user.ID
+	chatID, sessionID := c.Param("chat_id"), c.Param("session_id")
+
+	req := map[string]any{}
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"name": true, "message": true, "messages": true, "reference": true, "id": true, "dialog_id": true, "chat_id": true, "user_id": true}); err != nil {
+		if c.Request.ContentLength == 0 {
+			jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+			return
+		}
+		jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		return
+	}
+	if len(req) == 0 {
+		jsonError(c, common.CodeArgumentError, "Request body cannot be empty")
+		return
+	}
+
+	result, code, err := h.chatSessionService.UpdateSession(c.Request.Context(), userID, chatID, sessionID, req)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, result, "success")
 }

@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"multirag/internal/entity"
+
+	"gorm.io/gorm"
 )
 
 // ChatSessionDAO chat session data access object
@@ -51,7 +53,14 @@ func (dao *ChatSessionDAO) Create(conv *entity.ChatSession) error {
 
 // UpdateByID updates a chat session by ID
 func (dao *ChatSessionDAO) UpdateByID(id string, updates map[string]interface{}) error {
-	return DB.Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates).Error
+	result := DB.Model(&entity.ChatSession{}).Where("id=?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // DeleteByID deletes a chat session by ID (hard delete)
@@ -188,4 +197,14 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, params ListAgent
 	rows := []*AgentSession{}
 	err := query.Find(&rows).Error
 	return total, rows, err
+}
+
+// GetBySessionIDAndChatID uses the caller's transaction so that ownership,
+// scoped lookup and a possible rename are performed under the same locks.
+func (d *ChatSessionDAO) GetBySessionIDAndChatID(tx *gorm.DB, sessionID, chatID string) (*entity.ChatSession, error) {
+	var row entity.ChatSession
+	if err := tx.Where("id=? AND dialog_id=?", sessionID, chatID).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
