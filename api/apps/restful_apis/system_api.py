@@ -220,8 +220,9 @@ async def healthz(response: Response, db: AsyncSession = Depends(get_async_db)) 
     return {key: value for key, value in result.items() if not key.startswith("_")}
 
 
+@router.get("/system/keys", summary="获取API访问令牌列表", response_description="成功获取并返回令牌列表")
 @router.get("/system/tokens", summary="获取API访问令牌列表", response_description="成功获取并返回令牌列表")
-async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)):
+async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> Response:
     try:
 
         def _list_tokens(s: Session) -> list[dict] | None:
@@ -248,13 +249,14 @@ async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal =
         return server_error_response(e)
 
 
+@router.post("/system/keys", summary="创建新访问令牌", response_description="成功创建并返回新令牌")
 @router.post("/system/tokens", summary="创建新访问令牌", response_description="成功创建并返回新令牌")
 async def new_token(
     request: Annotated[TokenCreateRequest | None, Body()] = None,
     name: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
-):
+) -> Response:
     try:
 
         def _create_token(s: Session) -> tuple[dict | None, str]:
@@ -288,8 +290,9 @@ async def new_token(
         return server_error_response(e)
 
 
+@router.delete("/system/keys/{token}", summary="删除API访问令牌", response_description="成功删除指定的令牌")
 @router.delete("/system/tokens/{token}", summary="删除API访问令牌", response_description="成功删除指定的令牌")
-async def rm(token: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)):
+async def rm(token: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> Response:
     try:
 
         def _delete_token(s: Session) -> bool:
