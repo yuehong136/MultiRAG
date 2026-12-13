@@ -220,3 +220,36 @@ def test_parse_partial_failure_returns_error_code_and_completed_count(client, mo
     monkeypatch.setattr(document_api_service, "parse_dataset_documents", partial)
     body = client.post("/api/v1/datasets/kb1/documents/parse", json={"document_ids": ["d1", "missing"]}).json()
     assert body["code"] != 0 and body["data"]["success_count"] == 1 and "missing" in body["message"]
+
+
+@pytest.mark.parametrize(("method", "run"), [("POST", "1"), ("DELETE", "2")])
+@pytest.mark.parametrize("single", [True, False])
+def test_private_status_mutations_use_scoped_ingestion(client: Any, monkeypatch: pytest.MonkeyPatch, method: str, run: str, single: bool) -> None:
+    from api.apps import dataset
+    from api.db.services.document_ingest_service import IngestError
+    from common.constants import RetCode
+
+    seen = []
+
+    def ingest(db: Session, ids: list[str], actor: str, status: str, *, clear: bool, dataset_id: str) -> bool:
+        seen.append((ids, actor, status, clear, dataset_id))
+        if dataset_id == "foreign":
+            raise IngestError("Document unavailable", RetCode.AUTHENTICATION_ERROR)
+        return True
+
+    monkeypatch.setattr(dataset, "ingest_documents_sync", ingest)
+    for kb, expected in [("kb1", RetCode.SUCCESS), ("foreign", RetCode.AUTHENTICATION_ERROR)]:
+        suffix = "d1/status" if single else "status"
+        response = client.request(method, f"/v1/dataset/{kb}/documents/{suffix}", json=None if single else ["d1"])
+        assert response.json()["code"] == expected
+        assert seen[-1] == (["d1"], "user-unit", run, True, kb)
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_private_status_rejects_unauthorized_all_before_listing(client: Any, monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    from api.apps import dataset
+    from common.constants import RetCode
+
+    monkeypatch.setattr(dataset, "writable_kb", lambda *_: None)
+    response = client.request(method, "/v1/dataset/kb1/documents/status", json=[])
+    assert response.json()["code"] == RetCode.AUTHENTICATION_ERROR

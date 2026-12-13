@@ -1,9 +1,7 @@
-import base64
 import os
 import pathlib
 import re
 import warnings
-from functools import partial
 from io import BytesIO
 from typing import Any
 from urllib.parse import quote
@@ -11,15 +9,16 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from fastapi import File as Fe
 from fastapi.responses import Response, StreamingResponse
-from PIL import Image
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.apps import manager
 from api.constants import NAME_LENGTH_LIMIT
 from api.db import FileType
-from api.db.db_models import User, db_connection, get_db
+from api.db.db_models import Document, User, get_db
 from api.db.services import duplicate_name
+from api.db.services.document_ingest_service import IngestError, ingest_documents_sync, writable_kb
 from api.db.services.document_service import DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.file_service import FileService
@@ -31,7 +30,6 @@ from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import ParserType, RetCode, StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
-from core.app import book, laws, manual, naive, one, paper, picture, presentation, qa, resume, table
 
 MAXIMUM_OF_UPLOADING_FILES = 256
 
@@ -388,7 +386,51 @@ async def upload_documents(
     return construct_json_result(data=uploaded_docs_json, code=RetCode.SUCCESS)
 
 
-# ----------------------------delete a file-----------------------------------------------------
+# Register the literal DELETE documents/status before DELETE documents/{document_id}.
+
+
+def _change_parsing_status(db: Session, dataset_id: str, doc_ids: list[str], user: User, run: TaskStatus) -> Response:
+    # The private batch API uses [] for all documents. Resolve that selection
+    # only after authorization. Ingestion revalidates each binding under lock.
+    if not doc_ids:
+        if writable_kb(db, dataset_id, user.id) is None:
+            return construct_json_result(code=RetCode.AUTHENTICATION_ERROR, message="Document selection unavailable or not writable.")
+        doc_ids = list(db.scalars(select(Document.id).where(Document.kb_id == dataset_id).order_by(Document.id)))
+    try:
+        result = ingest_documents_sync(db, doc_ids, user.id, run.value, clear=True, dataset_id=dataset_id)
+    except IngestError as exc:
+        return construct_json_result(code=exc.code, message=str(exc), data=exc.result)
+    return construct_json_result(data=result)
+
+
+@router.post("/{dataset_id}/documents/{document_id}/status", summary="开始解析文件", response_description="成功开始解析文件")
+def parse_document(dataset_id: str, document_id: str, db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
+    return _change_parsing_status(db, dataset_id, [document_id], user, TaskStatus.RUNNING)
+
+
+@router.post("/{dataset_id}/documents/status", summary="开始解析多个文件", response_description="成功开始解析多个文件")
+def parse_documents(dataset_id: str, doc_ids: list[str], db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
+    return _change_parsing_status(db, dataset_id, doc_ids, user, TaskStatus.RUNNING)
+
+
+@router.delete("/{dataset_id}/documents/{document_id}/status", summary="停止解析文件", response_description="成功停止解析文件")
+def stop_parsing_document(dataset_id: str, document_id: str, db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
+    return _change_parsing_status(db, dataset_id, [document_id], user, TaskStatus.CANCEL)
+
+
+@router.delete("/{dataset_id}/documents/status", summary="停止解析多个文件", response_description="成功停止解析多个文件")
+def stop_parsing_documents(dataset_id: str, doc_ids: list[str], db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
+    return _change_parsing_status(db, dataset_id, doc_ids, user, TaskStatus.CANCEL)
+
+
+@router.get("/{dataset_id}/documents/{document_id}/status", summary="显示文件解析状态", response_description="成功显示文件解析状态")
+def show_parsing_status(dataset_id: str, document_id: str, db: Session = Depends(get_db), user: User = Depends(manager)) -> Response:
+    if not KnowledgebaseService.accessible(db, kb_id=dataset_id, user_id=user.id):
+        return construct_json_result(code=RetCode.AUTHENTICATION_ERROR, message="Document unavailable.")
+    document = db.scalar(select(Document).where(Document.id == document_id, Document.kb_id == dataset_id))
+    if document is None:
+        return construct_json_result(code=RetCode.DATA_ERROR, message="Document unavailable.")
+    return construct_json_result(data={"progress": document.progress, "status": TaskStatus(document.run or TaskStatus.UNSTART).name})
 
 
 @router.delete("/{dataset_id}/documents/{document_id}", summary="删除文件", response_description="成功删除文件")
@@ -518,237 +560,6 @@ def download_document(dataset_id: str, document_id: str, db: Session = Depends(g
         encoded_filename = quote(document.name)
         return StreamingResponse(file, media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"})
 
-    except Exception as e:
-        return construct_error_response(e)
-
-
-# ----------------------------start parsing a document-----------------------------------------------------
-
-
-def doc_parse_callback(doc_id, prog=None, msg="", db: Session | None = None):
-    with db_connection() as db:
-        cancel = DocumentService.do_cancel(db, doc_id)
-        if cancel:
-            raise Exception("The parsing process has been cancelled!")
-
-
-def doc_parse(binary, doc_name, parser_name, tenant_id, doc_id):
-    match parser_name:
-        case "book":
-            book.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "laws":
-            laws.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "manual":
-            manual.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "naive":
-            return naive.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "one":
-            one.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "paper":
-            paper.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "picture":
-            picture.chunk(doc_name, binary=binary, tenant_id=tenant_id, lang="Chinese", callback=partial(doc_parse_callback, doc_id))
-        case "presentation":
-            presentation.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "qa":
-            return qa.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "resume":
-            resume.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case "table":
-            table.chunk(doc_name, binary=binary, callback=partial(doc_parse_callback, doc_id))
-        case _:
-            return False
-
-    return True
-
-
-@router.post("/{dataset_id}/documents/{document_id}/status", summary="开始解析文件", response_description="成功开始解析文件")
-async def parse_document(dataset_id: str, document_id: str, db: Session = Depends(get_db), user=Depends(manager)):
-    """
-    开始解析指定数据集中的文件。
-
-    参数:
-    - dataset_id (str): 数据集ID。
-    - document_id (str): 文件ID。
-
-    返回:
-    - JSON: 解析操作的结果。
-    """
-    try:
-        dataset = KnowledgebaseService.get_by_id(db, dataset_id)
-        if not dataset:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This dataset '{dataset_id}' cannot be found!")
-
-        return await parsing_document_internal(db, document_id)
-    except Exception as e:
-        return construct_error_response(e)
-
-
-@router.post("/{dataset_id}/documents/status", summary="开始解析多个文件", response_description="成功开始解析多个文件")
-async def parse_documents(dataset_id: str, doc_ids: list[str], db: Session = Depends(get_db), user=Depends(manager)):
-    try:
-        dataset = KnowledgebaseService.get_by_id(db, dataset_id)
-        if not dataset:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This dataset '{dataset_id}' cannot be found!")
-
-        if not doc_ids:
-            docs, total = DocumentService.list_documents_in_dataset(db, dataset_id, 0, -1, "create_time", True, "")
-            doc_ids = [doc["id"] for doc in docs]
-
-        message = ""
-        for id in doc_ids:
-            res = await parsing_document_internal(db, id)
-            res_body = res.json()
-            if res_body["code"] == RetCode.SUCCESS:
-                message += res_body["message"]
-            else:
-                return res
-        return construct_json_result(data=True, code=RetCode.SUCCESS, message=message)
-    except Exception as e:
-        return construct_error_response(e)
-
-
-def image_to_base64(image):
-    buffered = BytesIO()
-    image.save(buffered, format="PNG")
-    img_str = base64.b64encode(buffered.getvalue()).decode("utf-8")
-    return img_str
-
-
-def parsing_document_internal(db: Session, id: str):
-    message = ""
-    try:
-        document = DocumentService.get_by_id(db, id)
-        if not document:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This document '{id}' cannot be found!")
-
-        d = DocumentService.get_by_doc_id(db, id)
-        kb_id = d["kb_id"]
-        kb = KnowledgebaseService.get_by_id(db, kb_id)
-        tenant_id = kb.tenant_id
-
-        if not tenant_id:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found!")
-
-        info = {"run": "1", "progress": 0, "progress_msg": "", "chunk_num": 0, "token_num": 0}
-        DocumentService.update_by_id(db, id, info)
-        doc_attributes = DocumentService.get_by_id(db, id).to_dict()
-        doc_id = doc_attributes["id"]
-        bucket, doc_name = File2DocumentService.get_storage_address(db, doc_id=doc_id)
-        binary = settings.STORAGE_IMPL.get(bucket, doc_name)
-        parser_name = doc_attributes["parser_id"]
-        if binary:
-            res = doc_parse(binary, doc_name, parser_name, tenant_id, doc_id)
-            if not res:
-                message += f"The parser id: {parser_name} of the document {doc_id} is not supported; "
-        else:
-            message += f"Empty data in the document: {doc_name}; "
-
-        if doc_attributes["status"] == TaskStatus.FAIL.value:
-            message += f"Failed in parsing the document: {doc_id}; "
-        if res:
-            for item in res:
-                if "image" in item and isinstance(item["image"], Image.Image):
-                    item["image"] = image_to_base64(item["image"])
-        return construct_json_result(code=RetCode.SUCCESS, message=message, data=res)
-    except Exception as e:
-        return construct_error_response(e)
-
-
-# ----------------------------stop parsing a doc-----------------------------------------------------
-
-
-@router.delete("/{dataset_id}/documents/{document_id}/status", summary="停止解析文件", response_description="成功停止解析文件")
-async def stop_parsing_document(dataset_id: str, document_id: str, db: Session = Depends(get_db), user=Depends(manager)):
-    try:
-        dataset = KnowledgebaseService.get_by_id(db, dataset_id)
-        if not dataset:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This dataset '{dataset_id}' cannot be found!")
-
-        return await stop_parsing_document_internal(document_id, db)
-    except Exception as e:
-        return construct_error_response(e)
-
-
-@router.delete("/{dataset_id}/documents/status", summary="停止解析多个文件", response_description="成功停止解析多个文件")
-async def stop_parsing_documents(dataset_id: str, doc_ids: list[str], db: Session = Depends(get_db), user=Depends(manager)):
-    """
-    停止解析指定数据集中的多个文件。
-
-    参数:
-    - dataset_id (str): 数据集ID。
-    - doc_ids (List[str]): 文件ID列表。
-    - db (Session): 数据库会话。
-    - user: 当前用户信息。
-
-    返回:
-    - JSON: 停止解析操作的结果。
-    """
-    try:
-        dataset = KnowledgebaseService.get_by_id(db, dataset_id)
-        if not dataset:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This dataset '{dataset_id}' cannot be found!")
-
-        if not doc_ids:
-            docs, total = DocumentService.list_documents_in_dataset(db, dataset_id, 0, -1, "create_time", True, "")
-            doc_ids = [doc["id"] for doc in docs]
-
-        message = ""
-        for id in doc_ids:
-            res = await stop_parsing_document_internal(id, db)
-            res_body = res.json()
-            if res_body["code"] == RetCode.SUCCESS:
-                message += res_body["message"]
-            else:
-                return res
-        return construct_json_result(data=True, code=RetCode.SUCCESS, message=message)
-    except Exception as e:
-        return construct_error_response(e)
-
-
-def stop_parsing_document_internal(document_id: str, db: Session):
-    try:
-        document = DocumentService.get_by_id(db, document_id)
-        if not document:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This document '{document_id}' cannot be found!")
-
-        doc_attributes = document.to_dict()
-        if doc_attributes["status"] == TaskStatus.RUNNING.value:
-            tenant_id = DocumentService.get_tenant_id(db, document_id)
-            if not tenant_id:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found!")
-
-            if not DocumentService.update_by_id(db, document_id, {"status": "2"}):
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="There was an error during the stopping parsing the document process. Please check the status of the RAGFlow server and try the update again.",
-                )
-
-            doc_attributes = DocumentService.get_by_id(db, document_id).to_dict()
-            if doc_attributes["status"] == TaskStatus.RUNNING.value:
-                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed in parsing the document: {document_id}; ")
-
-        return construct_json_result(code=RetCode.SUCCESS, message="")
-    except Exception as e:
-        return construct_error_response(e)
-
-
-# ----------------------------show the status of the file-----------------------------------------------------
-
-
-@router.get("/{dataset_id}/documents/{document_id}/status", summary="显示文件解析状态", response_description="成功显示文件解析状态")
-def show_parsing_status(dataset_id: str, document_id: str, db: Session = Depends(get_db), user=Depends(manager)):
-    try:
-        dataset = KnowledgebaseService.get_by_id(db, dataset_id)
-        if not dataset:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This dataset: '{dataset_id}' cannot be found!")
-
-        document = DocumentService.get_by_id(db, document_id)
-        if not document:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"This document: '{document_id}' is not a valid document.")
-
-        doc_attributes = document.to_dict()
-        return construct_json_result(data={"progress": doc_attributes["progress"], "status": TaskStatus(doc_attributes["status"]).name}, code=RetCode.SUCCESS)
     except Exception as e:
         return construct_error_response(e)
 
