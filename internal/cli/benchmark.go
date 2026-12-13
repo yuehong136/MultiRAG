@@ -50,6 +50,9 @@ func (c *CLI) RunBenchmark(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("benchmark command not found")
 	}
 
+	if iterations < 1 {
+		return nil, fmt.Errorf("iterations must be greater than 0")
+	}
 	if concurrency < 1 {
 		return nil, fmt.Errorf("concurrency must be greater than 0")
 	}
@@ -71,6 +74,10 @@ func (c *CLI) runBenchmarkSingle(concurrency, iterations int, nestedCmd *Command
 	responseList := make([]*Response, 0, iterations)
 
 	supportsNative := false
+	if commandType == "api_list_datasets" {
+		responseList = c.client.executeBenchmarkSilent(nestedCmd, iterations)
+		supportsNative = true
+	}
 
 	// Search benchmarks always retain the real response, including one iteration.
 	if commandType == "search_on_datasets" {
@@ -231,10 +238,10 @@ func (c *MultiRAGClient) executeBenchmarkSilent(cmd *Command, iterations int) []
 		var err error
 
 		switch cmd.Type {
-		case "ping_server":
+		case "api_ping_server", "admin_ping_server":
 			resp, err = c.HTTPClient.Request("GET", c.pingPath(), "web", nil, nil)
-		case "list_user_datasets":
-			resp, err = c.HTTPClient.Request("GET", "/datasets", "web", nil, nil)
+		case "api_list_datasets":
+			resp, err = c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
 		case "search_on_datasets":
 			payload, ok := cmd.Params["search_payload"].(map[string]interface{})
 			if !ok {
@@ -265,19 +272,10 @@ func isSuccess(resp *Response, commandType string) bool {
 	}
 
 	switch commandType {
-	case "ping_server":
+	case "api_ping_server", "admin_ping_server":
 		return pingResponseOK(resp)
-	case "list_user_datasets", "search_on_datasets":
-		// Check status code and JSON response code for dataset commands
-		if resp.StatusCode != 200 {
-			return false
-		}
-		resJSON, err := resp.JSON()
-		if err != nil {
-			return false
-		}
-		code, ok := resJSON["code"].(float64)
-		return ok && code == 0
+	case "api_list_datasets", "search_on_datasets":
+		return checkAuthResponse("benchmark", resp) == nil
 	default:
 		// For other commands, check status code and response code
 		if resp.StatusCode != 200 {

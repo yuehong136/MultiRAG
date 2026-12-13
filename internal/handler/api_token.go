@@ -26,16 +26,8 @@ import (
 	"multirag/internal/service"
 )
 
-// ListTokens list all API tokens for the current user's tenant
-// @Summary List API Tokens
-// @Description List all API tokens for the current user's tenant
-// @Tags system
-// @Accept json
-// @Produce json
-// @Security ApiKeyAuth
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/system/tokens [get]
-func (h *SystemHandler) ListTokens(c *gin.Context) {
+// ListAPIKeys list all API keys for the current user's tenant
+func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, message)
@@ -51,30 +43,21 @@ func (h *SystemHandler) ListTokens(c *gin.Context) {
 	}
 	tenantID := tenants[0].TenantID
 
-	tokens, err := h.systemService.ListAPITokens(tenantID)
+	keys, err := h.systemService.ListAPIKeys(tenantID)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to list tokens")
+		jsonError(c, common.CodeServerError, "Failed to list keys")
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    common.CodeSuccess,
 		"message": "success",
-		"data":    tokens,
+		"data":    keys,
 	})
 }
 
-// CreateToken creates a new API token for the current user's tenant
-// @Summary Create API Token
-// @Description Generate a new API token for the current user's tenant
-// @Tags system
-// @Accept json
-// @Produce json
-// @Security ApiKeyAuth
-// @Param name query string false "Name of the token"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/system/tokens [post]
-func (h *SystemHandler) CreateToken(c *gin.Context) {
+// CreateKey creates a new API key for the current user's tenant
+func (h *SystemHandler) CreateKey(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, message)
@@ -91,33 +74,29 @@ func (h *SystemHandler) CreateToken(c *gin.Context) {
 	tenantID := tenants[0].TenantID
 
 	// Parse request (name is optional, kept for API compatibility)
-	var req service.CreateAPITokenRequest
-	_ = c.ShouldBind(&req)
+	var req service.CreateAPIKeyRequest
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBind(&req); err != nil {
+			jsonError(c, common.CodeArgumentError, "Invalid key request")
+			return
+		}
+	}
 
-	token, err := h.systemService.CreateAPIToken(tenantID, &req)
+	key, err := h.systemService.CreateAPIKey(tenantID, &req)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to create token")
+		jsonError(c, common.CodeServerError, "Failed to create key")
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    common.CodeSuccess,
 		"message": "success",
-		"data":    token,
+		"data":    key,
 	})
 }
 
-// DeleteToken deletes an API token
-// @Summary Delete API Token
-// @Description Remove an API token for the current user's tenant
-// @Tags system
-// @Accept json
-// @Produce json
-// @Security ApiKeyAuth
-// @Param token path string true "The API token to remove"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/system/tokens/{token} [delete]
-func (h *SystemHandler) DeleteToken(c *gin.Context) {
+// DeleteKey deletes an API key
+func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		jsonError(c, code, message)
@@ -133,15 +112,15 @@ func (h *SystemHandler) DeleteToken(c *gin.Context) {
 	}
 	tenantID := tenants[0].TenantID
 
-	// Get token from path parameter
-	token := c.Param("token")
-	if token == "" {
-		jsonError(c, common.CodeArgumentError, "Token is required")
+	// Get key from path parameter
+	key := c.Param("key")
+	if key == "" {
+		jsonError(c, common.CodeArgumentError, "Key is required")
 		return
 	}
 
-	if err := h.systemService.DeleteAPIToken(tenantID, token); err != nil {
-		jsonError(c, common.CodeServerError, "Failed to delete token")
+	if err := h.systemService.DeleteAPIKey(tenantID, key); err != nil {
+		jsonError(c, common.CodeServerError, "Failed to delete key")
 		return
 	}
 

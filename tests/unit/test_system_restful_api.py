@@ -1,6 +1,6 @@
 """system / config RESTful API 契约测试。
 
-system 的 version/token 四条与 config 的两条 authenticated 路由已切纯异步轨
+system 的 version/token/key 七条与 config 的两条 authenticated 路由已切纯异步轨
 （AsyncSession + async_current_user）：走真实 ``api.apps.app`` 的 HTTP 契约式测试。
 service 桩保留真实类型契约——记录并断言同步 service 收到的是 run_sync 的同步
 facade（``sqlalchemy.orm.Session``），"AsyncSession 直递同步 service" 的变异必红
@@ -162,18 +162,19 @@ def test_system_restful_oceanbase_status_and_config(client, monkeypatch):
     assert config.json()["data"] == {"registerEnabled": 0, "disablePasswordLogin": True}
 
 
-def test_system_restful_token_list_backfills_missing_beta(client, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["tokens", "keys"])
+def test_system_restful_token_list_backfills_missing_beta(client: TestClient, monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
     sessions: list[object] = []
     _stub_owner(monkeypatch, sessions)
 
-    def _query_tokens(cls, s, **kwargs):
+    def _query_tokens(cls: type[APITokenService], s: Session, **kwargs: Any) -> list[Obj]:
         sessions.append(s)
         assert kwargs == {"tenant_id": "tenant-1"}
         return [Obj(token="tok-1", beta="", name="old", description=None)]
 
     updates: list[dict] = []
 
-    def _filter_update(cls, s, filters, payload):
+    def _filter_update(cls: type[APITokenService], s: Session, filters: list[Any], payload: dict[str, Any]) -> int:
         sessions.append(s)
         updates.append(dict(payload))
         return 1
@@ -181,7 +182,7 @@ def test_system_restful_token_list_backfills_missing_beta(client, monkeypatch):
     monkeypatch.setattr(APITokenService, "query", classmethod(_query_tokens))
     monkeypatch.setattr(APITokenService, "filter_update", classmethod(_filter_update))
 
-    resp = client.get("/api/v1/system/tokens")
+    resp = client.get(f"/api/v1/system/{endpoint}")
 
     assert resp.status_code == 200
     body = resp.json()
@@ -193,19 +194,20 @@ def test_system_restful_token_list_backfills_missing_beta(client, monkeypatch):
     _assert_sync_facade(sessions)
 
 
-def test_system_restful_token_create_allows_empty_body_default_name(client, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["tokens", "keys"])
+def test_system_restful_token_create_allows_empty_body_default_name(client: TestClient, monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
     sessions: list[object] = []
     _stub_owner(monkeypatch, sessions)
     saved: list[dict] = []
 
-    def _save(cls, s, **kwargs):
+    def _save(cls: type[APITokenService], s: Session, **kwargs: Any) -> Obj:
         sessions.append(s)
         saved.append(kwargs)
         return Obj(**kwargs)
 
     monkeypatch.setattr(APITokenService, "save", classmethod(_save))
 
-    resp = client.post("/api/v1/system/tokens")
+    resp = client.post(f"/api/v1/system/{endpoint}")
 
     assert resp.status_code == 200
     body = resp.json()
@@ -243,19 +245,20 @@ def test_system_restful_token_create_body_contract(client, monkeypatch):
     _assert_sync_facade(sessions)
 
 
-def test_system_restful_token_delete_uses_path_token(client, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["tokens", "keys"])
+def test_system_restful_token_delete_uses_path_token(client: TestClient, monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
     sessions: list[object] = []
     _stub_owner(monkeypatch, sessions)
     deleted: list[list] = []
 
-    def _filter_delete(cls, s, filters):
+    def _filter_delete(cls: type[APITokenService], s: Session, filters: list[Any]) -> int:
         sessions.append(s)
         deleted.append(filters)
         return 1
 
     monkeypatch.setattr(APITokenService, "filter_delete", classmethod(_filter_delete))
 
-    resp = client.delete("/api/v1/system/tokens/tok-9")
+    resp = client.delete(f"/api/v1/system/{endpoint}/tok-9")
 
     assert resp.status_code == 200
     body = resp.json()
@@ -267,14 +270,15 @@ def test_system_restful_token_delete_uses_path_token(client, monkeypatch):
     _assert_sync_facade(sessions)
 
 
-def test_system_restful_token_routes_report_missing_owner_tenant(client, monkeypatch):
+@pytest.mark.parametrize("endpoint", ["tokens", "keys"])
+def test_system_restful_token_routes_report_missing_owner_tenant(client: TestClient, monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
     sessions: list[object] = []
     _stub_owner(monkeypatch, sessions, rows=[SimpleNamespace(role="normal", tenant_id="tenant-1")])
 
     responses = [
-        client.get("/api/v1/system/tokens"),
-        client.post("/api/v1/system/tokens"),
-        client.delete("/api/v1/system/tokens/tok-1"),
+        client.get(f"/api/v1/system/{endpoint}"),
+        client.post(f"/api/v1/system/{endpoint}"),
+        client.delete(f"/api/v1/system/{endpoint}/tok-1"),
     ]
 
     for resp in responses:
@@ -313,6 +317,9 @@ def test_system_authenticated_routes_have_pure_async_dependency_tree(client):
         ("GET", "/api/v1/system/tokens"),
         ("POST", "/api/v1/system/tokens"),
         ("DELETE", "/api/v1/system/tokens/{token}"),
+        ("GET", "/api/v1/system/keys"),
+        ("POST", "/api/v1/system/keys"),
+        ("DELETE", "/api/v1/system/keys/{token}"),
     ):
         calls = _dependency_calls(client.app, method, path)
         assert get_db not in calls, f"{method} {path} 依赖树含同步 get_db"

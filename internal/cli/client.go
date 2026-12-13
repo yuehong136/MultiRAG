@@ -100,25 +100,31 @@ func NewMultiRAGClient(serverType string) *MultiRAGClient {
 // ExecuteUserCommand executes a command in user mode.
 func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
-	case "register_user":
+	case "api_register_user":
 		return c.RegisterUser(cmd)
-	case "login_user":
-		return nil, c.LoginUser(cmd)
-	case "logout":
+	case "api_login_user":
+		return c.LoginUserByCommand(cmd)
+	case "api_logout":
 		return c.Logout()
-	case "ping_server":
+	case "api_ping_server":
 		return c.PingServer(cmd)
 	case "show_version":
 		return c.ShowServerVersion(cmd)
 	// Configuration commands
-	case "list_configs":
+	case "api_list_configs":
 		return c.ListConfigs(cmd)
 	case "set_log_level":
 		return c.SetLogLevel(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
-	case "list_user_datasets":
-		return c.ListUserDatasets(cmd)
+	case "api_list_datasets":
+		return c.APIListDatasetsCommand(cmd)
+	case "api_list_agents":
+		return c.APIListAgentsCommand(cmd)
+	case "api_list_chats":
+		return c.APIListChatsCommand(cmd)
+	case "api_list_searches":
+		return c.APIListSearchesCommand(cmd)
 	case "search_on_datasets":
 		return c.SearchOnDatasets(cmd)
 	case "search_help":
@@ -141,14 +147,14 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_list_provider_models":
 		return c.CommonListModelsCommand(cmd)
 	case "api_list_provider_instance_models_sync":
-		return c.ListSupportedModels(cmd)
+		return c.CommonListInstanceModelsSyncCommand(cmd)
 	case "api_list_provider_instance_models":
-		return c.CommonListInstanceModels(cmd)
+		return c.CommonListInstanceModelsCommand(cmd)
 	// Provider commands
 	case "api_add_provider":
 		return c.APIAddProviderCommand(cmd)
 	case "api_list_providers":
-		return c.ListProviders(cmd)
+		return c.APIListProviders(cmd)
 	case "api_delete_provider":
 		return c.APIDeleteProvider(cmd)
 	// Provider instance commands
@@ -186,8 +192,12 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.MediaCommand(cmd, "tts")
 	case "ocr_user_command":
 		return c.MediaCommand(cmd, "ocr")
-	case "list_dataset_documents":
-		return c.ListDatasetDocuments(cmd)
+	case "api_list_dataset_files":
+		return c.APIListDatasetFilesCommand(cmd)
+	case "api_list_ingestion_tasks":
+		return c.ListUserIngestionTasks(cmd)
+	case "api_list_dataset_documents":
+		return c.APIListDatasetDocumentsCommand(cmd)
 	case "user_chunk_command", "user_explain_chunk_command":
 		return c.LocalChunkCommand(cmd)
 	case "user_parse_local_file_command":

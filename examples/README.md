@@ -24,6 +24,14 @@ uses `/chat/completions` with `messages`, `chat_id` and `session_id`; the final
 successful SSE frame contains `data: true`. The examples validate HTTP status and
 business `code` (successful mutations may omit `data`), including streamed errors and missing stream terminators.
 
+List datasets with the same environment. The script prints the returned data array
+and exits with an error on HTTP, JSON or business failures. Filters are optional.
+Use `--id` to select a known dataset by ID.
+
+```bash
+bash examples/http/list_datasets.sh --page 1 --page-size 20 --orderby create_time --desc false --name 'Research & Notes'
+```
+
 For chunks, point at a disposable document in a dataset owned by that tenant:
 
 ```bash

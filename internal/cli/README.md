@@ -44,13 +44,13 @@ The active API connection starts as `default`. Named API profiles and the
 independent admin connection can be inspected and edited in either mode:
 
 ```sql
-ADD API SERVER 'staging' HOST '127.0.0.1:9480' TOKEN 'example-token';
+ADD API 'staging' HOST '127.0.0.1:9480';
 LIST API SERVER;
 SHOW API SERVER 'staging';
 USE API 'staging';
 USE API 'default';
-DELETE API SERVER 'staging';
-ADD ADMIN SERVER HOST '127.0.0.1:9481';
+DELETE API 'staging';
+ADD ADMIN HOST '127.0.0.1:9481';
 USE ADMIN;
 SHOW ADMIN SERVER;
 SHOW CURRENT;
@@ -64,8 +64,8 @@ The active API profile cannot be deleted. Existing `\admin` / `\user` commands
 select the configured admin or most recently selected API profile. Selection
 preserves each connection's login token and model, closes the previous client's
 idle connections and rebinds HTTP, Context Engine and inference requests.
-`LOGIN ADMIN 'email' WITH PASSWORD 'password';` is available in
-admin mode; the existing `LOGIN USER` form remains usable. Admin logout uses POST.
+`LOGIN ADMIN 'email' PASSWORD 'password';` is available in
+admin mode. Use `LOGIN USER` on API connections. Admin logout uses POST.
 A failed logout retains the session.
 
 The YAML file keeps the default API connection in the existing top-level `host`,
@@ -105,9 +105,12 @@ command, `-k FILE` or `--key FILE` overrides the initial server's key. Invalid
 files fail the password operation. After `skills`, `--key` is an idempotency
 key. After `search`, `-k` sets the result count.
 
+A host or port override does not forward saved credentials to a different endpoint.
+Switch profiles to change an authenticated connection in the REPL.
+
 For bearer authentication use `-t` or `api_key`. In the user REPL,
 `SET KEY 'value';` validates the credential against the current server before
-changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DELETE KEY 'value';` clears the selection if it was deleted. Saved configuration can
+changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
 contain credentials and should be kept private.
 
 ### Provider instances and defaults
@@ -123,6 +126,12 @@ ALTER PROVIDER 'vllm' INSTANCE 'primary' NAME 'backup';
 CHECK INSTANCE 'backup' FROM 'vllm';
 LIST PROVIDER 'vllm' INSTANCE 'backup' MODELS SYNC;
 ```
+
+Use `LIST PROVIDER 'OpenAI' INSTANCE 'team-east' MODELS;` to read the configured
+instance. Python returns installed models. The Go service also merges catalog
+entries with the instance's stored status and custom models. Adding `SYNC` in
+user mode sends a GET with `supported=true` to read supported models without
+installing them or changing defaults.
 
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
@@ -559,10 +568,16 @@ The [variable types and examples](../../admin/client/README.md#系统变量admin
 apply to both CLI implementations.
 
 
-`LIST DOCUMENTS FROM '<dataset-id-or-name>';` returns the authorized document page
+`LIST DATASET '<dataset-id-or-name>' DOCUMENTS;` returns the authorized document page
 with token/chunk counts, parser configuration, pipeline/author names and timestamps.
 Run states use `UNSTART`, `RUNNING`, `CANCEL`, `DONE`, and `FAIL`. Documents without
 file links remain visible, and multiple file links do not duplicate a document.
+
+`LIST DATASET 'name' FILES;` resolves an exact dataset name and reads the
+default document page. Ambiguous names require an ID.
+`LIST DATASET 'name' INGESTION TASKS;` and `LIST INGESTION TASKS FROM 'dataset-id';`
+scope your ingestion tasks to one dataset. Omit `FROM` to see all your tasks.
+The tasks endpoint takes a JSON GET body containing `dataset_id` or null.
 
 ## Bedrock and FuturMix
 

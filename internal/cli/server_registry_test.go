@@ -56,7 +56,7 @@ func registryConfigPath(t *testing.T) string {
 }
 
 func TestServerRegistryGrammar(t *testing.T) {
-	valid := []string{`ADD API SERVER 'b' HOST '127.0.0.1:9000' TOKEN 'private';`, `ADD ADMIN SERVER HOST '127.0.0.1:9001';`, `DELETE API SERVER 'b';`, `DELETE ADMIN SERVER;`, `SHOW API SERVER 'b';`, `SHOW ADMIN SERVER;`, `LIST API SERVER;`, `SHOW CURRENT;`, `SAVE CONFIG AS 'private.yml';`, `LOGIN ADMIN 'a' WITH PASSWORD 'private';`, `RETRIEVE 'q' ON DATASETS 'a';`}
+	valid := []string{`ADD API 'b' HOST '127.0.0.1:9000';`, `ADD ADMIN HOST '127.0.0.1:9001';`, `DELETE API 'b';`, `DELETE ADMIN;`, `SHOW API SERVER 'b';`, `SHOW ADMIN SERVER;`, `LIST API SERVER;`, `SHOW CURRENT;`, `SAVE CONFIG AS 'private.yml';`, `RETRIEVE 'q' ON DATASETS 'a';`}
 	for _, mode := range []bool{false, true} {
 		for _, input := range valid {
 			if _, err := NewParser(input).Parse(mode); err != nil {
@@ -64,7 +64,7 @@ func TestServerRegistryGrammar(t *testing.T) {
 			}
 		}
 	}
-	for _, input := range []string{`ADD API SERVER 'x' HOST '127.0.0.1:0';`, `ADD API SERVER 'x' HOST ':10';`, `ADD API SERVER 'x' HOST 'http://bad:10';`, `ADD API SERVER 'x' HOST '127.0.0.1:9000' TOKEN 'a' TOKEN 'b';`, `LIST API SERVER trailing;`, `SHOW CURRENT; PING;`, `SAVE CONFIG AS 'x' trailing;`, `LOGIN ADMIN 'a'; trailing`, `SHOW API SERVER 'b'`, `SWITCH API 'b';`} {
+	for _, input := range []string{`ADD API 'x' HOST '127.0.0.1:0';`, `ADD API 'x' HOST ':10';`, `ADD API 'x' HOST 'http://bad:10';`, `ADD API 'x' HOST '127.0.0.1:9000' TOKEN 'a' TOKEN 'b';`, `LIST API SERVER trailing;`, `SHOW CURRENT; PING;`, `SAVE CONFIG AS 'x' trailing;`, `LOGIN ADMIN 'a'; trailing`, `SHOW API SERVER 'b'`, `SWITCH API 'b';`} {
 		if _, err := NewParser(input).Parse(false); err == nil {
 			t.Fatalf("accepted invalid registry input: %s", input)
 		}
@@ -122,9 +122,10 @@ func TestRegistryNamedCredentialsModeAndHTTP(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"code":0}`)
 	}))
-	if _, err := registryCommand(t, c, fmt.Sprintf("ADD API SERVER 'b' HOST '%s' TOKEN 'api-canary';", strings.TrimPrefix(api.URL, "http://"))); err != nil {
+	if _, err := registryCommand(t, c, fmt.Sprintf("ADD API 'b' HOST '%s';", strings.TrimPrefix(api.URL, "http://"))); err != nil {
 		t.Fatal(err)
 	}
+	c.apiServers["b"].HTTPClient.APIKey = "api-canary"
 	c.apiServers["default"].HTTPClient.LoginToken = "default-session"
 	response, err := registryCommand(t, c, "SHOW API SERVER 'b';")
 	if err != nil {
@@ -147,10 +148,10 @@ func TestRegistryNamedCredentialsModeAndHTTP(t *testing.T) {
 	if err := c.RunSingleCommand("PING;"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registryCommand(t, c, "DELETE API SERVER 'b';"); err == nil {
+	if _, err := registryCommand(t, c, "DELETE API 'b';"); err == nil {
 		t.Fatal("deleted active profile")
 	}
-	if _, err := registryCommand(t, c, fmt.Sprintf("ADD ADMIN SERVER HOST '%s';", strings.TrimPrefix(admin.URL, "http://"))); err != nil {
+	if _, err := registryCommand(t, c, fmt.Sprintf("ADD ADMIN HOST '%s';", strings.TrimPrefix(admin.URL, "http://"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.selectMode("admin"); err != nil {
@@ -175,7 +176,7 @@ func TestRegistryNamedCredentialsModeAndHTTP(t *testing.T) {
 	if requests != 2 {
 		t.Fatalf("requests %d", requests)
 	}
-	if _, err := registryCommand(t, c, "ADD API SERVER 'b' HOST '127.0.0.1:1';"); err == nil {
+	if _, err := registryCommand(t, c, "ADD API 'b' HOST '127.0.0.1:1';"); err == nil {
 		t.Fatal("duplicate overwrote profile")
 	}
 	if c.client.HTTPClient.APIKey != "api-canary" {
@@ -186,12 +187,13 @@ func TestRegistryNamedCredentialsModeAndHTTP(t *testing.T) {
 func TestRegistryPrivateAtomicConfigRoundTrip(t *testing.T) {
 	c := registryCLI(t)
 	path := registryConfigPath(t)
-	if _, err := registryCommand(t, c, `ADD API SERVER 'b' HOST '127.0.0.1:9000' TOKEN 'api-canary';`); err != nil {
+	if _, err := registryCommand(t, c, `ADD API 'b' HOST '127.0.0.1:9000';`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9001';`); err != nil {
+	if _, err := registryCommand(t, c, `ADD ADMIN HOST '127.0.0.1:9001';`); err != nil {
 		t.Fatal(err)
 	}
+	c.apiServers["b"].HTTPClient.APIKey = "api-canary"
 	c.apiServers["default"].HTTPClient.APIKey = "default-key"
 	c.AdminServerClient.LoginToken = "never-persist-session"
 	if _, err := registryCommand(t, c, fmt.Sprintf("SAVE CONFIG AS '%s';", path)); err != nil {
@@ -251,7 +253,7 @@ func TestAdminLogoutFailurePreservesSession(t *testing.T) {
 	for _, body := range []string{`{"code":100}`, `{}`, `null`, `bad`} {
 		server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 		c := registryCLI(t)
-		if _, err := registryCommand(t, c, fmt.Sprintf("ADD ADMIN SERVER HOST '%s';", strings.TrimPrefix(server.URL, "http://"))); err != nil {
+		if _, err := registryCommand(t, c, fmt.Sprintf("ADD ADMIN HOST '%s';", strings.TrimPrefix(server.URL, "http://"))); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.selectMode("admin"); err != nil {
@@ -336,13 +338,13 @@ func (t *registryTransport) CloseIdleConnections() { t.closed++ }
 
 func TestRegistryAdminReplacementClosesTransport(t *testing.T) {
 	c := registryCLI(t)
-	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9001';`); err != nil {
+	if _, err := registryCommand(t, c, `ADD ADMIN HOST '127.0.0.1:9001';`); err != nil {
 		t.Fatal(err)
 	}
 	old := c.AdminServerClient
 	transport := &registryTransport{}
 	old.client.Transport = transport
-	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9002';`); err != nil {
+	if _, err := registryCommand(t, c, `ADD ADMIN HOST '127.0.0.1:9002';`); err != nil {
 		t.Fatal(err)
 	}
 	if transport.closed != 1 || c.AdminServerClient == old || c.AdminServerClient.Port != 9002 {
@@ -352,7 +354,7 @@ func TestRegistryAdminReplacementClosesTransport(t *testing.T) {
 	retained := &registryTransport{}
 	active.client.Transport = retained
 	active.LoginToken = "retained"
-	if _, err := registryCommand(t, c, `ADD ADMIN SERVER HOST '127.0.0.1:9003';`); err == nil {
+	if _, err := registryCommand(t, c, `ADD ADMIN HOST '127.0.0.1:9003';`); err == nil {
 		t.Fatal("replaced logged-in admin")
 	}
 	if retained.closed != 0 || c.AdminServerClient != active || c.AdminServerClient.LoginToken != "retained" {
@@ -367,10 +369,10 @@ func TestRegistryQuotedKeywordsHaveNoSideEffects(t *testing.T) {
 		`"ADD" API SERVER 'b' HOST '127.0.0.1:9000';`,
 		`ADD "API" SERVER 'b' HOST '127.0.0.1:9000';`,
 		`ADD API "SERVER" 'b' HOST '127.0.0.1:9000';`,
-		`ADD API SERVER 'b' "HOST" '127.0.0.1:9000';`,
+		`ADD API 'b' "HOST" '127.0.0.1:9000';`,
 		`"ADD" "API" "SERVER" 'b' "HOST" '127.0.0.1:9000';`,
 		`ADD ADMIN "SERVER" HOST '127.0.0.1:9001';`,
-		`ADD ADMIN SERVER "HOST" '127.0.0.1:9001';`,
+		`ADD ADMIN "HOST" '127.0.0.1:9001';`,
 		`"SHOW" CURRENT;`,
 		`SHOW "CURRENT";`,
 		`"LOGIN" ADMIN 'admin';`,
@@ -412,14 +414,15 @@ func TestFilesystemCommandUsesCurrentMode(t *testing.T) {
 	}))
 	host := strings.TrimPrefix(api.URL, "http://")
 	for _, setup := range []string{
-		fmt.Sprintf("ADD API SERVER 'g' HOST '%s' TOKEN 'api-canary';", host),
-		fmt.Sprintf("ADD ADMIN SERVER HOST '%s';", host),
+		fmt.Sprintf("ADD API 'g' HOST '%s';", host),
+		fmt.Sprintf("ADD ADMIN HOST '%s';", host),
 		"USE ADMIN;",
 	} {
 		if _, err := registryCommand(t, c, setup); err != nil {
 			t.Fatal(err)
 		}
 	}
+	c.apiServers["g"].HTTPClient.APIKey = "api-canary"
 	command := `search "quoted query" skills -n 2`
 	if result, err := registryCommand(t, c, command); err == nil || result != nil || !strings.Contains(err.Error(), "only allowed in USER mode") || requests.Load() != 0 {
 		t.Fatalf("admin filesystem command reached execution: response %v, error %v, requests %d", result, err, requests.Load())

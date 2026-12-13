@@ -28,31 +28,6 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 		}
 		return cmd, true, p.finishServerCommand()
 	}
-	if verb == TokenLogin && next == TokenAdmin {
-		p.nextToken()
-		p.nextToken()
-		email, err := p.parseQuotedString()
-		if err != nil {
-			return nil, true, err
-		}
-		p.nextToken()
-		cmd := NewCommand("login_admin")
-		cmd.Params["email"] = email
-		if p.curToken.Type == TokenWith {
-			p.nextToken()
-			if p.curToken.Type != TokenPassword {
-				return nil, true, fmt.Errorf("expected PASSWORD")
-			}
-			p.nextToken()
-			password, err := p.parseQuotedString()
-			if err != nil {
-				return nil, true, err
-			}
-			cmd.Params["password"] = password
-			p.nextToken()
-		}
-		return cmd, true, p.finishServerCommand()
-	}
 	if verb == TokenRetrieve {
 		cmd, err := p.parseSearchCommand()
 		return cmd, true, err
@@ -76,12 +51,29 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 	if (verb != TokenAdd && verb != TokenDelete && verb != TokenShow && verb != TokenList) || (next != TokenAPI && next != TokenAdmin) {
 		return nil, false, nil
 	}
+	if verb == TokenAdd || verb == TokenDelete {
+		p.nextToken()
+		var cmd *Command
+		var err error
+		switch {
+		case verb == TokenAdd && next == TokenAPI:
+			cmd, err = p.parseAddAPIServer()
+		case verb == TokenAdd:
+			cmd, err = p.parseAddAdminServer()
+		case next == TokenAPI:
+			cmd, err = p.parseDeleteAPIServer()
+		default:
+			cmd, err = p.parseDeleteAdminServer()
+		}
+		return cmd, true, err
+	}
 	kind := "api"
 	if next == TokenAdmin {
 		kind = "admin"
 	}
 	p.nextToken()
 	p.nextToken()
+
 	if p.curToken.Type != TokenServer {
 		return nil, true, fmt.Errorf("expected SERVER")
 	}
@@ -89,7 +81,7 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 	if verb == TokenList && kind != "api" {
 		return nil, true, fmt.Errorf("LIST requires API SERVER")
 	}
-	action := map[int]string{TokenAdd: "add", TokenDelete: "delete", TokenShow: "show", TokenList: "list"}[verb]
+	action := map[int]string{TokenShow: "show", TokenList: "list"}[verb]
 	cmd := NewCommand(action + "_" + kind + "_server")
 	if kind == "api" && verb != TokenList {
 		name, err := p.parseQuotedString()
@@ -101,30 +93,6 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 			return nil, true, fmt.Errorf("server name required")
 		}
 		cmd.Params["name"] = name
-	}
-	if verb == TokenAdd {
-		if p.curToken.Type != TokenHost {
-			return nil, true, fmt.Errorf("expected HOST")
-		}
-		p.nextToken()
-		host, err := p.parseQuotedString()
-		if err != nil {
-			return nil, true, err
-		}
-		p.nextToken()
-		if _, _, err = validatedServerAddress(host); err != nil {
-			return nil, true, err
-		}
-		cmd.Params["host"] = host
-		if kind == "api" && p.curToken.Type == TokenToken {
-			p.nextToken()
-			token, err := p.parseQuotedString()
-			if err != nil {
-				return nil, true, err
-			}
-			cmd.Params["token"] = token
-			p.nextToken()
-		}
 	}
 	return cmd, true, p.finishServerCommand()
 }

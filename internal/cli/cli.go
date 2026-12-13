@@ -126,14 +126,14 @@ func parseHostPort(hostPort string) (string, int, error) {
 }
 
 // ParseConnectionArgs parses CLI connection options with priority
-// command line > config file > defaults. Authentication is either an API token
+// command line > config file > defaults. Authentication is either an API key
 // (-t/--token) or username/password (-u/--user, -p/--password); the two are
 // mutually exclusive. Admin mode reads only admin_server from an explicitly supplied config file.
 func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 	// First pass: help, config file path and admin mode. Once a command word
 	// (non-flag arg) appears, stop treating "--help" as global help so that a
 	// subcommand like "search --help" handles its own help.
-	var configFilePath string
+	var configFilePath, hostOverride string
 	var adminMode bool
 	foundCommand := false
 	for i := 0; i < len(args); i++ {
@@ -153,6 +153,9 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 		case !foundCommand && (arg == "-h" || arg == "--host" || arg == "-k" || arg == "--key" || arg == "-t" || arg == "--token" || arg == "-u" || arg == "--user" || arg == "-p" || arg == "--password") || arg == "-o" || arg == "--output":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("missing flag value")
+			}
+			if arg == "-h" || arg == "--host" {
+				hostOverride = args[i+1]
 			}
 			i++
 		}
@@ -185,9 +188,23 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 				result.Host = h
 				result.Port = port
 			}
-			result.UserName = config.UserName
-			result.Password = config.Password
-			result.APIKey = config.APIKey
+			// An endpoint override must not forward a saved profile's credentials.
+			configuredHost := config.Host
+			if configuredHost == "" {
+				configuredHost = "127.0.0.1:9380"
+				if adminMode {
+					configuredHost = "127.0.0.1:9381"
+				}
+			}
+			if hostOverride == "" || hostOverride == configuredHost {
+				result.UserName = config.UserName
+				result.Password = config.Password
+				result.APIKey = config.APIKey
+			} else if adminMode && result.Config.AdminServer != nil {
+				result.Config.AdminServer = nil
+			} else if !adminMode {
+				result.Config.PublicKeyFile = ""
+			}
 		}
 	}
 
@@ -292,18 +309,18 @@ func ParseConnectionArgs(args []string) (*ConnectionArgs, error) {
 	}
 
 	if result.AdminMode {
-		// Admin uses the superuser login; API tokens do not apply.
+		// Admin uses the superuser login; API keys do not apply.
 		result.APIKey = ""
 		if result.UserName == "" {
 			result.UserName = "admin@multirag.com"
 			result.Password = ""
 		}
 	} else {
-		// User mode: API token and username/password are mutually exclusive.
+		// User mode: API key and username/password are mutually exclusive.
 		hasToken := result.APIKey != ""
 		hasUserPass := result.UserName != "" || result.Password != ""
 		if hasToken && hasUserPass {
-			return nil, fmt.Errorf("cannot use both API token (-t/--token) and username/password (-u/--user, -p/--password); use one authentication method")
+			return nil, fmt.Errorf("cannot use both API key (-t/--token) and username/password (-u/--user, -p/--password); use one authentication method")
 		}
 	}
 
@@ -342,7 +359,7 @@ Usage: multirag-cli [options] [command]
 Options:
   -h, --host string      MultiRAG service address (host:port, default "127.0.0.1:9380")
   -k, --key file         RSA public key for the initial server (before command)
-  -t, --token string     API token for authentication
+  -t, --token string     API key for authentication
   -u, --user string      Username for authentication
   -p, --password string  Password for authentication
   -o, --output string    Output format: table (default), plain or json
@@ -358,7 +375,7 @@ Mode:
 
 Authentication:
   You can authenticate using either:
-    1. API token: -t or --token
+    1. API key: -t or --token
     2. Username and password: -u/--user and -p/--password
   Note: these two methods are mutually exclusive.
 
@@ -403,6 +420,7 @@ type CLI struct {
 	AdminServerClient *HTTPClient
 	adminConfig       *ServerConfig
 	activeAPI         string
+	lastAPI           string // target for the local backslash-user command while in admin mode
 }
 
 // NewCLIWithArgs creates a new CLI instance, applying the given connection
@@ -447,7 +465,7 @@ func NewCLIWithArgs(args *ConnectionArgs) (*CLI, error) {
 		return nil, err
 	}
 	client = registry.client
-	// Auto-login when both username and password are supplied (and no API token).
+	// Auto-login when both username and password are supplied (and no API key).
 	// This makes single-command mode (and config-file credentials) authenticated
 	// without an interactive prompt. The "username without password" case is still
 	// handled by Run() -> verifyPassword().
@@ -636,6 +654,15 @@ SQL dataset search (end interactive statements with a semicolon):
   DOC_IDS [] returns no chunks. Omit DOC_IDS to leave the document scope unrestricted.
   Saved-search and knowledge-graph combinations follow the server contract.`
 
+func (c *CLI) canChangeEndpoint() bool {
+	h := c.client.HTTPClient
+	profile := c.serverConfigs[c.activeAPI]
+	if c.client.ServerType == "admin" {
+		profile = c.adminConfig
+	}
+	return h.LoginToken == "" && h.APIKey == "" && c.client.PublicKeyFile == "" && (profile == nil || (profile.UserName == "" && profile.Password == ""))
+}
+
 func (c *CLI) handleMetaCommand(cmd *Command) error {
 	command := cmd.Params["command"].(string)
 	args, _ := cmd.Params["args"].([]string)
@@ -657,6 +684,9 @@ func (c *CLI) handleMetaCommand(cmd *Command) error {
 		if len(args) == 0 {
 			fmt.Printf("Current host: %s\n", c.client.HTTPClient.Host)
 		} else {
+			if c.client.HTTPClient.Host != args[0] && !c.canChangeEndpoint() {
+				return fmt.Errorf("switch server profiles to change an authenticated endpoint")
+			}
 			c.client.HTTPClient.Host = args[0]
 			fmt.Printf("Host set to: %s\n", args[0])
 		}
@@ -670,6 +700,9 @@ func (c *CLI) handleMetaCommand(cmd *Command) error {
 			}
 			if port < 1 || port > 65535 {
 				return fmt.Errorf("port must be between 1 and 65535")
+			}
+			if c.client.HTTPClient.Port != port && !c.canChangeEndpoint() {
+				return fmt.Errorf("switch server profiles to change an authenticated endpoint")
 			}
 			c.client.HTTPClient.Port = port
 			fmt.Printf("Port set to: %d\n", port)
@@ -715,9 +748,9 @@ Meta Commands:
   \c or \clear  - Clear screen
 
 Local Connection Commands (either mode):
-  ADD API SERVER 'name' HOST 'host:port' [TOKEN 'token'];
-  DELETE API SERVER 'name'; / LIST API SERVER; / SHOW API SERVER 'name';
-  ADD ADMIN SERVER HOST 'host:port'; / DELETE ADMIN SERVER; / SHOW ADMIN SERVER;
+  ADD API 'name' HOST 'host:port';
+  DELETE API 'name'; / LIST API SERVER; / SHOW API SERVER 'name';
+  ADD ADMIN HOST 'host:port'; / DELETE ADMIN; / SHOW ADMIN SERVER;
   USE API 'name'; / USE ADMIN;
   SHOW CURRENT; / SAVE CONFIG AS 'private-file.yml';
 
@@ -728,12 +761,17 @@ SQL Commands (User Mode):
   SHOW VERSION;                                          - Show version info
   PING;                                                  - Ping server
   LIST DATASETS;                                         - List user datasets
+  LIST DATASET 'id-or-name' DOCUMENTS;                   - List dataset documents
+  LIST DATASET 'name' FILES;                             - List files as dataset documents
+  LIST DATASET 'name' INGESTION TASKS;                   - Resolve a dataset by name
+  LIST INGESTION TASKS [FROM 'dataset-id'];              - List your ingestion tasks
+  LIST SEARCHES;                                         - List search apps
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
-  CREATE KEY; LIST KEYS; DELETE KEY 'api-key';
+  CREATE KEY; LIST KEYS; DROP KEY 'api-key';
   SET KEY 'api-key'; UNSET KEY;                          - Active API server only
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
   LIST PROVIDER 'name' INSTANCES;                        - List provider instances
@@ -783,8 +821,7 @@ Media Commands (User Mode):
   SAVE/PLAY are explicit; default TTS creates no local file. PLAY uses afplay or mpv/ffplay.
 
 SQL Commands (Admin Mode):
-  LOGIN ADMIN 'email' [WITH PASSWORD 'password'];          - Login as admin
-  LOGIN USER 'email';                                    - Login as admin
+  LOGIN ADMIN 'email' [PASSWORD 'password'];          - Login as admin
   LOGOUT;                                                - End the current session
   LIST USERS;                                            - List all users
   SHOW USER 'email';                                     - Show user details
@@ -902,7 +939,7 @@ func (c *CLI) VerifyAuth() error {
 		return nil
 	}
 
-	// API token auth is applied at client construction; nothing to verify here.
+	// API key auth is applied at client construction; nothing to verify here.
 	if c.args.APIKey != "" {
 		return nil
 	}
@@ -914,12 +951,10 @@ func (c *CLI) VerifyAuth() error {
 		return errors.New("password is required")
 	}
 
-	token, err := c.client.loginUser(c.args.UserName, c.args.Password)
-	if err != nil {
-		return err
-	}
-	c.client.HTTPClient.LoginToken = token
-	return nil
+	cmd := NewCommand("login_user_on_startup")
+	cmd.Params["email"], cmd.Params["password"] = c.args.UserName, c.args.Password
+	_, err := c.client.LoginUserByCommand(cmd)
+	return err
 }
 
 // printOpenaiChatHelp prints help for the OPENAI_CHAT command.

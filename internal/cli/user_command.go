@@ -94,8 +94,8 @@ func (c *MultiRAGClient) ShowServerVersion(cmd *Command) (ResponseIf, error) {
 
 // ListConfigs lists the server configuration as key/value rows (user mode).
 func (c *MultiRAGClient) ListConfigs(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
 
 	// Get iterations from command params (for benchmark)
@@ -106,22 +106,22 @@ func (c *MultiRAGClient) ListConfigs(cmd *Command) (ResponseIf, error) {
 
 	if iterations > 1 {
 		// Benchmark mode: multiple iterations
-		return c.HTTPClient.RequestWithIterations("GET", "/system/configs", "web", nil, nil, iterations)
+		return c.HTTPClient.RequestWithIterations("GET", "/system/configs", "api", nil, nil, iterations)
 	}
 
 	// Single mode
-	resp, err := c.HTTPClient.Request("GET", "/system/configs", "web", nil, nil)
+	resp, err := c.HTTPClient.Request("GET", "/system/configs", "api", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list configs: %w", err)
 	}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list configs: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err = checkResponse("list configs", resp, true); err != nil {
+		return nil, err
 	}
 
 	var response CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &response); err != nil {
-		return nil, fmt.Errorf("list configs failed: invalid JSON (%w)", err)
+	if err = json.Unmarshal(resp.Body, &response); err != nil || response.Data == nil {
+		return nil, fmt.Errorf("invalid configs payload")
 	}
 
 	var result CommonResponse
@@ -130,7 +130,7 @@ func (c *MultiRAGClient) ListConfigs(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to list configs: %w", err)
 	}
-	result.Duration = 0
+	result.Duration = resp.Duration
 	return &result, nil
 }
 
@@ -298,70 +298,103 @@ func (c *MultiRAGClient) SetLogLevel(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-// ListUserDatasets lists datasets for current user (user mode)
-func (c *MultiRAGClient) ListUserDatasets(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+// APIListDatasetsCommand lists datasets for the selected API connection.
+func (c *MultiRAGClient) APIListDatasetsCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
-
-	// Check for benchmark iterations
-	iterations := 1
-	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
-		iterations = val
-	}
-
-	// Use API-token (Bearer) auth when a token is configured, otherwise the web
-	// session token. Mirrors ragflow's authKind selection (useAPIToken -> "api").
-	authKind := "web"
-	if c.HTTPClient.APIKey != "" {
-		authKind = "api"
-	}
-
-	if iterations > 1 {
-		// Benchmark mode - return raw result for benchmark stats
-		return c.HTTPClient.RequestWithIterations("GET", "/datasets", authKind, nil, nil, iterations)
-	}
-
-	// Normal mode
-	resp, err := c.HTTPClient.Request("GET", "/datasets", authKind, nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list datasets: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list datasets: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	code, ok := resJSON["code"].(float64)
-	if !ok || code != 0 {
-		msg, _ := resJSON["message"].(string)
-		return nil, fmt.Errorf("failed to list datasets: %s", msg)
-	}
-
-	data, ok := resJSON["data"].([]interface{})
-	if !ok {
-		return nil, fmt.Errorf("invalid response format")
-	}
-
-	// Convert to slice of maps
-	tableData := make([]map[string]interface{}, 0, len(data))
-	for _, kb := range data {
-		if kbMap, ok := kb.(map[string]interface{}); ok {
-			// Remove avatar field
-			delete(kbMap, "avatar")
-			tableData = append(tableData, kbMap)
+	if cmd != nil {
+		if iterations, _ := cmd.Params["iterations"].(int); iterations > 1 {
+			return c.HTTPClient.RequestWithIterations("GET", "/datasets", "api", nil, nil, iterations)
 		}
 	}
-
-	return &CommonResponse{Code: 0, Data: tableData}, nil
+	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse("list datasets", resp, true); err != nil {
+		return nil, err
+	}
+	var result CommonResponse
+	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data == nil {
+		return nil, fmt.Errorf("invalid dataset list")
+	}
+	for _, row := range result.Data {
+		if row == nil {
+			return nil, fmt.Errorf("invalid dataset")
+		}
+		delete(row, "avatar")
+	}
+	result.Duration = resp.Duration
+	return &result, nil
 }
 
-// getDatasetID gets dataset ID by name
+func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseIf, error) {
+	reference, _ := cmd.Params["dataset_id"].(string)
+	return c.listDatasetDocuments(reference, "?page=1&page_size=10&return_empty_metadata=true")
+}
+
+func (c *MultiRAGClient) APIListDatasetFilesCommand(cmd *Command) (ResponseIf, error) {
+	reference, _ := cmd.Params["dataset_name"].(string)
+	return c.listDatasetDocuments(reference, "")
+}
+
+func (c *MultiRAGClient) listDatasetDocuments(reference, query string) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	if strings.TrimSpace(reference) == "" {
+		return nil, fmt.Errorf("dataset ID or name required")
+	}
+	id, err := c.documentDatasetID(reference)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.HTTPClient.RequestBounded(http.MethodGet, "/datasets/"+url.PathEscape(id)+"/documents"+query, "api", nil, nil, 20*1024*1024)
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeDatasetDocuments(response)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *MultiRAGClient) ListUserIngestionTasks(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	// Keep the absent filter distinct from an invalid filter. Never broaden a failed lookup.
+	var datasetID *string
+	if raw, ok := cmd.Params["dataset_name"]; ok {
+		name, ok := raw.(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("dataset name required")
+		}
+		id, err := c.documentDatasetID(name)
+		if err != nil {
+			return nil, err
+		}
+		datasetID = &id
+	} else if raw, ok := cmd.Params["dataset_id"]; ok {
+		id, ok := raw.(string)
+		if !ok || strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("dataset ID required")
+		}
+		datasetID = &id
+	}
+	response, err := c.HTTPClient.Request(http.MethodGet, "/datasets/ingestion/tasks", "api", nil, map[string]any{"dataset_id": datasetID})
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeAPIRows("list ingestion tasks", response)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *MultiRAGClient) getDatasetID(datasetName string) (string, error) {
 	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
 	if err != nil {
@@ -520,7 +553,7 @@ func (c *MultiRAGClient) apiKeyRequest(method, suffix string) (json.RawMessage, 
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	resp, err := c.HTTPClient.RequestBounded(method, "/system/tokens"+suffix, "api", nil, nil, 1<<20)
+	resp, err := c.HTTPClient.RequestBounded(method, "/system/keys"+suffix, "api", nil, nil, 1<<20)
 	if err != nil {
 		return nil, fmt.Errorf("API key request failed")
 	}
@@ -683,33 +716,20 @@ func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error)
 	return modelMutationResponse(resp.StatusCode, resp.Body, "add provider")
 }
 
-// ListProviders lists all providers
-// LIST PROVIDERS
-func (c *MultiRAGClient) ListProviders(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+// APIListProviders lists providers configured in the current user's tenant.
+func (c *MultiRAGClient) APIListProviders(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
-
-	resp, err := c.HTTPClient.Request("GET", "/providers", "api", nil, nil)
+	response, err := c.HTTPClient.Request(http.MethodGet, "/providers", "api", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list providers: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list providers: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	result, err := decodeAPIRows("list providers", response)
+	if err != nil {
+		return nil, err
 	}
-
-	var result CommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("list providers failed: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	result.Duration = 0
-	return &result, nil
+	return result, nil
 }
 
 func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
@@ -1604,4 +1624,82 @@ func (c *MultiRAGClient) APIUnsetAPIKey(cmd *Command) (ResponseIf, error) {
 	}
 	c.HTTPClient.APIKey = ""
 	return &SimpleResponse{Message: "API key unset successfully"}, nil
+}
+
+func (c *MultiRAGClient) APIListAgentsCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	resp, err := c.HTTPClient.Request("GET", "/agents", "api", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse("list agents", resp, true); err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data ListAgentsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Canvas == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Canvas)) {
+		return nil, fmt.Errorf("invalid agents list or total")
+	}
+	for _, row := range result.Data.Canvas {
+		if row == nil {
+			return nil, fmt.Errorf("invalid agents entry")
+		}
+	}
+	result.Data.Duration = resp.Duration
+	return &result.Data, nil
+}
+
+func (c *MultiRAGClient) APIListChatsCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	resp, err := c.HTTPClient.Request("GET", "/chats", "api", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse("list chats", resp, true); err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data ListChatsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.Chats == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.Chats)) {
+		return nil, fmt.Errorf("invalid chats list or total")
+	}
+	for _, row := range result.Data.Chats {
+		if row == nil {
+			return nil, fmt.Errorf("invalid chats entry")
+		}
+	}
+	result.Data.Duration = resp.Duration
+	return &result.Data, nil
+}
+
+func (c *MultiRAGClient) APIListSearchesCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	resp, err := c.HTTPClient.Request("GET", "/searches", "api", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse("list searches", resp, true); err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data ListSearchesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data.SearchApps == nil || result.Data.Total == nil || *result.Data.Total < int64(len(result.Data.SearchApps)) {
+		return nil, fmt.Errorf("invalid searches list or total")
+	}
+	for _, row := range result.Data.SearchApps {
+		if row == nil {
+			return nil, fmt.Errorf("invalid searches entry")
+		}
+	}
+	result.Data.Duration = resp.Duration
+	return &result.Data, nil
 }

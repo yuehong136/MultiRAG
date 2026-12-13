@@ -121,11 +121,11 @@ func (p *Parser) parseSQLCommand(adminCommand bool) (*Command, error) {
 func (p *Parser) parseAdminCommand() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenLogin:
-		return p.parseLoginUser()
+		return p.parseAdminLoginUser()
 	case TokenLogout:
-		return p.parseLogout()
+		return p.parseAdminLogout()
 	case TokenPing:
-		return p.parsePingServer()
+		return p.parseAdminPingServer()
 	case TokenList:
 		return p.parseAdminListCommands()
 	case TokenAdd:
@@ -155,7 +155,7 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 	case TokenReset:
 		return p.parseAdminResetCommand()
 	case TokenBenchmark:
-		return p.parseBenchmarkCommand()
+		return p.parseBenchmarkCommand(true)
 	case TokenStart:
 		return p.parseAdminStartService()
 	case TokenShutdown:
@@ -179,15 +179,15 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenChunk, TokenExplain:
 		return p.parseLocalChunkCommand()
 	case TokenLogin:
-		return p.parseLoginUser()
+		return p.parseAPILoginUser()
 	case TokenLogout:
-		return p.parseLogout()
+		return p.parseAPILogout()
 	case TokenPing:
-		return p.parsePingServer()
+		return p.parseAPIPingServer()
 	case TokenRegister:
-		return p.parseRegisterCommand()
+		return p.parseAPIRegisterCommand()
 	case TokenList:
-		return p.parseListCommand()
+		return p.parseAPIListCommands()
 	case TokenShow:
 		return p.parseShowCommand()
 	case TokenCreate:
@@ -201,7 +201,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenAlter:
 		return p.parseUserAlterCommand()
 	case TokenSet:
-		return p.parseSetCommand()
+		return p.parseAPISetCommands()
 	case TokenUnset:
 		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
@@ -215,7 +215,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenParse:
 		return p.parseParseCommand()
 	case TokenBenchmark:
-		return p.parseBenchmarkCommand()
+		return p.parseBenchmarkCommand(false)
 	case TokenEnable:
 		return p.parseEnableCommand()
 	case TokenDisable:
@@ -359,96 +359,7 @@ func tokenTypeToString(t int) string {
 
 // ==================== Shared leaf parsers (both modes) ====================
 
-func (p *Parser) parseLoginUser() (*Command, error) {
-	cmd := NewCommand("login_user")
-
-	p.nextToken() // consume LOGIN
-	if p.curToken.Type != TokenUser {
-		return nil, fmt.Errorf("expected USER after LOGIN")
-	}
-
-	p.nextToken()
-	email, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Params["email"] = email
-
-	p.nextToken()
-	// Optional: WITH PASSWORD 'password'
-	if p.curToken.Type == TokenWith {
-		p.nextToken()
-		if p.curToken.Type != TokenPassword {
-			return nil, fmt.Errorf("expected PASSWORD after WITH")
-		}
-		p.nextToken()
-		password, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["password"] = password
-		p.nextToken()
-	}
-
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-
-	return cmd, nil
-}
-
-// parseLogout parses LOGOUT[;] for both admin and user modes.
-func (p *Parser) parseLogout() (*Command, error) {
-	cmd := NewCommand("logout")
-	p.nextToken() // consume LOGOUT
-	// Semicolon is optional for LOGOUT
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parsePingServer() (*Command, error) {
-	cmd := NewCommand("ping_server")
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseListDatasets parses:
-//
-//	LIST DATASETS;                 (user mode, self-service -> list_user_datasets)
-//	LIST DATASETS OF '<email>';    (admin mode, on behalf of a user -> list_datasets)
-func (p *Parser) parseListDatasets() (*Command, error) {
-	cmd := NewCommand("list_user_datasets")
-	p.nextToken() // consume DATASETS
-
-	if p.curToken.Type == TokenSemicolon {
-		return cmd, nil
-	}
-
-	if p.curToken.Type == TokenOf {
-		return nil, fmt.Errorf("use LIST USER 'email' in admin mode")
-	}
-
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseListAgents parses LIST AGENTS in the current user session.
-func (p *Parser) parseListAgents() (*Command, error) {
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return NewCommand("list_user_agents"), nil
-}
-
-func (p *Parser) parseBenchmarkCommand() (*Command, error) {
+func (p *Parser) parseBenchmarkCommand(admin bool) (*Command, error) {
 	cmd := NewCommand("benchmark")
 
 	p.nextToken() // consume BENCHMARK
@@ -467,7 +378,15 @@ func (p *Parser) parseBenchmarkCommand() (*Command, error) {
 
 	p.nextToken()
 	// Parse user_statement
-	nestedCmd, err := p.parseUserStatement()
+	var nestedCmd *Command
+	if admin {
+		if p.curToken.Type != TokenPing {
+			return nil, fmt.Errorf("admin benchmarks require PING")
+		}
+		nestedCmd, err = p.parseAdminPingServer()
+	} else {
+		nestedCmd, err = p.parseUserStatement()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +402,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenGet:
 		return p.parseGetCommand()
 	case TokenPing:
-		return p.parsePingServer()
+		return p.parseAPIPingServer()
 	case TokenShow:
 		return p.parseShowCommand()
 	case TokenCreate:
@@ -492,14 +411,10 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 		return p.parseDropCommand()
 	case TokenAlter:
 		return p.parseUserAlterCommand()
-	case TokenSet:
-		return p.parseSetCommand()
-	case TokenUnset:
-		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
 		return p.parseResetCommand()
 	case TokenList:
-		return p.parseListCommand()
+		return p.parseAPIListCommands()
 	case TokenParse:
 		return p.parseParseCommand()
 	case TokenImport:

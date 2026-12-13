@@ -67,7 +67,7 @@ func newServerClient(kind string, config *ServerConfig) (*MultiRAGClient, error)
 }
 
 func (c *CLI) initServers() error {
-	c.activeAPI = "default"
+	c.activeAPI, c.lastAPI = "default", "default"
 	c.apiServers = map[string]*MultiRAGClient{}
 	c.serverConfigs = map[string]*ServerConfig{}
 	current := c.client
@@ -89,6 +89,7 @@ func (c *CLI) initServers() error {
 		}
 	}
 	if current.ServerType == "admin" {
+		c.activeAPI = ""
 		c.AdminServerClient, c.adminConfig = current.HTTPClient, defaultConfig
 		defaultConfig = &ServerConfig{Host: "127.0.0.1:9380"}
 		if c.args != nil && c.args.Config != nil {
@@ -141,7 +142,7 @@ func (c *CLI) selectMode(mode string) error {
 			return err
 		}
 	}
-	return c.selectServer(mode, c.activeAPI)
+	return c.selectServer(mode, c.lastAPI)
 }
 
 // selectServer validates the complete target before changing the active state.
@@ -179,7 +180,9 @@ func (c *CLI) selectServer(mode, name string) error {
 	}
 	c.client = client
 	if mode == "user" {
-		c.activeAPI = name
+		c.activeAPI, c.lastAPI = name, name
+	} else {
+		c.activeAPI = ""
 	}
 	if c.line != nil {
 		client.PasswordPrompt = c.line.PasswordPrompt
@@ -232,7 +235,7 @@ func (c *CLI) CommonShowCurrent(cmd *Command) (ResponseIf, error) {
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "login_admin", "use_api_server", "use_admin_server":
+	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "use_api_server", "use_admin_server":
 	default:
 		return nil, false, nil
 	}
@@ -251,11 +254,6 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		if err := c.selectMode("admin"); err != nil {
 			return nil, true, err
 		}
-	case "login_admin":
-		if c.client.ServerType != "admin" {
-			return nil, true, fmt.Errorf("LOGIN ADMIN requires admin mode")
-		}
-		return nil, true, c.client.LoginUser(cmd)
 	case "show_admin_server":
 		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":
@@ -274,57 +272,18 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 			rows = append(rows, serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient))
 		}
 		return &CommonResponse{Data: rows}, true, nil
-	case "add_api_server", "add_admin_server":
-		host, _ := cmd.Params["host"].(string)
-		token, _ := cmd.Params["token"].(string)
-		kind := "user"
-		if cmd.Type == "add_admin_server" {
-			kind = "admin"
-		} else if name == "" || c.apiServers[name] != nil {
-			return nil, true, fmt.Errorf("API server name is empty or already exists")
-		}
-		config := &ServerConfig{Host: host, APIKey: token}
-		client, err := newServerClient(kind, config)
-		if err != nil {
-			return nil, true, err
-		}
-		if kind == "admin" {
-			if c.AdminServerClient != nil && c.AdminServerClient.LoginToken != "" {
-				return nil, true, fmt.Errorf("logout before replacing admin server")
-			}
-			if c.AdminServerClient != nil {
-				c.AdminServerClient.client.CloseIdleConnections()
-			}
-			c.AdminServerClient, c.adminConfig = client.HTTPClient, config
-			if c.client.ServerType == "admin" {
-				if err := c.selectMode("admin"); err != nil {
-					return nil, true, err
-				}
-			}
-		} else {
-			c.apiServers[name] = client
-			c.serverConfigs[name] = config
-		}
+	case "add_api_server":
+		result, err := c.AddAPIServer(cmd)
+		return result, true, err
+	case "add_admin_server":
+		result, err := c.AddAdminServer(cmd)
+		return result, true, err
 	case "delete_api_server":
-		if name == c.activeAPI {
-			return nil, true, fmt.Errorf("cannot delete active API server")
-		}
-		if c.apiServers[name] == nil {
-			return nil, true, fmt.Errorf("API server does not exist")
-		}
-		c.apiServers[name].HTTPClient.client.CloseIdleConnections()
-		delete(c.apiServers, name)
-		delete(c.serverConfigs, name)
+		result, err := c.DeleteAPIServer(cmd)
+		return result, true, err
 	case "delete_admin_server":
-		if c.AdminServerClient == nil {
-			return nil, true, fmt.Errorf("admin server is not configured")
-		}
-		if c.client.ServerType == "admin" || c.AdminServerClient.LoginToken != "" {
-			return nil, true, fmt.Errorf("leave admin mode and logout before deletion")
-		}
-		c.AdminServerClient.client.CloseIdleConnections()
-		c.AdminServerClient = nil
-		c.adminConfig = nil
+		result, err := c.DeleteAdminServer(cmd)
+		return result, true, err
 	case "save_config":
 		path, _ := cmd.Params["path"].(string)
 		if err := c.saveServerConfig(path); err != nil {

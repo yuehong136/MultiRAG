@@ -21,6 +21,51 @@ import (
 	"strings"
 )
 
+func (p *Parser) parseAdminLoginUser() (*Command, error) {
+	cmd := NewCommand("admin_login_user")
+
+	p.nextToken() // consume LOGIN
+	if p.curToken.Type != TokenAdmin {
+		return nil, fmt.Errorf("expected ADMIN after LOGIN")
+	}
+
+	p.nextToken()
+	email, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Params["email"] = email
+
+	p.nextToken()
+	// Optional: PASSWORD 'password'
+	if p.curToken.Type == TokenPassword {
+		p.nextToken()
+		if p.curToken.Type != TokenQuotedString {
+			return nil, fmt.Errorf("expected quoted password")
+		}
+		var password string
+		password, err = p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["password"] = password
+		p.nextToken()
+	}
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAdminLogout() (*Command, error) {
+	cmd := NewCommand("admin_logout")
+	p.nextToken()
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAdminPingServer() (*Command, error) {
+	cmd := NewCommand("admin_ping_server")
+	p.nextToken()
+	return cmd, p.finishParseCommand()
+}
+
 // ==================== Admin LIST ====================
 
 func (p *Parser) parseAdminListCommands() (*Command, error) {
@@ -57,7 +102,7 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 	case TokenEnvs:
 		return p.parseAdminListEnvironments()
 	case TokenAvailable:
-		return p.parseListAvailableProviders()
+		return p.parseAdminListAvailableProviders()
 	case TokenModels:
 		return p.parseAdminListModels()
 	case TokenResources:
@@ -1685,7 +1730,7 @@ func (p *Parser) parseAdminListEnvironments() (*Command, error) {
 	return NewCommand("admin_list_environments"), nil
 }
 
-func (p *Parser) parseListAvailableProviders() (*Command, error) {
+func (p *Parser) parseAdminListAvailableProviders() (*Command, error) {
 	p.nextToken() // consume AVAILABLE
 
 	if p.curToken.Type != TokenProviders {

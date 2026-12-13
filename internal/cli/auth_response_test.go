@@ -63,9 +63,9 @@ func TestLoginFailureRetainsCauseWithoutEcho(t *testing.T) {
 				if interactive {
 					err = client.LoginUserInteractive("owned@example.invalid", "fixture-password")
 				} else {
-					cmd := NewCommand("login_user")
+					cmd := NewCommand(map[string]string{"admin": "admin_login_user", "user": "api_login_user"}[mode])
 					cmd.Params["email"], cmd.Params["password"] = "owned@example.invalid", "fixture-password"
-					err = client.LoginUser(cmd)
+					_, err = client.LoginUserByCommand(cmd)
 				}
 				want := "login request failed"
 				if method == http.MethodGet {

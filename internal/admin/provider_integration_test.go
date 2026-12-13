@@ -106,9 +106,12 @@ func TestProviderCommandsIntegration(t *testing.T) {
 	inst.DELETE("/models", h.DropInstanceModels)
 	app.POST("/api/v1/chat/completions", h.ChatToModel)
 	system := handler.NewSystemHandler(service.NewSystemService())
-	app.GET("/api/v1/system/tokens", system.ListTokens)
-	app.POST("/api/v1/system/tokens", system.CreateToken)
-	app.DELETE("/api/v1/system/tokens/:token", system.DeleteToken)
+	app.GET("/api/v1/system/keys", system.ListAPIKeys)
+	app.POST("/api/v1/system/keys", system.CreateKey)
+	app.DELETE("/api/v1/system/keys/:key", system.DeleteKey)
+	app.GET("/api/v1/system/tokens", system.ListAPIKeys)
+	app.POST("/api/v1/system/tokens", system.CreateKey)
+	app.DELETE("/api/v1/system/tokens/:key", system.DeleteKey)
 	api := httptest.NewServer(app)
 	defer api.Close()
 	u, _ := url.Parse(api.URL)
@@ -151,7 +154,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 	if client.HTTPClient.APIKey != key {
 		t.Fatal("failed validation changed selected key")
 	}
-	run("DELETE KEY '"+key+"';", true)
+	run("DROP KEY '"+key+"';", true)
 	if client.HTTPClient.APIKey != "" || f.reader.QueryRow("select count(*) from t_ai_api_tokens where tenant_id='member'").Scan(&count) != nil || count != 0 {
 		t.Fatal("API key not cleared")
 	}

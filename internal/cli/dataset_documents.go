@@ -81,29 +81,6 @@ func (c *MultiRAGClient) documentDatasetID(reference string) (string, error) {
 	return "", fmt.Errorf("dataset name lookup exceeds limit; use its ID")
 }
 
-func (c *MultiRAGClient) ListDatasetDocuments(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
-		return nil, fmt.Errorf("login in USER mode required")
-	}
-	reference, _ := cmd.Params["dataset"].(string)
-	if strings.TrimSpace(reference) == "" {
-		return nil, fmt.Errorf("dataset ID or name required")
-	}
-	id, err := c.documentDatasetID(reference)
-	if err != nil {
-		return nil, err
-	}
-	response, err := c.HTTPClient.RequestBounded("GET", "/datasets/"+url.PathEscape(id)+"/documents?page=1&page_size=10&return_empty_metadata=true", "api", nil, nil, 20*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	result, err := decodeDatasetDocuments(response)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
 func decodeDatasetDocuments(response *Response) (*ListDocumentsResponse, error) {
 	if err := checkAuthResponse("list documents", response); err != nil {
 		return nil, err
@@ -132,23 +109,4 @@ func decodeDatasetDocuments(response *Response) (*ListDocumentsResponse, error) 
 		seen[id] = true
 	}
 	return &ListDocumentsResponse{Docs: *d.Docs, Total: *d.Total, Page: d.Page, PageSize: d.PageSize}, nil
-}
-
-func (p *Parser) parseListDatasetDocuments() (*Command, error) {
-	p.nextToken()
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM")
-	}
-	p.nextToken()
-	reference, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(reference) == "" {
-		return nil, fmt.Errorf("dataset ID or name required")
-	}
-	p.nextToken()
-	if err := p.finishParseCommand(); err != nil {
-		return nil, err
-	}
-	cmd := NewCommand("list_dataset_documents")
-	cmd.Params["dataset"] = reference
-	return cmd, nil
 }

@@ -60,11 +60,11 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 
 func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
-	case "login_user":
-		return nil, c.client.LoginUser(cmd)
-	case "logout":
+	case "admin_login_user":
+		return c.client.LoginUserByCommand(cmd)
+	case "admin_logout":
 		return c.client.Logout()
-	case "ping_server":
+	case "admin_ping_server":
 		return c.client.PingServer(cmd)
 	case "admin_show_version_command":
 		return c.AdminShowVersionCommand(cmd)
@@ -105,7 +105,7 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_list_provider_models":
 		return c.client.CommonListModelsCommand(cmd)
 	case "admin_list_provider_instance_models":
-		return c.client.CommonListInstanceModels(cmd)
+		return c.client.CommonListInstanceModelsCommand(cmd)
 	case "admin_list_provider_instances":
 		return c.client.CommonListProviderInstances(cmd)
 	case "admin_show_provider_instance":

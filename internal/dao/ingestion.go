@@ -177,6 +177,30 @@ func (dao *IngestionTaskDAO) GetAllTasks(page, pageSize int) ([]*entity.Ingestio
 	return tasks, err
 }
 
+func (dao *IngestionTaskDAO) ListByUserID(userID string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	var tasks []*entity.IngestionTask
+	var err error
+	if pageSize == 0 {
+		err = DB.Where("user_id = ?", userID).Order("create_time DESC, id DESC").Find(&tasks).Error
+	} else {
+		err = DB.Where("user_id = ?", userID).Order("create_time DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+	}
+
+	return tasks, err
+}
+
+func (dao *IngestionTaskDAO) ListByUserIDAndDatasetID(userID, datasetID string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	var tasks []*entity.IngestionTask
+	var err error
+	if pageSize == 0 {
+		err = DB.Where("user_id = ? AND dataset_id = ?", userID, datasetID).Order("create_time DESC, id DESC").Find(&tasks).Error
+	} else {
+		err = DB.Where("user_id = ? AND dataset_id = ?", userID, datasetID).Order("create_time DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+	}
+
+	return tasks, err
+}
+
 type IngestionTaskLogDAO struct{}
 
 func NewIngestionTaskLogDAO() *IngestionTaskLogDAO {
