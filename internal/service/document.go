@@ -17,6 +17,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1601,6 +1602,65 @@ type DocumentMetadataSelector struct {
 	MetadataCondition map[string]interface{} `json:"metadata_condition"`
 }
 
+// UnmarshalJSON distinguishes omitted restrictions (all documents) from
+// explicit nulls and rejects duplicate fields before they can widen a write.
+func (s *DocumentMetadataSelector) UnmarshalJSON(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return errors.New("selector must be an object")
+	}
+	var parsed DocumentMetadataSelector
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "document_ids":
+			if parsed.DocumentIDs != nil || dec.Decode(&parsed.DocumentIDs) != nil || parsed.DocumentIDs == nil {
+				return errors.New("invalid document_ids")
+			}
+		case "metadata_condition":
+			if parsed.MetadataCondition != nil || dec.Decode(&parsed.MetadataCondition) != nil || parsed.MetadataCondition == nil {
+				return errors.New("invalid metadata_condition")
+			}
+		default:
+			return errors.New("unknown document selector field")
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if err := parsed.validate(); err != nil {
+		return err
+	}
+	*s = parsed
+	return nil
+}
+
+func (s *DocumentMetadataSelector) validate() error {
+	for _, id := range s.DocumentIDs {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("document_ids must contain nonempty strings")
+		}
+	}
+	if len(s.MetadataCondition) == 0 {
+		return nil
+	}
+	for key := range s.MetadataCondition {
+		if key != "logic" && key != "conditions" {
+			return errors.New("unknown metadata_condition field")
+		}
+	}
+	if logic, ok := s.MetadataCondition["logic"]; ok && logic != "and" && logic != "or" {
+		return errors.New("invalid metadata_condition logic")
+	}
+	if _, ok := s.MetadataCondition["conditions"].([]any); !ok {
+		return errors.New("metadata_condition requires a conditions array")
+	}
+	return nil
+}
+
 // BatchUpdateDocumentMetadatasResponse summarises the operation.
 type BatchUpdateDocumentMetadatasResponse struct {
 	Updated     int `json:"updated"`
@@ -1730,9 +1790,9 @@ func validateBatchUpdateDocumentMetadatasRequest(
 			return common.CodeDataError, errors.New("Each delete requires key.")
 		}
 	}
-	if selector != nil && selector.MetadataCondition != nil {
-		if _, ok := selector.MetadataCondition["conditions"]; !ok && len(selector.MetadataCondition) > 0 {
-			return common.CodeDataError, errors.New("metadata_condition must be an object.")
+	if selector != nil {
+		if err := selector.validate(); err != nil {
+			return common.CodeDataError, err
 		}
 	}
 	return common.CodeSuccess, nil
