@@ -57,7 +57,11 @@ func TestCatalogParserAndTransport(t *testing.T) {
 			t.Errorf("wrong path %s", r.URL.Path)
 			w.WriteHeader(404)
 		}
-		if r.Header.Get("Authorization") != "fixture" {
+		wantAuth := "Bearer fixture"
+		if strings.HasPrefix(r.URL.Path, "/api/v1/admin/") {
+			wantAuth = "fixture"
+		}
+		if r.Header.Get("Authorization") != wantAuth {
 			t.Error("missing login identity")
 		}
 	}))
