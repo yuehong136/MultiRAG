@@ -20,11 +20,11 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, File, Knowledgebase, Task, db_connection
+from api.db.db_models import Connector, Connector2Kb, Document, File, Knowledgebase, Task, db_connection
 from api.db.services.connector_service import Connector2KbService
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.document_service import DocumentService, queue_raptor_o_graphrag_tasks
@@ -32,7 +32,7 @@ from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
-from api.db.services.user_service import TenantService, UserService, UserTenantService
+from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
@@ -221,6 +221,17 @@ async def delete_datasets_async(tenant_id: str, ids: list | None = None, delete_
     return await asyncio.to_thread(_run)
 
 
+def _dataset_connectors(dataset_id: str, tenant_id: str) -> Select[Any]:
+    """只投影所属租户的公开关联信息，不返回连接器配置。"""
+    return (
+        select(Connector.id, Connector.source, Connector.name, Connector2Kb.auto_parse, Connector.status)
+        .select_from(Connector2Kb)
+        .join(Connector, Connector2Kb.connector_id == Connector.id)
+        .where(Connector2Kb.kb_id == dataset_id, Connector.tenant_id == tenant_id)
+        .order_by(Connector.id)
+    )
+
+
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """更新数据集。"""
     # 字段名转换
@@ -253,7 +264,14 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
 
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
     connectors_provided = "connectors" in req
-    connectors = req.pop("connectors", None) or []
+    connectors = req.pop("connectors", [])
+    if not isinstance(connectors, list) or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] for c in connectors):
+        return False, "Invalid connectors"
+    if connectors:
+        ids = {c["id"] for c in connectors}
+        owned = db.scalars(select(Connector.id).where(Connector.id.in_(ids), Connector.tenant_id == tenant_id))
+        if len(ids) != len(connectors) or ids != set(owned):
+            return False, "Invalid connectors"
 
     if req.get("parser_config"):
         parser_config = req["parser_config"]
@@ -319,13 +337,14 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         errors = Connector2KbService.link_connectors(db, kb.id, list(connectors), tenant_id)
         if errors:
             logger.error("Link KB connectors errors: %s", errors)
+            return False, "Link dataset connectors failed"
 
     k = KnowledgebaseService.get_by_id(db, kb.id)
     if not k:
         return False, "Dataset updated failed"
 
     response_data = remap_dictionary_keys(k.to_dict())
-    response_data["connectors"] = connectors
+    response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(kb.id, tenant_id)).mappings()]
     return True, response_data
 
 
@@ -750,7 +769,10 @@ async def get_dataset(db: AsyncSession, tenant_id: str, dataset_id: str) -> tupl
     if not kb:
         return False, "Invalid Dataset ID"
 
-    return True, remap_dictionary_keys(kb.to_dict())
+    data = remap_dictionary_keys(kb.to_dict())
+    links = await db.execute(_dataset_connectors(dataset_id, kb.tenant_id))
+    data["connectors"] = [dict(row) for row in links.mappings()]
+    return True, data
 
 
 async def get_ingestion_summary(db: AsyncSession, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
@@ -877,11 +899,10 @@ def list_tags(db: Session, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
         return False, "No authorization."
 
-    tenants = UserTenantService.get_tenants_by_user_id(db, tenant_id)
-    tags: list[tuple[str, int]] = []
-    for tenant in tenants:
-        tags += settings.retriever.all_tags(tenant["tenant_id"], [dataset_id])
-    return True, tags
+    kb = KnowledgebaseService.get_by_id(db, dataset_id)
+    if not kb:
+        return False, "Invalid Dataset ID"
+    return True, settings.retriever.all_tags(kb.tenant_id, [dataset_id])
 
 
 async def list_tags_async(tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
@@ -968,12 +989,16 @@ def rename_tag(db: Session, tenant_id: str, dataset_id: str, from_tag: str, to_t
     if not kb:
         return False, "Invalid Dataset ID"
 
-    settings.docStoreConn.update(
+    from_tag, to_tag = from_tag.strip(), to_tag.strip()
+    if not from_tag or not to_tag:
+        return False, "from_tag and to_tag must not be empty"
+    if not settings.docStoreConn.update(
         {"tag_kwd": from_tag, "kb_id": [dataset_id]},
-        {"remove": {"tag_kwd": from_tag.strip()}, "add": {"tag_kwd": to_tag}},
+        {"remove": {"tag_kwd": from_tag}, "add": {"tag_kwd": to_tag}},
         search.index_name_one(kb.tenant_id, kb.name),
         dataset_id,
-    )
+    ):
+        return False, "Rename tag failed"
 
     return True, {"from": from_tag, "to": to_tag}
 

@@ -28,3 +28,18 @@ def test_dataset_tag_aggregation_normalizes_before_lookup(client: TestClient, mo
     assert aggregate.await_args.args[1] == [UUID(raw).hex]
     assert client.get(url, params={"dataset_ids": f"{raw},{UUID(int=0)}"}).json()["code"] != 0
     assert aggregate.await_count == 1
+
+
+def test_dataset_tag_routes_normalize_before_lookup(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = "018F42CE-5F00-7B44-B337-43E18F115169"
+    for method, operation, body in (
+        ("GET", "list_tags_async", None),
+        ("PUT", "rename_tag_async", {"from_tag": "a", "to_tag": "b"}),
+        ("DELETE", "delete_tags_async", {"tags": ["a"]}),
+    ):
+        service = AsyncMock(return_value=(True, []))
+        monkeypatch.setattr(dataset_api.dataset_api_service, operation, service)
+        assert client.request(method, f"/api/v1/datasets/{raw}/tags", json=body).json()["code"] == 0
+        assert service.await_args.args[1] == UUID(raw).hex
+        assert client.request(method, f"/api/v1/datasets/{UUID(int=0)}/tags", json=body).json()["code"] != 0
+        assert service.await_count == 1

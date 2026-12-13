@@ -418,6 +418,19 @@ class ESConnection(ESConnectionBase):
                 raise Exception(f"Condition `{k!s}={v!s}` value type is {type(v)!s}, expected to be int, str or list.")
         scripts = []
         params = {}
+        rename_tag = set(new_value) == {"remove", "add"} and isinstance(new_value["add"], dict) and "tag_kwd" in new_value["add"]
+        if rename_tag:
+            source, target = condition.get("tag_kwd"), new_value["add"]["tag_kwd"]
+            if not source or not target or new_value["remove"] != {"tag_kwd": source}:
+                raise ValueError("Invalid tag replacement")
+            scripts.append(
+                "def tags = ctx._source.tag_kwd;"
+                "if (tags instanceof String) { tags = [tags]; ctx._source.tag_kwd = tags; }"
+                "tags.removeIf(tag -> tag == params.source);"
+                "if (!tags.contains(params.target)) { tags.add(params.target); }"
+            )
+            params.update(source=source, target=target)
+            new_value = {}
         for k, v in new_value.items():
             if k == "remove":
                 if isinstance(v, str):
@@ -458,6 +471,9 @@ class ESConnection(ESConnectionBase):
                     parents = availability_search_parents(self.es, index_name, bool_query.to_dict())
                     ubq = ubq.script(**availability_script(int(new_value["available_int"]), parents))
                 response = ubq.execute()
+                if rename_tag:
+                    result = response.to_dict()
+                    return not result["timed_out"] and not result["failures"] and result["version_conflicts"] == 0 and result["total"] == result["updated"] + result["noops"]
                 return complete_availability_update(response) if availability else True
             except ConnectionTimeout:
                 self.logger.exception("ES request timeout")

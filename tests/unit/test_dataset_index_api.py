@@ -3,7 +3,7 @@
 import types
 from contextlib import nullcontext
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -149,12 +149,14 @@ def test_aggregate_tags_requires_ids(db):
     assert dataset_api_service.aggregate_tags(db, "tenant-unit", []) == (False, 'Lack of "dataset_ids"')
 
 
-def test_list_tags_preserves_upstream_pairs(db, monkeypatch):
+def test_list_tags_preserves_upstream_pairs(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, tid: True))
-    monkeypatch.setattr(dataset_api_service.UserTenantService, "get_tenants_by_user_id", classmethod(lambda cls, s, uid: [{"tenant_id": "t1"}]))
-    monkeypatch.setattr(settings, "retriever", types.SimpleNamespace(all_tags=lambda tid, kb_ids: [("alpha", 7)]))
+    monkeypatch.setattr(KnowledgebaseService, "get_by_id", lambda db, dataset: types.SimpleNamespace(tenant_id="t1"))
+    tags = Mock(return_value=[("alpha", 7)])
+    monkeypatch.setattr(settings, "retriever", types.SimpleNamespace(all_tags=tags))
 
     assert dataset_api_service.list_tags(db, "tenant-unit", "kb1") == (True, [("alpha", 7)])
+    tags.assert_called_once_with("t1", ["kb1"])
 
 
 # ---------------------------------------------------------------------------

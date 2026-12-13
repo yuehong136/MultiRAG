@@ -7,6 +7,7 @@ Dataset RESTful service 层单元测试 —— update_dataset
 
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy.orm import Session
@@ -14,7 +15,9 @@ from sqlalchemy.orm import Session
 import api.apps.services.dataset_api_service as svc
 
 
-def _patch_update_common(monkeypatch, kb, captured_update):
+def _patch_update_common(monkeypatch: pytest.MonkeyPatch, kb: Any, captured_update: dict[str, Any]) -> None:
+    monkeypatch.setattr(Session, "execute", Mock(return_value=Mock(mappings=lambda: [])))
+
     # 第一处 get_or_none 取 kb（带 id），第二处取重名（带 name）→ 返回 None 表示无冲突
     def fake_get_or_none(d, **kw):
         if "id" in kw:
@@ -93,17 +96,19 @@ def test_update_pipeline_shift_clears_pipeline_id(monkeypatch, db, fake_kb):
     assert cap.get("pipeline_id") == ""
 
 
-def test_update_links_connectors_only_when_provided(monkeypatch, db, fake_kb):
+def test_update_links_connectors_only_when_provided(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any]) -> None:
     kb = fake_kb()
     cap = {}
     _patch_update_common(monkeypatch, kb, cap)
     linked = []
     monkeypatch.setattr(svc.Connector2KbService, "link_connectors", lambda d, kb_id, conns, tid: linked.append(conns) or "")
 
+    monkeypatch.setattr(db, "scalars", lambda stmt: ["c1"])
+    monkeypatch.setattr(db, "execute", Mock(return_value=Mock(mappings=lambda: [{"id": "c1", "auto_parse": "1"}])))
     ok, data = svc.update_dataset(db, "t1", "kb1", {"description": "x", "connectors": [{"id": "c1"}]})
     assert ok is True
     assert linked == [[{"id": "c1"}]]
-    assert data["connectors"] == [{"id": "c1"}]
+    assert data["connectors"] == [{"id": "c1", "auto_parse": "1"}]
 
 
 def test_update_no_connector_link_when_absent(monkeypatch, db, fake_kb):

@@ -464,6 +464,10 @@ async def list_tags(
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     try:
+        dataset_id = _dataset_id(dataset_id)
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
+    try:
         success, result = await dataset_api_service.list_tags_async(tenant_id, dataset_id)
         return _respond(success, result)
     except Exception as e:
@@ -477,6 +481,10 @@ async def delete_tags(
     request: DeleteTagsRequest,
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
+    try:
+        dataset_id = _dataset_id(dataset_id)
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
     try:
         success, result = await dataset_api_service.delete_tags_async(tenant_id, dataset_id, request.tags)
         return _respond(success, result)
@@ -493,6 +501,10 @@ async def rename_tag(
 ) -> Response:
     if not request.from_tag.strip() or not request.to_tag.strip():
         return get_error_data_result(retmsg="from_tag and to_tag must not be empty")
+    try:
+        dataset_id = _dataset_id(dataset_id)
+    except ValueError as exc:
+        return get_error_data_result(retmsg=str(exc))
     try:
         success, result = await dataset_api_service.rename_tag_async(tenant_id, dataset_id, request.from_tag, request.to_tag)
         return _respond(success, result)
