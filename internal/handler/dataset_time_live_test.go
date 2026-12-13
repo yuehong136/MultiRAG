@@ -116,7 +116,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	datasets := handler.NewDatasetsHandler(service.NewDatasetsService())
+	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
 	kbService := service.NewKnowledgebaseService()
 	kbs := handler.NewKnowledgebaseHandler(kbService, nil, nil)
 	app.POST("/api/v1/datasets", datasets.CreateDataset)

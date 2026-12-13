@@ -258,7 +258,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 	}
 	counter := &datasetChunkEngine{DocEngine: store}
-	datasets := handler.NewDatasetsHandler(service.NewDatasetsService(), counter)
+	datasets := handler.NewDatasetsHandler(service.NewDatasetService(), counter)
 	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(counter), service.NewUserService())
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()

@@ -36,7 +36,7 @@ import (
 
 // DatasetsHandler handles the RESTful dataset endpoints.
 type DatasetsHandler struct {
-	datasetsService *service.DatasetsService
+	datasetsService *service.DatasetService
 	documentEngine  func() engine.DocEngine
 }
 
@@ -47,7 +47,7 @@ type listDatasetsExt struct {
 }
 
 // NewDatasetsHandler creates a new datasets handler.
-func NewDatasetsHandler(datasetsService *service.DatasetsService, documentEngines ...engine.DocEngine) *DatasetsHandler {
+func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
 	getter := engine.Get
 	if len(documentEngines) > 0 {
 		getter = func() engine.DocEngine { return documentEngines[0] }

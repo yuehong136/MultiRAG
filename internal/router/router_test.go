@@ -82,7 +82,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 	t.Cleanup(func() { local.SetAdminStatus(state.Status, state.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService(), stores...), chunkHandler: handler.NewChunkHandler(chunk.NewChunkService(stores...), service.NewUserService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService(), stores...), chunkHandler: handler.NewChunkHandler(chunk.NewChunkService(stores...), service.NewUserService())}).Setup(app)
 	live := httptest.NewServer(app)
 	t.Cleanup(live.Close)
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")

@@ -189,7 +189,7 @@ func readMetadataParserConfig(tx *gorm.DB, id string) (entity.JSONMap, error) {
 	return config, nil
 }
 
-func (s *DatasetsService) GetMetadataConfig(ctx context.Context, id, userID string) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) GetMetadataConfig(ctx context.Context, id, userID string) (map[string]any, common.ErrorCode, error) {
 	id, err := normalizeDatasetID(strings.TrimSpace(id))
 	if err != nil {
 		return nil, common.CodeArgumentError, errors.New("Invalid dataset ID.")
@@ -215,7 +215,7 @@ func (s *DatasetsService) GetMetadataConfig(ctx context.Context, id, userID stri
 	return metadataConfigView(config), common.CodeSuccess, nil
 }
 
-func (s *DatasetsService) UpdateMetadataConfig(ctx context.Context, id, userID string, req MetadataConfigRequest) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) UpdateMetadataConfig(ctx context.Context, id, userID string, req MetadataConfigRequest) (map[string]any, common.ErrorCode, error) {
 	id, err := normalizeDatasetID(strings.TrimSpace(id))
 	if err != nil {
 		return nil, common.CodeArgumentError, errors.New("Invalid dataset ID.")

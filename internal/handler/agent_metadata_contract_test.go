@@ -20,7 +20,7 @@ func TestAgentMetadataStrictRequestsBeforeSQL(t *testing.T) {
 		payloads []string
 	}{
 		{"delete", NewAgentHandler(service.NewAgentService()).DeleteAgentSessions, []string{"", `null`, `[]`, `{"ids":null}`, `{"ids":[null]}`, `{"ids":[1]}`, `{"ids":[""]}`, `{"delete_all":null}`, `{"delete_all":1}`, `{"delete_all":"true"}`, `{"ids":[],"ids":["a"]}`, `{"ids":[],"IDS":["a"]}`, `{"DeleteAll":true}`, `{"unknown":true}`, `{} {}`}},
-		{"metadata", NewDatasetsHandler(service.NewDatasetsService()).UpdateDocumentMetadataConfig, []string{"", `null`, `[]`, `{}`, `{"metadata":null}`, `{"metadata":false}`, `{"metadata":1}`, `{"Metadata":[]}`, `{"metadata":[],"enabled":true}`, `{"metadata":[],"metadata":{}}`, `{"metadata":[]} {}`}},
+		{"metadata", NewDatasetsHandler(service.NewDatasetService()).UpdateDocumentMetadataConfig, []string{"", `null`, `[]`, `{}`, `{"metadata":null}`, `{"metadata":false}`, `{"metadata":1}`, `{"Metadata":[]}`, `{"metadata":[],"enabled":true}`, `{"metadata":[],"metadata":{}}`, `{"metadata":[]} {}`}},
 		{"probe", NewAgentHandler(service.NewAgentService()).TestDBConnection, []string{"", `null`, `[]`, `{"password":null}`, `{"host":1}`, `{"db_type":"sqlite"}`, `{"db_type":"mysql"}`, `{"db_type":"mysql","sql":"DROP TABLE x"}`, `{"db_type":"mysql","url":"mysql://secret"}`, `{"port":3306,"Port":3307}`, `{"port":3306,"port":3307}`, `{} {}`}},
 	} {
 		for _, payload := range tc.payloads {

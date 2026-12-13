@@ -186,7 +186,7 @@ func startServer(config *server.Config) {
 	// Initialize service layer
 	userService := service.NewUserService()
 	documentService := service.NewDocumentService()
-	datasetsService := service.NewDatasetsService()
+	datasetsService := service.NewDatasetService()
 	kbService := service.NewKnowledgebaseService()
 	modelProviderService := service.NewModelProviderService()
 	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)

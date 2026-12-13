@@ -252,7 +252,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	index := &after53ImageIndex{}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(index)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService()), systemHandler: handler.NewSystemHandler(service.NewSystemService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(index)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), systemHandler: handler.NewSystemHandler(service.NewSystemService())}).Setup(app)
 	address := fmt.Sprintf("127.0.0.1:%d", 20000+int(time.Now().UnixNano()%40000))
 	j.Event("reserve-listener", map[string]any{"address": address})
 	listener, err := net.Listen("tcp", address)
@@ -682,7 +682,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService())}).Setup(app)
 	srv := testsupport.NewHTTP(t, app)
 	get := func(user, suffix string, allowed bool) map[string]any {
 		t.Helper()

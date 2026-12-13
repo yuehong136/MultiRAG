@@ -20,7 +20,7 @@ type DocumentMetadataConfigRequest struct {
 
 // UpdateDocumentMetadataConfig replaces the full template while preserving the
 // latest other parser fields under the same document lock as parser updates.
-func (s *DatasetsService) UpdateDocumentMetadataConfig(ctx context.Context, userID, datasetID, documentID string, req DocumentMetadataConfigRequest) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userID, datasetID, documentID string, req DocumentMetadataConfigRequest) (map[string]any, common.ErrorCode, error) {
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, errors.New("No authorization.")
 	}
