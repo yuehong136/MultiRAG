@@ -127,6 +127,18 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 			MIMEType: mimeType, CreatedBy: userID, CreatedAt: float64(time.Now().UnixNano()) / float64(time.Second),
 		}}
 	}
+	descriptors, err := storePreparedUploads(ctx, userID, store, checker, prepared)
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if len(descriptors) == 1 {
+		return descriptors[0], common.CodeSuccess, nil
+	}
+	return descriptors, common.CodeSuccess, nil
+}
+
+// Both upload gateways must publish a verified payload and descriptor as one batch.
+func storePreparedUploads(ctx context.Context, userID string, store storage.Storage, checker agentUploadObjectChecker, prepared []preparedAgentUpload) ([]AgentUploadDescriptor, error) {
 	bucket := userID + "-downloads"
 	allocated := make(map[string]struct{}, len(prepared))
 	// Fresh UUID keys are checked, never reused after a failed write. Checking
@@ -134,18 +146,18 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 	for i := range prepared {
 		id, err := allocateAgentUploadID(ctx, bucket, checker, allocated)
 		if err != nil {
-			return nil, common.CodeServerError, err
+			return nil, err
 		}
 		prepared[i].descriptor.ID = id
 		metadata, err := json.Marshal(prepared[i].descriptor)
 		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("encode runtime upload descriptor: %w", err)
+			return nil, fmt.Errorf("encode runtime upload descriptor: %w", err)
 		}
 		prepared[i].metadata = metadata
 	}
 	var attempted []string
-	fail := func(cause error) (any, common.ErrorCode, error) {
-		return nil, common.CodeServerError, compensateAgentUploads(ctx, store, checker, bucket, attempted, cause)
+	fail := func(cause error) ([]AgentUploadDescriptor, error) {
+		return nil, compensateAgentUploads(ctx, store, checker, bucket, attempted, cause)
 	}
 	for _, upload := range prepared {
 		if err := ctx.Err(); err != nil {
@@ -196,10 +208,7 @@ func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.Fil
 	for i, upload := range prepared {
 		descriptors[i] = upload.descriptor
 	}
-	if len(descriptors) == 1 {
-		return descriptors[0], common.CodeSuccess, nil
-	}
-	return descriptors, common.CodeSuccess, nil
+	return descriptors, nil
 }
 
 func allocateAgentUploadID(ctx context.Context, bucket string, checker agentUploadObjectChecker, allocated map[string]struct{}) (string, error) {

@@ -1,10 +1,12 @@
 package handler_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -404,4 +406,101 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("zero-counter reparse changed dataset totals")
 	}
 
+}
+
+type documentRoutes struct {
+	*service.DocumentService
+	actor string
+	docs  []string
+}
+
+func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *service.DocumentMetadataSelector, updates []service.DocumentMetadataUpdate, deletes []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
+	if dataset != "dataset" || len(updates) != 1 || updates[0].ValueType != "number" || len(deletes) != 1 {
+		return nil, common.CodeDataError, fmt.Errorf("invalid route")
+	}
+	r.actor, r.docs = actor, selector.DocumentIDs
+	return &service.BatchUpdateDocumentMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
+}
+func (r *documentRoutes) UploadDocumentInfos(_ context.Context, actor string, files []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error) {
+	r.actor = actor
+	descriptors := make([]service.AgentUploadDescriptor, len(files))
+	for i, file := range files {
+		descriptors[i] = service.AgentUploadDescriptor{Name: file.Filename, CreatedBy: actor}
+	}
+	return descriptors, 0, nil
+}
+func (r *documentRoutes) UploadDocumentInfoByURL(_ context.Context, actor, rawURL string) (*service.AgentUploadDescriptor, common.ErrorCode, error) {
+	r.actor = actor
+	return &service.AgentUploadDescriptor{Name: rawURL, CreatedBy: actor}, 0, nil
+}
+func TestDocumentMetadataBatchAndUploadHTTP(t *testing.T) {
+	svc := &documentRoutes{}
+	h := handler.NewDocumentHandler(svc)
+	app := gin.New()
+	app.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Actor") != "" {
+			c.Set("user", &entity.User{ID: "actor"})
+		}
+	})
+	app.POST("/:dataset_id/metadata/update", h.MetadataBatchUpdate)
+	app.PATCH("/:dataset_id/documents/metadatas", h.UpdateDocumentMetadatas)
+	app.POST("/documents/upload", h.UploadInfo)
+	send := func(req *http.Request, code common.ErrorCode) any {
+		t.Helper()
+		svc.actor = ""
+		recorder := httptest.NewRecorder()
+		app.ServeHTTP(recorder, req)
+		var response map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response["code"] != float64(code) || recorder.Code != 200 {
+			t.Fatal(recorder.Code, recorder.Body.String())
+		}
+		if (svc.actor == "actor") != (code == 0) {
+			t.Fatal("wrong user binding", svc.actor)
+		}
+		return response["data"]
+	}
+	for method, route := range map[string]string{"POST": "/dataset/metadata/update", "PATCH": "/dataset/documents/metadatas"} {
+		send(httptest.NewRequest(method, route, nil), common.CodeUnauthorized)
+		req := httptest.NewRequest(method, route, strings.NewReader(`{"selector":{"document_ids":["a","b"]},"updates":[{"key":"score","value":"1","valueType":"number"}],"deletes":[{"key":"extra"}]}`))
+		req.Header.Set("X-Actor", "1")
+		data := send(req, 0).(map[string]any)
+		if data["matched_docs"] != float64(2) || data["updated"] != float64(1) || strings.Join(svc.docs, ",") != "a,b" {
+			t.Fatal(data, svc.docs)
+		}
+	}
+	for _, test := range []struct {
+		count  int
+		suffix string
+		code   common.ErrorCode
+	}{{0, "", common.CodeArgumentError}, {1, "?url=", common.CodeArgumentError}, {1, "?url=https://example.org", common.CodeArgumentError}, {0, "?url=https://example.org", 0}, {1, "", 0}, {2, "", 0}} {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for i := 0; i < test.count; i++ {
+			part, err := writer.CreateFormFile("file", fmt.Sprintf("%d.txt", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write([]byte("body")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/documents/upload"+test.suffix, &body)
+		if test.count > 0 {
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+		}
+		req.Header.Set("X-Actor", "1")
+		data := send(req, test.code)
+		if test.code == 0 {
+			if test.count == 2 {
+				if len(data.([]any)) != 2 {
+					t.Fatal(data)
+				}
+			} else if data.(map[string]any)["created_by"] != "actor" {
+				t.Fatal(data)
+			}
+		}
+	}
 }
