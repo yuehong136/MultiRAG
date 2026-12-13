@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from api.db.services import model_provider_service, static_model_catalog
 
-router = APIRouter()
+all_models_router = APIRouter()
 
 
 def error(status: int, message: str) -> JSONResponse:
@@ -19,7 +19,7 @@ def has_body(request: Request) -> bool:
     return request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
 
 
-@router.get("/all-models")
+@all_models_router.get("/all-models")
 def list_all_models(request: Request) -> JSONResponse:
     # The shared CLI uses a zero-based offset and size zero for the full catalog.
     query = request.query_params
@@ -36,7 +36,7 @@ def list_all_models(request: Request) -> JSONResponse:
     return JSONResponse({"code": 0, "message": "success", "data": rows, "total": total})
 
 
-@router.get("/all-models/{model_name:path}")
+@all_models_router.get("/all-models/{model_name:path}")
 def show_model(model_name: str, request: Request) -> JSONResponse:
     # FastAPI decodes %2F before matching the path. Keep the full Base64 selector.
     try:
@@ -53,6 +53,12 @@ def show_model(model_name: str, request: Request) -> JSONResponse:
     if row is None:
         return error(404, "Model not found")
     return JSONResponse({"code": 0, "message": "success", "data": row})
+
+
+# Admin catalog access is static. The user server resolves tenant selectors
+# separately before calling the same public projection.
+router = APIRouter()
+router.include_router(all_models_router)
 
 
 @router.get("/providers/{provider_name}/models/{model_name:path}")

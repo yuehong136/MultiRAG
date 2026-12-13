@@ -1,18 +1,20 @@
 """Provider/instance management with tenant ownership and atomic writes."""
 
+import asyncio
 import re
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from pydantic import Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider, get_async_db
+from api.db.db_models import TenantLangfuse, TenantModel, TenantModelInstance, TenantModelProvider, get_async_db
 from api.db.model_contract import (
     MODEL_TYPE_BITS,
     ConnectionCandidate,
@@ -24,14 +26,16 @@ from api.db.model_contract import (
     InstanceModelInput,
     InstanceModelTypesInput,
     InstancePatch,
+    ModelInput,
     ModelPatch,
     ProviderInput,
 )
 from api.db.provider_catalog import provider_order, provider_urls, public_factories
 from api.db.services import model_provider_service as service
 from api.db.services.provider_model_resolution import model_records
-from api.model_catalog import router as catalog_router
+from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
+from common.asyncio_utils import finish_owned_work
 
 
 class ModelRoute(APIRoute):
@@ -60,7 +64,7 @@ class ModelRoute(APIRoute):
 
 
 router = APIRouter(route_class=ModelRoute)
-router.include_router(catalog_router, dependencies=[Depends(async_current_user)])
+router.include_router(all_models_router, dependencies=[Depends(async_current_user)])
 
 
 def result(data: Any = None) -> dict[str, Any]:
@@ -155,22 +159,39 @@ async def add_provider(body: ProviderInput, db: AsyncSession = Depends(get_async
     return await write(db, lambda: service.add_provider(db, user.id, body.provider_name))
 
 
+@router.get("/providers/{provider_name}", summary="Show a provider by ID or factory name")
+async def show_provider(provider_name: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+    name = await service.catalog_provider_name(db, user.id, provider_name)
+    factory = next((entry for entry in public_factories() if entry["name"] == name), None)
+    if factory is None:
+        raise failure(404, "Provider not found")
+    url = factory.get("url")
+    return result({"name": name, "base_url": provider_urls(name) or {"default": url if isinstance(url, str) else ""}, "total_models": len(factory.get("llm", []))})
+
+
 @router.delete("/providers/{provider_name}")
 async def delete_provider(provider_name: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     return await write(db, lambda: service.delete_provider(db, user.id, provider_name))
 
 
 @router.get("/providers/{provider_name}/models")
-async def catalog_models(provider_name: str, request: Request, _user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def catalog_models(provider_name: str, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         regions = request.query_params.getlist("region")
         if len(regions) > 1:
             raise failure(422, "Duplicate region parameter")
-        return page([model.model_dump() for model in service.public_catalog(provider_name, regions[0] if regions else "")], request)
+        name = await service.catalog_provider_name(db, user.id, provider_name)
+        return page([model.model_dump() for model in service.public_catalog(name, regions[0] if regions else "")], request)
     except ValueError:
         raise failure(422, "Invalid provider region") from None
     except LookupError:
         raise failure(404, "Provider not found") from None
+
+
+@router.get("/providers/{provider_name}/models/{model_name:path}")
+async def catalog_model(provider_name: str, model_name: str, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> JSONResponse:
+    name = await service.catalog_provider_name(db, user.id, provider_name)
+    return show_provider_model(name, model_name, request)
 
 
 @router.get("/providers/{provider_name}/instances")
@@ -184,7 +205,9 @@ async def instances(provider_name: str, request: Request, db: AsyncSession = Dep
 
 
 @router.post("/providers/{provider_name}/models/discovery")
-async def discover_models(provider_name: str, body: DiscoveryInput, request: Request, response: Response, _user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def discover_models(
+    provider_name: str, body: DiscoveryInput, request: Request, response: Response, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
     from core.llm.model_meta import DiscoveryError
 
     response.headers["Cache-Control"] = "no-store"
@@ -193,7 +216,9 @@ async def discover_models(provider_name: str, body: DiscoveryInput, request: Req
         raise failure(422, "Unexpected discovery query parameter")
     page([], request)
     try:
-        return page([model.model_dump() for model in await service.discover_models(provider_name, body)], request)
+        name = await service.catalog_provider_name(db, user.id, provider_name)
+        await db.rollback()
+        return page([model.model_dump() for model in await service.discover_models(name, body)], request)
     except LookupError:
         raise failure(404, "Provider not found") from None
     except DiscoveryError as error:
@@ -210,6 +235,15 @@ async def connection(provider_name: str, body: ConnectionCandidate, db: AsyncSes
         raise failure(404, "Requested model resource not found") from None
     except ValueError as error:
         raise failure(400, str(error)) from None
+
+
+@router.get("/providers/{provider_name}/instances/{instance_name}", summary="Show an owned instance by ID or name")
+async def show_instance(provider_name: str, instance_name: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+    try:
+        provider, instance = await service.instance_for_owner(db, user.id, provider_name, instance_name)
+    except LookupError:
+        raise failure(404, "Instance not found") from None
+    return result(service.instance_projection(instance, provider))
 
 
 @router.get("/providers/{provider_name}/instances/{instance_name}/connection")
@@ -284,6 +318,70 @@ async def patch_model(
         return service.model_projection(*row)
 
     return await write(db, operation)
+
+
+class InstanceChat(ModelInput):
+    message: StrictStr = Field(min_length=1)
+    stream: StrictBool = False
+    thinking: StrictBool = False
+
+
+@router.post("/providers/{provider_name}/instances/{instance_name}/models/{model_name:path}", response_model=None)
+async def chat_to_model(
+    provider_name: str, instance_name: str, model_name: str, body: InstanceChat, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any] | StreamingResponse:
+    from api.db.services.llm_service import LLMBundle, llm_bundle_scope
+    from api.db.services.tenant_llm_service import PreparedTenantLLM
+
+    if not body.message.strip():
+        raise failure(422, "A message is required")
+    try:
+        config = await service.instance_chat_config(db, user.id, provider_name, instance_name, model_name)
+    except LookupError:
+        raise failure(404, "Requested chat model not found") from None
+    keys = await db.get(TenantLangfuse, user.id)
+    prepared = PreparedTenantLLM(user.id, config, (keys.public_key, keys.secret_key, keys.host) if keys else None)
+    await db.rollback()
+
+    history = [{"role": "user", "content": body.message}]
+    options = {"temperature": 0.9}
+
+    async def stream() -> AsyncIterator[str]:
+        from api.db.services.dialog_service import _stream_with_think_delta
+
+        try:
+            async with llm_bundle_scope():
+                bundle = await finish_owned_work(asyncio.to_thread(LLMBundle.from_prepared, prepared))
+                chunks = bundle.async_chat_streamly_delta("", history, options, thinking=body.thinking)
+                events = _stream_with_think_delta(chunks, min_tokens=0)
+                try:
+                    async for kind, text, state in events:
+                        if kind != "text" or state.in_think:
+                            continue
+                        if "**ERROR**" in text:
+                            raise RuntimeError("Model rejected the message")
+                        # SSE continuation lines must stay inside the same event.
+                        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\ndata: ")
+                        yield f"data: [MESSAGE]{text}\n\n"
+                finally:
+                    for iterator in (events, chunks):
+                        if hasattr(iterator, "aclose"):
+                            await iterator.aclose()
+            yield "data: [DONE]\n\n"
+        except Exception:
+            yield "data: [ERROR]Model chat failed\n\n"
+
+    if body.stream:
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    try:
+        async with llm_bundle_scope():
+            bundle = await finish_owned_work(asyncio.to_thread(LLMBundle.from_prepared, prepared))
+            answer = await bundle.async_chat("", history, options, thinking=body.thinking)
+        if not answer or "**ERROR**" in answer:
+            raise RuntimeError("Model rejected the message")
+    except Exception:
+        raise failure(502, "Model chat failed") from None
+    return result({"answer": answer, "reasoning_content": ""})
 
 
 @router.delete("/providers/{provider_name}/instances/{instance_name}/models")

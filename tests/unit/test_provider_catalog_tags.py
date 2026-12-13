@@ -2,10 +2,13 @@
 
 from copy import deepcopy
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db.db_models import get_async_db
 from api.db.services import model_provider_service as service
 from common import settings
 
@@ -31,7 +34,9 @@ def test_catalog_merges_repeated_capabilities_without_mutating_source(repeated_c
     assert repeated_catalog == before
 
 
-def test_public_catalog_and_discovery_preserve_stable_unique_tags(client: TestClient, repeated_catalog: list[dict[str, Any]]) -> None:
+def test_public_catalog_and_discovery_preserve_stable_unique_tags(client: TestClient, repeated_catalog: list[dict[str, Any]], async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
     response = client.get("/api/v1/providers/fixture/models")
     assert response.status_code == 200
     assert response.json()["code"] == 0

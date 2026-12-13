@@ -18,7 +18,6 @@ from api.db.model_contract import (
     InstanceModelTypesInput,
     InstancePatch,
     ModelRegistration,
-    parse_model_id,
 )
 from api.db.provider_catalog import provider_order, provider_transport, public_factories, regional_provider
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
@@ -166,14 +165,25 @@ async def lock_owner(db: AsyncSession, tenant_id: str) -> Tenant:
     return owner
 
 
-async def provider_for_owner(db: AsyncSession, tenant_id: str, name: str) -> TenantModelProvider:
+async def _find_provider(db: AsyncSession, tenant_id: str, selector: str) -> TenantModelProvider | None:
+    """Prefer an owned ID over an identically named provider, even for legacy IDs."""
     query = (
         select(TenantModelProvider)
-        .where(TenantModelProvider.tenant_id == tenant_id, or_(TenantModelProvider.provider_name == name, TenantModelProvider.id == name))
-        .order_by((TenantModelProvider.id == name).desc())
+        .where(TenantModelProvider.tenant_id == tenant_id, or_(TenantModelProvider.provider_name == selector, TenantModelProvider.id == selector))
+        .order_by((TenantModelProvider.id == selector).desc())
         .limit(1)
     )
-    provider = await db.scalar(query)
+    return await db.scalar(query)
+
+
+async def catalog_provider_name(db: AsyncSession, tenant_id: str, selector: str) -> str:
+    """A public factory can be browsed before it has a tenant registration."""
+    provider = await _find_provider(db, tenant_id, selector)
+    return provider.provider_name if provider is not None else selector
+
+
+async def provider_for_owner(db: AsyncSession, tenant_id: str, name: str) -> TenantModelProvider:
+    provider = await _find_provider(db, tenant_id, name)
     if provider is None:
         raise LookupError("Provider not found")
     return provider
@@ -302,13 +312,23 @@ async def require_available_instance_name(db: AsyncSession, provider_id: str, na
 
 
 async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str, request: ConnectionCandidate) -> dict[str, Any]:
-    from api.db.services.provider_verification import verify_model
-
     if db.new or db.dirty or db.deleted:
         raise ValueError("Connection verification requires a clean transaction")
-    if parse_model_id(provider_name):
-        provider_name = (await provider_for_owner(db, tenant_id, provider_name)).provider_name
-    models = candidate_models(provider_name, request)
+    provider = await _find_provider(db, tenant_id, provider_name)
+    name = provider.provider_name if provider is not None else provider_name
+    return await _verify_registration(db, tenant_id, provider, name, request, candidate_models(name, request))
+
+
+async def _verify_registration(
+    db: AsyncSession,
+    tenant_id: str,
+    provider: TenantModelProvider | None,
+    provider_name: str,
+    request: ConnectionCandidate,
+    models: list[ModelRegistration],
+) -> dict[str, Any]:
+    from api.db.services.provider_verification import verify_model
+
     probe = models[0]
     if request.model_ids is None and request.custom_model is None and not request.custom_models:
         target = regional_provider(provider_name, request.region)
@@ -322,7 +342,6 @@ async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str,
     owner = await db.get(Tenant, tenant_id)
     if owner is None or owner.status != "1":
         raise LookupError("Tenant not found")
-    provider = await db.scalar(select(TenantModelProvider).where(TenantModelProvider.tenant_id == tenant_id, TenantModelProvider.provider_name == provider_name))
     if provider is not None and provider.status != "active":
         raise ValueError("Provider is inactive")
     if provider is not None and isinstance(request, InstanceInput):
@@ -359,14 +378,25 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
 
 
 async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, request: InstanceInput) -> dict[str, Any]:
-    if parse_model_id(provider_name):
-        provider_name = (await provider_for_owner(db, tenant_id, provider_name)).provider_name
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("Connection verification requires a clean transaction")
+    selector = provider_name
+    existing = await _find_provider(db, tenant_id, selector)
+    existing_id = existing.id if existing is not None else None
+    if existing is not None:
+        provider_name = existing.provider_name
     models = candidate_models(provider_name, request)
-    await verify_candidate(db, tenant_id, provider_name, request)
+    await _verify_registration(db, tenant_id, existing, provider_name, request, models)
     owner = await lock_owner(db, tenant_id)
     if owner.status != "1":
         raise LookupError("Tenant not found")
-    provider = await db.scalar(select(TenantModelProvider).where(TenantModelProvider.tenant_id == tenant_id, TenantModelProvider.provider_name == provider_name))
+    # Verification releases the read transaction. Never attach the verified
+    # credential to a replacement registration or re-create a deleted ID.
+    provider = await _find_provider(db, tenant_id, selector)
+    if existing_id is not None and (provider is None or provider.id != existing_id):
+        raise ModelConflict("Provider changed during verification")
+    if provider is not None and provider.provider_name != provider_name:
+        raise ModelConflict("Provider changed during verification")
     if provider is None:
         provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=provider_name, status="active")
         db.add(provider)
@@ -380,7 +410,7 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     db.add(instance)
     await db.flush()
     for model in models:
-        await add_model(db, tenant_id, provider_name, instance.instance_name, model)
+        await add_model(db, tenant_id, provider.id, instance.id, model)
     return instance_projection(instance, provider)
 
 
@@ -479,9 +509,16 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
         query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
         if model_id:
             query = query.where(TenantModel.id == model_id)
-        for value, column in ((model_provider, TenantModelProvider.provider_name), (model_instance, TenantModelInstance.instance_name), (model_name, TenantModel.model_name)):
-            if value:
-                query = query.where(column == value)
+        if model_provider and model_instance:
+            provider, instance = await instance_for_owner(db, tenant_id, model_provider, model_instance)
+            query = query.where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id)
+        elif model_provider:
+            provider = await provider_for_owner(db, tenant_id, model_provider)
+            query = query.where(TenantModel.provider_id == provider.id)
+        elif model_instance:
+            query = query.where(TenantModelInstance.instance_name == model_instance)
+        if model_name:
+            query = query.where(TenantModel.model_name == model_name)
         row = (await db.execute(query)).one_or_none()
         if row is None:
             raise LookupError("Model not found")
@@ -542,3 +579,22 @@ async def resolve_config(db: AsyncSession, tenant_id: str, model_id: str, model_
     if row is None:
         raise LookupError("Model is unavailable for the requested capability")
     return TenantLLMService.decode_model_config(model_config(*row, capability=model_type))
+
+
+async def instance_chat_config(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, model_name: str) -> dict[str, Any]:
+    """Resolve an active registered model under the selected owner and instance."""
+    from api.db.services.tenant_llm_service import TenantLLMService
+
+    provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    query = model_records().where(
+        TenantModelProvider.tenant_id == tenant_id,
+        TenantModel.provider_id == provider.id,
+        TenantModel.instance_id == instance.id,
+        TenantModel.model_name == model_name,
+    )
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        raise LookupError("Model not found")
+    config = TenantLLMService.decode_model_config(model_config(*row, capability="chat"))
+    config["api_key"] = config.get("api_key_payload", config["api_key"])
+    return config

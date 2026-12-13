@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.model_contract import DiscoveryInput
 from api.db.services import model_provider_service
@@ -26,6 +28,10 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
         },
         {"id": "embedding", "domain": "Embedding"},
         {"id": "embedding-task", "task_type": ["ImageEmbedding"]},
+        {"id": "text-task", "task_type": ["TextEmbedding"]},
+        {"id": "mixed-task", "task_type": ["Generate", "TextEmbedding", "ImageEmbedding"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "unrelated", "task_type": ["Generate"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "disabled-task", "task_type": ["TextEmbedding"], "status": "Shutdown"},
         {"id": "embedding-output", "modalities": {"output_modalities": ["embeddings"]}},
         {"id": "voice", "modalities": {"output_modalities": ["audio"]}},
         {"id": "shutdown", "status": "Shutdown"},
@@ -41,10 +47,11 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     assert ModelMeta["VolcEngine"] is VolcEngine
     items = await model_provider_service.discover_models("VolcEngine", DiscoveryInput(api_key=key))
     by_name = {item.model_name: item for item in items}
-    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output"}
+    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "text-task", "mixed-task", "unrelated"}
     assert by_name["vision"].model_types == ["chat", "image2text"]
     assert by_name["vision"].max_tokens == 0 and by_name["vision"].features == ["is_tools", "thinking"]
-    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name != "vision")
+    assert by_name["unrelated"].model_types == ["chat"]
+    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name not in {"vision", "unrelated"})
     assert all(item.source == "remote" for item in items) and all(client.is_closed for client in clients)
 
 
@@ -52,6 +59,8 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     "row",
     [
         {"id": "x", "task_type": None},
+        {"id": "x", "task_type": "TextEmbedding"},
+        {"id": "x", "task_type": ["ImageEmbedding", None]},
         {"id": "x", "modalities": []},
         {"id": "x", "token_limits": {"max_input_token_length": True}},
         {"id": "x", "token_limits": {"max_reasoning_token_length": float("inf")}},
@@ -134,3 +143,24 @@ async def test_complete_inventory_exceeds_api_page_size(monkeypatch: pytest.Monk
     clients = transport(monkeypatch, lambda _: httpx.Response(200, json={"data": [{"id": f"model-{i}", "domain": "Embedding"} for i in range(125)]}))
     assert len(await VolcEngine("fixture").get_model_list()) == 125
     assert all(client.is_closed for client in clients)
+
+
+def test_task_embeddings_reach_discovery_route(client: TestClient, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from api.db.db_models import get_async_db
+
+    rows = [
+        {"id": "text", "task_type": ["TextEmbedding"]},
+        {"id": "mixed", "task_type": ["Generate", "ImageEmbedding"], "modalities": {"output_modalities": ["text"]}},
+        {"id": "retired", "status": "Shutdown", "task_type": ["ImageEmbedding"]},
+        {"id": "chat", "task_type": ["Generate"], "modalities": {"output_modalities": ["text"]}},
+    ]
+    clients = transport(monkeypatch, lambda _: httpx.Response(200, json={"data": rows}))
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "VolcEngine", "llm": []}])
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
+    reply = client.post("/api/v1/providers/VolcEngine/models/discovery", json={"api_key": "fixture-ark"})
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    assert {row["model_name"]: row["model_types"] for row in reply.json()["data"]["items"]} == {"mixed": ["embedding"], "text": ["embedding"], "chat": ["chat"]}
+    assert clients and all(item.is_closed for item in clients)

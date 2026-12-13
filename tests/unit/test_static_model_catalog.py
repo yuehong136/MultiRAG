@@ -4,11 +4,14 @@ import base64
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db.db_models import get_async_db
 from api.db.services import static_model_catalog
 from api.utils.api_utils import async_current_user
 from common import settings
@@ -89,12 +92,17 @@ def test_invalid_selector_and_pagination_fail(client: TestClient, suffix: str) -
     assert response.status_code == 400 and response.json()["code"] == 400
 
 
-def test_get_bodies_cannot_select_a_model(client: TestClient) -> None:
+def test_get_bodies_cannot_select_a_model(client: TestClient, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
     for url in (CATALOG, detail("A"), "/api/v1/providers/OpenAI/models/A"):
         assert client.request("GET", url, json={"model_name": "zzkj-think"}).status_code == 400
 
 
-def test_public_provider_route_never_falls_back_across_scopes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_provider_route_never_falls_back_across_scopes(client: TestClient, monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
+
     def factory(name: str, limit: int) -> dict[str, object]:
         return {"name": name, "llm": [{"llm_name": "org/model", "mdl_type": "chat", "max_tokens": limit, "api_key": "not-public"}]}
 
