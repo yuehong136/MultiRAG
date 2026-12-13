@@ -148,23 +148,39 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		}
 		return raw
 	}
-	var stored struct {
-		Messages []map[string]interface{} `json:"messages"`
-	}
+	var stored []map[string]interface{}
 	if err := json.Unmarshal([]byte(readStored("sync-session")), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages) != 4 || stored.Messages[3]["content"] != "answer" || stored.Messages[3]["role"] != "assistant" {
+	if len(stored) != 4 || stored[3]["content"] != "answer" || stored[3]["role"] != "assistant" {
 		t.Fatalf("persisted=%#v", stored)
 	}
 	var frames []string
 	streamConfig := map[string]interface{}{"thinking": false, "temperature": 0.0, "stream": true}
 	err = svc.CompletionStream(context.Background(), "session-user", "stream-session", messages, "", streamConfig, "msg", func(data string) error { frames = append(frames, data); return nil })
-	if err != nil || len(frames) != 4 || !strings.Contains(frames[len(frames)-1], `"data":true`) {
+	// The shared RAG stream now separates reasoning, visible increments,
+	// the projected pre-commit answer, and the committed answer/terminal.
+	if err != nil || len(frames) != 6 || frames[5] != `data: {"code":0,"data":true,"message":""}`+"\n\n" {
 		t.Fatalf("stream %v %v", frames, err)
 	}
-	if !strings.Contains(frames[0], `"conversation_id":"stream-session"`) || !strings.Contains(frames[0], `"message_id":"msg"`) || !strings.Contains(frames[0], `"reference":[`) || !strings.Contains(frames[0], `"reasoning_content":"reason"`) || !strings.Contains(frames[2], `"answer":"part two"`) || !strings.Contains(readStored("stream-session"), "part two") {
-		t.Fatalf("stream/readback=%v", frames)
+	for i, want := range []string{"", "part", "part two", "part two", "part two"} {
+		var event struct{ Data map[string]any }
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[i], "data: ")), &event); err != nil {
+			t.Fatal(err)
+		}
+		data := event.Data
+		if data["conversation_id"] != "stream-session" || data["message_id"] != "msg" || data["reasoning_content"] != "reason" || data["answer"] != want || data["final"] != (i == 4) || !reflect.DeepEqual(data["reference"], map[string]any{"chunks": []any{}, "doc_aggs": []any{}}) {
+			t.Fatalf("unexpected stream frame %d: %#v", i, data)
+		}
+	}
+	if !strings.Contains(readStored("stream-session"), "part two") {
+		t.Fatal("stream answer missing from SQL")
+	}
+	for id, want := range map[string]string{"sync-session": "answer", "stream-session": "part two"} {
+		payload, code, err := svc.GetSession(t.Context(), "session-tenant", "session-dialog", id)
+		if err != nil || code != 0 || len(payload.Messages) != 4 || payload.Messages[3]["content"] != want || payload.Messages[3]["id"] != "msg" || payload.Messages[3]["created_at"] == nil || len(payload.Reference) != 1 {
+			t.Fatal("reopened conversation", id, payload, code, err)
+		}
 	}
 	before := readStored("embedded-session")
 	if _, err := svc.Completion(context.Background(), "session-user", "embedded-session", messages, name, config, "msg"); err != nil {
@@ -242,12 +258,19 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	var imageCalls atomic.Int32
 	imageProvider := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		imageCalls.Add(1)
-		var body struct{ Messages []models.Message }
+		var body struct {
+			Messages []models.Message
+			Stream   bool
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
 		if len(body.Messages) != 3 || body.Messages[0].Content != "rules" || body.Messages[1].ReasoningContent == nil || *body.Messages[1].ReasoningContent != "old reasoning" || !reflect.DeepEqual(body.Messages[2].Content, imageParts) {
 			t.Fatalf("image history lost %#v", body)
+		}
+		if body.Stream && imageCalls.Load() == 3 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"vision stream"}}]}`+"\n\ndata: [DONE]\n\n")
+			return
 		}
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"image answer","reasoning_content":"image thought"}}]}`)
 	}))
@@ -260,15 +283,25 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if err := json.Unmarshal([]byte(readStored("sync-session")), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages) != 3 || !reflect.DeepEqual(stored.Messages[1]["content"], imageParts) || stored.Messages[0]["reasoning_content"] != "old reasoning" || stored.Messages[2]["content"] != "image answer" {
+	if len(stored) != 3 || !reflect.DeepEqual(stored[1]["content"], imageParts) || stored[0]["reasoning_content"] != "old reasoning" || stored[2]["content"] != "image answer" {
 		t.Fatalf("image persistence lost %#v", stored)
 	}
 	before = readStored("sync-session")
-	if err := svc.CompletionStream(context.Background(), "session-user", "sync-session", imageHistory, "", streamConfig, "image-msg", func(string) error { t.Fatal("multimodal stream emitted data"); return nil }); err == nil {
-		t.Fatal("multimodal session stream accepted")
+	// An unauthorized session must still be rejected before any provider call.
+	if err := svc.CompletionStream(t.Context(), "unauthorized", "sync-session", imageHistory, "", streamConfig, "image-msg", func(string) error { t.Fatal("unauthorized stream emitted data"); return nil }); !errors.Is(err, ErrChatSessionAccessDenied) || readStored("sync-session") != before || imageCalls.Load() != 1 {
+		t.Fatal("unauthorized stream changed state or contacted provider", err)
 	}
-	if readStored("sync-session") != before || imageCalls.Load() != 1 {
-		t.Fatal("rejected stream changed state or contacted provider")
+	// The shared model driver now streams multimodal history. A non-SSE
+	// response to a streaming request must not overwrite a committed answer.
+	if err := svc.CompletionStream(t.Context(), "session-user", "sync-session", imageHistory, "", streamConfig, "image-msg", func(string) error { t.Fatal("invalid stream emitted data"); return nil }); err == nil || readStored("sync-session") != before || imageCalls.Load() != 2 {
+		t.Fatal("invalid provider stream changed state or was accepted", err)
+	}
+	frames = nil
+	if err := svc.CompletionStream(t.Context(), "session-user", "sync-session", imageHistory, "", streamConfig, "image-msg", func(data string) error { frames = append(frames, data); return nil }); err != nil || len(frames) < 2 || !strings.Contains(frames[len(frames)-2], `"final":true`) || !strings.Contains(frames[len(frames)-1], `"data":true`) || imageCalls.Load() != 3 {
+		t.Fatal("multimodal stream failed", frames, err)
+	}
+	if err := json.Unmarshal([]byte(readStored("sync-session")), &stored); err != nil || len(stored) != 3 || !reflect.DeepEqual(stored[1]["content"], imageParts) || stored[2]["content"] != "vision stream" {
+		t.Fatal("stream SQL mismatch", stored, err)
 	}
 	if _, err := models.NewDummyModel(nil, models.URLSuffix{}).ChatWithMessages("m", nil, nil, nil); err == nil {
 		t.Fatal("unsupported model succeeded")

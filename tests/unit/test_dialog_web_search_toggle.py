@@ -1033,3 +1033,78 @@ def test_citation_prompt_requires_actual_source_ids(overrides: dict[str, str]) -
     assert "actual chunk IDs from the provided knowledge blocks" in prompt
     if overrides:
         assert prompt.startswith("Custom guidance")
+
+
+@pytest.fixture(params=["empty", "caller", "configured", "retrieved"])
+def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, dialog_pipeline_stubs: _PipelineProbe) -> tuple[str, dict[str, str], list[str]]:
+    """Run the complete prompt and citation code with a controlled model and retriever."""
+    case = request.param
+    prompts: list[str] = []
+    supplied = {"knowledge": "caller"} if case in {"caller", "retrieved"} else {}
+    answer = "answer [ID:0]" if case == "retrieved" else "answer"
+    if case == "configured":
+        dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = "no evidence"
+    bundle = _PipelineBundle()
+    kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit")
+    monkeypatch.setattr(dialog_service, "get_models", lambda *_: ([kb], bundle, None, bundle, None))
+    monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
+
+    async def retrieval(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if case != "retrieved":
+            return {"chunks": [], "doc_aggs": []}
+        return {"chunks": [{"doc_id": "source", "chunk_id": "1", "content_with_weight": "retrieved", "vector": [1.0]}], "doc_aggs": [{"doc_id": "source"}]}
+
+    monkeypatch.setattr(dialog_service.settings, "retriever", SimpleNamespace(retrieval=retrieval, retrieval_by_children=lambda chunks, *_: chunks))
+    monkeypatch.setattr(dialog_service, "kb_prompt", lambda result, *_: [row["content_with_weight"] for row in result["chunks"]])
+
+    def generate(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> str:
+        prompts.append(prompt)
+        return answer
+
+    async def generate_async(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> str:
+        return generate(self, prompt)
+
+    def generate_stream(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> Iterator[str]:
+        yield generate(self, prompt)
+
+    async def generate_async_stream(self: _PipelineBundle, prompt: str, *args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield generate(self, prompt)
+
+    monkeypatch.setattr(_PipelineBundle, "chat", generate)
+    monkeypatch.setattr(_PipelineBundle, "async_chat", generate_async)
+    monkeypatch.setattr(_PipelineBundle, "chat_streamly", generate_stream)
+    monkeypatch.setattr(_PipelineBundle, "async_chat_streamly_delta", generate_async_stream)
+    return case, supplied, prompts
+
+
+def _assert_knowledge_answer(events: list[dict[str, Any]], case: str, prompts: list[str]) -> None:
+    last = events[-1]
+    if case == "configured":
+        assert last["answer"] == "no evidence" and not prompts
+        assert last["reference"]["chunks"] == []
+        return
+    assert len(prompts) == 1
+    if case == "retrieved":
+        assert prompts[0].startswith("Use \n------\nretrieved") and "caller" not in prompts[0]
+        assert last["answer"] == "answer [ID:0]"
+        assert last["reference"]["doc_aggs"] == [{"doc_id": "source"}]
+        assert last["reference"]["chunks"] == [{"doc_id": "source", "chunk_id": "1", "content_with_weight": "retrieved"}]
+    else:
+        assert prompts[0] == ("Use caller" if case == "caller" else "Use ")
+        assert last["answer"] == "answer" and last["reference"] == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProbe, knowledge_answer_case: tuple[str, dict[str, str], list[str]], stream: bool) -> None:
+    case, supplied, prompts = knowledge_answer_case
+    events = list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=stream, **supplied))
+    _assert_knowledge_answer(events, case, prompts)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeline_stubs: _PipelineProbe, knowledge_answer_case: tuple[str, dict[str, str], list[str]], stream: bool) -> None:
+    case, supplied, prompts = knowledge_answer_case
+    events = [event async for event in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=stream, **supplied)]
+    _assert_knowledge_answer(events, case, prompts)
+    if stream:
+        assert events[-1]["final"] is True

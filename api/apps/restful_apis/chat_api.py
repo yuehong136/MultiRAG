@@ -244,11 +244,22 @@ def build_chat_response(db: Session, chat: Any) -> dict[str, Any]:
     return data
 
 
+def _stored_session_messages(raw: Any) -> list[dict[str, Any]]:
+    """Read both current array rows and the original Go message wrapper."""
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        raw = raw.get("messages")
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise ValueError("Invalid stored session messages")
+    return raw
+
+
 def build_session_response(session: Any) -> dict[str, Any]:
     data = _model_to_dict(session)
     data.pop("_sa_instance_state", None)
     data["chat_id"] = data.pop("dialog_id", data.get("chat_id"))
-    data["messages"] = data.pop("message", data.get("messages") or [])
+    data["messages"] = _stored_session_messages(data.pop("message", data.get("messages")))
     return data
 
 
@@ -1163,6 +1174,8 @@ async def update_session(
 
         try:
             req = request.model_dump(exclude_unset=True)
+            if not req:
+                return _error("Request body cannot be empty", RetCode.ARGUMENT_ERROR)
             if not ConversationService.query(s, id=session_id, dialog_id=chat_id):
                 return _error("Session not found!")
             if "message" in req or "messages" in req:
@@ -1394,7 +1407,9 @@ async def session_completion(
                 conv = await db.run_sync(lambda s: _create_session_for_completion(s, chat_id, dialog, tenant_id))  # TODO(async-phase4)
                 session_id = conv.id
             if session_id and not new_session:
-                conv = _CompletionSession(**deepcopy(_model_to_dict(conv)))
+                stored_session = deepcopy(_model_to_dict(conv))
+                stored_session["message"] = _stored_session_messages(stored_session.get("message"))
+                conv = _CompletionSession(**stored_session)
             for message in raw_messages:
                 if message.get("files"):
                     message["files"] = await FileService.resolve_runtime_uploads(tenant_id, [file["id"] for file in message["files"]])
