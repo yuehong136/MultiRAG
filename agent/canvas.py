@@ -407,6 +407,9 @@ class Canvas(Graph):
         created_at = int(time.time())
         # A pause stores only pending nodes, with all forms at the front.
         # A completed resume can have the same prefix but ends in an answer.
+        # A bad pending path must not silently re-run completed, side-effecting nodes.
+        if self.path and self.history and self.history[-1][0] != "assistant" and any(not isinstance(node, str) or node not in self.components for node in self.path):
+            raise ValueError("Cannot resume workflow with a missing pending component")
         self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
         resuming = bool(self.path and self.get_component_type(self.path[0]).lower() == "userfillup" and (not self.history or self.history[-1][0] != "assistant"))
         self.add_user_input(kwargs.get("query"))
@@ -688,7 +691,7 @@ class Canvas(Graph):
 
             idx = to
             if self.error:
-                logging.error(f"Runtime Error: {self.error}")
+                logging.error("Workflow execution failed for task %s", self.task_id)
                 break
 
             if any(self.get_component_obj(c).component_name.lower() == "userfillup" for c in self.path[idx:]):
