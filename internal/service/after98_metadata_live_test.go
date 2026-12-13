@@ -264,7 +264,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 			t.Fatal("exact large numeric filter lost distinction")
 		}
 	}
-	flat, code, err := (&DatasetsService{kbDAO: dao.NewKnowledgebaseDAO()}).FlattenMetadata(ctx, kbs[:2], reader, wrapped)
+	flat, code, err := (&DatasetService{kbDAO: dao.NewKnowledgebaseDAO()}).FlattenMetadata(ctx, kbs[:2], reader, wrapped)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatal("active dataset metadata consumer rejected exact numbers", err)
 	}

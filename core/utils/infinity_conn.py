@@ -566,6 +566,11 @@ class InfinityConnection(InfinityConnectionBase):
                     table_instance.update(filter, {"available_int": status})
                 return True
             removeValue = {}
+            replacement = None
+            if set(new_value) == {"remove", "add"} and isinstance(new_value["add"], dict) and "tag_kwd" in new_value["add"]:
+                replacement = new_value.pop("add")["tag_kwd"]
+                if not isinstance(replacement, str) or not replacement or "###" in replacement or new_value["remove"] != {"tag_kwd": condition.get("tag_kwd")}:
+                    raise ValueError("Invalid tag replacement")
             for k, v in list(new_value.items()):
                 if k == "docnm_kwd":
                     new_value["docnm"] = self.list2str(v)
@@ -667,8 +672,9 @@ class InfinityConnection(InfinityConnectionBase):
                 for id, old_v in row_to_opt.items():
                     for k, remove_v in removeValue.items():
                         if remove_v in old_v[k]:
-                            new_v = old_v[k].copy()
-                            new_v.remove(remove_v)
+                            new_v = [item for item in old_v[k] if item != remove_v]
+                            if replacement is not None and replacement not in new_v:
+                                new_v.append(replacement)
                             kv_key = json.dumps([k, new_v])
                             if kv_key not in remove_opt:
                                 remove_opt[kv_key] = [id]
@@ -678,9 +684,11 @@ class InfinityConnection(InfinityConnectionBase):
             self.logger.debug(f"INFINITY update table {table_name}, filter {filter}, newValue {new_value}.")
             for update_kv, ids in remove_opt.items():
                 k, v = json.loads(update_kv)
-                table_instance.update(filter + " AND id in ({})".format(",".join([f"'{id}'" for id in ids])), {k: "###".join(v)})
+                id_filter = self.equivalent_condition_to_str({"id": ids}, table_instance)
+                table_instance.update(f"({filter}) AND ({id_filter})", {k: "###".join(v)})
 
-            table_instance.update(filter, new_value)
+            if new_value:
+                table_instance.update(filter, new_value)
             return True
         except InfinityException as exc:
             if exc.error_code != ErrorCode.TABLE_NOT_EXIST:

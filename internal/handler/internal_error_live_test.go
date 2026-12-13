@@ -18,6 +18,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
@@ -70,6 +71,14 @@ func (s *failingHandlerStorage) Get(string, string, ...string) ([]byte, error) {
 
 func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	f := scratch.New(t)
+	if err := redisengine.Init(&f.Config.Redis); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := redisengine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	previousDB := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = previousDB })
@@ -134,7 +143,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	}
 	graph := &failingHandlerGraph{}
 	app := gin.New()
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService(), graph), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), service.NewUserService()), nil, nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetService(), graph), nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), service.NewUserService()), nil, nil, nil, nil)
 	appRouter.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	request := func(method, path, actor string, status int, code common.ErrorCode, message string, payload ...string) {
@@ -198,7 +207,11 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 		if stage == "delete" {
 			method = http.MethodDelete
 		}
+		before := graph.calls.Load()
 		request(method, graphPath, owner, 200, common.CodeServerError, common.CodeServerError.Message())
+		if graph.calls.Load() == before {
+			t.Fatalf("failure did not reach graph store: %s", stage)
+		}
 	}
 	request(http.MethodGet, "/api/v1/files/"+fileID, owner, 200, common.CodeServerError, common.CodeServerError.Message())
 	// Fail only the file boundary after the real Router has authenticated and

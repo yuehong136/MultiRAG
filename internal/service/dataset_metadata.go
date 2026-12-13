@@ -14,7 +14,7 @@ import (
 )
 
 // FlattenMetadata authorizes the complete scope before reading any document store.
-func (s *DatasetsService) FlattenMetadata(ctx context.Context, ids []string, userID string, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) FlattenMetadata(ctx context.Context, ids []string, userID string, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
 	if len(ids) == 0 || len(ids) > 100 {
 		return nil, common.CodeDataError, fmt.Errorf("between 1 and 100 dataset IDs are required")
 	}

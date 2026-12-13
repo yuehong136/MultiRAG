@@ -36,7 +36,7 @@ import (
 
 // DatasetsHandler handles the RESTful dataset endpoints.
 type DatasetsHandler struct {
-	datasetsService *service.DatasetsService
+	datasetsService *service.DatasetService
 	documentEngine  func() engine.DocEngine
 }
 
@@ -47,7 +47,7 @@ type listDatasetsExt struct {
 }
 
 // NewDatasetsHandler creates a new datasets handler.
-func NewDatasetsHandler(datasetsService *service.DatasetsService, documentEngines ...engine.DocEngine) *DatasetsHandler {
+func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
 	getter := engine.Get
 	if len(documentEngines) > 0 {
 		getter = func() engine.DocEngine { return documentEngines[0] }
@@ -322,59 +322,6 @@ func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, result, "success")
 }
 
-// DeleteKnowledgeGraph handles DELETE /api/v1/datasets/:dataset_id/graph.
-func (h *DatasetsHandler) DeleteKnowledgeGraph(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
-		return
-	}
-
-	datasetID := strings.TrimSpace(c.Param("dataset_id"))
-	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
-		return
-	}
-
-	dataset, code, err := h.datasetsService.GetDataset(c.Request.Context(), datasetID, user.ID)
-	if err != nil {
-		jsonError(c, code, err.Error())
-		return
-	}
-
-	canonicalID, _ := dataset["id"].(string)
-	if canonicalID == "" {
-		jsonError(c, common.CodeServerError, "authorized dataset identity is missing")
-		return
-	}
-	datasetID = canonicalID
-	tenantID, _ := dataset["tenant_id"].(string)
-	if tenantID == "" {
-		jsonError(c, common.CodeDataError, "tenant_id is required")
-		return
-	}
-
-	if strings.TrimSpace(c.Query("doc_id")) != "" {
-		jsonError(c, common.CodeBadRequest, "document subgraphs are unavailable in this Go engine")
-		return
-	}
-	docEngine := h.documentEngine()
-	if docEngine == nil {
-		jsonError(c, common.CodeServerError, "Document engine is not initialized")
-		return
-	}
-
-	indexName := fmt.Sprintf("multirag_%s", tenantID)
-	if _, err := docEngine.DeleteChunks(c.Request.Context(), map[string]interface{}{
-		"knowledge_graph_kwd": []string{"graph", "subgraph", "entity", "relation", "community_report"},
-	}, indexName, datasetID); err != nil {
-		jsonInternalError(c, err)
-		return
-	}
-
-	jsonResponse(c, common.CodeSuccess, true, "success")
-}
-
 func firstStringValue(value interface{}) string {
 	switch v := value.(type) {
 	case string:
@@ -625,6 +572,7 @@ func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 	})
 }
 
+// AggregateTags handles GET /api/v1/datasets/tags/aggregation.
 func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
@@ -632,14 +580,191 @@ func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 		return
 	}
 	ids := c.Request.URL.Query()["dataset_ids"]
+	if len(ids) == 0 || strings.Trim(ids[0], " ,\t\r\n") == "" {
+		jsonError(c, common.CodeDataError, "Lack of dataset_ids in query parameters")
+		return
+	}
 	if len(ids) != 1 {
 		jsonError(c, common.CodeDataError, "one dataset_ids query parameter is required")
 		return
 	}
 	result, code, err := h.datasetsService.AggregateTags(c.Request.Context(), strings.Split(ids[0], ","), user.ID, h.documentEngine())
 	if err != nil {
+		if code == common.CodeServerError {
+			jsonInternalError(c, err)
+			return
+		}
 		jsonError(c, code, err.Error())
 		return
 	}
 	jsonResponse(c, code, result, "success")
+}
+
+// DeleteIndex accepts both /index?type=... and /:index_type.
+func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	indexType := strings.ToLower(strings.TrimSpace(c.Param("index_type")))
+	query := c.Request.URL.Query()
+	if len(query["type"]) > 1 || len(query["task_id"]) > 1 || len(query["wipe"]) > 1 || query.Has("doc_id") {
+		jsonError(c, common.CodeArgumentError, "Expected a single dataset index selection")
+		return
+	}
+	arg := strings.ToLower(strings.TrimSpace(query.Get("type")))
+	if indexType == "" {
+		indexType = arg
+	} else if query.Has("type") && arg != indexType {
+		jsonError(c, common.CodeArgumentError, "Conflicting index types")
+		return
+	}
+	wipe := true
+	switch strings.ToLower(strings.TrimSpace(c.DefaultQuery("wipe", "true"))) {
+	case "true", "1", "yes", "on":
+	case "false", "0", "no", "off":
+		wipe = false
+	default:
+		jsonError(c, common.CodeArgumentError, "Invalid wipe flag")
+		return
+	}
+	expected := strings.TrimSpace(query.Get("task_id"))
+	if query.Has("task_id") && expected == "" {
+		jsonError(c, common.CodeArgumentError, "task_id must not be empty")
+		return
+	}
+	code, err := h.datasetsService.DeleteIndex(c.Request.Context(), user.ID, datasetID, indexType, wipe, expected, h.documentEngine())
+	if err != nil {
+		if code == common.CodeServerError {
+			jsonInternalError(c, err)
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, map[string]interface{}{}, "success")
+}
+
+// ListTags handles GET /api/v1/datasets/:dataset_id/tags.
+// @Summary List dataset tags
+// @Description List tags for a dataset
+// @Tags datasets
+// @Produce json
+// @Security ApiKeyAuth
+// @Param dataset_id path string true "Dataset ID"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/v1/datasets/{dataset_id}/tags [get]
+func (h *DatasetsHandler) ListTags(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	result, code, err := h.datasetsService.ListTags(c.Request.Context(), datasetID, user.ID, h.documentEngine())
+	if err != nil {
+		if code == common.CodeServerError {
+			jsonInternalError(c, err)
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+type renameTagRequest struct {
+	FromTag string `json:"from_tag"`
+	ToTag   string `json:"to_tag"`
+}
+
+func (h *DatasetsHandler) RenameTag(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+
+	var payload map[string]interface{}
+	if err := bindObjectJSON(c, &payload); err != nil {
+		jsonError(c, common.CodeDataError, "Lack of from_tag or to_tag in request body")
+		return
+	}
+	fromTagValue, hasFrom := payload["from_tag"]
+	toTagValue, hasTo := payload["to_tag"]
+	if !hasFrom || !hasTo {
+		jsonError(c, common.CodeDataError, "Lack of from_tag or to_tag in request body")
+		return
+	}
+	fromTag, okFrom := fromTagValue.(string)
+	toTag, okTo := toTagValue.(string)
+	if !okFrom || !okTo {
+		jsonError(c, common.CodeArgumentError, "from_tag and to_tag must be strings")
+		return
+	}
+	req := renameTagRequest{FromTag: fromTag, ToTag: toTag}
+	if strings.TrimSpace(req.FromTag) == "" || strings.TrimSpace(req.ToTag) == "" {
+		jsonError(c, common.CodeArgumentError, "from_tag and to_tag must not be empty")
+		return
+	}
+
+	result, code, err := h.datasetsService.RenameTag(c.Request.Context(), datasetID, user.ID, req.FromTag, req.ToTag, h.documentEngine())
+	if err != nil {
+		if code == common.CodeServerError {
+			jsonInternalError(c, err)
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+// CheckEmbedding Check embedding model compatibility by sampling random chunks,
+// re-embedding them with the new model, and computing cosine similarity.
+func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		jsonError(c, common.CodeDataError, "dataset_id is required")
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeDataError, "user_id is required")
+		return
+	}
+
+	var req service.CheckEmbeddingRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.EmbeddingID) == "" {
+		jsonError(c, common.CodeDataError, "`embd_id` is required.")
+		return
+	}
+
+	data, code, err := h.datasetsService.CheckEmbedding(c.Request.Context(), userID, datasetID, &req, h.documentEngine())
+	if err != nil {
+		if code == common.CodeNotEffective {
+			jsonResponse(c, code, data, err.Error())
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, data, "success")
 }

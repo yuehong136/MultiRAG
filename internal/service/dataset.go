@@ -25,17 +25,814 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"math"
+	"math/rand"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
+	"multirag/internal/utility"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+var ErrDatasetAccessDenied = errors.New("dataset is not accessible")
+
+var (
+	datasetAllowedChunkMethods = map[string]struct{}{
+		"naive":        {},
+		"book":         {},
+		"email":        {},
+		"laws":         {},
+		"manual":       {},
+		"one":          {},
+		"paper":        {},
+		"picture":      {},
+		"presentation": {},
+		"qa":           {},
+		"resume":       {},
+		"table":        {},
+		"tag":          {},
+	}
+	datasetSupportedAvatarMIMETypes = map[string]struct{}{
+		"image/jpeg": {},
+		"image/png":  {},
+	}
+	datasetAllowedOrderByFields = map[string]struct{}{
+		"create_time": {},
+		"update_time": {},
+	}
+	datasetChunkMethodErrorMessage = "Input should be 'naive', 'book', 'email', 'laws', 'manual', 'one', 'paper', 'picture', 'presentation', 'qa', 'resume', 'table' or 'tag'"
+)
+
+// DatasetService implements the RESTful dataset APIs from dataset_api.py.
+type DatasetService struct {
+	kbDAO        *dao.KnowledgebaseDAO
+	documentDAO  *dao.DocumentDAO
+	connectorDAO *dao.ConnectorDAO
+	tenantDAO    *dao.TenantDAO
+}
+
+// NewDatasetService creates a new datasets service.
+func NewDatasetService() *DatasetService {
+	return &DatasetService{
+		kbDAO:        dao.NewKnowledgebaseDAO(),
+		documentDAO:  dao.NewDocumentDAO(),
+		connectorDAO: dao.NewConnectorDAO(),
+		tenantDAO:    dao.NewTenantDAO(),
+	}
+}
+
+// AutoMetadataField mirrors the REST dataset auto metadata field schema.
+type AutoMetadataField struct {
+	Name           string      `json:"name"`
+	Type           string      `json:"type"`
+	Description    *string     `json:"description,omitempty"`
+	Examples       interface{} `json:"examples,omitempty"`
+	RestrictValues bool        `json:"restrict_values,omitempty"`
+}
+
+// AutoMetadataConfig mirrors the REST dataset auto metadata schema.
+type AutoMetadataConfig struct {
+	Enabled *bool               `json:"enabled,omitempty"`
+	Fields  []AutoMetadataField `json:"fields,omitempty"`
+}
+
+// CreateDatasetRequest represents the request for creating a dataset.
+type CreateDatasetRequest struct {
+	Name               string                 `json:"name" binding:"required"`
+	Avatar             *string                `json:"avatar,omitempty"`
+	Description        *string                `json:"description,omitempty"`
+	EmbeddingModel     *string                `json:"embedding_model,omitempty"`
+	Permission         *string                `json:"permission,omitempty"`
+	ChunkMethod        *string                `json:"chunk_method,omitempty"`
+	ParseType          *int                   `json:"parse_type,omitempty"`
+	PipelineID         *string                `json:"pipeline_id,omitempty"`
+	ParserConfig       map[string]interface{} `json:"parser_config,omitempty"`
+	AutoMetadataConfig *AutoMetadataConfig    `json:"auto_metadata_config,omitempty"`
+	Ext                map[string]interface{} `json:"ext,omitempty"`
+}
+
+// ListDatasets lists datasets with pagination and filtering.
+func (s *DatasetService) ListDatasets(id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+	id = strings.TrimSpace(id)
+	if id != "" {
+		normalizedID, err := normalizeDatasetID(id)
+		if err != nil {
+			return nil, 0, common.CodeDataError, err
+		}
+		id = normalizedID
+
+		kbs, err := s.kbDAO.GetKBByIDAndUserID(id, userID)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+		}
+		if len(kbs) == 0 {
+			return nil, 0, common.CodeDataError, fmt.Errorf("User '%s' lacks permission for dataset '%s'", userID, id)
+		}
+	}
+
+	name = strings.TrimSpace(name)
+	if name != "" {
+		kbs, err := s.kbDAO.GetKBByNameAndUserID(name, userID)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+		}
+		if len(kbs) == 0 {
+			return nil, 0, common.CodeDataError, fmt.Errorf("User '%s' lacks permission for dataset '%s'", userID, name)
+		}
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 30
+	}
+
+	orderby = strings.TrimSpace(orderby)
+	if _, ok := datasetAllowedOrderByFields[orderby]; !ok {
+		orderby = "create_time"
+	}
+
+	keywords = strings.TrimSpace(keywords)
+	parserID = strings.TrimSpace(parserID)
+
+	// Empty owner ids do not change the query, so only keep the meaningful ones.
+	tenantIDs := make([]string, 0, len(ownerIDs))
+	for _, ownerID := range ownerIDs {
+		ownerID = strings.TrimSpace(ownerID)
+		if ownerID != "" {
+			tenantIDs = append(tenantIDs, ownerID)
+		}
+	}
+	if len(tenantIDs) == 0 {
+		joinedTenants, err := s.tenantDAO.GetJoinedTenantsByUserID(userID)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+		}
+		for _, joinedTenant := range joinedTenants {
+			if joinedTenant == nil || joinedTenant.TenantID == "" {
+				continue
+			}
+			tenantIDs = append(tenantIDs, joinedTenant.TenantID)
+		}
+	}
+
+	kbs, total, err := s.kbDAO.GetByTenantIDs(tenantIDs, userID, page, pageSize, orderby, desc, keywords, parserID)
+	if err != nil {
+		return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+	}
+
+	data := make([]map[string]interface{}, 0, len(kbs))
+	for _, kb := range kbs {
+		if kb == nil {
+			continue
+		}
+		data = append(data, datasetListItemToMap(kb))
+	}
+
+	return data, total, common.CodeSuccess, nil
+}
+
+// CreateDataset creates a new dataset.
+func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
+	if !isValidString(req.Name) {
+		return nil, common.CodeDataError, errors.New("Dataset name must be string.")
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, common.CodeDataError, errors.New("Dataset name can't be empty.")
+	}
+	if len(name) > entity.DatasetNameLimit {
+		return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(name), entity.DatasetNameLimit)
+	}
+
+	tenant, err := s.tenantDAO.GetByID(tenantID)
+	if err != nil || tenant == nil {
+		return nil, common.CodeDataError, errors.New("Tenant not found.")
+	}
+
+	parserID := ""
+	permission := "me"
+	embeddingModel := ""
+	parserConfig := req.ParserConfig
+	pipelineID := req.PipelineID
+	description := req.Description
+	avatar := req.Avatar
+	var language *string
+
+	if req.Description != nil && len(*req.Description) > 65535 {
+		return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
+	}
+	if req.Avatar != nil {
+		if len(*req.Avatar) > 65535 {
+			return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
+		}
+		if err := validateDatasetAvatar(*req.Avatar); err != nil {
+			return nil, common.CodeDataError, err
+		}
+	}
+	if req.Permission != nil {
+		permission = strings.TrimSpace(*req.Permission)
+		if permission != "me" && permission != "team" {
+			return nil, common.CodeDataError, errors.New("Input should be 'me' or 'team'")
+		}
+	}
+	if req.ChunkMethod != nil {
+		parserID = strings.TrimSpace(*req.ChunkMethod)
+		if err := validateDatasetChunkMethod(parserID); err != nil {
+			return nil, common.CodeDataError, err
+		}
+		pipelineID = nil
+	}
+	if req.ParseType != nil && (*req.ParseType < 0 || *req.ParseType > 64) {
+		return nil, common.CodeDataError, fmt.Errorf("Input should be between 0 and 64")
+	}
+	if req.PipelineID != nil {
+		normalizedPipelineID, err := normalizeDatasetPipelineID(*req.PipelineID)
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		pipelineID = normalizedPipelineID
+	}
+	if req.EmbeddingModel != nil {
+		embeddingModel = strings.TrimSpace(*req.EmbeddingModel)
+		if err := validateDatasetEmbeddingModel(embeddingModel); err != nil {
+			return nil, common.CodeDataError, err
+		}
+	}
+	if err := validateDatasetParserConfigSize(parserConfig); err != nil {
+		return nil, common.CodeDataError, err
+	}
+
+	// ext mirrors the Python REST implementation and overrides known top-level fields.
+	for key, value := range req.Ext {
+		switch key {
+		case "name":
+			nameValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Dataset name must be string.")
+			}
+			nameValue = strings.TrimSpace(nameValue)
+			if nameValue == "" {
+				return nil, common.CodeDataError, errors.New("Dataset name can't be empty.")
+			}
+			if len(nameValue) > entity.DatasetNameLimit {
+				return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(nameValue), entity.DatasetNameLimit)
+			}
+			name = nameValue
+		case "description":
+			descriptionValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Description must be string.")
+			}
+			if len(descriptionValue) > 65535 {
+				return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
+			}
+			description = &descriptionValue
+		case "avatar":
+			avatarValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Avatar must be string.")
+			}
+			if len(avatarValue) > 65535 {
+				return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
+			}
+			if err := validateDatasetAvatar(avatarValue); err != nil {
+				return nil, common.CodeDataError, err
+			}
+			avatar = &avatarValue
+		case "language":
+			languageValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Language must be string.")
+			}
+			languageValue = strings.TrimSpace(languageValue)
+			language = &languageValue
+		case "permission":
+			permissionValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Permission must be string.")
+			}
+			permissionValue = strings.TrimSpace(permissionValue)
+			if permissionValue != "me" && permissionValue != "team" {
+				return nil, common.CodeDataError, errors.New("Input should be 'me' or 'team'")
+			}
+			permission = permissionValue
+		case "embedding_model", "embd_id":
+			embeddingModelValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
+			}
+			embeddingModelValue = strings.TrimSpace(embeddingModelValue)
+			if err := validateDatasetEmbeddingModel(embeddingModelValue); err != nil {
+				return nil, common.CodeDataError, err
+			}
+			embeddingModel = embeddingModelValue
+		case "chunk_method", "parser_id":
+			parserIDValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New(datasetChunkMethodErrorMessage)
+			}
+			parserIDValue = strings.TrimSpace(parserIDValue)
+			if err := validateDatasetChunkMethod(parserIDValue); err != nil {
+				return nil, common.CodeDataError, err
+			}
+			parserID = parserIDValue
+			pipelineID = nil
+		case "pipeline_id":
+			pipelineIDValue, ok := value.(string)
+			if !ok {
+				return nil, common.CodeDataError, errors.New("pipeline_id must be 32 hex characters")
+			}
+			normalizedPipelineID, err := normalizeDatasetPipelineID(pipelineIDValue)
+			if err != nil {
+				return nil, common.CodeDataError, err
+			}
+			pipelineID = normalizedPipelineID
+		case "parser_config":
+			parserConfigValue, ok := value.(map[string]interface{})
+			if !ok {
+				return nil, common.CodeDataError, errors.New("parser_config must be valid JSON")
+			}
+			if err := validateDatasetParserConfigSize(parserConfigValue); err != nil {
+				return nil, common.CodeDataError, err
+			}
+			parserConfig = parserConfigValue
+		}
+	}
+
+	// parser_id wins when it is present; otherwise parse_type and pipeline_id must arrive together.
+	if parserID == "" {
+		if req.ParseType == nil && pipelineID == nil {
+			parserID = "naive"
+		} else if req.ParseType == nil || pipelineID == nil {
+			missingFields := make([]string, 0, 2)
+			if req.ParseType == nil {
+				missingFields = append(missingFields, "parse_type")
+			}
+			if pipelineID == nil {
+				missingFields = append(missingFields, "pipeline_id")
+			}
+			return nil, common.CodeDataError, fmt.Errorf("parser_id omitted -> required fields missing: %s", strings.Join(missingFields, ", "))
+		}
+	}
+
+	if req.AutoMetadataConfig != nil {
+		parserConfig = applyAutoMetadataConfig(parserConfig, req.AutoMetadataConfig)
+	}
+
+	parserConfig = common.GetParserConfig(parserID, parserConfig)
+	parserConfig["llm_id"] = tenant.LLMID
+
+	embdID := tenant.EmbdID
+	if embeddingModel != "" {
+		ok, message := s.verifyEmbeddingAvailability(embeddingModel, tenantID)
+		if !ok {
+			return nil, common.CodeDataError, errors.New(message)
+		}
+		embdID = embeddingModel
+	}
+
+	kbID := utility.GenerateToken()
+
+	status := string(entity.StatusValid)
+	// Deduplicate name within tenant
+	duplicateName, err := common.DuplicateName(func(n, tid string) bool {
+		existing, err := s.kbDAO.GetByName(n, tid)
+		return err == nil && existing != nil
+	}, name, tenantID)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+
+	kb := &entity.Knowledgebase{
+		ID:           kbID,
+		Name:         duplicateName,
+		TenantID:     tenantID,
+		CreatedBy:    tenantID,
+		ParserID:     parserID,
+		PipelineID:   pipelineID,
+		ParserConfig: parserConfig,
+		Permission:   permission,
+		EmbdID:       embdID,
+		Status:       &status,
+	}
+
+	if description != nil {
+		kb.Description = description
+	}
+	if avatar != nil {
+		kb.Avatar = avatar
+	}
+	if language != nil {
+		kb.Language = language
+	}
+
+	if err := s.kbDAO.Create(kb); err != nil {
+		return nil, common.CodeServerError, errors.New("Failed to save dataset")
+	}
+
+	createdKB, err := s.kbDAO.GetByID(kbID)
+	if err != nil || createdKB == nil {
+		return nil, common.CodeServerError, errors.New("Dataset created failed")
+	}
+
+	return datasetToMap(createdKB), common.CodeSuccess, nil
+}
+
+// DeleteDatasets deletes multiple datasets.
+func (s *DatasetService) DeleteDatasets(ids []string, deleteAll bool, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
+	normalizedIDs := make([]string, 0, len(ids))
+	seenIDs := make(map[string]struct{}, len(ids))
+
+	// Canonicalize ids once so every downstream DAO call sees the same 32-character hex format.
+	for _, id := range ids {
+		normalizedID, err := normalizeDatasetID(strings.TrimSpace(id))
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		if _, exists := seenIDs[normalizedID]; exists {
+			return nil, common.CodeDataError, fmt.Errorf("Duplicate ids: '%s'", normalizedID)
+		}
+		seenIDs[normalizedID] = struct{}{}
+		normalizedIDs = append(normalizedIDs, normalizedID)
+	}
+
+	if len(normalizedIDs) == 0 {
+		if !deleteAll {
+			return map[string]interface{}{"success_count": 0}, common.CodeSuccess, nil
+		}
+
+		kbs, err := s.kbDAO.Query(map[string]interface{}{"tenant_id": tenantID})
+		if err != nil {
+			return nil, common.CodeServerError, errors.New("Database operation failed")
+		}
+		for _, kb := range kbs {
+			normalizedIDs = append(normalizedIDs, kb.ID)
+		}
+	}
+
+	kbs := make([]*entity.Knowledgebase, 0, len(normalizedIDs))
+	unauthorizedIDs := make([]string, 0)
+	for _, id := range normalizedIDs {
+		kb, err := s.kbDAO.GetByIDAndTenantID(id, tenantID)
+		if err != nil || kb == nil {
+			unauthorizedIDs = append(unauthorizedIDs, id)
+			continue
+		}
+		kbs = append(kbs, kb)
+	}
+	if len(unauthorizedIDs) > 0 {
+		return nil, common.CodeDataError, fmt.Errorf("User '%s' lacks permission for datasets: '%s'", tenantID, strings.Join(unauthorizedIDs, ", "))
+	}
+
+	errorsList := make([]string, 0)
+	successCount := 0
+	for _, kb := range kbs {
+		if err := s.deleteDataset(tenantID, kb); err != nil {
+			errorsList = append(errorsList, err.Error())
+			continue
+		}
+		successCount++
+	}
+
+	if len(errorsList) == 0 {
+		return map[string]interface{}{"success_count": successCount}, common.CodeSuccess, nil
+	}
+
+	details := strings.Join(errorsList, "; ")
+	if len(details) > 128 {
+		details = details[:128]
+	}
+	errorMessage := fmt.Sprintf(
+		"Successfully deleted %d datasets, %d failed. Details: %s...",
+		successCount,
+		len(errorsList),
+		details,
+	)
+	if successCount == 0 {
+		return nil, common.CodeDataError, errors.New(errorMessage)
+	}
+
+	return map[string]interface{}{
+		"success_count": successCount,
+		"errors":        limitStrings(errorsList, 5),
+	}, common.CodeSuccess, nil
+}
+
+// GetDataset returns a readable dataset, its document size and public connector metadata.
+func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID string) (map[string]interface{}, common.ErrorCode, error) {
+	datasetID, err := normalizeDatasetID(strings.TrimSpace(datasetID))
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	size, err := s.documentDAO.SumSizeByDatasetID(ctx, datasetID)
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	connectors, err := s.connectorDAO.ListByDatasetID(ctx, datasetID, kb.TenantID)
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	data := datasetToMap(kb)
+	data["size"], data["connectors"] = size, datasetConnectorsOrEmpty(connectors)
+	return data, common.CodeSuccess, nil
+}
+
+func (s *DatasetService) deleteDataset(tenantID string, kb *entity.Knowledgebase) error {
+	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID} {
+			if id != nil && *id != "" {
+				// Tasks attached to this dataset's documents are removed below.
+				// For a deleted sample document, only its sole referencing dataset
+				// may reclaim the orphan index task.
+				if err := tx.Where("id=? AND task_type IN ?", *id, []string{"graphrag", "raptor", "mindmap"}).
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_documents d WHERE d.id=t_ai_tasks.doc_id)").
+					Where("NOT EXISTS (SELECT 1 FROM t_ai_knowledgebases k WHERE k.id<>? AND (k.graphrag_task_id=? OR k.raptor_task_id=? OR k.mindmap_task_id=?))", kb.ID, *id, *id, *id).
+					Delete(&entity.Task{}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		var documents []entity.Document
+		if err := tx.Where("kb_id = ?", kb.ID).Find(&documents).Error; err != nil {
+			return fmt.Errorf("Delete dataset error for %s", kb.ID)
+		}
+
+		docIDs := make([]string, 0, len(documents))
+		for _, document := range documents {
+			docIDs = append(docIDs, document.ID)
+		}
+
+		if len(docIDs) > 0 {
+			var mappings []entity.File2Document
+			if err := tx.Where("document_id IN ?", docIDs).Find(&mappings).Error; err != nil {
+				return fmt.Errorf("Delete dataset error for %s", kb.ID)
+			}
+
+			fileIDs := make([]string, 0, len(mappings))
+			seenFileIDs := make(map[string]struct{}, len(mappings))
+			for _, mapping := range mappings {
+				if mapping.FileID == nil || *mapping.FileID == "" {
+					continue
+				}
+				if _, exists := seenFileIDs[*mapping.FileID]; exists {
+					continue
+				}
+				seenFileIDs[*mapping.FileID] = struct{}{}
+				fileIDs = append(fileIDs, *mapping.FileID)
+			}
+
+			if err := tx.Where("doc_id IN ?", docIDs).Delete(&entity.Task{}).Error; err != nil {
+				return fmt.Errorf("Delete dataset error for %s", kb.ID)
+			}
+			if err := tx.Where("document_id IN ?", docIDs).Delete(&entity.File2Document{}).Error; err != nil {
+				return fmt.Errorf("Delete dataset error for %s", kb.ID)
+			}
+			if len(fileIDs) > 0 {
+				if err := tx.Unscoped().Where("id IN ?", fileIDs).Delete(&entity.File{}).Error; err != nil {
+					return fmt.Errorf("Delete dataset error for %s", kb.ID)
+				}
+			}
+			if err := tx.Where("id IN ?", docIDs).Delete(&entity.Document{}).Error; err != nil {
+				return fmt.Errorf("Delete dataset error for %s", kb.ID)
+			}
+		}
+
+		if err := tx.Unscoped().
+			Where("source_type = ? AND type = ? AND name = ? AND tenant_id = ?", string(entity.FileSourceKnowledgebase), "folder", kb.Name, tenantID).
+			Delete(&entity.File{}).Error; err != nil {
+			return fmt.Errorf("Delete dataset error for %s", kb.ID)
+		}
+
+		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
+			return fmt.Errorf("Delete dataset error for %s", kb.ID)
+		}
+
+		return nil
+	})
+}
+
+func validateDatasetChunkMethod(chunkMethod string) error {
+	if _, ok := datasetAllowedChunkMethods[chunkMethod]; !ok {
+		return errors.New(datasetChunkMethodErrorMessage)
+	}
+	return nil
+}
+
+func validateDatasetAvatar(avatar string) error {
+	if !strings.Contains(avatar, ",") {
+		return errors.New("Missing MIME prefix. Expected format: data:<mime>;base64,<data>")
+	}
+
+	prefix, _, _ := strings.Cut(avatar, ",")
+	if !strings.HasPrefix(prefix, "data:") {
+		return errors.New("Invalid MIME prefix format. Must start with 'data:'")
+	}
+
+	mimeType, _, _ := strings.Cut(strings.TrimPrefix(prefix, "data:"), ";")
+	if _, ok := datasetSupportedAvatarMIMETypes[mimeType]; !ok {
+		return errors.New("Unsupported MIME type. Allowed: [image/jpeg image/png]")
+	}
+
+	return nil
+}
+
+func validateDatasetEmbeddingModel(embeddingModel string) error {
+	if embeddingModel == "" {
+		return errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
+	}
+
+	modelName, provider, ok := strings.Cut(embeddingModel, "@")
+	if !ok {
+		return errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
+	}
+	if strings.TrimSpace(modelName) == "" || strings.TrimSpace(provider) == "" {
+		return errors.New("Both model_name and provider must be non-empty strings")
+	}
+
+	return nil
+}
+
+func normalizeDatasetPipelineID(pipelineID string) (*string, error) {
+	pipelineID = strings.TrimSpace(pipelineID)
+	if pipelineID == "" {
+		return nil, nil
+	}
+	if len(pipelineID) != 32 {
+		return nil, errors.New("pipeline_id must be 32 hex characters")
+	}
+	for _, char := range pipelineID {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", char) {
+			return nil, errors.New("pipeline_id must be hexadecimal")
+		}
+	}
+
+	normalized := strings.ToLower(pipelineID)
+	return &normalized, nil
+}
+
+func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error {
+	if len(parserConfig) == 0 {
+		return nil
+	}
+
+	data, err := json.Marshal(parserConfig)
+	if err != nil {
+		return errors.New("parser_config must be valid JSON")
+	}
+	if len(data) > 65535 {
+		return fmt.Errorf("Parser config exceeds size limit (max 65,535 characters). Current size: %d", len(data))
+	}
+
+	return nil
+}
+
+func (s *DatasetService) verifyEmbeddingAvailability(embdID string, tenantID string) (bool, string) {
+	_, _, _, err := NewModelProviderService().getModelConfig(tenantID, embdID, entity.ModelTypeEmbedding)
+	if err != nil {
+		return false, fmt.Sprintf("Unauthorized model: <%s>", embdID)
+	}
+	return true, ""
+}
+
+func applyAutoMetadataConfig(parserConfig map[string]interface{}, config *AutoMetadataConfig) map[string]interface{} {
+	if parserConfig == nil {
+		parserConfig = make(map[string]interface{})
+	}
+
+	fields := make([]map[string]interface{}, 0, len(config.Fields))
+	for _, field := range config.Fields {
+		fields = append(fields, map[string]interface{}{
+			"name":            field.Name,
+			"type":            field.Type,
+			"description":     field.Description,
+			"examples":        field.Examples,
+			"restrict_values": field.RestrictValues,
+		})
+	}
+	parserConfig["metadata"] = fields
+	enableMetadata := true
+	if config.Enabled != nil {
+		enableMetadata = *config.Enabled
+	}
+	parserConfig["enable_metadata"] = enableMetadata
+	return parserConfig
+}
+
+func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface{} {
+	item := map[string]interface{}{
+		"id":              kb.ID,
+		"name":            kb.Name,
+		"tenant_id":       kb.TenantID,
+		"permission":      kb.Permission,
+		"document_count":  kb.DocNum,
+		"token_num":       kb.TokenNum,
+		"chunk_count":     kb.ChunkNum,
+		"chunk_method":    kb.ParserID,
+		"embedding_model": kb.EmbdID,
+		"nickname":        kb.Nickname,
+	}
+
+	if kb.Avatar != nil {
+		item["avatar"] = *kb.Avatar
+	}
+	if kb.Language != nil {
+		item["language"] = *kb.Language
+	}
+	if kb.Description != nil {
+		item["description"] = *kb.Description
+	}
+	if kb.TenantAvatar != nil {
+		item["tenant_avatar"] = *kb.TenantAvatar
+	}
+	if kb.UpdateTime != nil {
+		item["update_time"] = *kb.UpdateTime
+	}
+
+	return item
+}
+
+func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
+	item := map[string]interface{}{
+		"id":                       kb.ID,
+		"tenant_id":                kb.TenantID,
+		"name":                     kb.Name,
+		"embedding_model":          kb.EmbdID,
+		"permission":               kb.Permission,
+		"created_by":               kb.CreatedBy,
+		"document_count":           kb.DocNum,
+		"token_num":                kb.TokenNum,
+		"chunk_count":              kb.ChunkNum,
+		"similarity_threshold":     kb.SimilarityThreshold,
+		"vector_similarity_weight": kb.VectorSimilarityWeight,
+		"chunk_method":             kb.ParserID,
+		"parser_config":            kb.ParserConfig,
+		"pagerank":                 kb.Pagerank,
+		"create_time":              kb.CreateTime,
+	}
+
+	if kb.Avatar != nil {
+		item["avatar"] = *kb.Avatar
+	}
+	if kb.Language != nil {
+		item["language"] = *kb.Language
+	}
+	if kb.Description != nil {
+		item["description"] = *kb.Description
+	}
+	if kb.PipelineID != nil {
+		item["pipeline_id"] = *kb.PipelineID
+	}
+	if kb.GraphragTaskID != nil {
+		item["graphrag_task_id"] = *kb.GraphragTaskID
+	}
+	if kb.GraphragTaskFinishAt != nil {
+		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+	}
+	if kb.RaptorTaskID != nil {
+		item["raptor_task_id"] = *kb.RaptorTaskID
+	}
+	if kb.RaptorTaskFinishAt != nil {
+		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+	}
+	if kb.MindmapTaskID != nil {
+		item["mindmap_task_id"] = *kb.MindmapTaskID
+	}
+	if kb.MindmapTaskFinishAt != nil {
+		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+	}
+	if kb.UpdateTime != nil {
+		item["update_time"] = *kb.UpdateTime
+	}
+
+	return item
+}
+
+func limitStrings(values []string, limit int) []string {
+	if len(values) <= limit {
+		return values
+	}
+	return values[:limit]
+}
 
 type DatasetConnectorRequest struct {
 	ID        string `json:"id"`
@@ -60,6 +857,13 @@ type UpdateDatasetRequest struct {
 	PipelineID             *string                    `json:"pipeline_id,omitempty"`
 	AutoMetadataConfig     *AutoMetadataConfig        `json:"auto_metadata_config,omitempty"`
 	Ext                    map[string]interface{}     `json:"ext,omitempty"`
+}
+
+func datasetConnectorsOrEmpty(connectors []*dao.ConnectorDatasetListItem) []*dao.ConnectorDatasetListItem {
+	if connectors == nil {
+		return make([]*dao.ConnectorDatasetListItem, 0)
+	}
+	return connectors
 }
 
 func datasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {
@@ -196,7 +1000,7 @@ func normalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 	return merged, err
 }
 
-func (s *DatasetsService) UpdateDataset(ctx context.Context, datasetID, tenantID string, req UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID string, req UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
 	req, err := normalizeDatasetUpdateExt(req)
 	if err != nil {
 		return nil, common.CodeDataError, err
@@ -260,7 +1064,7 @@ func (s *DatasetsService) UpdateDataset(ctx context.Context, datasetID, tenantID
 			return err
 		}
 		result = datasetToMap(&updated)
-		result["connectors"] = connectors
+		result["connectors"] = datasetConnectorsOrEmpty(connectors)
 		if req.Pagerank != nil && *req.Pagerank != kb.Pagerank {
 			if cfg := server.GetConfig(); cfg == nil || cfg.DocEngine.Type != server.EngineElasticsearch {
 				code = common.CodeDataError
@@ -314,7 +1118,7 @@ func updateDatasetPagerank(ctx context.Context, store engine.DocEngine, tenantID
 	return store.UpdateChunks(ctx, filter, fields, "multirag_"+tenantID, datasetID)
 }
 
-func (s *DatasetsService) datasetUpdateFields(ctx context.Context, req UpdateDatasetRequest, kb *entity.Knowledgebase) (map[string]any, error) {
+func (s *DatasetService) datasetUpdateFields(ctx context.Context, req UpdateDatasetRequest, kb *entity.Knowledgebase) (map[string]any, error) {
 	updates := map[string]any{}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
@@ -420,7 +1224,7 @@ func (s *DatasetsService) datasetUpdateFields(ctx context.Context, req UpdateDat
 	return updates, nil
 }
 
-func (s *DatasetsService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {
+func (s *DatasetService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {
 	if len(docIDs) == 0 {
 		docIDs = make([]string, 0)
 	}
@@ -524,7 +1328,7 @@ const maximumTaskPageNumber = int64(100000000)
 
 var indexTypeToTaskType = map[string]string{"graph": "graphrag", "raptor": "raptor", "mindmap": "mindmap"}
 
-func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, indexType string) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexType string) (map[string]any, common.ErrorCode, error) {
 	kind, ok := indexTypeToTaskType[indexType]
 	if !ok {
 		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
@@ -615,7 +1419,7 @@ func (s *DatasetsService) RunIndex(ctx context.Context, userID, datasetID, index
 	return map[string]any{"task_id": taskID}, common.CodeSuccess, nil
 }
 
-func (s *DatasetsService) TraceIndex(ctx context.Context, datasetID, userID, indexType string) (*entity.Task, common.ErrorCode, error) {
+func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, indexType string) (*entity.Task, common.ErrorCode, error) {
 	if _, ok := indexTypeToTaskType[indexType]; !ok {
 		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
 	}
@@ -653,8 +1457,9 @@ func normalizeDatasetID(id string) (string, error) {
 }
 
 // AggregateTags authorizes every dataset before querying any tenant's index.
-func (s *DatasetsService) AggregateTags(ctx context.Context, datasetIDs []string, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
-	datasets := make(map[string]*entity.Knowledgebase)
+func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
+	seen := make(map[string]bool)
+	datasetIDsByTenant := make(map[string][]string)
 	for _, raw := range datasetIDs {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -663,7 +1468,7 @@ func (s *DatasetsService) AggregateTags(ctx context.Context, datasetIDs []string
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
-		if datasets[id] != nil {
+		if seen[id] {
 			continue
 		}
 		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
@@ -673,23 +1478,32 @@ func (s *DatasetsService) AggregateTags(ctx context.Context, datasetIDs []string
 		if err != nil || kb == nil || kb.TenantID == "" {
 			return nil, common.CodeServerError, errors.New("Database operation failed")
 		}
-		datasets[id] = kb
+		seen[id] = true
+		if kb.DocNum > 0 {
+			datasetIDsByTenant[kb.TenantID] = append(datasetIDsByTenant[kb.TenantID], id)
+		}
 	}
-	if len(datasets) == 0 {
+	if len(seen) == 0 {
 		return nil, common.CodeDataError, errors.New("Lack of dataset_ids in query parameters")
 	}
 	if store == nil {
 		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
 	}
-	metadata := MetadataService{docEngine: store}
-	merged := map[string]int64{}
-	for _, kb := range datasets {
-		if kb.DocNum <= 0 {
-			continue
+	merged := map[string]int{}
+	for tenantID, kbIDs := range datasetIDsByTenant {
+		// Infinity applies offset to each physical table before truncating the
+		// merged page. A shared offset would skip rows on the second page.
+		groups := [][]string{kbIDs}
+		if typed, ok := store.(interface{ Type() string }); (ok && typed.Type() == string(engine.EngineInfinity)) || (!ok && engine.GetEngineType() == engine.EngineInfinity) {
+			groups = nil
+			for _, id := range kbIDs {
+				groups = append(groups, []string{id})
+			}
 		}
-		counts, err := metadata.readTagCounts(ctx, kb, nil)
-		if err != nil || mergeTagCounts(merged, counts) != nil {
-			return nil, common.CodeServerError, errors.New("Failed to aggregate tags")
+		for _, group := range groups {
+			if err := datasetTagCounts(ctx, store, "multirag_"+tenantID, group, merged); err != nil {
+				return nil, common.CodeServerError, fmt.Errorf("failed to aggregate tags: %w", err)
+			}
 		}
 	}
 	result := make([]map[string]interface{}, 0, len(merged))
@@ -698,4 +1512,734 @@ func (s *DatasetsService) AggregateTags(ctx context.Context, datasetIDs []string
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i]["value"].(string) < result[j]["value"].(string) })
 	return result, common.CodeSuccess, nil
+}
+
+// Keep the same scope and pagination checks for aggregation and listing. A
+// tenant index may have the same chunk ID in two different datasets.
+func datasetTagCounts(ctx context.Context, store engine.DocEngine, index string, ids []string, counts map[string]int) error {
+	const pageSize = 10000
+	scoped := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		scoped[id] = true
+	}
+	seen := make(map[[2]string]bool)
+	expected := int64(-1)
+	for offset := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := store.Search(ctx, &types.SearchRequest{
+			IndexNames: []string{index}, KbIDs: ids, Offset: offset, Limit: pageSize,
+			SelectFields: []string{"id", "kb_id", "tag_kwd"},
+			OrderBy:      new(types.OrderByExpr).Asc("id").Asc("kb_id"),
+		})
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if page == nil || page.Total < 0 || len(page.Chunks) > pageSize || (expected >= 0 && expected != page.Total) {
+			return errors.New("invalid tag pagination")
+		}
+		expected = page.Total
+		for _, row := range page.Chunks {
+			kb, ok := tagScopeString(row["kb_id"])
+			id, valid := tagScopeString(row["id"])
+			key := [2]string{kb, id}
+			if !ok || !scoped[kb] || !valid || id == "" || seen[key] {
+				return errors.New("tag directory scope or identity mismatch")
+			}
+			if owner, exists := row["_index"]; exists && owner != index {
+				return errors.New("tag directory owner index mismatch")
+			}
+			seen[key] = true
+			if _, err := checkedTagValues(row["tag_kwd"]); err != nil {
+				return err
+			}
+		}
+		for _, agg := range store.GetAggregation(page.Chunks, "tag_kwd") {
+			tag, _ := agg["key"].(string)
+			if tag == "" {
+				continue
+			}
+			var n int
+			switch count := agg["count"].(type) {
+			case int:
+				n = count
+			case int32:
+				n = int(count)
+			case int64:
+				n = int(count)
+			case float64:
+				if count != math.Trunc(count) || count < 0 || count >= float64(math.MaxInt) {
+					return errors.New("invalid tag count")
+				}
+				n = int(count)
+			default:
+				return errors.New("invalid tag count")
+			}
+			if n < 0 || counts[tag] > math.MaxInt-n {
+				return errors.New("tag count overflow")
+			}
+			counts[tag] += n
+		}
+		offset += len(page.Chunks)
+		if int64(offset) == expected {
+			return nil
+		}
+		if int64(offset) > expected || len(page.Chunks) == 0 {
+			return errors.New("inconsistent tag count total")
+		}
+	}
+}
+
+const (
+	graphPhaseResolutionDone = "resolution_done"
+	graphPhaseCommunityDone  = "community_done"
+)
+
+func datasetIndexTaskFinishAtColumn(indexType string) string {
+	switch indexType {
+	case "graph":
+		return "graphrag_task_finish_at"
+	case "raptor":
+		return "raptor_task_finish_at"
+	case "mindmap":
+		return "mindmap_task_finish_at"
+	}
+	return ""
+}
+
+func clearGraphPhaseMarkers(ctx context.Context, redisClient *redisengine.RedisClient, datasetID string) error {
+	prefix := "graphrag:phase:" + datasetID + ":"
+	return redisClient.GetClient().Del(ctx, prefix+graphPhaseResolutionDone, prefix+graphPhaseCommunityDone).Err()
+}
+
+// DeleteIndex invalidates the selected task and optionally removes its products.
+// Keep the task and binding in SQL on external failure so cleanup is retryable.
+func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, indexType string, wipe bool, expectedTaskID string, store engine.DocEngine) (common.ErrorCode, error) {
+	kind, ok := indexTypeToTaskType[indexType]
+	if !ok {
+		return common.CodeArgumentError, fmt.Errorf("Invalid index type '%s'", indexType)
+	}
+	if strings.TrimSpace(userID) == "" || datasetID == "" {
+		return common.CodeDataError, errors.New("user_id and dataset_id are required")
+	}
+	if parsed, err := uuid.Parse(datasetID); err == nil {
+		if parsed == uuid.Nil {
+			return common.CodeDataError, errors.New("Invalid UUID format")
+		}
+		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
+	}
+	authorized, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return common.CodeServerError, err
+	}
+	if wipe && indexType != "mindmap" && store == nil {
+		return common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	code := common.CodeServerError
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) (result error) {
+		var kb entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=? AND status=?", datasetID, authorized.TenantID, "1").Take(&kb).Error; err != nil {
+			return err
+		}
+		taskID := datasetIndexTaskID(&kb, indexType)
+		if expectedTaskID != "" && expectedTaskID != taskID {
+			code = common.CodeDataError
+			return errors.New("Task binding changed; refresh the trace before deleting")
+		}
+		redisClient := redisengine.Get()
+		if (taskID != "" || wipe && indexType == "graph") && redisClient == nil {
+			return errors.New("Redis unavailable")
+		}
+		if taskID != "" {
+			// A stale or corrupt pointer must never cancel a different dataset's task.
+			var task entity.Task
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", taskID).Take(&task).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil {
+				var count int64
+				if err := tx.Model(&entity.Document{}).Where("id=? AND kb_id=?", task.DocID, kb.ID).Count(&count).Error; err != nil {
+					return err
+				}
+				if task.TaskType != kind || count != 1 {
+					code = common.CodeDataError
+					return errors.New("Index task does not belong to this dataset and type")
+				}
+				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", 0).Err(); err != nil {
+					return err
+				}
+				if err := tx.Unscoped().Where("id=? AND doc_id=? AND task_type=?", taskID, task.DocID, kind).Delete(&entity.Task{}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if wipe && indexType != "mindmap" {
+			filter := map[string]any{"kb_id": kb.ID}
+			var lease *documentGraphDeleteLease
+			if indexType == "graph" {
+				cleaner := DocumentDeleteService{redis: redisClient.GetClient()}
+				var err error
+				lease, err = cleaner.claimDocumentGraphLease(ctx, kb.TenantID, kb.ID)
+				if err != nil {
+					return err
+				}
+				defer func() { result = errors.Join(result, lease.release()) }()
+				filter["knowledge_graph_kwd"] = []any{"graph", "subgraph", "entity", "relation", "community_report"}
+			} else {
+				filter["raptor_kwd"] = []any{"raptor"}
+			}
+			count, err := store.DeleteChunks(ctx, filter, "multirag_"+kb.TenantID, kb.ID)
+			if err != nil {
+				return err
+			}
+			if count < 0 {
+				return errors.New("index deletion was not acknowledged")
+			}
+			if lease != nil {
+				if err := lease.check(ctx); err != nil {
+					return err
+				}
+				if err := clearGraphPhaseMarkers(ctx, redisClient, kb.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Model(&kb).Updates(map[string]any{
+			datasetIndexTaskIDColumn(indexType):       "",
+			datasetIndexTaskFinishAtColumn(indexType): nil,
+		}).Error
+	})
+	if err != nil {
+		return code, err
+	}
+	return common.CodeSuccess, nil
+}
+
+func (s *DatasetService) ListTags(ctx context.Context, datasetID, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
+	datasetID = strings.TrimSpace(datasetID)
+	if datasetID == "" {
+		return nil, common.CodeDataError, errors.New("Lack of \"Dataset ID\"")
+	}
+
+	normalizedID, err := normalizeDatasetID(datasetID)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	datasetID = normalizedID
+
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	indexName := "multirag_" + kb.TenantID
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	exists, err := store.ChunkStoreExists(ctx, indexName, datasetID)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to inspect chunk store: %w", err)
+	}
+	if !exists {
+		return []map[string]interface{}{}, common.CodeSuccess, nil
+	}
+
+	counts := make(map[string]int)
+	if err := datasetTagCounts(ctx, store, indexName, []string{datasetID}, counts); err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to list tags: %w", err)
+	}
+	if len(counts) == 0 {
+		return []map[string]interface{}{}, common.CodeSuccess, nil
+	}
+
+	tags := make([]string, 0, len(counts))
+	for tag := range counts {
+		tags = append(tags, tag)
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if counts[tags[i]] != counts[tags[j]] {
+			return counts[tags[i]] > counts[tags[j]]
+		}
+		return tags[i] < tags[j]
+	})
+
+	result := make([]map[string]interface{}, 0, len(tags))
+	for _, tag := range tags {
+		result = append(result, map[string]interface{}{
+			"key":   tag,
+			"count": counts[tag],
+		})
+	}
+
+	return result, common.CodeSuccess, nil
+}
+
+func (s *DatasetService) RenameTag(ctx context.Context, datasetID, userID, fromTag, toTag string, store engine.DocEngine) (map[string]interface{}, common.ErrorCode, error) {
+	fromTag = strings.TrimSpace(fromTag)
+	toTag = strings.TrimSpace(toTag)
+
+	datasetID, err := normalizeDatasetID(datasetID)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	if fromTag == "" || toTag == "" {
+		return nil, common.CodeArgumentError, errors.New("from_tag and to_tag must not be empty")
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	indexName := "multirag_" + kb.TenantID
+	condition := map[string]interface{}{
+		"tag_kwd": fromTag,
+		"kb_id":   datasetID,
+	}
+	newValue := map[string]interface{}{
+		"remove": map[string]interface{}{
+			"tag_kwd": fromTag,
+		},
+		"add": map[string]interface{}{
+			"tag_kwd": toTag,
+		},
+	}
+
+	err = store.UpdateChunks(ctx, condition, newValue, indexName, datasetID)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to rename tag: %w", err)
+	}
+
+	return map[string]interface{}{
+		"from": fromTag,
+		"to":   toTag,
+	}, common.CodeSuccess, nil
+}
+
+const defaultEmbeddingCheckNum = 5
+
+type CheckEmbeddingRequest struct {
+	EmbeddingID string `json:"embd_id" binding:"required"`
+	CheckNum    *int   `json:"check_num,omitempty"`
+}
+
+type EmbeddingCheckSummary struct {
+	KBID      string  `json:"kb_id"`
+	Model     string  `json:"model"`
+	Sampled   int     `json:"sampled"`
+	Valid     int     `json:"valid"`
+	AvgCosSim float64 `json:"avg_cos_sim"`
+	MinCosSim float64 `json:"min_cos_sim"`
+	MaxCosSim float64 `json:"max_cos_sim"`
+	MatchMode string  `json:"match_mode"`
+}
+
+type EmbeddingCheckResult struct {
+	ChunkID     string  `json:"chunk_id"`
+	DocID       string  `json:"doc_id,omitempty"`
+	DocName     string  `json:"doc_name,omitempty"`
+	VectorField string  `json:"vector_field,omitempty"`
+	VectorDim   int     `json:"vector_dim,omitempty"`
+	CosSim      float64 `json:"cos_sim"`
+	Reason      string  `json:"reason,omitempty"`
+}
+
+type EmbeddingCheckResponse struct {
+	Summary EmbeddingCheckSummary  `json:"summary"`
+	Results []EmbeddingCheckResult `json:"results"`
+}
+
+type embeddingCheckSample struct {
+	ChunkID           string
+	DocID             string
+	DocName           string
+	VectorField       string
+	Vector            []float64
+	ContentWithWeight string
+	QuestionKeywords  []string
+}
+
+// CheckEmbedding checks whether a new embedding model is compatible with stored vectors.
+func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID string, req *CheckEmbeddingRequest, store engine.DocEngine) (*EmbeddingCheckResponse, common.ErrorCode, error) {
+	datasetID, err := normalizeDatasetID(strings.TrimSpace(datasetID))
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	if req == nil || strings.TrimSpace(req.EmbeddingID) == "" {
+		return nil, common.CodeDataError, errors.New("`embd_id` is required.")
+	}
+	embeddingID := strings.TrimSpace(req.EmbeddingID)
+	checkNum := defaultEmbeddingCheckNum
+	if req.CheckNum != nil {
+		checkNum = *req.CheckNum
+	}
+	if checkNum < 1 || checkNum > 100 {
+		return nil, common.CodeDataError, errors.New("check_num must be between 1 and 100")
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	embeddingModel, err := NewModelProviderService().GetEmbeddingModelWithContext(ctx, kb.TenantID, embeddingID)
+	if err != nil {
+		return nil, common.CodeDataError, errors.New("Embedding model is unavailable")
+	}
+	samples, err := s.sampleRandomChunksWithVectors(ctx, kb.TenantID, datasetID, checkNum, store)
+	if err != nil {
+		if errors.Is(err, errInvalidEmbeddingSample) {
+			return nil, common.CodeDataError, err
+		}
+		return nil, common.CodeServerError, errors.New("Failed to sample embedded chunks")
+	}
+
+	results := make([]EmbeddingCheckResult, 0, len(samples))
+	effectiveSimilarities := make([]float64, 0, len(samples))
+	matchMode := ""
+	for _, sample := range samples {
+		title := sample.DocName
+		if strings.TrimSpace(title) == "" {
+			title = "Title"
+		}
+
+		textInput := strings.Join(sample.QuestionKeywords, "\n")
+		if strings.TrimSpace(textInput) == "" {
+			textInput = sample.ContentWithWeight
+		}
+		textInput = datasetCleanEmbeddingText(textInput)
+		if textInput == "" {
+			results = append(results, EmbeddingCheckResult{ChunkID: sample.ChunkID, Reason: "no_text"})
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, common.CodeServerError, errors.New("Embedding check canceled")
+		}
+		vectors, err := datasetEncodeEmbedding(embeddingModel, []string{title, textInput})
+		if err != nil || !validDatasetVector(vectors[0]) || !validDatasetVector(vectors[1]) {
+			return nil, common.CodeDataError, errors.New("Embedding failure. Invalid embedding response")
+		}
+		if len(vectors[1]) != len(sample.Vector) {
+			return nil, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vectors[1]), len(sample.Vector))
+		}
+
+		simContent := datasetCosSim(vectors[1], sample.Vector)
+		simMix := datasetCosSim(datasetMixVectors(vectors[0], vectors[1], 0.1), sample.Vector)
+		sim, mode := simContent, "content_only"
+		if simMix > sim {
+			sim, mode = simMix, "title+content"
+		}
+		if matchMode == "" {
+			matchMode = mode
+		} else if mode != matchMode {
+			matchMode = "mixed"
+		}
+		effectiveSimilarities = append(effectiveSimilarities, sim)
+		results = append(results, EmbeddingCheckResult{
+			ChunkID:     sample.ChunkID,
+			DocID:       sample.DocID,
+			DocName:     sample.DocName,
+			VectorField: sample.VectorField,
+			VectorDim:   len(sample.Vector),
+			CosSim:      datasetRoundFloat(sim, 6),
+		})
+	}
+
+	summary := datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), effectiveSimilarities, matchMode)
+	average := summary.AvgCosSim
+	summary.AvgCosSim = datasetRoundFloat(average, 6)
+	response := &EmbeddingCheckResponse{Summary: summary, Results: results}
+	if len(effectiveSimilarities) == 0 {
+		return nil, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
+	}
+	if average >= 0.9 {
+		return response, common.CodeSuccess, nil
+	}
+	return response, common.CodeNotEffective, errors.New("Embedding model switch failed: the average similarity between old and new vectors is below 0.9, indicating incompatible vector spaces.")
+}
+
+func (s *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int, store engine.DocEngine) ([]embeddingCheckSample, error) {
+	indexName := "multirag_" + tenantID
+	search := func(offset int) (*types.SearchResult, error) {
+		return store.Search(ctx, &types.SearchRequest{
+			IndexNames: []string{indexName}, KbIDs: []string{datasetID}, Offset: offset, Limit: 1,
+			SelectFields: []string{"id", "kb_id"},
+			Filter:       map[string]any{"kb_id": datasetID, "available_int": 1},
+		})
+	}
+	first, err := search(0)
+	if err != nil {
+		return nil, err
+	}
+	if first == nil || first.Total <= 0 {
+		return nil, nil
+	}
+	limit := min(int(first.Total), 1000)
+	offsets := rand.Perm(limit)[:min(n, limit)]
+	sort.Ints(offsets)
+	samples := make([]embeddingCheckSample, 0, len(offsets))
+	seen := make(map[string]bool, len(offsets))
+	for _, offset := range offsets {
+		result := first
+		if offset != 0 {
+			result, err = search(offset)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if result == nil || len(result.Chunks) != 1 {
+			return nil, errInvalidEmbeddingSample
+		}
+		row := result.Chunks[0]
+		chunkID := datasetChunkID(row)
+		scope, _ := tagScopeString(row["kb_id"])
+		if chunkID == "" || seen[chunkID] || scope != datasetID {
+			return nil, errInvalidEmbeddingSample
+		}
+		seen[chunkID] = true
+		fullChunk, err := store.GetChunk(ctx, indexName, chunkID, []string{datasetID})
+		if err != nil {
+			return nil, err
+		}
+		chunkMap, _ := fullChunk.(map[string]any)
+		scope, _ = tagScopeString(chunkMap["kb_id"])
+		if scope != datasetID || datasetChunkID(chunkMap) != chunkID {
+			return nil, errInvalidEmbeddingSample
+		}
+		vectorField := datasetGuessVecField(chunkMap)
+		if vectorField == "" {
+			return nil, errInvalidEmbeddingSample
+		}
+		vector := datasetAsFloatVec(chunkMap[vectorField])
+		if fmt.Sprintf("q_%d_vec", len(vector)) != vectorField || !validDatasetVector(vector) {
+			return nil, errInvalidEmbeddingSample
+		}
+		samples = append(samples, embeddingCheckSample{
+			ChunkID:           chunkID,
+			DocID:             datasetString(chunkMap["doc_id"]),
+			DocName:           datasetString(chunkMap["docnm_kwd"]),
+			VectorField:       vectorField,
+			Vector:            vector,
+			ContentWithWeight: datasetString(chunkMap["content_with_weight"]),
+			QuestionKeywords:  datasetStringSlice(chunkMap["question_kwd"]),
+		})
+	}
+	return samples, nil
+}
+
+var errInvalidEmbeddingSample = errors.New("Invalid sampled chunk scope or embedding vector")
+var datasetVectorField = regexp.MustCompile("^q_[0-9]+_vec$")
+
+func datasetGuessVecField(src map[string]any) string {
+	field := ""
+	for k := range src {
+		if datasetVectorField.MatchString(k) {
+			if field != "" {
+				return ""
+			}
+			field = k
+		}
+	}
+	return field
+}
+
+func datasetAsFloatVec(v interface{}) []float64 {
+	switch val := v.(type) {
+	case string:
+		parts := strings.Split(val, "\t")
+		result := make([]float64, len(parts))
+		for i, part := range parts {
+			f, err := strconv.ParseFloat(part, 64)
+			if err != nil {
+				return nil
+			}
+			result[i] = f
+		}
+		return result
+	case []float64:
+		return val
+	case []float32:
+		res := make([]float64, len(val))
+		for i, x := range val {
+			res[i] = float64(x)
+		}
+		return res
+	case []int:
+		res := make([]float64, len(val))
+		for i, x := range val {
+			res[i] = float64(x)
+		}
+		return res
+	case []any:
+		res := make([]float64, len(val))
+		for i, item := range val {
+			switch v := item.(type) {
+			case float64:
+				res[i] = v
+			case float32:
+				res[i] = float64(v)
+			case int:
+				res[i] = float64(v)
+			case string, json.Number:
+				f, err := strconv.ParseFloat(fmt.Sprint(v), 64)
+				if err != nil {
+					return nil
+				}
+				res[i] = f
+			default:
+				return nil
+			}
+		}
+		return res
+	}
+	return nil
+}
+
+func datasetVectorNorm(vector []float64) float64 {
+	var sum float64
+	for _, v := range vector {
+		sum += v * v
+	}
+	return math.Sqrt(sum)
+}
+
+func validDatasetVector(vector []float64) bool {
+	norm := datasetVectorNorm(vector)
+	return norm > 1e-12 && !math.IsInf(norm, 0)
+}
+
+func datasetCosSim(a, b []float64) float64 {
+	na, nb := datasetVectorNorm(a), datasetVectorNorm(b)
+	if len(a) != len(b) || na <= 1e-12 || nb <= 1e-12 {
+		return 0
+	}
+	var sim float64
+	for i := range a {
+		sim += (a[i] / na) * (b[i] / nb)
+	}
+	return max(-1, min(sim, 1))
+}
+
+var datasetTableTags = regexp.MustCompile("</?(table|td|caption|tr|th)( [^<>]{0,12})?>")
+
+func datasetCleanEmbeddingText(s string) string {
+	return strings.TrimSpace(datasetTableTags.ReplaceAllString(s, " "))
+}
+
+func datasetEncodeEmbedding(embeddingModel *models.EmbeddingModel, texts []string) ([][]float64, error) {
+	data, err := embeddingModel.Embed(texts)
+	if err != nil {
+		return nil, err
+	}
+	return models.EmbeddingVectors(data, len(texts))
+}
+
+func datasetMixVectors(titleVector, contentVector []float64, titleWeight float64) []float64 {
+	if len(titleVector) != len(contentVector) {
+		return contentVector
+	}
+	mixed := make([]float64, len(contentVector))
+	contentWeight := 1 - titleWeight
+	for i := range contentVector {
+		mixed[i] = titleWeight*titleVector[i] + contentWeight*contentVector[i]
+	}
+	return mixed
+}
+
+func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) EmbeddingCheckSummary {
+	summary := EmbeddingCheckSummary{
+		KBID:      datasetID,
+		Model:     embeddingID,
+		Sampled:   sampled,
+		Valid:     len(similarities),
+		MatchMode: matchMode,
+	}
+	if len(similarities) == 0 {
+		return summary
+	}
+	minValue := similarities[0]
+	maxValue := similarities[0]
+	total := 0.0
+	for _, value := range similarities {
+		total += value
+		if value < minValue {
+			minValue = value
+		}
+		if value > maxValue {
+			maxValue = value
+		}
+	}
+	summary.AvgCosSim = total / float64(len(similarities))
+	summary.MinCosSim = datasetRoundFloat(minValue, 6)
+	summary.MaxCosSim = datasetRoundFloat(maxValue, 6)
+	return summary
+}
+
+func datasetRoundFloat(value float64, places int) float64 {
+	factor := math.Pow10(places)
+	return math.Round(value*factor) / factor
+}
+
+func datasetChunkID(chunk map[string]interface{}) string {
+	for _, key := range []string{"id", "_id"} {
+		if value, _ := tagScopeString(chunk[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func datasetString(value interface{}) string {
+	switch typedValue := value.(type) {
+	case string:
+		return typedValue
+	case fmt.Stringer:
+		return typedValue.String()
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(typedValue)
+	}
+}
+
+func datasetStringSlice(value interface{}) []string {
+	switch typedValue := value.(type) {
+	case []string:
+		return typedValue
+	case []interface{}:
+		values := make([]string, 0, len(typedValue))
+		for _, item := range typedValue {
+			if s := strings.TrimSpace(datasetString(item)); s != "" {
+				values = append(values, s)
+			}
+		}
+		return values
+	case string:
+		if typedValue == "" {
+			return nil
+		}
+		return []string{typedValue}
+	default:
+		return nil
+	}
 }

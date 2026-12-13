@@ -116,7 +116,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	datasets := handler.NewDatasetsHandler(service.NewDatasetsService())
+	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
 	kbService := service.NewKnowledgebaseService()
 	kbs := handler.NewKnowledgebaseHandler(kbService, nil, nil)
 	app.POST("/api/v1/datasets", datasets.CreateDataset)
@@ -324,7 +324,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	consumer.HTTPClient.Host = "127.0.0.1"
 	consumer.HTTPClient.Port = listener.Addr().(*net.TCPAddr).Port
 	consumer.HTTPClient.APIKey = "owner"
-	response, err := consumer.ExecuteUserCommand(cli.NewCommand("list_user_datasets"))
+	response, err := consumer.ExecuteUserCommand(cli.NewCommand("api_list_datasets"))
 	if err != nil {
 		t.Fatal("real CLI list failed", err)
 	}

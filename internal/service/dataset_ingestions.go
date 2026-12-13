@@ -12,14 +12,14 @@ import (
 	"multirag/internal/entity"
 )
 
-func (s *DatasetsService) ingestionScope(ctx context.Context, datasetID, userID string) (*entity.Knowledgebase, error) {
+func (s *DatasetService) ingestionScope(ctx context.Context, datasetID, userID string) (*entity.Knowledgebase, error) {
 	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrDatasetAccessDenied
 	}
 	return kb, err
 }
-func (s *DatasetsService) GetIngestionSummary(ctx context.Context, datasetID, userID string) (map[string]any, error) {
+func (s *DatasetService) GetIngestionSummary(ctx context.Context, datasetID, userID string) (map[string]any, error) {
 	kb, err := s.ingestionScope(ctx, datasetID, userID)
 	if err != nil {
 		return nil, err
@@ -30,7 +30,7 @@ func (s *DatasetsService) GetIngestionSummary(ctx context.Context, datasetID, us
 	}
 	return map[string]any{"doc_num": kb.DocNum, "chunk_num": kb.ChunkNum, "token_num": kb.TokenNum, "status": status}, nil
 }
-func (s *DatasetsService) ListIngestionLogs(ctx context.Context, datasetID, userID string, q dao.IngestionQuery) (map[string]any, error) {
+func (s *DatasetService) ListIngestionLogs(ctx context.Context, datasetID, userID string, q dao.IngestionQuery) (map[string]any, error) {
 	if err := q.Validate(); err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (s *DatasetsService) ListIngestionLogs(ctx context.Context, datasetID, user
 	}
 	return map[string]any{"logs": items, "total": total}, nil
 }
-func (s *DatasetsService) GetIngestionLog(ctx context.Context, datasetID, userID, id string) (map[string]any, error) {
+func (s *DatasetService) GetIngestionLog(ctx context.Context, datasetID, userID, id string) (map[string]any, error) {
 	kb, err := s.ingestionScope(ctx, datasetID, userID)
 	if err != nil {
 		return nil, err

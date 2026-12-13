@@ -180,7 +180,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	routes := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetsService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(routes)
 	j.Event("reserve-listener-before-listen", map[string]any{"address": cfg.Listen, "network": "tcp4", "pid": os.Getpid()})
 	listener, err := net.Listen("tcp4", cfg.Listen)
 	if err != nil {
@@ -395,7 +395,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, code, err := service.NewDatasetsService().UpdateDocumentMetadataConfig(metadataContext, "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`[]`)}); err == nil || code != common.CodeServerError || cancelledUpdates.Load() != 1 || snapshot("t_ai_documents") != beforeDocs {
+	if _, code, err := service.NewDatasetService().UpdateDocumentMetadataConfig(metadataContext, "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`[]`)}); err == nil || code != common.CodeServerError || cancelledUpdates.Load() != 1 || snapshot("t_ai_documents") != beforeDocs {
 		t.Fatal("cancellation after UPDATE did not roll back", code, err)
 	}
 	if err = db.Callback().Update().Remove("after10bbe-g-cancel"); err != nil {
@@ -416,7 +416,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	if err = db.Callback().Query().Remove("after10bbe-g-readback"); err != nil {
 		t.Fatal(err)
 	}
-	if _, code, err := service.NewDatasetsService().UpdateDocumentMetadataConfig(ctx, "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`[]`)}); err == nil || code != common.CodeServerError || snapshot("t_ai_documents") != beforeDocs {
+	if _, code, err := service.NewDatasetService().UpdateDocumentMetadataConfig(ctx, "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`[]`)}); err == nil || code != common.CodeServerError || snapshot("t_ai_documents") != beforeDocs {
 		t.Fatal("cancelled metadata side effect", code, err)
 	}
 	// An independent parser writer holds the document lock before metadata PUT.
@@ -444,7 +444,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	}
 	complete := make(chan error, 1)
 	go func() {
-		_, code, err := service.NewDatasetsService().UpdateDocumentMetadataConfig(t.Context(), "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`{"type":"object","properties":{"n":{"type":"number","default":9007199254740997},"zero":{"default":0},"off":{"default":false}}}`)})
+		_, code, err := service.NewDatasetService().UpdateDocumentMetadataConfig(t.Context(), "owner", kb, "doc", service.DocumentMetadataConfigRequest{Metadata: json.RawMessage(`{"type":"object","properties":{"n":{"type":"number","default":9007199254740997},"zero":{"default":0},"off":{"default":false}}}`)})
 		if err == nil && code != common.CodeSuccess {
 			err = fmt.Errorf("code %d", code)
 		}

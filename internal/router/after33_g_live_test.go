@@ -205,7 +205,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	modelService := service.NewModelProviderServiceWithCatalog(manager, nil)
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetsService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
 	api := start("127.0.0.1:18931", app)
 	tokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {

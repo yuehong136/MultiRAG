@@ -221,7 +221,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	if reader.QueryRow("SELECT tenant_llm_id,tenant_embd_id,tenant_asr_id FROM t_ai_tenants WHERE id=$1", ownerID).Scan(&storedChatID, &storedEmbedID, &storedASRID) != nil || storedChatID != chatID || storedEmbedID != embedID || storedASRID != asrID {
 		t.Fatal("actual tenant default consumer lost numeric binding")
 	}
-	dataset, code, err := service.NewDatasetsService().CreateDataset(&service.CreateDatasetRequest{Name: "numeric-default-" + suffix}, ownerID)
+	dataset, code, err := service.NewDatasetService().CreateDataset(&service.CreateDatasetRequest{Name: "numeric-default-" + suffix}, ownerID)
 	if err != nil || code != common.CodeSuccess || dataset == nil {
 		t.Fatal("actual dataset consumer rejected admin default configuration")
 	}

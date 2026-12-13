@@ -234,7 +234,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	datasets := handler.NewDatasetsHandler(service.NewDatasetsService())
+	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
 	app.GET("/api/v1/datasets/:dataset_id", datasets.GetDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)
 	chunks := handler.NewChunkHandler(chunkservice.NewChunkService(), nil)
@@ -376,7 +376,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	t.Log("real Infinity and CLI retrieval passed; controlled embedding calls", embeddingCalls.Load())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := service.NewDatasetsService().GetDataset(ctx, ids["shared"], "member"); err == nil {
+	if _, _, err := service.NewDatasetService().GetDataset(ctx, ids["shared"], "member"); err == nil {
 		t.Fatal("SQL cancellation ignored")
 	}
 	t.Log("independent SQL readback: total size 46; private/shared/revoked/foreign/disabled/mixed scopes; zero mutations; aggregate failure closed")
