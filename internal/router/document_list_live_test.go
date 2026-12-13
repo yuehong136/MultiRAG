@@ -69,11 +69,14 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	previousAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned document list test")
 	t.Cleanup(func() { local.SetAdminStatus(previousAdmin.Status, previousAdmin.Reason) })
-	if err := db.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File2Document{}, &entity.UserCanvas{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File2Document{}, &entity.UserCanvas{}); err != nil {
 		t.Fatal(err)
 	}
 	active, inactive, access := "1", "0", "owned-document-session"
 	for _, id := range []string{"doc-owner", "doc-member", "doc-foreign", "doc-revoked"} {
+		if err := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := db.Create(&entity.User{ID: id, Email: id + "@example.invalid", Nickname: id, AccessToken: &access, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}

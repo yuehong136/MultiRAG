@@ -121,8 +121,8 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	oldAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned test")
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
-	j.Event("reserve-sql-schema", map[string]any{"database": strings.TrimPrefix(u.Path, "/"), "tables": []string{"t_ai_users", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_knowledgebases", "t_ai_documents", "t_pipeline_operation_log"}})
-	if err := db.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.PipelineOperationLog{}); err != nil {
+	j.Event("reserve-sql-schema", map[string]any{"database": strings.TrimPrefix(u.Path, "/"), "tables": []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_knowledgebases", "t_ai_documents", "t_pipeline_operation_log"}})
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.PipelineOperationLog{}); err != nil {
 		t.Fatal(err)
 	}
 	kb := strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -130,6 +130,9 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	j.Event("reserve-sql-identities", map[string]any{"users": []string{"owner", "member", "foreign", "revoked"}, "datasets": []string{kb, foreignKB}, "documents": []string{"doc", "empty", "nil", "inline", "foreign-doc"}, "logs": []string{"log-0", "log-1", "log-2", "file", "forged-tenant", "foreign-log"}, "tokenNames": []string{"missing", "empty", "preserved", "foreign"}})
 	active, inactive, session := "1", "0", "owned-session"
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {
+		if err := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := db.Create(&entity.User{ID: id, Email: id + "@after53.invalid", Nickname: id, AccessToken: &session, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
