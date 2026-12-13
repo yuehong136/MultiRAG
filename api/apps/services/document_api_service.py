@@ -47,18 +47,24 @@ def batch_update_document_metadata(
         raise MetadataBatchUpdateError(f"You don't own the dataset {dataset_id}.")
     if not isinstance(selector, dict):
         raise MetadataBatchUpdateError("selector must be an object.")
+    if selector.keys() - {"document_ids", "metadata_condition"}:
+        raise MetadataBatchUpdateError("Unknown document selector field.")
     if not isinstance(updates, list) or not isinstance(deletes, list):
         raise MetadataBatchUpdateError("updates and deletes must be lists.")
 
-    metadata_condition = selector.get("metadata_condition")
-    if metadata_condition is None:
-        metadata_condition = {}
+    # Only an omitted restriction is unrestricted. Null and invalid fields
+    # must not silently select every document in the dataset.
+    raw_document_ids = selector.get("document_ids")
+    if "document_ids" in selector and (not isinstance(raw_document_ids, list) or any(not isinstance(identifier, str) or not identifier.strip() for identifier in raw_document_ids)):
+        raise MetadataBatchUpdateError("document_ids must be a list of nonempty strings.")
+    metadata_condition = selector.get("metadata_condition", {})
     if not isinstance(metadata_condition, dict):
         raise MetadataBatchUpdateError("metadata_condition must be an object.")
+    if metadata_condition and (
+        metadata_condition.keys() - {"logic", "conditions"} or metadata_condition.get("logic", "and") not in ("and", "or") or not isinstance(metadata_condition.get("conditions"), list)
+    ):
+        raise MetadataBatchUpdateError("Invalid metadata_condition.")
 
-    raw_document_ids = selector.get("document_ids")
-    if raw_document_ids is not None and not isinstance(raw_document_ids, list):
-        raise MetadataBatchUpdateError("document_ids must be a list.")
     for update in updates:
         if not isinstance(update, dict) or not isinstance(update.get("key"), str) or not update["key"].strip() or update.get("value") is None:
             raise MetadataBatchUpdateError("Each update requires key and value.")

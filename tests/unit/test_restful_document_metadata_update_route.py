@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from fastapi.testclient import TestClient
 
 from api.apps.services import document_api_service
 from api.db.services.doc_metadata_service import DocMetadataService
@@ -126,3 +128,38 @@ def test_batch_refuses_malformed_updates_before_reading_index(db: Any, monkeypat
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, db, kb_id, user_id: True))
     with pytest.raises(document_api_service.MetadataBatchUpdateError):
         document_api_service.batch_update_document_metadata(db, "kb", "owner", {}, [update], [])
+
+
+@pytest.mark.parametrize(("method", "path"), [("PATCH", "documents/metadatas"), ("POST", "metadata/update")])
+def test_metadata_batch_never_widens_invalid_selectors(client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str) -> None:
+    monkeypatch.setattr(KnowledgebaseService, "accessible", lambda *args, **kwargs: True)
+    documents = Mock(return_value=["a", "b"])
+    write = Mock(return_value=0)
+    monkeypatch.setattr(KnowledgebaseService, "list_documents_by_ids", documents)
+    monkeypatch.setattr(DocMetadataService, "batch_update_metadata", write)
+    url = f"/api/v1/datasets/kb-1/{path}"
+    changes = {"updates": [{"key": "author", "value": "Alice"}], "deletes": [{"key": "old"}]}
+
+    for misplaced in ({"document_ids": ["a"]}, {"selecter": {"document_ids": ["a"]}}):
+        assert client.request(method, url, json={**misplaced, **changes}).status_code == 422
+    for selector in (
+        None,
+        {"doc_ids": ["a"]},
+        {"document_ids": None},
+        {"document_ids": ["a", None]},
+        {"document_ids": ["a", " "]},
+        {"document_ids": ["a", 3]},
+        {"document_ids": ["a"], "metadata_condition": None},
+        {"metadata_conditions": {"conditions": []}},
+        {"metadata_condition": {"logic": "invalid", "conditions": []}},
+        {"metadata_condition": {"conditions": None}},
+    ):
+        response = client.request(method, url, json={"selector": selector, **changes})
+        assert response.status_code == 200 and response.json()["code"] == 102
+    documents.assert_not_called()
+    write.assert_not_called()
+
+    for selection, expected in (({}, ["a", "b"]), ({"selector": {}}, ["a", "b"]), ({"selector": {"document_ids": []}}, []), ({"selector": {"document_ids": ["a", "a"]}}, ["a"])):
+        response = client.request(method, url, json={**selection, **changes})
+        assert response.json() == {"code": 0, "data": {"updated": 0, "matched_docs": len(expected)}}
+        assert write.call_args.args[2] == expected
