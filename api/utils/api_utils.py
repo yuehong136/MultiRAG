@@ -24,7 +24,8 @@ from common.connection_utils import timeout
 from common.constants import RetCode, StatusEnum
 from common.exceptions import ModelException
 from common.graphrag_config import GraphRAGExecutionConfig
-from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions
+from common.mcp_outbound import MCPFailure
+from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions, mcp_failure
 from common.misc_utils import thread_pool_exec
 
 
@@ -901,7 +902,7 @@ def group_by(list_of_dict, key):
     return res
 
 
-def get_mcp_tools(mcp_servers: list, timeout: float | int = 10) -> tuple[dict, str]:
+def get_mcp_tools(mcp_servers: list[Any], timeout: float | int = 10) -> tuple[dict[str, list[dict[str, Any]]], MCPFailure | None]:
     results: dict = {}
     tool_call_sessions = []
     try:
@@ -913,10 +914,7 @@ def get_mcp_tools(mcp_servers: list, timeout: float | int = 10) -> tuple[dict, s
             tool_call_session = MCPToolCallSession(mcp_server, mcp_server.variables)
             tool_call_sessions.append(tool_call_session)
 
-            try:
-                tools = tool_call_session.get_tools(timeout)
-            except Exception:
-                tools = []
+            tools = tool_call_session.get_tools(timeout)
 
             results[server_key] = []
             for tool in tools:
@@ -926,11 +924,11 @@ def get_mcp_tools(mcp_servers: list, timeout: float | int = 10) -> tuple[dict, s
                 tool_dict["enabled"] = cached_tool.get("enabled", True)
                 results[server_key].append(tool_dict)
 
-        # PERF: blocking call to close sessions — consider moving to background thread or task queue
+        return results, None
+    except Exception as error:
+        return {}, mcp_failure(error)
+    finally:
         close_multiple_mcp_toolcall_sessions(tool_call_sessions)
-        return results, ""
-    except Exception as e:
-        return {}, str(e)
 
 
 async def is_strong_enough(chat_model, embedding_model):

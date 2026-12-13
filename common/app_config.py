@@ -37,6 +37,7 @@ from common.config_utils import decrypt_database_password, read_config
 from common.constants import SERVICE_CONF
 from common.file_utils import get_project_base_directory
 from common.mcp_interactions import decode_interaction_payload_key
+from common.mcp_outbound import McpOutboundConfig
 
 ENV_PREFIX = "MULTIRAG_"
 
@@ -1122,6 +1123,7 @@ class AppConfig(BaseModel):
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     model_gateway: ModelGatewayConfig = Field(default_factory=ModelGatewayConfig)
+    mcp_outbound: McpOutboundConfig = Field(default_factory=McpOutboundConfig)
 
     _raw: dict[str, Any] = PrivateAttr(default_factory=dict)
 

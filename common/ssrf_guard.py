@@ -145,6 +145,34 @@ def assert_host_is_safe(host: str) -> str:
     return public_ip
 
 
+class DNSResolutionError(ValueError):
+    """No addresses available for an outbound URL."""
+
+
+class NonPublicAddressError(ValueError):
+    def __init__(self, address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        self.address = _effective_ip(address)
+        super().__init__(f"URL resolves to a non-public address ({address}), which is not allowed.")
+
+
+def resolve_url_addresses(hostname: str) -> Iterator[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve addresses without granting access. Callers must check every answer."""
+    try:
+        addr_infos = socket.getaddrinfo(hostname, None)
+    except OSError as exc:
+        logger.warning("SSRF guard could not resolve hostname=%r", hostname)
+        raise DNSResolutionError(f"Could not resolve hostname {hostname!r}.") from exc
+
+    if not addr_infos:
+        logger.warning("SSRF guard blocked URL: hostname=%r resolved to no addresses", hostname)
+        raise DNSResolutionError(f"Hostname {hostname!r} resolved to no addresses.")
+    for _family, _type, _proto, _canonname, sockaddr in addr_infos:
+        raw_address = sockaddr[0]
+        if not isinstance(raw_address, str):
+            raise ValueError("Hostname resolved to an unsupported address type.")
+        yield ipaddress.ip_address(raw_address.split("%", maxsplit=1)[0])
+
+
 def assert_url_is_safe(
     url: str,
     *,
@@ -174,30 +202,20 @@ def assert_url_is_safe(
         logger.warning("SSRF guard blocked URL with missing host: url=%s", _safe_url_label(url))
         raise ValueError("URL is missing a host.")
 
-    try:
-        addr_infos = socket.getaddrinfo(hostname, None)
-    except socket.gaierror as exc:
-        logger.warning("SSRF guard could not resolve hostname=%r", hostname)
-        raise ValueError(f"Could not resolve hostname {hostname!r}.") from exc
-
     resolved_ip: str | None = None
-    for _family, _type, _proto, _canonname, sockaddr in addr_infos:
-        raw_address = sockaddr[0]
-        if not isinstance(raw_address, str):
-            raise ValueError("Hostname resolved to an unsupported address type.")
-        raw_ip = ipaddress.ip_address(raw_address.split("%", maxsplit=1)[0])
+    for raw_ip in resolve_url_addresses(hostname):
         if not _effective_ip(raw_ip).is_global:
             logger.warning(
                 "SSRF guard blocked URL: hostname=%r resolved to non-public address=%s",
                 hostname,
                 raw_ip,
             )
-            raise ValueError(f"URL resolves to a non-public address ({raw_ip}), which is not allowed.")
+            raise NonPublicAddressError(raw_ip)
         if resolved_ip is None:
             resolved_ip = str(raw_ip)
 
     if resolved_ip is None:
         logger.warning("SSRF guard blocked URL: hostname=%r resolved to no addresses", hostname)
-        raise ValueError(f"Hostname {hostname!r} resolved to no addresses.")
+        raise DNSResolutionError(f"Hostname {hostname!r} resolved to no addresses.")
 
     return hostname, resolved_ip

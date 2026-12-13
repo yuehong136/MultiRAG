@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -15,8 +16,9 @@ from api.db.services.user_service import TenantService
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, get_mcp_tools, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.web_utils import get_float, safe_json_parse
-from common.constants import VALID_MCP_SERVER_TYPES
-from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions
+from common.constants import VALID_MCP_SERVER_TYPES, RetCode
+from common.mcp_outbound import MCPDestinationError, MCPFailure
+from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions, mcp_failure
 from common.misc_utils import get_uuid, thread_pool_exec
 from common.safe_mcp_http import validate_mcp_url
 
@@ -24,6 +26,14 @@ router = APIRouter()
 
 JsonObject = dict[str, Any]
 JsonObjectInput = JsonObject | str
+
+
+def _mcp_error(reason: MCPFailure) -> JSONResponse:
+    return JSONResponse({"retcode": int(RetCode.DATA_ERROR), "retmsg": reason.value, "error_code": reason.name})
+
+
+def _import_error(server_name: str, reason: MCPFailure) -> JsonObject:
+    return {"server": server_name, "success": False, "message": reason.value, "error_code": reason.name}
 
 
 class CreateMCPServerRequest(BaseModel):
@@ -182,7 +192,7 @@ async def create(
     if not server_name or len(server_name.encode("utf-8")) > 255:
         return get_data_error_result(retmsg=f"Invalid MCP name or length is {len(server_name)} which is large than 255.")
     if not request.url:
-        return get_data_error_result(retmsg="Invalid url.")
+        return _mcp_error(MCPFailure.MCP_INVALID_URL)
 
     try:
         duplicate, tenant_exists = await db.run_sync(  # TODO(async-phase4)
@@ -203,12 +213,12 @@ async def create(
 
         try:
             await validate_mcp_url(request.url)
-        except (ValueError, TypeError):
-            return get_data_error_result(retmsg="Invalid MCP URL.")
+        except MCPDestinationError as error:
+            return _mcp_error(error.reason)
         probe = MCPServer(id=server_name, name=server_name, url=request.url, server_type=server_type, variables=variables, headers=headers)
-        server_tools, error_message = await thread_pool_exec(get_mcp_tools, [probe], timeout)
-        if error_message:
-            return get_data_error_result(retmsg=error_message)
+        server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], timeout)
+        if failure:
+            return _mcp_error(failure)
 
         tools = server_tools[server_name]
         variables["tools"] = {tool["name"]: tool for tool in tools if isinstance(tool, dict) and "name" in tool}
@@ -256,7 +266,7 @@ async def update(
             return get_data_error_result(retmsg=f"Invalid MCP name or length is {len(server_name)} which is large than 255.")
         url = request.url if "url" in request.model_fields_set else existing["url"]
         if not url:
-            return get_data_error_result(retmsg="Invalid url.")
+            return _mcp_error(MCPFailure.MCP_INVALID_URL)
 
         headers = safe_json_parse(request.headers if request.headers is not None else existing.get("headers") or {})
         variables = safe_json_parse(request.variables if request.variables is not None else existing.get("variables") or {})
@@ -265,12 +275,12 @@ async def update(
 
         try:
             await validate_mcp_url(url)
-        except (ValueError, TypeError):
-            return get_data_error_result(retmsg="Invalid MCP URL.")
+        except MCPDestinationError as error:
+            return _mcp_error(error.reason)
         probe = MCPServer(id=server_name, name=server_name, url=url, server_type=server_type, variables=variables, headers=headers)
-        server_tools, error_message = await thread_pool_exec(get_mcp_tools, [probe], timeout)
-        if error_message:
-            return get_data_error_result(retmsg=error_message)
+        server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], timeout)
+        if failure:
+            return _mcp_error(failure)
 
         tools = server_tools[server_name]
         variables["tools"] = {tool["name"]: tool for tool in tools if isinstance(tool, dict) and "name" in tool}
@@ -361,8 +371,8 @@ async def import_multiple(
                 continue
             try:
                 await validate_mcp_url(config["url"])
-            except (ValueError, TypeError):
-                results.append({"server": server_name, "success": False, "message": "Invalid MCP URL."})
+            except MCPDestinationError as error:
+                results.append(_import_error(server_name, error.reason))
                 continue
 
             base_name = server_name
@@ -385,9 +395,9 @@ async def import_multiple(
                 variables=variables,
                 headers=headers,
             )
-            server_tools, error_message = await thread_pool_exec(get_mcp_tools, [probe], request.timeout)
-            if error_message:
-                results.append({"server": base_name, "success": False, "message": error_message})
+            server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], request.timeout)
+            if failure:
+                results.append(_import_error(base_name, failure))
                 continue
 
             tools = server_tools[new_name]
@@ -424,14 +434,14 @@ async def test_mcp(
     user: Principal = Depends(async_current_user),
 ) -> Response:
     if not request.url:
-        return get_data_error_result(retmsg="Invalid MCP url.")
+        return _mcp_error(MCPFailure.MCP_INVALID_URL)
     if request.server_type not in VALID_MCP_SERVER_TYPES:
         return get_data_error_result(retmsg="Unsupported MCP server type.")
 
     try:
         await validate_mcp_url(request.url)
-    except (ValueError, TypeError):
-        return get_data_error_result(retmsg="Invalid MCP URL.")
+    except MCPDestinationError as error:
+        return _mcp_error(error.reason)
     headers = safe_json_parse(request.headers or {})
     variables = safe_json_parse(request.variables or {})
     server = MCPServer(id=mcp_id, server_type=request.server_type, url=request.url, headers=headers, variables=variables)
@@ -440,7 +450,7 @@ async def test_mcp(
         try:
             tools = await thread_pool_exec(session.get_tools, request.timeout)
         except Exception as error:
-            return get_data_error_result(retmsg=f"Test MCP error: {error}")
+            return _mcp_error(mcp_failure(error))
         finally:
             await thread_pool_exec(close_multiple_mcp_toolcall_sessions, [session])
 
@@ -467,9 +477,9 @@ async def list_tools(
             return get_data_error_result(retmsg=f"Cannot find MCP server {mcp_id} for user {user.id}")
 
         server = MCPServer(**payload)
-        server_tools, error_message = await thread_pool_exec(get_mcp_tools, [server], timeout)
-        if error_message:
-            return get_data_error_result(retmsg=f"MCP list tools error: {error_message}")
+        server_tools, failure = await thread_pool_exec(get_mcp_tools, [server], timeout)
+        if failure:
+            return _mcp_error(failure)
         return get_json_result(data=server_tools[mcp_id])
     except Exception as error:
         return server_error_response(error)

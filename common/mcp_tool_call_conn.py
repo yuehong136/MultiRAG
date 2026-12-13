@@ -32,6 +32,7 @@ from common.mcp_interactions import (
     InteractionResume,
     MCPInteractionPaused,
 )
+from common.mcp_outbound import MCPDestinationError, MCPFailure
 from mcp.client import Client, Transport
 from mcp.client.session import ClientRequestContext
 from mcp.client.sse import sse_client
@@ -89,9 +90,10 @@ class MCPToolTimeoutError(Exception):
 class MCPConnectionError(Exception):
     """MCP transport or negotiation failure with an optional HTTP status."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(self, message: str, *, status_code: int | None = None, reason: MCPFailure | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.reason = reason
 
 
 @dataclass(slots=True)
@@ -140,6 +142,25 @@ def _extract_http_status(error: BaseException) -> int | None:
 
     match = re.search(r"(?:HTTP(?: status)?[ =:]*)\b(401|403)\b", str(error), flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
+
+
+def mcp_failure(error: BaseException, status: int | None = None) -> MCPFailure:
+    """Classify SDK failures without exposing remote bodies, URLs or credentials."""
+    if isinstance(error, (MCPDestinationError, MCPConnectionError)) and error.reason:
+        return error.reason
+    if isinstance(error, (TimeoutError, MCPToolTimeoutError, httpx2.TimeoutException)):
+        return MCPFailure.MCP_TIMEOUT
+    if isinstance(error, BaseExceptionGroup):
+        for nested in error.exceptions:
+            reason = mcp_failure(nested)
+            if reason != MCPFailure.MCP_CONNECTION_FAILED:
+                return reason
+    return {
+        401: MCPFailure.MCP_UNAUTHORIZED,
+        403: MCPFailure.MCP_FORBIDDEN,
+        410: MCPFailure.MCP_ENDPOINT_GONE,
+        412: MCPFailure.MCP_PRECONDITION_FAILED,
+    }.get(status or _extract_http_status(error) or 0, MCPFailure.MCP_CONNECTION_FAILED)
 
 
 class ToolCallSession(Protocol):
@@ -395,6 +416,7 @@ class MCPToolCallSession(ToolCallSession):
         self._shutdown_event = asyncio.Event()
         self._client_closed = asyncio.Event()
         self._init_error: str | None = None
+        self._init_failure: MCPFailure | None = None
         self._init_error_status: int | None = None
         self._http_auth_status: ContextVar[_HTTPAuthStatus | None] = ContextVar(
             f"mcp_http_auth_status_{id(self)}",
@@ -459,8 +481,8 @@ class MCPToolCallSession(ToolCallSession):
         return headers
 
     async def _on_http_response(self, response: httpx2.Response) -> None:
-        """Capture authorization status before the SDK normalizes its error."""
-        if response.status_code in {401, 403}:
+        """Capture actionable HTTP status before the SDK normalizes its error."""
+        if response.status_code in {401, 403, 410, 412}:
             status = self._http_auth_status.get()
             if status is not None:
                 status.status_code = response.status_code
@@ -508,6 +530,7 @@ class MCPToolCallSession(ToolCallSession):
                 )
                 await self._shutdown_event.wait()
         except TimeoutError:
+            self._init_failure = MCPFailure.MCP_TIMEOUT
             message = f"Timeout connecting to MCP server {self._mcp_server.id} (timeout={MCP_INIT_TIMEOUT}s)"
             logging.error(message)
             self._init_error = message
@@ -516,9 +539,9 @@ class MCPToolCallSession(ToolCallSession):
             raise
         except Exception as error:
             self._init_error_status = _extract_http_status(error) or auth_status.status_code
-            message = f"Connection failed for server {self._mcp_server.id}: {error}"
-            logging.exception(message)
-            self._init_error = message
+            self._init_failure = mcp_failure(error, self._init_error_status)
+            self._init_error = self._init_failure.value
+            logging.error("MCP connection failed: %s", self._init_failure.name)
         finally:
             self._http_auth_status.reset(auth_status_token)
             self._client = None
@@ -568,6 +591,7 @@ class MCPToolCallSession(ToolCallSession):
             raise MCPConnectionError(
                 self._init_error or f"MCP server {self._mcp_server.id} did not become ready",
                 status_code=self._init_error_status,
+                reason=self._init_failure,
             )
 
         client = self._client
@@ -575,6 +599,7 @@ class MCPToolCallSession(ToolCallSession):
             raise MCPConnectionError(
                 self._init_error or f"MCP server {self._mcp_server.id} connection is closed",
                 status_code=self._init_error_status,
+                reason=self._init_failure,
             )
 
         current_task = asyncio.current_task()
@@ -602,8 +627,9 @@ class MCPToolCallSession(ToolCallSession):
             raise MCPToolTimeoutError(f"MCP request '{task_type}' timed out after {request_timeout}s") from None
         except Exception as error:
             status_code = _extract_http_status(error) or auth_status.status_code
-            if status_code in {401, 403}:
-                raise MCPConnectionError(str(error), status_code=status_code) from error
+            if status_code in {401, 403, 410, 412}:
+                reason = mcp_failure(error, status_code)
+                raise MCPConnectionError(reason.value, status_code=status_code, reason=reason) from error
             raise
         finally:
             self._http_auth_status.reset(auth_status_token)
@@ -1075,9 +1101,9 @@ class MCPToolCallSession(ToolCallSession):
             future.cancel()
             msg = f"Timeout when fetching tools from MCP server: {self._mcp_server.id} (timeout={timeout})"
             logging.error(msg)
-            raise RuntimeError(msg)
-        except Exception:
-            logging.exception(f"Error fetching tools from MCP server: {self._mcp_server.id}")
+            raise MCPConnectionError(msg, reason=MCPFailure.MCP_TIMEOUT) from None
+        except Exception as error:
+            logging.error("MCP tool discovery failed: %s", mcp_failure(error).name)
             raise
 
     @override

@@ -79,7 +79,7 @@ uv run mcp/server/server.py \
 - Streamable HTTP 创建官方 SDK 2 `Client(mode="auto")`，由 SDK 先尝试 modern
   `server/discover`并对 legacy server 回退；SSE 显式使用 `mode="legacy"`；业务代码不再手调
   `initialize()`；
-- Streamable HTTP 的 headers 由 SDK `create_mcp_http_client()` 创建的受管 client 携带，保留
+- 普通 Streamable HTTP 和 SSE 通过 `common/safe_mcp_http.py` 创建受管 client。Streamable HTTP 保留
   MCP 30 秒 connect/write/pool、300 秒 read 默认值；response hook 保留 HTTP `401`/`403`
   分类，调用方可从错误文本和旁路 metadata 区分未认证与已认证但被拒绝；
 - MCP URL、variables、server headers 和 custom headers 来自已保存的 server 配置；
@@ -93,6 +93,59 @@ uv run mcp/server/server.py \
 - `InputRequiredResult` 现在会以 `interaction_required` 结构和旁路 metadata 表面化，供后续 Host
   编排识别；当前不持久化、不自动补参重试，也不提供 resume；
 - 当前仍没有 request-scoped Principal credential provider 或 `InteractionSession`。
+
+### 远程 MCP 出站策略
+
+管理员在 API 和执行 Agent 的进程中使用同一份 `mcp_outbound` 配置，修改后重启相关进程。
+配置范围覆盖用户添加的服务器、批量导入、连接测试、工具发现和实际调用。企业身份委托的专用客户端、
+入站 MCP 服务和其他连接器各自管理网络策略。例外对部署内所有使用此类 MCP 的租户生效，
+只授权可向这些租户开放的服务。请求中的 headers、variables 和环境代理不能修改策略。
+
+| `mode` | 允许的连接 |
+| --- | --- |
+| `direct`（默认） | 后端解析所有地址，逐个校验公网属性，连接已校验的 IP，保留原域名和 TLS 证书验证。可另加内网授权。 |
+| `trusted_proxy` | 仅允许 `proxy_targets` 中的 HTTPS 目标经显式代理连接，以及 `allowed_addresses` 指定的内网直连。代理失败即返回错误。 |
+| `restricted` | 仅直连 `allowed_addresses` 指定的内网目标。 |
+
+**代理示例**。在 [本地覆盖文件](../docs/development.md#配置与资源) 中指定管理员控制的
+HTTP(S) 正向代理，要求代理在解析后、连接前检查最终 IP，拦截内网、回环、链路本地和云元数据等目标。
+代理地址需要显式端口，不含凭据、路径和查询参数。网络层也应限制代理的出站范围。
+后端使用 CONNECT 传递目标主机名，由代理负责最终 DNS 和目的地址验证。
+普通桌面代理可在隔离进程中针对已知域名联调，不具备上述访问控制时勿用于多租户部署。
+
+```yaml
+mcp_outbound:
+  mode: trusted_proxy
+  proxy_url: http://egress.example:3128
+  proxy_targets: ["mcp.api-inference.modelscope.net:443"]
+  allowed_addresses: []
+```
+
+**内网示例**。保留公网直连，额外授权指定内网服务。将 `mode` 改为 `restricted` 可关闭公网直连。
+
+```yaml
+mcp_outbound:
+  mode: direct
+  allowed_addresses: ["mcp.corp.example:8443", "10.10.3.8:8080", "[fd00::20]:9000"]
+```
+
+两个列表均要求精确的 ASCII 主机名和端口，不支持通配符、CIDR 或路径。省略端口的请求按协议使用
+443 或 80。代理列表只接受域名。内网列表也接受私有 IP，解析结果必须全部属于 RFC 1918 或 IPv6 ULA，
+拒绝 EC2 的 IPv6 元数据地址。域名授权随 DNS 变化，限用管理员控制的内部域名。直连逐次校验并固定
+连接地址。启用代理或内网授权后，同一连接的重定向和 SSE 消息地址必须保持同源。
+撤销例外时删除覆盖并重启，恢复默认值。
+
+**诊断**。连接测试失败仍返回 HTTP 200 和 `retcode=102`，新增 `error_code` 和安全的 `retmsg`。
+批量导入检查每个 `data.results[]` 的 `success`、`error_code` 和 `message`。工具发现失败不会写入空工具缓存。
+
+| 错误码 | 排查方向 |
+| --- | --- |
+| `MCP_INVALID_URL`、`MCP_DNS_FAILED` | 核对 HTTP(S) 地址、端口、后端 DNS。URL 里不得嵌入账号或密码。 |
+| `MCP_NON_PUBLIC`、`MCP_FAKE_IP` | 核对全部 A/AAAA 结果。DNS 返回基准测试地址可能与 Fake-IP 有关，可对目标域名使用真实解析或配置受信任代理。 |
+| `MCP_POLICY_DENIED`、`MCP_PROXY_FAILED` | 核对授权主机、端口、协议、代理可达性及其目的地址策略。 |
+| `MCP_UNAUTHORIZED`、`MCP_FORBIDDEN` | 查看远端 MCP 的认证与授权，区分 401 和 403。 |
+| `MCP_ENDPOINT_GONE`、`MCP_PRECONDITION_FAILED` | 远端 410 需检查端点是否已失效，412 需核对远端服务和会话状态。 |
+| `MCP_TIMEOUT`、`MCP_CONNECTION_FAILED` | 核对超时、远程服务可用性、传输协议和工具发现。 |
 
 ## 尚未实现或不能宣称
 

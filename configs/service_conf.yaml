@@ -15,6 +15,13 @@ multirag:
   # 管理后台是否需要超级管理员权限 (true: 仅超级管理员, false: 所有激活用户)
   admin_require_superuser: false
 
+# 用户配置的远程 MCP 服务。策略和本地覆盖示例见 mcp/README.md。
+mcp_outbound:
+  mode: direct
+  proxy_url: null
+  proxy_targets: []
+  allowed_addresses: []
+
 model_gateway:
   # 启用主 API 的网关管理接口；独立网关使用 api.model_gateway.server 启动
   enabled: true
