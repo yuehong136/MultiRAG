@@ -61,7 +61,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 		prefix := "/api/v1"
 		group := engine.Group(prefix)
 		group.Use(func(c *gin.Context) {
-			if c.GetHeader("Authorization") != "fixture" {
+			if c.GetHeader("Authorization") != "Bearer fixture" {
 				c.AbortWithStatus(http.StatusUnauthorized)
 				return
 			}
@@ -129,7 +129,7 @@ func TestCatalogCLIHTTP(t *testing.T) {
 		{"?page=9999999999999999999999999", 0, false}, {"?page=" + strconv.Itoa(math.MaxInt) + "&page_size=2", 0, false},
 	} {
 		req := httptest.NewRequest("GET", "/api/v1/all-models"+tc.query, nil)
-		req.Header.Set("Authorization", "fixture")
+		req.Header.Set("Authorization", "Bearer fixture")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
 		var body struct {

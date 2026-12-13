@@ -192,12 +192,14 @@ func readPasswordFallback() (string, error) {
 
 func (c *MultiRAGClient) CommonAvailableProvidersCommand(cmd *Command) (ResponseIf, error) {
 	endPoint := "/providers?available=true"
+	auth := "api"
 	if c.ServerType == "admin" {
+		auth = "admin"
 		endPoint = "/admin/providers?available=true"
 	}
 
 	return providerInventory(cmd.Type, endPoint, func(path string) (*Response, error) {
-		return c.HTTPClient.Request("GET", path, "web", nil, nil)
+		return c.HTTPClient.Request("GET", path, auth, nil, nil)
 	})
 }
 
@@ -208,11 +210,13 @@ func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, er
 	}
 
 	endPoint := fmt.Sprintf("/providers/%s", url.PathEscape(providerName))
+	auth := "api"
 	if c.ServerType == "admin" {
+		auth = "admin"
 		endPoint = fmt.Sprintf("/admin/providers/%s", url.PathEscape(providerName))
 	}
 
-	resp, err := c.HTTPClient.Request("GET", endPoint, "web", nil, nil)
+	resp, err := c.HTTPClient.Request("GET", endPoint, auth, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to show provider: %w", err)
 	}
@@ -240,12 +244,14 @@ func (c *MultiRAGClient) CommonListModelsCommand(cmd *Command) (ResponseIf, erro
 	}
 
 	endPoint := fmt.Sprintf("/providers/%s/models", url.PathEscape(providerName))
+	auth := "api"
 	if c.ServerType == "admin" {
+		auth = "admin"
 		endPoint = fmt.Sprintf("/admin/providers/%s/models", url.PathEscape(providerName))
 	}
 
 	return providerInventory(cmd.Type, endPoint, func(path string) (*Response, error) {
-		return c.HTTPClient.Request("GET", path, "web", nil, nil)
+		return c.HTTPClient.Request("GET", path, auth, nil, nil)
 	})
 }
 
@@ -404,7 +410,7 @@ func (c *CLI) CommonShowModelCommand(cmd *Command) (ResponseIf, error) {
 
 func (c *CLI) catalogRequest(endpoint string) (*Response, error) {
 	var httpClient *HTTPClient
-	auth := "web"
+	auth := "api"
 	switch c.client.ServerType {
 	case "admin":
 		if !c.hasAdminSession() {
