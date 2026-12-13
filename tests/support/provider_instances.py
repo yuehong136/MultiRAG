@@ -27,6 +27,28 @@ from tests.support.resource_journal import ResourceJournal
 REAL_VERIFY_MODEL = provider_verification.verify_model
 
 
+def use_owned_provider_probe(monkeypatch: pytest.MonkeyPatch, journal: ResourceJournal) -> None:
+    """Close the real adapter's SDK worker on the same event loop that runs the probe."""
+
+    async def owned_probe(provider: str, key: str, base_url: str, declaration: ModelRegistration) -> dict[str, Any]:
+        from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
+
+        task = GLOBAL_LOGGING_WORKER._worker_task
+        assert task is None or task.done()
+        assert not GLOBAL_LOGGING_WORKER._running_tasks
+        journal.event("reserve-sdk-logging-worker", model=declaration.model_name, purpose="owned isolated provider probe")
+        try:
+            GLOBAL_LOGGING_WORKER.start()
+            return await REAL_VERIFY_MODEL(provider, key, base_url, declaration)
+        finally:
+            await GLOBAL_LOGGING_WORKER.stop()
+            await GLOBAL_LOGGING_WORKER.clear_queue()
+            assert GLOBAL_LOGGING_WORKER._worker_task is None and not GLOBAL_LOGGING_WORKER._running_tasks
+            journal.event("sdk-logging-worker-cleanup", stopped=True, drained=True)
+
+    monkeypatch.setattr(provider_verification, "verify_model", owned_probe)
+
+
 def tenant(identifier: str) -> Tenant:
     return Tenant(id=identifier, name="Provider fixture", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="", status="1")
 

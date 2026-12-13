@@ -26,6 +26,7 @@ from api.db.db_models import Conversation, Dialog, TenantModel, TenantModelInsta
 from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services.tenant_llm_service import TenantLLMService
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.provider_instances import use_owned_provider_probe
 from tests.support.resource_journal import ResourceJournal
 from tests.support.runtime_upload import read_object
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
@@ -130,6 +131,7 @@ def test_actual_web_model_save_reload(release_api: dict[str, Any], monkeypatch: 
 
     env = release_api
     journal = ResourceJournal("model-document-web-provider")
+    use_owned_provider_probe(monkeypatch, journal)
     factory = "Ollama"
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": factory, "llm": []}])
     monkeypatch.setattr(TenantLLMService, "ensure_mineru_from_env", classmethod(lambda cls, db, tenant_id: None))

@@ -26,7 +26,7 @@ from api.db.model_contract import MODEL_TYPE_BITS, ConnectionCandidate, ModelReg
 from api.db.services import provider_verification
 from common import resources, settings
 from common.constants import ActiveStatusEnum
-from tests.support.provider_instances import REAL_VERIFY_MODEL, tenant
+from tests.support.provider_instances import REAL_VERIFY_MODEL, tenant, use_owned_provider_probe
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.registered_model import register_model
@@ -75,29 +75,12 @@ def _exercise_discovery(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, 
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     from api.db.services import model_provider_service
-    from tests.support.provider_instances import REAL_VERIFY_MODEL
 
     client, owner, engine, _module = http
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "Ollama", "llm": []}, {"name": "MinerU", "llm": []}])
     journal = ResourceJournal("discovery-real-http-atomic-sql")
 
-    async def owned_probe(provider: str, key: str, base: str, declaration: ModelRegistration) -> dict[str, Any]:
-        from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
-
-        task = GLOBAL_LOGGING_WORKER._worker_task
-        assert task is None or task.done()
-        assert not GLOBAL_LOGGING_WORKER._running_tasks
-        journal.event("reserve-sdk-logging-worker", model=declaration.model_name, purpose="owned isolated provider probe")
-        try:
-            GLOBAL_LOGGING_WORKER.start()
-            return await REAL_VERIFY_MODEL(provider, key, base, declaration)
-        finally:
-            await GLOBAL_LOGGING_WORKER.stop()
-            await GLOBAL_LOGGING_WORKER.clear_queue()
-            assert GLOBAL_LOGGING_WORKER._worker_task is None and not GLOBAL_LOGGING_WORKER._running_tasks
-            journal.event("sdk-logging-worker-cleanup", stopped=True, drained=True)
-
-    monkeypatch.setattr(provider_verification, "verify_model", owned_probe)
+    use_owned_provider_probe(monkeypatch, journal)
     state = {"bad_show": False, "bad_chat": False}
     seen: list[tuple[str, str]] = []
 
@@ -1160,8 +1143,8 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
 
     client, owner, engine, _module = http
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider_name, "llm": []}])
-    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
     journal = ResourceJournal("provider-connection-atomic-http")
+    use_owned_provider_probe(monkeypatch, journal)
     requests_seen: list[str] = []
     state = {"failure": False, "malformed": False}
 
@@ -1507,23 +1490,7 @@ def test_after298_fixed_web_regions_and_ocr(http: tuple[Any, ...], monkeypatch: 
 
     monkeypatch.setattr(model_provider_service, "verify_candidate", measured_verify)
 
-    async def owned_probe(provider: str, key: str, base: str, model: ModelRegistration) -> dict[str, Any]:
-        from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
-
-        task = GLOBAL_LOGGING_WORKER._worker_task
-        assert task is None or task.done()
-        assert not GLOBAL_LOGGING_WORKER._running_tasks
-        journal.event("reserve-sdk-logging-worker", model=model.model_name)
-        try:
-            GLOBAL_LOGGING_WORKER.start()
-            return await REAL_VERIFY_MODEL(provider, key, base, model)
-        finally:
-            await GLOBAL_LOGGING_WORKER.stop()
-            await GLOBAL_LOGGING_WORKER.clear_queue()
-            assert GLOBAL_LOGGING_WORKER._worker_task is None and not GLOBAL_LOGGING_WORKER._running_tasks
-            journal.event("sdk-logging-worker-cleanup", stopped=True, drained=True)
-
-    monkeypatch.setattr(provider_verification, "verify_model", owned_probe)
+    use_owned_provider_probe(monkeypatch, journal)
     original_mkdtemp = tempfile.mkdtemp
 
     def reserve_parser_temp(suffix: str | None = None, prefix: str | None = None, dir: str | None = None) -> str:

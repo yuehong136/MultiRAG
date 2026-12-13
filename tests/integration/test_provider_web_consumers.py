@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from tests.support.provider_instances import use_owned_provider_probe
 from tests.support.resource_journal import ResourceJournal
 from tests.support.rest_document_contract import rest_documents as rest_documents
 from tests.support.rest_document_contract import snapshot
@@ -408,7 +409,7 @@ def provider_form_http() -> Iterator[tuple[str, list[dict[str, Any]]]]:
 
 
 def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
-    rest_documents: dict[str, Any], provider_form_http: tuple[str, list[dict[str, Any]]], tmp_path: Path, record_property: Callable[[str, object], None]
+    rest_documents: dict[str, Any], provider_form_http: tuple[str, list[dict[str, Any]]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None]
 ) -> None:
     import asyncio
 
@@ -418,6 +419,7 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
 
     env = rest_documents
     journal = env["journal"]
+    use_owned_provider_probe(monkeypatch, journal)
     checkout, web_sha = _pinned_checkout()
     base, calls = provider_form_http
     private = tmp_path / "provider-forms-private"

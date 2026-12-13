@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import API4Conversation, APIToken, Tenant, User, UserCanvas, UserTenant
 from api.db.services.file_service import FileService
 from common import resources, settings
+from common.bootstrap import ensure_initialized
 from core.utils.encrypted_storage import EncryptedStorageWrapper
 from tests.support.agent_update_release import message_dsl
 from tests.support.agent_update_release import release_api as release_api
@@ -39,6 +40,8 @@ def agent_files(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tm
     def save() -> None:
         record_path.write_text(json.dumps(record, indent=2))
 
+    # A provider-only fixture may have imported the application without storage.
+    ensure_initialized()
     source = settings.STORAGE_IMPL
     storage = copy.copy(source)
     adapter = copy.copy(source.storage_impl) if isinstance(source, EncryptedStorageWrapper) else storage
@@ -254,6 +257,9 @@ def test_real_postgres_probe_closes_connections_and_private_policy_rejects(agent
     from api.apps.services import agent_db_probe
 
     env = agent_files
+    # Concurrent ingestion cases can leave idle connections in the session-wide
+    # scratch pool. Drain it before the probe, never after a connection attempt.
+    env["engine"].dispose()
     target = env["engine"].url
     payload = {"db_type": "postgres", "database": target.database, "username": target.username, "host": "127.0.0.1", "port": target.port or 5432, "password": target.password}
     endpoint = f"{env['base']}/api/v1/agents/test_db_connection"
