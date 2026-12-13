@@ -549,7 +549,7 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 		return nil, common.CodeServerError, errors.New("Database operation failed")
 	}
 	data := datasetToMap(kb)
-	data["size"], data["connectors"] = size, connectors
+	data["size"], data["connectors"] = size, datasetConnectorsOrEmpty(connectors)
 	return data, common.CodeSuccess, nil
 }
 
@@ -855,6 +855,13 @@ type UpdateDatasetRequest struct {
 	Ext                    map[string]interface{}     `json:"ext,omitempty"`
 }
 
+func datasetConnectorsOrEmpty(connectors []*dao.ConnectorDatasetListItem) []*dao.ConnectorDatasetListItem {
+	if connectors == nil {
+		return make([]*dao.ConnectorDatasetListItem, 0)
+	}
+	return connectors
+}
+
 func datasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {
 	parserID := ""
 	provided := false
@@ -1053,7 +1060,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 			return err
 		}
 		result = datasetToMap(&updated)
-		result["connectors"] = connectors
+		result["connectors"] = datasetConnectorsOrEmpty(connectors)
 		if req.Pagerank != nil && *req.Pagerank != kb.Pagerank {
 			if cfg := server.GetConfig(); cfg == nil || cfg.DocEngine.Type != server.EngineElasticsearch {
 				code = common.CodeDataError
