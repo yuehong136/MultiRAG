@@ -96,6 +96,28 @@ func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newVa
 			return e.updateDocumentAvailability(ctx, base, query, status)
 		}
 	}
+	// Rename a tag in one scoped update. Treating "add" as a normal field
+	// would drop the old tag and persist a literal "add" object instead.
+	if raw, found := newValue["add"]; found {
+		add, _ := raw.(map[string]any)
+		remove, _ := newValue["remove"].(map[string]any)
+		from, _ := remove["tag_kwd"].(string)
+		to, _ := add["tag_kwd"].(string)
+		if len(add) != 1 || len(remove) != 1 || len(newValue) != 2 || from == "" || to == "" || condition["tag_kwd"] != from {
+			return fmt.Errorf("invalid tag replacement")
+		}
+		script := map[string]any{"lang": "painless", "source": `
+            def tags=ctx._source.tag_kwd;
+            if (tags instanceof List) {
+                tags.removeIf(item -> item == params.old);
+                if (!tags.contains(params.next)) { tags.add(params.next); }
+            } else if (tags == params.old) {
+                ctx._source.tag_kwd=params.next;
+            }
+        `, "params": map[string]any{"old": from, "next": to}}
+		_, err = e.byQuery(ctx, base, query, script, true)
+		return err
+	}
 	fields := map[string]interface{}{}
 	remove := map[string]interface{}{}
 	// A string remove operand deletes the entire field (dataset pagerank).

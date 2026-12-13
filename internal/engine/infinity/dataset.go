@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -459,6 +460,18 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 		removeValue = removeData
 	}
 	delete(newValue, "remove")
+	// Infinity stores tags as a delimited string. Apply remove and add to the
+	// same snapshot so rows remain addressable by their original tag.
+	var replacement string
+	if raw, found := newValue["add"]; found {
+		add, _ := raw.(map[string]any)
+		replacement, _ = add["tag_kwd"].(string)
+		from, _ := removeValue["tag_kwd"].(string)
+		if len(add) != 1 || len(removeValue) != 1 || len(newValue) != 1 || from == "" || replacement == "" || strings.Contains(replacement, "###") || condition["tag_kwd"] != from {
+			return fmt.Errorf("invalid tag replacement")
+		}
+		delete(newValue, "add")
+	}
 
 	// Transform new_value fields using helper function (no embeddings needed for update)
 	transformed := transformChunkFields(newValue, nil)
@@ -526,6 +539,9 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 										}
 									}
 									if len(newParts) != len(parts) {
+										if replacement != "" && !slices.Contains(newParts, replacement) {
+											newParts = append(newParts, replacement)
+										}
 										idStr, literalErr := filterLiteral(fmt.Sprint(id))
 										if literalErr != nil {
 											return literalErr

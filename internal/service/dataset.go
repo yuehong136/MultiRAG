@@ -1711,3 +1711,112 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 	}
 	return common.CodeSuccess, nil
 }
+
+func (s *DatasetService) ListTags(ctx context.Context, datasetID, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
+	datasetID = strings.TrimSpace(datasetID)
+	if datasetID == "" {
+		return nil, common.CodeDataError, errors.New("Lack of \"Dataset ID\"")
+	}
+
+	normalizedID, err := normalizeDatasetID(datasetID)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	datasetID = normalizedID
+
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	indexName := "multirag_" + kb.TenantID
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	exists, err := store.ChunkStoreExists(ctx, indexName, datasetID)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to inspect chunk store: %w", err)
+	}
+	if !exists {
+		return []map[string]interface{}{}, common.CodeSuccess, nil
+	}
+
+	counts := make(map[string]int)
+	if err := datasetTagCounts(ctx, store, indexName, []string{datasetID}, counts); err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to list tags: %w", err)
+	}
+	if len(counts) == 0 {
+		return []map[string]interface{}{}, common.CodeSuccess, nil
+	}
+
+	tags := make([]string, 0, len(counts))
+	for tag := range counts {
+		tags = append(tags, tag)
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if counts[tags[i]] != counts[tags[j]] {
+			return counts[tags[i]] > counts[tags[j]]
+		}
+		return tags[i] < tags[j]
+	})
+
+	result := make([]map[string]interface{}, 0, len(tags))
+	for _, tag := range tags {
+		result = append(result, map[string]interface{}{
+			"key":   tag,
+			"count": counts[tag],
+		})
+	}
+
+	return result, common.CodeSuccess, nil
+}
+
+func (s *DatasetService) RenameTag(ctx context.Context, datasetID, userID, fromTag, toTag string, store engine.DocEngine) (map[string]interface{}, common.ErrorCode, error) {
+	fromTag = strings.TrimSpace(fromTag)
+	toTag = strings.TrimSpace(toTag)
+
+	datasetID, err := normalizeDatasetID(datasetID)
+	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	if fromTag == "" || toTag == "" {
+		return nil, common.CodeArgumentError, errors.New("from_tag and to_tag must not be empty")
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if store == nil {
+		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	indexName := "multirag_" + kb.TenantID
+	condition := map[string]interface{}{
+		"tag_kwd": fromTag,
+		"kb_id":   datasetID,
+	}
+	newValue := map[string]interface{}{
+		"remove": map[string]interface{}{
+			"tag_kwd": fromTag,
+		},
+		"add": map[string]interface{}{
+			"tag_kwd": toTag,
+		},
+	}
+
+	err = store.UpdateChunks(ctx, condition, newValue, indexName, datasetID)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to rename tag: %w", err)
+	}
+
+	return map[string]interface{}{
+		"from": fromTag,
+		"to":   toTag,
+	}, common.CodeSuccess, nil
+}
