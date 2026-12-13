@@ -25,10 +25,12 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"math"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/utility"
@@ -1445,7 +1447,8 @@ func normalizeDatasetID(id string) (string, error) {
 
 // AggregateTags authorizes every dataset before querying any tenant's index.
 func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string, userID string, store engine.DocEngine) ([]map[string]interface{}, common.ErrorCode, error) {
-	datasets := make(map[string]*entity.Knowledgebase)
+	seen := make(map[string]bool)
+	datasetIDsByTenant := make(map[string][]string)
 	for _, raw := range datasetIDs {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -1454,7 +1457,7 @@ func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
-		if datasets[id] != nil {
+		if seen[id] {
 			continue
 		}
 		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
@@ -1464,23 +1467,32 @@ func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 		if err != nil || kb == nil || kb.TenantID == "" {
 			return nil, common.CodeServerError, errors.New("Database operation failed")
 		}
-		datasets[id] = kb
+		seen[id] = true
+		if kb.DocNum > 0 {
+			datasetIDsByTenant[kb.TenantID] = append(datasetIDsByTenant[kb.TenantID], id)
+		}
 	}
-	if len(datasets) == 0 {
+	if len(seen) == 0 {
 		return nil, common.CodeDataError, errors.New("Lack of dataset_ids in query parameters")
 	}
 	if store == nil {
 		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
 	}
-	metadata := MetadataService{docEngine: store}
-	merged := map[string]int64{}
-	for _, kb := range datasets {
-		if kb.DocNum <= 0 {
-			continue
+	merged := map[string]int{}
+	for tenantID, kbIDs := range datasetIDsByTenant {
+		// Infinity applies offset to each physical table before truncating the
+		// merged page. A shared offset would skip rows on the second page.
+		groups := [][]string{kbIDs}
+		if typed, ok := store.(interface{ Type() string }); (ok && typed.Type() == string(engine.EngineInfinity)) || (!ok && engine.GetEngineType() == engine.EngineInfinity) {
+			groups = nil
+			for _, id := range kbIDs {
+				groups = append(groups, []string{id})
+			}
 		}
-		counts, err := metadata.readTagCounts(ctx, kb, nil)
-		if err != nil || mergeTagCounts(merged, counts) != nil {
-			return nil, common.CodeServerError, errors.New("Failed to aggregate tags")
+		for _, group := range groups {
+			if err := datasetTagCounts(ctx, store, "multirag_"+tenantID, group, merged); err != nil {
+				return nil, common.CodeServerError, fmt.Errorf("failed to aggregate tags: %w", err)
+			}
 		}
 	}
 	result := make([]map[string]interface{}, 0, len(merged))
@@ -1489,4 +1501,84 @@ func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i]["value"].(string) < result[j]["value"].(string) })
 	return result, common.CodeSuccess, nil
+}
+
+// Keep the same scope and pagination checks for aggregation and listing. A
+// tenant index may have the same chunk ID in two different datasets.
+func datasetTagCounts(ctx context.Context, store engine.DocEngine, index string, ids []string, counts map[string]int) error {
+	const pageSize = 10000
+	scoped := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		scoped[id] = true
+	}
+	seen := make(map[[2]string]bool)
+	expected := int64(-1)
+	for offset := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := store.Search(ctx, &types.SearchRequest{
+			IndexNames: []string{index}, KbIDs: ids, Offset: offset, Limit: pageSize,
+			SelectFields: []string{"id", "kb_id", "tag_kwd"},
+			OrderBy:      new(types.OrderByExpr).Asc("id").Asc("kb_id"),
+		})
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if page == nil || page.Total < 0 || len(page.Chunks) > pageSize || (expected >= 0 && expected != page.Total) {
+			return errors.New("invalid tag pagination")
+		}
+		expected = page.Total
+		for _, row := range page.Chunks {
+			kb, ok := tagScopeString(row["kb_id"])
+			id, valid := tagScopeString(row["id"])
+			key := [2]string{kb, id}
+			if !ok || !scoped[kb] || !valid || id == "" || seen[key] {
+				return errors.New("tag directory scope or identity mismatch")
+			}
+			if owner, exists := row["_index"]; exists && owner != index {
+				return errors.New("tag directory owner index mismatch")
+			}
+			seen[key] = true
+			if _, err := checkedTagValues(row["tag_kwd"]); err != nil {
+				return err
+			}
+		}
+		for _, agg := range store.GetAggregation(page.Chunks, "tag_kwd") {
+			tag, _ := agg["key"].(string)
+			if tag == "" {
+				continue
+			}
+			var n int
+			switch count := agg["count"].(type) {
+			case int:
+				n = count
+			case int32:
+				n = int(count)
+			case int64:
+				n = int(count)
+			case float64:
+				if count != math.Trunc(count) || count < 0 || count >= float64(math.MaxInt) {
+					return errors.New("invalid tag count")
+				}
+				n = int(count)
+			default:
+				return errors.New("invalid tag count")
+			}
+			if n < 0 || counts[tag] > math.MaxInt-n {
+				return errors.New("tag count overflow")
+			}
+			counts[tag] += n
+		}
+		offset += len(page.Chunks)
+		if int64(offset) == expected {
+			return nil
+		}
+		if int64(offset) > expected || len(page.Chunks) == 0 {
+			return errors.New("inconsistent tag count total")
+		}
+	}
 }

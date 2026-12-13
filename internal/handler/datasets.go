@@ -625,6 +625,7 @@ func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 	})
 }
 
+// AggregateTags handles GET /api/v1/datasets/tags/aggregation.
 func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
@@ -632,6 +633,10 @@ func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 		return
 	}
 	ids := c.Request.URL.Query()["dataset_ids"]
+	if len(ids) == 0 || strings.Trim(ids[0], " ,\t\r\n") == "" {
+		jsonError(c, common.CodeDataError, "Lack of dataset_ids in query parameters")
+		return
+	}
 	if len(ids) != 1 {
 		jsonError(c, common.CodeDataError, "one dataset_ids query parameter is required")
 		return
