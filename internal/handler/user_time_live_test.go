@@ -377,7 +377,18 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		old := read("owner")
 		foreign := snapshot("foreign")
 		before := time.Now()
-		patch := map[string]any{"avatar": "owned-avatar", "language": "Chinese", "color_schema": "Dark", "timezone": "UTC", "id": "foreign", "user_id": "foreign"}
+		for _, invalid := range []map[string]any{
+			{"nickname": "invalid", "id": "foreign"},
+			{"nickname": "invalid", "user_id": "foreign"},
+			{"nickname": "invalid", "language": nil},
+		} {
+			original, n := snapshot("owner"), writes("owner")
+			rejected := call("PATCH", "/api/v1/users/me", ownerToken, invalid)
+			if rejected.status != http.StatusOK || rejected.code != int(common.CodeBadRequest) || snapshot("owner") != original || writes("owner") != n || snapshot("foreign") != foreign {
+				t.Fatal("invalid settings accepted or persisted")
+			}
+		}
+		patch := map[string]any{"avatar": "owned-avatar", "language": "Chinese", "color_schema": "Dark", "timezone": "UTC"}
 		got := call("PATCH", "/api/v1/users/me", ownerToken, patch)
 		if got.status != 200 || got.code != 0 {
 			t.Fatal("settings update failed")
@@ -392,13 +403,13 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 				t.Fatal("profile settings differ from SQL", key)
 			}
 		}
-		got = call("PATCH", "/api/v1/users/me", ownerToken, map[string]any{"nickname": "renamed", "language": nil})
+		got = call("PATCH", "/api/v1/users/me", ownerToken, map[string]any{"nickname": "renamed"})
 		if got.code != 0 {
 			t.Fatal("omitted settings update failed")
 		}
 		omitted := read("owner")
 		if omitted.avatar != row.avatar || omitted.language != row.language || omitted.color != row.color || omitted.timezone != row.timezone {
-			t.Fatal("omitted/null settings were cleared")
+			t.Fatal("omitted settings were cleared")
 		}
 		got = call("POST", "/v1/user/setting", ownerToken, map[string]any{"avatar": "", "language": "", "color_schema": "", "timezone": ""})
 		if got.code != 0 {
@@ -461,8 +472,13 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		if err := readback.QueryRow("SELECT last_login_time FROM t_ai_users WHERE id=$1", registeredID).Scan(&login); err != nil {
 			t.Fatal(err)
 		}
-		if login.Valid {
-			t.Fatal("registration must not fabricate a successful login")
+		// Registration issues a session. Check its subject and timestamp against SQL.
+		if !login.Valid || login.Time.Before(before.Truncate(time.Second)) || login.Time.After(time.Now()) || got.token == "" {
+			t.Fatal("registration did not establish a current login")
+		}
+		profile := call("GET", "/api/v1/users/me", got.token, nil)
+		if profile.status != http.StatusOK || profile.code != 0 || profile.data["id"] != registeredID || profile.data["last_login_time"] != got.data["last_login_time"] || got.data["last_login_time"] != login.Time.Local().Format("2006-01-02T15:04:05") {
+			t.Fatal("registration session and login readback differ")
 		}
 		// Admin creation uses a transaction spanning these same shared models.
 		created, err := admin.NewService().CreateUser("admin-created@time.invalid", cipher(password), "user")

@@ -813,41 +813,46 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("metadata reads/denials changed Infinity")
 		}
 
-		for _, empty := range []string{"{}", "null"} {
-			if _, err := table.Update("id = 'a410-config-doc-0'", map[string]any{"meta_fields": empty}); err != nil {
-				t.Fatal(err)
-			}
-			emptyBefore := indexSnapshot()
-			out := requestAt(configuredAPI.URL, "owner", "GET", path, nil)
-			if out["code"] != float64(0) {
-				t.Fatal("valid empty metadata failed", out)
-			}
-			for _, row := range out["data"].(map[string]any)["docs"].([]any) {
-				doc := row.(map[string]any)
-				if doc["id"] == "a410-config-doc-0" && len(doc["meta_fields"].(map[string]any)) != 0 {
-					t.Fatal("valid empty metadata changed", doc)
-				}
-			}
-			if after := indexSnapshot(); !bytes.Equal(emptyBefore, after) {
-				t.Fatal("empty metadata read wrote Infinity")
+		if _, err := table.Update("id = 'a410-config-doc-0'", map[string]any{"meta_fields": "{}"}); err != nil {
+			t.Fatal(err)
+		}
+		emptyBefore := indexSnapshot()
+		emptyPage := requestAt(configuredAPI.URL, "owner", "GET", path, nil)
+		if emptyPage["code"] != float64(0) {
+			t.Fatal("valid empty metadata failed", emptyPage)
+		}
+		foundEmpty := false
+		for _, row := range emptyPage["data"].(map[string]any)["docs"].([]any) {
+			doc := row.(map[string]any)
+			if doc["id"] == "a410-config-doc-0" {
+				fields, ok := doc["meta_fields"].(map[string]any)
+				foundEmpty = ok && len(fields) == 0
 			}
 		}
-		if _, err := table.Update("id = 'a410-config-doc-0'", map[string]any{"meta_fields": `"private-invalid-metadata"`}); err != nil {
-			t.Fatal("seed malformed root type", err)
+		if !foundEmpty || !bytes.Equal(emptyBefore, indexSnapshot()) {
+			t.Fatal("empty metadata missing or mutated")
 		}
-		badBefore := indexSnapshot()
-		outMap := requestAt(configuredAPI.URL, "owner", "GET", path, nil)
-		if outMap["code"] == float64(0) || outMap["data"] != nil || strings.Contains(fmt.Sprint(outMap), "private-invalid") || strings.Contains(fmt.Sprint(outMap), "SQL-fallback") {
-			t.Fatal("malformed metadata success/leak", outMap)
-		}
-		runCLIAt(configuredAPI.URL, "LIST DATASET '"+configuredDataset+"' DOCUMENTS;", false)
-		if after := indexSnapshot(); !bytes.Equal(badBefore, after) {
-			t.Fatal("malformed metadata request changed Infinity")
+
+		// Infinity requires an object at the root, including on list reads.
+		var badBefore []byte
+		for _, malformed := range []string{"null", `"private-invalid-metadata"`} {
+			if _, err := table.Update("id = 'a410-config-doc-0'", map[string]any{"meta_fields": malformed}); err != nil {
+				t.Fatal("seed malformed root type", err)
+			}
+			badBefore = indexSnapshot()
+			outMap := requestAt(configuredAPI.URL, "owner", "GET", path, nil)
+			if outMap["code"] != float64(common.CodeServerError) || outMap["data"] != nil || strings.Contains(fmt.Sprint(outMap), "private-invalid") || strings.Contains(fmt.Sprint(outMap), "SQL-fallback") {
+				t.Fatal("malformed metadata success/leak", outMap)
+			}
+			runCLIAt(configuredAPI.URL, "LIST DATASET '"+configuredDataset+"' DOCUMENTS;", false)
+			if after := indexSnapshot(); !bytes.Equal(badBefore, after) {
+				t.Fatal("malformed metadata request changed Infinity")
+			}
 		}
 		if err := engine.Close(); err != nil {
 			t.Fatal(err)
 		}
-		outMap = requestAt(configuredAPI.URL, "owner", "GET", path, nil)
+		outMap := requestAt(configuredAPI.URL, "owner", "GET", path, nil)
 		if outMap["code"] == float64(0) || outMap["data"] != nil {
 			t.Fatal("engine failure falsely succeeded", outMap)
 		}
