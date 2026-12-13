@@ -721,15 +721,9 @@ func (c *MultiRAGClient) APIListProviders(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
-	response, err := c.HTTPClient.Request(http.MethodGet, "/providers", "api", nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	result, err := decodeAPIRows("list providers", response)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return providerInventory(cmd.Type, "/providers", func(path string) (*Response, error) {
+		return c.HTTPClient.Request(http.MethodGet, path, "api", nil, nil)
+	})
 }
 
 func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
