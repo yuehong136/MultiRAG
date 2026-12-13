@@ -36,6 +36,9 @@ func TestDefaultModelCommandsUseModelsEndpoint(t *testing.T) {
 		body   map[string]interface{}
 	}
 	server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer default-credential" {
+			t.Error("missing default model credential")
+		}
 		if r.URL.Path != "/api/v1/models/default" {
 			t.Errorf("path = %q, want /api/v1/models/default", r.URL.Path)
 		}
@@ -68,6 +71,7 @@ func TestDefaultModelCommandsUseModelsEndpoint(t *testing.T) {
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.Host = serverURL.Hostname()
 	client.HTTPClient.Port = port
+	client.HTTPClient.APIKey = "default-credential"
 
 	listCmd, err := NewParser("LIST DEFAULT MODELS;").Parse(false)
 	if err != nil {

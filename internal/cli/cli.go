@@ -762,6 +762,9 @@ SQL Commands (User Mode):
   PING;                                                  - Ping server
   LIST DATASETS;                                         - List user datasets
   LIST DATASET 'id-or-name' DOCUMENTS;                   - List dataset documents
+  LIST DATASET 'name' FILES;                             - List files as dataset documents
+  LIST DATASET 'name' INGESTION TASKS;                   - Resolve a dataset by name
+  LIST INGESTION TASKS [FROM 'dataset-id'];              - List your ingestion tasks
   LIST SEARCHES;                                         - List search apps
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats

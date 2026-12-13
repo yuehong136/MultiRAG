@@ -127,6 +127,12 @@ CHECK INSTANCE 'backup' FROM 'vllm';
 LIST PROVIDER 'vllm' INSTANCE 'backup' MODELS SYNC;
 ```
 
+Use `LIST PROVIDER 'OpenAI' INSTANCE 'team-east' MODELS;` to read the configured
+instance. Python returns installed models. The Go service also merges catalog
+entries with the instance's stored status and custom models. Adding `SYNC` in
+user mode sends a GET with `supported=true` to read supported models without
+installing them or changing defaults.
+
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
 `RESET ROLE 'staff' DEFAULT CHAT;`), provider changes and instance operations
@@ -566,6 +572,12 @@ apply to both CLI implementations.
 with token/chunk counts, parser configuration, pipeline/author names and timestamps.
 Run states use `UNSTART`, `RUNNING`, `CANCEL`, `DONE`, and `FAIL`. Documents without
 file links remain visible, and multiple file links do not duplicate a document.
+
+`LIST DATASET 'name' FILES;` resolves an exact dataset name and reads the
+default document page. Ambiguous names require an ID.
+`LIST DATASET 'name' INGESTION TASKS;` and `LIST INGESTION TASKS FROM 'dataset-id';`
+scope your ingestion tasks to one dataset. Omit `FROM` to see all your tasks.
+The tasks endpoint takes a JSON GET body containing `dataset_id` or null.
 
 ## Bedrock and FuturMix
 

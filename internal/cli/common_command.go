@@ -281,47 +281,6 @@ func (c *MultiRAGClient) CommonListModelsCommand(cmd *Command) (ResponseIf, erro
 	return &result, nil
 }
 
-func (c *MultiRAGClient) ListSupportedModels(cmd *Command) (ResponseIf, error) {
-	providerName, ok := cmd.Params["provider_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("provider_name not provided")
-	}
-	instanceName, ok := cmd.Params["instance_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("instance_name not provided")
-	}
-
-	endpoint := fmt.Sprintf("/providers/%s/instances/%s/models?supported=true", providerName, instanceName)
-	if c.ServerType == "admin" {
-		endpoint = fmt.Sprintf("/admin/providers/%s/instances/%s/models?supported=true", providerName, instanceName)
-	}
-	authKind := "api"
-	if c.ServerType == "admin" {
-		authKind = "admin"
-	}
-	resp, err := c.HTTPClient.Request("GET", endpoint, authKind, nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list supported models: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to list supported models: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-	data, err := catalogResponseData(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("invalid supported-model response: %w", err)
-	}
-	var rows []map[string]interface{}
-	if err := json.Unmarshal(data, &rows); err != nil || rows == nil {
-		return nil, fmt.Errorf("invalid supported-model list")
-	}
-	for _, row := range rows {
-		if !validCatalogModel(row) {
-			return nil, fmt.Errorf("supported model requires name")
-		}
-	}
-	return &CommonResponse{Data: rows}, nil
-}
-
 func (c *CLI) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
 	providerName, ok := cmd.Params["provider_name"].(string)
 	if !ok || strings.TrimSpace(providerName) == "" {
@@ -397,22 +356,21 @@ func (c *MultiRAGClient) SetDefaultModel(cmd *Command) (ResponseIf, error) {
 }
 
 func (c *MultiRAGClient) ListDefaultModels(cmd *Command) (ResponseIf, error) {
-	resp, err := c.HTTPClient.Request("GET", "/models/default", "web", nil, nil)
+	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	resp, err := c.HTTPClient.Request("GET", "/models/default", "api", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list default models: %w", err)
+		return nil, err
 	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list default models: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse("list default models", resp, true); err != nil {
+		return nil, err
 	}
-
 	var result DefaultModelsResponse
 	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to list default models: invalid JSON (%w)", err)
+		return nil, fmt.Errorf("invalid default-model response: %w", err)
 	}
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-	result.Duration = 0
+	result.Duration = resp.Duration
 	return &result, nil
 }
 
@@ -569,10 +527,50 @@ func (c *MultiRAGClient) CommonShowProviderInstanceBalanceCommand(cmd *Command) 
 	resp, err := c.providerRequest(cmd, http.MethodGet, "/balance", true, nil)
 	return decodeAdminObject(cmd, resp, err)
 }
-func (c *MultiRAGClient) CommonListInstanceModels(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonListInstanceModelsCommand(cmd *Command) (ResponseIf, error) {
 	resp, err := c.providerRequest(cmd, http.MethodGet, "/models", true, nil)
 	return decodeAdminRows(cmd, resp, err)
 }
+
+// CommonListInstanceModelsSyncCommand reads the provider's supported inventory.
+// It never installs or updates tenant models.
+func (c *MultiRAGClient) CommonListInstanceModelsSyncCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" {
+		return nil, fmt.Errorf("SYNC requires user mode")
+	}
+	resp, err := c.providerRequest(cmd, http.MethodGet, "/models?supported=true", true, nil)
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeAPIRows("list supported models", resp)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range result.Data {
+		if !validCatalogModel(row) {
+			return nil, fmt.Errorf("supported model requires name")
+		}
+	}
+	return result, nil
+}
+
+func decodeAPIRows(operation string, resp *Response) (*CommonResponse, error) {
+	if err := checkResponse(operation, resp, true); err != nil {
+		return nil, err
+	}
+	var result CommonResponse
+	if err := json.Unmarshal(resp.Body, &result); err != nil || result.Data == nil {
+		return nil, fmt.Errorf("%s: invalid list", operation)
+	}
+	for _, row := range result.Data {
+		if _, failed := row["error"]; row == nil || failed {
+			return nil, fmt.Errorf("%s: invalid entry", operation)
+		}
+	}
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
 func providerOperation(resp *Response, err error) (ResponseIf, error) {
 	if err != nil {
 		return nil, err

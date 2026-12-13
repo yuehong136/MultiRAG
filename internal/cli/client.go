@@ -147,14 +147,14 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_list_provider_models":
 		return c.CommonListModelsCommand(cmd)
 	case "api_list_provider_instance_models_sync":
-		return c.ListSupportedModels(cmd)
+		return c.CommonListInstanceModelsSyncCommand(cmd)
 	case "api_list_provider_instance_models":
-		return c.CommonListInstanceModels(cmd)
+		return c.CommonListInstanceModelsCommand(cmd)
 	// Provider commands
 	case "api_add_provider":
 		return c.APIAddProviderCommand(cmd)
 	case "api_list_providers":
-		return c.ListProviders(cmd)
+		return c.APIListProviders(cmd)
 	case "api_delete_provider":
 		return c.APIDeleteProvider(cmd)
 	// Provider instance commands
@@ -192,6 +192,10 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.MediaCommand(cmd, "tts")
 	case "ocr_user_command":
 		return c.MediaCommand(cmd, "ocr")
+	case "api_list_dataset_files":
+		return c.APIListDatasetFilesCommand(cmd)
+	case "api_list_ingestion_tasks":
+		return c.ListUserIngestionTasks(cmd)
 	case "api_list_dataset_documents":
 		return c.APIListDatasetDocumentsCommand(cmd)
 	case "user_chunk_command", "user_explain_chunk_command":

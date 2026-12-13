@@ -330,10 +330,19 @@ func (c *MultiRAGClient) APIListDatasetsCommand(cmd *Command) (ResponseIf, error
 }
 
 func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
-		return nil, fmt.Errorf("login in USER mode required")
-	}
 	reference, _ := cmd.Params["dataset_id"].(string)
+	return c.listDatasetDocuments(reference, "?page=1&page_size=10&return_empty_metadata=true")
+}
+
+func (c *MultiRAGClient) APIListDatasetFilesCommand(cmd *Command) (ResponseIf, error) {
+	reference, _ := cmd.Params["dataset_name"].(string)
+	return c.listDatasetDocuments(reference, "")
+}
+
+func (c *MultiRAGClient) listDatasetDocuments(reference, query string) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
 	if strings.TrimSpace(reference) == "" {
 		return nil, fmt.Errorf("dataset ID or name required")
 	}
@@ -341,7 +350,7 @@ func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseI
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.HTTPClient.RequestBounded("GET", "/datasets/"+url.PathEscape(id)+"/documents?page=1&page_size=10&return_empty_metadata=true", "api", nil, nil, 20*1024*1024)
+	response, err := c.HTTPClient.RequestBounded(http.MethodGet, "/datasets/"+url.PathEscape(id)+"/documents"+query, "api", nil, nil, 20*1024*1024)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +361,40 @@ func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseI
 	return result, nil
 }
 
-// getDatasetID gets dataset ID by name
+func (c *MultiRAGClient) ListUserIngestionTasks(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	// Keep the absent filter distinct from an invalid filter. Never broaden a failed lookup.
+	var datasetID *string
+	if raw, ok := cmd.Params["dataset_name"]; ok {
+		name, ok := raw.(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("dataset name required")
+		}
+		id, err := c.documentDatasetID(name)
+		if err != nil {
+			return nil, err
+		}
+		datasetID = &id
+	} else if raw, ok := cmd.Params["dataset_id"]; ok {
+		id, ok := raw.(string)
+		if !ok || strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("dataset ID required")
+		}
+		datasetID = &id
+	}
+	response, err := c.HTTPClient.Request(http.MethodGet, "/datasets/ingestion/tasks", "api", nil, map[string]any{"dataset_id": datasetID})
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeAPIRows("list ingestion tasks", response)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *MultiRAGClient) getDatasetID(datasetName string) (string, error) {
 	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
 	if err != nil {
@@ -674,33 +716,20 @@ func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error)
 	return modelMutationResponse(resp.StatusCode, resp.Body, "add provider")
 }
 
-// ListProviders lists all providers
-// LIST PROVIDERS
-func (c *MultiRAGClient) ListProviders(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
+// APIListProviders lists providers configured in the current user's tenant.
+func (c *MultiRAGClient) APIListProviders(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
-
-	resp, err := c.HTTPClient.Request("GET", "/providers", "api", nil, nil)
+	response, err := c.HTTPClient.Request(http.MethodGet, "/providers", "api", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list providers: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list providers: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	result, err := decodeAPIRows("list providers", response)
+	if err != nil {
+		return nil, err
 	}
-
-	var result CommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("list providers failed: invalid JSON (%w)", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	result.Duration = 0
-	return &result, nil
+	return result, nil
 }
 
 func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {

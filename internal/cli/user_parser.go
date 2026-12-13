@@ -149,8 +149,8 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListSearches()
 	case TokenDataset:
 		return p.parseAPIListDatasetCommands()
-	case TokenFiles:
-		return p.parseListFiles()
+	case TokenIngestion:
+		return p.parseAPIListIngestionTasks()
 	case TokenQuotedString:
 		return p.parseProviderTask(false)
 	default:
@@ -176,36 +176,26 @@ func (p *Parser) parseAPIListDefaultModels() (*Command, error) {
 		return nil, fmt.Errorf("expected MODELS")
 	}
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return NewCommand("api_list_default_models"), nil
+	return NewCommand("api_list_default_models"), p.finishParseCommand()
 }
 
-func (p *Parser) parseListFiles() (*Command, error) {
-	p.nextToken() // consume FILES
-	if p.curToken.Type != TokenOf {
-		return nil, fmt.Errorf("expected OF")
+func (p *Parser) parseAPIListIngestionTasks() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
 	}
 	p.nextToken()
-	if p.curToken.Type != TokenDataset {
-		return nil, fmt.Errorf("expected DATASET")
+	cmd := NewCommand("api_list_ingestion_tasks")
+	if p.curToken.Type == TokenFrom {
+		p.nextToken()
+		id, err := p.parseQuotedString()
+		if err != nil || strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("dataset ID required")
+		}
+		cmd.Params["dataset_id"] = id
+		p.nextToken()
 	}
-	p.nextToken()
-
-	datasetName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("list_user_dataset_files")
-	cmd.Params["dataset_name"] = datasetName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
+	return cmd, p.finishParseCommand()
 }
 
 // ==================== User SHOW ====================
@@ -2083,8 +2073,12 @@ func (p *Parser) parseAPIListDatasetCommands() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenDocuments:
 		return p.parseAPIListDatasetDocuments(reference)
+	case TokenFiles:
+		return p.parseAPIListDatasetFiles(reference)
+	case TokenIngestion:
+		return p.parseAPIListDatasetIngestionTasks(reference)
 	default:
-		return nil, fmt.Errorf("expected DOCUMENTS")
+		return nil, fmt.Errorf("expected DOCUMENTS, FILES or INGESTION TASKS")
 	}
 }
 
@@ -2092,5 +2086,22 @@ func (p *Parser) parseAPIListDatasetDocuments(datasetID string) (*Command, error
 	p.nextToken()
 	cmd := NewCommand("api_list_dataset_documents")
 	cmd.Params["dataset_id"] = datasetID
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListDatasetFiles(name string) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("api_list_dataset_files")
+	cmd.Params["dataset_name"] = name
+	return cmd, p.finishParseCommand()
+}
+func (p *Parser) parseAPIListDatasetIngestionTasks(name string) (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
+	}
+	p.nextToken()
+	cmd := NewCommand("api_list_ingestion_tasks")
+	cmd.Params["dataset_name"] = name
 	return cmd, p.finishParseCommand()
 }

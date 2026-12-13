@@ -105,7 +105,7 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_list_provider_models":
 		return c.client.CommonListModelsCommand(cmd)
 	case "admin_list_provider_instance_models":
-		return c.client.CommonListInstanceModels(cmd)
+		return c.client.CommonListInstanceModelsCommand(cmd)
 	case "admin_list_provider_instances":
 		return c.client.CommonListProviderInstances(cmd)
 	case "admin_show_provider_instance":
