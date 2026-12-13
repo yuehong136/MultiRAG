@@ -234,6 +234,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.DELETE("/api/v1/connectors/:connector_id", r.connectorHandler.DeleteConnector)
 		authorized.POST("/api/v1/connectors/:connector_id/rebuild", r.connectorHandler.RebuildConnector)
 		authorized.GET("/api/v1/chats/:chat_id/sessions", r.chatSessionHandler.ListChatSessions)
+		authorized.GET("/api/v1/chats/:chat_id/sessions/:session_id", r.chatSessionHandler.GetSession)
+		authorized.PATCH("/api/v1/chats/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 		// User info endpoint
 		authorized.GET("/v1/user/info", r.userHandler.Info)
 		// User tenant info endpoint
