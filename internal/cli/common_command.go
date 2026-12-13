@@ -31,55 +31,40 @@ import (
 	"golang.org/x/term"
 )
 
-// LoginUserInteractive performs interactive login with username and password
-func (c *MultiRAGClient) LoginUserInteractive(username, password string) error {
-	resp, err := c.HTTPClient.Request("GET", c.pingPath(), "", nil, nil)
-	if err != nil {
-		return &authError{message: "login ping failed", cause: err}
+// LoginUserByCommand uses the selected connection for explicit and startup login.
+func (c *MultiRAGClient) LoginUserByCommand(cmd *Command) (ResponseIf, error) {
+	email, ok := cmd.Params["email"].(string)
+	if !ok || strings.TrimSpace(email) == "" {
+		return nil, fmt.Errorf("email not provided")
 	}
-	if !pingResponseOK(resp) {
-		return fmt.Errorf("server is down")
+	password, _ := cmd.Params["password"].(string)
+	if err := c.LoginUserInteractive(email, password); err != nil {
+		return nil, err
 	}
-
-	// If password is not provided, prompt for it
-	if password == "" {
-		fmt.Fprintf(os.Stderr, "password for %s: ", username)
-		var err error
-		password, err = readPassword()
-		if err != nil {
-			return fmt.Errorf("failed to read password: %w", err)
-		}
-		password = strings.TrimSpace(password)
-	}
-
-	// Login
-	token, err := c.loginUser(username, password)
-	if err != nil {
-		return err
-	}
-
-	c.HTTPClient.LoginToken = token
-	fmt.Fprintf(os.Stderr, "Login user %s successfully\n", username)
-	return nil
+	return &SimpleResponse{Message: "Login successful"}, nil
 }
 
-// LoginUser performs user login
-func (c *MultiRAGClient) LoginUser(cmd *Command) error {
-	resp, err := c.HTTPClient.Request("GET", c.pingPath(), "", nil, nil)
+// LoginUserInteractive performs interactive login with username and password.
+func (c *MultiRAGClient) LoginUserInteractive(email, password string) error {
+	var baseURL string
+	switch c.ServerType {
+	case "admin":
+		baseURL = "/admin/login"
+	case "user":
+		baseURL = "/auth/login"
+	default:
+		return fmt.Errorf("invalid server type")
+	}
+	httpClient := c.HTTPClient
+	resp, err := httpClient.Request("GET", c.pingPath(), "", nil, nil)
 	if err != nil {
 		return &authError{message: "login ping failed", cause: err}
 	}
 	if !pingResponseOK(resp) {
 		return fmt.Errorf("server is down")
-	}
-
-	email, ok := cmd.Params["email"].(string)
-	if !ok {
-		return fmt.Errorf("email not provided")
 	}
 
 	// Get password from user input (hidden)
-	password, _ := cmd.Params["password"].(string)
 	if password == "" && c.PasswordPrompt != nil {
 		pwd, err := c.PasswordPrompt(fmt.Sprintf("password for %s: ", email))
 		if err != nil {
@@ -97,18 +82,18 @@ func (c *MultiRAGClient) LoginUser(cmd *Command) error {
 	password = strings.TrimSpace(password)
 
 	// Login
-	token, err := c.loginUser(email, password)
+	token, err := c.loginUser(httpClient, baseURL, email, password)
 	if err != nil {
 		return err
 	}
 
-	c.HTTPClient.LoginToken = token
+	httpClient.LoginToken = token
 	fmt.Fprintf(os.Stderr, "Login user %s successfully\n", email)
 	return nil
 }
 
 // loginUser performs the actual login request
-func (c *MultiRAGClient) loginUser(email, password string) (string, error) {
+func (c *MultiRAGClient) loginUser(httpClient *HTTPClient, baseURL, email, password string) (string, error) {
 	// Encrypt with the selected connection's RSA public key.
 	encryptedPassword, err := c.encryptPassword(password)
 	if err != nil {
@@ -120,16 +105,12 @@ func (c *MultiRAGClient) loginUser(email, password string) (string, error) {
 		"password": encryptedPassword,
 	}
 
-	var path string
-	if c.ServerType == "admin" {
-		path = "/admin/login"
-	} else {
-		path = "/auth/login"
+	if baseURL == "/auth/login" {
 		delete(payload, "email")
 		payload["username"] = email
 	}
 
-	resp, err := c.HTTPClient.Request("POST", path, "", nil, payload)
+	resp, err := httpClient.Request("POST", baseURL, "", nil, payload)
 	if err != nil {
 		return "", &authError{message: "login request failed", cause: err}
 	}
@@ -646,4 +627,70 @@ func (c *MultiRAGClient) CommonEnableOrDisableModel(cmd *Command, status string)
 		return nil, fmt.Errorf("model name and status required")
 	}
 	return providerOperation(c.providerRequest(cmd, http.MethodPatch, "/models/"+url.PathEscape(model), true, map[string]any{"status": status}))
+}
+
+func (c *CLI) AddAPIServer(cmd *Command) (ResponseIf, error) {
+	name, _ := cmd.Params["server_name"].(string)
+	if strings.TrimSpace(name) == "" || c.apiServers[name] != nil {
+		return nil, fmt.Errorf("API server name is empty or already exists")
+	}
+	host, _ := cmd.Params["host"].(string)
+	config := &ServerConfig{Host: host}
+	client, err := newServerClient("user", config)
+	if err != nil {
+		return nil, err
+	}
+	c.apiServers[name], c.serverConfigs[name] = client, config
+	return &SimpleResponse{Message: "API server added successfully"}, nil
+}
+
+func (c *CLI) DeleteAPIServer(cmd *Command) (ResponseIf, error) {
+	name, _ := cmd.Params["server_name"].(string)
+	if name == c.activeAPI {
+		return nil, fmt.Errorf("cannot delete active API server")
+	}
+	if c.apiServers[name] == nil {
+		return nil, fmt.Errorf("API server does not exist")
+	}
+	c.apiServers[name].HTTPClient.client.CloseIdleConnections()
+	delete(c.apiServers, name)
+	delete(c.serverConfigs, name)
+	if c.lastAPI == name {
+		c.lastAPI = "default"
+	}
+	return &SimpleResponse{Message: "API server deleted successfully"}, nil
+}
+
+func (c *CLI) AddAdminServer(cmd *Command) (ResponseIf, error) {
+	if c.client.ServerType == "admin" {
+		return nil, fmt.Errorf("cannot add admin server in admin mode")
+	}
+	if c.AdminServerClient != nil && c.AdminServerClient.LoginToken != "" {
+		return nil, fmt.Errorf("logout before replacing admin server")
+	}
+	host, _ := cmd.Params["host"].(string)
+	config := &ServerConfig{Host: host}
+	client, err := newServerClient("admin", config)
+	if err != nil {
+		return nil, err
+	}
+	if c.AdminServerClient != nil {
+		c.AdminServerClient.client.CloseIdleConnections()
+	}
+	c.AdminServerClient, c.adminConfig = client.HTTPClient, config
+	return &SimpleResponse{Message: "Admin server added successfully"}, nil
+}
+
+func (c *CLI) DeleteAdminServer(cmd *Command) (ResponseIf, error) {
+	if c.AdminServerClient == nil {
+		return nil, fmt.Errorf("admin server is not configured")
+	}
+	if c.client.ServerType == "admin" {
+		return nil, fmt.Errorf("cannot delete current admin server")
+	}
+	c.AdminServerClient.client.CloseIdleConnections()
+	c.AdminServerClient.LoginToken = ""
+	c.AdminServerClient = nil
+	c.adminConfig = nil
+	return &SimpleResponse{Message: "Admin server deleted successfully"}, nil
 }

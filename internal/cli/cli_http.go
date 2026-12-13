@@ -61,7 +61,7 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
 	case "login_user":
-		return nil, c.client.LoginUser(cmd)
+		return c.client.LoginUserByCommand(cmd)
 	case "logout":
 		return c.client.Logout()
 	case "ping_server":

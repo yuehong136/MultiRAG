@@ -1919,3 +1919,85 @@ func (p *Parser) parseAPIKeyCommand(kind string, withValue bool) (*Command, erro
 	}
 	return cmd, nil
 }
+
+func (p *Parser) parseAddAPIServer() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(serverName) == "" {
+		return nil, fmt.Errorf("server name required")
+	}
+	p.nextToken() // consume server name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	_, _, err = validatedServerAddress(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("add_api_server")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["host"] = host
+	return cmd, p.finishServerCommand()
+}
+
+func (p *Parser) parseAddAdminServer() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	_, _, err = validatedServerAddress(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("add_admin_server")
+	cmd.Params["host"] = host
+	return cmd, p.finishServerCommand()
+}
+
+func (p *Parser) parseDeleteAPIServer() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(serverName) == "" {
+		return nil, fmt.Errorf("server name required")
+	}
+	p.nextToken() // consume server name
+
+	cmd := NewCommand("delete_api_server")
+	cmd.Params["server_name"] = serverName
+	return cmd, p.finishServerCommand()
+}
+
+func (p *Parser) parseDeleteAdminServer() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	cmd := NewCommand("delete_admin_server")
+	return cmd, p.finishServerCommand()
+}

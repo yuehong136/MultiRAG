@@ -403,6 +403,7 @@ type CLI struct {
 	AdminServerClient *HTTPClient
 	adminConfig       *ServerConfig
 	activeAPI         string
+	lastAPI           string // target for the local backslash-user command while in admin mode
 }
 
 // NewCLIWithArgs creates a new CLI instance, applying the given connection
@@ -715,9 +716,9 @@ Meta Commands:
   \c or \clear  - Clear screen
 
 Local Connection Commands (either mode):
-  ADD API SERVER 'name' HOST 'host:port' [TOKEN 'token'];
-  DELETE API SERVER 'name'; / LIST API SERVER; / SHOW API SERVER 'name';
-  ADD ADMIN SERVER HOST 'host:port'; / DELETE ADMIN SERVER; / SHOW ADMIN SERVER;
+  ADD API 'name' HOST 'host:port';
+  DELETE API 'name'; / LIST API SERVER; / SHOW API SERVER 'name';
+  ADD ADMIN HOST 'host:port'; / DELETE ADMIN; / SHOW ADMIN SERVER;
   USE API 'name'; / USE ADMIN;
   SHOW CURRENT; / SAVE CONFIG AS 'private-file.yml';
 
@@ -914,12 +915,10 @@ func (c *CLI) VerifyAuth() error {
 		return errors.New("password is required")
 	}
 
-	token, err := c.client.loginUser(c.args.UserName, c.args.Password)
-	if err != nil {
-		return err
-	}
-	c.client.HTTPClient.LoginToken = token
-	return nil
+	cmd := NewCommand("login_user_on_startup")
+	cmd.Params["email"], cmd.Params["password"] = c.args.UserName, c.args.Password
+	_, err := c.client.LoginUserByCommand(cmd)
+	return err
 }
 
 // printOpenaiChatHelp prints help for the OPENAI_CHAT command.

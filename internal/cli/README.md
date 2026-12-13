@@ -44,13 +44,13 @@ The active API connection starts as `default`. Named API profiles and the
 independent admin connection can be inspected and edited in either mode:
 
 ```sql
-ADD API SERVER 'staging' HOST '127.0.0.1:9480' TOKEN 'example-token';
+ADD API 'staging' HOST '127.0.0.1:9480';
 LIST API SERVER;
 SHOW API SERVER 'staging';
 USE API 'staging';
 USE API 'default';
-DELETE API SERVER 'staging';
-ADD ADMIN SERVER HOST '127.0.0.1:9481';
+DELETE API 'staging';
+ADD ADMIN HOST '127.0.0.1:9481';
 USE ADMIN;
 SHOW ADMIN SERVER;
 SHOW CURRENT;

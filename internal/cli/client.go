@@ -103,7 +103,7 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "register_user":
 		return c.RegisterUser(cmd)
 	case "login_user":
-		return nil, c.LoginUser(cmd)
+		return c.LoginUserByCommand(cmd)
 	case "logout":
 		return c.Logout()
 	case "ping_server":

@@ -66,7 +66,7 @@ func TestServerSwitchFailureIsAtomicAndClosesIdleTransport(t *testing.T) {
 			t.Fatal("failed switch changed connection or authentication")
 		}
 	}
-	if _, err := registryCommand(t, c, `ADD API SERVER 'ipv6' HOST '[::1]:9480';`); err != nil {
+	if _, err := registryCommand(t, c, `ADD API 'ipv6' HOST '[::1]:9480';`); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.execute(`USE API 'ipv6';`); err != nil {
@@ -200,5 +200,42 @@ func TestServerSwitchRoutesAuthContextAndInference(t *testing.T) {
 	restored, err := LoadConfigFileFromPath(configPath)
 	if err != nil || restored.PublicKeyFile != config.PublicKeyFile || restored.APIServers["named"].PublicKeyFile != configs["named"].PublicKeyFile || restored.AdminServer.PublicKeyFile != configs["admin"].PublicKeyFile {
 		t.Fatal("profile key configuration was not preserved")
+	}
+}
+
+func TestSwitchClearsActiveAPIAndForgetsRemovedServer(t *testing.T) {
+	c := registryCLI(t)
+	for _, bad := range []string{"DELETE API 'unknown';", "DELETE ADMIN;", "ADD API 'other' HOST 'localhost:9999' TOKEN 'invalid';", "ADD API SERVER 'other' HOST 'localhost:9999';", "DELETE ADMIN SERVER;"} {
+		if _, err := registryCommand(t, c, bad); err == nil {
+			t.Fatalf("accepted invalid registry command: %s", bad)
+		}
+	}
+	for _, input := range []string{"ADD API 'other' HOST 'localhost:9999';", "USE API 'other';", "ADD ADMIN HOST 'localhost:9998';", "USE ADMIN;", "DELETE API 'other';"} {
+		if _, err := registryCommand(t, c, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin := c.AdminServerClient
+	admin.LoginToken = "session"
+	if c.activeAPI != "" || c.apiServers["other"] != nil {
+		t.Fatal("admin retained API selection")
+	}
+	if _, err := registryCommand(t, c, "DELETE ADMIN;"); err == nil {
+		t.Fatal("deleted current admin")
+	}
+	if _, err := registryCommand(t, c, "USE API 'default';"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registryCommand(t, c, "DELETE ADMIN;"); err != nil {
+		t.Fatal(err)
+	}
+	if c.adminConfig != nil || c.AdminServerClient != nil || admin.LoginToken != "" {
+		t.Fatal("removed admin retained credentials")
+	}
+	if err := c.selectMode("admin"); err == nil {
+		t.Fatal("selected deleted admin")
+	}
+	if err := NewMultiRAGClient("unknown").LoginUserInteractive("x", "y"); err == nil || err.Error() != "invalid server type" {
+		t.Fatal("login did not validate the mode before contacting the server")
 	}
 }
