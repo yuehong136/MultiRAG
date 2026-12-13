@@ -5,6 +5,7 @@ import (
 	"errors"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/service"
 	"testing"
 )
 
@@ -19,13 +20,13 @@ var _ engine.DocEngine = (*parseTestDocEngine)(nil)
 
 func TestParseDigestPreservesLeadingZeros(t *testing.T) {
 	doc := &entity.Document{ID: "doc-26", KbID: "digest-fixture", ParserID: "naive", ParserConfig: entity.JSONMap{}}
-	tasks, err := (&ChunkService{docEngine: &parseTestDocEngine{}}).buildParseTasks(t.Context(), doc, "unused", "unused", 0)
+	tasks, err := service.BuildDocumentParseTasks(t.Context(), doc, "unused", "unused", 0)
 	if err != nil || len(tasks) != 1 {
 		t.Fatal(tasks, err)
 	}
 	// Python xxhash.xxh64.hexdigest() of the frozen Go producer's serialized fields.
 	const expected = "004b28002053563c"
-	if tasks[0].Digest == nil || *tasks[0].Digest != expected || parseTaskMessage(tasks[0])["digest"] != expected {
+	if tasks[0].Digest == nil || *tasks[0].Digest != expected || service.DocumentParseTaskMessage(tasks[0])["digest"] != expected {
 		t.Fatal(tasks[0])
 	}
 }

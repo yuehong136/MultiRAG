@@ -522,3 +522,46 @@ func TestDatasetDocumentListDenied(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String(), svc.actor)
 	}
 }
+
+func (r *documentRoutes) Ingest(_ context.Context, actor string, req *service.IngestDocumentRequest) (common.ErrorCode, error) {
+	r.actor, r.docs = actor, req.DocIDs
+	if !req.ApplyKB || !req.Delete || fmt.Sprint(req.Run) != "1" {
+		return common.CodeDataError, fmt.Errorf("ingest rejected")
+	}
+	return 0, nil
+}
+func TestDocumentIngestHTTP(t *testing.T) {
+	svc := &documentRoutes{}
+	app := gin.New()
+	app.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Actor") != "" {
+			c.Set("user", &entity.User{ID: "actor"})
+		}
+	})
+	app.POST("/documents/ingest", handler.NewDocumentHandler(svc).Ingest)
+	for _, test := range []struct {
+		body string
+		code common.ErrorCode
+	}{
+		{"", common.CodeUnauthorized},
+		{`{"doc_ids":1,"run":"1"}`, common.CodeBadRequest},
+		{`{"doc_ids":["a"],"run":true}`, common.CodeDataError},
+		{`{"doc_ids":["a"],"run":"1","run":"2"}`, common.CodeBadRequest},
+		{`{"doc_ids":["a","b"],"run":1,"apply_kb":true,"delete":true}`, 0},
+		{`{"doc_ids":["a","b"],"run":"1","apply_kb":true,"delete":true}`, 0},
+	} {
+		req := httptest.NewRequest("POST", "/documents/ingest", strings.NewReader(test.body))
+		if test.body != "" {
+			req.Header.Set("X-Actor", "1")
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result["code"] != float64(test.code) {
+			t.Fatal(test.body, w.Code, w.Body.String())
+		}
+		if test.code == 0 && (result["data"] != true || result["message"] != "success" || svc.actor != "actor" || strings.Join(svc.docs, ",") != "a,b") {
+			t.Fatal(result, svc.actor, svc.docs)
+		}
+	}
+}

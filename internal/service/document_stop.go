@@ -72,106 +72,8 @@ func (s *DocumentStopService) StopParseDocuments(ctx context.Context, datasetID,
 		if err != nil {
 			return err
 		}
-		byID := make(map[string]entity.Document, len(documents))
-		for _, doc := range documents {
-			byID[doc.ID] = doc
-		}
-		active := []entity.Task{}
-		bindings := map[string]string{}
-		activeDocuments := map[string]bool{}
-		for _, task := range tasks {
-			if task.Progress < 0 || task.Progress >= 1 {
-				continue
-			}
-			if s.redis == nil {
-				return errors.New("task cancellation unavailable")
-			}
-			raw, binding, err := (&TaskService{redis: s.redis}).readBinding(ctx, task.ID)
-			if err != nil {
-				return err
-			}
-			if binding != nil {
-				doc := byID[task.DocID]
-				if binding.TenantID != kb.TenantID || binding.ResourceID != doc.ID || binding.PrincipalID != doc.CreatedBy {
-					return ErrTaskForbidden
-				}
-				if binding.State == "finished" {
-					return ErrDocumentStopInactive
-				}
-				if binding.State == "cancel_requested" {
-					var receipt struct {
-						CancelToken string `json:"cancel_token"`
-					}
-					if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.CancelToken == "" {
-						return errors.New("invalid task cancellation binding")
-					}
-					flag, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
-					if err != nil || flag != receipt.CancelToken {
-						return errors.New("task cancellation fence unavailable")
-					}
-				}
-				bindings[task.ID] = raw
-			}
-			active = append(active, task)
-			activeDocuments[task.DocID] = true
-		}
-		for _, doc := range documents {
-			if (doc.Run == nil || (*doc.Run != "1" && *doc.Run != "2")) && !activeDocuments[doc.ID] {
-				return ErrDocumentStopInactive
-			}
-		}
-		// Validate every ID and runtime binding before the first external write.
-		for _, task := range active {
-			receipt := documentCancelReceipt{taskID: task.ID, token: uuid.NewString(), previousBinding: bindings[task.ID]}
-			receipts = append(receipts, receipt) // acknowledgement loss still needs CAS compensation
-			if receipt.previousBinding != "" {
-				var binding taskBinding
-				if err := json.Unmarshal([]byte(receipt.previousBinding), &binding); err != nil {
-					return err
-				}
-				if binding.State == "active" {
-					n, err := s.redis.Eval(ctx, cancelRuntimeScript, []string{taskRuntimePrefix + task.ID, task.ID + "-cancel"}, receipt.previousBinding, receipt.token, int(taskRuntimeTTL.Seconds())).Int()
-					if err != nil {
-						return err
-					}
-					if n != 1 {
-						return errors.New("task runtime changed; retry cancellation")
-					}
-				}
-			} else {
-				written, err := s.redis.SetNX(ctx, task.ID+"-cancel", receipt.token, taskRuntimeTTL).Result()
-				if err != nil {
-					return err
-				}
-				if !written {
-					value, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
-					if err != nil {
-						return err
-					}
-					if value == "" {
-						return errors.New("invalid existing task cancellation")
-					}
-				}
-			}
-			message := ""
-			if task.ProgressMsg != nil {
-				message = *task.ProgressMsg
-			}
-			if !strings.Contains(message, taskCancelMarker) {
-				message += "\n" + taskCancelMarker + " Document stop requested."
-			}
-			if err := tx.Model(&entity.Task{}).Where("id = ? AND doc_id = ?", task.ID, task.DocID).Updates(map[string]any{"progress": -1, "progress_msg": message}).Error; err != nil {
-				return err
-			}
-		}
-		// A canceled retry is a no-op; terminal documents without active tasks were rejected above.
-		for _, doc := range documents {
-			if doc.Run != nil && *doc.Run == "2" && !activeDocuments[doc.ID] {
-				continue
-			}
-			if err := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", doc.ID, datasetID).Updates(map[string]any{"run": "2", "progress": 0, "update_time": gorm.Expr("GREATEST(COALESCE(update_time, 0) + 1, ?)", time.Now().UnixMilli())}).Error; err != nil {
-				return err
-			}
+		if err := s.cancelLocked(ctx, tx, kb, documents, tasks, &receipts); err != nil {
+			return err
 		}
 		commitAttempted = true
 		return nil
@@ -189,4 +91,112 @@ func (s *DocumentStopService) StopParseDocuments(ctx context.Context, datasetID,
 		return 0, err
 	}
 	return len(selected), nil
+}
+
+// cancelLocked validates all runtime bindings before writing worker fences.
+// The caller owns the SQL transaction and compensates the receipts on rollback.
+func (s *DocumentStopService) cancelLocked(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, documents []entity.Document, tasks []entity.Task, receipts *[]documentCancelReceipt) error {
+	byID := make(map[string]entity.Document, len(documents))
+	for _, doc := range documents {
+		byID[doc.ID] = doc
+	}
+	active := []entity.Task{}
+	bindings := map[string]string{}
+	activeDocuments := map[string]bool{}
+	for _, task := range tasks {
+		if task.Progress < 0 || task.Progress >= 1 {
+			continue
+		}
+		if s.redis == nil {
+			return errors.New("task cancellation unavailable")
+		}
+		raw, binding, err := (&TaskService{redis: s.redis}).readBinding(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		if binding != nil {
+			doc := byID[task.DocID]
+			if binding.TenantID != kb.TenantID || binding.ResourceID != doc.ID || binding.PrincipalID != doc.CreatedBy {
+				return ErrTaskForbidden
+			}
+			if binding.State == "finished" {
+				return ErrDocumentStopInactive
+			}
+			if binding.State == "cancel_requested" {
+				var receipt struct {
+					CancelToken string `json:"cancel_token"`
+				}
+				if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.CancelToken == "" {
+					return errors.New("invalid task cancellation binding")
+				}
+				flag, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
+				if err != nil || flag != receipt.CancelToken {
+					return errors.New("task cancellation fence unavailable")
+				}
+			}
+			bindings[task.ID] = raw
+		}
+		active = append(active, task)
+		activeDocuments[task.DocID] = true
+	}
+	for _, doc := range documents {
+		if (doc.Run == nil || (*doc.Run != "1" && *doc.Run != "2")) && !activeDocuments[doc.ID] {
+			return ErrDocumentStopInactive
+		}
+	}
+	// Validate every ID and runtime binding before the first external write.
+	for _, task := range active {
+		receipt := documentCancelReceipt{taskID: task.ID, token: uuid.NewString(), previousBinding: bindings[task.ID]}
+		*receipts = append(*receipts, receipt) // acknowledgement loss still needs CAS compensation
+		if receipt.previousBinding != "" {
+			var binding taskBinding
+			if err := json.Unmarshal([]byte(receipt.previousBinding), &binding); err != nil {
+				return err
+			}
+			if binding.State == "active" {
+				n, err := s.redis.Eval(ctx, cancelRuntimeScript, []string{taskRuntimePrefix + task.ID, task.ID + "-cancel"}, receipt.previousBinding, receipt.token, int(taskRuntimeTTL.Seconds())).Int()
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return errors.New("task runtime changed; retry cancellation")
+				}
+			}
+		} else {
+			written, err := s.redis.SetNX(ctx, task.ID+"-cancel", receipt.token, taskRuntimeTTL).Result()
+			if err != nil {
+				return err
+			}
+			if !written {
+				value, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
+				if err != nil {
+					return err
+				}
+				if value == "" {
+					return errors.New("invalid existing task cancellation")
+				}
+			}
+		}
+		message := ""
+		if task.ProgressMsg != nil {
+			message = *task.ProgressMsg
+		}
+		if !strings.Contains(message, taskCancelMarker) {
+			message += "\n" + taskCancelMarker + " Document stop requested."
+		}
+		if err := tx.Model(&entity.Task{}).Where("id = ? AND doc_id = ?", task.ID, task.DocID).Updates(map[string]any{"progress": -1, "progress_msg": message}).Error; err != nil {
+			return err
+		}
+	}
+	// A canceled retry is a no-op; terminal documents without active tasks were rejected above.
+	for _, doc := range documents {
+		if doc.Run != nil && *doc.Run == "2" && !activeDocuments[doc.ID] {
+			continue
+		}
+		if err := tx.Model(&entity.Document{}).Where("id = ? AND kb_id = ?", doc.ID, kb.ID).Updates(map[string]any{"run": "2", "progress": 0, "update_time": gorm.Expr("GREATEST(COALESCE(update_time, 0) + 1, ?)", time.Now().UnixMilli())}).Error; err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
