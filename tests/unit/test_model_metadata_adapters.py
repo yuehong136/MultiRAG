@@ -5,12 +5,15 @@ import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.db.db_models import get_async_db
 from api.db.model_contract import DiscoveryInput, InstanceInput
 from api.db.services import model_provider_service
 from common import settings
@@ -340,7 +343,9 @@ async def test_complete_inventory_limit_is_independent_of_api_page_and_create_li
         )
 
 
-def test_actual_discovery_route_paginates_complete_inventory_without_database(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_actual_discovery_route_paginates_complete_inventory_without_database(client: TestClient, monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
     factories = [{"name": "OpenRouter", "llm": []}]
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", factories)
     calls: list[httpx.Request] = []

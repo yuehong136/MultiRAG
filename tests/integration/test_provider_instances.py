@@ -1882,3 +1882,154 @@ def test_google_instance_patch_preserves_the_private_envelope(http: tuple[Any, .
         assert other_instance is not None and other_instance.region == "" and json.loads(other_instance.api_key) == envelope
     for response in responses:
         assert all(value not in response.text for value in ("fixture-project", "e30=", "private-marker", "google_service_account_key"))
+
+
+def test_provider_instance_selectors_cover_catalog_models_and_chat(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve IDs under the current owner and prefer them over legacy colliding names."""
+    from api.db.services.tenant_llm_service import TenantLLMService
+
+    client, owner, engine, _module = http
+    model_name = "acme/chat-v1"
+    declarations = [{"llm_name": name, "mdl_type": "chat", "max_tokens": 128} for name in (model_name, "not-installed")]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations, "url": "https://model.invalid/v1"}, {"name": "Other", "llm": []}])
+    providers = "/api/v1/providers"
+    by_name = providers + "/OpenAI"
+    assert client.get(by_name).json()["data"]["total_models"] == 2
+    assert client.get(providers + "/Other/models").json()["data"]["items"] == []
+    provider = client.put(providers, json={"provider_name": "OpenAI"}).json()["data"]["id"]
+    path = f"{providers}/{provider}"
+    assert client.get(path).json()["data"] == client.get(by_name).json()["data"]
+    assert client.get(path + "/models/acme%2Fchat-v1").json()["data"]["name"] == model_name
+    assert client.get(path + "/models").json()["data"]["total"] == 2
+    candidate = {"api_key": "fixture-tenant-key", "model_ids": [model_name]}
+    assert client.post(path + "/connection", json=candidate).json()["data"]["verified"]
+    created = client.post(path + "/instances", json={**candidate, "instance_name": "team-east"})
+    assert created.status_code == 200, created.text
+    instance = created.json()["data"]["id"]
+    instance_path = path + "/instances/" + instance
+    model_path = instance_path + "/models"
+    chat_path = model_path + "/acme%2Fchat-v1"
+    assert client.get(path + "/instances").json()["data"]["items"] == [created.json()["data"]]
+    assert client.get(by_name + "/instances/team-east").json()["data"] == client.get(instance_path).json()["data"] == created.json()["data"]
+    assert "fixture-tenant-key" not in client.get(instance_path).text
+    assert client.get(instance_path + "/connection").status_code == 200
+    assert [row["model_name"] for row in client.get(model_path + "?supported=true").json()["data"]["items"]] == [model_name, "not-installed"]
+    stored = client.get(model_path).json()["data"]["items"]
+    assert [row["name"] for row in stored] == [model_name]
+    model_id = stored[0]["id"]
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(TenantModel)) == 1
+        # Simulate preexisting rows from before collision checks on new writes.
+        db.add(TenantModelProvider(id=uuid4().hex, tenant_id=owner, provider_name=provider, status="active"))
+        db.add(TenantModelInstance(id=uuid4().hex, provider_id=provider, instance_name=instance, api_key="", status="active"))
+        db.commit()
+    assert client.get(path).json()["data"]["name"] == "OpenAI"
+    assert client.get(instance_path).json()["data"]["instance_name"] == "team-east"
+    assert client.post(model_path, json={"model_name": "custom", "model_type": ["chat"], "max_tokens": 256}).status_code == 200
+    assert client.put(model_path, json={"model_name": ["custom"], "model_type": ["chat", "embedding"]}).status_code == 200
+    assert client.patch(chat_path, json={"model_id": model_id, "status": "inactive"}).status_code == 200
+    assert client.post(chat_path, json={"message": "hi"}).status_code == 404
+    assert client.patch(chat_path, json={"status": "active"}).status_code == 200
+    assert client.post(chat_path, json={"message": "  "}).status_code == 422
+    assert client.post(chat_path, json={"message": "hi", "api_key": "denied"}).status_code == 422
+    defaults = "/api/v1/models/default"
+    assert client.patch(defaults, json={"model_provider": provider, "model_instance": instance, "model_name": model_name, "model_type": "chat"}).status_code == 200
+    with Session(engine) as db:
+        assert db.get(Tenant, owner).tenant_llm_id == model_id
+        assert db.scalar(select(TenantModel).where(TenantModel.model_name == "custom")).model_types == ["chat", "embedding"]
+    assert client.patch(defaults, json={"model_type": "chat", "model_id": ""}).status_code == 200
+
+    constructed = []
+
+    class Chat:
+        async def async_chat(self, system: str, history: list[dict[str, str]], options: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            assert history == [{"role": "user", "content": "hi"}] and kwargs["thinking"] is True
+            return "answer", 0
+
+        async def async_chat_streamly(self, system: str, history: list[dict[str, str]], options: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
+            yield "hello"
+            yield " world"
+            yield 0
+
+    def bind(config: dict[str, Any], **kwargs: Any) -> Chat:
+        assert config["tenant_id"] == owner and config["instance_id"] == instance and config["api_key"] == "fixture-tenant-key"
+        constructed.append(config["id"])
+        return Chat()
+
+    monkeypatch.setattr(TenantLLMService, "model_instance_from_config", staticmethod(bind))
+    reply = client.post(chat_path, json={"message": "hi", "thinking": True})
+    assert reply.status_code == 200 and reply.json()["data"] == {"answer": "answer", "reasoning_content": ""}, reply.text
+    stream = client.post(by_name + "/instances/team-east/models/" + model_name, json={"message": "hi", "stream": True})
+    assert stream.headers["content-type"].startswith("text/event-stream") and stream.text.endswith("data: [DONE]\n\n"), stream.text
+    assert stream.text.replace("data: [MESSAGE]", "").replace("\n\n", "") == "hello worlddata: [DONE]"
+    assert constructed == [model_id, model_id]
+    assert client.put(instance_path, json={"instance_name": "east-renamed"}).status_code == 200
+    assert client.get(instance_path).json()["data"]["instance_name"] == "east-renamed"
+    assert client.request("DELETE", path + "/instances", json={"instances": [instance]}).status_code == 200
+    assert client.delete(path).status_code == 200
+    with Session(engine) as db:
+        assert db.get(TenantModelProvider, provider) is None
+        assert db.get(TenantModelInstance, instance) is None
+        assert db.get(TenantModel, model_id) is None
+        assert db.scalar(select(func.count()).select_from(TenantModelProvider)) == 1
+
+
+def test_provider_selector_foreign_and_mixed_deletes_leave_sql_unchanged(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    created = create(client, "team-east")
+    foreign, provider, instance = uuid4().hex, uuid4().hex, uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(foreign))
+        db.add(TenantModelProvider(id=provider, tenant_id=foreign, provider_name="OpenAI", status="active"))
+        db.flush()
+        db.add(TenantModelInstance(id=instance, provider_id=provider, instance_name="team-east", api_key="private", status="active"))
+        db.commit()
+    root = "/api/v1/providers"
+    other = root + "/" + provider
+    own = root + "/" + created["provider_id"]
+    for endpoint in [
+        other,
+        other + "/models",
+        other + "/models/catalog-chat",
+        other + "/instances",
+        other + "/instances/team-east",
+        own + "/instances/" + instance,
+        own + "/instances/" + instance + "/models?supported=true",
+    ]:
+        assert client.get(endpoint).status_code == 404, endpoint
+    assert client.post(other + "/connection", json={"api_key": "fixture"}).status_code == 404
+    assert client.post(other + "/instances", json={"instance_name": "intruder", "api_key": "fixture"}).status_code == 404
+    assert client.post(own + "/instances/" + instance + "/models/catalog-chat", json={"message": "hi"}).status_code == 404
+    assert client.patch(own + "/instances/" + instance + "/models/catalog-chat", json={"status": "inactive"}).status_code == 404
+    assert client.request("DELETE", own + "/instances", json={"instances": [created["id"], instance]}).status_code == 404
+    assert client.delete(other).status_code == 404
+    with Session(engine) as db:
+        assert db.get(TenantModelProvider, provider).tenant_id == foreign
+        assert db.get(TenantModelProvider, created["provider_id"]).tenant_id == owner
+        assert db.get(TenantModelInstance, instance).api_key == "private"
+        assert db.get(TenantModelInstance, created["id"]).instance_name == "team-east"
+        assert db.scalar(select(func.count()).select_from(TenantModelInstance)) == 2
+        assert db.scalar(select(TenantModel)).status == "active"
+
+
+def test_replaced_provider_cannot_receive_previously_verified_credentials(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    old = client.put("/api/v1/providers", json={"provider_name": "OpenAI"}).json()["data"]["id"]
+    replacement = uuid4().hex
+
+    async def replace(_provider: str, _key: str, _base: str, declaration: ModelRegistration) -> dict[str, Any]:
+        with Session(engine) as other:
+            other.delete(other.get(TenantModelProvider, old))
+            other.flush()
+            other.add(TenantModelProvider(id=replacement, tenant_id=owner, provider_name="OpenAI", status="active"))
+            other.commit()
+        return {"verified": True, "model_name": declaration.model_name}
+
+    monkeypatch.setattr(provider_verification, "verify_model", replace)
+    response = client.post(f"/api/v1/providers/{old}/instances", json={"instance_name": "east", "api_key": "fixture-private"})
+    assert response.status_code == 409 and "fixture-private" not in response.text
+    with Session(engine) as db:
+        assert db.get(TenantModelProvider, old) is None
+        assert db.get(TenantModelProvider, replacement).provider_name == "OpenAI"
+        assert db.scalar(select(func.count()).select_from(TenantModelInstance)) == 0
+        assert db.scalar(select(func.count()).select_from(TenantModel)) == 0

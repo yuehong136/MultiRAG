@@ -2,9 +2,13 @@
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.db.db_models import get_async_db
 
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = ["Pro/deepseek-ai/DeepSeek-V4-Pro", "Pro/deepseek-ai/DeepSeek-V4-Flash", "Pro/moonshotai/Kimi-K2.6", "Pro/zai-org/GLM-5.1"]
@@ -27,7 +31,9 @@ def test_four_models_have_exact_identifiers_contexts_and_capabilities() -> None:
 
 
 @pytest.mark.parametrize("discovery", [False, True])
-def test_public_catalog_exposes_pro_models_with_exact_capabilities(client: TestClient, discovery: bool) -> None:
+def test_public_catalog_exposes_pro_models_with_exact_capabilities(client: TestClient, discovery: bool, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=None))
+    client.app.dependency_overrides[get_async_db] = lambda: async_db
     path = "/api/v1/providers/SILICONFLOW/models"
     response = client.post(f"{path}/discovery", json={}) if discovery else client.get(path)
     assert response.status_code == 200
