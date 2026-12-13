@@ -1582,3 +1582,132 @@ func datasetTagCounts(ctx context.Context, store engine.DocEngine, index string,
 		}
 	}
 }
+
+const (
+	graphPhaseResolutionDone = "resolution_done"
+	graphPhaseCommunityDone  = "community_done"
+)
+
+func datasetIndexTaskFinishAtColumn(indexType string) string {
+	switch indexType {
+	case "graph":
+		return "graphrag_task_finish_at"
+	case "raptor":
+		return "raptor_task_finish_at"
+	case "mindmap":
+		return "mindmap_task_finish_at"
+	}
+	return ""
+}
+
+func clearGraphPhaseMarkers(ctx context.Context, redisClient *redisengine.RedisClient, datasetID string) error {
+	prefix := "graphrag:phase:" + datasetID + ":"
+	return redisClient.GetClient().Del(ctx, prefix+graphPhaseResolutionDone, prefix+graphPhaseCommunityDone).Err()
+}
+
+// DeleteIndex invalidates the selected task and optionally removes its products.
+// Keep the task and binding in SQL on external failure so cleanup is retryable.
+func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, indexType string, wipe bool, expectedTaskID string, store engine.DocEngine) (common.ErrorCode, error) {
+	kind, ok := indexTypeToTaskType[indexType]
+	if !ok {
+		return common.CodeArgumentError, fmt.Errorf("Invalid index type '%s'", indexType)
+	}
+	if strings.TrimSpace(userID) == "" || datasetID == "" {
+		return common.CodeDataError, errors.New("user_id and dataset_id are required")
+	}
+	if parsed, err := uuid.Parse(datasetID); err == nil {
+		if parsed == uuid.Nil {
+			return common.CodeDataError, errors.New("Invalid UUID format")
+		}
+		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
+	}
+	authorized, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.CodeForbidden, ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return common.CodeServerError, err
+	}
+	if wipe && indexType != "mindmap" && store == nil {
+		return common.CodeServerError, errors.New("Document engine is not initialized")
+	}
+	code := common.CodeServerError
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) (result error) {
+		var kb entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=? AND status=?", datasetID, authorized.TenantID, "1").Take(&kb).Error; err != nil {
+			return err
+		}
+		taskID := datasetIndexTaskID(&kb, indexType)
+		if expectedTaskID != "" && expectedTaskID != taskID {
+			code = common.CodeDataError
+			return errors.New("Task binding changed; refresh the trace before deleting")
+		}
+		redisClient := redisengine.Get()
+		if (taskID != "" || wipe && indexType == "graph") && redisClient == nil {
+			return errors.New("Redis unavailable")
+		}
+		if taskID != "" {
+			// A stale or corrupt pointer must never cancel a different dataset's task.
+			var task entity.Task
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", taskID).Take(&task).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil {
+				var count int64
+				if err := tx.Model(&entity.Document{}).Where("id=? AND kb_id=?", task.DocID, kb.ID).Count(&count).Error; err != nil {
+					return err
+				}
+				if task.TaskType != kind || count != 1 {
+					code = common.CodeDataError
+					return errors.New("Index task does not belong to this dataset and type")
+				}
+				if err := redisClient.GetClient().Set(ctx, taskID+"-cancel", "x", 0).Err(); err != nil {
+					return err
+				}
+				if err := tx.Unscoped().Where("id=? AND doc_id=? AND task_type=?", taskID, task.DocID, kind).Delete(&entity.Task{}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if wipe && indexType != "mindmap" {
+			filter := map[string]any{"kb_id": kb.ID}
+			var lease *documentGraphDeleteLease
+			if indexType == "graph" {
+				cleaner := DocumentDeleteService{redis: redisClient.GetClient()}
+				var err error
+				lease, err = cleaner.claimDocumentGraphLease(ctx, kb.TenantID, kb.ID)
+				if err != nil {
+					return err
+				}
+				defer func() { result = errors.Join(result, lease.release()) }()
+				filter["knowledge_graph_kwd"] = []any{"graph", "subgraph", "entity", "relation", "community_report"}
+			} else {
+				filter["raptor_kwd"] = []any{"raptor"}
+			}
+			count, err := store.DeleteChunks(ctx, filter, "multirag_"+kb.TenantID, kb.ID)
+			if err != nil {
+				return err
+			}
+			if count < 0 {
+				return errors.New("index deletion was not acknowledged")
+			}
+			if lease != nil {
+				if err := lease.check(ctx); err != nil {
+					return err
+				}
+				if err := clearGraphPhaseMarkers(ctx, redisClient, kb.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Model(&kb).Updates(map[string]any{
+			datasetIndexTaskIDColumn(indexType):       "",
+			datasetIndexTaskFinishAtColumn(indexType): nil,
+		}).Error
+	})
+	if err != nil {
+		return code, err
+	}
+	return common.CodeSuccess, nil
+}

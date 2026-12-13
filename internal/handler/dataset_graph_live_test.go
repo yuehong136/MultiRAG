@@ -20,6 +20,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
@@ -51,6 +52,7 @@ func (e *countingGraphEngine) DeleteChunks(ctx context.Context, condition map[st
 type graphLiveConfig struct {
 	Tenant      string
 	Database    server.DatabaseConfig
+	Redis       server.RedisConfig
 	ES          server.ElasticsearchConfig
 	Infinity    server.InfinityConfig
 	DatasetIDs  map[string]string
@@ -76,6 +78,17 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(cfg.Tenant, "multirag_afterd7_b_") || cfg.Database.Database != cfg.Tenant {
 		t.Fatal("unowned SQL fixture")
 	}
+	if cfg.Redis.Host != "127.0.0.1" && cfg.Redis.Host != "localhost" {
+		t.Fatal("owned loopback graph Redis required")
+	}
+	if err := redisengine.Init(&cfg.Redis); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := redisengine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Chdir(filepath.Join("..", ".."))
 	if err = common.Init("error", common.FileOutput{}); err != nil {
 		t.Fatal(err)

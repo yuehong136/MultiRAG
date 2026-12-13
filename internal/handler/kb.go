@@ -315,7 +315,8 @@ func (h *KnowledgebaseHandler) KnowledgeGraph(c *gin.Context) {
 // @Router /v1/kb/{kb_id}/knowledge_graph [delete]
 func (h *KnowledgebaseHandler) DeleteKnowledgeGraph(c *gin.Context) {
 	c.Params = append(c.Params, gin.Param{Key: "dataset_id", Value: c.Param("kb_id")})
-	NewDatasetsHandler(service.NewDatasetService()).DeleteKnowledgeGraph(c)
+	c.Params = append(c.Params, gin.Param{Key: "index_type", Value: "graph"})
+	NewDatasetsHandler(service.NewDatasetService()).DeleteIndex(c)
 }
 
 // GetMeta handles the get metadata request

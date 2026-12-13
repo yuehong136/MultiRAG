@@ -60,7 +60,7 @@ func TestKnowledgeGraphRequiresIdentityBeforeEngineAccess(t *testing.T) {
 		called := false
 		handler := &DatasetsHandler{documentEngine: func() engine.DocEngine { called = true; return nil }}
 		if remove {
-			handler.DeleteKnowledgeGraph(context)
+			handler.DeleteIndex(context)
 		} else {
 			handler.GetKnowledgeGraph(context)
 		}
