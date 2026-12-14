@@ -238,6 +238,7 @@ def test_allowed_opt_ins_do_not_hide_failed_or_unfinished_packages(tmp_path: Pat
         "multirag/internal/handler::TestHandlerInternalErrorsSQLHTTP",
         "multirag/internal/service::TestExpandedCatalogDiscoveryConsumersHTTPAndSQL",
         "multirag/internal/router::TestIngestionLogProjectionHTTPAndSQL",
+        "multirag/internal/service::TestChatChannelServiceOnPythonSchema",
     ],
 )
 def test_ci_go_requires_service_tests(tmp_path: Path, identity: str, monkeypatch: pytest.MonkeyPatch) -> None:

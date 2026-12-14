@@ -167,6 +167,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/harness/graph/checkpoint::TestNATSSaverJetStream",
         "multirag/internal/ingestion::TestIngestorJetStreamRedelivery",
         "multirag/internal/service::TestRegistrationCatalogZeroASR",
+        "multirag/internal/service::TestChatChannelServiceOnPythonSchema",
         "multirag/internal/handler::TestModelIDConsumersHTTPCLIAndSQL",
         "multirag/internal/handler::TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization",
         "multirag/internal/handler::TestSkillSpaceDeleteConsumerScratchPostgres",

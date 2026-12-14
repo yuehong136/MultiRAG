@@ -1,4 +1,4 @@
-"""Export the Python-owned PostgreSQL schema exercised by the Go Channel DAO."""
+"""Export the Python-owned PostgreSQL schema exercised by the Go Channel DAO and service."""
 
 import argparse
 from pathlib import Path
@@ -7,12 +7,13 @@ from typing import Any
 from sqlalchemy import Table, create_mock_engine
 from sqlalchemy.schema import CreateSchema, ExecutableDDLElement
 
-from api.db.db_models import ChannelBinding, ChannelSecret, ChatChannel, Dialog, IdentityProviderChannelLink
+from api.db.db_models import ChannelBinding, ChannelSecret, ChatChannel, Dialog, IdentityProviderChannelLink, UserTenant
 
 
 def write_channel_schema(path: Path) -> None:
     metadata = ChatChannel.metadata
-    models = (ChatChannel, ChannelSecret, ChannelBinding, IdentityProviderChannelLink, Dialog)
+    # The service checks tenant membership, which has no foreign key from the channel tables.
+    models = (ChatChannel, ChannelSecret, ChannelBinding, IdentityProviderChannelLink, Dialog, UserTenant)
     pending = [metadata.tables[f"usr_ai.{model.__tablename__}"] for model in models]
     tables: set[Table] = set()
     while pending:
