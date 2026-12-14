@@ -21,9 +21,9 @@ from common.constants import TaskStatus
 from core.flow.pipeline import Pipeline
 from core.svr import task_executor
 from core.utils.redis_conn import REDIS_CONN
-from tests.integration.test_pipeline_dataflow import pipeline_api as pipeline_api
-from tests.integration.test_pipeline_dataflow import pipeline_dsl
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.pipeline_dataflow import pipeline_api as pipeline_api
+from tests.support.pipeline_dataflow import pipeline_dsl
 
 
 @pytest.fixture

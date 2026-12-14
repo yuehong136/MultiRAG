@@ -21,8 +21,8 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import APIToken, Document, DocumentMetadata, Knowledgebase
 from mcp.shared.exceptions import MCPError
-from tests.integration.test_retrieval_rerank_authorization import rerank_api as rerank_api
 from tests.support.resource_journal import ResourceJournal
+from tests.support.retrieval_rerank_api import rerank_api as rerank_api
 
 
 @asynccontextmanager
