@@ -9,6 +9,24 @@ from api.utils.api_utils import get_parser_config
 from api.utils.validation_utils import CreateDatasetReq
 
 
+def _connectors_session(monkeypatch: pytest.MonkeyPatch) -> tuple[Session, list[tuple[str, str]]]:
+    """update_dataset ends by reading the dataset's linked connectors; answer that one read with none."""
+    query = object()
+    asked: list[tuple[str, str]] = []
+
+    def connectors(dataset_id: str, tenant_id: str) -> object:
+        asked.append((dataset_id, tenant_id))
+        return query
+
+    class _ConnectorsSession(Session):
+        def execute(self, statement: object, *args: object, **kwargs: object) -> SimpleNamespace:
+            assert statement is query
+            return SimpleNamespace(mappings=lambda: [])
+
+    monkeypatch.setattr(dataset_service, "_dataset_connectors", connectors)
+    return _ConnectorsSession(), asked
+
+
 def test_create_dataset_req_accepts_parent_child_config():
     req = CreateDatasetReq(
         name="ds",
@@ -99,8 +117,9 @@ def test_update_dataset_flattens_parent_child_config(monkeypatch):
     monkeypatch.setattr(dataset_service, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, payload: payload)
     monkeypatch.setattr(dataset_service, "remap_dictionary_keys", lambda payload: payload)
 
+    db, asked = _connectors_session(monkeypatch)
     ok, data = dataset_service.update_dataset(
-        Session(),
+        db,
         "tenant1",
         "kb1",
         {
@@ -114,6 +133,8 @@ def test_update_dataset_flattens_parent_child_config(monkeypatch):
     )
 
     assert ok is True, data
+    assert asked == [("kb1", "tenant1")]
+    assert data["connectors"] == []
     assert captured["parser_config"]["enable_children"] is True
     assert captured["parser_config"]["children_delimiter"] == "@@"
 
@@ -159,8 +180,9 @@ def test_update_dataset_clears_disabled_parent_child_config(monkeypatch):
     monkeypatch.setattr(dataset_service, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, payload: payload)
     monkeypatch.setattr(dataset_service, "remap_dictionary_keys", lambda payload: payload)
 
+    db, asked = _connectors_session(monkeypatch)
     ok, data = dataset_service.update_dataset(
-        Session(),
+        db,
         "tenant1",
         "kb1",
         {
@@ -174,6 +196,8 @@ def test_update_dataset_clears_disabled_parent_child_config(monkeypatch):
     )
 
     assert ok is True, data
+    assert asked == [("kb1", "tenant1")]
+    assert data["connectors"] == []
     assert captured["parser_config"]["enable_children"] is False
     assert captured["parser_config"]["children_delimiter"] == ""
     assert captured["parser_config"]["parent_child"] == {}

@@ -57,7 +57,7 @@ def test_first_pipeline_callback_persists_trace(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(module, "has_canceled", lambda task_id: False)
     monkeypatch.setattr(module, "REDIS_CONN", SimpleNamespace(get=lambda key: initial, set_obj=lambda *args: writes.append(args)))
     pipeline = module.Pipeline.__new__(module.Pipeline)
-    pipeline._flow_id, pipeline.task_id, pipeline._doc_id = "flow", "task", None
+    pipeline._flow_id, pipeline.task_id, pipeline._doc_id, pipeline._debug = "flow", "task", None, False
     pipeline.callback("parser", 0.2, "first")
     assert len(writes) == 1
     key, records, ttl = writes[0]

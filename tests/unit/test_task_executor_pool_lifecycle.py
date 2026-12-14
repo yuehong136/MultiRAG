@@ -162,14 +162,37 @@ async def test_post_submit_exits_join_threads_and_observe_errors(db: Session, mo
             stopped.set()
 
     monkeypatch.setattr(task_executor, "build_TOC", controlled_toc)
+
+    # Each exit waits until the pool thread runs the TOC. An exit before the thread
+    # takes the job cancels it unrun (cancel_futures), and how soon a new pool thread
+    # gets there is up to the scheduler; these cases are about a TOC already running.
+    async def after_toc_started() -> None:
+        assert await asyncio.to_thread(started.wait, 5)
+
+    async def failing_schema(*args: Any) -> Any:
+        await after_toc_started()
+        raise RuntimeError("schema")
+
+    async def refused_insert(*args: Any) -> bool:
+        await after_toc_started()
+        return False
+
+    async def failing_insert(*args: Any) -> bool:
+        await after_toc_started()
+        raise RuntimeError("insert")
+
+    def failing_count(*args: Any) -> None:
+        assert started.wait(5)
+        raise RuntimeError("count")
+
     if exit_kind == "schema_error":
-        monkeypatch.setattr(task_executor, "get_schema", AsyncMock(side_effect=RuntimeError("schema")))
+        monkeypatch.setattr(task_executor, "get_schema", failing_schema)
     elif exit_kind == "insert_false":
-        monkeypatch.setattr(task_executor, "insert_chunks", AsyncMock(return_value=False))
+        monkeypatch.setattr(task_executor, "insert_chunks", refused_insert)
     elif exit_kind == "insert_error":
-        monkeypatch.setattr(task_executor, "insert_chunks", AsyncMock(side_effect=RuntimeError("insert")))
+        monkeypatch.setattr(task_executor, "insert_chunks", failing_insert)
     elif exit_kind == "count_error":
-        monkeypatch.setattr(task_executor, "increment_task_document", lambda *args: (_ for _ in ()).throw(RuntimeError("count")))
+        monkeypatch.setattr(task_executor, "increment_task_document", failing_count)
     work = asyncio.create_task(task_executor.do_handle_task(db, lifecycle.task))
     try:
         assert await asyncio.to_thread(started.wait, 2)
