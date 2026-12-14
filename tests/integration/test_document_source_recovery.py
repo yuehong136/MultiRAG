@@ -267,13 +267,18 @@ def test_source_confirms_first_redis_write_with_lost_reply(parser_api: dict[str,
 @pytest.mark.parametrize("writer", ["rest_switch", "rest_switch_mixed", "legacy_set", "legacy_switch", "legacy_switch_mixed"])
 def test_chunk_writers_reject_other_document_before_any_mutation(parser_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, writer: str) -> None:
     env = parser_api
-    a, b = env["parser_record"]["source_rows"][1], env["parser_record"]["source_rows"][3]
+    rows = env["parser_record"]["source_rows"]
+    # Document a is disabled, and REST refuses to enable a disabled document's chunks before
+    # any scope check. REST switching therefore writes to the enabled document b and disables
+    # its chunk, so the scope check is what refuses document a's chunk.
+    rest = writer.startswith("rest_switch")
+    a, b = (rows[3], rows[1]) if rest else (rows[1], rows[3])
     headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
     before = snapshot(env)
 
     def write(ids: list[str]) -> requests.Response:
-        if writer.startswith("rest_switch"):
-            return requests.patch(env["base"] + f"/api/v1/datasets/{env['ids']['kb']}/documents/{env['docs']['a']}/chunks", json={"chunk_ids": ids, "available_int": 1}, headers=headers, timeout=20)
+        if rest:
+            return requests.patch(env["base"] + f"/api/v1/datasets/{env['ids']['kb']}/documents/{env['docs']['b']}/chunks", json={"chunk_ids": ids, "available_int": 0}, headers=headers, timeout=20)
         if writer == "legacy_set":
             return requests.post(
                 env["base"] + "/v1/chunk/set", json={"doc_id": env["docs"]["a"], "chunk_id": ids[0], "content_with_weight": "Legitimate document A replacement"}, headers=headers, timeout=20
@@ -316,7 +321,7 @@ def test_chunk_writers_reject_other_document_before_any_mutation(parser_api: dic
     if writer == "legacy_set":
         assert current[a["id"]]["content_with_weight"] == "Legitimate document A replacement" and current[a["id"]]["vector"] and current[a["id"]]["q_768_vec"]
     else:
-        assert current[a["id"]]["available_int"] == 1
+        assert current[a["id"]]["available_int"] == (0 if rest else 1)
     env["parser_record"]["writer_legitimate_target"] = {"writer": writer, "status": legitimate.status_code, "body": legitimate.json(), "stores": after}
     save(env["parser_record_path"], env["parser_record"])
 
