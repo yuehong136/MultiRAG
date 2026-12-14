@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import signal
 from contextlib import AsyncExitStack
 from typing import Any
 from uuid import uuid4
@@ -75,28 +74,27 @@ async def _runtime(options: argparse.Namespace) -> None:
     from api.db.db_models import async_engine, async_session_factory, engine
     from common import resources
     from common.asyncio_utils import finish_owned_work
+    from common.shutdown_signals import stop_on_signals
 
     if async_session_factory is None:
         raise RuntimeError("Maintenance worker requires PostgreSQL async sessions")
     stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for event in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(event, stop.set)
-    try:
-        await run_worker(
-            async_session_factory,
-            jobs,
-            worker_id=options.worker_id,
-            once=options.once,
-            poll_interval=options.poll_interval,
-            claim_timeout_seconds=options.claim_timeout_seconds,
-            heartbeat_seconds=options.heartbeat_seconds,
-            stop=stop,
-        )
-    finally:
-        # Only connections owned by this standalone process are closed. There
-        # is no schema initialization, migration, source scan, or worker restart.
-        await finish_owned_work(_close_connections([resources.msg_store(), resources.doc_store()], async_engine, engine))
+    with stop_on_signals(stop):
+        try:
+            await run_worker(
+                async_session_factory,
+                jobs,
+                worker_id=options.worker_id,
+                once=options.once,
+                poll_interval=options.poll_interval,
+                claim_timeout_seconds=options.claim_timeout_seconds,
+                heartbeat_seconds=options.heartbeat_seconds,
+                stop=stop,
+            )
+        finally:
+            # Only connections owned by this standalone process are closed. There
+            # is no schema initialization, migration, source scan, or worker restart.
+            await finish_owned_work(_close_connections([resources.msg_store(), resources.doc_store()], async_engine, engine))
 
 
 def main(argv: list[str] | None = None) -> int:

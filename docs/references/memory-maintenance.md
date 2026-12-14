@@ -108,7 +108,9 @@ metadata 领取超时只允许重新领取尚未进入真实工作的派发；ru
 
 启动独立 worker 使用 `python -m memory.maintenance.worker`；`--once` 对账既有执行元数据并执行至多一个排队任务，
 `--poll-interval`、`--claim-timeout-seconds`、`--heartbeat-seconds` 控制轮询和派发元数据的监测。
-停止信号要求排空当前 owned work。该 worker 不扫描来源、不维护全局水位，也不提供定时整理。
+Ctrl+C、SIGTERM（Windows 控制台另有 Ctrl+Break）让 worker 在当前任务结束后停止，排空当前 owned work；
+再按一次 Ctrl+C 会中断当前任务，记为 `maintenance_worker_interrupted` 并完成记账后退出。`taskkill /F` 这类强制结束无法拦截，
+已领取的派发按上述领取超时或对账恢复。该 worker 不扫描来源、不维护全局水位，也不提供定时整理。
 
 操作待办 `view=pending` 包含尚未结算、仍需通知提取任务或索引对账的操作；`view=all` 可找回终态句柄。
 分页按创建时间和操作 ID 继续，游标绑定认证用户、Memory、筛选和页大小，每次重新检查当前 owner/team 权限。
