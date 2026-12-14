@@ -11,11 +11,13 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 import uvicorn  # noqa: F401 -- load before Canvas patches asyncio
+from minio import Minio
 from sqlalchemy.orm import Session
 
 from api.db import CanvasCategory
 from api.db.db_models import Task
-from common import settings
+from common import resources, settings
+from common.config_utils import CONFIGS
 from common.constants import SVR_CONSUMER_GROUP_NAME
 from core.svr import task_executor
 from core.utils.redis_conn import REDIS_CONN
@@ -56,16 +58,19 @@ def pipeline_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(task_executor, "UNACKED_ITERATOR", None)
     monkeypatch.setattr(task_executor, "CONSUMER_NAME", queue)
     journal.event("reserve-stream-consumer", queue=queue, group=SVR_CONSUMER_GROUP_NAME, consumer=queue)
-    storage = settings.STORAGE_IMPL
+    # Objects go to an owned bucket through an owned storage object. Patching the shared
+    # storage singleton instead leaves a bound `put` on it after undo, which every later
+    # copy of it inherits, and in single-bucket mode the shared bucket is not ours to write.
+    cfg = CONFIGS["minio"]
+    client = Minio(cfg["host"], access_key=cfg["user"], secret_key=str(cfg["password"]), secure=str(cfg.get("secure", False)).lower() in {"true", "1", "yes"})
+    owned_bucket = "pipeline-preview-" + uuid4().hex
+    storage = object.__new__(type(settings.STORAGE_IMPL))
+    storage.conn, storage.bucket, storage.prefix_path = client, owned_bucket, ""
     put = storage.put
     objects: set[tuple[str, str]] = set()
-    buckets: set[str] = set()
     tasks: set[str] = set()
 
     def reserve_object(bucket: str, key: str, *args: Any, **kwargs: Any) -> Any:
-        if not storage.bucket and bucket not in buckets:
-            assert not storage.conn.bucket_exists(bucket)
-            buckets.add(bucket)
         assert not storage.obj_exist(bucket, key)
         journal.event("reserve-preview-object", bucket=bucket, key=key)
         objects.add((bucket, key))
@@ -75,14 +80,16 @@ def pipeline_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
         tasks.add(task_id)
         update_progress(db, task_id, info)
 
+    storage.put = reserve_object
     update_progress = task_executor.TaskService.update_progress
     monkeypatch.setattr(task_executor.TaskService, "update_progress", staticmethod(reserve_task))
-    monkeypatch.setattr(storage, "put", reserve_object)
-    response = env["client"].post(env["base"] + "/api/v1/agents", json={"title": "Preview", "dsl": json.dumps(pipeline_dsl()), "canvas_category": CanvasCategory.DataFlow}, timeout=30)
-    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
-    flow_id = response.json()["data"]["id"]
-    env.update(queue=queue, flow_id=flow_id, journal=journal)
+    monkeypatch.setitem(resources._state, "storage", storage)
+    journal.event("reserve-preview-bucket", bucket=owned_bucket)
+    client.make_bucket(owned_bucket)
     try:
+        response = env["client"].post(env["base"] + "/api/v1/agents", json={"title": "Preview", "dsl": json.dumps(pipeline_dsl()), "canvas_category": CanvasCategory.DataFlow}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+        env.update(queue=queue, flow_id=response.json()["data"]["id"], journal=journal)
         yield env
     finally:
         tasks.update(json.loads(entry["message"])["id"] for _, entry in REDIS_CONN.REDIS.xrange(queue))
@@ -94,7 +101,11 @@ def pipeline_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
         for bucket, key in objects:
             storage.rm(bucket, key)
             assert storage.obj_exist(bucket, key) is False
-        for bucket in buckets:
-            storage.conn.remove_bucket(bucket)
-            assert not storage.conn.bucket_exists(bucket)
-        journal.event("cleanup-preview", task_ids=sorted(tasks), object_count=len(objects), absent=True)
+        # Anything left was written without a reservation: remove it, then fail.
+        unreserved = [item.object_name for item in client.list_objects(owned_bucket, recursive=True)]
+        for name in unreserved:
+            client.remove_object(owned_bucket, name)
+        client.remove_bucket(owned_bucket)
+        assert not client.bucket_exists(owned_bucket)
+        journal.event("cleanup-preview", task_ids=sorted(tasks), object_count=len(objects), unreserved=unreserved, absent=True)
+        assert not unreserved, unreserved
