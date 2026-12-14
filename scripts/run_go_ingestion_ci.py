@@ -24,6 +24,8 @@ TESTS = {
 INGESTION_TESTS = tuple(test for test, _ in TESTS.values())
 DOCUMENT_TESTS = ("TestUpdateDatasetDocumentHTTP", "TestGetMCPServerHTTP")
 ADMIN_TESTS = ("TestAdminStatisticsIntegration", "TestAdminIngestionSummaryIntegration", "TestAdminIngestionOperationsIntegration", "TestAdminIngestionCLIExecutable")
+# Requires the registered runner: it journals its case before creating a schema and a signing config.
+HISTORY_TESTS = ("TestIngestionLogProjectionHTTPAndSQL",)
 
 
 def pattern(names: tuple[str, ...]) -> str:
@@ -109,7 +111,7 @@ def run_document_and_admin(environment: dict[str, str], private: Path, journal: 
     tools = json.loads(Path(environment["MULTIRAG_AFTERDCF_G_CONFIG"]).read_text())
     user = quote(environment["PGUSER"], safe="")
     password = quote(environment["PGPASSWORD"], safe="")
-    dsn = f"postgresql://{user}:{password}@{environment['PGHOST']}:{environment['PGPORT']}/{database}?sslmode=disable"
+    dsn = f"postgres://{user}:{password}@{environment['PGHOST']}:{environment['PGPORT']}/{database}?sslmode=disable"
     nats = private / "admin-nats.json"
     nats.write_text(json.dumps({"nats": {"host": "127.0.0.1", "port": int(environment["NATS_PORT"])}, "task_executor": {"message_queue_type": "nats"}}))
     environment = {
@@ -127,10 +129,47 @@ def run_document_and_admin(environment: dict[str, str], private: Path, journal: 
     with owned_database(database, journal):
         for package, names in (("handler", DOCUMENT_TESTS), ("admin", ADMIN_TESTS)):
             subprocess.run(["go", "test", "-race", "-count=1", "-json", "-tags", "integration", "./internal/" + package, "-run", pattern(names)], env=environment, check=True)
+        run_history(environment)
+
+
+def run_history(environment: dict[str, str]) -> None:
+    evidence = Path(".test-results/go/ingestion-history-cases")
+    evidence.mkdir(mode=0o700)
+    # The runner gives the child private caches; reuse the compiled race build instead.
+    cache, modules = subprocess.check_output(["go", "env", "GOCACHE", "GOMODCACHE"], env=environment, text=True).split()
+    command = [
+        sys.executable,
+        "scripts/run_registered.py",
+        "--label",
+        "go-ingestion-history",
+        "--evidence-root",
+        str(evidence),
+        "--input",
+        "internal/router/after53_g_live_test.go",
+        "--",
+        "env",
+        f"GOCACHE={cache}",
+        f"GOMODCACHE={modules}",
+        "go",
+        "test",
+        "-race",
+        "-count=1",
+        "-json",
+        "./internal/router",
+        "-run",
+        pattern(HISTORY_TESTS),
+    ]
+    # The runner prints its own summary; only the recorded go test output is Go evidence.
+    runner = subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
+    for output in sorted(evidence.glob("*.output")):
+        sys.stdout.write(output.read_text())
+    sys.stdout.flush()
+    if runner.returncode:
+        raise subprocess.CalledProcessError(runner.returncode, command, runner.stdout)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--test-pattern"]:
-        print(pattern(INGESTION_TESTS + DOCUMENT_TESTS))
+        print(pattern(INGESTION_TESTS + DOCUMENT_TESTS + HISTORY_TESTS))
     else:
         run()

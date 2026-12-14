@@ -173,6 +173,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/handler::TestSupportedDiscoveryMetadataHTTPAndSQL",
         "multirag/internal/router::TestAfter298RoutesHTTPAndSQL",
         "multirag/internal/router::TestCatalogActualAuthHTTPAndSQL",
+        "multirag/internal/router::TestIngestionLogProjectionHTTPAndSQL",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/empty-file",
         "multirag/internal/service::TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel/file",
