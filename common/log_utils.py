@@ -26,7 +26,9 @@ pkg_levels: dict[str, str] = {}  # 提为模块级，以支持运行时动态修
 
 _URL_QUERY = re.compile(r"""(/[^?\s'"<>]*)\?[^\s'"<>]*""")
 _URL_CREDENTIALS = re.compile(r"""(://)[^/\s'"<>]*@""")
-_TOKEN_PATH = re.compile(r"(/tokens/)[^/\s?'\"]+", re.IGNORECASE)
+# A whole `{name}` segment is a route template from the access log, not a value:
+# clients percent-encode braces, so a real token never arrives in that shape.
+_TOKEN_PATH = re.compile(r"(/tokens/)(?!\{[^/{}\s]+\}(?:[/\s?'\"]|$))[^/\s?'\"]+", re.IGNORECASE)
 _MASK_KEEP = 4  # 掩码保留前缀长度
 
 # k=v / k: v / "k": "v" 形态；键名**包含**密钥词干即掩码其值（宁可过掩不可漏掩：

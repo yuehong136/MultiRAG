@@ -66,6 +66,14 @@ class TestSecretMasking:
         assert "Q*PJLQ32fcg!" not in output
         assert "t-001" in output  # 非敏感参数不受影响
 
+    def test_token_path_values_are_masked_but_route_templates_kept(self) -> None:
+        access = "HTTP request status=200 method=GET path=/api/v1/system/tokens/{token} latency=0.001 size=4"
+
+        assert sanitize_message(access) == access
+        masked = sanitize_message("GET /api/v1/system/tokens/fake-token-value/usage and /tokens/%7Bfake%7D")
+        assert "fake-token-value" not in masked and "%7Bfake%7D" not in masked
+        assert masked.count("/tokens/***") == 2
+
     def test_plain_message_untouched(self):
         message = "task 42 finished in 3.2s, 15 chunks"
 
