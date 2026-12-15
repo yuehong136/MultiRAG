@@ -311,6 +311,10 @@ def _fill_history(env: dict[str, Any], count: int) -> None:
                 for identity in ids
             ],
         )
+        # Accumulated history would have planner statistics from autovacuum. On never-analyzed tables
+        # the retired-history probe picks a memory-wide index and scans every row once per row.
+        for model in (MemoryCompactionArtifact, MemoryWriterAdmission, MemoryPublicationOutbox):
+            writer.execute(sa.text(f"ANALYZE {model.__table__}"))
         writer.commit()
 
 
