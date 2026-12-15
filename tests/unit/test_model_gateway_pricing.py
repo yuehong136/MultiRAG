@@ -1,10 +1,14 @@
 """Prices from LiteLLM's cost map and the arithmetic applied to a call's usage."""
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
-from api.model_gateway.pricing import CUSTOM, LITELLM, PriceTable, custom_price, default_table, price_from_entry, resolve_price
+from api.model_gateway import management, pricing
+from api.model_gateway.directory import DirectoryModel
+from api.model_gateway.limits import Limits
+from api.model_gateway.pricing import CUSTOM, LITELLM, ModelPrice, PriceTable, custom_price, default_table, price_from_entry, resolve_price
 
 D = Decimal
 TABLE = PriceTable(
@@ -167,6 +171,30 @@ def test_a_model_without_image_rates_charges_image_tokens_like_text():
     assert price.cost(100, 50, input_image_tokens=40, output_image_tokens=50) == price.cost(100, 50)
     # More image tokens than tokens is a usage the service got wrong; it does not make the call cheaper.
     assert price.cost(10, 5, input_image_tokens=99, output_image_tokens=99) == price.cost(10, 5)
+
+
+def _listed(name: str, price: ModelPrice | None = None) -> dict[str, Any]:
+    model = DirectoryModel(name, name, "OpenAI", "instance", "OpenAI", ("image_generation",), ("image_generation",), None, True, True, None, False, None, Limits(), (name,), False, 0, price)
+    return management._pricing_view(model)["pricing"]
+
+
+def test_the_price_shown_for_a_model_names_what_its_image_tokens_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = PriceTable({"gpt-image-2.6-sunburst": _IMAGE_MODEL, "gpt-4o": {"litellm_provider": "openai", "input_cost_per_token": 2.5e-06, "output_cost_per_token": 1e-05}})
+    monkeypatch.setattr(pricing, "default_table", lambda: table)
+
+    # The image model's output is image tokens: its text output rate alone would read as free.
+    assert _listed("gpt-image-2.6-sunburst") == {
+        "source": LITELLM,
+        "input_cost_per_token": 5e-06,
+        "output_cost_per_token": 0.0,
+        "cache_read_input_token_cost": None,
+        "input_cost_per_image_token": 8e-06,
+        "output_cost_per_image_token": 3e-05,
+        "tiered": False,
+    }
+    # Where a price has no image rates, they are absent, not zero: such tokens are charged like text.
+    for shown in (_listed("gpt-4o"), _listed("gpt-image-2.6-sunburst", custom_price(D("0.000001"), D("0.000002"), None))):
+        assert (shown["input_cost_per_image_token"], shown["output_cost_per_image_token"]) == (None, None)
 
 
 def test_the_bundled_cost_map_prices_the_current_openai_image_models():
