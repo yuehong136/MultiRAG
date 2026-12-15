@@ -362,11 +362,13 @@ def test_session_stream_shows_a_step_from_its_start_and_a_tool_call_while_it_run
     monkeypatch.setattr(route, "prepare_agent_run", prepared)
     payload: dict[str, Any] = {"agent_id": "agent-1", "session_id": "sess-1", "query": "hi", "stream": True}
 
+    {"event": "node_warning", "data": {"component_id": "Agent:one", "type": "unsupported", "feature": "tools", "model": "gpt-6.2-astra"}},
     response = agent_route_stubs.post("/api/v1/agents/chat/completions", json=payload)
 
     frames = _frames(response.text)
-    # The order of the run is kept; the run's own start stays internal, as before.
-    assert list(frames) == ["node_started", "tool_call", "tool_result", "message", "message_end"]
+    # The order of the run is kept; the run's own start stays internal, as before. How a node is set up is
+    # its builder's to correct: a viewer of the published Agent is not told.
+    assert list(frames) == ["node_started", *([] if release else ["node_warning"]), "tool_call", "tool_result", "message", "message_end"]
     assert frames["tool_call"]["status"] == "running" and frames["tool_result"]["duration_ms"] == 7
     if release:
         # A viewer of a published Agent learns which tool ran and how it ended, not the prompt or the provider's words.
@@ -420,6 +422,7 @@ def test_canvas_run_rejects_non_owner(client, monkeypatch):
 
     assert resp.status_code == 200
     body = resp.json()
+    assert "node_warning" not in frames
     assert body["retcode"] != 0
     assert "authorized" in body["retmsg"]
 

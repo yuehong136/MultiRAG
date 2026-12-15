@@ -56,7 +56,7 @@ from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, queue_dataflow
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.db.services.user_service import TenantService
 from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
-from api.utils.agent_completion import TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
+from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
@@ -1089,6 +1089,9 @@ async def exp_agent_completion(
     return AgentStreamingResponse(
         generate(), close_callback=answers.aclose, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
     )
+                elif event in BUILDER_ONLY_EVENTS and prepared.builder:
+                    # How a node is set up is its builder's to correct; a viewer of the published Agent is not told.
+                    yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
 
 
 def cancel(task_id: str, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:

@@ -39,7 +39,7 @@ from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
 from api.identity.principal import AuthenticationSource, Principal
-from api.utils.agent_completion import TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, parse_agent_completion_chunk, public_agent_event
+from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, parse_agent_completion_chunk, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import (
     SDKAuthError,
@@ -627,10 +627,12 @@ async def agent_bot_completions(
             try:
                 async with aclosing(agent_completion(db=db, tenant_id=tenant_id, agent_id=agent_id, **req)) as answers:
                     async for answer in answers:
-                        if isinstance(answer, str) and any(f'"event": "{name}"' in answer for name in TOOL_EVENTS):
-                            # Whoever opens a shared bot is a viewer: no tool arguments, no provider errors.
+                        if isinstance(answer, str) and any(f'"event": "{name}"' in answer for name in TOOL_EVENTS | BUILDER_ONLY_EVENTS):
+                            # Whoever opens a shared bot is a viewer: no tool arguments, no provider errors, and
+                            # nothing about how the Agent is set up.
                             for event in parse_agent_completion_chunk(answer):
-                                yield "data:" + json.dumps(public_agent_event(event), ensure_ascii=False) + "\n\n"
+                                if event.get("event") not in BUILDER_ONLY_EVENTS:
+                                    yield "data:" + json.dumps(public_agent_event(event), ensure_ascii=False) + "\n\n"
                             continue
                         yield answer
             except Exception as e:

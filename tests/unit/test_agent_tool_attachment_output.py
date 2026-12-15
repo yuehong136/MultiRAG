@@ -14,6 +14,10 @@ _ARTIFACT_MARKDOWN = "![chart.png](/artifact/chart.png)"
 class _Canvas:
     def __init__(self, *, has_references: bool = False) -> None:
         self.has_references = has_references
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def emit_run_event(self, event: str, data: dict[str, Any]) -> None:
+        self.events.append((event, data))
 
     def get_component(self, _component_id: str) -> dict[str, list[str]]:
         return {"downstream": []}
@@ -43,7 +47,7 @@ class _CodeExecTool:
 def _build_agent(*, cite: bool = False, has_references: bool = False) -> tuple[Agent, dict[str, Any]]:
     agent = object.__new__(Agent)
     outputs: dict[str, Any] = {}
-    agent.chat_mdl = object()
+    agent.chat_mdl = SimpleNamespace(is_tools=True, llm_name="tool-model")
     agent._id = "agent"
     agent._param = SimpleNamespace(cite=cite)
     agent._canvas = _Canvas(has_references=has_references)
@@ -74,6 +78,30 @@ async def test_non_streaming_agent_keeps_artifact_link_without_attachment_metada
     assert result == f"answer\n\n{_ARTIFACT_MARKDOWN}"
     assert outputs["content"] == result
     assert _ATTACHMENT_CONTENT not in result
+
+
+@pytest.mark.parametrize("is_tools", [True, False])
+async def test_model_that_is_not_given_the_tools_is_said_so_in_the_run(is_tools: bool) -> None:
+    agent, _ = _build_agent()
+    agent._id = "Agent:one-->Agent:sub"
+    agent.chat_mdl = SimpleNamespace(is_tools=is_tools, llm_name="gpt-6.2-astra")
+    agent._prepare_prompt_variables = lambda: ("prompt", [], {})
+    agent._prepare_chat_model = AsyncMock()
+    agent._get_output_schema = lambda: None
+    agent.exception_handler = lambda: None
+    agent._fit_messages = lambda _prompt, messages: messages
+    agent._append_system_prompt = lambda _messages, _prompt: None
+
+    async def generate(_messages: list[dict[str, Any]]) -> str:
+        return "answer"
+
+    agent._generate_async = generate
+
+    await Agent._invoke_async.__wrapped__(agent)
+
+    # The run goes on without the tools; the node that lost them is named, under the canvas node a builder sees.
+    expected = [] if is_tools else [("node_warning", {"component_id": "Agent:one", "type": "unsupported", "feature": "tools", "model": "gpt-6.2-astra"})]
+    assert agent._canvas.events == expected
 
 
 @pytest.mark.parametrize(
