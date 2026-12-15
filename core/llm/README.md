@@ -102,7 +102,8 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
   Cherry Studio 注册表的 `supports`。只有固定的词表用 `enum`（背景、输出格式、审核）；尺寸和质量随模型换代，
   用 `examples` 给常用值，仍可填其他值。OpenAI 声明 `size`、`quality`、`background`、`output_format`、
   `output_compression`、`moderation`、`n`，按请求决定的是前三个（LibreChat 的 OpenAI 图像工具交给模型的三个）。
-  声明按驱动写，不按型号写：某个型号不接受的取值由厂商拒绝。
+  声明按驱动写，不按型号写：某个型号不接受的取值由厂商拒绝。`moderation` 只对生成有效：OpenAI 的改图接口
+  （SDK 的 `images.edit`）没有这个参数，驱动在改图时不发送它（`GENERATION_ONLY`），其余设置照常生效。
 - **参数下发**：`GET /api/v1/models` 和连接的模型列表里，生图模型的条目带
   `image_generation: {parameters, per_request}`；厂商没有驱动时两者为空。
 - **调用**：`LLMBundle.async_generate_image`，按厂商回报的 `usage.total_tokens` 记账，Langfuse 记一条 generation。
@@ -136,8 +137,14 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 - **没有进度百分比**：没有厂商给出预计剩余时间；Web 显示的是真实已等待的秒数（LobeHub 的做法），超过 20 秒补一句
   「复杂画面可能需要一两分钟」。不做模拟进度条，也不做局部预览图（`partial_images` 每张多约 100 个输出 token，出得快时一张都不发）。
 
-未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、删除会话时清理生成的图片
-（会话清理只看用户消息的 `files`）、按型号的参数约束（LobeHub、Cherry Studio 的每模型元数据）、
+- **随会话删除**：工具存下图片时在运行上留一条记录（`Canvas.keep_run_file`），运行结束时写到该轮回答的
+  `generated_files` 上；删除会话或 Agent 时与用户上传的附件一起清理，仍被其他会话引用的保留
+  （合同见 [HTTP API 参考](../../docs/references/http_api_reference.md#agent-运行的进度事件) 上方的「会话的文件随会话删除」）。
+  不用消息的 `files`：Web 把它渲染成附件，图片会显示两次。此前的会话里图片只以链接写在正文中，不会被清理。
+- **工具的报错**：工具里写给对话模型看的失败用 `common.exceptions.ToolError` 抛出（没选模型、参数不对、找不到要改的图），
+  消息原样给模型；其他异常模型只读到一句固定的话，原文留在搭建者的步骤详情和服务端日志里。
+
+未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、按型号的参数约束（LobeHub、Cherry Studio 的每模型元数据）、
 由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、OpenAI 以外的驱动、出图过程中的局部预览图、
 MCP 工具返回的图片随 `tool_result` 提前送达（它们仍只在正文末尾出现；MCP 工具以文本报错时调用也记为完成）。
 
@@ -169,6 +176,34 @@ IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2 uv run
 图片在正文之前显示，结束后工具行为「已生成图片 37.2s」，图片只在正文里出现一次；日志页的智能体步骤下有工具行和调用参数。
 没有在浏览器里跑的：审核拒绝的提示（只有单测，用的是日志里记到的真实错误体）、发布与分享路径上隐去参数、
 MCP 与其他工具的行、子 Agent 的工具调用。
+
+补验的浏览器记录（2026-12-15，同一环境；另建测试 Agent，张数 1、质量 `low`、`moderation: low`，尺寸留给对话模型）：
+
+- **带附件改图**：在试运行页上传一张「红圆加蓝条」的 PNG，要求把圆改成绿色；模型把附件的文件 ID 填进 `image_ids`，
+  工具 12.8 秒返回「edited」，圆变绿、其余不变。同样的配置此前在改图时报
+  `AsyncImages.edit() got an unexpected keyword argument 'moderation'`（驱动把只对生成有效的参数发给了改图接口），
+  已修复，由 `test_every_declared_parameter_may_be_set_whether_the_call_generates_or_edits` 覆盖。
+- **发布版本**：发布后以「发布运行」对话，首轮和后续轮次（请求不带 `release`）的 `tool_call` 都没有 `args`，
+  `node_started` 没有 `thoughts`；同样形态的请求发到草稿会话时两者都有。页面步骤里只有工具名、状态和耗时。
+- **审核拒绝**：图片上游换成本机替身，按当天记到的真实错误体返回 `moderation_blocked`；对话模型、工具和页面是真的。
+  工具行显示「图片未通过内容审核」，回答下方一句「图片未通过服务商的内容审核，请调整描述后再试」，
+  gpt-5.4 向用户说明被拒并给出改写建议，替身只收到一次请求，没有重试。
+- **连接校验**：只含生图模型的连接（同一个替身），创建时和点「测试连接」时各发一次 `A plain blue square`
+  （`1024x1024`、`low`），页面显示「已通过 … 验证连接」。连接上有多个模型时，「测试连接」只探测登记顺序里第一个启用的模型。
+- **仍没有在浏览器里跑的**：分享链接页（本地没有带 beta 值的系统 API 令牌）、MCP 工具返回的图片
+  （`mcp_outbound` 不放行回环地址和未授权的内网地址，本地也没有已登记的 MCP 服务）、子 Agent 的工具调用。
+
+四项小修的浏览器记录（2026-12-15，同一环境；两个临时测试 Agent，测完已删除）：
+
+- **工具报错**：图像工具的尺寸填成服务商会拒绝的 `1x1`。gpt-5.4 两次调用都只读到
+  `An error occurred while running the tool.`，回答是「这次图片生成工具调用失败了」，没有异常文本；
+  搭建者展开步骤能看到 `BadRequestError: … Invalid size '1x1' …`，服务端日志有完整堆栈。
+- **模型不支持工具**：对话模型选 `gpt-6.2-astra`、挂着图像工具。画布节点有警告标记，表单在模型下方给出说明，
+  运行后步骤摘要显示「未使用工具」，步骤里是「gpt-6.2-astra 未启用工具调用，这一步没有使用工具」；换成 gpt-5.4 的 Agent 没有标记。
+- **随会话删除**：真实出一张图（`1024x1024`、`low`），回答的 `generated_files` 记下了这张图（1.42 MB）；
+  删除 Agent 后图片地址由 200 变为 404，库里该 Agent、它的两个会话和执行来源记录都读不到了，另一个 Agent 的会话没有变化。
+- **价格列**：模型提供商和模型网关两处列表里，`gpt-image-2.6` 两个型号显示「$5.00 / $30.00」，
+  悬浮是文本输入 $5.00、图像输入 $8.00、图像输出 $30.00；对话模型的显示不变。
 
 ## Qwen 文本 rerank
 
