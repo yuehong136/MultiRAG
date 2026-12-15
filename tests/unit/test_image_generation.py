@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 from PIL import Image
 
 import agent.tools.image_generation as tool_module
 import api.db.services.llm_service as llm_service
 import core.llm.image_generation as driver_module
 from agent.component.agent_with_tools import Agent
+from agent.tools.base import LLMToolPluginCallSession
 from agent.tools.image_generation import ImageGeneration, ImageGenerationParam, runtime_image_url, runtime_images_context
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, ModelRegistration
@@ -29,7 +30,7 @@ from api.identity.principal import AuthenticatedActor, AuthenticationContext, Au
 from common import resources
 from common.mcp_tool_call_conn import MCPToolCallSession
 from core.llm import ImageGenerationModel
-from core.llm.image_generation import GeneratedImage, ImageResult, InputImage, OpenAIImage, image_mime_type
+from core.llm.image_generation import GeneratedImage, ImageRefusedError, ImageResult, InputImage, OpenAIImage, image_mime_type
 from mcp.types import CallToolResult, ImageContent, TextContent
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
@@ -132,14 +133,38 @@ async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.Monke
         await _driver(monkeypatch, lambda _request: answer).async_generate("a red kite")
 
 
+# What OpenAI answered a refused request with on 2026-12-15, less the request ID.
+REFUSAL = {
+    "error": {
+        "message": "Your request was rejected by the safety system. safety_violations=[sexual].",
+        "type": "image_generation_user_error",
+        "param": None,
+        "code": "moderation_blocked",
+        "moderation_details": {"moderation_stage": "output", "categories": ["sexual"]},
+    }
+}
+
+
+async def test_a_request_the_safety_system_refuses_is_told_apart_from_other_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ImageRefusedError, match="rejected by the safety system") as refused:
+        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=REFUSAL)).async_generate("a red kite")
+    assert refused.value.stage == "output"
+
+    other = {"error": {"message": "Invalid size", "type": "invalid_request_error", "param": "size", "code": "invalid_value"}}
+    with pytest.raises(BadRequestError, match="Invalid size"):
+        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=other)).async_generate("a red kite", size="1x1")
+
+
 class _Bundle:
-    def __init__(self, result: ImageResult) -> None:
+    def __init__(self, result: ImageResult | Exception) -> None:
         self.result = result
         self.calls: list[tuple[str, list[InputImage], dict[str, Any]]] = []
         self.closed = 0
 
     async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
         self.calls.append((prompt, list(images or []), params))
+        if isinstance(self.result, Exception):
+            raise self.result
         return self.result
 
     async def aclose(self) -> None:
@@ -265,6 +290,62 @@ async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_o
     assert FIRST in answer and "generated" in answer
     assert base64.b64encode(PNG).decode() not in answer
     assert tool.error() is None
+
+
+def _events_of(tool: ImageGeneration) -> tuple[LLMToolPluginCallSession, list[tuple[str, dict[str, Any]]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    session = LLMToolPluginCallSession({"image_generation_0": tool}, lambda *args, **kwargs: None, emit=lambda event, data: events.append((event, data)), component_id="Agent:one")  # type: ignore[arg-type]
+    return session, events
+
+
+@pytest.mark.parametrize(
+    ("fixed", "arguments", "expected"),
+    [
+        ({}, {"prompt": "a kite"}, {"type": "image", "count": 1}),
+        ({}, {"prompt": "a kite", "size": "1536x1024"}, {"type": "image", "count": 1, "size": "1536x1024"}),
+        ({"n": 2, "size": "1024x1024"}, {"prompt": "a kite", "size": "1536x1024"}, {"type": "image", "count": 2, "size": "1024x1024"}),
+        ({"n": "many"}, {"prompt": "a kite", "size": "auto"}, {"type": "image", "count": 1}),
+    ],
+)
+def test_a_call_says_how_many_images_of_which_size_it_is_about_to_make(monkeypatch: pytest.MonkeyPatch, fixed: dict[str, Any], arguments: dict[str, Any], expected: dict[str, Any]) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([GeneratedImage(PNG, "image/png")], USAGE)), fixed)
+
+    assert tool.expected_output(**arguments) == expected
+
+
+async def test_the_images_leave_with_the_result_of_the_call_that_made_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    tool = _tool(monkeypatch, _Bundle(ImageResult([GeneratedImage(PNG, "image/png"), GeneratedImage(JPEG, "image/jpeg")], USAGE)), {"n": 2})
+    session, events = _events_of(tool)
+
+    await session.tool_call_async("image_generation_0", {"prompt": "a red kite", "size": "1536x1024"})
+    await session.tool_call_async("image_generation_0", {"prompt": "a green kite"})
+
+    (_, first_call), (_, first), (_, second_call), (_, second) = events
+    assert first_call["tool_type"] == "ImageGeneration" and first_call["expected_output"] == {"type": "image", "count": 2, "size": "1536x1024"}
+    assert first["status"] == "completed" and [file["name"] for file in first["files"]] == ["image-1.png", "image-2.jpg"]
+    assert first["files"][0] == {"id": FIRST, "name": "image-1.png", "url": runtime_image_url(FIRST), "mime_type": "image/png", "size": len(PNG)}
+    # Each result carries the images of its own call; the tool's output keeps every image of the run.
+    assert second["call_id"] == second_call["call_id"] != first["call_id"]
+    assert [file["name"] for file in second["files"]] == ["image-3.png", "image-4.jpg"]
+    assert len(tool.output("_ARTIFACTS")) == 4
+
+
+async def test_a_refused_request_is_a_failed_call_the_model_is_told_not_to_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch)
+    bundle = _Bundle(ImageRefusedError("Your request was rejected by the safety system.", "output"))
+    tool = _tool(monkeypatch, bundle)
+    session, events = _events_of(tool)
+
+    answer = await session.tool_call_async("image_generation_0", {"prompt": "something the provider refuses"})
+
+    assert "Do not call this tool again" in answer and "refused" in answer
+    # The provider's wording is for the builder's trace, not for the model to argue with.
+    assert "safety system refused" in answer and "rejected by the safety system" not in answer
+    ended = events[-1][1]
+    assert (ended["status"], ended["error_code"], ended["error"]) == ("failed", "moderation_blocked", "Your request was rejected by the safety system.")
+    assert "files" not in ended and files.stored == [] and not tool.output("_ARTIFACTS")
+    assert bundle.closed == 1
 
 
 async def test_file_ids_turn_the_call_into_an_edit_of_those_images(monkeypatch: pytest.MonkeyPatch) -> None:

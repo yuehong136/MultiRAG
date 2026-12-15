@@ -17,10 +17,22 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
 # Generating can take minutes at high quality; LibreChat allows the same five minutes for one image request.
 REQUEST_TIMEOUT_SECONDS = 300.0
+
+
+class ImageRefusedError(Exception):
+    """The provider's safety system refused the request; asking again in other words is not the answer.
+
+    ``stage`` is where it refused, when the provider says: ``input`` for the prompt or the images given,
+    ``output`` for the image it had made. OpenAI reports both as ``moderation_blocked``.
+    """
+
+    def __init__(self, message: str, stage: str | None = None) -> None:
+        super().__init__(message)
+        self.stage = stage
 
 
 def image_mime_type(data: bytes) -> str | None:
@@ -112,11 +124,18 @@ class OpenAIImage(Base):
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url or "https://api.openai.com/v1", timeout=REQUEST_TIMEOUT_SECONDS, max_retries=int(kwargs.get("max_retries", 0)))
 
     async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
-        if images:
-            files = [(image.name, image.data, image.mime_type) for image in images]
-            response = await self.async_client.images.edit(model=self.model_name, prompt=prompt, image=files, **params)
-        else:
-            response = await self.async_client.images.generate(model=self.model_name, prompt=prompt, **params)
+        try:
+            if images:
+                files = [(image.name, image.data, image.mime_type) for image in images]
+                response = await self.async_client.images.edit(model=self.model_name, prompt=prompt, image=files, **params)
+            else:
+                response = await self.async_client.images.generate(model=self.model_name, prompt=prompt, **params)
+        except APIStatusError as error:
+            if error.code != "moderation_blocked":
+                raise
+            details = error.body.get("moderation_details") if isinstance(error.body, dict) else None
+            stage = details.get("moderation_stage") if isinstance(details, dict) else None
+            raise ImageRefusedError(str(error), stage if stage in ("input", "output") else None) from error
         generated: list[GeneratedImage] = []
         for item in response.data or []:
             # The current image models answer with the image itself, never with a link to it.

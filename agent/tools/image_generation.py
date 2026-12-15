@@ -12,22 +12,31 @@ to the model" of OpenAI's hosted ``image_generation`` tool.
 """
 
 import asyncio
+import logging
 import re
 from abc import ABC
 from functools import cached_property
 from typing import Any
 
-from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
+from agent.tools.base import ToolBase, ToolMeta, ToolParamBase, current_tool_call
 from api.db.db_models import db_connection
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
 from core.llm import ImageGenerationModel
-from core.llm.image_generation import ImageResult, InputImage, image_mime_type
+from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage, image_mime_type
 
 _FILE_ID = re.compile(r"[0-9a-f]{32}")
+_PIXELS = re.compile(r"[1-9]\d*x[1-9]\d*")
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+# What the chat model reads when the provider's safety system refuses. Left with the provider's own error it
+# rewords the prompt and calls again, a second wait that mostly ends the same way; OpenAI's guidance for a
+# blocked request is to tell the user, not to retry.
+_REFUSED = (
+    "No image was made: the image provider's safety system refused this request. Do not call this tool again for it, "
+    "with this prompt or a reworded one. Tell the user the request was refused and that they can describe the image differently."
+)
 
 
 def runtime_image_url(file_id: str) -> str:
@@ -135,6 +144,24 @@ class ImageGeneration(ToolBase, ABC):
             properties[name] = {key: schema[key] for key in ("type", "description", "enum") if key in schema}
         return meta
 
+    def expected_output(self, **arguments: Any) -> dict[str, Any]:
+        """What a call is about to make, for the run's ``tool_call`` event: how many images and, when it is set, their size.
+
+        A client holds a place of that shape while the image is made, as LibreChat sizes its placeholder from
+        the requested ``size`` and LobeHub lays its tiles out from the count and the aspect ratio.
+        """
+        chosen = {name: arguments[name] for name in self._request_parameters if arguments.get(name) not in ("", None)}
+        params = {**chosen, **self._param.fixed_params()}
+        try:
+            count = max(int(params.get("n") or 1), 1)
+        except (TypeError, ValueError):
+            count = 1
+        expected: dict[str, Any] = {"type": "image", "count": count}
+        # "auto" leaves the size to the image model: there is no shape to hold a place for.
+        if isinstance(size := params.get("size"), str) and _PIXELS.fullmatch(size):
+            expected["size"] = size
+        return expected
+
     def _load_model(self) -> LLMBundle:
         if not self._param.llm_id:
             raise LookupError("No image generation model is selected for this tool")
@@ -179,6 +206,13 @@ class ImageGeneration(ToolBase, ABC):
             # What the image model is not given, it decides itself.
             chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
             result: ImageResult = await bundle.async_generate_image(prompt, images, **chosen, **self._param.fixed_params())
+        except ImageRefusedError as refused:
+            logging.info("ImageGeneration refused by the provider's safety system stage=%s", refused.stage)
+            if (call := current_tool_call()) is not None:
+                # The provider's code for it; a client has its own words for the user under this code.
+                call.error_code = "moderation_blocked"
+                call.error = str(refused)
+            return _REFUSED
         finally:
             await bundle.aclose()
         if self.check_if_canceled("ImageGeneration processing"):
@@ -189,6 +223,9 @@ class ImageGeneration(ToolBase, ABC):
         made = [await asyncio.to_thread(store_runtime_image, owner_id, image.data, image.mime_type, f"image-{len(shown) + index}") for index, image in enumerate(result.images, start=1)]
         self.set_output("_ARTIFACTS", [*shown, *made])
         self.set_output("images", [*(self.output("images") or []), *made])
+        if (call := current_tool_call()) is not None:
+            # The images go out with the call's result, before the model has written its answer around them.
+            call.files.extend(made)
         ids = ", ".join(artifact["id"] for artifact in made)
         return f"{len(made)} image(s) {'edited' if images else 'generated'} and shown to the user. File ID(s): {ids}. Pass a file ID in image_ids to change that image."
 

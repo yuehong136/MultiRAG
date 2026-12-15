@@ -124,10 +124,22 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
   本条消息附带的图片的文件 ID（LibreChat 的 `toolContextMap`）。没有它，「上传一张图让它改」会变成从零生成。
 - **MCP 工具返回的图片**：`MCPToolCallSession.image_sink` 由 Agent 设置，图片按字节判定格式后同样存成运行时文件并展示；
   模型读到的是 `[Image: <类型>, shown to the user, file ID <ID>]`。没有 sink 或图片无效时仍是 `[Image: <类型>]`。
+- **等待中的进度**：出图要十几秒到一两分钟，这段时间靠 Agent 运行的工具事件说明在等什么
+  （事件合同见 [HTTP API 参考](../../docs/references/http_api_reference.md#agent-运行的进度事件)）。图像工具在其上给出三样东西：
+  - `expected_output(**arguments)`：调用开始时声明将产出几张、多大的图（配置里固定的参数优先于模型填的），
+    Web 据此按比例预留占位框。这是 LibreChat 按请求尺寸缩放占位卡、LobeHub 按张数和比例排网格的做法。
+  - 结果文件：存好的图片挂在本次调用上（`current_tool_call().files`），随 `tool_result` 送达，图片在模型写完正文之前就显示；
+    正文写到同一链接后由正文展示。对应 LibreChat 带调用 ID 的 `attachment`、Dify 的 `message_file`。
+  - 审核拒绝：驱动把 OpenAI 的 `moderation_blocked` 识别为 `ImageRefusedError`，工具把这次调用记为失败、
+    `error_code: "moderation_blocked"`，并告诉对话模型不要换说法重试、如实告诉用户（OpenAI 对该错误的建议）。
+    用户看到固定的一句话，服务商的原话只在搭建者的步骤详情里。
+- **没有进度百分比**：没有厂商给出预计剩余时间；Web 显示的是真实已等待的秒数（LobeHub 的做法），超过 20 秒补一句
+  「复杂画面可能需要一两分钟」。不做模拟进度条，也不做局部预览图（`partial_images` 每张多约 100 个输出 token，出得快时一张都不发）。
 
 未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、删除会话时清理生成的图片
 （会话清理只看用户消息的 `files`）、按型号的参数约束（LobeHub、Cherry Studio 的每模型元数据）、
-由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、OpenAI 以外的驱动。
+由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、OpenAI 以外的驱动、出图过程中的局部预览图、
+MCP 工具返回的图片随 `tool_result` 提前送达（它们仍只在正文末尾出现；MCP 工具以文本报错时调用也记为完成）。
 
 相关回归与真实验证：
 
@@ -149,6 +161,14 @@ IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2 uv run
 把尺寸清空、质量保持 `low` 后，发给 gpt-5.4 的工具 schema 多出 `size` 与 `background`（没有 `quality`），
 要求「横版」时它选了尺寸，得到 1536×1024 的图（工具 16.3 秒）；给已有连接添加模型时，名称框提示目录里尚未登记的四个生图模型，
 选 `gpt-image-2.6-flare` 后类型自动为「图像生成」，登记后工具的模型下拉里有两个模型。
+
+等待进度的浏览器记录（2026-12-15，同一环境，测试 Agent 的张数固定为 2、质量 `low`，尺寸留给对话模型）：在已有会话里要求
+「横版的雪山日出」，流里依次是三个节点的 `node_started`、`tool_call`（`expected_output` 为 2 张 `1536x1024`）、
+两行 `: keep-alive`、`tool_result`（`completed`，37.2 秒，带两个文件）、逐字正文；页面上步骤数一开始就是 3，
+折叠的步骤面板和顶部进度条显示「正在生成图片」并逐秒计时，下方按 3:2 留出两个占位框，20 秒后出现等待提示，
+图片在正文之前显示，结束后工具行为「已生成图片 37.2s」，图片只在正文里出现一次；日志页的智能体步骤下有工具行和调用参数。
+没有在浏览器里跑的：审核拒绝的提示（只有单测，用的是日志里记到的真实错误体）、发布与分享路径上隐去参数、
+MCP 与其他工具的行、子 Agent 的工具调用。
 
 ## Qwen 文本 rerank
 
