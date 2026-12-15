@@ -113,11 +113,17 @@ class OpenAIImage(Base):
         },
         "output_format": {"type": "string", "description": "File format of the image; png by default.", "enum": ["png", "jpeg", "webp"]},
         "output_compression": {"type": "integer", "description": "Compression of a jpeg or webp image, from 0 to 100.", "minimum": 0, "maximum": 100},
-        "moderation": {"type": "string", "description": "How strictly the prompt and the image are moderated.", "enum": ["auto", "low"]},
+        "moderation": {
+            "type": "string",
+            "description": "How strictly the prompt and the image are moderated when an image is generated. Editing an image has no such setting.",
+            "enum": ["auto", "low"],
+        },
         "n": {"type": "integer", "description": "How many images one call makes.", "minimum": 1, "maximum": 10},
     }
     # The three LibreChat's OpenAI image tools let the model set.
     PER_REQUEST = ("size", "quality", "background")
+    # ``images.edit`` has no such parameter: an edit leaves these out instead of failing on a setting made for generations.
+    GENERATION_ONLY = frozenset({"moderation"})
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(key, model_name, base_url, **kwargs)
@@ -127,7 +133,8 @@ class OpenAIImage(Base):
         try:
             if images:
                 files = [(image.name, image.data, image.mime_type) for image in images]
-                response = await self.async_client.images.edit(model=self.model_name, prompt=prompt, image=files, **params)
+                accepted = {name: value for name, value in params.items() if name not in self.GENERATION_ONLY}
+                response = await self.async_client.images.edit(model=self.model_name, prompt=prompt, image=files, **accepted)
             else:
                 response = await self.async_client.images.generate(model=self.model_name, prompt=prompt, **params)
         except APIStatusError as error:

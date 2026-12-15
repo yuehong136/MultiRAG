@@ -128,6 +128,30 @@ async def test_given_images_make_the_same_call_an_edit(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("answer", [httpx.Response(200, json={"created": 1, "data": []}), httpx.Response(200, json={"created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]})])
+async def test_every_declared_parameter_may_be_set_whether_the_call_generates_or_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _answer(PNG)
+
+    # What a builder may fix on the tool: one value for each parameter the driver declares.
+    chosen = {"size": "1024x1024", "quality": "high", "background": "opaque", "output_format": "jpeg", "output_compression": 80, "moderation": "low", "n": 2}
+    assert chosen.keys() == OpenAIImage.PARAMETERS.keys()
+    driver = _driver(monkeypatch, handler)
+
+    await driver.async_generate("a red kite", **chosen)
+    await driver.async_generate("make it night", [InputImage(PNG, "image/png", "photo.png")], **chosen)
+
+    generation, edit = requests
+    assert generation.url == "https://api.openai.test/v1/images/generations"
+    assert json.loads(generation.content) == {"model": "gpt-image-2", "prompt": "a red kite", **chosen}
+    # The SDK's ``images.edit`` takes no moderation level: the edit is made with every other setting.
+    assert edit.url == "https://api.openai.test/v1/images/edits"
+    sent = {name for name in OpenAIImage.PARAMETERS if f'name="{name}"'.encode() in edit.content}
+    assert sent == OpenAIImage.PARAMETERS.keys() - OpenAIImage.GENERATION_ONLY == chosen.keys() - {"moderation"}
+
+
 async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
     with pytest.raises(ValueError, match="without an image"):
         await _driver(monkeypatch, lambda _request: answer).async_generate("a red kite")
