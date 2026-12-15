@@ -222,6 +222,8 @@ class ImageGeneration(ToolBase, ABC):
         shown = self.output("_ARTIFACTS") or []
         owner_id = self._canvas.artifact_owner_id
         made = [await asyncio.to_thread(store_runtime_image, owner_id, image.data, image.mime_type, f"image-{len(shown) + index}") for index, image in enumerate(result.images, start=1)]
+        for image in made:
+            self._canvas.keep_run_file(image)
         self.set_output("_ARTIFACTS", [*shown, *made])
         self.set_output("images", [*(self.output("images") or []), *made])
         if (call := current_tool_call()) is not None:

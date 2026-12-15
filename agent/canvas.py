@@ -116,6 +116,8 @@ class Graph:
         self.task_id = task_id if task_id else get_uuid()
         self.artifact_owner_id = run_context.principal.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
         self.artifact_session_id: str | None = None
+        # The files tools made for the run's user in this run, as ``keep_run_file`` notes them.
+        self.run_files: list[dict[str, Any]] = []
         self.custom_header = custom_header
         self._thread_pool = ThreadPoolExecutor(max_workers=5)
         self.load()
@@ -198,6 +200,14 @@ class Graph:
     @staticmethod
     def redact_sensitive_data(value: Any) -> Any:
         return redact_persondata_inputs(value)
+
+    def keep_run_file(self, file: dict[str, Any]) -> None:
+        """Note a runtime file a tool made in this run, so the session that shows it is also what removes it.
+
+        The session stores the note with the run's answer. Which files a session owns is recorded here, when
+        they are written, and never read back out of an answer's text.
+        """
+        self.run_files.append({"id": file["id"], "name": file.get("name"), "mime_type": file.get("mime_type"), "size": file.get("size"), "created_by": self.artifact_owner_id})
 
     def emit_run_event(self, event: str, data: dict[str, Any]) -> None:
         """Put an event of a node that is running into this run's stream, in the order it is raised.

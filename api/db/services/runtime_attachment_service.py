@@ -1,4 +1,4 @@
-"""Session-scoped deletion of trusted runtime uploads, without a global GC job."""
+"""Session-scoped deletion of trusted runtime files, without a global GC job."""
 
 import asyncio
 import re
@@ -8,8 +8,13 @@ from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import API4Conversation, Conversation, Dialog
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog
 from api.db.services.file_service import FileService
+
+# Where an Agent session keeps the note of what its tools made in a run: beside the answer, or beside the user
+# input of an attempt that failed. Not "files": those are what a user attached, and are shown as attachments.
+GENERATED_FILES = "generated_files"
+_FILE_KEYS = ("files", GENERATED_FILES)
 
 
 class RuntimeAttachmentService:
@@ -18,14 +23,15 @@ class RuntimeAttachmentService:
         """Treat persisted message metadata as hints, never as storage authority."""
         locations: dict[str, None] = {}
         for message in messages if isinstance(messages, list) else []:
-            if not isinstance(message, dict) or not isinstance(message.get("files"), list):
+            if not isinstance(message, dict):
                 continue
-            for file in message["files"]:
-                if not isinstance(file, dict) or file.get("created_by") != owner_id:
-                    continue
-                location = file.get("id")
-                if isinstance(location, str) and re.fullmatch(r"[0-9a-f]{32}", location):
-                    locations[location] = None
+            for key in _FILE_KEYS:
+                for file in message[key] if isinstance(message.get(key), list) else []:
+                    if not isinstance(file, dict) or file.get("created_by") != owner_id:
+                        continue
+                    location = file.get("id")
+                    if isinstance(location, str) and re.fullmatch(r"[0-9a-f]{32}", location):
+                        locations[location] = None
         return list(locations)
 
     @staticmethod
@@ -38,10 +44,28 @@ class RuntimeAttachmentService:
             return True
         return (
             await db.scalar(
-                select(API4Conversation.id).where(or_(func.jsonb_path_exists(API4Conversation.message, path, variables), func.jsonb_path_exists(API4Conversation.dsl, path, variables))).limit(1)
+                select(API4Conversation.id)
+                .where(API4Conversation.id != session_id, or_(func.jsonb_path_exists(API4Conversation.message, path, variables), func.jsonb_path_exists(API4Conversation.dsl, path, variables)))
+                .limit(1)
             )
             is not None
         )
+
+    @classmethod
+    async def _remove_unreferenced(cls, db: AsyncSession, session_id: str, messages: Any, owner_id: str) -> None:
+        """Remove what this session alone refers to in one owner's namespace; raise unless that is confirmed."""
+        locations = []
+        for location in cls.upload_locations(messages, owner_id):
+            if not await cls._has_other_reference(db, session_id, location):
+                locations.append(location)
+        cleanup = asyncio.create_task(asyncio.to_thread(FileService.remove_runtime_uploads, owner_id, locations))
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            # A cancelled HTTP request must not leave a deletion thread
+            # running after its transaction/namespace lock is released.
+            await FileService._drain_runtime_task(cleanup)
+            raise
 
     @classmethod
     async def delete_session(cls, db: AsyncSession, *, tenant_id: str, chat_id: str, session_id: str, owner_id: str) -> bool:
@@ -60,21 +84,60 @@ class RuntimeAttachmentService:
             if conversation is None:
                 await db.rollback()
                 return False
-            locations = []
-            for location in cls.upload_locations(conversation.message, owner_id):
-                if not await cls._has_other_reference(db, session_id, location):
-                    locations.append(location)
-            cleanup = asyncio.create_task(asyncio.to_thread(FileService.remove_runtime_uploads, owner_id, locations))
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                # A cancelled HTTP request must not leave a deletion thread
-                # running after its transaction/namespace lock is released.
-                await FileService._drain_runtime_task(cleanup)
-                raise
+            await cls._remove_unreferenced(db, session_id, conversation.message, owner_id)
             await db.delete(conversation)
             await db.commit()
             return True
         except BaseException:
             await db.rollback()
             raise
+
+    @classmethod
+    async def delete_agent_session(cls, db: AsyncSession, *, agent_id: str, agent_owner_id: str, session_id: str, deleter_id: str) -> bool:
+        """Delete an Agent session once the runtime files it alone refers to are confirmed gone.
+
+        Those are what its users attached and what its tools made for them. Whose namespace they are in is what
+        the server recorded: the user the session's execution origin names, or the Agent's owner for a run made
+        with the owner's credential; and the caller's own, who may remove what they put there. A file another
+        user left in a session with no recorded origin stays.
+        """
+        try:
+            origin_user = await db.scalar(select(AgentExecutionOrigin.platform_user_id).where(AgentExecutionOrigin.id == session_id, AgentExecutionOrigin.agent_id == agent_id))
+            # One order for every caller, so two deletions never wait on each other's namespace.
+            owner_ids = sorted({origin_user or agent_owner_id, deleter_id})
+            for owner_id in owner_ids:
+                await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"runtime-upload-cleanup:{owner_id}", 0))))
+            session = await db.scalar(
+                select(API4Conversation)
+                .where(API4Conversation.id == session_id, API4Conversation.dialog_id == agent_id, API4Conversation.source == "agent")
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if session is None:
+                await db.rollback()
+                return False
+            for owner_id in owner_ids:
+                await cls._remove_unreferenced(db, session_id, session.message, owner_id)
+            await db.delete(session)
+            await db.commit()
+            return True
+        except BaseException:
+            await db.rollback()
+            raise
+
+    @classmethod
+    async def delete_agent_sessions(cls, db: AsyncSession, *, agent_id: str, agent_owner_id: str, deleter_id: str) -> int:
+        """Delete every session of an Agent, each with its own confirmed cleanup and commit.
+
+        Nothing can open or delete a session once its Agent is gone, so the Agent's deletion comes after this.
+        A cleanup that cannot be confirmed stops here: the sessions before it are gone, the rest and the Agent
+        remain, and deleting the Agent again goes on from there.
+        """
+        try:
+            session_ids = list(await db.scalars(select(API4Conversation.id).where(API4Conversation.dialog_id == agent_id, API4Conversation.source == "agent").order_by(API4Conversation.id)))
+        finally:
+            await db.rollback()
+        deleted = 0
+        for session_id in session_ids:
+            deleted += await cls.delete_agent_session(db, agent_id=agent_id, agent_owner_id=agent_owner_id, session_id=session_id, deleter_id=deleter_id)
+        return deleted

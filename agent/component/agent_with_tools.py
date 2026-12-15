@@ -417,6 +417,7 @@ class Agent(LLM, ToolBase):
         if detected is None:
             return None
         made = store_runtime_image(self._canvas.artifact_owner_id, data, detected, f"mcp-image-{len(self._mcp_images) + 1}")
+        self._canvas.keep_run_file(made)
         self._mcp_images = (*self._mcp_images, made)
         return made["id"]
 

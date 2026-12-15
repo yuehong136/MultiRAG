@@ -24,6 +24,7 @@ from agent import canvas as agent_canvas
 from api.db.services import canvas_service
 from api.db.services.api_service import API4ConversationService
 from api.db.services.canvas_service import UserCanvasService
+from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 
 
 def _route_module(name: str):
@@ -53,6 +54,7 @@ class _FakeCanvas:
         self.error = ""
         self.history: list[tuple[str, object]] = []
         self.globals: dict[str, object] = {"sys.history": []}
+        self.run_files: list[dict[str, Any]] = []
 
     def reset(self):
         pass
@@ -149,6 +151,39 @@ async def test_completion_releases_connection_before_streaming(completion_stubs)
     assert isinstance(payload, dict)
     assert [m["role"] for m in payload["message"]] == ["user", "assistant"]
     assert payload["message"][1]["content"] == "hello"
+
+
+_MADE = {"id": "f" * 32, "name": "image-1.png", "mime_type": "image/png", "size": 40, "created_by": "tenant-unit"}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_session_keeps_the_note_of_what_a_run_made_whether_the_run_ends_well_or_not(completion_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    async def making_run(self: _FakeCanvas, **kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        # As a tool does through ``Canvas.keep_run_file`` while the run is under way.
+        self.run_files.append(dict(_MADE))
+        yield {"event": "message", "data": {"content": "an image"}}
+        if fails:
+            raise RuntimeError("controlled execution failure")
+        yield {"event": "message_end", "data": {}}
+
+    monkeypatch.setattr(_FakeCanvas, "run", making_run)
+    monkeypatch.setattr(_FakeCanvas, "cancel_task", lambda self: True, raising=False)
+
+    [frame async for frame in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", query="draw")]
+
+    _, payload = completion_stubs["payload"]
+    # Deleting the session removes what its messages name: the answer, or the input of an attempt that kept none.
+    assert [message["role"] for message in payload["message"]] == (["user"] if fails else ["user", "assistant"])
+    assert payload["message"][-1][GENERATED_FILES] == [_MADE]
+    assert RuntimeAttachmentService.upload_locations(payload["message"], "tenant-unit") == ["f" * 32]
+    assert RuntimeAttachmentService.upload_locations(payload["message"], "someone-else") == []
+
+
+async def test_run_that_made_nothing_leaves_no_note(completion_stubs: dict[str, Any]) -> None:
+    [frame async for frame in canvas_service.completion(_RecordingAsyncSession({}), "tenant-unit", "agent-1", session_id="sess-1", query="hi")]
+
+    _, payload = completion_stubs["payload"]
+    assert all(GENERATED_FILES not in message for message in payload["message"])
 
 
 @pytest.mark.parametrize("end_before_pause", [False, True])
@@ -327,6 +362,7 @@ def test_restful_agent_completions_stream_frames(agent_route_stubs):
 _RUN_FRAMES = [
     {"event": "workflow_started", "data": {"inputs": {}}},
     {"event": "node_started", "data": {"component_id": "Agent:one", "component_name": "Agent", "thoughts": "starting from the prompt"}},
+    {"event": "node_warning", "data": {"component_id": "Agent:one", "type": "unsupported", "feature": "tools", "model": "gpt-6.2-astra"}},
     {"event": "tool_call", "data": {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "running", "args": {"prompt": "a kite"}}},
     {
         "event": "tool_result",
@@ -362,7 +398,6 @@ def test_session_stream_shows_a_step_from_its_start_and_a_tool_call_while_it_run
     monkeypatch.setattr(route, "prepare_agent_run", prepared)
     payload: dict[str, Any] = {"agent_id": "agent-1", "session_id": "sess-1", "query": "hi", "stream": True}
 
-    {"event": "node_warning", "data": {"component_id": "Agent:one", "type": "unsupported", "feature": "tools", "model": "gpt-6.2-astra"}},
     response = agent_route_stubs.post("/api/v1/agents/chat/completions", json=payload)
 
     frames = _frames(response.text)
@@ -387,6 +422,7 @@ def test_shared_bot_stream_gives_a_viewer_the_tool_and_its_outcome_only(agent_ro
     response = agent_route_stubs.post("/api/v1/agentbots/agent-1/completions", json={"query": "hi", "stream": True})
 
     frames = _frames(response.text)
+    assert "node_warning" not in frames
     assert frames["tool_call"] == {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "running"}
     assert frames["tool_result"] == {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "failed", "duration_ms": 7, "error_code": "moderation_blocked"}
     assert frames["message"] == {"content": "hi"}
@@ -422,7 +458,6 @@ def test_canvas_run_rejects_non_owner(client, monkeypatch):
 
     assert resp.status_code == 200
     body = resp.json()
-    assert "node_warning" not in frames
     assert body["retcode"] != 0
     assert "authorized" in body["retmsg"]
 
