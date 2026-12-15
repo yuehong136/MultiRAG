@@ -4,6 +4,10 @@ A driver takes a prompt and, when images are given, edits or works from them; on
 current image models and their SDKs do (Volcengine's ``images.generate(image=...)``, Gemini's image models,
 Vercel AI SDK's ``generateImage``). It answers with the image bytes and the usage the provider reported.
 Every other parameter (size, quality, background, ...) is the provider's own and is passed on as given.
+
+A driver also says which parameters its models take, once, as JSON Schema properties. The same declaration
+makes the tool schema a chat model fills in and the form a builder fills in, as the per-model ``parameters``
+of LobeHub's model cards and the ``supports`` of Cherry Studio's registry do.
 """
 
 from __future__ import annotations
@@ -60,6 +64,11 @@ class ImageResult:
 class Base(ABC):
     # The cheapest request the provider's models take, for connection checks: a check is a real image.
     PROBE_PARAMS: dict[str, Any] = {}
+    # What the models take besides the prompt and the images, by parameter name: ``enum`` where no other value
+    # exists, ``examples`` for the usual values of a set that grows with the models.
+    PARAMETERS: dict[str, dict[str, Any]] = {}
+    # The parameters worth deciding for each request rather than once for a tool.
+    PER_REQUEST: tuple[str, ...] = ()
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         self.model_name = model_name
@@ -74,6 +83,29 @@ class OpenAIImage(Base):
 
     _FACTORY_NAME = "OpenAI"
     PROBE_PARAMS = {"size": "1024x1024", "quality": "low"}
+    PARAMETERS = {
+        "size": {
+            "type": "string",
+            "description": "Size of the image as WIDTHxHEIGHT in pixels, or auto (default). Usual sizes: 1024x1024 (square), 1536x1024 (landscape), 1024x1536 (portrait).",
+            "examples": ["auto", "1024x1024", "1536x1024", "1024x1536"],
+        },
+        "quality": {
+            "type": "string",
+            "description": "Rendering quality: low, medium, high or auto (default); the newest models also take xhigh and max. Higher quality costs more and takes longer.",
+            "examples": ["auto", "low", "medium", "high", "xhigh", "max"],
+        },
+        "background": {
+            "type": "string",
+            "description": "Background of the image: transparent, opaque or auto (default). A transparent background needs the png or webp format.",
+            "enum": ["auto", "transparent", "opaque"],
+        },
+        "output_format": {"type": "string", "description": "File format of the image; png by default.", "enum": ["png", "jpeg", "webp"]},
+        "output_compression": {"type": "integer", "description": "Compression of a jpeg or webp image, from 0 to 100.", "minimum": 0, "maximum": 100},
+        "moderation": {"type": "string", "description": "How strictly the prompt and the image are moderated.", "enum": ["auto", "low"]},
+        "n": {"type": "integer", "description": "How many images one call makes.", "minimum": 1, "maximum": 10},
+    }
+    # The three LibreChat's OpenAI image tools let the model set.
+    PER_REQUEST = ("size", "quality", "background")
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(key, model_name, base_url, **kwargs)

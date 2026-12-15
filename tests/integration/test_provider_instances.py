@@ -566,7 +566,13 @@ def test_image_generation_models_are_registered_and_listed_and_have_no_tenant_de
 
     inventory = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
     assert inventory["gpt-image-2"]["model_types"] == ["image_generation"]
-    assert [row["id"] for row in client.get("/api/v1/models?model_type=image_generation").json()["data"]["items"]] == [identifier]
+    listed = client.get("/api/v1/models?model_type=image_generation").json()["data"]["items"]
+    assert [row["id"] for row in listed] == [identifier]
+    # A listed image model says which parameters its driver takes; other models say nothing of the kind.
+    assert inventory["gpt-image-2"]["image_generation"] == listed[0]["image_generation"]
+    assert listed[0]["image_generation"]["per_request"] == ["size", "quality", "background"]
+    assert listed[0]["image_generation"]["parameters"]["background"]["enum"] == ["auto", "transparent", "opaque"]
+    assert all("image_generation" not in row for row in client.get("/api/v1/models?model_type=chat").json()["data"]["items"])
     assert identifier not in {row["id"] for row in client.get("/api/v1/models?model_type=chat").json()["data"]["items"]}
     with Session(engine) as db:
         # Its own bit, clear of the ones RAGFlow assigns.

@@ -6,9 +6,11 @@ from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from openai import AsyncOpenAI
 from PIL import Image
 
@@ -17,8 +19,9 @@ import api.db.services.llm_service as llm_service
 import core.llm.image_generation as driver_module
 from agent.component.agent_with_tools import Agent
 from agent.tools.image_generation import ImageGeneration, ImageGenerationParam, runtime_image_url, runtime_images_context
-from api.db.model_contract import ModelRegistration
-from api.db.services import document_image_service
+from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.model_contract import MODEL_TYPE_BITS, ModelRegistration
+from api.db.services import document_image_service, model_provider_service
 from api.db.services.file_service import RuntimeAttachmentError
 from api.db.services.provider_verification import verify_model
 from api.db.services.tenant_llm_service import PreparedTenantLLM
@@ -68,6 +71,21 @@ def test_the_image_format_is_told_from_the_bytes() -> None:
 
 def test_openai_is_the_registered_image_generation_driver() -> None:
     assert ImageGenerationModel["OpenAI"] is OpenAIImage
+
+
+def test_the_openai_driver_says_which_parameters_its_models_take() -> None:
+    declared = OpenAIImage.PARAMETERS
+
+    assert list(declared) == ["size", "quality", "background", "output_format", "output_compression", "moderation", "n"]
+    assert all(schema["type"] in {"string", "integer"} and schema["description"] for schema in declared.values())
+    # Sizes and qualities grow with the models: the usual values are suggestions, not the only ones.
+    assert "enum" not in declared["size"] and "1024x1024" in declared["size"]["examples"]
+    assert "enum" not in declared["quality"] and {"low", "max"} <= set(declared["quality"]["examples"])
+    assert declared["background"]["enum"] == ["auto", "transparent", "opaque"]
+    assert declared["output_format"]["enum"] == ["png", "jpeg", "webp"]
+    assert (declared["output_compression"]["minimum"], declared["output_compression"]["maximum"]) == (0, 100)
+    assert OpenAIImage.PER_REQUEST == ("size", "quality", "background")
+    assert OpenAIImage.PROBE_PARAMS.keys() <= declared.keys()
 
 
 async def test_a_prompt_alone_is_a_generation_with_the_providers_own_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,6 +177,7 @@ def _tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, An
     tool._param.params = params or {}
     tool._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": file_refs or []}, is_canceled=lambda: False, get_tenant_id=lambda: "tenant")
     monkeypatch.setattr(tool, "_load_model", lambda: bundle)
+    monkeypatch.setattr(tool, "_provider", lambda: "OpenAI")
     return tool
 
 
@@ -170,6 +189,65 @@ def test_the_tool_asks_the_model_for_a_prompt_and_optional_file_ids() -> None:
     assert set(function["parameters"]["properties"]) == {"prompt", "image_ids"}
     # An array schema needs its item type to be accepted by OpenAI and Gemini.
     assert function["parameters"]["properties"]["image_ids"]["items"] == {"type": "string"}
+
+
+def test_the_model_may_decide_the_per_request_parameters_the_tool_leaves_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([])), {"quality": "low", "size": ""})
+
+    parameters = tool.get_meta()["function"]["parameters"]
+
+    assert set(parameters["properties"]) == {"prompt", "image_ids", "size", "background"}
+    assert parameters["required"] == ["prompt"]
+    assert parameters["properties"]["background"] == {"type": "string", "description": OpenAIImage.PARAMETERS["background"]["description"], "enum": ["auto", "transparent", "opaque"]}
+    # Only what every tool schema may carry goes to the model: the usual sizes are in the description.
+    assert set(parameters["properties"]["size"]) == {"type", "description"} and "1536x1024" in parameters["properties"]["size"]["description"]
+
+
+async def test_what_the_model_chose_is_sent_and_what_the_tool_sets_is_not_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    tool = _tool(monkeypatch, bundle, {"quality": "low", "n": 2})
+
+    await tool.invoke_async(prompt="a poster", size="1536x1024", quality="max", background="", output_format="jpeg")
+
+    # quality is the builder's, an empty background is left to the image model, output_format is not per-request.
+    assert bundle.calls == [("a poster", [], {"size": "1536x1024", "quality": "low", "n": 2})]
+    assert tool.error() is None
+
+
+@pytest.mark.parametrize("provider", [LookupError("Model reference is unavailable"), ValueError("Model Name is required"), "Anthropic"])
+def test_without_a_model_with_a_driver_the_tool_offers_nothing_to_decide(monkeypatch: pytest.MonkeyPatch, provider: Exception | str) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([])))
+
+    def resolve() -> str:
+        if isinstance(provider, Exception):
+            raise provider
+        return provider
+
+    monkeypatch.setattr(tool, "_provider", resolve)
+
+    assert set(tool.get_meta()["function"]["parameters"]["properties"]) == {"prompt", "image_ids"}
+
+
+def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    def row(index: int, name: str, capability: str, provider: str) -> tuple[TenantModel, TenantModelInstance, TenantModelProvider]:
+        return (
+            TenantModel(id=f"{index:032x}", model_name=name, model_type=MODEL_TYPE_BITS[capability], status="active", extra={}),
+            TenantModelInstance(id="b" * 32, instance_name="first", status="active"),
+            TenantModelProvider(id="c" * 32, provider_name=provider, status="active"),
+        )
+
+    rows = [row(1, "gpt-image-2.6-sunburst", "image_generation", "OpenAI"), row(2, "gpt-6-luna", "chat", "OpenAI"), row(3, "painter", "image_generation", "Anthropic")]
+    monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
+
+    response = client.get("/api/v1/models")
+
+    assert response.status_code == 200, response.text
+    items = {item["name"]: item for item in response.json()["data"]["items"]}
+    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {"parameters": OpenAIImage.PARAMETERS, "per_request": ["size", "quality", "background"]}
+    assert "image_generation" not in items["gpt-6-luna"]
+    # A provider no driver serves yet still lists its model, with nothing to set.
+    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": []}
 
 
 async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:

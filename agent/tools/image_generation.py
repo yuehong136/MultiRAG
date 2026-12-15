@@ -4,11 +4,17 @@ The model writes a prompt and, to edit or work from existing images, names them 
 image tools take ``image_ids``. Each image made is kept as a runtime file of the user the run belongs to, so
 it has a file ID of its own: the model gets that ID and a short note, never the image bytes, and the user
 gets the image through ``_ARTIFACTS``, which the Agent turns into an image link in its answer.
+
+The image model's own parameters come from two places. What the tool's configuration sets holds for every
+call. Of the rest, the model decides those the driver calls per-request (size, quality, background for
+OpenAI) from what the user asked for, as LibreChat's image tools let it; this is the "a value, or leave it
+to the model" of OpenAI's hosted ``image_generation`` tool.
 """
 
 import asyncio
 import re
 from abc import ABC
+from functools import cached_property
 from typing import Any
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
@@ -17,6 +23,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
+from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageResult, InputImage, image_mime_type
 
 _FILE_ID = re.compile(r"[0-9a-f]{32}")
@@ -81,13 +88,17 @@ class ImageGenerationParam(ToolParamBase):
         }
         super().__init__()
         self.llm_id = ""
-        # The image model's own parameters (size, quality, background, ...), sent as given.
+        # The image model's own parameters (size, quality, background, ...) for every call, sent as given.
         self.params: dict[str, Any] = {}
         self.outputs = {"images": {"value": [], "type": "Array<Object>"}}
 
     def check(self) -> None:
         if not isinstance(self.params, dict):
             raise ValueError("Image generation params must be an object")
+
+    def fixed_params(self) -> dict[str, Any]:
+        """The parameters this configuration sets; a form leaves an unset one empty."""
+        return {name: value for name, value in self.params.items() if value not in ("", None)}
 
     def get_input_form(self) -> dict[str, dict]:
         return {"prompt": {"name": "Prompt", "type": "line"}}
@@ -99,6 +110,30 @@ class ImageGeneration(ToolBase, ABC):
     async def tool_context(self) -> str:
         """Per-run context for the Agent's system prompt, as LibreChat's ``toolContextMap`` gives its image tools."""
         return await runtime_images_context(self._canvas.artifact_owner_id, self._canvas.globals.get("sys.file_refs"))
+
+    def _provider(self) -> str:
+        with db_connection() as db:
+            return get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.IMAGE_GENERATION.value, self._param.llm_id)["llm_factory"]
+
+    @cached_property
+    def _request_parameters(self) -> dict[str, dict[str, Any]]:
+        """The driver's per-request parameters this tool's configuration leaves unset: the chat model decides them."""
+        try:
+            driver = ImageGenerationModel.get(self._provider())
+        except (LookupError, ValueError):
+            # Without a usable model there is nothing to choose; the call itself reports the model.
+            driver = None
+        if driver is None:
+            return {}
+        fixed = self._param.fixed_params()
+        return {name: driver.PARAMETERS[name] for name in driver.PER_REQUEST if name not in fixed}
+
+    def get_meta(self) -> dict[str, Any]:
+        meta = self._param.get_meta()
+        properties = meta["function"]["parameters"]["properties"]
+        for name, schema in self._request_parameters.items():
+            properties[name] = {key: schema[key] for key in ("type", "description", "enum") if key in schema}
+        return meta
 
     def _load_model(self) -> LLMBundle:
         if not self._param.llm_id:
@@ -141,9 +176,9 @@ class ImageGeneration(ToolBase, ABC):
         images = await self._input_images(kwargs.get("image_ids"))
         bundle = await asyncio.to_thread(self._load_model)
         try:
-            # A form leaves an unset parameter empty; the model decides what it is not given.
-            params = {name: value for name, value in self._param.params.items() if value not in ("", None)}
-            result: ImageResult = await bundle.async_generate_image(prompt, images, **params)
+            # What the image model is not given, it decides itself.
+            chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
+            result: ImageResult = await bundle.async_generate_image(prompt, images, **chosen, **self._param.fixed_params())
         finally:
             await bundle.aclose()
         if self.check_if_canceled("ImageGeneration processing"):

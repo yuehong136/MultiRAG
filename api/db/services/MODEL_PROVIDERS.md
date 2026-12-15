@@ -31,7 +31,9 @@ chat, embedding, speech-to-text, image-to-text, rerank, TTS and OCR. Image gener
 assigns (its Go implementation uses 128 and 256 for `decision` and `scoring`); it has no
 tenant default. The model gateway relays it, and inside the platform the `ImageGenerationModel`
 driver serves the Agent image tool (see `core/llm/README.md`); connection verification makes one
-real image at the provider's cheapest settings. Model metadata
+real image at the provider's cheapest settings. A listed image generation model also carries
+`image_generation`: the parameters its driver takes, as JSON Schema properties, and the ones worth
+deciding per request. Model metadata
 keeps the token limit and tool flag in `extra`, with `used_tokens` alongside it
 for MultiRAG accounting. Scoped resolution checks ownership, model/instance/provider
 status and the requested capability before passing credentials to a driver.
