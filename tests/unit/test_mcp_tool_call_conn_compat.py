@@ -13,12 +13,14 @@ import pytest
 from opentelemetry import trace
 
 from common.constants import MCPServerType
+from common.exceptions import TOOL_FAILED
 from common.mcp_tool_call_conn import (
     MCPConnectionError,
     MCPRequestCredential,
     MCPToolCallSession,
     MCPToolTimeoutError,
     _extract_http_status,
+    mcp_call_outcome,
     mcp_tool_metadata_to_openai_tool,
 )
 from mcp.types import (
@@ -496,6 +498,49 @@ def test_sync_tool_call_preserves_auth_category(
 
     assert message in session.tool_call("denied", {})
     assert session.get_last_tool_call_meta()["connection_status"] == status  # type: ignore[index]
+
+
+def test_failure_nobody_wrote_a_message_for_tells_the_model_only_that_the_tool_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common import mcp_tool_call_conn
+
+    class FailedFuture:
+        def result(self, *, timeout: float | int) -> str:
+            del timeout
+            raise RuntimeError("could not reach postgres://svc:hunter2@10.0.0.7/internal")
+
+    def fake_schedule(coroutine: Any, _loop: object) -> FailedFuture:
+        coroutine.close()
+        return FailedFuture()
+
+    session = _bare_session()
+    session._event_loop = object()  # type: ignore[assignment]
+    monkeypatch.setattr(mcp_tool_call_conn.asyncio, "run_coroutine_threadsafe", fake_schedule)
+
+    with mcp_call_outcome() as outcome:
+        text = session.tool_call("broken", {})
+
+    assert text == TOOL_FAILED
+    assert outcome == {"is_error": True, "error": "RuntimeError: could not reach postgres://svc:hunter2@10.0.0.7/internal"}
+
+
+async def test_calls_made_at_once_on_one_session_each_learn_their_own_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_call_server(*_args: object, **kwargs: Any) -> CallToolResult:
+        name = kwargs["name"]
+        await asyncio.sleep(0.01 if name == "compat_fail" else 0)
+        return CallToolResult(isError=name == "compat_fail", content=[TextContent(text=name)])
+
+    session = _bare_session()
+    monkeypatch.setattr(session, "_call_mcp_server", fake_call_server)
+
+    async def call(name: str) -> dict[str, Any]:
+        with mcp_call_outcome() as outcome:
+            await session._call_mcp_tool(name, {})
+        return outcome
+
+    failed, fine = await asyncio.gather(call("compat_fail"), call("compat_echo"))
+
+    assert failed["is_error"] is True and failed["error"].startswith("MCP server error:")
+    assert fine == {}
 
 
 async def test_call_tool_result_uses_sdk2_snake_case(monkeypatch: pytest.MonkeyPatch) -> None:

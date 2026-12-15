@@ -108,8 +108,8 @@ class WenCai(ToolBase, ABC):
                 time.sleep(self._param.delay_after_error)
 
         if last_e:
-            self.set_output("_ERROR", str(last_e))
-            return f"WenCai error: {last_e}"
+            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
+            raise last_e
 
         raise AssertionError(self.output())
 

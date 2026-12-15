@@ -24,6 +24,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
+from common.exceptions import ToolError
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage, image_mime_type
 
@@ -164,7 +165,7 @@ class ImageGeneration(ToolBase, ABC):
 
     def _load_model(self) -> LLMBundle:
         if not self._param.llm_id:
-            raise LookupError("No image generation model is selected for this tool")
+            raise ToolError("No image generation model is selected for this tool", code="not_configured")
         tenant_id = self._canvas.get_tenant_id()
         with db_connection() as db:
             # Resolve on every call, so a disabled or foreign registration cannot be used.
@@ -179,18 +180,18 @@ class ImageGeneration(ToolBase, ABC):
         if not image_ids:
             return []
         if not isinstance(image_ids, list) or not all(isinstance(file_id, str) and _FILE_ID.fullmatch(file_id) for file_id in image_ids):
-            raise ValueError("image_ids must be file IDs of 32 lowercase hexadecimal characters")
+            raise ToolError("image_ids must be file IDs of 32 lowercase hexadecimal characters", code="invalid_arguments")
         owner_id = self._canvas.artifact_owner_id
         try:
             files = await FileService.resolve_runtime_uploads(owner_id, image_ids)
         except RuntimeAttachmentError:
-            raise ValueError("An image in image_ids does not exist or does not belong to this user") from None
+            raise ToolError("An image in image_ids does not exist or does not belong to this user", code="invalid_arguments") from None
         images: list[InputImage] = []
         for file in files:
             data = await asyncio.to_thread(FileService.get_blob, owner_id, file["id"])
             mime_type = image_mime_type(data or b"")
             if mime_type is None:
-                raise ValueError(f"File {file['id']} is not a PNG, JPEG or WebP image")
+                raise ToolError(f"File {file['id']} is not a PNG, JPEG or WebP image", code="invalid_arguments")
             images.append(InputImage(data, mime_type, file["name"]))
         return images
 
@@ -199,7 +200,7 @@ class ImageGeneration(ToolBase, ABC):
             return ""
         prompt = str(kwargs.get("prompt") or "").strip()
         if not prompt:
-            raise ValueError("prompt is required")
+            raise ToolError("prompt is required", code="invalid_arguments")
         images = await self._input_images(kwargs.get("image_ids"))
         bundle = await asyncio.to_thread(self._load_model)
         try:

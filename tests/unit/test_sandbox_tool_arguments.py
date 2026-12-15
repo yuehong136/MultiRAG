@@ -7,13 +7,14 @@ import httpx
 import pytest
 
 from agent.tools.base import LLMToolPluginCallSession
+from common.exceptions import ToolError
 from core.llm import chat
 
 
 @pytest.mark.parametrize("value", [None, [], [1], 0, False, "text"])
 async def test_plugin_session_rejects_non_object(value: Any) -> None:
     session = LLMToolPluginCallSession({"execute": object()}, lambda *args: pytest.fail("Callback executed"))
-    with pytest.raises(TypeError, match="must be an object"):
+    with pytest.raises(ToolError, match="must be an object"):
         await session.tool_call_async("execute", value)
 
 

@@ -12,6 +12,9 @@ from agent.canvas import Canvas
 from agent.component.message import Message
 from agent.tools.base import LLMToolPluginCallSession, ToolBase, current_tool_call
 from api.utils.agent_completion import AgentCompletionAccumulator, normalize_agent_event, public_agent_event
+from common import mcp_tool_call_conn
+from common.exceptions import TOOL_FAILED, ToolError, tool_failure_text
+from common.mcp_tool_call_conn import MCPToolCallSession
 from core.utils.redis_conn import REDIS_CONN
 
 
@@ -109,13 +112,73 @@ class _FailingSyncTool(_FailingTool):
 
 
 @pytest.mark.parametrize("tool_class", [_FailingAsyncTool, _FailingSyncTool])
-async def test_tool_that_raises_is_a_failed_call_and_the_model_still_reads_why(tool_class: type[_FailingTool]) -> None:
-    recorded = _Session({"failing_0": tool_class()})
+async def test_tool_that_raises_is_a_failed_call_and_the_model_reads_only_that_it_failed(tool_class: type[_FailingTool]) -> None:
+    tool = tool_class()
+    recorded = _Session({"failing_0": tool})
 
-    assert await recorded.session.tool_call_async("failing_0", {}) == "provider said no"
+    # What the tool raised is its builder's to read, in the event and the server log; the model would repeat it.
+    assert await recorded.session.tool_call_async("failing_0", {}) == TOOL_FAILED
 
     ended = recorded.events[-1][1]
-    assert (ended["status"], ended["error"]) == ("failed", "provider said no")
+    assert (ended["status"], ended["error"], ended["error_code"]) == ("failed", "RuntimeError: provider said no", "internal_error")
+    assert "_ERROR" not in tool.output()
+
+
+class _RefusingTool(_FailingTool):
+    async def _invoke_async(self, **kwargs: Any) -> str:
+        raise ToolError("image_ids must be file IDs", code="invalid_arguments")
+
+
+async def test_failure_a_tool_wrote_for_the_model_is_read_as_written() -> None:
+    recorded = _Session({"refusing_0": _RefusingTool()})
+
+    assert await recorded.session.tool_call_async("refusing_0", {}) == "image_ids must be file IDs"
+
+    ended = recorded.events[-1][1]
+    assert (ended["status"], ended["error"], ended["error_code"]) == ("failed", "image_ids must be file IDs", "invalid_arguments")
+
+
+@pytest.mark.parametrize("tool_class", [_FailingAsyncTool, _FailingSyncTool])
+async def test_run_as_a_node_of_the_canvas_the_error_is_still_the_nodes(tool_class: type[_FailingTool]) -> None:
+    tool = tool_class()
+
+    result = await tool.invoke_async() if tool_class is _FailingAsyncTool else tool.invoke()
+
+    assert result == "provider said no"
+    assert tool.output("_ERROR") == "provider said no"
+
+
+@pytest.mark.parametrize(("name", "arguments", "code"), [("missing_0", {}, "unknown_tool"), ("failing_0", ["not", "an", "object"], "invalid_arguments")])
+async def test_call_the_model_got_wrong_says_what_to_correct(name: str, arguments: Any, code: str) -> None:
+    recorded = _Session({"failing_0": _FailingAsyncTool()})
+
+    with pytest.raises(ToolError) as raised:
+        await recorded.session.tool_call_async(name, arguments)
+
+    assert raised.value.code == code
+    # The tool loop turns what is raised into the model's text the same way.
+    assert tool_failure_text(raised.value) == str(raised.value)
+
+
+async def test_error_an_mcp_server_answers_with_is_a_failed_call_the_model_still_reads() -> None:
+    answers = {"denied": "MCP server error: quota exceeded", "fine": "42"}
+
+    def tool_call(name: str, arguments: dict[str, Any], timeout: float) -> str:
+        # As the session does on its own loop: the outcome belongs to the call made in this context.
+        if name == "denied":
+            mcp_tool_call_conn._call_failed(answers[name])
+        return answers[name]
+
+    server = object.__new__(MCPToolCallSession)
+    server.tool_call = tool_call  # type: ignore[method-assign]
+    recorded = _Session({"denied": server, "fine": server})
+
+    results = await asyncio.gather(recorded.session.tool_call_async("denied", {}), recorded.session.tool_call_async("fine", {}))
+
+    assert results == ["MCP server error: quota exceeded", "42"]
+    ended = {data["tool"]: data for event, data in recorded.events if event == "tool_result"}
+    assert (ended["denied"]["status"], ended["denied"]["error"], ended["denied"]["error_code"]) == ("failed", "MCP server error: quota exceeded", "mcp_error")
+    assert ended["fine"]["status"] == "completed" and "error" not in ended["fine"]
 
 
 async def test_call_that_cannot_be_dispatched_is_failed_before_the_error_leaves() -> None:

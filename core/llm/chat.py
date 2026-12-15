@@ -34,6 +34,7 @@ import litellm
 import openai
 from openai import AsyncOpenAI, OpenAI
 
+from common.exceptions import ToolError, tool_failure_text
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
@@ -164,7 +165,7 @@ def _apply_model_family_policies(
 def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
     arguments = json_repair.loads(raw)
     if not isinstance(arguments, dict):
-        raise TypeError(f"Tool arguments for {name} must be a JSON object, got {type(arguments).__name__}")
+        raise ToolError(f"Tool arguments for {name} must be a JSON object, got {type(arguments).__name__}", code="invalid_arguments")
     return arguments
 
 
@@ -423,7 +424,7 @@ class Base(ToolHistoryMixin, ABC):
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in response.choices[0].message.tool_calls])
                     history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
-                        ans += self._verbose_tool_use(name, args, str(err) if err else result)
+                        ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
@@ -549,7 +550,7 @@ class Base(ToolHistoryMixin, ABC):
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in tcs])
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
-                        yield self._verbose_tool_use(name, args, str(err) if err else result)
+                        yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
@@ -1723,7 +1724,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in message.tool_calls])
                     history = self._append_history_batch(history, results, reasoning_content=_reasoning if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
-                        ans += self._verbose_tool_use(name, args, str(err) if err else result)
+                        ans += self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
@@ -1843,7 +1844,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                     results = await asyncio.gather(*[_exec_tool(tc) for tc in tcs])
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
                     for tc, name, args, result, err in results:
-                        yield self._verbose_tool_use(name, args, str(err) if err else result)
+                        yield self._verbose_tool_use(name, args, tool_failure_text(err) if err else result)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})

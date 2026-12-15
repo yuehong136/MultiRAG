@@ -12,6 +12,7 @@ import pytest
 from agent.component import agent_with_tools
 from agent.tools.base import LLMToolPluginCallSession
 from common.constants import MCPServerType
+from common.exceptions import ToolError
 from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding
 from mcp.types import Tool
 from tests.support.agent_tool_binding import CANONICAL_TOOLS, assert_registration, delegation_service, registered_agent
@@ -125,7 +126,7 @@ async def test_agent_constructor_preserves_colliding_tools_and_canonical_authori
             assert calls[-1] == (server_id, canonical, arguments)
             assert registered.callback.call_args.args == ("binding-probe", alias, arguments, server_id)
             assert registered.callback.call_args.kwargs["elapsed_time"] >= 0
-        with pytest.raises(AssertionError, match="does not exist"):
+        with pytest.raises(ToolError, match="does not exist"):
             await registered.agent.toolcall_session.tool_call_async("compat_fail", {})
         assert len(calls) == len(issuer.requests) == 4
         assert await registered.agent.toolcall_session.tool_call_async("compat_echo_0", {"value": "native"}) == "native-result"

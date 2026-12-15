@@ -91,8 +91,7 @@ class SearXNG(ToolBase, ABC):
         try:
             hostname, ip = assert_url_is_safe(searxng_url)
         except ValueError as e:
-            self.set_output("_ERROR", str(e))
-            return f"SearXNG error: SSRF guard blocked the configured URL: {e}"
+            raise ValueError(f"SSRF guard blocked the configured SearXNG URL: {e}") from e
 
         last_e = ""
         for _ in range(self._param.max_retries + 1):
@@ -137,20 +136,20 @@ class SearXNG(ToolBase, ABC):
                 if self.check_if_canceled("SearXNG processing"):
                     return
 
-                last_e = f"Network error: {e}"
+                last_e = e
                 logging.exception(f"SearXNG network error: {e}")
                 time.sleep(self._param.delay_after_error)
             except Exception as e:
                 if self.check_if_canceled("SearXNG processing"):
                     return
 
-                last_e = str(e)
+                last_e = e
                 logging.exception(f"SearXNG error: {e}")
                 time.sleep(self._param.delay_after_error)
 
         if last_e:
-            self.set_output("_ERROR", last_e)
-            return f"SearXNG error: {last_e}"
+            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
+            raise last_e
 
         raise AssertionError(self.output())
 

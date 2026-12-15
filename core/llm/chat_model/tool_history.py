@@ -3,6 +3,8 @@
 import json
 from typing import Any
 
+from common.exceptions import tool_failure_text
+
 ToolResult = tuple[Any, str, Any, Any, Exception | None]
 
 
@@ -43,6 +45,6 @@ class ToolHistoryMixin:
             assistant["reasoning_content"] = reasoning_content
         hist.append(assistant)
         for tc, _, _, result, error in results:
-            content = str(error) if error is not None else json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result)
+            content = tool_failure_text(error) if error is not None else json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result)
             hist.append({"role": "tool", "tool_call_id": tc.id, "content": content})
         return hist

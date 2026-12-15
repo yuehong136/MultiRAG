@@ -14,6 +14,7 @@ import json_repair
 import openai
 from openai import OpenAI
 
+from common.exceptions import tool_failure_text
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.nlp import is_chinese
@@ -251,7 +252,7 @@ class Base(ToolHistoryMixin, ABC):
                         except Exception as e:
                             logging.exception(msg=f"Wrong JSON argument format in LLM tool call response: {tool_call}")
                             results.append((tool_call, name, {}, None, e))
-                            ans += self._verbose_tool_use(name, {}, str(e))
+                            ans += self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
@@ -385,7 +386,7 @@ class Base(ToolHistoryMixin, ABC):
                         except Exception as e:
                             logging.exception(msg=f"Wrong JSON argument format in LLM tool call response: {tool_call}")
                             results.append((tool_call, name, {}, None, e))
-                            yield self._verbose_tool_use(name, {}, str(e))
+                            yield self._verbose_tool_use(name, {}, tool_failure_text(e))
                     history = self._append_history_batch(history, results, reasoning_content=reasoning_content if self._need_reasoning_content_back() else None)
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
