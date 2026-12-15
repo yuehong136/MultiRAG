@@ -8,6 +8,11 @@ the upstream credential, is dropped at the end. No credential is printed.
     PYTHONPATH=. MODEL_GATEWAY_LIVE_API_KEY=... MODEL_GATEWAY_LIVE_CHAT_MODEL=<model> \
         uv run python tests/manual/model_gateway_live.py
 
+MODEL_GATEWAY_LIVE_IMAGE_MODEL registers a model as ``image_generation`` and
+asks it for one small, low-quality image, complete and streamed, through
+``/v1/images/generations``; each call is a real image at the provider's price.
+It can stand in for the chat model, to check images alone.
+
 Optional: MODEL_GATEWAY_LIVE_FACTORY (default ``OpenAI``),
 MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default),
 MODEL_GATEWAY_LIVE_EMBEDDING_MODEL, MODEL_GATEWAY_LIVE_VISION_MODEL and
@@ -45,6 +50,9 @@ from tests.support.model_gateway import MANAGEMENT_PREFIX, anthropic_sdk, data_p
 from tests.support.provider_instances import tenant
 
 _PROMPT = [{"role": "user", "content": "Reply with the single word: pong"}]
+# The cheapest image the current OpenAI image models make.
+_IMAGE = {"prompt": "A plain red circle on a white background.", "size": "1024x1024", "quality": "low"}
+_IMAGE_FORMATS = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpeg", b"RIFF": "webp"}
 
 
 def _red_square(side: int = 64) -> str:
@@ -56,6 +64,33 @@ def _red_square(side: int = 64) -> str:
     rows = (b"\x00" + b"\xff\x00\x00" * side) * side
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def _image_format(b64_json: str | None) -> str | None:
+    """What kind of image the base64 text holds; ``None`` when it is not one."""
+    data = base64.b64decode(b64_json or "")
+    return next((name for magic, name in _IMAGE_FORMATS.items() if data.startswith(magic)), None)
+
+
+def _images(client: openai.OpenAI) -> list[str]:
+    """One image asked for as a whole answer and one as a stream; what went wrong, if anything."""
+    failures: list[str] = []
+    made = client.images.generate(model="live-image", **_IMAGE)  # type: ignore[call-overload]
+    first = made.data[0] if made.data else None
+    kind = _image_format(first.b64_json if first else None)
+    print(
+        f"image: format={kind!r} base64_chars={len((first.b64_json if first else None) or '')} size={made.size!r} quality={made.quality!r} usage={made.usage.model_dump(exclude_none=True) if made.usage else None}"
+    )
+    if kind is None:
+        failures.append("the image model did not answer with an image")
+    events = list(client.images.generate(model="live-image", stream=True, partial_images=1, **_IMAGE))  # type: ignore[call-overload]
+    kinds = [event.type for event in events]
+    last = events[-1] if events else None
+    usage = getattr(last, "usage", None)
+    print(f"image stream: events={kinds} format={_image_format(getattr(last, 'b64_json', None))!r} usage={usage.model_dump(exclude_none=True) if usage else None}")
+    if not kinds or kinds[-1] != "image_generation.completed" or _image_format(getattr(last, "b64_json", None)) is None:
+        failures.append("the image stream did not end with a finished image")
+    return failures
 
 
 _ROOM_TOOL = {
@@ -140,8 +175,9 @@ def _translated_messages(claude: anthropic.Anthropic, vision_model: str) -> list
 def main() -> int:
     api_key = os.environ.get("MODEL_GATEWAY_LIVE_API_KEY", "")
     chat_model = os.environ.get("MODEL_GATEWAY_LIVE_CHAT_MODEL", "")
-    if not api_key or not chat_model:
-        print("Set MODEL_GATEWAY_LIVE_API_KEY and MODEL_GATEWAY_LIVE_CHAT_MODEL.", file=sys.stderr)
+    image_model = os.environ.get("MODEL_GATEWAY_LIVE_IMAGE_MODEL", "")
+    if not api_key or not (chat_model or image_model):
+        print("Set MODEL_GATEWAY_LIVE_API_KEY and MODEL_GATEWAY_LIVE_CHAT_MODEL (or MODEL_GATEWAY_LIVE_IMAGE_MODEL).", file=sys.stderr)
         return 2
     factory = os.environ.get("MODEL_GATEWAY_LIVE_FACTORY", "OpenAI")
     base_url = os.environ.get("MODEL_GATEWAY_LIVE_BASE_URL", "")
@@ -155,7 +191,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as evidence, scratch_database(Path(evidence)) as engine:
         with Session(engine) as db:
             db.add(tenant(owner))
-            registered = {"live-chat": (register_model(db, owner, factory, chat_model, "chat", base_url, api_key), "chat")}
+            registered: dict[str, tuple[str, str]] = {}
+            if chat_model:
+                registered["live-chat"] = (register_model(db, owner, factory, chat_model, "chat", base_url, api_key), "chat")
+            if image_model:
+                registered["live-image"] = (register_model(db, owner, factory, image_model, "image_generation", base_url, api_key), "image_generation")
             if embedding_model:
                 registered["live-embedding"] = (register_model(db, owner, factory, embedding_model, "embedding", base_url, api_key), "embedding")
             if vision_model:
@@ -181,14 +221,17 @@ def main() -> int:
             client = sdk(gateway, gateway_key)
             print("models:", [model.id for model in client.models.list().data])
             try:
-                completion = client.chat.completions.create(model="live-chat", messages=_PROMPT)
-                print(f"chat: model={completion.model!r} content={(completion.choices[0].message.content or '')[:80]!r} usage={completion.usage.model_dump() if completion.usage else None}")
-                chunks = list(client.chat.completions.create(model="live-chat", messages=_PROMPT, stream=True))
-                text = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
-                usage_only = sum(1 for chunk in chunks if not chunk.choices)
-                print(f"stream: chunks={len(chunks)} content={text[:80]!r} usage_only_chunks_seen_by_caller={usage_only}")
-                if usage_only:
-                    failures.append("the caller received a usage chunk it did not ask for")
+                if chat_model:
+                    completion = client.chat.completions.create(model="live-chat", messages=_PROMPT)
+                    print(f"chat: model={completion.model!r} content={(completion.choices[0].message.content or '')[:80]!r} usage={completion.usage.model_dump() if completion.usage else None}")
+                    chunks = list(client.chat.completions.create(model="live-chat", messages=_PROMPT, stream=True))
+                    text = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+                    usage_only = sum(1 for chunk in chunks if not chunk.choices)
+                    print(f"stream: chunks={len(chunks)} content={text[:80]!r} usage_only_chunks_seen_by_caller={usage_only}")
+                    if usage_only:
+                        failures.append("the caller received a usage chunk it did not ask for")
+                if image_model:
+                    failures.extend(_images(client))
                 if embedding_model:
                     embedding = client.embeddings.create(model="live-embedding", input="model gateway live check")
                     print(f"embedding: model={embedding.model!r} dimensions={len(embedding.data[0].embedding)} usage={embedding.usage.model_dump()}")
@@ -208,7 +251,7 @@ def main() -> int:
                     print(f"rerank: status={ranked.status_code} order={[item.get('index') for item in answer.get('results', [])]} usage={answer.get('usage')} meta={answer.get('meta')}")
                     if ranked.status_code != 200 or answer["results"][0]["index"] != 1:
                         failures.append(f"rerank did not put the matching document first: HTTP {ranked.status_code} {str(answer)[:200]}")
-                if os.environ.get("MODEL_GATEWAY_LIVE_RESPONSES") == "1":
+                if chat_model and os.environ.get("MODEL_GATEWAY_LIVE_RESPONSES") == "1":
                     answered = client.responses.create(model="live-chat", input="Reply with the single word: pong")
                     print(
                         f"responses: model={answered.model!r} status={answered.status!r} text={answered.output_text[:80]!r} usage={answered.usage.model_dump(exclude_none=True) if answered.usage else None}"
@@ -227,7 +270,7 @@ def main() -> int:
                     print(f"messages stream: content={streamed[:80]!r} usage={final.usage.model_dump(exclude_none=True)}")
                     if "pong" not in streamed.lower():
                         failures.append("the Anthropic-protocol stream did not carry the answer")
-                if os.environ.get("MODEL_GATEWAY_LIVE_MESSAGES") == "1":
+                if chat_model and os.environ.get("MODEL_GATEWAY_LIVE_MESSAGES") == "1":
                     failures.extend(_translated_messages(anthropic_sdk(gateway, gateway_key), vision_model))
             except anthropic.APIStatusError as error:
                 failures.append(f"gateway returned HTTP {error.status_code} to the Anthropic SDK: {error.message}")
@@ -239,8 +282,13 @@ def main() -> int:
         for row in rows:
             print(
                 f"  {row.endpoint} stream={row.stream} status={row.status_code} error={row.error_type}/{row.error_code} upstream_model={row.upstream_model_name!r} "
-                f"tokens={row.prompt_tokens}/{row.completion_tokens}/{row.total_tokens} usage_source={row.usage_source} first_token_ms={row.first_token_ms} duration_ms={row.duration_ms}"
+                f"tokens={row.prompt_tokens}/{row.completion_tokens}/{row.total_tokens} usage_source={row.usage_source} first_token_ms={row.first_token_ms} duration_ms={row.duration_ms} "
+                f"cost={row.cost}"
             )
+            if row.endpoint == "images.generations":
+                print(f"    usage_details={row.usage_details}")
+                if not (row.usage_details or {}).get("generated_images"):
+                    failures.append("an image call was logged without the number of images it made")
             if row.status_code != 200 or row.error_type is not None:
                 failures.append(f"{row.endpoint} was logged with status {row.status_code}")
             elif row.usage_source != "reported":

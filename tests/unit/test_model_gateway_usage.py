@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from api.model_gateway.usage import UNAVAILABLE, SSEUsageTap, usage_from_payload
+from api.model_gateway.usage import GENERATED_IMAGES, UNAVAILABLE, ImageUsageTap, SSEUsageTap, image_usage_from_payload, usage_from_payload
 
 _DELTA = b'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":null}\n\n'
 _USAGE_ONLY = b'data: {"id":"c1","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
@@ -136,3 +136,99 @@ def test_done_inside_content_is_not_the_terminator():
 
     assert tap.feed(quoted) == quoted
     assert tap.finished is False
+
+
+# OpenAI's Images API usage, and the events of its streamed answers.
+_IMAGE_USAGE = {
+    "input_tokens": 12,
+    "input_tokens_details": {"text_tokens": 12, "image_tokens": 0},
+    "output_tokens": 272,
+    "output_tokens_details": {"image_tokens": 272, "text_tokens": 0},
+    "total_tokens": 284,
+}
+_PARTIAL_IMAGE = b'event: image_generation.partial_image\ndata: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"' + b"A" * 4096 + b'"}\n\n'
+
+
+def _completed_image(usage: dict, *, image_bytes: int = 3 << 20, usage_first: bool = False) -> bytes:
+    """A finished image as OpenAI streams it: megabytes of base64 with the usage before or after it."""
+    said = b'"size":"1024x1024","quality":"low","output_format":"png","usage":' + json.dumps(usage).encode()
+    image = b'"b64_json":"' + b"A" * image_bytes + b'"'
+    fields = said + b"," + image if usage_first else image + b"," + said
+    return b'event: image_generation.completed\ndata: {"type":"image_generation.completed",' + fields + b"}\n\n"
+
+
+def test_openai_image_usage_keeps_the_text_and_image_split():
+    usage = image_usage_from_payload({"created": 1, "data": [{"b64_json": "aGk="}], "size": "1024x1024", "quality": "low", "output_format": "png", "usage": _IMAGE_USAGE})
+
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.source) == (12, 272, 284, "reported")
+    assert (usage.input_image_tokens, usage.output_image_tokens) == (0, 272)
+    assert usage.details == {
+        "input_tokens_details": {"text_tokens": 12, "image_tokens": 0},
+        "output_tokens_details": {"image_tokens": 272, "text_tokens": 0},
+        GENERATED_IMAGES: 1,
+        "size": "1024x1024",
+        "quality": "low",
+        "output_format": "png",
+    }
+
+
+def test_volcengine_image_usage_counts_the_images_itself_and_its_output_is_image_output():
+    # Ark reports no input tokens and does not split its output; ``data`` may hold fewer images than were billed.
+    usage = image_usage_from_payload(
+        {"model": "doubao-seedream", "data": [{"url": "https://ark.test/a.png", "size": "2048x2048"}], "usage": {"generated_images": 2, "output_tokens": 32768, "total_tokens": 32768}}
+    )
+
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.source) == (None, 32768, 32768, "reported")
+    assert usage.output_image_tokens == 32768
+    assert usage.details == {GENERATED_IMAGES: 2}
+
+
+def test_images_without_token_counts_are_counted_and_their_tokens_stay_unknown():
+    usage = image_usage_from_payload({"created": 1, "data": [{"url": "https://images.test/1.png"}, {"url": "https://images.test/2.png"}]})
+
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.source) == (None, None, None, "unavailable")
+    assert usage.details == {GENERATED_IMAGES: 2}
+    assert image_usage_from_payload({"error": {"code": "moderation_blocked"}}) is UNAVAILABLE
+    assert image_usage_from_payload([]) is UNAVAILABLE
+
+
+@pytest.mark.parametrize("usage_first", [False, True])
+@pytest.mark.parametrize("size", [1, 7, 4096, 65536, 1 << 22])
+def test_streamed_image_goes_on_at_once_and_its_usage_is_read_around_the_image(size, usage_first):
+    stream = _PARTIAL_IMAGE + _completed_image(_IMAGE_USAGE, image_bytes=200_000, usage_first=usage_first)
+    tap = ImageUsageTap()
+
+    forwarded = [tap.feed(stream[index : index + size]) for index in range(0, len(stream), size)]
+
+    # Nothing is held back: an event is a whole image, far more than the chat tap would keep.
+    assert forwarded == [stream[index : index + size] for index in range(0, len(stream), size)]
+    assert tap.flush() == b""
+    assert (tap.usage.prompt_tokens, tap.usage.completion_tokens, tap.usage.output_image_tokens) == (12, 272, 272)
+    assert tap.usage.details[GENERATED_IMAGES] == 1
+    assert tap.usage.details["size"] == "1024x1024"
+
+
+def test_streamed_image_of_several_megabytes_is_read_without_being_kept():
+    stream = _completed_image(_IMAGE_USAGE)
+    tap = ImageUsageTap()
+
+    assert _run(tap, [stream[index : index + 65536] for index in range(0, len(stream), 65536)]) == stream
+    assert tap.usage.total_tokens == 284
+    assert len(tap._head) + len(tap._tail) == 0
+
+
+def test_each_finished_image_of_a_stream_adds_to_the_usage():
+    stream = _completed_image(_IMAGE_USAGE, image_bytes=10) + _completed_image(_IMAGE_USAGE, image_bytes=10).rstrip(b"\n")
+    tap = ImageUsageTap()
+
+    assert _run(tap, [stream]) == stream
+    assert (tap.usage.prompt_tokens, tap.usage.completion_tokens, tap.usage.total_tokens, tap.usage.output_image_tokens) == (24, 544, 568, 544)
+    assert tap.usage.details[GENERATED_IMAGES] == 2
+    assert tap.usage.details["output_tokens_details"] == {"image_tokens": 544, "text_tokens": 0}
+
+
+def test_image_stream_without_a_finished_image_has_no_usage():
+    tap = ImageUsageTap()
+
+    assert _run(tap, [_PARTIAL_IMAGE, b'event: error\ndata: {"type":"error","error":{"code":"moderation_blocked"}}\n\n']).startswith(_PARTIAL_IMAGE)
+    assert tap.usage is UNAVAILABLE

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from api.model_gateway.catalog import RELAY_FACTORIES, ModelUnavailable, endpoints_of, relay_types, upstream_from_config
+from api.model_gateway.catalog import IMAGE_GENERATION, RELAY_FACTORIES, ModelUnavailable, endpoints_of, relay_types, upstream_from_config
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
 _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1/", "https://relay.internal/openai/v1", "https://relay.internal/custom"]
@@ -300,3 +300,22 @@ def test_chat_only_providers_do_not_relay_embeddings(factory):
 
 def test_providers_outside_the_rules_relay_nothing():
     assert relay_types("Gemini") == frozenset()
+
+
+@pytest.mark.parametrize("api_base", _OPENAI_BASE_URLS)
+def test_openai_image_models_are_called_on_the_images_api_of_the_same_root(api_base):
+    """OpenAI's SDK posts image requests to ``images/generations`` under the base URL the chat calls use."""
+    target = upstream_from_config(_config("OpenAI", api_base, "gpt-image-2.6-sunburst"), MODEL_ID, IMAGE_GENERATION)
+
+    assert target.endpoint_url(IMAGE_GENERATION) == f"{(api_base or 'https://api.openai.com/v1').rstrip('/')}/images/generations"
+    assert target.model_name == "gpt-image-2.6-sunburst"
+
+
+def test_image_generation_is_relayed_only_for_providers_whose_rule_says_so():
+    assert IMAGE_GENERATION in relay_types("OpenAI")
+    assert endpoints_of(["image_generation"]) == (IMAGE_GENERATION,)
+    # A provider is added with its own address rule; until then its image models are listed as not servable.
+    assert [factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)] == ["OpenAI"]
+    with pytest.raises(ModelUnavailable) as refused:
+        upstream_from_config(_config("SILICONFLOW", ""), MODEL_ID, IMAGE_GENERATION)
+    assert refused.value.reason == "endpoint_not_supported"

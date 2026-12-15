@@ -543,7 +543,7 @@ def test_batch_instance_model_types_reject_and_rollback_without_side_effects(htt
         {"model_name": [], "model_type": ["chat"]},
         {"model_name": ["custom", "custom"], "model_type": ["chat"]},
         {"model_name": ["custom"], "model_type": []},
-        {"model_name": ["custom"], "model_type": ["image_generation"]},
+        {"model_name": ["custom"], "model_type": ["telepathy"]},
         {"model_name": ["custom"], "model_type": ["chat", "chat"]},
     ):
         assert client.put(path, json=invalid).status_code == 422
@@ -554,6 +554,36 @@ def test_batch_instance_model_types_reject_and_rollback_without_side_effects(htt
     assert response.status_code == 409, response.text
     with Session(engine) as db:
         assert {row.model_name: row.model_types for row in db.scalars(select(TenantModel))} == {"catalog-chat": ["chat", "image2text"], "custom": ["chat"]}
+
+
+def test_image_generation_models_are_registered_and_listed_and_have_no_tenant_default(http: tuple[Any, ...]) -> None:
+    client, _owner, engine, _module = http
+    create(client)
+    path = "/api/v1/providers/OpenAI/instances/first/models"
+    registered = client.post(path, json={"model_name": "gpt-image-2", "model_type": ["image_generation"], "max_tokens": 0})
+    assert registered.status_code == 200, registered.text
+    identifier = registered.json()["data"]["id"]
+
+    inventory = {row["name"]: row for row in client.get(path).json()["data"]["items"]}
+    assert inventory["gpt-image-2"]["model_types"] == ["image_generation"]
+    assert [row["id"] for row in client.get("/api/v1/models?model_type=image_generation").json()["data"]["items"]] == [identifier]
+    assert identifier not in {row["id"] for row in client.get("/api/v1/models?model_type=chat").json()["data"]["items"]}
+    with Session(engine) as db:
+        # Its own bit, clear of the ones RAGFlow assigns.
+        assert db.get(TenantModel, identifier).model_type == 1 << 16
+
+    # An image model is named by the call that uses it: there is no tenant-wide default to point at it.
+    defaults = client.get("/api/v1/models/default").json()["data"]["models"]
+    assert "image_generation" not in {item["model_type"] for item in defaults}
+    assert client.patch("/api/v1/models/default", json={"model_type": "image_generation", "model_id": identifier}).status_code == 422
+    # It cannot stand in for a capability it does not have.
+    assert client.patch("/api/v1/models/default", json={"model_type": "chat", "model_id": identifier}).status_code == 400
+
+    # The capability is declared with the others, and taken away again.
+    assert client.put(path, json={"model_name": ["gpt-image-2"], "model_type": ["chat", "image_generation"]}).status_code == 200
+    assert {row["name"]: row["model_types"] for row in client.get(path).json()["data"]["items"]}["gpt-image-2"] == ["chat", "image_generation"]
+    assert client.put(path, json={"model_name": ["gpt-image-2"], "model_type": ["chat"]}).status_code == 200
+    assert client.get("/api/v1/models?model_type=image_generation").json()["data"]["items"] == []
 
 
 def test_inactive_instances_and_models_keep_stable_order_across_pages(http: tuple[Any, ...]) -> None:

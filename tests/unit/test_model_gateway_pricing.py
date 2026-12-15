@@ -139,3 +139,37 @@ def test_the_cost_map_bundled_with_litellm_is_read_without_importing_it():
     assert table.lookup("DeepSeek", "deepseek-chat").base.cache_read is not None
     assert table.lookup("Tongyi-Qianwen", "qwen-plus") is not None
     assert table.lookup("Moonshot", "moonshot-v1-8k") is not None
+
+
+# LiteLLM's entry for an OpenAI image model: text read at one rate, images read and made at their own.
+_IMAGE_MODEL = {
+    "litellm_provider": "openai",
+    "mode": "image_generation",
+    "input_cost_per_token": 5e-06,
+    "input_cost_per_image_token": 8e-06,
+    "output_cost_per_image_token": 3e-05,
+}
+
+
+def test_image_tokens_are_charged_at_the_image_rates():
+    price = PriceTable({"gpt-image-2.6-sunburst": _IMAGE_MODEL}).lookup("OpenAI", "gpt-image-2.6-sunburst")
+
+    assert (price.base.input_image, price.base.output_image) == (D("0.000008"), D("0.00003"))
+    # 20 text tokens and 100 image tokens read, 272 image tokens made.
+    assert price.cost(120, 272, input_image_tokens=100, output_image_tokens=272) == 20 * D("0.000005") + 100 * D("0.000008") + 272 * D("0.00003")
+    # Charged as text, the image would cost nothing: the entry has no text output rate.
+    assert price.cost(120, 272) == 120 * D("0.000005")
+
+
+def test_a_model_without_image_rates_charges_image_tokens_like_text():
+    price = TABLE.lookup("OpenAI", "gpt-4o")
+
+    assert price.cost(100, 50, input_image_tokens=40, output_image_tokens=50) == price.cost(100, 50)
+    # More image tokens than tokens is a usage the service got wrong; it does not make the call cheaper.
+    assert price.cost(10, 5, input_image_tokens=99, output_image_tokens=99) == price.cost(10, 5)
+
+
+def test_the_bundled_cost_map_prices_the_current_openai_image_models():
+    price = default_table().lookup("OpenAI", "gpt-image-2")
+
+    assert price is not None and price.base.output_image is not None and price.base.output_image > price.base.input

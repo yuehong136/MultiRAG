@@ -48,6 +48,8 @@ _DASHSCOPE_HOSTS = frozenset({"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs
 DASHSCOPE = "dashscope"
 ANTHROPIC = "anthropic"
 ANTHROPIC_VERSION = "2023-06-01"
+# The capability of a model that makes images, and the endpoint it is called on: OpenAI's Images API.
+IMAGE_GENERATION = "image_generation"
 _ANTHROPIC_ROOT = "https://api.anthropic.com"
 
 
@@ -190,8 +192,9 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "Xinference": _AddressRule(responses=True, rerank=_RerankRule(_rerank_versioned)),
     "LocalAI": _AddressRule(responses=True, rerank=_RerankRule(_rerank_appended)),
     "LM-Studio": _AddressRule(responses=True),
-    # The driver uses the configured base URL verbatim and has a default.
-    "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True),
+    # The driver uses the configured base URL verbatim and has a default. The image models are called on
+    # ``images/generations`` under the same root, as OpenAI's SDK does; there is no ``core/llm`` driver to mirror yet.
+    "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True, model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION})),
     # DashScope serves the Responses API on its compatible root, for some of its models, and the Messages API
     # under ``/apps/anthropic`` of the same host (both checked against the live service).
     "Tongyi-Qianwen": _AddressRule(
@@ -233,11 +236,11 @@ _RELAY_RULES: dict[str, _AddressRule] = {
 }
 RELAY_FACTORIES: frozenset[str] = frozenset(_RELAY_RULES)
 # Paths under the provider's root. Rerank has none: its rule yields the whole URL.
-_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings", "responses": "responses"}
+_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings", "responses": "responses", IMAGE_GENERATION: "images/generations"}
 # The endpoint each registered capability is called on. ``image2text`` is a
 # model that reads images: the vision drivers send it chat completions with
 # image parts, so to the gateway it is a chat model registered under another name.
-_ENDPOINT_OF: dict[str, str] = {"chat": "chat", "image2text": "chat", "embedding": "embedding", "rerank": "rerank"}
+_ENDPOINT_OF: dict[str, str] = {"chat": "chat", "image2text": "chat", "embedding": "embedding", "rerank": "rerank", IMAGE_GENERATION: IMAGE_GENERATION}
 SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(_ENDPOINT_OF)
 VISION = "image2text"
 

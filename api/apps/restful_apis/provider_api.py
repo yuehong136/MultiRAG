@@ -415,7 +415,7 @@ async def set_default(body: DefaultModelInput, db: AsyncSession = Depends(get_as
 async def models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     active = flag(request, "active")
     capabilities = request.query_params.getlist("model_type")
-    if len(capabilities) > 1 or (capabilities and capabilities[0] not in service.DEFAULT_MODEL_FIELDS):
+    if len(capabilities) > 1 or (capabilities and capabilities[0] not in MODEL_TYPE_BITS):
         raise failure(422, "Invalid model capability")
     items = [service.model_projection(*row) for row in await service.models_for_owner(db, user.id)]
     return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)
