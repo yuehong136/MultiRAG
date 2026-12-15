@@ -164,7 +164,14 @@ class Agent(LLM, ToolBase):
                 logging.warning("MCP session failed to initialize, some tools may not work properly")
 
         self.callback = partial(self._canvas.tool_use_callback, id)
-        toolcall_session = LLMToolPluginCallSession(self.tools, self.callback)
+        # A call is shown under the canvas node that made it, also when a sub-agent of that node makes it.
+        toolcall_session = LLMToolPluginCallSession(
+            self.tools,
+            self.callback,
+            emit=self._canvas.emit_run_event,
+            redact=self._canvas.redact_sensitive_data,
+            component_id=id.split("-->")[0],
+        )
         self.toolcall_session = maybe_serialize_interaction_tool_calls(
             toolcall_session,
             enabled=interaction_tool_gate_enabled,

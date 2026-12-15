@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 from starlette.requests import ClientDisconnect
 
-from api.utils.agent_streaming import AgentStreamingResponse
+from api.utils.agent_completion import parse_agent_completion_chunk
+from api.utils.agent_streaming import KEEP_ALIVE_FRAME, AgentStreamingResponse
 
 
 @pytest.mark.parametrize("spec,at_start", [("2.3", False), ("2.4", False), ("2.4", True)])
@@ -83,3 +84,82 @@ async def test_response_propagates_task_cancellation_after_closing() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert closed == [True]
+
+
+async def _body_frames(response: AgentStreamingResponse) -> list[bytes]:
+    frames: list[bytes] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            frames.append(message["body"])
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    return frames
+
+
+async def test_event_stream_sends_comment_lines_only_while_it_is_silent() -> None:
+    async def source() -> AsyncGenerator[str, None]:
+        yield "data:first\n\n"
+        await asyncio.sleep(0.2)
+        yield "data:second\n\n"
+
+    frames = await _body_frames(AgentStreamingResponse(source(), media_type="text/event-stream", keep_alive_seconds=0.05))
+
+    assert frames[0] == b"data:first\n\n"
+    assert frames[-2:] == [b"data:second\n\n", b""]
+    silent = frames[1:-2]
+    # 0.2 s of silence at one line per 0.05 s; timers may run late, never early.
+    assert 1 <= len(silent) <= 4
+    assert set(silent) == {KEEP_ALIVE_FRAME}
+    # The line is an SSE comment: the stream's own parser reads no event from it.
+    assert parse_agent_completion_chunk(KEEP_ALIVE_FRAME.decode()) == []
+
+
+async def test_keep_alive_stops_with_the_stream_and_leaves_other_bodies_alone() -> None:
+    async def source() -> AsyncGenerator[str, None]:
+        yield "data:only\n\n"
+
+    before = asyncio.all_tasks()
+    assert await _body_frames(AgentStreamingResponse(source(), media_type="text/event-stream", keep_alive_seconds=0.01)) == [b"data:only\n\n", b""]
+    await asyncio.sleep(0.05)
+    assert asyncio.all_tasks() == before
+
+    async def slow_json() -> AsyncGenerator[str, None]:
+        await asyncio.sleep(0.05)
+        yield "{}"
+
+    assert await _body_frames(AgentStreamingResponse(slow_json(), media_type="application/json", keep_alive_seconds=0.01)) == [b"{}", b""]
+
+
+async def test_keep_alive_ends_when_the_client_is_gone() -> None:
+    sent: list[bytes] = []
+
+    async def source() -> AsyncGenerator[str, None]:
+        yield "data:first\n\n"
+        await asyncio.Event().wait()
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            sent.append(message["body"])
+            if message["body"] == KEEP_ALIVE_FRAME:
+                raise OSError("client is gone")
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    response = AgentStreamingResponse(source(), media_type="text/event-stream", keep_alive_seconds=0.01)
+    before = asyncio.all_tasks()
+    task = asyncio.create_task(response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send))
+    await asyncio.sleep(0.08)
+    # One failed line, then no more: the stream itself reports a lost client on its next frame.
+    assert sent == [b"data:first\n\n", KEEP_ALIVE_FRAME]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert asyncio.all_tasks() == before

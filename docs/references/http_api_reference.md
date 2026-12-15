@@ -315,6 +315,43 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 已有 session 分支在 SQL 保存成功后才交付终态/表单，每轮引用追加保存，读取兼容历史
 单包/数组/按序号的字典；chunk citation map 保留 citation_id。会话不提交草稿 replica。
 
+### Agent 运行的进度事件
+
+流式运行除正文外发送进度事件，让调用方在答案写出之前知道运行到哪一步、在等什么。
+三条浏览器路径都发送：草稿运行、已有 `session_id` 或 `release: true` 的运行（**POST** `/agents/chat/completions`），
+以及分享与嵌入（**POST** `/agentbots/{agent_id}/completions`）。
+
+| 事件 | 时机 | `data` |
+|---|---|---|
+| `node_started` | 节点开始 | `component_id`、`component_name`、`component_type`、`thoughts` |
+| `node_finished` | 节点结束 | 同上，另有 `inputs`、`outputs`、`error`、`elapsed_time` |
+| `tool_call` | Agent 节点开始调用一个工具 | `call_id`、`component_id`、`tool`、`tool_type`、`status: "running"`、`args`、`args_truncated`、`expected_output` |
+| `tool_result` | 该调用结束 | `call_id`、`component_id`、`tool`、`tool_type`、`status: "completed"` 或 `"failed"`、`duration_ms`、`error`、`error_code`、`files` |
+
+- 一次调用的两条事件用同一个 `call_id`；`tool` 是对话模型调用的函数名，`tool_type` 是工具种类（画布组件名，MCP 工具为 `MCP`）。
+  事件名与字段取上游 RAGFlow Chat 路径的工具事件（`tool_call` → `tool_result`，同一调用 ID 原地更新），
+  与 AI SDK、LibreChat 的工具生命周期一致。
+- `tool_result` 只说结果的状态，不带工具的返回内容；内容仍由模型写进正文，事后可在运行日志里看。
+- `args` 是脱敏后的调用参数，序列化超过 2048 字符时截断并置 `args_truncated: true`；`error` 最长 500 字符。
+- `expected_output` 可选，由工具声明这次调用将产出什么，供调用方预留位置；目前只有图像工具给出
+  `{"type": "image", "count": 张数, "size": "宽x高"}`，尺寸未定时没有 `size`。
+- `files` 可选，是这次调用产出的文件（`id`、`name`、`url`、`mime_type`、`size`），随调用结束送达，早于模型写完正文。
+- `error_code` 可选，是可据以给出固定说明的失败类别；目前只有 `moderation_blocked`（服务商的内容审核拒绝）。
+- 工具失败不等于节点失败：对话模型读到失败后通常继续作答，节点仍以 `node_finished` 正常结束。
+- 只给搭建者看的字段是 `tool_call.args`、`tool_call.args_truncated`、`tool_result.error` 和 `node_started.thoughts`
+  （其中有模型写的提示词和服务商的原话）。谁是搭建者由运行自己的记录决定，不看本次请求带不带 `release`：
+  运行自己草稿的 owner，以及由草稿运行创建的会话的后续轮次，收到完整事件；发布版本的运行、它创建的会话的后续轮次
+  （这些请求只带 `session_id`），以及没有执行来源记录的旧会话，不发送这四个字段。分享与嵌入路径不发送前三个，
+  `node_started.thoughts` 沿用原有行为。
+- 进度事件不落库，会话历史里没有它们；历史记录仍用运行日志。
+- 持令牌的 SDK 路径（`bot_api.agent_completions`）保持原有的事件集合，不发送 `node_started` 和工具事件。
+
+**保活**：Agent 的 SSE 响应在 15 秒没有数据时发送一行注释 `: keep-alive`，直到流结束，避免一次几十秒的工具调用被反向代理
+当作空闲连接掐断（上游 RAGFlow 的 Chat 流同为 15 秒注释行）。按 SSE 规范，以 `:` 开头的行是注释，
+解析方应忽略；本仓的 SDK、CLI 和渠道只读 `data:` 行。SDK 路径的普通流式响应没有保活。
+
+调用方应忽略不认识的事件名和注释行。
+
 ### 文档批量上传结果
 
 `POST /datasets/{dataset_id}/documents` 逐文件上传，不自动启动解析。

@@ -394,6 +394,9 @@ class PreparedAgentRun:
     version_title: str | None
     conversation: dict[str, Any] | None = None
     run_context: RunContext | None = None
+    # The caller is running their own draft, so the run's events may show them what the model was asked and what a
+    # provider answered. A published run, and a session whose origin was never recorded, shows a viewer neither.
+    builder: bool = False
 
 
 class PublishedAgentVersionUnavailable(LookupError):
@@ -437,6 +440,7 @@ async def prepare_agent_run(db: AsyncSession, agent_id: str, caller_id: str, *, 
     conversation = None
     run_context = None
     revision_id = None
+    builder = False
     if session_id:
         conv = await db.get(API4Conversation, session_id)
         if conv is None:
@@ -454,6 +458,7 @@ async def prepare_agent_run(db: AsyncSession, agent_id: str, caller_id: str, *, 
                     raise PermissionError("Session execution snapshot is inconsistent.")
                 if origin.execution_mode == "draft" and canvas.user_id != caller_id:
                     raise PermissionError("Only the owner can run a draft agent.")
+                builder = origin.execution_mode == "draft"
                 if origin.execution_mode == "published":
                     version = await db.get(UserCanvasVersion, origin.agent_revision_id)
                     if version is None or version.user_canvas_id != agent_id or not version.release:
@@ -477,12 +482,13 @@ async def prepare_agent_run(db: AsyncSession, agent_id: str, caller_id: str, *, 
         if principal is not None and canvas.user_id != caller_id:
             raise PermissionError("Only the owner can run a draft agent.")
         dsl, version_title = canvas.dsl, None
+        builder = canvas.user_id == caller_id
         if principal is not None:
             latest = await db.scalar(select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc()).limit(1))
             version_title = latest.title if latest is not None else None
     if principal is not None and run_context is None:
         run_context = execution_context(principal=principal, tenant_id=canvas.user_id, agent_id=agent_id, dsl=dsl, published_revision_id=revision_id)
-    return PreparedAgentRun(agent_id, caller_id, canvas.user_id, dsl if isinstance(dsl, str) else json.dumps(dsl, ensure_ascii=False), version_title, conversation, run_context)
+    return PreparedAgentRun(agent_id, caller_id, canvas.user_id, dsl if isinstance(dsl, str) else json.dumps(dsl, ensure_ascii=False), version_title, conversation, run_context, builder)
 
 
 def agent_event_error(event: dict[str, Any]) -> str | None:

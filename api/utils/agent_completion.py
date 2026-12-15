@@ -24,6 +24,27 @@ def normalize_agent_event(event: Any) -> dict[str, Any]:
     return normalized
 
 
+# A tool's arguments are the model's own words about the request, and its error is the provider's wording:
+# both are for whoever builds the Agent. A viewer of a published Agent learns which tool ran, its state, how
+# long it took and the files it made, as upstream RAGFlow's chat stream passes "tool identity and outcome".
+TOOL_EVENTS = frozenset({"tool_call", "tool_result"})
+_BUILDER_ONLY_TOOL_FIELDS = ("args", "args_truncated", "error")
+
+
+def public_agent_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Drop from a run event what only the Agent's builder should read."""
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return event
+    if event.get("event") in TOOL_EVENTS:
+        for field in _BUILDER_ONLY_TOOL_FIELDS:
+            data.pop(field, None)
+    elif event.get("event") == "node_started":
+        # A model step's thoughts quote the prompt it starts from.
+        data.pop("thoughts", None)
+    return event
+
+
 def parse_agent_completion_chunk(chunk: Any) -> list[dict[str, Any]]:
     """Decode complete SSE chunks, including batched frames and multiline data.
 
