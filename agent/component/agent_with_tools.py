@@ -28,6 +28,7 @@ import json_repair
 
 from agent.component.llm import LLM, LLMParam
 from agent.tools.base import LLMToolPluginCallSession, ToolBase, ToolMeta, ToolParamBase
+from agent.tools.image_generation import store_runtime_image
 from api.db.db_models import db_connection
 from api.db.services.llm_service import LLMBundle
 from api.db.services.mcp_server_service import MCPServerService
@@ -36,6 +37,7 @@ from api.identity.mcp_interactions.runtime import resolve_mcp_interaction_handle
 from api.identity.mcp_interactions.tool_gate import maybe_serialize_interaction_tool_calls
 from common.connection_utils import timeout
 from common.mcp_tool_call_conn import MCPToolBinding, MCPToolCallSession, mcp_tool_metadata_to_openai_tool
+from core.llm.image_generation import image_mime_type
 from core.prompts.generator import citation_plus, citation_prompt, full_question, kb_prompt, message_fit_in, structured_output_prompt
 
 
@@ -75,6 +77,8 @@ class AgentParam(LLMParam, ToolParamBase):
 
 class Agent(LLM, ToolBase):
     component_name = "Agent"
+    # Images MCP tools returned in this run, kept as runtime files and shown like a tool's own artifacts.
+    _mcp_images: tuple[dict[str, Any], ...] = ()
 
     def __init__(self, canvas: Any, id: str, param: LLMParam) -> None:
         LLM.__init__(self, canvas, id, param)
@@ -137,6 +141,7 @@ class Agent(LLM, ToolBase):
                 custom_header,
                 **session_kwargs,
             )
+            tool_call_session.image_sink = self._keep_mcp_image
             self._mcp_sessions.append(tool_call_session)
             for tnm, meta in mcp["tools"].items():
                 if credential_provider is not None and not credential_provider.is_authorized(tnm):
@@ -274,6 +279,7 @@ class Agent(LLM, ToolBase):
             return await LLM._invoke_async(self, **kwargs)
 
         prompt, msg, user_defined_prompt = await asyncio.to_thread(self._prepare_prompt_variables)
+        prompt = await self._with_tool_context(prompt)
         await self._prepare_chat_model()
         output_schema = self._get_output_schema()
         schema_prompt = ""
@@ -385,15 +391,35 @@ class Agent(LLM, ToolBase):
         async for delta_ans in self._generate_streamly([{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]):
             yield delta_ans
 
+    async def _with_tool_context(self, prompt: str) -> str:
+        """Add what a tool has to tell the model about this run, as LibreChat's toolContextMap does."""
+        notes: list[str] = []
+        for tool in self.tools.values():
+            tool_context = getattr(tool, "tool_context", None)
+            if callable(tool_context) and (note := await tool_context()):
+                notes.append(note)
+        return "\n\n".join([prompt, *notes]) if notes else prompt
+
+    def _keep_mcp_image(self, data: bytes, mime_type: str) -> str | None:
+        """Keep an image an MCP tool returned as a runtime file of the run's user; answer with its file ID."""
+        detected = image_mime_type(data)
+        if detected is None:
+            return None
+        made = store_runtime_image(self._canvas.artifact_owner_id, data, detected, f"mcp-image-{len(self._mcp_images) + 1}")
+        self._mcp_images = (*self._mcp_images, made)
+        return made["id"]
+
     def _collect_tool_artifact_markdown(self, existing_text: str = "") -> str:
         md_parts = []
+        artifact_lists: list[Any] = [self._mcp_images]
         for tool_obj in self.tools.values():
             if not hasattr(tool_obj, "_param") or not hasattr(tool_obj._param, "outputs"):
                 continue
             artifacts_meta = tool_obj._param.outputs.get("_ARTIFACTS", {})
             artifacts = artifacts_meta.get("value") if isinstance(artifacts_meta, dict) else None
-            if not artifacts:
-                continue
+            if artifacts:
+                artifact_lists.append(artifacts)
+        for artifacts in artifact_lists:
             for art in artifacts:
                 if not isinstance(art, dict):
                     continue
@@ -412,6 +438,7 @@ class Agent(LLM, ToolBase):
         """
         for k in self._param.outputs.keys():
             self._param.outputs[k]["value"] = None
+        self._mcp_images = ()
 
         for k, cpn in self.tools.items():
             if hasattr(cpn, "reset") and callable(cpn.reset):

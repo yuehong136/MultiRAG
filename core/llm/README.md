@@ -87,6 +87,49 @@ MCP 调用继续使用可信 binding 的原始工具名与既有 session、超�
 uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit/test_llm_tool_reasoning_history.py tests/unit/test_llm_stream_reasoning_content.py tests/unit/test_mcp_tool_binding.py -q
 ```
 
+## 图像生成
+
+`image_generation` 是本地能力（上游 RAGFlow 不做），只接当代模型，不为旧模型写兼容。
+
+- **驱动**（`core/llm/image_generation.py`，注册表 `ImageGenerationModel`）：一个调用同时是生成和改图，
+  `async_generate(prompt, images=None, **params)`；带图片时用 OpenAI SDK 的 `images.edit`，否则 `images.generate`。
+  这是火山 SDK `images.generate(image=...)`、Vercel AI SDK `generateImage` 和 Gemini 图像模型的形状，
+  不拆「文生图 / 图生图」。尺寸、质量等参数是厂商自己的，原样透传，不写枚举。目前只有 `OpenAI`。
+- **调用**：`LLMBundle.async_generate_image`，按厂商回报的 `usage.total_tokens` 记账，Langfuse 记一条 generation。
+- **连接校验**：真实生成一张图，用驱动的 `PROBE_PARAMS`（最便宜的参数）。没有免费调用能证明模型会出图；
+  LiteLLM 的健康检查和 New API 的渠道测试也是这样。它只在用户校验连接时发生，不是定时探测。
+- **图片落地**：模型返回的图片存成运行归属用户的运行时文件（`FileService.store_runtime_file`，
+  与用户上传的附件同一处），得到 32 位文件 ID。历史里只有链接 `/api/v1/documents/runtime/<文件 ID>/image`，
+  没有厂商链接，也没有 base64；读取走既有端点，只有归属用户读得到。这是 LibreChat 的 `file_id`、
+  Dify 的 `ToolFile` 的做法。不放进 7 天过期的沙箱产物桶。
+- **Agent 工具**（`agent/tools/image_generation.py`，函数名 `image_generation`）：模型只填 `prompt` 和可选的
+  `image_ids`（要改或要参考的图片的文件 ID，LibreChat 图像工具的参数）。用哪个生图模型、传哪些参数由搭建者在
+  工具配置里定（`llm_id`、`params`；空值不传）。工具给模型的结果是一句短文本加文件 ID，不含图片字节；
+  图片经 `_ARTIFACTS` 由 Agent 附在回答末尾。一次运行里多次调用，每张图都展示。
+- **附件的文件 ID**：Agent 每次运行把工具的 `tool_context()` 接到系统提示后面；图像工具用它告诉模型
+  本条消息附带的图片的文件 ID（LibreChat 的 `toolContextMap`）。没有它，「上传一张图让它改」会变成从零生成。
+- **MCP 工具返回的图片**：`MCPToolCallSession.image_sink` 由 Agent 设置，图片按字节判定格式后同样存成运行时文件并展示；
+  模型读到的是 `[Image: <类型>, shown to the user, file ID <ID>]`。没有 sink 或图片无效时仍是 `[Image: <类型>]`。
+
+未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、删除会话时清理生成的图片
+（会话清理只看用户消息的 `files`）、内置目录里的生图模型条目（按名称手动添加）。
+
+相关回归与真实验证：
+
+```sh
+uv run --no-sync pytest tests/unit/test_image_generation.py -q
+IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2 uv run python tests/manual/image_generation_live.py
+```
+
+真实验证记录（2026-12-14，`gpt-image-2.6-sunburst`，`1024x1024`、`quality: low`）：连接校验 9.0 秒；
+经工具生成一张 PNG，11.4 秒、842 token；按文件 ID 改图（风筝改成绿色，其余不变）16.2 秒、1874 token；
+两张都经图片读取服务读回。文件存储用的是内存替身，没有经过对象存储和数据库。
+
+浏览器端到端记录（2026-12-15，本机后端与 Web 开发服务器、本地 PostgreSQL 和对象存储）：在模型管理里给已有的 OpenAI 连接
+添加 `gpt-image-2.6-sunburst`（类型选「图像生成」）；新建 Agent，挂上图像生成工具并在表单里选模型、填 `1024x1024` 与 `low`；
+对话里 gpt-5.4 调用工具生成一张图（工具 9–14 秒），回答下方显示图片，点击可放大；同一会话里要求改色，模型把上一张图的文件 ID
+填进 `image_ids`，工具返回「edited」并显示改后的图。没有在浏览器里跑的：带附件的改图、MCP 工具返回的图片、连接校验按钮。
+
 ## Qwen 文本 rerank
 
 `RerankModel["Tongyi-Qianwen"]` 由注册器扫描 [`rerank.py`](./rerank.py) 构造，

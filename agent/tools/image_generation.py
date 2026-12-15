@@ -1,0 +1,161 @@
+"""Image generation as an Agent tool.
+
+The model writes a prompt and, to edit or work from existing images, names them by file ID, as LibreChat's
+image tools take ``image_ids``. Each image made is kept as a runtime file of the user the run belongs to, so
+it has a file ID of its own: the model gets that ID and a short note, never the image bytes, and the user
+gets the image through ``_ARTIFACTS``, which the Agent turns into an image link in its answer.
+"""
+
+import asyncio
+import re
+from abc import ABC
+from typing import Any
+
+from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
+from api.db.db_models import db_connection
+from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
+from api.db.services.file_service import FileService, RuntimeAttachmentError
+from api.db.services.llm_service import LLMBundle
+from common.constants import LLMType
+from core.llm.image_generation import ImageResult, InputImage, image_mime_type
+
+_FILE_ID = re.compile(r"[0-9a-f]{32}")
+_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+
+
+def runtime_image_url(file_id: str) -> str:
+    """Where a signed-in owner reads a runtime image; the file ID is the only reference kept in history."""
+    return f"/api/v1/documents/runtime/{file_id}/image"
+
+
+def store_runtime_image(owner_id: str, data: bytes, mime_type: str, stem: str = "image") -> dict[str, Any]:
+    """Keep an image as the owner's runtime file and describe it as an ``_ARTIFACTS`` entry with its ``id``."""
+    name = f"{stem}.{_EXTENSIONS[mime_type]}"
+    descriptor = FileService.store_runtime_file(owner_id, name, data, mime_type)
+    return {"id": descriptor["id"], "name": name, "url": runtime_image_url(descriptor["id"]), "mime_type": mime_type, "size": len(data)}
+
+
+async def runtime_images_context(owner_id: str, file_refs: Any) -> str:
+    """What to tell the model about the images attached to this turn, so it can name them in ``image_ids``."""
+    ids = [ref["id"] for ref in file_refs or [] if isinstance(ref, dict) and isinstance(ref.get("id"), str) and _FILE_ID.fullmatch(ref["id"])]
+    if not ids:
+        return ""
+    try:
+        files = await FileService.resolve_runtime_uploads(owner_id, ids)
+    except RuntimeAttachmentError:
+        return ""
+    lines = [f"- {file['id']} ({file['name']})" for file in files if file["mime_type"] in _EXTENSIONS]
+    if not lines:
+        return ""
+    return "Images attached to the user's latest message, by file ID:\n" + "\n".join(lines)
+
+
+class ImageGenerationParam(ToolParamBase):
+    def __init__(self) -> None:
+        self.meta: ToolMeta = {
+            "name": "image_generation",
+            "description": (
+                "Generate images from a text description, or edit existing images. "
+                "To edit an image or to work from reference images, pass their file IDs in image_ids. "
+                "The images are shown to the user automatically: do not repeat their links or IDs in your answer."
+            ),
+            "parameters": {
+                "prompt": {
+                    "type": "string",
+                    "description": "A full description of the wanted image, or of the change to make to the images in image_ids. Keep the user's own wording for text that must appear in the image.",
+                    "default": "{sys.query}",
+                    "required": True,
+                },
+                "image_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "File IDs of the images to edit or to work from: 32 lowercase hexadecimal characters each. "
+                        "An image this tool made has its ID in the tool's result and in its link, /api/v1/documents/runtime/<file ID>/image. "
+                        "Leave out to generate from the prompt alone."
+                    ),
+                    "default": [],
+                    "required": False,
+                },
+            },
+        }
+        super().__init__()
+        self.llm_id = ""
+        # The image model's own parameters (size, quality, background, ...), sent as given.
+        self.params: dict[str, Any] = {}
+        self.outputs = {"images": {"value": [], "type": "Array<Object>"}}
+
+    def check(self) -> None:
+        if not isinstance(self.params, dict):
+            raise ValueError("Image generation params must be an object")
+
+    def get_input_form(self) -> dict[str, dict]:
+        return {"prompt": {"name": "Prompt", "type": "line"}}
+
+
+class ImageGeneration(ToolBase, ABC):
+    component_name = "ImageGeneration"
+
+    async def tool_context(self) -> str:
+        """Per-run context for the Agent's system prompt, as LibreChat's ``toolContextMap`` gives its image tools."""
+        return await runtime_images_context(self._canvas.artifact_owner_id, self._canvas.globals.get("sys.file_refs"))
+
+    def _load_model(self) -> LLMBundle:
+        if not self._param.llm_id:
+            raise LookupError("No image generation model is selected for this tool")
+        tenant_id = self._canvas.get_tenant_id()
+        with db_connection() as db:
+            # Resolve on every call, so a disabled or foreign registration cannot be used.
+            config = get_model_config_by_type_and_name(db, tenant_id, LLMType.IMAGE_GENERATION.value, self._param.llm_id)
+            bundle = LLMBundle(db, tenant_id, config)
+            bundle.db = None
+            return bundle
+
+    async def _input_images(self, image_ids: Any) -> list[InputImage]:
+        if isinstance(image_ids, str):
+            image_ids = [image_ids]
+        if not image_ids:
+            return []
+        if not isinstance(image_ids, list) or not all(isinstance(file_id, str) and _FILE_ID.fullmatch(file_id) for file_id in image_ids):
+            raise ValueError("image_ids must be file IDs of 32 lowercase hexadecimal characters")
+        owner_id = self._canvas.artifact_owner_id
+        try:
+            files = await FileService.resolve_runtime_uploads(owner_id, image_ids)
+        except RuntimeAttachmentError:
+            raise ValueError("An image in image_ids does not exist or does not belong to this user") from None
+        images: list[InputImage] = []
+        for file in files:
+            data = await asyncio.to_thread(FileService.get_blob, owner_id, file["id"])
+            mime_type = image_mime_type(data or b"")
+            if mime_type is None:
+                raise ValueError(f"File {file['id']} is not a PNG, JPEG or WebP image")
+            images.append(InputImage(data, mime_type, file["name"]))
+        return images
+
+    async def _invoke_async(self, **kwargs: Any) -> str:
+        if self.check_if_canceled("ImageGeneration processing"):
+            return ""
+        prompt = str(kwargs.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("prompt is required")
+        images = await self._input_images(kwargs.get("image_ids"))
+        bundle = await asyncio.to_thread(self._load_model)
+        try:
+            # A form leaves an unset parameter empty; the model decides what it is not given.
+            params = {name: value for name, value in self._param.params.items() if value not in ("", None)}
+            result: ImageResult = await bundle.async_generate_image(prompt, images, **params)
+        finally:
+            await bundle.aclose()
+        if self.check_if_canceled("ImageGeneration processing"):
+            return ""
+        # A run may call the tool more than once; every image of the run is shown.
+        shown = self.output("_ARTIFACTS") or []
+        owner_id = self._canvas.artifact_owner_id
+        made = [await asyncio.to_thread(store_runtime_image, owner_id, image.data, image.mime_type, f"image-{len(shown) + index}") for index, image in enumerate(result.images, start=1)]
+        self.set_output("_ARTIFACTS", [*shown, *made])
+        self.set_output("images", [*(self.output("images") or []), *made])
+        ids = ", ".join(artifact["id"] for artifact in made)
+        return f"{len(made)} image(s) {'edited' if images else 'generated'} and shown to the user. File ID(s): {ids}. Pass a file ID in image_ids to change that image."
+
+    def thoughts(self) -> str:
+        return "Drawing the image..."

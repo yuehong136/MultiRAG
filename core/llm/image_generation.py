@@ -1,0 +1,98 @@
+"""Image generation drivers.
+
+A driver takes a prompt and, when images are given, edits or works from them; one call covers both, as the
+current image models and their SDKs do (Volcengine's ``images.generate(image=...)``, Gemini's image models,
+Vercel AI SDK's ``generateImage``). It answers with the image bytes and the usage the provider reported.
+Every other parameter (size, quality, background, ...) is the provider's own and is passed on as given.
+"""
+
+from __future__ import annotations
+
+import base64
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
+
+from openai import AsyncOpenAI
+
+# Generating can take minutes at high quality; LibreChat allows the same five minutes for one image request.
+REQUEST_TIMEOUT_SECONDS = 300.0
+
+
+def image_mime_type(data: bytes) -> str | None:
+    """The image format the bytes are in, told from the bytes themselves; ``None`` when they are no image."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@dataclass(frozen=True)
+class InputImage:
+    """An image to edit or to work from."""
+
+    data: bytes
+    mime_type: str
+    name: str = "image"
+
+
+@dataclass(frozen=True)
+class GeneratedImage:
+    data: bytes
+    mime_type: str
+
+
+@dataclass(frozen=True)
+class ImageResult:
+    images: list[GeneratedImage]
+    # The provider's usage object as it reported it; empty when it reported none.
+    usage: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def total_tokens(self) -> int:
+        total = self.usage.get("total_tokens")
+        return total if isinstance(total, int) and not isinstance(total, bool) and total > 0 else 0
+
+
+class Base(ABC):
+    # The cheapest request the provider's models take, for connection checks: a check is a real image.
+    PROBE_PARAMS: dict[str, Any] = {}
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        self.model_name = model_name
+
+    @abstractmethod
+    async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        """Images for ``prompt``; with ``images``, edits of them or new images made from them."""
+
+
+class OpenAIImage(Base):
+    """OpenAI's Images API through its SDK: ``images.generate``, or ``images.edit`` when images are given."""
+
+    _FACTORY_NAME = "OpenAI"
+    PROBE_PARAMS = {"size": "1024x1024", "quality": "low"}
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url, **kwargs)
+        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url or "https://api.openai.com/v1", timeout=REQUEST_TIMEOUT_SECONDS, max_retries=int(kwargs.get("max_retries", 0)))
+
+    async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        if images:
+            files = [(image.name, image.data, image.mime_type) for image in images]
+            response = await self.async_client.images.edit(model=self.model_name, prompt=prompt, image=files, **params)
+        else:
+            response = await self.async_client.images.generate(model=self.model_name, prompt=prompt, **params)
+        generated: list[GeneratedImage] = []
+        for item in response.data or []:
+            # The current image models answer with the image itself, never with a link to it.
+            data = base64.b64decode(item.b64_json or "")
+            mime_type = image_mime_type(data)
+            if mime_type is None:
+                raise ValueError("The image model answered without an image")
+            generated.append(GeneratedImage(data, mime_type))
+        if not generated:
+            raise ValueError("The image model answered without an image")
+        return ImageResult(generated, response.usage.model_dump(exclude_none=True) if response.usage else {})

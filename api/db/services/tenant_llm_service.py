@@ -281,6 +281,13 @@ class TenantLLMService(CommonService):
                 return None
             return TTSModel[model_config["llm_factory"]](model_config["api_key"], model_config["llm_name"], base_url=model_config["api_base"])
 
+        elif model_type == LLMType.IMAGE_GENERATION.value:
+            from core.llm import ImageGenerationModel
+
+            if model_config["llm_factory"] not in ImageGenerationModel:
+                return None
+            return ImageGenerationModel[model_config["llm_factory"]](model_config["api_key"], model_config["llm_name"], base_url=model_config["api_base"], **kwargs)
+
         elif model_type == LLMType.OCR.value:
             from core.llm import OcrModel
 

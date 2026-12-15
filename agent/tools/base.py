@@ -136,6 +136,9 @@ class ToolParamBase(ComponentParamBase):
             params[k] = {"type": p["type"], "description": p["description"]}
             if "enum" in p:
                 params[k]["enum"] = p["enum"]
+            if "items" in p:
+                # An array schema without its item type is refused by OpenAI and Gemini.
+                params[k]["items"] = p["items"]
 
         desc = getattr(self, "description", None) or self.meta["description"]
         function_name = getattr(self, "function_name", self.meta["name"])
