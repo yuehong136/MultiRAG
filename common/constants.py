@@ -30,6 +30,7 @@ class LLMType(StrEnum):
     RERANK = "rerank"
     TTS = "tts"
     OCR = "ocr"
+    IMAGE_GENERATION = "image_generation"
 
 
 class TaskStatus(StrEnum):

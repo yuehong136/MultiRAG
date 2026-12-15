@@ -3,7 +3,7 @@
         {
             "name": "OpenAI",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING,TTS,SPEECH2TEXT",
+            "tags": "LLM,TEXT EMBEDDING,TTS,SPEECH2TEXT,IMAGE GENERATION",
             "status": "1",
             "url": "https://api.openai.com/v1",
             "rank": "999",
@@ -139,6 +139,41 @@
                     "tags": "TTS",
                     "max_tokens": 0,
                     "mdl_type": "tts",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-image-2.6-sunburst",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-image-2.6-flare",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-image-2.5-sunburst",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-image-2.5-flare",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "gpt-image-2",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
                     "is_tools": false
                 }
             ],

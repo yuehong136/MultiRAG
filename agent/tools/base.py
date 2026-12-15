@@ -14,19 +14,49 @@
 #  limitations under the License.
 #
 import asyncio
+import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from copy import deepcopy
+from dataclasses import dataclass, field
 from functools import partial
 from timeit import default_timer as timer
 from typing import Any, TypedDict
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding, MCPToolCallSession, ToolCallSession
-from common.misc_utils import hash_str2int, thread_pool_exec
+from common.misc_utils import get_uuid, hash_str2int, thread_pool_exec
 from core.prompts.generator import kb_prompt
+
+# A tool's arguments and its error are shown to whoever builds the Agent, cut to what a row can show.
+# 2 KB is what upstream RAGFlow's chat stream gives a tool's arguments.
+_ARGS_LIMIT = 2048
+_ERROR_LIMIT = 500
+
+
+@dataclass
+class ToolCall:
+    """One call of a tool, as the run's ``tool_call`` and ``tool_result`` events describe it.
+
+    The tool being called reads its call with ``current_tool_call`` and says what the call made or how it
+    failed; the events carry that. LangGraph hands a tool its stream writer the same way, through the context.
+    """
+
+    call_id: str
+    files: list[dict[str, Any]] = field(default_factory=list)
+    error: str | None = None
+    error_code: str | None = None
+
+
+_CURRENT_CALL: ContextVar[ToolCall | None] = ContextVar("agent_tool_call", default=None)
+
+
+def current_tool_call() -> ToolCall | None:
+    """The call a tool is serving, or None when it is not called through an Agent's tool session."""
+    return _CURRENT_CALL.get()
 
 
 class ToolParameter(TypedDict):
@@ -46,9 +76,62 @@ class ToolMeta(TypedDict):
 
 
 class LLMToolPluginCallSession(ToolCallSession):
-    def __init__(self, tools_map: dict[str, object], callback: partial):
+    def __init__(
+        self,
+        tools_map: dict[str, object],
+        callback: partial,
+        emit: Callable[[str, dict[str, Any]], None] | None = None,
+        redact: Callable[[Any], Any] | None = None,
+        component_id: str = "",
+    ):
         self.tools_map = tools_map
         self.callback = callback
+        # Where a call's start and its outcome go while the run streams; without it the session is silent.
+        self.emit = emit
+        self.redact = redact
+        self.component_id = component_id
+
+    def _emit_call(self, call: ToolCall, name: str, tool_obj: object, arguments: Mapping[str, Any]) -> None:
+        """Say that a tool is running, when it starts: ``tool_call`` with ``status`` running, as upstream's chat stream."""
+        if self.emit is None:
+            return
+        data: dict[str, Any] = {"call_id": call.call_id, "component_id": self.component_id, "tool": name, "tool_type": _tool_type(tool_obj), "status": "running"}
+        try:
+            args = self.redact(dict(arguments)) if self.redact else dict(arguments)
+            text = json.dumps(args, ensure_ascii=False, default=str)
+            if len(text) > _ARGS_LIMIT:
+                data.update(args=text[:_ARGS_LIMIT], args_truncated=True)
+            else:
+                data["args"] = json.loads(text)
+            expected_output = getattr(tool_obj, "expected_output", None)
+            if callable(expected_output) and (expected := expected_output(**arguments)):
+                data["expected_output"] = expected
+        except Exception:
+            # What a row shows of a call must never decide whether the call runs.
+            logging.exception("[ToolCall] could not describe call name=%s", name)
+        self.emit("tool_call", data)
+
+    def _emit_result(self, call: ToolCall, name: str, tool_obj: object, elapsed: float, error: str | None = None) -> None:
+        """Say how the call ended: ``tool_result`` under the same ``call_id``, the outcome without the result itself."""
+        if self.emit is None:
+            return
+        error = error or call.error
+        failed = bool(error or call.error_code)
+        data: dict[str, Any] = {
+            "call_id": call.call_id,
+            "component_id": self.component_id,
+            "tool": name,
+            "tool_type": _tool_type(tool_obj),
+            "status": "failed" if failed else "completed",
+            "duration_ms": int(elapsed * 1000),
+        }
+        if error:
+            data["error"] = error[:_ERROR_LIMIT]
+        if call.error_code:
+            data["error_code"] = call.error_code
+        if call.files:
+            data["files"] = [dict(file) for file in call.files]
+        self.emit("tool_result", data)
 
     def tool_call(self, name: str, arguments: dict[str, Any]) -> Any:
         """
@@ -68,6 +151,24 @@ class LLMToolPluginCallSession(ToolCallSession):
         logging.info("[ToolCall] invoke name=%s", name)
         st = timer()
         tool_obj = self.tools_map[name]
+        call = ToolCall(get_uuid())
+        token = _CURRENT_CALL.set(call)
+        self._emit_call(call, name, tool_obj, arguments)
+        try:
+            resp = await self._dispatch(name, tool_obj, arguments)
+        except Exception as error:
+            self._emit_result(call, name, tool_obj, timer() - st, error=str(error) or type(error).__name__)
+            raise
+        finally:
+            _CURRENT_CALL.reset(token)
+
+        elapsed = timer() - st
+        logging.info(f"[ToolCall] done name={name} elapsed={elapsed:.2f}s result={str(resp)[:200]}")
+        self.callback(name, arguments, resp, elapsed_time=elapsed)
+        self._emit_result(call, name, tool_obj, elapsed)
+        return resp
+
+    async def _dispatch(self, name: str, tool_obj: Any, arguments: Mapping[str, Any]) -> Any:
         if isinstance(tool_obj, MCPToolBinding):
             # The alias selected by the model is never used as authorization
             # or wire authority. Dispatch only the server canonical name.
@@ -103,10 +204,6 @@ class LLMToolPluginCallSession(ToolCallSession):
                     else:
                         resp = fallback_output
                     logging.warning("[ToolCall] void invoke, using component output name=%s", name)
-
-        elapsed = timer() - st
-        logging.info(f"[ToolCall] done name={name} elapsed={elapsed:.2f}s result={str(resp)[:200]}")
-        self.callback(name, arguments, resp, elapsed_time=elapsed)
         return resp
 
     def get_tool_obj(self, name):
@@ -136,6 +233,9 @@ class ToolParamBase(ComponentParamBase):
             params[k] = {"type": p["type"], "description": p["description"]}
             if "enum" in p:
                 params[k]["enum"] = p["enum"]
+            if "items" in p:
+                # An array schema without its item type is refused by OpenAI and Gemini.
+                params[k]["items"] = p["items"]
 
         desc = getattr(self, "description", None) or self.meta["description"]
         function_name = getattr(self, "function_name", self.meta["name"])
@@ -148,6 +248,13 @@ class ToolParamBase(ComponentParamBase):
                 "parameters": {"type": "object", "properties": params, "required": [k for k, p in self.meta["parameters"].items() if p["required"]]},
             },
         }
+
+
+def _tool_type(tool_obj: object) -> str:
+    """What kind of tool a call went to: the component's name, which a client has a label and an icon for."""
+    if isinstance(tool_obj, MCPToolBinding | MCPToolCallSession):
+        return "MCP"
+    return str(getattr(tool_obj, "component_name", "") or type(tool_obj).__name__)
 
 
 class ToolBase(ComponentBase):
@@ -174,6 +281,8 @@ class ToolBase(ComponentBase):
             self._param.outputs["_ERROR"] = {"value": str(e)}
             logging.exception(e)
             res = str(e)
+            if (call := current_tool_call()) is not None:
+                call.error = call.error or res
         self._param.debug_inputs = []
 
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
@@ -201,6 +310,8 @@ class ToolBase(ComponentBase):
             self._param.outputs["_ERROR"] = {"value": str(e)}
             logging.exception(e)
             res = str(e)
+            if (call := current_tool_call()) is not None:
+                call.error = call.error or res
         self._param.debug_inputs = []
 
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))

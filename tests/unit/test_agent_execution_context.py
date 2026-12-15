@@ -113,6 +113,17 @@ async def test_resume_uses_original_revision_and_rechecks_caller(mode: str) -> N
         await prepare_agent_run(ExecutionSession(origin=origin()), "agent", "other", session_id="session", principal=principal("other"))
 
 
+async def test_only_a_draft_run_is_read_by_its_builder() -> None:
+    # The owner's own draft, and a later turn of the session it opened.
+    assert (await prepare_agent_run(ExecutionSession(), "agent", "owner", principal=principal())).builder
+    assert (await prepare_agent_run(ExecutionSession(origin=origin(mode="draft")), "agent", "owner", session_id="session", principal=principal())).builder
+    # A published run, a later turn of its session (which arrives without `release`), and a session of unknown origin.
+    assert not (await prepare_agent_run(ExecutionSession(), "agent", "owner", release_mode=True, principal=principal())).builder
+    assert not (await prepare_agent_run(ExecutionSession(origin=origin()), "agent", "owner", session_id="session", principal=principal())).builder
+    assert not (await prepare_agent_run(ExecutionSession(), "agent", "owner", session_id="session", principal=principal())).builder
+    assert not (await prepare_agent_run(ExecutionSession(caller_id="member"), "agent", "member", release_mode=True, principal=principal("member"))).builder
+
+
 async def test_legacy_session_does_not_guess_a_published_revision() -> None:
     prepared = await prepare_agent_run(ExecutionSession(), "agent", "owner", session_id="session", release_mode=True, principal=principal())
     assert prepared.run_context is not None and prepared.run_context.agent_revision_id is None and prepared.run_context.draft_target is None

@@ -1,0 +1,562 @@
+"""Image generation inside the platform: the driver, the Agent tool, images from MCP tools, the connection check."""
+
+import base64
+import json
+from datetime import UTC, datetime
+from io import BytesIO
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from openai import AsyncOpenAI, BadRequestError
+from PIL import Image
+
+import agent.tools.image_generation as tool_module
+import api.db.services.llm_service as llm_service
+import core.llm.image_generation as driver_module
+from agent.component.agent_with_tools import Agent
+from agent.tools.base import LLMToolPluginCallSession
+from agent.tools.image_generation import ImageGeneration, ImageGenerationParam, runtime_image_url, runtime_images_context
+from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.model_contract import MODEL_TYPE_BITS, ModelRegistration
+from api.db.services import document_image_service, model_provider_service
+from api.db.services.file_service import RuntimeAttachmentError
+from api.db.services.provider_verification import verify_model
+from api.db.services.tenant_llm_service import PreparedTenantLLM
+from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, Principal, TenantMembershipEvidence, build_principal_from_authenticated_actor
+from common import resources
+from common.mcp_tool_call_conn import MCPToolCallSession
+from core.llm import ImageGenerationModel
+from core.llm.image_generation import GeneratedImage, ImageRefusedError, ImageResult, InputImage, OpenAIImage, image_mime_type
+from mcp.types import CallToolResult, ImageContent, TextContent
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 32
+WEBP = b"RIFF\x24\x00\x00\x00WEBP" + b"\0" * 32
+OWNER = "a" * 32
+FIRST, SECOND = "1" * 32, "2" * 32
+USAGE = {"input_tokens": 15, "output_tokens": 824, "total_tokens": 839, "input_tokens_details": {"text_tokens": 15, "image_tokens": 0}}
+
+
+def _principal(owner: str) -> Principal:
+    return build_principal_from_authenticated_actor(
+        actor=AuthenticatedActor(platform_user_id=owner),
+        membership=TenantMembershipEvidence(platform_user_id=owner, tenant_id=owner),
+        authentication=AuthenticationContext(source=AuthenticationSource.WEB_SESSION, assurance=IdentityAssurance.AUTHENTICATED, validated_at=datetime.now(UTC)),
+    )
+
+
+def _driver(monkeypatch: pytest.MonkeyPatch, handler: Any) -> OpenAIImage:
+    """The real driver and SDK over a transport that answers in place of OpenAI."""
+
+    def client(**options: Any) -> AsyncOpenAI:
+        return AsyncOpenAI(**options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    monkeypatch.setattr(driver_module, "AsyncOpenAI", client)
+    return OpenAIImage("synthetic-key", "gpt-image-2", "https://api.openai.test/v1")
+
+
+def _answer(*images: bytes, usage: dict[str, Any] | None = USAGE) -> httpx.Response:
+    body: dict[str, Any] = {"created": 1, "data": [{"b64_json": base64.b64encode(image).decode()} for image in images]}
+    if usage is not None:
+        body["usage"] = usage
+    return httpx.Response(200, json=body)
+
+
+def test_the_image_format_is_told_from_the_bytes() -> None:
+    assert [image_mime_type(data) for data in (PNG, JPEG, WEBP, b"GIF89a", b"")] == ["image/png", "image/jpeg", "image/webp", None, None]
+
+
+def test_openai_is_the_registered_image_generation_driver() -> None:
+    assert ImageGenerationModel["OpenAI"] is OpenAIImage
+
+
+def test_the_openai_driver_says_which_parameters_its_models_take() -> None:
+    declared = OpenAIImage.PARAMETERS
+
+    assert list(declared) == ["size", "quality", "background", "output_format", "output_compression", "moderation", "n"]
+    assert all(schema["type"] in {"string", "integer"} and schema["description"] for schema in declared.values())
+    # Sizes and qualities grow with the models: the usual values are suggestions, not the only ones.
+    assert "enum" not in declared["size"] and "1024x1024" in declared["size"]["examples"]
+    assert "enum" not in declared["quality"] and {"low", "max"} <= set(declared["quality"]["examples"])
+    assert declared["background"]["enum"] == ["auto", "transparent", "opaque"]
+    assert declared["output_format"]["enum"] == ["png", "jpeg", "webp"]
+    assert (declared["output_compression"]["minimum"], declared["output_compression"]["maximum"]) == (0, 100)
+    assert OpenAIImage.PER_REQUEST == ("size", "quality", "background")
+    assert OpenAIImage.PROBE_PARAMS.keys() <= declared.keys()
+
+
+async def test_a_prompt_alone_is_a_generation_with_the_providers_own_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _answer(PNG, JPEG)
+
+    result = await _driver(monkeypatch, handler).async_generate("a red kite", size="1536x1024", quality="low", n=2)
+
+    assert requests[0].url == "https://api.openai.test/v1/images/generations"
+    assert requests[0].headers["authorization"] == "Bearer synthetic-key"
+    assert json.loads(requests[0].content) == {"model": "gpt-image-2", "prompt": "a red kite", "size": "1536x1024", "quality": "low", "n": 2}
+    assert result.images == [GeneratedImage(PNG, "image/png"), GeneratedImage(JPEG, "image/jpeg")]
+    assert result.usage == USAGE
+    assert result.total_tokens == 839
+
+
+async def test_given_images_make_the_same_call_an_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _answer(WEBP, usage=None)
+
+    result = await _driver(monkeypatch, handler).async_generate("make it night", [InputImage(PNG, "image/png", "photo.png"), InputImage(JPEG, "image/jpeg", "logo.jpg")], quality="low")
+
+    request = requests[0]
+    assert request.url == "https://api.openai.test/v1/images/edits"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    body = request.content
+    assert b'filename="photo.png"' in body and b'filename="logo.jpg"' in body
+    assert PNG in body and JPEG in body
+    assert b"make it night" in body and b"gpt-image-2" in body
+    assert result.images == [GeneratedImage(WEBP, "image/webp")]
+    assert result.usage == {}
+    assert result.total_tokens == 0
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={"created": 1, "data": []}), httpx.Response(200, json={"created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]})])
+async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
+    with pytest.raises(ValueError, match="without an image"):
+        await _driver(monkeypatch, lambda _request: answer).async_generate("a red kite")
+
+
+# What OpenAI answered a refused request with on 2026-12-15, less the request ID.
+REFUSAL = {
+    "error": {
+        "message": "Your request was rejected by the safety system. safety_violations=[sexual].",
+        "type": "image_generation_user_error",
+        "param": None,
+        "code": "moderation_blocked",
+        "moderation_details": {"moderation_stage": "output", "categories": ["sexual"]},
+    }
+}
+
+
+async def test_a_request_the_safety_system_refuses_is_told_apart_from_other_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ImageRefusedError, match="rejected by the safety system") as refused:
+        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=REFUSAL)).async_generate("a red kite")
+    assert refused.value.stage == "output"
+
+    other = {"error": {"message": "Invalid size", "type": "invalid_request_error", "param": "size", "code": "invalid_value"}}
+    with pytest.raises(BadRequestError, match="Invalid size"):
+        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=other)).async_generate("a red kite", size="1x1")
+
+
+class _Bundle:
+    def __init__(self, result: ImageResult | Exception) -> None:
+        self.result = result
+        self.calls: list[tuple[str, list[InputImage], dict[str, Any]]] = []
+        self.closed = 0
+
+    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        self.calls.append((prompt, list(images or []), params))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+
+class _Files:
+    """The owner's runtime files, standing in for object storage."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, existing: dict[str, tuple[str, str, bytes]] | None = None) -> None:
+        self.files = dict(existing or {})
+        self.stored: list[tuple[str, str, bytes, str]] = []
+        service = tool_module.FileService
+        monkeypatch.setattr(service, "store_runtime_file", self.store)
+        monkeypatch.setattr(service, "resolve_runtime_uploads", self.resolve)
+        monkeypatch.setattr(service, "get_blob", lambda owner_id, file_id: self.files[file_id][2] if owner_id == OWNER else None)
+
+    def store(self, owner_id: str, filename: str, blob: bytes, mime_type: str) -> dict[str, Any]:
+        file_id = f"{len(self.stored) + 1:x}" * 32
+        self.stored.append((owner_id, filename, blob, mime_type))
+        self.files[file_id] = (filename, mime_type, blob)
+        return {"id": file_id, "name": filename, "mime_type": mime_type, "size": len(blob)}
+
+    async def resolve(self, owner_id: str, file_ids: list[str]) -> list[dict[str, Any]]:
+        if owner_id != OWNER or any(file_id not in self.files for file_id in file_ids):
+            raise RuntimeAttachmentError("Attachment is missing or unavailable to this user.")
+        return [{"id": file_id, "name": self.files[file_id][0], "mime_type": self.files[file_id][1]} for file_id in dict.fromkeys(file_ids)]
+
+
+def _tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, Any] | None = None, file_refs: list[Any] | None = None) -> ImageGeneration:
+    tool = object.__new__(ImageGeneration)
+    tool._id = "image"
+    tool._param = ImageGenerationParam()
+    tool._param.llm_id = "model-id"
+    tool._param.params = params or {}
+    tool._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": file_refs or []}, is_canceled=lambda: False, get_tenant_id=lambda: "tenant")
+    monkeypatch.setattr(tool, "_load_model", lambda: bundle)
+    monkeypatch.setattr(tool, "_provider", lambda: "OpenAI")
+    return tool
+
+
+def test_the_tool_asks_the_model_for_a_prompt_and_optional_file_ids() -> None:
+    function = ImageGenerationParam().get_meta()["function"]
+
+    assert function["name"] == "image_generation"
+    assert function["parameters"]["required"] == ["prompt"]
+    assert set(function["parameters"]["properties"]) == {"prompt", "image_ids"}
+    # An array schema needs its item type to be accepted by OpenAI and Gemini.
+    assert function["parameters"]["properties"]["image_ids"]["items"] == {"type": "string"}
+
+
+def test_the_model_may_decide_the_per_request_parameters_the_tool_leaves_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([])), {"quality": "low", "size": ""})
+
+    parameters = tool.get_meta()["function"]["parameters"]
+
+    assert set(parameters["properties"]) == {"prompt", "image_ids", "size", "background"}
+    assert parameters["required"] == ["prompt"]
+    assert parameters["properties"]["background"] == {"type": "string", "description": OpenAIImage.PARAMETERS["background"]["description"], "enum": ["auto", "transparent", "opaque"]}
+    # Only what every tool schema may carry goes to the model: the usual sizes are in the description.
+    assert set(parameters["properties"]["size"]) == {"type", "description"} and "1536x1024" in parameters["properties"]["size"]["description"]
+
+
+async def test_what_the_model_chose_is_sent_and_what_the_tool_sets_is_not_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    tool = _tool(monkeypatch, bundle, {"quality": "low", "n": 2})
+
+    await tool.invoke_async(prompt="a poster", size="1536x1024", quality="max", background="", output_format="jpeg")
+
+    # quality is the builder's, an empty background is left to the image model, output_format is not per-request.
+    assert bundle.calls == [("a poster", [], {"size": "1536x1024", "quality": "low", "n": 2})]
+    assert tool.error() is None
+
+
+@pytest.mark.parametrize("provider", [LookupError("Model reference is unavailable"), ValueError("Model Name is required"), "Anthropic"])
+def test_without_a_model_with_a_driver_the_tool_offers_nothing_to_decide(monkeypatch: pytest.MonkeyPatch, provider: Exception | str) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([])))
+
+    def resolve() -> str:
+        if isinstance(provider, Exception):
+            raise provider
+        return provider
+
+    monkeypatch.setattr(tool, "_provider", resolve)
+
+    assert set(tool.get_meta()["function"]["parameters"]["properties"]) == {"prompt", "image_ids"}
+
+
+def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    def row(index: int, name: str, capability: str, provider: str) -> tuple[TenantModel, TenantModelInstance, TenantModelProvider]:
+        return (
+            TenantModel(id=f"{index:032x}", model_name=name, model_type=MODEL_TYPE_BITS[capability], status="active", extra={}),
+            TenantModelInstance(id="b" * 32, instance_name="first", status="active"),
+            TenantModelProvider(id="c" * 32, provider_name=provider, status="active"),
+        )
+
+    rows = [row(1, "gpt-image-2.6-sunburst", "image_generation", "OpenAI"), row(2, "gpt-6-luna", "chat", "OpenAI"), row(3, "painter", "image_generation", "Anthropic")]
+    monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
+
+    response = client.get("/api/v1/models")
+
+    assert response.status_code == 200, response.text
+    items = {item["name"]: item for item in response.json()["data"]["items"]}
+    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {"parameters": OpenAIImage.PARAMETERS, "per_request": ["size", "quality", "background"]}
+    assert "image_generation" not in items["gpt-6-luna"]
+    # A provider no driver serves yet still lists its model, with nothing to set.
+    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": []}
+
+
+async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch)
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")], USAGE))
+    tool = _tool(monkeypatch, bundle, {"size": "1024x1024", "quality": "low", "background": "", "moderation": None})
+
+    answer = await tool.invoke_async(prompt="a red kite")
+
+    assert bundle.calls == [("a red kite", [], {"size": "1024x1024", "quality": "low"})]
+    assert bundle.closed == 1
+    assert files.stored == [(OWNER, "image-1.png", PNG, "image/png")]
+    assert tool.output("_ARTIFACTS") == [{"id": FIRST, "name": "image-1.png", "url": runtime_image_url(FIRST), "mime_type": "image/png", "size": len(PNG)}]
+    assert runtime_image_url(FIRST) == f"/api/v1/documents/runtime/{FIRST}/image"
+    assert FIRST in answer and "generated" in answer
+    assert base64.b64encode(PNG).decode() not in answer
+    assert tool.error() is None
+
+
+def _events_of(tool: ImageGeneration) -> tuple[LLMToolPluginCallSession, list[tuple[str, dict[str, Any]]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    session = LLMToolPluginCallSession({"image_generation_0": tool}, lambda *args, **kwargs: None, emit=lambda event, data: events.append((event, data)), component_id="Agent:one")  # type: ignore[arg-type]
+    return session, events
+
+
+@pytest.mark.parametrize(
+    ("fixed", "arguments", "expected"),
+    [
+        ({}, {"prompt": "a kite"}, {"type": "image", "count": 1}),
+        ({}, {"prompt": "a kite", "size": "1536x1024"}, {"type": "image", "count": 1, "size": "1536x1024"}),
+        ({"n": 2, "size": "1024x1024"}, {"prompt": "a kite", "size": "1536x1024"}, {"type": "image", "count": 2, "size": "1024x1024"}),
+        ({"n": "many"}, {"prompt": "a kite", "size": "auto"}, {"type": "image", "count": 1}),
+    ],
+)
+def test_a_call_says_how_many_images_of_which_size_it_is_about_to_make(monkeypatch: pytest.MonkeyPatch, fixed: dict[str, Any], arguments: dict[str, Any], expected: dict[str, Any]) -> None:
+    tool = _tool(monkeypatch, _Bundle(ImageResult([GeneratedImage(PNG, "image/png")], USAGE)), fixed)
+
+    assert tool.expected_output(**arguments) == expected
+
+
+async def test_the_images_leave_with_the_result_of_the_call_that_made_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    tool = _tool(monkeypatch, _Bundle(ImageResult([GeneratedImage(PNG, "image/png"), GeneratedImage(JPEG, "image/jpeg")], USAGE)), {"n": 2})
+    session, events = _events_of(tool)
+
+    await session.tool_call_async("image_generation_0", {"prompt": "a red kite", "size": "1536x1024"})
+    await session.tool_call_async("image_generation_0", {"prompt": "a green kite"})
+
+    (_, first_call), (_, first), (_, second_call), (_, second) = events
+    assert first_call["tool_type"] == "ImageGeneration" and first_call["expected_output"] == {"type": "image", "count": 2, "size": "1536x1024"}
+    assert first["status"] == "completed" and [file["name"] for file in first["files"]] == ["image-1.png", "image-2.jpg"]
+    assert first["files"][0] == {"id": FIRST, "name": "image-1.png", "url": runtime_image_url(FIRST), "mime_type": "image/png", "size": len(PNG)}
+    # Each result carries the images of its own call; the tool's output keeps every image of the run.
+    assert second["call_id"] == second_call["call_id"] != first["call_id"]
+    assert [file["name"] for file in second["files"]] == ["image-3.png", "image-4.jpg"]
+    assert len(tool.output("_ARTIFACTS")) == 4
+
+
+async def test_a_refused_request_is_a_failed_call_the_model_is_told_not_to_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch)
+    bundle = _Bundle(ImageRefusedError("Your request was rejected by the safety system.", "output"))
+    tool = _tool(monkeypatch, bundle)
+    session, events = _events_of(tool)
+
+    answer = await session.tool_call_async("image_generation_0", {"prompt": "something the provider refuses"})
+
+    assert "Do not call this tool again" in answer and "refused" in answer
+    # The provider's wording is for the builder's trace, not for the model to argue with.
+    assert "safety system refused" in answer and "rejected by the safety system" not in answer
+    ended = events[-1][1]
+    assert (ended["status"], ended["error_code"], ended["error"]) == ("failed", "moderation_blocked", "Your request was rejected by the safety system.")
+    assert "files" not in ended and files.stored == [] and not tool.output("_ARTIFACTS")
+    assert bundle.closed == 1
+
+
+async def test_file_ids_turn_the_call_into_an_edit_of_those_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch, {"c" * 32: ("photo.jpg", "image/jpeg", JPEG)})
+    bundle = _Bundle(ImageResult([GeneratedImage(WEBP, "image/webp")]))
+    tool = _tool(monkeypatch, bundle)
+
+    answer = await tool.invoke_async(prompt="make it night", image_ids=["c" * 32])
+
+    assert bundle.calls == [("make it night", [InputImage(JPEG, "image/jpeg", "photo.jpg")], {})]
+    assert files.stored == [(OWNER, "image-1.webp", WEBP, "image/webp")]
+    assert "edited" in answer
+
+
+async def test_every_image_of_a_run_is_shown_and_an_earlier_one_can_be_edited_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    tool = _tool(monkeypatch, bundle)
+
+    await tool.invoke_async(prompt="a red kite")
+    await tool.invoke_async(prompt="add a tail", image_ids=[FIRST])
+
+    assert bundle.calls[1] == ("add a tail", [InputImage(PNG, "image/png", "image-1.png")], {})
+    assert [artifact["id"] for artifact in tool.output("_ARTIFACTS")] == [FIRST, SECOND]
+    assert [artifact["name"] for artifact in tool.output("_ARTIFACTS")] == ["image-1.png", "image-2.png"]
+
+
+@pytest.mark.parametrize(
+    ("image_ids", "message"),
+    [
+        (["../etc/passwd"], "32 lowercase hexadecimal"),
+        (["f" * 32], "does not exist or does not belong"),
+        (["d" * 32], "not a PNG, JPEG or WebP image"),
+    ],
+)
+async def test_an_unusable_file_id_is_told_to_the_model_and_nothing_is_generated(monkeypatch: pytest.MonkeyPatch, image_ids: list[str], message: str) -> None:
+    files = _Files(monkeypatch, {"d" * 32: ("notes.txt", "text/plain", b"plain text")})
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    tool = _tool(monkeypatch, bundle)
+
+    answer = await tool.invoke_async(prompt="make it night", image_ids=image_ids)
+
+    assert message in answer
+    assert bundle.calls == [] and files.stored == []
+    assert not tool.output("_ARTIFACTS")
+
+
+async def test_the_model_is_told_the_file_ids_of_the_images_attached_to_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch, {"c" * 32: ("photo.jpg", "image/jpeg", JPEG), "d" * 32: ("notes.txt", "text/plain", b"plain text")})
+    tool = _tool(monkeypatch, _Bundle(ImageResult([])), file_refs=[{"id": "c" * 32}, {"id": "d" * 32}, {"id": "not-an-id"}, "junk"])
+
+    assert await tool.tool_context() == f"Images attached to the user's latest message, by file ID:\n- {'c' * 32} (photo.jpg)"
+    assert await runtime_images_context(OWNER, []) == ""
+    assert await runtime_images_context(OWNER, [{"id": "d" * 32}]) == ""
+    assert await runtime_images_context(OWNER, [{"id": "e" * 32}]) == ""
+
+
+async def test_the_agent_adds_tool_context_to_its_prompt_and_shows_images_from_mcp_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch)
+
+    class _WithContext:
+        async def tool_context(self) -> str:
+            return "Images attached: one"
+
+    agent = object.__new__(Agent)
+    agent._canvas = SimpleNamespace(artifact_owner_id=OWNER)
+    agent.tools = {"image": _WithContext(), "plain": object()}
+
+    assert await agent._with_tool_context("You are helpful.") == "You are helpful.\n\nImages attached: one"
+    assert agent._keep_mcp_image(PNG, "image/png") == FIRST
+    # The declared type is not trusted: a file that is no image is not kept.
+    assert agent._keep_mcp_image(b"<svg/>", "image/png") is None
+    assert files.stored == [(OWNER, "mcp-image-1.png", PNG, "image/png")]
+    assert agent._collect_tool_artifact_markdown() == f"![mcp-image-1.png]({runtime_image_url(FIRST)})"
+
+    agent._param = SimpleNamespace(outputs={}, inputs={}, debug_inputs={})
+    agent.reset()
+    assert agent._collect_tool_artifact_markdown() == ""
+
+
+def _mcp_session(monkeypatch: pytest.MonkeyPatch, result: CallToolResult) -> MCPToolCallSession:
+    session = object.__new__(MCPToolCallSession)
+    session._credential_provider = None
+    session._interaction_handler = None
+    session._legacy_interaction_tools = frozenset()
+    session._tool_output_schemas = {}
+    session._recent_logs = []
+    session._last_tool_call_meta = None
+    session.image_sink = None
+
+    async def call_server(*_args: object, **_kwargs: object) -> CallToolResult:
+        return result
+
+    monkeypatch.setattr(session, "_call_mcp_server", call_server)
+    return session
+
+
+async def test_an_image_from_an_mcp_tool_is_handed_over_and_the_model_reads_its_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    image = ImageContent(type="image", data=base64.b64encode(PNG).decode(), mimeType="image/png")
+    session = _mcp_session(monkeypatch, CallToolResult(content=[TextContent(type="text", text="chart ready"), image], isError=False))
+    kept: list[tuple[bytes, str]] = []
+
+    assert await session._call_mcp_tool("chart", {}) == "chart ready\n[Image: image/png]"
+
+    session.image_sink = lambda data, mime_type: kept.append((data, mime_type)) or FIRST
+    text = await session._call_mcp_tool("chart", {})
+
+    assert kept == [(PNG, "image/png")]
+    assert text == f"chart ready\n[Image: image/png, shown to the user, file ID {FIRST}]"
+    assert base64.b64encode(PNG).decode() not in text
+
+    session.image_sink = lambda _data, _mime_type: None
+    assert await session._call_mcp_tool("chart", {}) == "chart ready\n[Image: image/png]"
+
+
+async def test_an_image_beside_structured_content_is_kept_and_a_broken_one_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    good = ImageContent(type="image", data=base64.b64encode(JPEG).decode(), mimeType="image/jpeg")
+    broken = ImageContent(type="image", data="not base64!", mimeType="image/png")
+    session = _mcp_session(monkeypatch, CallToolResult(content=[good, broken], structuredContent={"rows": 2}, isError=False))
+    kept: list[bytes] = []
+    session.image_sink = lambda data, _mime_type: kept.append(data) or SECOND
+
+    text = await session._call_mcp_tool("chart", {})
+
+    assert kept == [JPEG]
+    assert json.loads(text.split("\n[Image", maxsplit=1)[0]) == {"rows": 2}
+    assert text.endswith(f"[Image: image/jpeg, shown to the user, file ID {SECOND}]\n[Image: image/png]")
+
+
+async def test_the_connection_check_is_one_cheap_real_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[dict[str, Any]] = []
+    outcome: dict[str, httpx.Response] = {"answer": _answer(PNG)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return outcome["answer"]
+
+    _driver(monkeypatch, handler)
+    declaration = ModelRegistration(model_name="gpt-image-2", model_types=["image_generation"], max_tokens=32000)
+
+    assert await verify_model("OpenAI", "synthetic-key", "https://api.openai.test/v1", declaration) == {"verified": True, "model_name": "gpt-image-2", "model_type": "image_generation"}
+    assert requests == [{"model": "gpt-image-2", "prompt": "A plain blue square", "size": "1024x1024", "quality": "low"}]
+
+    outcome["answer"] = httpx.Response(401, json={"error": {"message": "Incorrect API key provided: synthetic-key", "type": "invalid_request_error"}})
+    with pytest.raises(ValueError) as failure:
+        await verify_model("OpenAI", "synthetic-key", "https://api.openai.test/v1", declaration)
+    assert "synthetic-key" not in str(failure.value)
+
+    with pytest.raises(ValueError):
+        await verify_model("SILICONFLOW", "synthetic-key", "https://api.siliconflow.test/v1", declaration)
+
+
+class _Storage:
+    """Object storage in memory, with the calls the runtime file store makes."""
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    def put(self, bucket: str, key: str, blob: bytes) -> bool:
+        self.objects[(bucket, key)] = blob
+        return True
+
+    def get(self, bucket: str, key: str) -> bytes | None:
+        return self.objects.get((bucket, key))
+
+    get_bytes = get
+
+    def obj_exist(self, bucket: str, key: str) -> bool:
+        return (bucket, key) in self.objects
+
+    def rm(self, bucket: str, key: str) -> bool:
+        return self.objects.pop((bucket, key), None) is not None
+
+
+async def test_an_image_the_tool_kept_is_read_back_by_its_owner_and_by_nobody_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = _Storage()
+    monkeypatch.setitem(resources._state, "storage", storage)
+    stream = BytesIO()
+    Image.new("RGB", (4, 4), "red").save(stream, format="PNG")
+    picture = stream.getvalue()
+    bundle = _Bundle(ImageResult([GeneratedImage(picture, "image/png")]))
+    tool = _tool(monkeypatch, bundle)
+
+    await tool.invoke_async(prompt="a red square")
+    file_id = tool.output("_ARTIFACTS")[0]["id"]
+
+    # The same service the image link is served by.
+    shown = await document_image_service.read_runtime_image(_principal(OWNER), file_id)
+    assert shown.data == picture and shown.media_type == "image/png"
+    with pytest.raises(document_image_service.ImageUnavailable):
+        await document_image_service.read_runtime_image(_principal("b" * 32), file_id)
+
+    await tool.invoke_async(prompt="make it blue", image_ids=[file_id])
+    assert bundle.calls[1][1] == [InputImage(picture, "image/png", "image-1.png")]
+
+
+async def test_the_model_bundle_records_the_tokens_the_provider_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    _driver(monkeypatch, lambda _request: _answer(PNG))
+    recorded: list[tuple[str, int]] = []
+
+    async def increase(model_id: str, used_tokens: int) -> bool:
+        recorded.append((model_id, used_tokens))
+        return True
+
+    monkeypatch.setattr(llm_service.TenantLLMService, "increase_usage_by_id_async", increase)
+    config = {"id": "model-id", "llm_factory": "OpenAI", "llm_name": "gpt-image-2", "api_key": "synthetic-key", "api_base": "https://api.openai.test/v1", "model_type": "image_generation"}
+    bundle = llm_service.LLMBundle.from_prepared(PreparedTenantLLM("tenant", config, None))
+    try:
+        result = await bundle.async_generate_image("a red kite", quality="low")
+    finally:
+        await bundle.aclose()
+
+    assert result.images == [GeneratedImage(PNG, "image/png")]
+    assert recorded == [("model-id", 839)]

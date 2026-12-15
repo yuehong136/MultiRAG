@@ -26,7 +26,14 @@ to the corresponding native `/api/v1` host; custom native endpoints must end in
 The model table owns its 32-character lowercase hexadecimal ID. The registered
 model name stays in `model_name`, and the instance owns the credentials and
 endpoint. The Python tables under `usr_ai` use the RAGFlow capability bits for
-chat, embedding, speech-to-text, image-to-text, rerank, TTS and OCR. Model metadata
+chat, embedding, speech-to-text, image-to-text, rerank, TTS and OCR. Image generation
+(`image_generation`) is a local capability with the bit `1 << 16`, above the bits RAGFlow
+assigns (its Go implementation uses 128 and 256 for `decision` and `scoring`); it has no
+tenant default. The model gateway relays it, and inside the platform the `ImageGenerationModel`
+driver serves the Agent image tool (see `core/llm/README.md`); connection verification makes one
+real image at the provider's cheapest settings. A listed image generation model also carries
+`image_generation`: the parameters its driver takes, as JSON Schema properties, and the ones worth
+deciding per request. Model metadata
 keeps the token limit and tool flag in `extra`, with `used_tokens` alongside it
 for MultiRAG accounting. Scoped resolution checks ownership, model/instance/provider
 status and the requested capability before passing credentials to a driver.

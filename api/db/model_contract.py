@@ -6,10 +6,15 @@ from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
-ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"]
+# Capabilities that have a tenant default; ``image_generation`` is chosen per call and has none.
+DefaultModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"]
+# ``image_generation`` is the name LiteLLM's cost map (``mode``) and OpenAI's hosted tool use for these models.
+ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr", "image_generation"]
 ModelStatus = Literal["active", "inactive"]
 ModelID = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
-MODEL_TYPE_BITS = {"chat": 1, "embedding": 2, "speech2text": 4, "image2text": 8, "rerank": 16, "tts": 32, "ocr": 64}
+# The first seven are RAGFlow's capability bits. RAGFlow's Go implementation has since taken 128 (decision) and
+# 256 (scoring) and has no image generation, so this local capability sits well above where upstream is growing.
+MODEL_TYPE_BITS = {"chat": 1, "embedding": 2, "speech2text": 4, "image2text": 8, "rerank": 16, "tts": 32, "ocr": 64, "image_generation": 1 << 16}
 DEFAULT_MODEL_FIELDS = {"chat": "llm_id", "embedding": "embd_id", "rerank": "rerank_id", "image2text": "img2txt_id", "speech2text": "asr_id", "tts": "tts_id", "ocr": "ocr_id"}
 
 
@@ -23,7 +28,7 @@ class ProviderInput(ModelInput):
 
 class ModelRegistration(ModelInput):
     model_name: StrictStr = Field(min_length=1, max_length=128)
-    model_types: list[ModelType] = Field(min_length=1, max_length=7)
+    model_types: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt = Field(ge=0, le=2147483647)
     is_tools: StrictBool = False
 
@@ -119,7 +124,7 @@ class InstancePatch(ModelInput):
 
 class InstanceModelInput(ModelInput):
     model_name: StrictStr = Field(min_length=1, max_length=128)
-    model_type: list[ModelType] = Field(min_length=1, max_length=7)
+    model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt = Field(ge=0, le=2147483647)
     extra: dict[Literal["is_tools", "thinking"], StrictBool] = Field(default_factory=dict)
 
@@ -129,7 +134,7 @@ class InstanceModelInput(ModelInput):
 
 class InstanceModelTypesInput(ModelInput):
     model_name: list[Annotated[StrictStr, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=100)
-    model_type: list[ModelType] = Field(min_length=1, max_length=7)
+    model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
 
     @model_validator(mode="after")
     def distinct_values(self) -> "InstanceModelTypesInput":
@@ -143,7 +148,7 @@ class InstanceModelTypesInput(ModelInput):
 class ModelPatch(ModelInput):
     model_id: ModelID | None = None
     status: ModelStatus | None = None
-    model_type: list[ModelType] | None = Field(default=None, min_length=1, max_length=7)
+    model_type: list[ModelType] | None = Field(default=None, min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt | None = Field(default=None, ge=0, le=2147483647)
     extra: dict[Literal["is_tools", "thinking"], StrictBool] | None = None
 
@@ -166,7 +171,7 @@ class DropInstancesInput(ModelInput):
 
 
 class DefaultModelInput(ModelInput):
-    model_type: ModelType
+    model_type: DefaultModelType
     model_id: ModelID | Literal[""] = ""
     model_provider: StrictStr = Field(default="", min_length=1, max_length=128)
     model_instance: StrictStr = Field(default="", min_length=1, max_length=128)

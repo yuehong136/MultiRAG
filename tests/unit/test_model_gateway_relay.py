@@ -1351,3 +1351,105 @@ def test_codex_is_told_a_window_once_by_whichever_of_its_quotas_is_nearer_its_en
     assert (headers["x-codex-primary-used-percent"], headers["x-codex-primary-window-minutes"]) == ("75.0", "300")
     assert (headers["x-codex-secondary-used-percent"], headers["x-codex-secondary-window-minutes"]) == ("30.0", "10080")
     assert clients.usage_headers("Claude Code", uses) == {}
+
+
+IMAGES_URL = "/v1/images/generations"
+IMAGE_ID = "d" * 32
+_IMAGE_USAGE = {
+    "input_tokens": 12,
+    "input_tokens_details": {"text_tokens": 12, "image_tokens": 0},
+    "output_tokens": 272,
+    "output_tokens_details": {"image_tokens": 272, "text_tokens": 0},
+    "total_tokens": 284,
+}
+_IMAGE_ANSWER = {"created": 1, "data": [{"b64_json": "aGk="}], "size": "1024x1024", "quality": "low", "output_format": "png", "usage": _IMAGE_USAGE}
+_IMAGE_PRICE = ModelPrice(base=Rates(input=Decimal("0.000005"), input_image=Decimal("0.000008"), output_image=Decimal("0.00003")))
+
+
+def _image_gateway(handler, **settings) -> Gateway:
+    """A gateway whose key may also call one image model of an OpenAI-protocol service."""
+    gateway = Gateway(handler, **settings)
+    gateway.store.models["image-default"] = ResolvedModel(
+        IMAGE_ID, "image-default", "image_generation", UpstreamTarget(IMAGE_ID, "OpenAI", "gpt-image-upstream", "http://upstream.test/v1", "upstream-key"), price=_IMAGE_PRICE
+    )
+    gateway.store.caller = dataclasses.replace(gateway.store.caller, allowed_model_ids=gateway.store.caller.allowed_model_ids | {IMAGE_ID})
+    return gateway
+
+
+def test_image_generation_is_relayed_as_it_is_and_logged_with_what_the_images_cost():
+    gateway = _image_gateway(lambda request: httpx.Response(200, json=_IMAGE_ANSWER))
+    asked = {"model": "image-default", "prompt": "a red square", "size": "1024x1024", "quality": "low", "moderation": "low", "user": "u-1"}
+
+    response = gateway.call("POST", IMAGES_URL, headers=AUTH, json=asked)
+
+    assert response.status_code == 200
+    # The answer is the service's own, image included; nothing of it is kept here.
+    assert response.json() == _IMAGE_ANSWER
+    sent = gateway.upstream_requests[-1]
+    assert str(sent.url) == "http://upstream.test/v1/images/generations"
+    assert sent.headers["authorization"] == "Bearer upstream-key"
+    # Only the model name is the gateway's to change: every other parameter is the service's to read.
+    assert gateway.upstream_json() == {**asked, "model": "gpt-image-upstream"}
+    record = gateway.only_record()
+    assert (record.endpoint, record.model, record.upstream_model_name, record.status_code, record.end_user) == ("images.generations", "image-default", "gpt-image-upstream", 200, "u-1")
+    assert (record.usage.prompt_tokens, record.usage.completion_tokens, record.usage.total_tokens, record.usage.source) == (12, 272, 284, "reported")
+    assert record.usage.details["generated_images"] == 1
+    assert (record.usage.details["size"], record.usage.details["quality"]) == ("1024x1024", "low")
+    # The image tokens at the image rate, not at the text rate the entry lacks for output.
+    assert record.cost == 12 * Decimal("0.000005") + 272 * Decimal("0.00003")
+
+
+def test_streamed_image_is_passed_on_as_it_comes_and_its_usage_is_logged():
+    partial = b'event: image_generation.partial_image\ndata: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"QUFB"}\n\n'
+    completed = (
+        b'event: image_generation.completed\ndata: {"type":"image_generation.completed","b64_json":"'
+        + b"A" * (2 << 20)
+        + b'","size":"1024x1024","quality":"low","usage":'
+        + json.dumps(_IMAGE_USAGE).encode()
+        + b"}\n\n"
+    )
+    body = partial + completed
+    gateway = _image_gateway(lambda request: httpx.Response(200, headers=_SSE, stream=Chunks([body[index : index + 65536] for index in range(0, len(body), 65536)])))
+
+    response = gateway.call("POST", IMAGES_URL, headers=AUTH, json={"model": "image-default", "prompt": "a red square", "stream": True, "partial_images": 1})
+
+    assert response.status_code == 200
+    assert response.content == body
+    # An image request has no ``stream_options``: its usage comes with the finished image.
+    assert "stream_options" not in gateway.upstream_json()
+    record = gateway.only_record()
+    assert (record.stream, record.status_code, record.error_type) == (True, 200, None)
+    assert (record.usage.total_tokens, record.usage.output_image_tokens, record.usage.details["generated_images"]) == (284, 272, 1)
+    assert record.cost == 12 * Decimal("0.000005") + 272 * Decimal("0.00003")
+
+
+def test_a_model_is_called_only_on_the_endpoint_of_its_kind():
+    gateway = _image_gateway(lambda request: httpx.Response(200, json=_IMAGE_ANSWER))
+
+    wrong_way = gateway.call("POST", IMAGES_URL, headers=AUTH, json={"model": "chat-default", "prompt": "a red square"})
+    other_way = gateway.call("POST", CHAT, headers=AUTH, json={"model": "image-default", "messages": [{"role": "user", "content": "hi"}]})
+
+    assert (wrong_way.status_code, _error_code(wrong_way)) == (400, "model_endpoint_mismatch")
+    assert (other_way.status_code, _error_code(other_way)) == (400, "model_endpoint_mismatch")
+    assert gateway.upstream_requests == []
+
+
+def test_refused_image_request_is_the_services_verdict_and_costs_nothing():
+    refusal = {"error": {"message": "Your request was rejected by the safety system.", "type": "image_generation_user_error", "code": "moderation_blocked"}}
+    gateway = _image_gateway(lambda request: httpx.Response(400, json=refusal))
+
+    response = gateway.call("POST", IMAGES_URL, headers=AUTH, json={"model": "image-default", "prompt": "refused"})
+
+    assert (response.status_code, response.json()) == (400, refusal)
+    record = gateway.only_record()
+    assert (record.status_code, record.error_type, record.error_code, record.cost) == (400, "upstream_rejected", "moderation_blocked", None)
+
+
+def test_models_endpoint_says_which_models_make_images():
+    gateway = _image_gateway(_completion)
+    # LiteLLM lists the image models as reading images: they do, on the edits endpoint, which is not relayed.
+    gateway.store.vision = {"image-default"}
+
+    listed = {model["id"]: model["architecture"] for model in gateway.call("GET", "/v1/models", headers=AUTH).json()["data"]}
+
+    assert listed["image-default"] == {"modality": "text->image", "input_modalities": ["text"], "output_modalities": ["image"]}

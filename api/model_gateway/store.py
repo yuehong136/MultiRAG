@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, GatewaySetting, Tenant
 from api.model_gateway import errors, web_search
-from api.model_gateway.catalog import ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
+from api.model_gateway.catalog import IMAGE_GENERATION, ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
@@ -151,7 +151,15 @@ class RequestLogEntry:
         """USD for this call; ``None`` without a price or without usage."""
         if self.price is None:
             return None
-        return self.price.cost(self.usage.prompt_tokens, self.usage.completion_tokens, self.usage.cache_read_tokens, self.usage.cache_write_tokens)
+        usage = self.usage
+        return self.price.cost(
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+            input_image_tokens=usage.input_image_tokens,
+            output_image_tokens=usage.output_image_tokens,
+        )
 
 
 def daily_usage_upsert(entry: RequestLogEntry) -> Any:
@@ -501,6 +509,9 @@ class SqlGatewayStore:
                     if model.state != CALLABLE:
                         continue
                     model_type = model.servable_types[0]
+                    if model_type == IMAGE_GENERATION:
+                        # The smallest real request to an image model is an image, at an image's price, every round.
+                        continue
                     try:
                         upstream = await resolve_upstream(db, tenant_id, model.model_id, model_type)
                     except ModelUnavailable:

@@ -297,7 +297,8 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
         monkeypatch.setattr(_route_module(mod), "agent_completion", _fake_completion)
 
     async def fake_prepare(db: AsyncSession, agent_id: str, caller_id: str, **kwargs: Any) -> canvas_service.PreparedAgentRun:
-        return canvas_service.PreparedAgentRun(agent_id, caller_id, caller_id, "{}", None)
+        # A session opened by a draft run belongs to its builder; `release` marks a published one.
+        return canvas_service.PreparedAgentRun(agent_id, caller_id, caller_id, "{}", None, builder=not kwargs.get("release_mode"))
 
     monkeypatch.setattr(_route_module("api.apps.restful_apis.agent"), "prepare_agent_run", fake_prepare)
 
@@ -321,6 +322,72 @@ def test_restful_agent_completions_stream_frames(agent_route_stubs):
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert '"content": "hi"' in resp.text
     assert "data:[DONE]" in resp.text
+
+
+_RUN_FRAMES = [
+    {"event": "workflow_started", "data": {"inputs": {}}},
+    {"event": "node_started", "data": {"component_id": "Agent:one", "component_name": "Agent", "thoughts": "starting from the prompt"}},
+    {"event": "tool_call", "data": {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "running", "args": {"prompt": "a kite"}}},
+    {
+        "event": "tool_result",
+        "data": {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "failed", "duration_ms": 7, "error": "provider wording", "error_code": "moderation_blocked"},
+    },
+    {"event": "message", "data": {"content": "hi"}},
+    {"event": "message_end", "data": {}},
+]
+
+
+def _stream_of(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+        for frame in _RUN_FRAMES:
+            yield "data:" + json.dumps(frame, ensure_ascii=False) + "\n\n"
+
+    monkeypatch.setattr(_route_module(route), "agent_completion", source)
+
+
+def _frames(text: str) -> dict[str, dict[str, Any]]:
+    return {frame["event"]: frame["data"] for frame in (json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:{"))}
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_session_stream_shows_a_step_from_its_start_and_a_tool_call_while_it_runs(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, release: bool) -> None:
+    _stream_of(monkeypatch, "api.apps.restful_apis.agent")
+    route = _route_module("api.apps.restful_apis.agent")
+
+    async def prepared(db: AsyncSession, agent_id: str, caller_id: str, **kwargs: Any) -> canvas_service.PreparedAgentRun:
+        # What the run itself recorded decides who is reading, as on a later turn of a published session,
+        # which arrives with a session ID and no `release`.
+        return canvas_service.PreparedAgentRun(agent_id, caller_id, caller_id, "{}", None, builder=not release)
+
+    monkeypatch.setattr(route, "prepare_agent_run", prepared)
+    payload: dict[str, Any] = {"agent_id": "agent-1", "session_id": "sess-1", "query": "hi", "stream": True}
+
+    response = agent_route_stubs.post("/api/v1/agents/chat/completions", json=payload)
+
+    frames = _frames(response.text)
+    # The order of the run is kept; the run's own start stays internal, as before.
+    assert list(frames) == ["node_started", "tool_call", "tool_result", "message", "message_end"]
+    assert frames["tool_call"]["status"] == "running" and frames["tool_result"]["duration_ms"] == 7
+    if release:
+        # A viewer of a published Agent learns which tool ran and how it ended, not the prompt or the provider's words.
+        assert "thoughts" not in frames["node_started"]
+        assert "args" not in frames["tool_call"]
+        assert "error" not in frames["tool_result"] and frames["tool_result"]["error_code"] == "moderation_blocked"
+    else:
+        assert frames["node_started"]["thoughts"] == "starting from the prompt"
+        assert frames["tool_call"]["args"] == {"prompt": "a kite"}
+        assert frames["tool_result"]["error"] == "provider wording"
+
+
+def test_shared_bot_stream_gives_a_viewer_the_tool_and_its_outcome_only(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stream_of(monkeypatch, "api.apps.restful_apis.bot")
+
+    response = agent_route_stubs.post("/api/v1/agentbots/agent-1/completions", json={"query": "hi", "stream": True})
+
+    frames = _frames(response.text)
+    assert frames["tool_call"] == {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "running"}
+    assert frames["tool_result"] == {"call_id": "c1", "component_id": "Agent:one", "tool": "image_generation_0", "status": "failed", "duration_ms": 7, "error_code": "moderation_blocked"}
+    assert frames["message"] == {"content": "hi"}
 
 
 def test_legacy_agent_completion_routes_are_not_registered(agent_route_stubs):

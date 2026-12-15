@@ -35,7 +35,11 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     for name in ("gpt-6.2-sol", "gpt-6.2-astra"):
         assert models[name].max_tokens == 1050000
         assert models[name].model_types == ["chat", "image2text"]
-    assert len(models) == 19
+    # Image generation lists the models released in 2026 only.
+    images = [name for name, model in models.items() if model.model_types == ["image_generation"]]
+    assert images == ["gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
+    assert all(models[name].max_tokens == 0 and not models[name].is_tools for name in images)
+    assert len(models) == 24
 
 
 @pytest.mark.parametrize(

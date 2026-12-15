@@ -74,6 +74,9 @@ class Rates:
     cache_read: Decimal | None = None
     # Prompt tokens written to the cache (Anthropic); ``None`` charges them like any other prompt token.
     cache_write: Decimal | None = None
+    # Image tokens of an image model, read and made (LiteLLM's ``*_cost_per_image_token``); ``None`` charges them like text.
+    input_image: Decimal | None = None
+    output_image: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +102,21 @@ class ModelPrice:
                 chosen = rates
         return chosen
 
-    def cost(self, prompt_tokens: int | None, completion_tokens: int | None, cache_read_tokens: int | None = None, cache_write_tokens: int | None = None) -> Decimal | None:
-        """The price of one call, or ``None`` when its usage is unknown."""
+    def cost(
+        self,
+        prompt_tokens: int | None,
+        completion_tokens: int | None,
+        cache_read_tokens: int | None = None,
+        cache_write_tokens: int | None = None,
+        *,
+        input_image_tokens: int | None = None,
+        output_image_tokens: int | None = None,
+    ) -> Decimal | None:
+        """The price of one call, or ``None`` when its usage is unknown.
+
+        The image tokens are part of the prompt and of the completion. An image model prices them apart from text,
+        and its output above all: charged as text, a generated image would cost next to nothing.
+        """
         if prompt_tokens is None and completion_tokens is None:
             return None
         prompt, completion = prompt_tokens or 0, completion_tokens or 0
@@ -110,7 +126,12 @@ class ModelPrice:
         written = min(cache_write_tokens or 0, prompt - cached)
         cache_rate = rates.cache_read if rates.cache_read is not None else rates.input
         write_rate = rates.cache_write if rates.cache_write is not None else rates.input
-        return (prompt - cached - written) * rates.input + cached * cache_rate + written * write_rate + completion * rates.output
+        image_in = min(input_image_tokens or 0, prompt - cached - written)
+        image_out = min(output_image_tokens or 0, completion)
+        image_in_rate = rates.input_image if rates.input_image is not None else rates.input
+        image_out_rate = rates.output_image if rates.output_image is not None else rates.output
+        text = (prompt - cached - written - image_in) * rates.input + cached * cache_rate + written * write_rate + (completion - image_out) * rates.output
+        return text + image_in * image_in_rate + image_out * image_out_rate
 
 
 def custom_price(input_cost_per_token: Decimal | None, output_cost_per_token: Decimal | None, cache_read_input_token_cost: Decimal | None) -> ModelPrice | None:
@@ -127,11 +148,15 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
     output = _decimal(entry.get(f"output_cost_per_token{suffix}"))
     cache_read = _decimal(entry.get(f"cache_read_input_token_cost{suffix}"))
     cache_write = _decimal(entry.get(f"cache_creation_input_token_cost{suffix}"))
+    input_image = _decimal(entry.get(f"input_cost_per_image_token{suffix}"))
+    output_image = _decimal(entry.get(f"output_cost_per_image_token{suffix}"))
     return Rates(
         input=cost,
         output=output if output is not None else (fallback.output if fallback else Decimal(0)),
         cache_read=cache_read if cache_read is not None else (fallback.cache_read if fallback else None),
         cache_write=cache_write if cache_write is not None else (fallback.cache_write if fallback else None),
+        input_image=input_image if input_image is not None else (fallback.input_image if fallback else None),
+        output_image=output_image if output_image is not None else (fallback.output_image if fallback else None),
     )
 
 

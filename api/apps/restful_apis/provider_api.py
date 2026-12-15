@@ -36,6 +36,7 @@ from api.db.services.provider_model_resolution import model_records
 from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
+from core.llm import ImageGenerationModel
 
 
 class ModelRoute(APIRoute):
@@ -87,6 +88,15 @@ def page(items: list[Any], request: Request) -> dict[str, Any]:
         values[name] = int(value)
     start = (values["page"] - 1) * values["page_size"]
     return result({"items": items[start : start + values["page_size"]], "total": len(items), **values})
+
+
+def listed_model(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
+    """A model as a list shows it; an image generation model also says which parameters its driver takes."""
+    item = service.model_projection(model, instance, provider)
+    if "image_generation" in item["model_types"]:
+        driver = ImageGenerationModel.get(provider.provider_name)
+        item["image_generation"] = {"parameters": driver.PARAMETERS if driver else {}, "per_request": list(driver.PER_REQUEST) if driver else []}
+    return item
 
 
 def flag(request: Request, name: str) -> bool:
@@ -279,7 +289,7 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
         raise failure(404, "Instance not found") from None
     if flag(request, "supported"):
         return page([model.model_dump() for model in service.catalog(_provider.provider_name, service.instance_projection(instance, _provider)["region"])], request)
-    return page([service.model_projection(*row) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+    return page([listed_model(*row) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -415,7 +425,7 @@ async def set_default(body: DefaultModelInput, db: AsyncSession = Depends(get_as
 async def models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     active = flag(request, "active")
     capabilities = request.query_params.getlist("model_type")
-    if len(capabilities) > 1 or (capabilities and capabilities[0] not in service.DEFAULT_MODEL_FIELDS):
+    if len(capabilities) > 1 or (capabilities and capabilities[0] not in MODEL_TYPE_BITS):
         raise failure(422, "Invalid model capability")
-    items = [service.model_projection(*row) for row in await service.models_for_owner(db, user.id)]
+    items = [listed_model(*row) for row in await service.models_for_owner(db, user.id)]
     return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

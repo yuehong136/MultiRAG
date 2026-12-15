@@ -56,7 +56,7 @@ from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, queue_dataflow
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.db.services.user_service import TenantService
 from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
-from api.utils.agent_completion import AgentCompletionAccumulator, normalize_agent_event
+from api.utils.agent_completion import TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
@@ -989,6 +989,7 @@ async def exp_agent_completion(
     req.pop("run_context", None)
     req.setdefault("user_id", user.id)
     return_trace = bool(req.get("return_trace", False))
+    release_mode = str(req.get("release", "")).strip().lower() == "true"
 
     def preparation_error(message: str, code: RetCode, status: int) -> JSONResponse:
         return JSONResponse(status_code=status, content={"retcode": code, "retmsg": message, "data": False})
@@ -999,7 +1000,7 @@ async def exp_agent_completion(
             canvas_id,
             user.id,
             session_id=req.get("session_id"),
-            release_mode=str(req.get("release", "")).strip().lower() == "true",
+            release_mode=release_mode,
             principal=user,
         )
         answers = agent_completion(db=db, tenant_id=user.id, agent_id=canvas_id, prepared_run=prepared, **req)
@@ -1071,6 +1072,11 @@ async def exp_agent_completion(
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
                 elif event in ("message", "message_end", "a2ui_command", "user_inputs", "workflow_finished"):
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
+                elif event == "node_started" or event in TOOL_EVENTS:
+                    # A step is shown from when it starts and a tool call while it runs, as the draft run shows them.
+                    # Whether the caller is the builder is the run's own record, not a flag of this request: later
+                    # turns of a published session arrive without `release`.
+                    yield "data:" + json.dumps(ans if prepared.builder else public_agent_event(ans), ensure_ascii=False) + "\n\n"
         except Exception:
             logging.exception("Agent stream failed")
             yield "data:" + json.dumps({"event": "error", "code": 100, "message": "Agent completion failed.", "data": {"error": "Agent completion failed."}}) + "\n\n"

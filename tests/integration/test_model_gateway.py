@@ -34,6 +34,7 @@ from api.db.services.model_deletion_policy import collect_blocking_model_referen
 from api.model_gateway import web_search
 from api.model_gateway.health import HealthChecker, HealthResult
 from api.model_gateway.keys import hash_key
+from api.model_gateway.pricing import default_table
 from api.model_gateway.router import Router
 from api.model_gateway.store import SqlGatewayStore
 from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
@@ -1089,6 +1090,98 @@ def test_rerank_models_are_served_on_the_rerank_endpoint(owned_engine: Engine) -
         ("rerank", 200, plain_id, 7, 7, "reported"),
         ("rerank", 200, native_id, None, 9, "reported"),
         ("rerank", 400, None, None, None, "unavailable"),
+    ]
+
+
+def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_and_never_probed(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        image_id = register_model(db, owner, "OpenAI", "gpt-image-2", "image_generation", "", "openai-secret")
+        # A provider gets image relaying with its own address rule; until then its image models are listed, not served.
+        elsewhere_id = register_model(db, owner, "SILICONFLOW", "an-image-model", "image_generation", "", "x")
+        chat_id = register_model(db, owner, "Xinference", "qwen-chat", "chat", "http://chat.internal:9997", "x")
+        db.commit()
+    usage = {
+        "input_tokens": 12,
+        "input_tokens_details": {"text_tokens": 12, "image_tokens": 0},
+        "output_tokens": 272,
+        "output_tokens_details": {"image_tokens": 272, "text_tokens": 0},
+        "total_tokens": 284,
+    }
+    said = {"size": "1024x1024", "quality": "low", "output_format": "png"}
+    completed = b"event: image_generation.completed\ndata: " + json.dumps({"type": "image_generation.completed", "b64_json": "A" * (2 << 20), **said, "usage": usage}).encode() + b"\n\n"
+    requests: list[dict[str, Any]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": body})
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "c1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": body["model"],
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+                },
+            )
+        if body.get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Chunks([completed[index : index + 65536] for index in range(0, len(completed), 65536)]))
+        return httpx.Response(200, json={"created": 1, "data": [{"b64_json": "aGk="}], **said, "usage": usage})
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert (models[image_id]["servable_types"], models[image_id]["endpoints"], models[image_id]["state"]) == (["image_generation"], ["images.generations"], "callable")
+        assert (models[elsewhere_id]["state"], models[elsewhere_id]["reason"]) == ("unavailable", "endpoint_not_supported")
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "images", "allowed_model_ids": [image_id, chat_id]}).json()["data"]["key"]
+
+    asked = {"prompt": "a red square", "size": "1024x1024", "quality": "low"}
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key)
+        architectures = {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data}
+        assert architectures == {"gpt-image-2": "text->image", "qwen-chat": "text->text"}
+
+        made = client.images.generate(model="gpt-image-2", **asked)  # type: ignore[call-overload]
+        assert (made.data[0].b64_json, made.size, made.usage.total_tokens, made.usage.output_tokens_details.image_tokens) == ("aGk=", "1024x1024", 284, 272)
+        assert requests[-1] == {"url": "https://api.openai.com/v1/images/generations", "authorization": "Bearer openai-secret", "body": {"model": "gpt-image-2", **asked}}
+
+        events = list(client.images.generate(model="gpt-image-2", stream=True, **asked))  # type: ignore[call-overload]
+        assert [(event.type, len(event.b64_json), event.usage.total_tokens) for event in events] == [("image_generation.completed", 2 << 20, 284)]
+
+        forwarded = len(requests)
+        with pytest.raises(openai.BadRequestError) as mismatch:
+            client.images.generate(model="qwen-chat", prompt="a red square")
+        assert mismatch.value.code == "model_endpoint_mismatch"
+        assert len(requests) == forwarded
+
+    async def health_round() -> list[HealthResult]:
+        engine = create_async_engine(owned_engine.url)
+        try:
+            store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as probe_client:
+                return await HealthChecker(probe_client, store, Router(), interval_seconds=300.0).run_once()
+        finally:
+            await engine.dispose()
+
+    # A round asks every other model for one token; asking an image model would be buying an image each time.
+    assert [(result.model_id, result.status) for result in _run(health_round()) if result.tenant_id == owner] == [(chat_id, "healthy")]
+    assert [request["url"] for request in requests[forwarded:]] == ["http://chat.internal:9997/v1/chat/completions"]
+
+    # The bundled cost map's price: the text read at the text rate, the image made at the image rate.
+    price = default_table().lookup("OpenAI", "gpt-image-2")
+    assert price is not None
+    cost = price.cost(12, 272, input_image_tokens=0, output_image_tokens=272)
+    assert cost > 272 * price.base.input
+    details = {**said, "generated_images": 1, "input_tokens_details": usage["input_tokens_details"], "output_tokens_details": usage["output_tokens_details"]}
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    assert [
+        (row.endpoint, row.stream, row.status_code, row.upstream_model_id, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_source, row.cost, row.usage_details) for row in rows
+    ] == [
+        ("images.generations", False, 200, image_id, 12, 272, 284, "reported", cost, details),
+        ("images.generations", True, 200, image_id, 12, 272, 284, "reported", cost, details),
+        ("images.generations", False, 400, None, None, None, None, "unavailable", None, None),
     ]
 
 

@@ -25,9 +25,12 @@ import re
 import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from copy import deepcopy
 from functools import partial
 from typing import TYPE_CHECKING, Any
+
+from anyio import CancelScope
 
 from agent.a2ui import A2UI_EVENT
 from agent.component import component_class
@@ -89,6 +92,10 @@ class Graph:
         }
     }
     """
+
+    # The loop of the run in progress, and what its nodes raise through ``emit_run_event``.
+    _loop: asyncio.AbstractEventLoop | None = None
+    _run_events: asyncio.Queue[tuple[Any, Any]] | None = None
 
     def __init__(
         self,
@@ -191,6 +198,29 @@ class Graph:
     @staticmethod
     def redact_sensitive_data(value: Any) -> Any:
         return redact_persondata_inputs(value)
+
+    def emit_run_event(self, event: str, data: dict[str, Any]) -> None:
+        """Put an event of a node that is running into this run's stream, in the order it is raised.
+
+        A tool reports its call here while the Agent node that called it is still at work; ``run`` sends what
+        arrives while it waits for a node or for the next piece of an answer. Outside a run nothing listens.
+        """
+        queue, loop = self._run_events, self._loop
+        if queue is None or loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            queue.put_nowait((event, data))
+            return
+        try:
+            # A synchronous tool call runs on a worker thread, with a loop of its own.
+            loop.call_soon_threadsafe(queue.put_nowait, (event, data))
+        except RuntimeError:
+            # The run's loop is closed: the stream this event was for has ended.
+            pass
 
     def get_value_with_variable(self, value: str) -> Any:
         pat = re.compile(r"\{* *\{([a-zA-Z:0-9]+@[A-Za-z0-9_.-]+|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\} *\}*")
@@ -470,6 +500,32 @@ class Canvas(Graph):
         yield decorate("workflow_started", {"inputs": self.redact_sensitive_data(kwargs.get("inputs"))})
         self.retrieval.append({"chunks": {}, "doc_aggs": {}})
 
+        # What the running nodes raise and the pieces of a streamed answer share one queue, so the stream keeps
+        # the order in which they happened.
+        run_events: asyncio.Queue[tuple[Any, Any]] = asyncio.Queue()
+        self._run_events = run_events
+        task_done = object()
+        answer_piece = object()
+
+        async def _arrivals_while(task: asyncio.Future[Any]) -> AsyncIterator[tuple[Any, Any]]:
+            """Yield what the queue receives until ``task`` ends; the caller then takes the task's result."""
+            task.add_done_callback(lambda done: run_events.put_nowait((task_done, done)))
+            try:
+                while True:
+                    kind, payload = await run_events.get()
+                    if kind is task_done:
+                        if payload is task:
+                            return
+                        continue
+                    yield kind, payload
+            finally:
+                if not task.done():
+                    # The run is closed or cancelled while the node works: stop the node before leaving, as
+                    # awaiting it in place did.
+                    task.cancel()
+                    with CancelScope(shield=True):
+                        await asyncio.wait({task})
+
         async def _run_batch(f: int, t: int) -> int:
             if self.is_canceled():
                 msg = f"Task {self.task_id} has been canceled during batch execution."
@@ -559,7 +615,11 @@ class Canvas(Graph):
                         "thoughts": thoughts,
                     },
                 )
-            to = await _run_batch(idx, to)
+            batch = asyncio.ensure_future(_run_batch(idx, to))
+            async with aclosing(_arrivals_while(batch)) as arrivals:
+                async for kind, payload in arrivals:
+                    yield decorate(kind, payload)
+            to = batch.result()
             # post-processing of components invocation
             for i in range(idx, to):
                 cpn = self.get_component(self.path[i])
@@ -593,10 +653,19 @@ class Canvas(Graph):
                             return decorate("message", {"content": m})
 
                         if inspect.isasyncgen(stream):
-                            async for m in stream:
-                                ev = await _process_stream(m)
-                                if ev:
-                                    yield ev
+
+                            async def _pump(pieces: AsyncIterator[Any] = stream) -> None:
+                                # One task reads the whole answer, so what the model's stream opens it also closes there.
+                                async for m in pieces:
+                                    run_events.put_nowait((answer_piece, m))
+
+                            pump = asyncio.ensure_future(_pump())
+                            async with aclosing(_arrivals_while(pump)) as arrivals:
+                                async for kind, payload in arrivals:
+                                    ev = await _process_stream(payload) if kind is answer_piece else decorate(kind, payload)
+                                    if ev:
+                                        yield ev
+                            pump.result()
                         else:
                             for m in stream:
                                 ev = await _process_stream(m)

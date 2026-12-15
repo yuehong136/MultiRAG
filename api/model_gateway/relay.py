@@ -52,12 +52,14 @@ from api.model_gateway.usage import (
     WEB_SEARCHES,
     WEB_SEARCHES_BY,
     AnthropicUsageTap,
+    ImageUsageTap,
     ResponsesUsageTap,
     SSEUsageTap,
     Usage,
     anthropic_usage,
     anthropic_usage_from_payload,
     event_payload,
+    image_usage_from_payload,
     responses_usage_from_payload,
     usage_from_payload,
 )
@@ -97,6 +99,8 @@ def _elapsed_ms(started: float) -> int:
 
 
 RESPONSES = "responses"
+# The name image generation calls are logged under.
+IMAGES = "images.generations"
 
 
 def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
@@ -959,9 +963,18 @@ class Relay:
         content_type = response.headers.get("content-type", "application/json")
         # What the upstream speaks: a rebuilt request is answered by a chat completion, whatever the caller's endpoint.
         responses = entry.endpoint == RESPONSES and translation is None
+        images = entry.endpoint == IMAGES
         if "text/event-stream" in content_type:
             style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if responses else ""
-            tap = AnthropicUsageTap() if style == ANTHROPIC else ResponsesUsageTap(complete) if style == RESPONSES else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
+            tap = (
+                AnthropicUsageTap()
+                if style == ANTHROPIC
+                else ResponsesUsageTap(complete)
+                if style == RESPONSES
+                else ImageUsageTap()
+                if images
+                else SSEUsageTap(hide_usage_only_chunk=not caller_asked_for_usage)
+            )
             events = self._stream(response, tap, entry, started, deadline, style=style, head=head, following=rest)
             return StreamingResponse(
                 translation.stream(events) if translation is not None else events,
@@ -981,7 +994,10 @@ class Relay:
         body = bytes(raw)
         try:
             answer = json.loads(raw)
-            entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if responses else usage_from_payload(answer)
+            if images:
+                entry.usage = image_usage_from_payload(answer)
+            else:
+                entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if responses else usage_from_payload(answer)
             if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):
                 body = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeDecodeError):

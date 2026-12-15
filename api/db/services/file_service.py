@@ -722,6 +722,28 @@ class FileService(CommonService):
             raise RuntimeError("Failed to store uploaded file.")
 
     @staticmethod
+    def store_runtime_file(owner_id: str, filename: str, blob: bytes, mime_type: str | None) -> dict[str, Any]:
+        """Keep a file in the owner's runtime namespace: what a user attaches, and what a tool makes for them."""
+        location = get_uuid()
+        descriptor = {
+            "id": location,
+            "name": filename,
+            "size": len(blob),
+            "extension": filename.split(".")[-1].lower(),
+            "mime_type": mime_type or "application/octet-stream",
+            "created_by": owner_id,
+            "created_at": time.time(),
+            "preview_url": None,
+        }
+        try:
+            FileService._put_runtime_object(owner_id, location, blob)
+            FileService._put_runtime_object(owner_id, FileService._runtime_descriptor_key(location), json.dumps(descriptor, ensure_ascii=False).encode())
+        except Exception:
+            FileService._remove_runtime_blobs(owner_id, [location])
+            raise
+        return descriptor
+
+    @staticmethod
     def resolve_runtime_upload(owner_id: str, location: str) -> dict[str, Any]:
         """Restore one descriptor without accepting a caller-selected namespace."""
         if not isinstance(location, str) or not re.fullmatch(r"[0-9a-f]{32}", location):
@@ -879,24 +901,7 @@ class FileService(CommonService):
             if filetype == FileType.PDF.value:
                 blob = read_potential_broken_pdf(blob)
 
-            location = get_uuid()
-            descriptor = {
-                "id": location,
-                "name": filename,
-                "size": len(blob),
-                "extension": filename.split(".")[-1].lower(),
-                "mime_type": content_type or "application/octet-stream",
-                "created_by": user_id,
-                "created_at": time.time(),
-                "preview_url": None,
-            }
-            try:
-                FileService._put_runtime_object(user_id, location, blob)
-                FileService._put_runtime_object(user_id, FileService._runtime_descriptor_key(location), json.dumps(descriptor, ensure_ascii=False).encode())
-            except Exception:
-                FileService._remove_runtime_blobs(user_id, [location])
-                raise
-            return descriptor
+            return FileService.store_runtime_file(user_id, filename, blob, content_type)
 
         if url:
             current_url, host_pins = await asyncio.to_thread(FileService._resolve_safe_crawl_url, url)

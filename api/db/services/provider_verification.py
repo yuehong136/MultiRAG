@@ -18,7 +18,16 @@ from uuid import uuid4
 from api.db.model_contract import ModelRegistration
 from common.asyncio_utils import finish_owned_work
 
-_REGISTRIES = {"chat": "ChatModel", "embedding": "EmbeddingModel", "rerank": "RerankModel", "image2text": "CvModel", "tts": "TTSModel", "ocr": "OcrModel", "speech2text": "Seq2txtModel"}
+_REGISTRIES = {
+    "chat": "ChatModel",
+    "embedding": "EmbeddingModel",
+    "rerank": "RerankModel",
+    "image2text": "CvModel",
+    "tts": "TTSModel",
+    "ocr": "OcrModel",
+    "speech2text": "Seq2txtModel",
+    "image_generation": "ImageGenerationModel",
+}
 
 
 def _failure_message(error: BaseException) -> str:
@@ -241,6 +250,11 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                         os.unlink(path)
 
                 valid = await _blocking(transcribe)
+            elif capability == "image_generation":
+                # There is no free call that proves a model draws. One image at the provider's cheapest
+                # settings is the check, as LiteLLM's health check and New API's channel test make it.
+                result = await model.async_generate("A plain blue square", **model.PROBE_PARAMS)
+                valid = bool(result.images)
             else:
 
                 def synthesize() -> bool:

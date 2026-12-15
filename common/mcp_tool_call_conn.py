@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -9,7 +11,7 @@ import ssl
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import AsyncExitStack, contextmanager
@@ -434,6 +436,9 @@ class MCPToolCallSession(ToolCallSession):
         self._recent_logs: list[str] = []
         # 最近一次工具调用的旁路元数据，供 API / SSE / 调试界面按需读取
         self._last_tool_call_meta: dict[str, Any] | None = None
+        # Whoever shows tool images to the user: takes the bytes and MIME type of one returned image and
+        # answers with a reference to give the model in its place, or None when the image is not kept.
+        self.image_sink: Callable[[bytes, str], str | None] | None = None
 
         if self._credential_provider is not None:
             if self._mcp_server.server_type != MCPServerType.STREAMABLE_HTTP:
@@ -862,13 +867,17 @@ class MCPToolCallSession(ToolCallSession):
         # 兼容性：不提供 structured_content 的服务器此字段为 None，自动走 content 分支
         if result.structured_content:
             parts.append(json.dumps(result.structured_content, ensure_ascii=False, indent=2))
+            # A structured result may carry images beside its JSON.
+            for item in result.content or []:
+                if isinstance(item, ImageContent):
+                    parts.append(await self._image_part(item))
         elif result.content:
             # 遍历所有 content 项（不仅仅是 [0]），兼容多内容和非文本内容
             for item in result.content:
                 if isinstance(item, TextContent):
                     parts.append(item.text)
                 elif isinstance(item, ImageContent):
-                    parts.append(f"[Image: {item.mime_type}]")
+                    parts.append(await self._image_part(item))
                 else:
                     parts.append(f"[{type(item).__name__}]")
         else:
@@ -1012,6 +1021,23 @@ class MCPToolCallSession(ToolCallSession):
     def is_ready(self) -> bool:
         """检查 MCP 会话是否已初始化完成且无错误"""
         return self._initialized.is_set() and self._init_error is None
+
+    async def _image_part(self, item: ImageContent) -> str:
+        """What the model reads in place of a returned image: a reference when the image is kept, never its bytes."""
+        placeholder = f"[Image: {item.mime_type}]"
+        image_sink = getattr(self, "image_sink", None)
+        if image_sink is None:
+            return placeholder
+        try:
+            data = base64.b64decode(item.data, validate=True)
+        except binascii.Error:
+            return placeholder
+        try:
+            reference = await asyncio.to_thread(image_sink, data, item.mime_type)
+        except Exception:
+            logging.exception("An image returned by an MCP tool could not be kept")
+            return placeholder
+        return f"[Image: {item.mime_type}, shown to the user, file ID {reference}]" if reference else placeholder
 
     def get_last_tool_call_meta(self) -> dict[str, Any] | None:
         """获取最近一次工具调用的旁路元数据。

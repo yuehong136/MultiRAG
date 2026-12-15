@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from api.db.model_contract import DefaultModelInput, InstanceInput, InstancePatch, ModelRegistration, parse_model_id
+from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS, DefaultModelInput, InstanceInput, InstancePatch, ModelRegistration, parse_model_id
 
 
 def test_zero_context_and_empty_catalog_selection_are_explicit() -> None:
@@ -69,3 +69,22 @@ def test_rename_does_not_supply_a_credential_or_accept_model_aliases() -> None:
     for alias in ("llm_name", "model_name"):
         with pytest.raises(ValidationError):
             InstancePatch.model_validate({alias: "backup", "api_key": "fixture"})
+
+
+def test_image_generation_is_a_capability_without_a_tenant_default() -> None:
+    model = ModelRegistration(model_name="gpt-image-2", model_types=["image_generation"], max_tokens=0)
+    assert model.model_types == ["image_generation"]
+    # Every capability at once is still a valid declaration.
+    assert len(ModelRegistration(model_name="all", model_types=list(MODEL_TYPE_BITS), max_tokens=0).model_types) == len(MODEL_TYPE_BITS)
+    # An image model is named by the call that uses it; there is no tenant-wide default to set.
+    with pytest.raises(ValidationError):
+        DefaultModelInput(model_type="image_generation", model_id="")
+    assert "image_generation" not in DEFAULT_MODEL_FIELDS
+
+
+def test_capability_bits_stay_distinct_and_clear_of_the_bits_ragflow_has_taken() -> None:
+    bits = list(MODEL_TYPE_BITS.values())
+    assert all(bit > 0 and bit & (bit - 1) == 0 for bit in bits) and len(set(bits)) == len(bits)
+    # RAGFlow's Go implementation uses 128 for ``decision`` and 256 for ``scoring``.
+    assert MODEL_TYPE_BITS["image_generation"] not in {128, 256}
+    assert MODEL_TYPE_BITS["image_generation"] > 256

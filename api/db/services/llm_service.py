@@ -22,6 +22,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
 from common.token_utils import num_tokens_from_string
+from core.llm.image_generation import ImageResult, InputImage
 
 _owned_bundles: ContextVar[list["LLMBundle"] | None] = ContextVar("owned_llm_bundles", default=None)
 
@@ -502,6 +503,31 @@ class LLMBundle(LLM4Tenant):
 
         finally:
             if self.langfuse:
+                generation.end()
+
+    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        """Images for a prompt; with ``images``, edits of them. Other parameters are the provider's own."""
+        generation = None
+        if self.langfuse:
+            generation = self._start_langfuse_observation(
+                as_type="generation", trace_context=self.trace_context, name="image_generation", model=self.llm_name, input={"prompt": prompt, "images": len(images or []), **params}
+            )
+        try:
+            # 避免在外部模型调用期间持有 idle-in-transaction
+            self._release_db_before_long_io()
+            try:
+                result: ImageResult = await self.mdl.async_generate(prompt, images, **params)
+            except Exception as e:
+                if generation:
+                    generation.update(output={"error": type(e).__name__})
+                raise
+            if not await self._record_usage_async(result.total_tokens):
+                logging.error(f"LLMBundle.async_generate_image can't update token usage for {self.tenant_id}/IMAGE_GENERATION llm_name: {self.llm_name}, used_tokens: {result.total_tokens}")
+            if generation:
+                generation.update(output={"images": len(result.images)}, usage_details={"total_tokens": result.total_tokens})
+            return result
+        finally:
+            if generation:
                 generation.end()
 
     def _remove_reasoning_content(self, txt: str) -> str:

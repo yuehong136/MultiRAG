@@ -46,6 +46,8 @@ Go 的 GPT-5 / GPT-6 请求同样省略采样参数，输出上限使用 `max_co
 
 嵌入保留 text-embedding-3-small / large 与兼容用 ada-002，不自动迁移已建向量。
 文件转写增加 [`gpt-transcribe`](https://developers.openai.com/api/docs/models/gpt-transcribe)。
+图像生成列出 2026 年发布的 `gpt-image-2.6-sunburst` / `flare`、`gpt-image-2.5-sunburst` / `flare` 与 `gpt-image-2`
+（2026-12-15 加入，名称取自 openai-python v3.68.0 的 `ImageModel` 枚举），`max_tokens=0`；它们只是候选，新连接的默认探测模型仍是对话模型。
 whisper-1（2027-02-26 停用）与 tts-1（2027-01-06 停用）暂保留现有接口兼容；
 Realtime 替代品不冒充 `/audio/speech` 模型。音频模型没有可核实的文本上下文时使用 `max_tokens=0`，
 不把文件字节上限当成 token 数。
@@ -86,6 +88,87 @@ MCP 调用继续使用可信 binding 的原始工具名与既有 session、超�
 ```sh
 uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit/test_llm_tool_reasoning_history.py tests/unit/test_llm_stream_reasoning_content.py tests/unit/test_mcp_tool_binding.py -q
 ```
+
+## 图像生成
+
+`image_generation` 是本地能力（上游 RAGFlow 不做），只接当代模型，不为旧模型写兼容。
+
+- **驱动**（`core/llm/image_generation.py`，注册表 `ImageGenerationModel`）：一个调用同时是生成和改图，
+  `async_generate(prompt, images=None, **params)`；带图片时用 OpenAI SDK 的 `images.edit`，否则 `images.generate`。
+  这是火山 SDK `images.generate(image=...)`、Vercel AI SDK `generateImage` 和 Gemini 图像模型的形状，
+  不拆「文生图 / 图生图」。尺寸、质量等参数是厂商自己的，原样透传。目前只有 `OpenAI`。
+- **参数声明**：驱动用 JSON Schema 属性声明一次它的模型接受哪些参数（`PARAMETERS`），以及其中哪些适合按每次请求决定
+  （`PER_REQUEST`）。同一份声明生成给对话模型的工具 schema 和搭建者的配置表单，对应 LobeHub 模型卡的 `parameters`、
+  Cherry Studio 注册表的 `supports`。只有固定的词表用 `enum`（背景、输出格式、审核）；尺寸和质量随模型换代，
+  用 `examples` 给常用值，仍可填其他值。OpenAI 声明 `size`、`quality`、`background`、`output_format`、
+  `output_compression`、`moderation`、`n`，按请求决定的是前三个（LibreChat 的 OpenAI 图像工具交给模型的三个）。
+  声明按驱动写，不按型号写：某个型号不接受的取值由厂商拒绝。
+- **参数下发**：`GET /api/v1/models` 和连接的模型列表里，生图模型的条目带
+  `image_generation: {parameters, per_request}`；厂商没有驱动时两者为空。
+- **调用**：`LLMBundle.async_generate_image`，按厂商回报的 `usage.total_tokens` 记账，Langfuse 记一条 generation。
+- **连接校验**：真实生成一张图，用驱动的 `PROBE_PARAMS`（最便宜的参数）。没有免费调用能证明模型会出图；
+  LiteLLM 的健康检查和 New API 的渠道测试也是这样。它只在用户校验连接时发生，不是定时探测。
+- **图片落地**：模型返回的图片存成运行归属用户的运行时文件（`FileService.store_runtime_file`，
+  与用户上传的附件同一处），得到 32 位文件 ID。历史里只有链接 `/api/v1/documents/runtime/<文件 ID>/image`，
+  没有厂商链接，也没有 base64；读取走既有端点，只有归属用户读得到。这是 LibreChat 的 `file_id`、
+  Dify 的 `ToolFile` 的做法。不放进 7 天过期的沙箱产物桶。
+- **Agent 工具**（`agent/tools/image_generation.py`，函数名 `image_generation`）：模型只填 `prompt` 和可选的
+  `image_ids`（要改或要参考的图片的文件 ID，LibreChat 图像工具的参数）。用哪个生图模型由搭建者在工具配置里定（`llm_id`）。
+  工具给模型的结果是一句短文本加文件 ID，不含图片字节；图片经 `_ARTIFACTS` 由 Agent 附在回答末尾。
+  一次运行里多次调用，每张图都展示。
+- **工具的参数**：搭建者在配置里填了的参数（`params`，空值不算）对每次调用都生效，不交给对话模型。
+  驱动标为按请求决定、而配置没填的参数，加进给对话模型的工具 schema，由它按用户的要求决定（例如「横版」选尺寸）；
+  它也不填时由生图模型取默认值。这是 OpenAI 托管 `image_generation` 工具「填值，或留给模型」的语义：
+  想锁住成本就把质量填死。工具在 Agent 构建时查一次所选模型属于哪个驱动；查不到时不给可选参数，调用时照常报错。
+- **附件的文件 ID**：Agent 每次运行把工具的 `tool_context()` 接到系统提示后面；图像工具用它告诉模型
+  本条消息附带的图片的文件 ID（LibreChat 的 `toolContextMap`）。没有它，「上传一张图让它改」会变成从零生成。
+- **MCP 工具返回的图片**：`MCPToolCallSession.image_sink` 由 Agent 设置，图片按字节判定格式后同样存成运行时文件并展示；
+  模型读到的是 `[Image: <类型>, shown to the user, file ID <ID>]`。没有 sink 或图片无效时仍是 `[Image: <类型>]`。
+- **等待中的进度**：出图要十几秒到一两分钟，这段时间靠 Agent 运行的工具事件说明在等什么
+  （事件合同见 [HTTP API 参考](../../docs/references/http_api_reference.md#agent-运行的进度事件)）。图像工具在其上给出三样东西：
+  - `expected_output(**arguments)`：调用开始时声明将产出几张、多大的图（配置里固定的参数优先于模型填的），
+    Web 据此按比例预留占位框。这是 LibreChat 按请求尺寸缩放占位卡、LobeHub 按张数和比例排网格的做法。
+  - 结果文件：存好的图片挂在本次调用上（`current_tool_call().files`），随 `tool_result` 送达，图片在模型写完正文之前就显示；
+    正文写到同一链接后由正文展示。对应 LibreChat 带调用 ID 的 `attachment`、Dify 的 `message_file`。
+  - 审核拒绝：驱动把 OpenAI 的 `moderation_blocked` 识别为 `ImageRefusedError`，工具把这次调用记为失败、
+    `error_code: "moderation_blocked"`，并告诉对话模型不要换说法重试、如实告诉用户（OpenAI 对该错误的建议）。
+    用户看到固定的一句话，服务商的原话只在搭建者的步骤详情里。
+- **没有进度百分比**：没有厂商给出预计剩余时间；Web 显示的是真实已等待的秒数（LobeHub 的做法），超过 20 秒补一句
+  「复杂画面可能需要一两分钟」。不做模拟进度条，也不做局部预览图（`partial_images` 每张多约 100 个输出 token，出得快时一张都不发）。
+
+未做：普通对话（非 Agent）入口、异步任务类厂商、AIGC 标识后处理、删除会话时清理生成的图片
+（会话清理只看用户消息的 `files`）、按型号的参数约束（LobeHub、Cherry Studio 的每模型元数据）、
+由对话模型自己挑生图模型（LobeHub 的 `listImageModels`）、OpenAI 以外的驱动、出图过程中的局部预览图、
+MCP 工具返回的图片随 `tool_result` 提前送达（它们仍只在正文末尾出现；MCP 工具以文本报错时调用也记为完成）。
+
+相关回归与真实验证：
+
+```sh
+uv run --no-sync pytest tests/unit/test_image_generation.py -q
+IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2 uv run python tests/manual/image_generation_live.py
+```
+
+真实验证记录（2026-12-14，`gpt-image-2.6-sunburst`，`1024x1024`、`quality: low`）：连接校验 9.0 秒；
+经工具生成一张 PNG，11.4 秒、842 token；按文件 ID 改图（风筝改成绿色，其余不变）16.2 秒、1874 token；
+两张都经图片读取服务读回。文件存储用的是内存替身，没有经过对象存储和数据库。
+
+浏览器端到端记录（2026-12-15，本机后端与 Web 开发服务器、本地 PostgreSQL 和对象存储）：在模型管理里给已有的 OpenAI 连接
+添加 `gpt-image-2.6-sunburst`（类型选「图像生成」）；新建 Agent，挂上图像生成工具并在表单里选模型、填 `1024x1024` 与 `low`；
+对话里 gpt-5.4 调用工具生成一张图（工具 9–14 秒），回答下方显示图片，点击可放大；同一会话里要求改色，模型把上一张图的文件 ID
+填进 `image_ids`，工具返回「edited」并显示改后的图。没有在浏览器里跑的：带附件的改图、MCP 工具返回的图片、连接校验按钮。
+
+参数与目录的浏览器记录（2026-12-15，同一环境）：工具表单按模型条目下发的声明渲染出七个参数，并标明哪些留空时由对话模型决定；
+把尺寸清空、质量保持 `low` 后，发给 gpt-5.4 的工具 schema 多出 `size` 与 `background`（没有 `quality`），
+要求「横版」时它选了尺寸，得到 1536×1024 的图（工具 16.3 秒）；给已有连接添加模型时，名称框提示目录里尚未登记的四个生图模型，
+选 `gpt-image-2.6-flare` 后类型自动为「图像生成」，登记后工具的模型下拉里有两个模型。
+
+等待进度的浏览器记录（2026-12-15，同一环境，测试 Agent 的张数固定为 2、质量 `low`，尺寸留给对话模型）：在已有会话里要求
+「横版的雪山日出」，流里依次是三个节点的 `node_started`、`tool_call`（`expected_output` 为 2 张 `1536x1024`）、
+两行 `: keep-alive`、`tool_result`（`completed`，37.2 秒，带两个文件）、逐字正文；页面上步骤数一开始就是 3，
+折叠的步骤面板和顶部进度条显示「正在生成图片」并逐秒计时，下方按 3:2 留出两个占位框，20 秒后出现等待提示，
+图片在正文之前显示，结束后工具行为「已生成图片 37.2s」，图片只在正文里出现一次；日志页的智能体步骤下有工具行和调用参数。
+没有在浏览器里跑的：审核拒绝的提示（只有单测，用的是日志里记到的真实错误体）、发布与分享路径上隐去参数、
+MCP 与其他工具的行、子 Agent 的工具调用。
 
 ## Qwen 文本 rerank
 

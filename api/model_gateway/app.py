@@ -20,13 +20,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity
+from api.model_gateway.catalog import IMAGE_GENERATION
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
 from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.redis_state import RedisAffinity, RedisCooldowns, RedisLimiter, shared_redis
-from api.model_gateway.relay import REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
+from api.model_gateway.relay import IMAGES, REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
 from api.model_gateway.retention import LogCleaner, LogPruner
 from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
 from common.app_config import ModelGatewayConfig, get_app_config
@@ -43,8 +44,10 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     OpenAI's model object says nothing about capabilities, so a caller could not
     tell which models read images; clients that know OpenRouter's field can.
     """
-    inputs = ["text", "image"] if model.vision else ["text"]
-    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"] if "embedding" in model.endpoints else ["scores"]
+    # Images are read on the chat endpoints. An image model takes its reference images on OpenAI's edits
+    # endpoint, which is not relayed, so what can be sent to it here is text.
+    inputs = ["text", "image"] if model.vision and "chat" in model.endpoints else ["text"]
+    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"] if "embedding" in model.endpoints else ["image"] if IMAGE_GENERATION in model.endpoints else ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
 
@@ -206,6 +209,12 @@ def create_app(
     async def embeddings(request: Request) -> Response:
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint="embeddings", model_type="embedding")
+
+    @app.post("/v1/images/generations")
+    async def image_generations(request: Request) -> Response:
+        """OpenAI's Images API, relayed as it is to the image model's own service; the images are not kept here."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint=IMAGES, model_type=IMAGE_GENERATION)
 
     @app.post("/v1/responses")
     async def responses(request: Request) -> Response:

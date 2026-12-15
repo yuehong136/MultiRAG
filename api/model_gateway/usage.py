@@ -28,6 +28,10 @@ class Usage:
     cache_read_tokens: int | None = None
     # Prompt tokens written to the upstream's cache, which Anthropic charges at another rate; part of ``prompt_tokens``.
     cache_write_tokens: int | None = None
+    # The image tokens an image model read and made, which it prices apart from text; part of ``prompt_tokens`` and of
+    # ``completion_tokens``.
+    input_image_tokens: int | None = None
+    output_image_tokens: int | None = None
 
 
 UNAVAILABLE = Usage()
@@ -278,3 +282,149 @@ class AnthropicUsageTap(SSEUsageTap):
                 self._counts["server_tool_use"] = usage["server_tool_use"]
             self.usage = anthropic_usage(self._counts)
         return True
+
+
+# Under this name in a call's usage details: the images an image generation call returned. It is the name of the
+# count in Volcengine Ark's usage; OpenAI's answer lists its images without counting them.
+GENERATED_IMAGES = "generated_images"
+# What an answer says its images are; kept next to the count.
+_IMAGE_FACTS = ("size", "quality", "output_format")
+_OUTPUT_KINDS = ("text_tokens", "image_tokens")
+
+
+def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usage:
+    """The usage of an image generation answer, or of the event that completes a streamed one.
+
+    OpenAI reports ``input_tokens`` and ``output_tokens``, each split into text and image tokens; Volcengine Ark
+    reports ``generated_images`` with ``output_tokens``. The images are counted from the usage when it counts them,
+    else they are ``images`` when the caller counted, else the length of ``data``. An answer with images and no
+    token counts keeps the image count and stays ``unavailable``: its tokens are unknown, not zero.
+    """
+    if not isinstance(payload, dict):
+        return UNAVAILABLE
+    reported = payload.get("usage")
+    usage: dict[str, Any] = reported if isinstance(reported, dict) else {}
+    data = payload.get("data")
+    count = _count(usage.get(GENERATED_IMAGES))
+    if count is None:
+        count = images if images is not None else len(data) if isinstance(data, list) else None
+    details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
+    if count:
+        details[GENERATED_IMAGES] = count
+    details.update({name: payload[name] for name in _IMAGE_FACTS if isinstance(payload.get(name), str)})
+    prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
+    if prompt is None and completion is None and total is None:
+        return Usage(details=details) if details else UNAVAILABLE
+    made = details.get("output_tokens_details", {})
+    # As LiteLLM prices it: output the service does not split into kinds is image output when images came back.
+    output_image = _count(made.get("image_tokens")) if any(kind in made for kind in _OUTPUT_KINDS) else completion if count else None
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        details=details or None,
+        source="reported",
+        input_image_tokens=_count(details.get("input_tokens_details", {}).get("image_tokens")),
+        output_image_tokens=output_image,
+    )
+
+
+def _added(first: Any, second: Any) -> Any:
+    """Two usages' values as one: counts add up, objects are added key by key, anything else is the later one."""
+    if isinstance(first, dict) and isinstance(second, dict):
+        return {name: _added(first.get(name), second.get(name)) for name in {**first, **second}}
+    if type(first) is int and type(second) is int:
+        return first + second
+    return first if second is None else second
+
+
+# How much of an image event's start and end is kept to read: its type, and its usage after the image.
+_IMAGE_EVENT_EDGE = 8192
+_IMAGE_FACT = {name: re.compile(rb'"' + name.encode() + rb'"\s*:\s*"([^"\\]{1,64})"') for name in _IMAGE_FACTS}
+
+
+class ImageUsageTap(SSEUsageTap):
+    """Pass an image generation event stream through as it comes while reading its usage.
+
+    The events are OpenAI's: ``image_generation.partial_image`` for a preview and ``image_generation.completed``
+    for a finished image, which carries the usage (``image_edit.*`` on edits). There is no ``[DONE]`` sentinel;
+    the stream ends when the service closes it.
+
+    An event holds a whole image, megabytes of it, so nothing is held back until the event ends: every chunk goes
+    on at once, and only the start and the end of the event are kept to read its type and its usage.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(hide_usage_only_chunk=False)
+        self._head = bytearray()
+        self._tail = bytearray()
+        # Line ends that may be the first half of the separator the next chunk completes.
+        self._open_end = bytearray()
+
+    def feed(self, chunk: bytes) -> bytes:
+        data = bytes(self._open_end) + chunk
+        self._open_end.clear()
+        start = 0
+        while True:
+            found = [(index, index + len(separator)) for separator in _EVENT_SEPARATORS if (index := data.find(separator, start)) >= 0]
+            if not found:
+                break
+            end, following = min(found)
+            self._take(data[start:end])
+            self._read_event()
+            start = following
+        rest = data[start:]
+        held = min(len(rest) - len(rest.rstrip(b"\r\n")), 3)
+        self._take(rest[: len(rest) - held])
+        self._open_end += rest[len(rest) - held :]
+        return chunk
+
+    def flush(self) -> bytes:
+        self._take(bytes(self._open_end))
+        self._open_end.clear()
+        self._read_event()
+        return b""
+
+    def _take(self, piece: bytes) -> None:
+        room = _IMAGE_EVENT_EDGE - len(self._head)
+        if room > 0:
+            self._head += piece[:room]
+        self._tail += piece
+        if len(self._tail) > 2 * _IMAGE_EVENT_EDGE:
+            del self._tail[:-_IMAGE_EVENT_EDGE]
+
+    def _read_event(self) -> None:
+        head, tail = bytes(self._head), bytes(self._tail[-_IMAGE_EVENT_EDGE:])
+        self._head.clear()
+        self._tail.clear()
+        if b".completed" not in head and b".completed" not in tail:
+            return
+        payload: dict[str, Any] = {}
+        for edge in (tail, head):
+            found = _USAGE_OBJECT.search(edge)
+            if found is None:
+                continue
+            try:
+                payload["usage"], _ = json.JSONDecoder().raw_decode(edge[found.end() - 1 :].decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            break
+        for name, pattern in _IMAGE_FACT.items():
+            said = pattern.search(tail) or pattern.search(head)
+            if said is not None:
+                payload[name] = said.group(1).decode("utf-8", "replace")
+        # One finished image per event, unless the usage counts them itself.
+        usage = image_usage_from_payload(payload, images=1)
+        if self.usage is UNAVAILABLE:
+            self.usage = usage
+            return
+        earlier = self.usage
+        self.usage = Usage(
+            prompt_tokens=_added(earlier.prompt_tokens, usage.prompt_tokens),
+            completion_tokens=_added(earlier.completion_tokens, usage.completion_tokens),
+            total_tokens=_added(earlier.total_tokens, usage.total_tokens),
+            details=_added(earlier.details, usage.details),
+            source="reported" if "reported" in (earlier.source, usage.source) else "unavailable",
+            input_image_tokens=_added(earlier.input_image_tokens, usage.input_image_tokens),
+            output_image_tokens=_added(earlier.output_image_tokens, usage.output_image_tokens),
+        )
