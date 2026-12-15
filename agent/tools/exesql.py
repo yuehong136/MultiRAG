@@ -27,6 +27,7 @@ import pymysql
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common.exceptions import ToolError
 from common.ssrf_guard import assert_host_is_safe
 
 
@@ -96,7 +97,7 @@ class ExeSQL(ToolBase, ABC):
 
         sql = kwargs.get("sql")
         if not sql:
-            raise Exception("SQL for `ExeSQL` MUST not be empty.")
+            raise ToolError("SQL for `ExeSQL` MUST not be empty.", code="invalid_arguments")
 
         if self.check_if_canceled("ExeSQL processing"):
             return

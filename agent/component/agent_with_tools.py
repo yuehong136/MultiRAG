@@ -288,6 +288,10 @@ class Agent(LLM, ToolBase):
         prompt, msg, user_defined_prompt = await asyncio.to_thread(self._prepare_prompt_variables)
         prompt = await self._with_tool_context(prompt)
         await self._prepare_chat_model()
+        if not self.chat_mdl.is_tools:
+            # The model is not given the tools and answers without them. Say so where the Agent's builder is
+            # looking instead of only in the server log: the shape is the AI SDK's call warning.
+            self._canvas.emit_run_event("node_warning", {"component_id": self._id.split("-->")[0], "type": "unsupported", "feature": "tools", "model": self.chat_mdl.llm_name})
         output_schema = self._get_output_schema()
         schema_prompt = ""
         if output_schema:
@@ -413,6 +417,7 @@ class Agent(LLM, ToolBase):
         if detected is None:
             return None
         made = store_runtime_image(self._canvas.artifact_owner_id, data, detected, f"mcp-image-{len(self._mcp_images) + 1}")
+        self._canvas.keep_run_file(made)
         self._mcp_images = (*self._mcp_images, made)
         return made["id"]
 

@@ -21,7 +21,7 @@ def test_provider_metadata_does_not_import_model_families() -> None:
         import sys
         from core import llm
 
-        families = ['chat', 'cv', 'embedding', 'rerank', 'sequence2txt', 'tts', 'ocr_model']
+        families = ['chat', 'cv', 'embedding', 'rerank', 'sequence2txt', 'tts', 'ocr_model', 'image_generation']
         assert not any('core.llm.' + family in sys.modules for family in families)
         assert not any(name in vars(llm) for name in llm.__all__)
         assert set(llm.__all__) <= set(dir(llm))
@@ -34,7 +34,10 @@ def test_provider_metadata_does_not_import_model_families() -> None:
             raise AssertionError('unknown registry must raise')
         print(json.dumps({'familiesLoaded': [], 'publicRegistries': sorted(llm.__all__)}))
     """)
-    assert observed == {"familiesLoaded": [], "publicRegistries": ["ChatModel", "CvModel", "EmbeddingModel", "ModelMeta", "OcrModel", "RerankModel", "Seq2txtModel", "TTSModel"]}
+    assert observed == {
+        "familiesLoaded": [],
+        "publicRegistries": ["ChatModel", "CvModel", "EmbeddingModel", "ImageGenerationModel", "ModelMeta", "OcrModel", "RerankModel", "Seq2txtModel", "TTSModel"],
+    }
 
 
 def test_first_factory_initialization_is_atomic_and_failed_import_can_retry() -> None:

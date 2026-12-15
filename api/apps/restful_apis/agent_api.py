@@ -49,14 +49,15 @@ from api.db.services.canvas_service import (
 from api.db.services.canvas_service import (
     completion as agent_completion,
 )
-from api.db.services.file_service import FileService, RuntimeAttachmentError, UploadInfoArgumentError
+from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError, UploadInfoArgumentError
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 from api.db.services.task_cancellation_service import bind_canvas_task, require_canvas
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, queue_dataflow
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.db.services.user_service import TenantService
 from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
-from api.utils.agent_completion import TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
+from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, public_agent_event
 from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
@@ -283,39 +284,45 @@ def templates(db: Session = Depends(get_db), user: User = Depends(manager)) -> J
 
 
 @router.delete("/agents/{agent_id:canvas_id}", summary="删除Canvas", response_description="成功删除Canvas")
-def rm(agent_id: str, db: Session = Depends(get_db), user=Depends(manager)):
+async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> JSONResponse:
     """
-    批量删除Canvas
+    删除Canvas
 
-    概要：删除指定的一个或多个Canvas，只有Canvas所有者有权限执行此操作。
-
-    参数：
-    - **request_body**: 请求体
-        - canvas_ids: Canvas ID列表，支持批量删除
+    概要：删除指定的Canvas及其全部会话，只有Canvas所有者有权限执行此操作。
 
     返回：
     - dict: 操作结果
         - data: True 表示删除成功
 
     功能：
-    1. 遍历Canvas ID列表
-    2. 验证用户对每个Canvas的权限
-    3. 执行删除操作
-
-    权限要求：
-    - 用户必须是Canvas的所有者
+    1. 验证用户是Canvas的所有者
+    2. 逐个删除它的会话：先确认删除该会话独占的运行时文件（用户上传的附件、工具生成的图片），再删会话
+    3. 删除Canvas
 
     异常处理：
     - 如果用户无权限，返回 OPERATING_ERROR
+    - 文件清理无法确认时返回 EXCEPTION_ERROR：已清理的会话已删除，其余会话和Canvas保留，可重试
 
     注意：
     - 删除操作不可逆
-    - 删除Canvas不会删除关联的会话记录
-    - 建议删除前确认
+    - Canvas删除后没有接口能再打开或删除它的会话，所以会话随Canvas一起删除
+    - 版本快照不在此接口删除
     """
-    if not UserCanvasService.query(db, user_id=user.id, id=agent_id):
+    owner_id = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id, UserCanvas.user_id == user.id))
+    await db.rollback()
+    if owner_id is None:
         return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
-    UserCanvasService.delete_by_id(db, agent_id)
+    try:
+        await RuntimeAttachmentService.delete_agent_sessions(db, agent_id=agent_id, agent_owner_id=owner_id, deleter_id=user.platform_user_id)
+    except RuntimeUploadCleanupError:
+        logging.exception("Agent session file cleanup failed")
+        return get_json_result(retcode=RetCode.EXCEPTION_ERROR, retmsg="Session file cleanup could not be confirmed; retry deletion.", data=False)
+    try:
+        await db.execute(delete(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == owner_id))
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
     return get_json_result(data=True)
 
 
@@ -803,6 +810,9 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
     async def persist_failure(message: str) -> None:
         nonlocal round_persisted
         conversation["message"] = conversation["message"][:1]
+        if canvas.run_files and conversation["message"]:
+            # No answer is kept for a failed attempt; what it made stays the session's to remove.
+            conversation["message"][-1] = {**conversation["message"][-1], GENERATED_FILES: copy.deepcopy(canvas.run_files)}
         conversation["reference"] = []
         conversation["errors"] = message
         canvas.history = prior_history + [entry for entry in canvas.history[len(prior_history) :] if entry[0] == "user"]
@@ -912,6 +922,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
             finish_attempted = True
             await asyncio.to_thread(require_runtime_finish, canvas.task_id)
             assistant: dict[str, Any] = {"role": "assistant", "content": logged_content, "id": canvas.task_id, "created_at": time.time()}
+            if canvas.run_files:
+                assistant[GENERATED_FILES] = copy.deepcopy(canvas.run_files)
             for field in ("structured", "trace"):
                 if field in result["data"]:
                     assistant[field] = copy.deepcopy(result["data"][field])
@@ -1077,6 +1089,9 @@ async def exp_agent_completion(
                     # Whether the caller is the builder is the run's own record, not a flag of this request: later
                     # turns of a published session arrive without `release`.
                     yield "data:" + json.dumps(ans if prepared.builder else public_agent_event(ans), ensure_ascii=False) + "\n\n"
+                elif event in BUILDER_ONLY_EVENTS and prepared.builder:
+                    # How a node is set up is its builder's to correct; a viewer of the published Agent is not told.
+                    yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
         except Exception:
             logging.exception("Agent stream failed")
             yield "data:" + json.dumps({"event": "error", "code": 100, "message": "Agent completion failed.", "data": {"error": "Agent completion failed."}}) + "\n\n"
@@ -1898,13 +1913,14 @@ async def del_session(
     user: Principal = Depends(async_current_user),
     canvas: UserCanvas = Depends(_require_canvas_access),
 ) -> JSONResponse:
-    deleted_id = await db.scalar(
-        delete(API4Conversation).where(API4Conversation.id == session_id, API4Conversation.dialog_id == canvas_id, API4Conversation.source == "agent").returning(API4Conversation.id)
-    )
-    if deleted_id is None:
-        await db.rollback()
-        return get_data_error_result(retmsg="Session not found.")
-    await db.commit()
+    agent_owner_id = canvas.user_id
+    try:
+        # The files the session alone refers to go first: once its row is gone nothing names them.
+        if not await RuntimeAttachmentService.delete_agent_session(db, agent_id=canvas_id, agent_owner_id=agent_owner_id, session_id=session_id, deleter_id=user.platform_user_id):
+            return get_data_error_result(retmsg="Session not found.")
+    except RuntimeUploadCleanupError:
+        logging.exception("Agent session file cleanup failed")
+        return get_json_result(retcode=RetCode.EXCEPTION_ERROR, retmsg="Session file cleanup could not be confirmed; retry deletion.", data=False)
     return get_json_result(data=1)
 
 

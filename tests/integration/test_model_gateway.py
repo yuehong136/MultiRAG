@@ -1134,6 +1134,10 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
     with management(owned_engine, owner) as admin:
         models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
         assert (models[image_id]["servable_types"], models[image_id]["endpoints"], models[image_id]["state"]) == (["image_generation"], ["images.generations"], "callable")
+        # What its image tokens cost is listed with the price: the text output rate alone would read as free.
+        listed = default_table().lookup("OpenAI", "gpt-image-2")
+        assert models[image_id]["pricing"]["output_cost_per_image_token"] == float(listed.base.output_image) > models[image_id]["pricing"]["output_cost_per_token"]
+        assert models[image_id]["pricing"]["input_cost_per_image_token"] == float(listed.base.input_image)
         assert (models[elsewhere_id]["state"], models[elsewhere_id]["reason"]) == ("unavailable", "endpoint_not_supported")
         key = admin.post(f"{_PREFIX}/keys", json={"name": "images", "allowed_model_ids": [image_id, chat_id]}).json()["data"]["key"]
 
@@ -1837,7 +1841,15 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
         # The operator prices the model; later calls carry their cost.
         assert admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"output_cost_per_token": "0.000002"}).status_code == 422
         priced = admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"input_cost_per_token": "0.000001", "output_cost_per_token": "0.000002"}).json()["data"]
-        assert priced["pricing"] == {"source": "custom", "input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06, "cache_read_input_token_cost": None, "tiered": False}
+        assert priced["pricing"] == {
+            "source": "custom",
+            "input_cost_per_token": 1e-06,
+            "output_cost_per_token": 2e-06,
+            "cache_read_input_token_cost": None,
+            "input_cost_per_image_token": None,
+            "output_cost_per_image_token": None,
+            "tiered": False,
+        }
         assert priced["custom_pricing"] == {"input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06, "cache_read_input_token_cost": None}
 
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:

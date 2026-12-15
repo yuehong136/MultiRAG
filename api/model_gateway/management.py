@@ -118,6 +118,10 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
                 "input_cost_per_token": _rate(price.base.input),
                 "output_cost_per_token": _rate(price.base.output),
                 "cache_read_input_token_cost": _rate(price.base.cache_read),
+                # What an image token is charged at where that differs from text, as an image model's output does;
+                # ``None`` charges it like any other token read or made.
+                "input_cost_per_image_token": _rate(price.base.input_image),
+                "output_cost_per_image_token": _rate(price.base.output_image),
                 # Larger prompts are charged at other rates.
                 "tiered": bool(price.above or price.ranges),
             }

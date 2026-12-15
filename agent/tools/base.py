@@ -27,7 +27,8 @@ from timeit import default_timer as timer
 from typing import Any, TypedDict
 
 from agent.component.base import ComponentBase, ComponentParamBase
-from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding, MCPToolCallSession, ToolCallSession
+from common.exceptions import ToolError, tool_failure_text
+from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding, MCPToolCallSession, ToolCallSession, mcp_call_outcome
 from common.misc_utils import get_uuid, hash_str2int, thread_pool_exec
 from core.prompts.generator import kb_prompt
 
@@ -35,6 +36,10 @@ from core.prompts.generator import kb_prompt
 # 2 KB is what upstream RAGFlow's chat stream gives a tool's arguments.
 _ARGS_LIMIT = 2048
 _ERROR_LIMIT = 500
+# The ``error_code`` of a failure no tool author wrote a message for.
+INTERNAL_ERROR = "internal_error"
+# The ``error_code`` of an MCP tool call its server answered with an error, or could not be reached for.
+MCP_ERROR = "mcp_error"
 
 
 @dataclass
@@ -49,6 +54,12 @@ class ToolCall:
     files: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
     error_code: str | None = None
+
+    def fail(self, error: BaseException) -> None:
+        """Record why the call failed, for whoever builds the Agent: the model reads ``tool_failure_text`` instead."""
+        expected = isinstance(error, ToolError)
+        self.error = self.error or (str(error) if expected else f"{type(error).__name__}: {error}")
+        self.error_code = self.error_code or (error.code if expected else INTERNAL_ERROR)
 
 
 _CURRENT_CALL: ContextVar[ToolCall | None] = ContextVar("agent_tool_call", default=None)
@@ -111,11 +122,11 @@ class LLMToolPluginCallSession(ToolCallSession):
             logging.exception("[ToolCall] could not describe call name=%s", name)
         self.emit("tool_call", data)
 
-    def _emit_result(self, call: ToolCall, name: str, tool_obj: object, elapsed: float, error: str | None = None) -> None:
+    def _emit_result(self, call: ToolCall, name: str, tool_obj: object, elapsed: float) -> None:
         """Say how the call ended: ``tool_result`` under the same ``call_id``, the outcome without the result itself."""
         if self.emit is None:
             return
-        error = error or call.error
+        error = call.error
         failed = bool(error or call.error_code)
         data: dict[str, Any] = {
             "call_id": call.call_id,
@@ -145,9 +156,10 @@ class LLMToolPluginCallSession(ToolCallSession):
 
         用于纯异步上下文（如 FastAPI async 端点），避免在已运行的事件循环中调用 asyncio.run()。
         """
-        assert name in self.tools_map, f"LLM tool {name} does not exist"
+        if name not in self.tools_map:
+            raise ToolError(f"Tool {name} does not exist", code="unknown_tool")
         if not isinstance(arguments, Mapping):
-            raise TypeError(f"Tool arguments for {name} must be an object, got {type(arguments).__name__}")
+            raise ToolError(f"Tool arguments for {name} must be an object, got {type(arguments).__name__}", code="invalid_arguments")
         logging.info("[ToolCall] invoke name=%s", name)
         st = timer()
         tool_obj = self.tools_map[name]
@@ -157,7 +169,9 @@ class LLMToolPluginCallSession(ToolCallSession):
         try:
             resp = await self._dispatch(name, tool_obj, arguments)
         except Exception as error:
-            self._emit_result(call, name, tool_obj, timer() - st, error=str(error) or type(error).__name__)
+            # The caller turns what is raised here into the model's text with ``tool_failure_text``.
+            call.fail(error)
+            self._emit_result(call, name, tool_obj, timer() - st)
             raise
         finally:
             _CURRENT_CALL.reset(token)
@@ -168,22 +182,27 @@ class LLMToolPluginCallSession(ToolCallSession):
         self._emit_result(call, name, tool_obj, elapsed)
         return resp
 
+    @staticmethod
+    async def _call_mcp(session: Any, name: str, arguments: Mapping[str, Any]) -> Any:
+        """Call an MCP tool; what its server says of a failure is for the model, and the call counts as failed."""
+        with mcp_call_outcome() as outcome:
+            resp = await thread_pool_exec(session.tool_call, name, arguments, MCP_TOOL_CALL_TIMEOUT)
+        if outcome.get("is_error") and (call := current_tool_call()) is not None:
+            call.error = call.error or str(outcome.get("error") or resp)
+            call.error_code = call.error_code or MCP_ERROR
+        return resp
+
     async def _dispatch(self, name: str, tool_obj: Any, arguments: Mapping[str, Any]) -> Any:
         if isinstance(tool_obj, MCPToolBinding):
             # The alias selected by the model is never used as authorization
             # or wire authority. Dispatch only the server canonical name.
-            resp = await thread_pool_exec(
-                tool_obj.session.tool_call,
-                tool_obj.original_name,
-                arguments,
-                MCP_TOOL_CALL_TIMEOUT,
-            )
+            resp = await self._call_mcp(tool_obj.session, tool_obj.original_name, arguments)
             recent_logs = getattr(tool_obj.session, "_recent_logs", None)
             if recent_logs:
                 self.callback(f"{name}:mcp_logs", {}, "\n".join(recent_logs))
         elif isinstance(tool_obj, MCPToolCallSession):
             # MCP 调用仍然是同步的，需要放到线程中
-            resp = await thread_pool_exec(tool_obj.tool_call, name, arguments, MCP_TOOL_CALL_TIMEOUT)
+            resp = await self._call_mcp(tool_obj, name, arguments)
             # Phase 4: 将 MCP 服务端日志/进度通过 callback 上报前端
             # 兼容性：无日志时 _recent_logs 为空列表，自动跳过
             recent_logs = getattr(tool_obj, "_recent_logs", None)
@@ -270,6 +289,25 @@ class ToolBase(ComponentBase):
     def get_meta(self) -> dict[str, Any]:
         return self._param.get_meta()
 
+    def _failed(self, error: Exception) -> str:
+        """Record that the run raised, and return what its caller reads of it.
+
+        Called by a model, the tool answers with ``tool_failure_text``: a ``ToolError``'s own message, or the
+        fixed sentence for anything its author did not expect. Run as a node of the canvas, the error is the
+        node's, as before.
+        """
+        call = current_tool_call()
+        if call is None:
+            logging.exception(error)
+            self._param.outputs["_ERROR"] = {"value": str(error)}
+            return str(error)
+        call.fail(error)
+        if isinstance(error, ToolError):
+            logging.info("[ToolCall] failed call_id=%s tool=%s code=%s", call.call_id, self.component_name, error.code)
+        else:
+            logging.error("[ToolCall] failed call_id=%s tool=%s", call.call_id, self.component_name, exc_info=error)
+        return tool_failure_text(error)
+
     def invoke(self, **kwargs):
         if self.check_if_canceled("Tool processing"):
             return
@@ -278,11 +316,7 @@ class ToolBase(ComponentBase):
         try:
             res = self._invoke(**kwargs)
         except Exception as e:
-            self._param.outputs["_ERROR"] = {"value": str(e)}
-            logging.exception(e)
-            res = str(e)
-            if (call := current_tool_call()) is not None:
-                call.error = call.error or res
+            res = self._failed(e)
         self._param.debug_inputs = []
 
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
@@ -307,11 +341,7 @@ class ToolBase(ComponentBase):
             else:
                 res = await thread_pool_exec(self._invoke, **kwargs)
         except Exception as e:
-            self._param.outputs["_ERROR"] = {"value": str(e)}
-            logging.exception(e)
-            res = str(e)
-            if (call := current_tool_call()) is not None:
-                call.error = call.error or res
+            res = self._failed(e)
         self._param.debug_inputs = []
 
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))

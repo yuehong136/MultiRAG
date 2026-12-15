@@ -573,6 +573,11 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   并记 `generated_images`（张数；字段名取自火山方舟 SDK，上游没报时数 `data` 的条数）、`size`、`quality`、`output_format`。
   输出没有拆分时全部算作图像 token（火山方舟如此，LiteLLM 也这样处理）。不报 token 的上游，token 为空、`usage_source` 为 `unavailable`，张数照记。
 - **费用**：图像 token 按价格表里的图像单价计，见第 6 节。按张计价的模型目前没有价格。
+- **目录里的价格**：`pricing` 另带 `input_cost_per_image_token`、`output_cost_per_image_token`（LiteLLM 的字段名），
+  价格没有单列图像单价时为 `null`，表示图像 token 按文本价计（管理者自定的价格就是这样）。生图模型没有文本输出价，
+  只看 `output_cost_per_token` 会读成 0；Web 的价格列对生图模型在输出位显示图像输出 token 价，悬浮列出文本输入、
+  图像输入、图像输出三项。按 token 计价的生图模型这样展示，与 OpenRouter、Vercel AI Gateway 的模型列表一致；
+  不把 token 价折算成每张价。
 - **健康检查**：不探测，见下面的后台健康检查。
 - **`/v1/models`**：`architecture.modality` 是 `text->image`。价格表把这些模型标为可读图，那是改图端点的能力，这里没有转发，所以输入只列 `text`。
 - 选部署、换部署重试、限额、调用记录与其他端点相同，调用记录的 `endpoint` 是 `images.generations`。

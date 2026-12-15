@@ -17,6 +17,7 @@ from PIL import Image
 import agent.tools.image_generation as tool_module
 import api.db.services.llm_service as llm_service
 import core.llm.image_generation as driver_module
+from agent.canvas import Canvas
 from agent.component.agent_with_tools import Agent
 from agent.tools.base import LLMToolPluginCallSession
 from agent.tools.image_generation import ImageGeneration, ImageGenerationParam, runtime_image_url, runtime_images_context
@@ -127,6 +128,30 @@ async def test_given_images_make_the_same_call_an_edit(monkeypatch: pytest.Monke
     assert result.total_tokens == 0
 
 
+async def test_every_declared_parameter_may_be_set_whether_the_call_generates_or_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _answer(PNG)
+
+    # What a builder may fix on the tool: one value for each parameter the driver declares.
+    chosen = {"size": "1024x1024", "quality": "high", "background": "opaque", "output_format": "jpeg", "output_compression": 80, "moderation": "low", "n": 2}
+    assert chosen.keys() == OpenAIImage.PARAMETERS.keys()
+    driver = _driver(monkeypatch, handler)
+
+    await driver.async_generate("a red kite", **chosen)
+    await driver.async_generate("make it night", [InputImage(PNG, "image/png", "photo.png")], **chosen)
+
+    generation, edit = requests
+    assert generation.url == "https://api.openai.test/v1/images/generations"
+    assert json.loads(generation.content) == {"model": "gpt-image-2", "prompt": "a red kite", **chosen}
+    # The SDK's ``images.edit`` takes no moderation level: the edit is made with every other setting.
+    assert edit.url == "https://api.openai.test/v1/images/edits"
+    sent = {name for name in OpenAIImage.PARAMETERS if f'name="{name}"'.encode() in edit.content}
+    assert sent == OpenAIImage.PARAMETERS.keys() - OpenAIImage.GENERATION_ONLY == chosen.keys() - {"moderation"}
+
+
 @pytest.mark.parametrize("answer", [httpx.Response(200, json={"created": 1, "data": []}), httpx.Response(200, json={"created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]})])
 async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
     with pytest.raises(ValueError, match="without an image"):
@@ -194,13 +219,19 @@ class _Files:
         return [{"id": file_id, "name": self.files[file_id][0], "mime_type": self.files[file_id][1]} for file_id in dict.fromkeys(file_ids)]
 
 
+class _RunCanvas(SimpleNamespace):
+    """What a tool that makes files uses of its Canvas: whose they are, and the run's own note of them."""
+
+    keep_run_file = Canvas.keep_run_file
+
+
 def _tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, Any] | None = None, file_refs: list[Any] | None = None) -> ImageGeneration:
     tool = object.__new__(ImageGeneration)
     tool._id = "image"
     tool._param = ImageGenerationParam()
     tool._param.llm_id = "model-id"
     tool._param.params = params or {}
-    tool._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": file_refs or []}, is_canceled=lambda: False, get_tenant_id=lambda: "tenant")
+    tool._canvas = _RunCanvas(artifact_owner_id=OWNER, run_files=[], globals={"sys.file_refs": file_refs or []}, is_canceled=lambda: False, get_tenant_id=lambda: "tenant")
     monkeypatch.setattr(tool, "_load_model", lambda: bundle)
     monkeypatch.setattr(tool, "_provider", lambda: "OpenAI")
     return tool
@@ -286,6 +317,8 @@ async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_o
     assert bundle.closed == 1
     assert files.stored == [(OWNER, "image-1.png", PNG, "image/png")]
     assert tool.output("_ARTIFACTS") == [{"id": FIRST, "name": "image-1.png", "url": runtime_image_url(FIRST), "mime_type": "image/png", "size": len(PNG)}]
+    # The run notes whose file it made, for the session that will show it and one day remove it.
+    assert tool._canvas.run_files == [{"id": FIRST, "name": "image-1.png", "mime_type": "image/png", "size": len(PNG), "created_by": OWNER}]
     assert runtime_image_url(FIRST) == f"/api/v1/documents/runtime/{FIRST}/image"
     assert FIRST in answer and "generated" in answer
     assert base64.b64encode(PNG).decode() not in answer
@@ -411,7 +444,7 @@ async def test_the_agent_adds_tool_context_to_its_prompt_and_shows_images_from_m
             return "Images attached: one"
 
     agent = object.__new__(Agent)
-    agent._canvas = SimpleNamespace(artifact_owner_id=OWNER)
+    agent._canvas = _RunCanvas(artifact_owner_id=OWNER, run_files=[])
     agent.tools = {"image": _WithContext(), "plain": object()}
 
     assert await agent._with_tool_context("You are helpful.") == "You are helpful.\n\nImages attached: one"
@@ -419,6 +452,7 @@ async def test_the_agent_adds_tool_context_to_its_prompt_and_shows_images_from_m
     # The declared type is not trusted: a file that is no image is not kept.
     assert agent._keep_mcp_image(b"<svg/>", "image/png") is None
     assert files.stored == [(OWNER, "mcp-image-1.png", PNG, "image/png")]
+    assert agent._canvas.run_files == [{"id": FIRST, "name": "mcp-image-1.png", "mime_type": "image/png", "size": len(PNG), "created_by": OWNER}]
     assert agent._collect_tool_artifact_markdown() == f"![mcp-image-1.png]({runtime_image_url(FIRST)})"
 
     agent._param = SimpleNamespace(outputs={}, inputs={}, debug_inputs={})

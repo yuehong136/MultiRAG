@@ -27,6 +27,7 @@ from api.db.services.agent_execution_service import execution_context, principal
 from api.db.services.api_service import API4ConversationService
 from api.db.services.common_service import CommonService
 from api.db.services.file_service import FileService
+from api.db.services.runtime_attachment_service import GENERATED_FILES
 from api.db.services.task_cancellation_service import bind_canvas_task
 from api.db.services.user_canvas_version import UserCanvasVersionService
 from api.identity.mcp_delegation.contracts import McpDelegationError
@@ -714,6 +715,9 @@ async def completion(
         nonlocal round_persisted
         # Keep the attempted user input and failure, without an assistant success.
         conv["message"] = conv["message"][:attempted_message_count]
+        if canvas.run_files and conv["message"]:
+            # No answer is kept for a failed attempt; what it made stays the session's to remove.
+            conv["message"][-1] = {**conv["message"][-1], GENERATED_FILES: copy.deepcopy(canvas.run_files)}
         conv["reference"] = copy.deepcopy(prior_references)
         conv["errors"] = message
         # Canvas EOF has already appended its assistant output. Only a
@@ -803,6 +807,8 @@ async def completion(
 
         # 结束：写入 assistant 消息、引用、错误，并更新持久层
         assistant_message = {"role": "assistant", "content": txt, "created_at": time.time(), "id": message_id}
+        if canvas.run_files:
+            assistant_message[GENERATED_FILES] = copy.deepcopy(canvas.run_files)
         if aggregate.structured:
             assistant_message["structured"] = copy.deepcopy(aggregate.structured)
         if aggregate.return_trace:

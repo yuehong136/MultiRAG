@@ -29,6 +29,8 @@ def normalize_agent_event(event: Any) -> dict[str, Any]:
 # long it took and the files it made, as upstream RAGFlow's chat stream passes "tool identity and outcome".
 TOOL_EVENTS = frozenset({"tool_call", "tool_result"})
 _BUILDER_ONLY_TOOL_FIELDS = ("args", "args_truncated", "error")
+# How a node is set up is its builder's to correct: a viewer of a published Agent is not sent these at all.
+BUILDER_ONLY_EVENTS = frozenset({"node_warning"})
 
 
 def public_agent_event(event: dict[str, Any]) -> dict[str, Any]:

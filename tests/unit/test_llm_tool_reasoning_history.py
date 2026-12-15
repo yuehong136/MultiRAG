@@ -10,6 +10,7 @@ import pytest
 from openai.types.chat import ChatCompletionMessageToolCall
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
+from common.exceptions import TOOL_FAILED
 from core.llm import ChatModel, chat
 from core.llm.chat_model.base import Base as SyncBase
 from core.llm.chat_model.models.deepseek_chat import DeepSeekChat
@@ -96,7 +97,8 @@ def _check_history(requests: list[list[dict[str, Any]]], *, deepseek: bool, fail
     assert len(first_assistant["tool_calls"]) == 2
     assert requests[2][1] == first_assistant
     assert requests[1][2]["content"] == '{"content": "first"}'
-    assert requests[1][3]["content"] == ("tool unavailable" if fail else '{"content": "second"}')
+    # What a tool raised is not the model's to read, unless the tool wrote it for the model.
+    assert requests[1][3]["content"] == (TOOL_FAILED if fail else '{"content": "second"}')
 
 
 @pytest.mark.parametrize("stream", [False, True])

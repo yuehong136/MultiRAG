@@ -66,6 +66,28 @@ MCP_OWNER_LOOP_START_TIMEOUT = 5.0
 MCP_APPEND_SERVER_LOGS_TO_RESULT = os.environ.get("MCP_APPEND_SERVER_LOGS_TO_RESULT", "false").lower() in {"1", "true", "yes", "on"}
 
 from common.constants import MCPServerType
+from common.exceptions import TOOL_FAILED
+
+# How the MCP tool call made in this context ended, for a caller that needs more than the text it returns.
+# Calls made at once may share a session, so the session's own record of its last call cannot tell them apart.
+_CALL_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar("mcp_call_outcome", default=None)
+
+
+@contextmanager
+def mcp_call_outcome() -> Iterator[dict[str, Any]]:
+    """Collect how the MCP tool call made inside the block ended: ``is_error`` and the ``error`` text, when it failed."""
+    outcome: dict[str, Any] = {}
+    token = _CALL_OUTCOME.set(outcome)
+    try:
+        yield outcome
+    finally:
+        _CALL_OUTCOME.reset(token)
+
+
+def _call_failed(error: str) -> None:
+    if (outcome := _CALL_OUTCOME.get()) is not None:
+        outcome.update(is_error=True, error=error)
+
 
 # MCP 日志级别 → Python logging 级别映射（Phase 4）
 _MCP_LEVEL_MAP: dict[str, int] = {
@@ -859,6 +881,7 @@ class MCPToolCallSession(ToolCallSession):
                 "server_logs": list(call_logs),
                 "is_error": True,
             }
+            _call_failed(f"MCP server error: {result.content}")
             return f"MCP server error: {result.content}"
 
         parts: list[str] = []
@@ -1135,6 +1158,7 @@ class MCPToolCallSession(ToolCallSession):
     @override
     def tool_call(self, name: str, arguments: dict[str, Any], timeout: float | int = MCP_TOOL_CALL_TIMEOUT) -> str:
         if self._close:
+            _call_failed("Session is closed")
             return "Error: Session is closed"
 
         # 将 timeout 传递给内层 _call_mcp_tool，确保 MCP 实际调用也使用相同的超时
@@ -1145,11 +1169,13 @@ class MCPToolCallSession(ToolCallSession):
         except MCPToolTimeoutError as e:
             # 内层 MCP 调用超时（从协程内部抛出），说明 MCP 服务端在 timeout 秒内未响应
             logging.error(f"MCP tool '{name}' timed out on server {self._mcp_server.id}: {e}")
+            _call_failed(str(e))
             return f"Timeout calling tool '{name}' (timeout={timeout}s). The MCP server did not respond in time."
         except FuturesTimeoutError:
             # 外层 future 超时（调度层面），一般不会触发（因为外层 timeout 更大）
             future.cancel()
             logging.error(f"Future timeout calling tool '{name}' on MCP server: {self._mcp_server.id} (timeout={timeout})")
+            _call_failed(f"Timeout calling tool '{name}' (timeout={timeout}).")
             return f"Timeout calling tool '{name}' (timeout={timeout})."
         except MCPConnectionError as error:
             if error.status_code == 401:
@@ -1169,10 +1195,13 @@ class MCPToolCallSession(ToolCallSession):
                 "connection_status": error.status_code,
             }
             logging.error(text)
+            _call_failed(text)
             return text
         except Exception as e:
+            # Not a failure anyone wrote a message for: the model is told only that the tool failed.
             logging.exception(f"Error calling tool '{name}' on MCP server: {self._mcp_server.id}")
-            return f"Error calling tool '{name}': {e}."
+            _call_failed(f"{type(e).__name__}: {e}")
+            return TOOL_FAILED
 
     async def _close_on_event_loop(self, timeout: float = 5) -> None:
         """Close the SDK client on the loop that owns its async resources."""

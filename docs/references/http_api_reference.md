@@ -229,6 +229,8 @@ reset 不会将它们静默转换为空变量。
 | 普通 **POST** `/agents/chat/completions`，首次传 `release: true` | 首次运行发布快照并创建会话，恢复默认值；`stream` 可为 true/false |
 | 同一路径传 `agent_id`、`session_id`、`query`、`stream` | 装载该会话保存的 DSL，继续运行值和历史；`release` 不替换已有会话 DSL |
 | **POST** `/agents/{agent_id}/reset`，空 body | SQL Canvas 恢复变量默认值并清空运行状态，成功返回 `retcode=0` 和 `data` DSL；既有会话、版本和 Redis 编辑器副本保持原状态 |
+| **DELETE** `/agents/{agent_id}/sessions/{session_id}` | 删除会话，连同只有它还在用的运行时文件（见下）；成功 `retcode=0`、`data=1` |
+| **DELETE** `/agents/{agent_id}`（仅 owner） | 先逐个删除该 Agent 的会话及其文件，再删除 Agent；版本快照不在此删除；成功 `retcode=0`、`data=true` |
 | **POST** `/agents/{agent_id}/components/{component_id}/debug`，body `{"params": {}}` | 从 SQL Canvas 建立临时运行实例并 reset；返回组件输出，不保存 Canvas 或会话状态 |
 
 普通会话运行的 SSE 成功帧带本次 `session_id`，非流式成功响应为
@@ -315,6 +317,20 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 已有 session 分支在 SQL 保存成功后才交付终态/表单，每轮引用追加保存，读取兼容历史
 单包/数组/按序号的字典；chunk citation map 保留 citation_id。会话不提交草稿 replica。
 
+**会话的文件随会话删除。** 会话里的运行时文件有两类：用户消息附带的上传（消息的 `files`），以及运行中工具产出的文件
+（图像工具的图片、MCP 工具返回的图片），后者在产出时记在该轮回答的 `generated_files` 上
+（`id`、`name`、`mime_type`、`size`、`created_by`；没有留下回答的失败运行记在该轮的用户消息上）。归属在写入时记录，
+不靠事后解析回答正文里的链接，与 Dify 的 `message_files`、LobeHub 的做法一致。
+
+- 删除会话时，先确认删掉这两类文件里已没有其他会话（Agent 会话或普通对话）引用的那些，再删会话行。
+  文件删除不能确认时会话保留，返回非零 `retcode` 和 `Session file cleanup could not be confirmed; retry deletion.`，可重试。
+- 删谁名下的文件，由服务端记录的执行来源决定：会话由登录用户的运行创建时是该用户，否则是 Agent 的 owner；
+  另加当前删除者自己。消息里的 `created_by` 只用来在这些归属内筛选，不能指向别人的文件；
+  对象存储里的归属描述不符的文件不删。
+- 删除 Agent 时逐个会话照此清理并各自提交；某个会话的文件删除不能确认时停下，已删的会话不回滚，
+  Agent 和余下的会话保留，可重试。
+- 两种情况不清理：没有执行来源记录的旧会话里，其他成员留下的文件；以及本功能之前的会话里只以链接写在回答正文中的图片。
+
 ### Agent 运行的进度事件
 
 流式运行除正文外发送进度事件，让调用方在答案写出之前知道运行到哪一步、在等什么。
@@ -327,6 +343,7 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 | `node_finished` | 节点结束 | 同上，另有 `inputs`、`outputs`、`error`、`elapsed_time` |
 | `tool_call` | Agent 节点开始调用一个工具 | `call_id`、`component_id`、`tool`、`tool_type`、`status: "running"`、`args`、`args_truncated`、`expected_output` |
 | `tool_result` | 该调用结束 | `call_id`、`component_id`、`tool`、`tool_type`、`status: "completed"` 或 `"failed"`、`duration_ms`、`error`、`error_code`、`files` |
+| `node_warning` | 节点照常运行，但有一项配置没有生效 | `component_id`、`type`、`feature`、`model` |
 
 - 一次调用的两条事件用同一个 `call_id`；`tool` 是对话模型调用的函数名，`tool_type` 是工具种类（画布组件名，MCP 工具为 `MCP`）。
   事件名与字段取上游 RAGFlow Chat 路径的工具事件（`tool_call` → `tool_result`，同一调用 ID 原地更新），
@@ -336,8 +353,19 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 - `expected_output` 可选，由工具声明这次调用将产出什么，供调用方预留位置；目前只有图像工具给出
   `{"type": "image", "count": 张数, "size": "宽x高"}`，尺寸未定时没有 `size`。
 - `files` 可选，是这次调用产出的文件（`id`、`name`、`url`、`mime_type`、`size`），随调用结束送达，早于模型写完正文。
-- `error_code` 可选，是可据以给出固定说明的失败类别；目前只有 `moderation_blocked`（服务商的内容审核拒绝）。
+- `error_code` 是失败的类别，可据以给出固定说明：`moderation_blocked`（服务商的内容审核拒绝）、
+  `invalid_arguments`（模型给的参数不对）、`not_configured`（工具没配好，例如没选模型）、`unknown_tool`、
+  `tool_error`（工具自己说明的其他失败）、`mcp_error`（MCP 服务端回报的错误，或连不上、超时）、
+  `internal_error`（工具里没有预料到的异常）。
+- 失败时对话模型读到什么，按异常的类型分，不按文本猜：工具作者写给模型看的失败（`common.exceptions.ToolError`，
+  对应 MCP 的 `ToolError`）原样给模型；其他异常只给一句固定的话 `An error occurred while running the tool.`
+  （OpenAI Agents SDK 的默认文本），异常原文不进模型的上下文，因此也不会被转述给用户。原文在 `tool_result.error`
+  （`internal_error` 时形如 `异常类型: 原文`）和服务端日志里。MCP 服务端自己回报的错误内容仍给模型（协议本意），
+  这次调用记为失败。
 - 工具失败不等于节点失败：对话模型读到失败后通常继续作答，节点仍以 `node_finished` 正常结束。
+- `node_warning` 目前只有一种：`{"type": "unsupported", "feature": "tools"}`，表示 Agent 节点挂了工具，
+  而所选的对话模型没有开启工具调用，这次运行不把工具交给它，模型照常作答（`model` 是模型名）。
+  形状取 Vercel AI SDK 的调用警告。它只发给搭建者；发布版本的运行、分享与嵌入路径不发送。
 - 只给搭建者看的字段是 `tool_call.args`、`tool_call.args_truncated`、`tool_result.error` 和 `node_started.thoughts`
   （其中有模型写的提示词和服务商的原话）。谁是搭建者由运行自己的记录决定，不看本次请求带不带 `release`：
   运行自己草稿的 owner，以及由草稿运行创建的会话的后续轮次，收到完整事件；发布版本的运行、它创建的会话的后续轮次

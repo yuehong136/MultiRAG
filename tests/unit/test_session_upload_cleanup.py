@@ -1,6 +1,7 @@
 """Deletion authority, storage uncertainty and session endpoint contracts."""
 
 import json
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.services.conversation_service import ConversationService
 from api.db.services.dialog_service import DialogService
 from api.db.services.file_service import FileService, RuntimeUploadCleanupError
-from api.db.services.runtime_attachment_service import RuntimeAttachmentService
+from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 from api.db.services.user_service import UserTenantService
 from common import settings
 from common.constants import RetCode
@@ -111,6 +112,95 @@ def test_message_hints_are_owner_scoped_and_deduplicated() -> None:
     messages = [None, {"files": None}, {"files": "bad"}, {"files": [None, "bad", owned, owned, {"id": "../foreign", "created_by": OWNER}, {"id": LOCATION, "created_by": "foreign"}]}]
     assert RuntimeAttachmentService.upload_locations(messages, OWNER) == [LOCATION]
     assert RuntimeAttachmentService.upload_locations("bad", OWNER) == []
+
+
+def test_what_a_run_made_is_hinted_beside_what_a_user_attached() -> None:
+    made = "b" * 32
+    messages = [
+        {"role": "user", "files": [{"id": LOCATION, "created_by": OWNER}]},
+        {"role": "assistant", GENERATED_FILES: [{"id": made, "created_by": OWNER}, {"id": "c" * 32, "created_by": "foreign"}, "bad"]},
+        {"role": "assistant", GENERATED_FILES: "bad"},
+        # An answer's own text names nothing: a link in it is never read as a file of the session.
+        {"role": "assistant", "content": f"![image](/api/v1/documents/runtime/{'d' * 32}/image)"},
+    ]
+    assert RuntimeAttachmentService.upload_locations(messages, OWNER) == [LOCATION, made]
+
+
+def test_agent_session_endpoint_names_the_agents_owner_and_the_caller_and_reports_cleanup_failure(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    route = sys.modules["api.apps.restful_apis.agent"]
+    client.app.dependency_overrides[route._require_canvas_access] = lambda: SimpleNamespace(user_id="agent-owner")
+    calls: list[dict[str, str]] = []
+
+    async def delete(db: AsyncSession, **kwargs: str) -> bool:
+        calls.append(kwargs)
+        if kwargs["session_id"] == "failed":
+            raise RuntimeUploadCleanupError("retry deletion")
+        return kwargs["session_id"] != "missing"
+
+    monkeypatch.setattr(RuntimeAttachmentService, "delete_agent_session", delete)
+
+    deleted = client.delete("/api/v1/agents/agent-1/sessions/ok").json()
+    missing = client.delete("/api/v1/agents/agent-1/sessions/missing").json()
+    failed = client.delete("/api/v1/agents/agent-1/sessions/failed").json()
+
+    assert (deleted["retcode"], deleted["data"]) == (0, 1)
+    assert missing["retcode"] != 0 and "not found" in missing["retmsg"]
+    # A session whose files could not be confirmed gone is still there to delete again.
+    assert failed["retcode"] == RetCode.EXCEPTION_ERROR and "retry" in failed["retmsg"] and failed["data"] is False
+    assert all(call == {"agent_id": "agent-1", "agent_owner_id": "agent-owner", "session_id": call["session_id"], "deleter_id": OWNER} for call in calls)
+
+
+class _AgentRows(AsyncSession):
+    """The Agent's row as its deletion reads and removes it, without a database."""
+
+    def __init__(self, owner_id: str | None) -> None:
+        super().__init__()
+        self.owner_id = owner_id
+        self.steps: list[str] = []
+
+    async def scalar(self, *_args: Any, **_kwargs: Any) -> str | None:
+        return self.owner_id
+
+    async def execute(self, statement: Any, *_args: Any, **_kwargs: Any) -> None:
+        self.steps.append(f"{statement.__visit_name__} {statement.table.name}")
+
+    async def commit(self) -> None:
+        self.steps.append("commit")
+
+    async def rollback(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("outcome", ["cleaned", "unconfirmed", "not the owner"])
+def test_deleting_an_agent_removes_its_sessions_first_and_keeps_the_agent_until_they_are_gone(client: TestClient, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    from api.db.db_models import get_async_db
+
+    db = _AgentRows(None if outcome == "not the owner" else OWNER)
+    client.app.dependency_overrides[get_async_db] = lambda: db
+    calls: list[dict[str, str]] = []
+
+    async def delete_sessions(_db: AsyncSession, **kwargs: str) -> int:
+        calls.append(kwargs)
+        db.steps.append("sessions")
+        if outcome == "unconfirmed":
+            raise RuntimeUploadCleanupError("retry deletion")
+        return 2
+
+    monkeypatch.setattr(RuntimeAttachmentService, "delete_agent_sessions", delete_sessions)
+
+    body = client.delete("/api/v1/agents/agent-1").json()
+
+    if outcome == "cleaned":
+        assert (body["retcode"], body["data"]) == (0, True)
+        assert db.steps == ["sessions", "delete t_ai_user_canvases", "commit"]
+        assert calls == [{"agent_id": "agent-1", "agent_owner_id": OWNER, "deleter_id": OWNER}]
+    elif outcome == "unconfirmed":
+        # Nothing can delete a session once its Agent is gone, so the Agent stays for the retry.
+        assert body["retcode"] == RetCode.EXCEPTION_ERROR and "retry" in body["retmsg"] and body["data"] is False
+        assert db.steps == ["sessions"]
+    else:
+        assert body["retcode"] == RetCode.OPERATING_ERROR and body["data"] is False
+        assert db.steps == [] and calls == []
 
 
 def test_foreign_chat_denied_before_session_or_storage(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
