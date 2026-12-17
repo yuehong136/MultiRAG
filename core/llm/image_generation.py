@@ -89,6 +89,7 @@ class ImageResult:
 
 
 class Base(ABC):
+    MAX_REFERENCES: int = 16
     # How to encode an edit selection. Absent on models that only take references.
     MASK_ENCODING: str | None = None
     # The cheapest request the provider's models take, for connection checks: a check is a real image.
@@ -208,6 +209,7 @@ class VolcEngineImage(Base):
     """
 
     _FACTORY_NAME = "VolcEngine"
+    MAX_REFERENCES = 10
     # The lowest of the price steps, which go by the pixels of the image.
     PROBE_PARAMS = {"size": "1K"}
     PARAMETERS = {
@@ -295,8 +297,11 @@ class VolcEngineImage(Base):
                 raise ImageRequestError(told) from error
             raise
         answer = response.to_dict()
+        items = answer.get("data")
+        if not isinstance(items, list):
+            raise ValueError("The image model answered without an image")
         generated: list[GeneratedImage] = []
-        for item in answer.get("data") or []:
+        for item in items:
             data = base64.b64decode(item.get("b64_json") or "") if isinstance(item, dict) else b""
             mime_type = image_mime_type(data)
             if mime_type is None:

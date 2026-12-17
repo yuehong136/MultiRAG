@@ -24,7 +24,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
 from timeit import default_timer as timer
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from common.exceptions import ToolError, tool_failure_text
@@ -73,8 +73,10 @@ def current_tool_call() -> ToolCall | None:
 class ToolParameter(TypedDict):
     type: str
     description: str
-    displayDescription: str
-    enum: list[str]
+    displayDescription: NotRequired[str]
+    enum: NotRequired[list[str]]
+    items: NotRequired[dict[str, Any]]
+    default: NotRequired[Any]
     required: bool
 
 

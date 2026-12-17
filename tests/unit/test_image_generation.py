@@ -325,12 +325,18 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
         "per_request": ["size", "quality", "background"],
         "per_request_unless": [],
         "mask_encoding": "alpha",
+        "max_references": 16,
     }
     assert "image_generation" not in items["gpt-6-luna"]
     # A provider no driver serves yet still lists its model, with nothing to set.
-    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": []}
+    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": [], "max_references": 0}
     # Seedream's switch to another kind of call is listed, for a form to say what then stays the builder's.
-    assert items["doubao-seedream-5-5-261028"]["image_generation"] == {"parameters": VolcEngineImage.PARAMETERS, "per_request": ["size", "background"], "per_request_unless": ["layer_decomposition"]}
+    assert items["doubao-seedream-5-5-261028"]["image_generation"] == {
+        "parameters": VolcEngineImage.PARAMETERS,
+        "per_request": ["size", "background"],
+        "per_request_unless": ["layer_decomposition"],
+        "max_references": 10,
+    }
 
 
 async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -408,6 +414,14 @@ async def test_a_refused_request_is_a_failed_call_the_model_is_told_not_to_repea
     assert (ended["status"], ended["error_code"], ended["error"]) == ("failed", "moderation_blocked", "Your request was rejected by the safety system.")
     assert "files" not in ended and files.stored == [] and not tool.output("_ARTIFACTS")
     assert bundle.closed == 1
+
+
+@pytest.mark.parametrize("fixed", [{"extra_headers": {"Authorization": "untrusted"}}, {"usage_context": "chat"}, {"mask": "url"}, {"n": 99}])
+async def test_tool_parameters_cannot_override_transport_attribution_or_file_selection(monkeypatch: pytest.MonkeyPatch, fixed: dict[str, Any]) -> None:
+    bundle = _Bundle(ImageResult([]))
+    tool = _tool(monkeypatch, bundle, fixed)
+    assert "Invalid image generation parameters" in await tool.invoke_async(prompt="a kite")
+    assert bundle.calls == []
 
 
 async def test_file_ids_turn_the_call_into_an_edit_of_those_images(monkeypatch: pytest.MonkeyPatch) -> None:

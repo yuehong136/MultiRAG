@@ -25,6 +25,7 @@ def upgrade() -> None:
         sa.Column("fingerprint", sa.String(64), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("state", sa.String(16), nullable=False),
+        sa.Column("saved", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("error_code", sa.String(64)),
         sa.Column("source", sa.String(16), nullable=False),
         sa.Column("chat_id", sa.String(32)),

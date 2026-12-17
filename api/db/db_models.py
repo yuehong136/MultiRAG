@@ -2797,6 +2797,7 @@ class ImageBatch(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     state: Mapped[str] = mapped_column(String(16))
+    saved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
     error_code: Mapped[str | None] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(16))
     chat_id: Mapped[str | None] = mapped_column(String(32))
