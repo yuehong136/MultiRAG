@@ -12,7 +12,7 @@ from openai import APIConnectionError, APIStatusError
 from sqlalchemy import Select, case, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Conversation, Dialog, ImageBatch, async_db_connection
+from api.db.db_models import Conversation, Dialog, ImageBatch, PlatformImageUsage, async_db_connection
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.image_assets import input_images, selection, store_runtime_image
 from api.db.services.image_request import GenerationRequest, ImageGenerationError
@@ -251,8 +251,8 @@ async def _failed(batch_id: str, error_code: str, lease: datetime | None = None,
             .returning(ImageBatch)
         )
         await db.commit()
-    if not queued and batch is not None and batch.provider == "BFL" and error_code not in ("invalid_mask", "invalid_reference", "model_unavailable"):
-        await _record_flux(batch, "refused" if error_code == "refused" else "failed")
+    if not queued and batch is not None and batch.provider == "BFL" and error_code not in ("invalid_mask", "invalid_reference", "model_unavailable", "delivery_failed"):
+        await _record_flux(batch, {"refused": "refused", "outcome_unknown": "unknown"}.get(error_code, "failed"))
 
 
 def _append_turn(session: Conversation, batch: ImageBatch, images: list[dict[str, Any]]) -> None:
@@ -363,7 +363,7 @@ async def _schedule_flux(batch: ImageBatch, operation_id: str, delay: int) -> No
         await db.commit()
 
 
-async def _record_flux(batch: ImageBatch, outcome: str, result: ImageResult | None = None) -> None:
+async def _record_flux(batch: ImageBatch, outcome: str, settled_usage: dict[str, Any] | None = None) -> None:
     # The billing attempt is the original POST. Repeated downloads and lease handoffs
     # all insert the same primary key with ON CONFLICT DO NOTHING.
     await record_image_usage(
@@ -378,7 +378,8 @@ async def _record_flux(batch: ImageBatch, outcome: str, result: ImageResult | No
         operation="mask" if batch.mask_file_id else "edit" if batch.input_ids else "generate",
         input_images=len(batch.input_ids),
         outcome=outcome,
-        result=result,
+        result=None,
+        settled_usage=settled_usage,
     )
 
 
@@ -403,19 +404,27 @@ async def _poll_flux(batch_id: str) -> None:
             return
         if not batch.upstream_id or _state(batch) == "unknown":
             # An interrupted POST may already have been accepted. Never resubmit it.
-            await _failed(batch.id, "outcome_unknown", batch.next_poll_at)
+            # A known settlement with no local file is a delivery failure instead.
+            async with async_db_connection() as db:
+                outcome = await db.scalar(
+                    select(PlatformImageUsage.outcome).where(PlatformImageUsage.id == batch.id, PlatformImageUsage.tenant_id == batch.tenant_id, PlatformImageUsage.provider == "BFL")
+                )
+            await _failed(batch.id, "delivery_failed" if outcome == "success" else "outcome_unknown", batch.next_poll_at)
             return
         try:
             async with async_db_connection() as db:
                 config = await _model(db, batch.tenant_id, batch.model_id)
                 if (config["llm_factory"], config["llm_name"]) != ("BFL", batch.model_name):
                     raise ImageGenerationError("model_unavailable")
+
+            async def settle(usage: dict[str, Any]) -> None:
+                await finish_owned_work(_record_flux(batch, "success", usage))
+
             async with asyncio.timeout(90), _flux_client() as client:
-                result = await fetch_flux(client, config["api_key"], flux_polling_url(batch.upstream_id))
+                result = await fetch_flux(client, config["api_key"], flux_polling_url(batch.upstream_id), on_flux_settled=settle)
             if result is None:
                 await _schedule_flux(batch, batch.upstream_id, 2)
                 return
-            await _record_flux(batch, "success", result)
             await finish_owned_work(_save(batch, result))
         except ImageJobFailed:
             await _failed(batch.id, "provider_error", batch.next_poll_at)

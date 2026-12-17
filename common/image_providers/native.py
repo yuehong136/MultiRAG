@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import math
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -193,7 +194,10 @@ class ImageJobFailed(ImageProviderError):
     """The vendor explicitly terminated an accepted job. Retrying a download cannot help."""
 
 
-async def fetch_flux(client: httpx.AsyncClient, key: str, polling_url: str) -> ImageResult | None:
+_Settlement = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+async def fetch_flux(client: httpx.AsyncClient, key: str, polling_url: str, *, on_flux_settled: _Settlement | None = None) -> ImageResult | None:
     """Poll once. Only a matching completed job may supply a download."""
     url = poll_target(polling_url)
     answer = await call(client, url, {"x-key": key})
@@ -208,17 +212,31 @@ async def fetch_flux(client: httpx.AsyncClient, key: str, polling_url: str) -> I
         raise ImageJobFailed()
     if status != "Ready":
         raise ImageProviderError()
-    made = await download(client, "BFL", _object(answer.get("result")).get("sample"))
     # Only settled credits from get_result. The submission estimate can differ.
     usage: dict[str, Any] = {"generated_images": 1}
     cost = answer.get("cost")
     if isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < 1_000_000 and math.isfinite(cost):
         usage["cost"] = cost
+    # Billing settles on Ready, independently of the signed download. The caller
+    # must deduplicate deliveries of the same settlement across recovery attempts.
+    if on_flux_settled is not None:
+        await on_flux_settled(usage.copy())
+    made = await download(client, "BFL", _object(answer.get("result")).get("sample"))
     return ImageResult([made], usage)
 
 
 async def generate(
-    client: httpx.AsyncClient, provider: str, key: str, model_name: str, base_url: str | None, prompt: str, images: list[InputImage] | None = None, *, timeout: float = 300.0, **params: Any
+    client: httpx.AsyncClient,
+    provider: str,
+    key: str,
+    model_name: str,
+    base_url: str | None,
+    prompt: str,
+    images: list[InputImage] | None = None,
+    *,
+    timeout: float = 300.0,
+    on_flux_settled: _Settlement | None = None,
+    **params: Any,
 ) -> ImageResult:
     """One deadline covers submission, any polling, and all result downloads."""
     if provider not in MODELS or model_name != MODELS[provider]:
@@ -228,7 +246,7 @@ async def generate(
             if provider == "BFL":
                 url = await submit_flux(client, key, base_url, prompt, images, **params)
                 while True:
-                    result = await fetch_flux(client, key, url)
+                    result = await fetch_flux(client, key, url, on_flux_settled=on_flux_settled)
                     if result is not None:
                         return result
                     await asyncio.sleep(1)

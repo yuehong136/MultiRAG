@@ -97,7 +97,7 @@ def test_recover_without_repeating_paid_posts(image_http_api: dict[str, Any], mo
             return httpx.Response(200, json={"id": job, "status": "Ready", "cost": 1.5, "result": {"sample": f"https://delivery-eu2.bfl.ai/{job}.png?sig=private-download-{len(polls)}"}})
         assert "x-key" not in request.headers
         downloads.append(str(request.url))
-        if len(downloads) == 1:
+        if len(downloads) == 1 or request.url.path == "/private-undelivered.png":
             return httpx.Response(403)
         return httpx.Response(200, content=_image("PNG"))
 
@@ -190,6 +190,9 @@ def test_recover_without_repeating_paid_posts(image_http_api: dict[str, Any], mo
     run(race())
     assert http("GET", "/" + uncertain).json()["data"]["state"] == "unknown"
     assert submitted == ["first", "lost"]
+    with Session(env["engine"]) as db:
+        lost_usage = db.get(PlatformImageUsage, uncertain)
+        assert lost_usage and lost_usage.outcome == "unknown" and lost_usage.cost_usd is None
 
     async def reserved(prompt: str) -> str:
         async with sessions() as db:
@@ -222,6 +225,29 @@ def test_recover_without_repeating_paid_posts(image_http_api: dict[str, Any], mo
         with Session(env["engine"]) as db:
             failed_usage = db.get(PlatformImageUsage, failed)
             assert failed_usage and failed_usage.outcome == ("refused" if prompt == "blocked" else "failed")
+
+    # A vendor-settled generation must be counted even when no download ever succeeds.
+    undelivered = submit({**body, "prompt": "undelivered", "request_id": uuid4().hex})
+    for _ in range(2):
+        due(undelivered)
+        run(race())
+        with Session(env["engine"]) as db:
+            settled = db.scalars(sa.select(PlatformImageUsage).where(PlatformImageUsage.run_id == undelivered)).one()
+            assert settled.outcome == "success" and settled.generated_images == 1 and settled.cost_usd == Decimal("0.015")
+            assert settled.price_source == "bfl_credits" and settled.usage_details["credits"] == 1.5
+    with Session(env["engine"]) as db:
+        row = db.get(ImageBatch, undelivered)
+        assert row and row.state == "running" and not row.images
+        row.created_at = datetime.now(UTC) - timedelta(hours=1)
+        db.commit()
+    due(undelivered)
+    run(service.poll_due_flux())
+    expired = http("GET", "/" + undelivered).json()["data"]
+    assert expired["state"] == "failed" and expired["error_code"] == "delivery_failed"
+    with Session(env["engine"]) as db:
+        settled = db.scalars(sa.select(PlatformImageUsage).where(PlatformImageUsage.run_id == undelivered)).one()
+        assert settled.outcome == "success" and settled.cost_usd == Decimal("0.015")
+    assert submitted.count("undelivered") == 1 and polls.count("private-undelivered") == 2
 
     # Never trust an operation identifier restored from SQL. No API key may leave the configured provider.
     tampered = submit({**body, "prompt": "tampered", "request_id": uuid4().hex})

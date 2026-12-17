@@ -279,6 +279,10 @@ async def test_download_requires_an_independent_delivery_host(url: str) -> None:
 @pytest.mark.parametrize("failure", ["redirect", "content-length", "stream", "html", "timeout", "mismatch", "error"])
 async def test_flux_failures_do_not_expose_links_or_resubmit(failure: str) -> None:
     posts = []
+    settlements: list[dict[str, Any]] = []
+
+    async def settled(usage: dict[str, Any]) -> None:
+        settlements.append(usage)
 
     async def chunks() -> AsyncIterator[bytes]:
         yield PNG
@@ -310,7 +314,8 @@ async def test_flux_failures_do_not_expose_links_or_resubmit(failure: str) -> No
             if failure == "stream":
                 await transport.download(client, "BFL", SAMPLE, len(PNG) + 1)
             else:
-                await generate(client, "BFL", "test-key", MODELS["BFL"], None, "test")
+                await generate(client, "BFL", "test-key", MODELS["BFL"], None, "test", on_flux_settled=settled)
+    assert settlements == ([] if failure in ("mismatch", "error", "stream") else [{"generated_images": 1}])
     assert len(posts) == int(failure != "stream")
     assert exc.value.status_code == {"timeout": 504, "error": 429}.get(failure, 502)
     assert "private" not in str(exc.value)
