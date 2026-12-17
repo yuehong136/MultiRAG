@@ -290,6 +290,7 @@ curl --fail-with-body http://localhost:8123/api/v1/datasets \
 | :--- | :--- |
 | 创建知识库，检查资料与检索效果 | [知识库使用指南](./docs/knowledge-base-guide.md) |
 | 在聊天、绘画或智能体中生成和修改图片 | [生图与改图指南](./docs/references/image-generation.md) · [平台生图用量](./docs/references/image-usage.md) |
+| 用文字或图库中的图片生成短片 | [短片创作指南](./docs/references/video-generation.md) |
 | 配置本地 Chat / Embedding 模型 | [Ollama 使用说明](./docs/ollama.md) |
 | 部署、配置 HTTPS、挂载模型或诊断容器 | [Docker 部署](./docker/README.md) |
 | 升级数据库与准备恢复 | [数据库迁移](./docs/database-migration.md) |
