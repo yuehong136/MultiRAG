@@ -7,21 +7,23 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from openai import APIConnectionError, APIStatusError
-from sqlalchemy import Select, func, literal, select, tuple_, update
+from sqlalchemy import Select, case, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Conversation, Dialog, ImageBatch, async_db_connection
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.image_assets import input_images, selection, store_runtime_image
 from api.db.services.image_request import GenerationRequest, ImageGenerationError
-from api.db.services.image_usage_service import ImageUsageContext
+from api.db.services.image_usage_service import ImageUsageContext, record_image_usage
 from api.db.services.llm_service import LLMBundle, llm_bundle_scope
 from api.db.services.model_provider_service import resolve_config
 from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 from api.db.services.tenant_llm_service import PreparedTenantLLM
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.constants import StatusEnum
+from common.image_providers import MODELS, ImageJobFailed, ImageProviderError, fetch_flux, flux_operation_id, flux_polling_url, submit_flux
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult
 
@@ -29,6 +31,7 @@ _ACTIVE = ("queued", "running")
 # SDK timeouts and ordinary storage writes fit within this window. A server crash
 # after dispatch is indistinguishable from an upstream that charged successfully.
 _WINDOW = timedelta(minutes=30)
+_FLUX_LEASE = timedelta(minutes=3)
 _CAPACITY = LoopLocalSemaphore(4)
 _log = logging.getLogger(__name__)
 
@@ -117,6 +120,7 @@ class Gallery:
             fingerprint=request.fingerprint,
             created_at=now,
             state="queued",
+            next_poll_at=now + timedelta(seconds=5) if config["llm_factory"] == "BFL" else None,
             saved=request.session_id is None,
             source=request.source,
             chat_id=request.chat_id,
@@ -199,7 +203,10 @@ def _has_turn(session: Conversation, turn_id: str) -> bool:
 async def _claim(batch_id: str) -> tuple[ImageBatch, PreparedTenantLLM] | None:
     async with async_db_connection() as db:
         batch = await db.scalar(
-            update(ImageBatch).where(ImageBatch.id == batch_id, ImageBatch.state == "queued", ImageBatch.created_at >= datetime.now(UTC) - _WINDOW).values(state="running").returning(ImageBatch)
+            update(ImageBatch)
+            .where(ImageBatch.id == batch_id, ImageBatch.state == "queued", ImageBatch.created_at >= datetime.now(UTC) - _WINDOW)
+            .values(state="running", next_poll_at=case((ImageBatch.provider == "BFL", func.now() + _FLUX_LEASE)))
+            .returning(ImageBatch)
         )
         if batch is None:
             return None
@@ -210,7 +217,7 @@ async def _claim(batch_id: str) -> tuple[ImageBatch, PreparedTenantLLM] | None:
         return batch, PreparedTenantLLM(batch.tenant_id, config, None)
 
 
-async def _generate(batch: ImageBatch, model: PreparedTenantLLM) -> ImageResult:
+async def _generate(batch: ImageBatch, model: PreparedTenantLLM) -> ImageResult | None:
     params = dict(batch.params)
     inputs = await input_images(batch.owner_id, batch.input_ids)
     if batch.mask_file_id:
@@ -218,17 +225,34 @@ async def _generate(batch: ImageBatch, model: PreparedTenantLLM) -> ImageResult:
             params["mask"] = await selection(batch.owner_id, inputs, batch.mask_file_id, ImageGenerationModel[batch.provider].MASK_ENCODING)
         except RuntimeAttachmentError:
             raise ImageGenerationError("invalid_mask") from None
-    context = ImageUsageContext(actor_id=batch.owner_id, source="chat" if batch.source == "chat" else "studio", run_id=batch.id)
+    if batch.provider == "BFL":
+        if batch.model_name != MODELS["BFL"]:
+            raise ImageGenerationError("model_unavailable")
+        config = model.model_config
+        async with asyncio.timeout(90), _flux_client() as client:
+            poll = await submit_flux(client, config["api_key"], config.get("api_base"), batch.prompt, inputs, **params)
+            await finish_owned_work(_schedule_flux(batch, flux_operation_id(poll), 0))
+        return None
+    context = _usage_context(batch)
     async with llm_bundle_scope():
         bundle = await finish_owned_work(asyncio.to_thread(LLMBundle.from_prepared, model, max_retries=0))
         return await bundle.async_generate_image(batch.prompt, inputs, usage_context=context, **params)
 
 
-async def _failed(batch_id: str, error_code: str) -> None:
+async def _failed(batch_id: str, error_code: str, lease: datetime | None = None, *, queued: bool = False) -> None:
     async with async_db_connection() as db:
-        values: dict[str, Any] = {"state": "unknown" if error_code == "outcome_unknown" else "failed", "error_code": error_code}
-        await db.execute(update(ImageBatch).where(ImageBatch.id == batch_id, ImageBatch.state.in_(_ACTIVE)).values(**values))
+        # If acknowledging the submission failed, an accepted operation may still
+        # have committed. The submission path must never erase its recovery data.
+        guard = ImageBatch.state == "queued" if queued else (ImageBatch.state == "running") & (ImageBatch.next_poll_at == lease)
+        batch = await db.scalar(
+            update(ImageBatch)
+            .where(ImageBatch.id == batch_id, guard)
+            .values(state="unknown" if error_code == "outcome_unknown" else "failed", error_code=error_code, upstream_id=None, next_poll_at=None)
+            .returning(ImageBatch)
+        )
         await db.commit()
+    if not queued and batch is not None and batch.provider == "BFL" and error_code not in ("invalid_mask", "invalid_reference", "model_unavailable"):
+        await _record_flux(batch, "refused" if error_code == "refused" else "failed")
 
 
 def _append_turn(session: Conversation, batch: ImageBatch, images: list[dict[str, Any]]) -> None:
@@ -247,8 +271,9 @@ async def _publish(batch: ImageBatch, images: list[dict[str, Any]]) -> bool:
     async with async_db_connection() as db:
         await RuntimeAttachmentService.lock_owner(db, batch.owner_id)
         current = await db.scalar(select(ImageBatch).where(ImageBatch.id == batch.id, ImageBatch.state == "running").with_for_update())
-        if current is None:
+        if current is None or current.next_poll_at != batch.next_poll_at:
             return False
+        current.next_poll_at = current.upstream_id = None
         if current.chat_id:
             session = await _conversation(db, current.owner_id, current.chat_id, current.session_id)
             if session is None or _has_turn(session, current.request_id):
@@ -275,7 +300,7 @@ async def _save(batch: ImageBatch, result: ImageResult) -> None:
             # A lost commit acknowledgement cannot justify deleting referenced images.
             keep = True
             async with async_db_connection() as db:
-                keep = (await db.scalar(select(ImageBatch.state).where(ImageBatch.id == batch.id))) == "succeeded"
+                keep = (await db.scalar(select(ImageBatch.images).where(ImageBatch.id == batch.id, ImageBatch.state == "succeeded"))) == images
             raise
     finally:
         if not keep and images:
@@ -284,6 +309,7 @@ async def _save(batch: ImageBatch, result: ImageResult) -> None:
 
 async def run_reserved(batch_id: str) -> None:
     """An in-process worker with its own short transactions and a durable, single-use claim."""
+    batch = None
     try:
         async with _CAPACITY:
             claimed = await _claim(batch_id)
@@ -291,10 +317,12 @@ async def run_reserved(batch_id: str) -> None:
                 return
             batch, model = claimed
             result = await _generate(batch, model)
-            await finish_owned_work(_save(batch, result))
+            if result is not None:
+                await finish_owned_work(_save(batch, result))
             return
     except asyncio.CancelledError:
-        await finish_owned_work(_failed(batch_id, "outcome_unknown"))
+        if batch is not None:
+            await finish_owned_work(_failed(batch_id, "outcome_unknown", batch.next_poll_at))
         raise
     except ImageGenerationError as exc:
         code = exc.code
@@ -304,6 +332,8 @@ async def run_reserved(batch_id: str) -> None:
         code = "refused"
     except ImageRequestError:
         code = "invalid_parameters"
+    except ImageProviderError as exc:
+        code = "provider_error" if 400 <= exc.status_code < 500 and exc.status_code != 408 else "outcome_unknown"
     except APIStatusError as exc:
         code = "invalid_parameters" if exc.status_code in (400, 422) else "provider_error" if 400 <= exc.status_code < 500 else "outcome_unknown"
     except (TimeoutError, APIConnectionError):
@@ -311,4 +341,118 @@ async def run_reserved(batch_id: str) -> None:
     except Exception as exc:
         _log.error("Image job failed batch=%s error=%s", batch_id, type(exc).__name__)
         code = "outcome_unknown"
-    await _failed(batch_id, code)
+    await _failed(batch_id, code, batch.next_poll_at if batch is not None else None, queued=batch is None)
+
+
+def _usage_context(batch: ImageBatch) -> ImageUsageContext:
+    return ImageUsageContext(actor_id=batch.owner_id, source="chat" if batch.source == "chat" else "studio", run_id=batch.id)
+
+
+def _flux_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=60, follow_redirects=False)
+
+
+async def _schedule_flux(batch: ImageBatch, operation_id: str, delay: int) -> None:
+    """Fence updates with the lease returned by the claim, including the first submission."""
+    async with async_db_connection() as db:
+        await db.execute(
+            update(ImageBatch)
+            .where(ImageBatch.id == batch.id, ImageBatch.state == "running", ImageBatch.next_poll_at == batch.next_poll_at)
+            .values(upstream_id=operation_id, next_poll_at=func.now() + timedelta(seconds=delay))
+        )
+        await db.commit()
+
+
+async def _record_flux(batch: ImageBatch, outcome: str, result: ImageResult | None = None) -> None:
+    # The billing attempt is the original POST. Repeated downloads and lease handoffs
+    # all insert the same primary key with ON CONFLICT DO NOTHING.
+    await record_image_usage(
+        attempt_id=batch.id,
+        tenant_id=batch.tenant_id,
+        model_id=batch.model_id,
+        model_name=batch.model_name,
+        provider=batch.provider,
+        context=_usage_context(batch),
+        started_at=batch.created_at,
+        duration_ms=max(0, int((datetime.now(UTC) - batch.created_at).total_seconds() * 1000)),
+        operation="mask" if batch.mask_file_id else "edit" if batch.input_ids else "generate",
+        input_images=len(batch.input_ids),
+        outcome=outcome,
+        result=result,
+    )
+
+
+async def _lease_flux(batch_id: str) -> ImageBatch | None:
+    # A due timestamp advances strictly on every claim. A late worker cannot
+    # publish or schedule into a newer worker's lease, even across processes.
+    async with async_db_connection() as db:
+        batch = await db.scalar(
+            update(ImageBatch)
+            .where(ImageBatch.id == batch_id, ImageBatch.provider == "BFL", ImageBatch.state == "running", ImageBatch.next_poll_at <= func.now())
+            .values(next_poll_at=func.now() + _FLUX_LEASE)
+            .returning(ImageBatch)
+        )
+        await db.commit()
+        return batch
+
+
+async def _poll_flux(batch_id: str) -> None:
+    async with _CAPACITY:
+        batch = await _lease_flux(batch_id)
+        if batch is None:
+            return
+        if not batch.upstream_id or _state(batch) == "unknown":
+            # An interrupted POST may already have been accepted. Never resubmit it.
+            await _failed(batch.id, "outcome_unknown", batch.next_poll_at)
+            return
+        try:
+            async with async_db_connection() as db:
+                config = await _model(db, batch.tenant_id, batch.model_id)
+                if (config["llm_factory"], config["llm_name"]) != ("BFL", batch.model_name):
+                    raise ImageGenerationError("model_unavailable")
+            async with asyncio.timeout(90), _flux_client() as client:
+                result = await fetch_flux(client, config["api_key"], flux_polling_url(batch.upstream_id))
+            if result is None:
+                await _schedule_flux(batch, batch.upstream_id, 2)
+                return
+            await _record_flux(batch, "success", result)
+            await finish_owned_work(_save(batch, result))
+        except ImageJobFailed:
+            await _failed(batch.id, "provider_error", batch.next_poll_at)
+        except ImageRefusedError:
+            await _failed(batch.id, "refused", batch.next_poll_at)
+        except ImageGenerationError as exc:
+            await _failed(batch.id, exc.code, batch.next_poll_at)
+        except Exception as exc:
+            # Fetching again obtains a fresh delivery URL. Never retry the paid POST.
+            _log.warning("Image operation pending batch=%s error=%s", batch.id, type(exc).__name__)
+            await _schedule_flux(batch, batch.upstream_id, 10)
+
+
+async def poll_due_flux() -> None:
+    """Recover unsent reservations and accepted operations. Claims arbitrate between API processes."""
+    async with async_db_connection() as db:
+        rows = (
+            await db.execute(
+                select(ImageBatch.id, ImageBatch.state, ImageBatch.created_at)
+                .where(ImageBatch.provider == "BFL", ImageBatch.state.in_(_ACTIVE), ImageBatch.next_poll_at <= func.now())
+                .order_by(ImageBatch.next_poll_at, ImageBatch.id)
+                .limit(4)
+            )
+        ).all()
+    async with asyncio.TaskGroup() as group:
+        for batch_id, state, created_at in rows:
+            if state == "queued" and created_at < datetime.now(UTC) - _WINDOW:
+                group.create_task(_failed(batch_id, "outcome_unknown", queued=True))
+            else:
+                group.create_task(run_reserved(batch_id) if state == "queued" else _poll_flux(batch_id))
+
+
+async def recover_flux() -> None:
+    """Start in the API lifespan. Cancellation leaves leases recoverable on another instance."""
+    while True:
+        try:
+            await poll_due_flux()
+        except Exception as exc:
+            _log.error("Image recovery unavailable error=%s", type(exc).__name__)
+        await asyncio.sleep(1)

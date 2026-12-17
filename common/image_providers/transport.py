@@ -84,6 +84,21 @@ def poll_target(value: object) -> httpx.URL:
     return url
 
 
+def flux_operation_id(polling_url: str) -> str:
+    """Keep only BFL's assigned region and job ID. Extra query parameters are not persisted."""
+    url = poll_target(polling_url)
+    return f"{url.host}:{url.params['id']}"
+
+
+def flux_polling_url(operation_id: str) -> str:
+    """Revalidate persisted host and ID before attaching credentials to a GET."""
+    host, _, job = operation_id.partition(":")
+    url = f"https://{host}/v1/get_result?id={job}"
+    if flux_operation_id(url) != operation_id:
+        raise ImageProviderError()
+    return url
+
+
 async def _read(client: httpx.AsyncClient, request: httpx.Request, limit: int) -> tuple[int, bytes]:
     # Direct Request plus auth=None avoids forwarding client-level headers, cookies or auth to signed downloads.
     request.headers["Accept-Encoding"] = "identity"

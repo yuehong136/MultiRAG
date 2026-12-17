@@ -189,6 +189,10 @@ async def submit_flux(client: httpx.AsyncClient, key: str, base_url: str | None,
     return str(url)
 
 
+class ImageJobFailed(ImageProviderError):
+    """The vendor explicitly terminated an accepted job. Retrying a download cannot help."""
+
+
 async def fetch_flux(client: httpx.AsyncClient, key: str, polling_url: str) -> ImageResult | None:
     """Poll once. Only a matching completed job may supply a download."""
     url = poll_target(polling_url)
@@ -200,6 +204,8 @@ async def fetch_flux(client: httpx.AsyncClient, key: str, polling_url: str) -> I
         return None
     if status in ("Request Moderated", "Content Moderated"):
         raise ImageRefusedError("FLUX request blocked.", "input" if status == "Request Moderated" else "output")
+    if status in ("Error", "No Card Generated"):
+        raise ImageJobFailed()
     if status != "Ready":
         raise ImageProviderError()
     made = await download(client, "BFL", _object(answer.get("result")).get("sample"))

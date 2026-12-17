@@ -14,5 +14,5 @@ from .contract import (
     InputImage,
     image_mime_type,
 )
-from .native import fetch_flux, generate, submit_flux
-from .transport import endpoint
+from .native import ImageJobFailed, fetch_flux, generate, submit_flux
+from .transport import endpoint, flux_operation_id, flux_polling_url
