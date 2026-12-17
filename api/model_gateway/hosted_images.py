@@ -9,6 +9,7 @@ from api.model_gateway.pricing import resolve_price
 
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _COUNTS = ("input_tokens", "output_tokens", "total_tokens", "cached_tokens")
+_MAX_ITEMS = 4096
 
 
 def _number(value: Any) -> int | None:
@@ -36,9 +37,11 @@ def requires_images(payload: dict[str, Any]) -> bool:
     return choice == "required" and bool(_tools(payload)) and len(_tools(payload)) == len(payload["tools"])
 
 
-def image_model(payload: dict[str, Any]) -> str | None:
+def image_model(payload: dict[str, Any], fallback: str | None = None) -> str | None:
     names = [tool.get("model") for tool in _tools(payload)]
-    if names and isinstance(names[0], str) and _MODEL.fullmatch(names[0]) and all(name == names[0] for name in names):
+    if all(name is None for name in names):
+        return fallback
+    if isinstance(names[0], str) and _MODEL.fullmatch(names[0]) and all(name == names[0] for name in names):
         return str(names[0])
     return None
 
@@ -61,7 +64,7 @@ def _cost(details: dict[str, Any], provider: str) -> Decimal | None:
     if not model or not provider:
         return None
     price = resolve_price(provider, model)
-    if price is None or price.base.output_image is None:
+    if price is None:
         return None
     prompt, output = details.get("input_tokens"), details.get("output_tokens")
     if prompt is None or output is None or prompt + output != details.get("total_tokens", prompt + output):
@@ -85,10 +88,17 @@ def _cost(details: dict[str, Any], provider: str) -> Decimal | None:
     if cached_images + cached_text != total_cached or not 0 <= cached_images <= images or not 0 <= cached_text <= prompt - images:
         return None
     rates = price.rates_for(prompt)
-    if (images and rates.input_image is None) or (cached_images and rates.cache_read_image is None) or (cached_text and rates.cache_read is None) or (output > made and not rates.output):
+    if rates.output_image is None or (images and rates.input_image is None) or (cached_text and rates.cache_read is None) or (output > made and not rates.output):
         return None
-    amount = price.cost(prompt - cached_images, output, cached_text, input_image_tokens=images - cached_images, output_image_tokens=made)
-    return amount + cached_images * (rates.cache_read_image or Decimal(0)) if amount is not None else None
+    # Keep the full input for tier selection. ModelPrice initially prices every cache hit
+    # as text, so substitute the image cache rate for the image hits only.
+    amount = price.cost(prompt, output, total_cached, input_image_tokens=images - cached_images, output_image_tokens=made)
+    if not cached_images or amount is None:
+        return amount
+    if rates.cache_read_image is None:
+        return None
+    text_cache_rate = rates.cache_read if rates.cache_read is not None else rates.input
+    return amount + cached_images * (rates.cache_read_image - text_cache_rate)
 
 
 @dataclass
@@ -100,18 +110,30 @@ class HostedImages:
     _calls: set[str] = field(default_factory=set)
     _made: set[str] = field(default_factory=set)
     _models: set[str] = field(default_factory=set)
+    _ids_by_index: dict[int, str] = field(default_factory=dict)
 
     def see(self, item: Any, index: Any) -> None:
         if not isinstance(item, dict) or item.get("type") != "image_generation_call":
             return
         identity = item.get("id") or item.get("call_id")
+        position = _number(index)
         if isinstance(identity, str) and 0 < len(identity) <= 256:
             key = "id:" + identity
-        elif _number(index) is not None:
-            key = f"index:{index}"
+            if position is not None:
+                # A done event may omit the ID supplied by the final snapshot, or vice versa.
+                # Promote the anonymous observation without losing a result seen only there.
+                anonymous = f"index:{position}"
+                self._calls.discard(anonymous)
+                if anonymous in self._made:
+                    self._made.remove(anonymous)
+                    self._made.add(key)
+                if len(self._ids_by_index) < _MAX_ITEMS:
+                    self._ids_by_index[position] = key
+        elif position is not None:
+            key = self._ids_by_index.get(position, f"index:{position}")
         else:
             return
-        if len(self._calls) >= 4096 and key not in self._calls:
+        if len(self._calls) >= _MAX_ITEMS and key not in self._calls:
             return
         self._calls.add(key)
         if isinstance(model := item.get("model"), str) and _MODEL.fullmatch(model):
@@ -129,7 +151,7 @@ class HostedImages:
         details = _counts(raw) if isinstance(raw, dict) else {}
         if not self._calls and not any(details.get(key) for key in _COUNTS):
             return None
-        model = image_model(response) or self.requested_model
+        model = image_model(response, self.requested_model)
         if self._models:
             model = next(iter(self._models)) if len(self._models) == 1 else None
         details.update(model=model, calls=len(self._calls), generated_images=len(self._made))
