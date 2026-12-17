@@ -2787,6 +2787,7 @@ class ImageBatch(Base):
         sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_image_batch_request"),
         sa.Index("ix_image_batch_gallery", "tenant_id", "owner_id", "created_at", "id"),
         sa.Index("ix_image_batch_session", "session_id"),
+        sa.Index("ix_image_batch_poll", "next_poll_at", postgresql_where=sa.text("next_poll_at IS NOT NULL")),
         sa.CheckConstraint("state IN ('queued','running','succeeded','failed','unknown','removed')", name="ck_image_batch_state"),
         {"schema": "usr_ai"},
     )
@@ -2810,6 +2811,8 @@ class ImageBatch(Base):
     input_ids: Mapped[list[str]] = mapped_column(JSONB)
     mask_file_id: Mapped[str | None] = mapped_column(String(32))
     images: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    upstream_id: Mapped[str | None] = mapped_column(String(192))
+    next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class VideoJob(Base):
