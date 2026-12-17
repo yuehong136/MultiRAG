@@ -13,8 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from common.asyncio_utils import finish_owned_work
+from common.volc_auth import decode_volc_credentials
 from core.llm.openrouter_auth import decode_openrouter_key
-from core.llm.volc_auth import decode_volc_credentials
 
 MAX_MODELS = 100
 # Complete /models inventories are independent of API page and create sizes.
@@ -473,6 +473,9 @@ class VolcEngine(Base):
         # Expose only capabilities implemented by the Python runtime registry.
         if domain == "Embedding" or set(tasks) & {"TextEmbedding", "ImageEmbedding"}:
             types = ["embedding"]
+        elif domain == "ImageGeneration":
+            # Ark says an image model by its domain; such a model has no token limits to read a context from.
+            return ModelMetadata(name, ["image_generation"], 0, [], name)
         else:
             types = (["chat"] if "text" in outputs else []) + (["embedding"] if "embeddings" in outputs else [])
             if "image" in inputs and "text" in outputs:

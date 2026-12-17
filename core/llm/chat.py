@@ -38,6 +38,7 @@ from common.exceptions import ToolError, tool_failure_text
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.volc_auth import decode_volc_key
 from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
@@ -47,7 +48,6 @@ from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 from core.llm.tool_decorator import resolve_tool_binding
 from core.llm.vertex_auth import vertex_credentials, vertex_request_error
-from core.llm.volc_auth import decode_volc_key
 from core.nlp import is_chinese, is_english
 
 

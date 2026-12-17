@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from openai import AsyncOpenAI, BadRequestError
+from openai import APIStatusError, AsyncOpenAI, BadRequestError
 from PIL import Image
 
 import agent.tools.image_generation as tool_module
@@ -28,10 +28,11 @@ from api.db.services.file_service import RuntimeAttachmentError
 from api.db.services.provider_verification import verify_model
 from api.db.services.tenant_llm_service import PreparedTenantLLM
 from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, Principal, TenantMembershipEvidence, build_principal_from_authenticated_actor
-from common import resources
+from common import resources, settings
+from common.app_config import get_factory_llm_infos
 from common.mcp_tool_call_conn import MCPToolCallSession
 from core.llm import ImageGenerationModel
-from core.llm.image_generation import GeneratedImage, ImageRefusedError, ImageResult, InputImage, OpenAIImage, image_mime_type
+from core.llm.image_generation import GeneratedImage, ImageRefusedError, ImageRequestError, ImageResult, InputImage, OpenAIImage, VolcEngineImage, image_mime_type
 from mcp.types import CallToolResult, ImageContent, TextContent
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
@@ -293,17 +294,24 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
             TenantModelProvider(id="c" * 32, provider_name=provider, status="active"),
         )
 
-    rows = [row(1, "gpt-image-2.6-sunburst", "image_generation", "OpenAI"), row(2, "gpt-6-luna", "chat", "OpenAI"), row(3, "painter", "image_generation", "Anthropic")]
+    rows = [
+        row(1, "gpt-image-2.6-sunburst", "image_generation", "OpenAI"),
+        row(2, "gpt-6-luna", "chat", "OpenAI"),
+        row(3, "painter", "image_generation", "Anthropic"),
+        row(4, "doubao-seedream-5-5-261028", "image_generation", "VolcEngine"),
+    ]
     monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
 
     response = client.get("/api/v1/models")
 
     assert response.status_code == 200, response.text
     items = {item["name"]: item for item in response.json()["data"]["items"]}
-    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {"parameters": OpenAIImage.PARAMETERS, "per_request": ["size", "quality", "background"]}
+    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {"parameters": OpenAIImage.PARAMETERS, "per_request": ["size", "quality", "background"], "per_request_unless": []}
     assert "image_generation" not in items["gpt-6-luna"]
     # A provider no driver serves yet still lists its model, with nothing to set.
-    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": []}
+    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": []}
+    # Seedream's switch to another kind of call is listed, for a form to say what then stays the builder's.
+    assert items["doubao-seedream-5-5-261028"]["image_generation"] == {"parameters": VolcEngineImage.PARAMETERS, "per_request": ["size", "background"], "per_request_unless": ["layer_decomposition"]}
 
 
 async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -594,3 +602,376 @@ async def test_the_model_bundle_records_the_tokens_the_provider_reported(monkeyp
 
     assert result.images == [GeneratedImage(PNG, "image/png")]
     assert recorded == [("model-id", 839)]
+
+
+# --- Volcengine Ark: Seedream 5.5 ---------------------------------------------------------------------------------
+
+SEEDREAM = "doubao-seedream-5-5-261028"
+ARK_USAGE = {"generated_images": 1, "output_tokens": 4096, "total_tokens": 4096}
+
+
+def _ark(monkeypatch: pytest.MonkeyPatch, handler: Any, key: str = "synthetic-key") -> VolcEngineImage:
+    """The real driver and SDK over a transport that answers in place of Ark."""
+
+    def client(**options: Any) -> AsyncOpenAI:
+        return AsyncOpenAI(**options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    monkeypatch.setattr(driver_module, "AsyncOpenAI", client)
+    return VolcEngineImage(key, SEEDREAM, "https://ark.test/api/v3")
+
+
+def _ark_answer(*images: tuple[bytes, dict[str, Any]], usage: dict[str, Any] | None = None) -> httpx.Response:
+    """An answer as Seedream 5.5 gives it: each image with what Ark says about it, the counts in the usage."""
+    data = [{"b64_json": base64.b64encode(image).decode(), **facts} for image, facts in images]
+    return httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": data, "usage": usage or {**ARK_USAGE, "generated_images": len(images)}})
+
+
+def _ark_error(status: int, code: str, message: str, param: str | None = None) -> httpx.Response:
+    error = {"code": code, "message": f"{message} Request id: 021781234567890abcdef0123456789abcdef", "type": "BadRequest" if status == 400 else "Error"}
+    return httpx.Response(status, json={"error": {**error, "param": param} if param else error})
+
+
+def _recorder(answer: httpx.Response) -> tuple[list[httpx.Request], Any]:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return answer
+
+    return requests, handler
+
+
+def test_volcengine_is_registered_and_says_which_parameters_seedream_takes() -> None:
+    declared = VolcEngineImage.PARAMETERS
+
+    assert ImageGenerationModel["VolcEngine"] is VolcEngineImage
+    # Every request field of Ark's image API that Seedream 5.5 takes, besides the prompt and the images.
+    assert list(declared) == [
+        "size",
+        "background",
+        "output_format",
+        "watermark",
+        "seed",
+        "optimize_prompt_options",
+        "safety_identifier",
+        "layer_decomposition",
+        "layer_decomposition_options",
+    ]
+    assert all(schema["type"] in {"string", "integer", "boolean", "object"} and schema["description"] for schema in declared.values())
+    # A resolution or any size in pixels inside Ark's bounds: the usual ones are suggestions.
+    assert "enum" not in declared["size"] and {"1K", "1.5K", "2K", "3840x2160"} <= set(declared["size"]["examples"])
+    assert declared["background"]["enum"] == ["auto", "transparent", "opaque"]
+    assert declared["output_format"]["enum"] == ["png", "jpeg"]
+    assert (declared["seed"]["minimum"], declared["seed"]["maximum"]) == (-1, 2147483647)
+    assert declared["safety_identifier"]["maxLength"] == 64
+    assert declared["optimize_prompt_options"]["properties"]["mode"]["enum"] == ["standard"]
+    options = declared["layer_decomposition_options"]["properties"]
+    assert (options["max_images"]["type"], options["max_images"]["minimum"], options["max_images"]["maximum"]) == ("integer", 2, 100)
+    assert options["text_recognition"]["type"] == "boolean"
+    assert all(member["description"] for group in ("optimize_prompt_options", "layer_decomposition_options") for member in declared[group]["properties"].values())
+    assert VolcEngineImage.PER_REQUEST == ("size", "background")
+    assert VolcEngineImage.PER_REQUEST_UNLESS == ("layer_decomposition",)
+    # The connection check asks for the lowest price step.
+    assert VolcEngineImage.PROBE_PARAMS == {"size": "1K"}
+
+
+def test_the_catalog_lists_the_seedream_the_driver_is_written_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    factory = next(item for item in get_factory_llm_infos() if item["name"] == "VolcEngine")
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory])
+    models = {model.model_name: model for model in model_provider_service.catalog("VolcEngine")}
+
+    # The newest generation only; an older one a connection discovers is registered by name, without a place here.
+    assert [name for name, model in models.items() if "image_generation" in model.model_types] == [SEEDREAM]
+    assert (models[SEEDREAM].model_types, models[SEEDREAM].max_tokens, models[SEEDREAM].is_tools) == (["image_generation"], 0, False)
+    assert "IMAGE GENERATION" in factory["tags"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["synthetic-key", '{"ark_api_key": "synthetic-key"}', '{"api_key": "synthetic-key", "endpoint_id": "ep-chat"}', '{"ark_api_key": "synthetic-key", "ep_id": "ep-chat"}'],
+)
+async def test_seedream_is_called_by_its_own_name_with_the_key_inside_the_stored_credential(stored: str) -> None:
+    model = VolcEngineImage(stored, SEEDREAM)
+    try:
+        # The endpoint a connection names is its chat model's.
+        assert (model.model_name, model.async_client.api_key) == (SEEDREAM, "synthetic-key")
+        assert str(model.async_client.base_url) == "https://ark.cn-beijing.volces.com/api/v3/"
+        assert model.async_client.max_retries == 0
+    finally:
+        await model.async_client.close()
+
+
+async def test_a_seedream_request_carries_arks_own_parameters_and_asks_for_the_image_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests, handler = _recorder(_ark_answer((PNG, {"size": "2048x2048", "background": "transparent"})))
+    chosen = {
+        "size": "2K",
+        "background": "transparent",
+        "output_format": "png",
+        "watermark": False,
+        "seed": 7,
+        "optimize_prompt_options": {"mode": "standard"},
+        "safety_identifier": "user-1",
+    }
+
+    result = await _ark(monkeypatch, handler).async_generate("a red kite", **chosen)
+
+    assert requests[0].url == "https://ark.test/api/v3/images/generations"
+    assert requests[0].headers["authorization"] == "Bearer synthetic-key"
+    # Ark's links expire within a day: the image is asked for in the answer and kept as a file.
+    assert json.loads(requests[0].content) == {"model": SEEDREAM, "prompt": "a red kite", "response_format": "b64_json", **chosen}
+    assert result.images == [GeneratedImage(PNG, "image/png", {"size": "2048x2048", "background": "transparent"})]
+    assert result.usage == ARK_USAGE
+    assert result.total_tokens == 4096
+
+
+async def test_images_to_work_from_go_inside_the_same_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests, handler = _recorder(_ark_answer((JPEG, {"size": "1024x1024"}), usage={**ARK_USAGE, "input_images": 2}))
+
+    result = await _ark(monkeypatch, handler).async_generate("put the logo on the photo", [InputImage(PNG, "image/png", "photo.png"), InputImage(WEBP, "image/webp", "logo.webp")], size="1K")
+
+    # Ark has no edits endpoint and no upload: a generation with images is the edit.
+    assert requests[0].url == "https://ark.test/api/v3/images/generations"
+    assert requests[0].headers["content-type"] == "application/json"
+    assert json.loads(requests[0].content) == {
+        "model": SEEDREAM,
+        "prompt": "put the logo on the photo",
+        "response_format": "b64_json",
+        "size": "1K",
+        "image": [f"data:image/png;base64,{base64.b64encode(PNG).decode()}", f"data:image/webp;base64,{base64.b64encode(WEBP).decode()}"],
+    }
+    assert result.images == [GeneratedImage(JPEG, "image/jpeg", {"size": "1024x1024"})]
+    assert result.usage["input_images"] == 2
+
+
+@pytest.mark.parametrize(
+    ("params", "sent"),
+    [
+        ({"layer_decomposition": True, "layer_decomposition_options": {"max_images": 5}}, {"layer_decomposition": True, "layer_decomposition_options": {"max_images": 5}}),
+        # Ark refuses the options of a split that is not asked for, also beside an explicit ``false``.
+        ({"layer_decomposition": False, "layer_decomposition_options": {"max_images": 5}}, {"layer_decomposition": False}),
+        ({"layer_decomposition_options": {"text_recognition": True}, "watermark": True}, {"watermark": True}),
+    ],
+)
+async def test_the_options_of_a_split_go_only_with_a_split(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], sent: dict[str, Any]) -> None:
+    requests, handler = _recorder(_ark_answer((PNG, {})))
+
+    await _ark(monkeypatch, handler).async_generate("a red kite", **params)
+
+    assert json.loads(requests[0].content) == {"model": SEEDREAM, "prompt": "a red kite", "response_format": "b64_json", **sent}
+    # What the caller passed is its own.
+    assert "layer_decomposition_options" in params
+
+
+async def test_a_split_answers_with_the_base_image_and_every_layer_as_ark_describes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = {"size": "2048x2048", "z_index": 0, "background": "opaque"}
+    kite = {
+        "size": "612x408",
+        "z_index": 1,
+        "background": "transparent",
+        "name": "kite",
+        "description": "A red kite",
+        "bounding_box": {"absolute": [10, 20, 622, 428], "normalized": [0.005, 0.01, 0.304, 0.209]},
+    }
+    title = {"size": "300x80", "z_index": 2, "background": "transparent", "name": "title", "text_recognition": {"text": "FLY", "lines": [{"text": "FLY", "font": "sans", "color": "#ff0000"}]}}
+    usage = {"input_images": 1, "generated_images": 3, "output_tokens": 17463, "total_tokens": 17463}
+    requests, handler = _recorder(_ark_answer((JPEG, base), (PNG, kite), (PNG, title), usage=usage))
+
+    result = await _ark(monkeypatch, handler).async_generate("", [InputImage(PNG, "image/png", "poster.png")], layer_decomposition=True, output_format="jpeg")
+
+    assert json.loads(requests[0].content)["layer_decomposition"] is True
+    # Everything Ark says about an image is kept with it, and the image itself is told from its bytes.
+    assert result.images == [GeneratedImage(JPEG, "image/jpeg", base), GeneratedImage(PNG, "image/png", kite), GeneratedImage(PNG, "image/png", title)]
+    assert (result.usage, result.total_tokens) == (usage, 17463)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [], "usage": ARK_USAGE}),
+        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"url": "https://ark.test/expires-tomorrow.png", "size": "1024x1024"}]}),
+        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]}),
+    ],
+)
+async def test_a_seedream_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
+    with pytest.raises(ValueError, match="without an image"):
+        await _ark(monkeypatch, lambda _request: answer).async_generate("a red kite")
+
+
+@pytest.mark.parametrize(
+    ("code", "stage"),
+    [
+        ("InputTextSensitiveContentDetected", "input"),
+        ("InputImageSensitiveContentDetected", "input"),
+        ("OutputImageSensitiveContentDetected", "output"),
+        ("InputTextRiskDetection", "input"),
+        ("SensitiveContentDetected", None),
+    ],
+)
+async def test_what_arks_moderation_refuses_is_a_refusal(monkeypatch: pytest.MonkeyPatch, code: str, stage: str | None) -> None:
+    answer = _ark_error(400, code, "The request failed because the input text may contain sensitive information.")
+
+    with pytest.raises(ImageRefusedError) as refused:
+        await _ark(monkeypatch, lambda _request: answer).async_generate("something Ark refuses")
+
+    assert refused.value.stage == stage
+    # Ark's request ID is for its support, not part of what went wrong.
+    assert str(refused.value) == "The request failed because the input text may contain sensitive information."
+
+
+@pytest.mark.parametrize(
+    ("code", "param", "message"),
+    [
+        ("InvalidParameter", "size", "The parameter `size` specified in the request is not valid: image size must be at least 921600 pixels."),
+        ("InvalidParameter", "background", "The parameter `background` specified in the request is not valid: background is not supported with layer_decomposition."),
+        ("MissingParameter", "image", "The request failed because it is missing `image` parameter: layer_decomposition requires exactly one input image."),
+        ("InvalidImageURL.InvalidFormat", "image", "The image format is not supported."),
+    ],
+)
+async def test_a_request_ark_does_not_accept_is_told_in_arks_words(monkeypatch: pytest.MonkeyPatch, code: str, param: str, message: str) -> None:
+    with pytest.raises(ImageRequestError) as invalid:
+        await _ark(monkeypatch, lambda _request: _ark_error(400, code, message, param)).async_generate("a red kite", size="640x480")
+
+    assert str(invalid.value) == message
+    assert isinstance(invalid.value.__cause__, APIStatusError)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "AuthenticationError"), (404, "ModelNotOpen"), (429, "ModelAccountIpmRateLimitExceeded"), (500, "InternalServiceError"), (400, "ContentSecurityDetectionError")],
+)
+async def test_any_other_failure_of_ark_stays_the_providers_error(monkeypatch: pytest.MonkeyPatch, status: int, code: str) -> None:
+    with pytest.raises(APIStatusError) as failure:
+        await _ark(monkeypatch, lambda _request: _ark_error(status, code, "The request failed.")).async_generate("a red kite")
+
+    assert (failure.value.status_code, failure.value.code) == (status, code)
+
+
+async def test_the_connection_check_of_seedream_is_one_image_of_the_lowest_price_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests, handler = _recorder(_ark_answer((PNG, {"size": "1024x1024"})))
+    _ark(monkeypatch, handler)
+    declaration = ModelRegistration(model_name=SEEDREAM, model_types=["image_generation"], max_tokens=0)
+
+    assert await verify_model("VolcEngine", "synthetic-key", "https://ark.test/api/v3", declaration) == {"verified": True, "model_name": SEEDREAM, "model_type": "image_generation"}
+    assert [json.loads(request.content) for request in requests] == [{"model": SEEDREAM, "prompt": "A plain blue square", "response_format": "b64_json", "size": "1K"}]
+
+
+def _ark_tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, Any] | None = None) -> ImageGeneration:
+    tool = _tool(monkeypatch, bundle, params)
+    monkeypatch.setattr(tool, "_provider", lambda: "VolcEngine")
+    return tool
+
+
+def test_the_model_decides_seedreams_size_and_background_unless_the_tool_sets_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    free = _ark_tool(monkeypatch, _Bundle(ImageResult([])), {"watermark": False}).get_meta()["function"]
+    sized = _ark_tool(monkeypatch, _Bundle(ImageResult([])), {"size": "2K"}).get_meta()["function"]
+
+    assert set(free["parameters"]["properties"]) == {"prompt", "image_ids", "size", "background"}
+    # The bounds of a size in pixels are in the description the model reads.
+    assert "921600" in free["parameters"]["properties"]["size"]["description"] and "1:16" in free["parameters"]["properties"]["size"]["description"]
+    assert set(sized["parameters"]["properties"]) == {"prompt", "image_ids", "background"}
+    assert free["description"] == sized["description"] == ImageGenerationParam().get_meta()["function"]["description"]
+
+
+def test_a_tool_set_to_split_layers_leaves_nothing_to_the_model_and_says_how_to_call_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _ark_tool(monkeypatch, _Bundle(ImageResult([])), {"layer_decomposition": True, "layer_decomposition_options": {"max_images": 5, "text_recognition": ""}, "size": ""})
+
+    function = tool.get_meta()["function"]
+
+    # A split takes no background and no size in pixels: neither is the model's to choose.
+    assert set(function["parameters"]["properties"]) == {"prompt", "image_ids"}
+    # It works from the image alone: the model may call it without a word.
+    assert function["parameters"]["required"] == []
+    assert function["description"].startswith(ImageGenerationParam().get_meta()["function"]["description"])
+    assert function["description"].endswith("pass exactly one file ID in image_ids. The prompt may say which elements to split out.")
+    # A switch that is off changes nothing.
+    off = _ark_tool(monkeypatch, _Bundle(ImageResult([])), {"layer_decomposition": False}).get_meta()["function"]
+    assert set(off["parameters"]["properties"]) == {"prompt", "image_ids", "size", "background"} and "split" not in off["description"]
+    assert off["parameters"]["required"] == ["prompt"]
+
+
+async def test_a_split_is_asked_for_without_a_prompt_and_a_generation_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch, {"c" * 32: ("poster.png", "image/png", PNG)})
+    bundle = _Bundle(ImageResult([GeneratedImage(PNG, "image/png", {"z_index": 0}), GeneratedImage(PNG, "image/png", {"z_index": 1})]))
+    split, _ = _events_of(_ark_tool(monkeypatch, bundle, {"layer_decomposition": True}))
+
+    answer = await split.tool_call_async("image_generation_0", {"prompt": "  ", "image_ids": ["c" * 32]})
+
+    # Ark takes the empty prompt of a split as none.
+    assert bundle.calls == [("", [InputImage(PNG, "image/png", "poster.png")], {"layer_decomposition": True})] and "2 image(s) edited" in answer
+    # Every other call says what to make: Ark answers one that does not with an error.
+    refused = _Bundle(ImageResult([GeneratedImage(PNG, "image/png")]))
+    plain, events = _events_of(_ark_tool(monkeypatch, refused, {"size": "1K"}))
+    assert await plain.tool_call_async("image_generation_0", {"prompt": ""}) == "prompt is required"
+    assert refused.calls == [] and events[-1][1]["error_code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize(
+    ("params", "fixed"),
+    [
+        # An unset member of a group, and a group with nothing set, are not sent.
+        ({"optimize_prompt_options": {"mode": ""}, "layer_decomposition_options": {"max_images": 5, "text_recognition": None}}, {"layer_decomposition_options": {"max_images": 5}}),
+        # A switch turned off and a seed of zero are settings, not gaps.
+        ({"watermark": False, "seed": 0, "size": "", "background": None}, {"watermark": False, "seed": 0}),
+        ({"layer_decomposition": True, "layer_decomposition_options": {"text_recognition": False}}, {"layer_decomposition": True, "layer_decomposition_options": {"text_recognition": False}}),
+    ],
+)
+def test_only_what_a_form_set_is_fixed_also_inside_a_group_of_options(params: dict[str, Any], fixed: dict[str, Any]) -> None:
+    saved = json.loads(json.dumps(params))
+    param = ImageGenerationParam()
+    param.params = params
+
+    assert param.fixed_params() == fixed
+    # The stored configuration is left as the form saved it.
+    assert param.params == saved
+
+
+async def test_what_the_provider_says_about_each_image_reaches_the_model_and_the_images_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch, {"c" * 32: ("poster.png", "image/png", PNG)})
+    base = {"size": "2048x2048", "z_index": 0, "background": "opaque"}
+    kite = {"size": "612x408", "z_index": 1, "background": "transparent", "name": "风筝", "bounding_box": {"absolute": [10, 20, 622, 428]}}
+    bundle = _Bundle(ImageResult([GeneratedImage(JPEG, "image/jpeg", base), GeneratedImage(PNG, "image/png", kite), GeneratedImage(PNG, "image/png")], {"generated_images": 3}))
+    tool = _ark_tool(monkeypatch, bundle, {"layer_decomposition": True, "layer_decomposition_options": {"max_images": 3}})
+    session, events = _events_of(tool)
+
+    answer = await session.tool_call_async("image_generation_0", {"prompt": "split out the kite", "image_ids": ["c" * 32], "size": "1K", "background": "transparent"})
+
+    # What the model chose for a split is not sent: nothing was its to choose.
+    assert bundle.calls == [("split out the kite", [InputImage(PNG, "image/png", "poster.png")], {"layer_decomposition": True, "layer_decomposition_options": {"max_images": 3}})]
+    assert [stored[1] for stored in files.stored] == ["image-1.jpg", "image-2.png", "image-3.png"]
+    first, second, third = (artifact["id"] for artifact in tool.output("_ARTIFACTS"))
+    # The model reads which file is the base image and which layer is what, in the provider's words.
+    said = json.loads(answer.split("by file ID: ", 1)[1])
+    assert said == {first: base, second: kite}
+    assert "风筝" in answer and "3 image(s) edited" in answer
+    # Whatever reads the tool's output finds the same beside each image; one Ark said nothing about has none.
+    assert [image.get("details") for image in tool.output("images")] == [base, kite, None]
+    assert [set(image) - {"details"} for image in tool.output("images")] == [{"id", "name", "url", "mime_type", "size"}] * 3
+    # The page shows the files; what Ark says about them is the model's and the workflow's.
+    ended = events[-1][1]
+    assert ended["status"] == "completed" and [set(file) for file in ended["files"]] == [{"id", "name", "url", "mime_type", "size"}] * 3
+
+
+async def test_an_image_without_details_keeps_the_answer_it_always_had(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Files(monkeypatch)
+    tool = _ark_tool(monkeypatch, _Bundle(ImageResult([GeneratedImage(PNG, "image/png")], ARK_USAGE)))
+
+    answer = await tool.invoke_async(prompt="a red kite")
+
+    assert answer == f"1 image(s) generated and shown to the user. File ID(s): {FIRST}. Pass a file ID in image_ids to change that image."
+    assert tool.output("images") == tool.output("_ARTIFACTS")
+
+
+async def test_a_request_the_provider_does_not_accept_is_the_models_to_correct(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _Files(monkeypatch)
+    told = "The parameter `size` specified in the request is not valid: image size must be at least 921600 pixels."
+    bundle = _Bundle(ImageRequestError(told))
+    tool = _ark_tool(monkeypatch, bundle)
+    session, events = _events_of(tool)
+
+    answer = await session.tool_call_async("image_generation_0", {"prompt": "a red kite", "size": "640x480"})
+
+    # Unlike a refusal, this is worth another call: the model is told what Ark told us.
+    assert told in answer and "Do not call this tool again" not in answer
+    ended = events[-1][1]
+    assert (ended["status"], ended["error_code"]) == ("failed", "invalid_arguments")
+    assert files.stored == [] and bundle.closed == 1

@@ -9,9 +9,14 @@ The image model's own parameters come from two places. What the tool's configura
 call. Of the rest, the model decides those the driver calls per-request (size, quality, background for
 OpenAI) from what the user asked for, as LibreChat's image tools let it; this is the "a value, or leave it
 to the model" of OpenAI's hosted ``image_generation`` tool.
+
+A call may make several images that belong together, such as the layers Seedream splits an image into. What
+the provider said about each (its size, its place among the layers, the text on it) goes to the model with
+the file IDs, and with each image to whatever reads the tool's ``images`` output.
 """
 
 import asyncio
+import json
 import logging
 import re
 from abc import ABC
@@ -26,7 +31,7 @@ from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
 from common.exceptions import ToolError
 from core.llm import ImageGenerationModel
-from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage, image_mime_type
+from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult, InputImage, image_mime_type
 
 _FILE_ID = re.compile(r"[0-9a-f]{32}")
 _PIXELS = re.compile(r"[1-9]\d*x[1-9]\d*")
@@ -38,6 +43,16 @@ _REFUSED = (
     "No image was made: the image provider's safety system refused this request. Do not call this tool again for it, "
     "with this prompt or a reworded one. Tell the user the request was refused and that they can describe the image differently."
 )
+
+
+def _set_values(params: dict[str, Any]) -> dict[str, Any]:
+    kept: dict[str, Any] = {}
+    for name, value in params.items():
+        if isinstance(value, dict):
+            value = _set_values(value)
+        if value not in ("", None, {}):
+            kept[name] = value
+    return kept
 
 
 def runtime_image_url(file_id: str) -> str:
@@ -107,8 +122,8 @@ class ImageGenerationParam(ToolParamBase):
             raise ValueError("Image generation params must be an object")
 
     def fixed_params(self) -> dict[str, Any]:
-        """The parameters this configuration sets; a form leaves an unset one empty."""
-        return {name: value for name, value in self.params.items() if value not in ("", None)}
+        """The parameters this configuration sets; a form leaves an unset one empty, also inside a group of options."""
+        return _set_values(self.params)
 
     def get_input_form(self) -> dict[str, dict]:
         return {"prompt": {"name": "Prompt", "type": "line"}}
@@ -126,23 +141,31 @@ class ImageGeneration(ToolBase, ABC):
             return get_model_config_by_type_and_name(db, self._canvas.get_tenant_id(), LLMType.IMAGE_GENERATION.value, self._param.llm_id)["llm_factory"]
 
     @cached_property
-    def _request_parameters(self) -> dict[str, dict[str, Any]]:
-        """The driver's per-request parameters this tool's configuration leaves unset: the chat model decides them."""
+    def _driver(self) -> Any:
         try:
-            driver = ImageGenerationModel.get(self._provider())
+            return ImageGenerationModel.get(self._provider())
         except (LookupError, ValueError):
             # Without a usable model there is nothing to choose; the call itself reports the model.
-            driver = None
-        if driver is None:
-            return {}
-        fixed = self._param.fixed_params()
-        return {name: driver.PARAMETERS[name] for name in driver.PER_REQUEST if name not in fixed}
+            return None
+
+    @cached_property
+    def _request_parameters(self) -> dict[str, dict[str, Any]]:
+        """The driver's per-request parameters this tool's configuration leaves unset: the chat model decides them."""
+        return self._driver.request_parameters(self._param.fixed_params()) if self._driver is not None else {}
+
+    @cached_property
+    def _needs_prompt(self) -> bool:
+        return self._driver.needs_prompt(self._param.fixed_params()) if self._driver is not None else True
 
     def get_meta(self) -> dict[str, Any]:
         meta = self._param.get_meta()
-        properties = meta["function"]["parameters"]["properties"]
+        function = meta["function"]
         for name, schema in self._request_parameters.items():
-            properties[name] = {key: schema[key] for key in ("type", "description", "enum") if key in schema}
+            function["parameters"]["properties"][name] = {key: schema[key] for key in ("type", "description", "enum") if key in schema}
+        if self._driver is not None and (note := self._driver.usage_note(self._param.fixed_params())):
+            function["description"] = f"{function['description']} {note}"
+        if not self._needs_prompt:
+            function["parameters"]["required"].remove("prompt")
         return meta
 
     def expected_output(self, **arguments: Any) -> dict[str, Any]:
@@ -199,7 +222,7 @@ class ImageGeneration(ToolBase, ABC):
         if self.check_if_canceled("ImageGeneration processing"):
             return ""
         prompt = str(kwargs.get("prompt") or "").strip()
-        if not prompt:
+        if not prompt and self._needs_prompt:
             raise ToolError("prompt is required", code="invalid_arguments")
         images = await self._input_images(kwargs.get("image_ids"))
         bundle = await asyncio.to_thread(self._load_model)
@@ -207,6 +230,9 @@ class ImageGeneration(ToolBase, ABC):
             # What the image model is not given, it decides itself.
             chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
             result: ImageResult = await bundle.async_generate_image(prompt, images, **chosen, **self._param.fixed_params())
+        except ImageRequestError as invalid:
+            # The provider's own account of what the request got wrong: with it the model can ask again correctly.
+            raise ToolError(f"The image provider did not accept the request: {invalid}", code="invalid_arguments") from invalid
         except ImageRefusedError as refused:
             logging.info("ImageGeneration refused by the provider's safety system stage=%s", refused.stage)
             if (call := current_tool_call()) is not None:
@@ -225,12 +251,16 @@ class ImageGeneration(ToolBase, ABC):
         for image in made:
             self._canvas.keep_run_file(image)
         self.set_output("_ARTIFACTS", [*shown, *made])
-        self.set_output("images", [*(self.output("images") or []), *made])
+        described = {artifact["id"]: image.details for artifact, image in zip(made, result.images, strict=True) if image.details}
+        self.set_output("images", [*(self.output("images") or []), *({**artifact, "details": described[artifact["id"]]} if artifact["id"] in described else artifact for artifact in made)])
         if (call := current_tool_call()) is not None:
             # The images go out with the call's result, before the model has written its answer around them.
             call.files.extend(made)
         ids = ", ".join(artifact["id"] for artifact in made)
-        return f"{len(made)} image(s) {'edited' if images else 'generated'} and shown to the user. File ID(s): {ids}. Pass a file ID in image_ids to change that image."
+        answer = f"{len(made)} image(s) {'edited' if images else 'generated'} and shown to the user. File ID(s): {ids}. Pass a file ID in image_ids to change that image."
+        if described:
+            answer += f" What the image provider said about each, by file ID: {json.dumps(described, ensure_ascii=False)}"
+        return answer
 
     def thoughts(self) -> str:
         return "Drawing the image..."

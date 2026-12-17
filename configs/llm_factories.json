@@ -638,9 +638,17 @@
             "name": "VolcEngine",
             "logo": "",
             "url": "https://ark.cn-beijing.volces.com/api/v3",
-            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT",
+            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT, IMAGE GENERATION",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "doubao-seedream-5-5-261028",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                }
+            ]
         },
         {
             "name": "BaiChuan",

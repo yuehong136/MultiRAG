@@ -7,10 +7,10 @@ import pytest
 
 from api.db.model_contract import ConnectionCandidate
 from api.db.services.provider_verification import _close
+from common.volc_auth import decode_volc_key
 from core.llm.chat import VolcEngineChat
 from core.llm.cv import VolcEngineCV
 from core.llm.embedding import VolcEngineEmbed
-from core.llm.volc_auth import decode_volc_key
 
 
 @pytest.mark.parametrize(

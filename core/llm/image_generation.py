@@ -2,8 +2,9 @@
 
 A driver takes a prompt and, when images are given, edits or works from them; one call covers both, as the
 current image models and their SDKs do (Volcengine's ``images.generate(image=...)``, Gemini's image models,
-Vercel AI SDK's ``generateImage``). It answers with the image bytes and the usage the provider reported.
-Every other parameter (size, quality, background, ...) is the provider's own and is passed on as given.
+Vercel AI SDK's ``generateImage``). It answers with the image bytes, what the provider said about each image,
+and the usage it reported. Every other parameter (size, quality, background, ...) is the provider's own and
+is passed on as given.
 
 A driver also says which parameters its models take, once, as JSON Schema properties. The same declaration
 makes the tool schema a chat model fills in and the form a builder fills in, as the per-model ``parameters``
@@ -13,11 +14,15 @@ of LobeHub's model cards and the ``supports`` of Cherry Studio's registry do.
 from __future__ import annotations
 
 import base64
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from openai import APIStatusError, AsyncOpenAI
+
+from common.volc_auth import decode_volc_key
 
 # Generating can take minutes at high quality; LibreChat allows the same five minutes for one image request.
 REQUEST_TIMEOUT_SECONDS = 300.0
@@ -33,6 +38,14 @@ class ImageRefusedError(Exception):
     def __init__(self, message: str, stage: str | None = None) -> None:
         super().__init__(message)
         self.stage = stage
+
+
+class ImageRequestError(Exception):
+    """The provider refused the request for what it asks: a parameter it does not take, or a value out of range.
+
+    The message is the provider's own account of what is wrong, without identifiers: whoever chose the
+    parameters, a chat model included, can correct the request from it.
+    """
 
 
 def image_mime_type(data: bytes) -> str | None:
@@ -59,6 +72,8 @@ class InputImage:
 class GeneratedImage:
     data: bytes
     mime_type: str
+    # What the provider said about this image besides its bytes (its size, its place among layers, ...), as it said it.
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -81,9 +96,29 @@ class Base(ABC):
     PARAMETERS: dict[str, dict[str, Any]] = {}
     # The parameters worth deciding for each request rather than once for a tool.
     PER_REQUEST: tuple[str, ...] = ()
+    # Switches that turn a call into another kind of call: once a configuration turns one on, no parameter is
+    # left to the request.
+    PER_REQUEST_UNLESS: tuple[str, ...] = ()
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         self.model_name = model_name
+
+    @classmethod
+    def request_parameters(cls, fixed: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        """The parameters left to each request, given those a configuration has ``fixed``: a chat model decides them."""
+        if any(fixed.get(name) is True for name in cls.PER_REQUEST_UNLESS):
+            return {}
+        return {name: cls.PARAMETERS[name] for name in cls.PER_REQUEST if name not in fixed}
+
+    @classmethod
+    def usage_note(cls, fixed: Mapping[str, Any]) -> str:
+        """What a chat model must know to call a tool with these ``fixed`` parameters, when they change how it is called."""
+        return ""
+
+    @classmethod
+    def needs_prompt(cls, fixed: Mapping[str, Any]) -> bool:
+        """Whether a call with these ``fixed`` parameters has to say what to make."""
+        return True
 
     @abstractmethod
     async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
@@ -154,3 +189,117 @@ class OpenAIImage(Base):
         if not generated:
             raise ValueError("The image model answered without an image")
         return ImageResult(generated, response.usage.model_dump(exclude_none=True) if response.usage else {})
+
+
+# Ark writes the request's own ID into every error message; it tells a reader of the message nothing.
+_ARK_REQUEST_ID = re.compile(r"\s*Request ?id: ?[\w-]+\.?", re.IGNORECASE)
+
+
+class VolcEngineImage(Base):
+    """Volcengine Ark's image generation API for Seedream 5.5, the current Seedream.
+
+    One endpoint generates, edits from up to ten reference images and splits an image into layers; which of
+    them a request is follows from its body. It is called through the OpenAI SDK, as Ark's own guide and
+    LobeHub call it, with Ark's fields in the request body as they are. Reference images go inline as data
+    URLs, and the image comes back inline: the link Ark answers with otherwise expires after a day.
+    """
+
+    _FACTORY_NAME = "VolcEngine"
+    # The lowest of the price steps, which go by the pixels of the image.
+    PROBE_PARAMS = {"size": "1K"}
+    PARAMETERS = {
+        "size": {
+            "type": "string",
+            "description": (
+                "Resolution of the image: 1K, 1.5K or 2K (default), its shape then follows the prompt; or WIDTHxHEIGHT in pixels, "
+                "with 921600 (1280x720) to 8294400 (2880x2880) pixels in total and an aspect ratio from 1:16 to 16:1. "
+                "Usual sizes: 2048x2048 (square), 2816x1584 (16:9), 1584x2816 (9:16), 3840x2160 (4K). "
+                "Splitting into layers takes 1K, 1.5K, 2K or auto (default) only."
+            ),
+            "examples": ["1K", "1.5K", "2K", "2048x2048", "2816x1584", "1584x2816", "2496x1664", "1664x2496", "3840x2160"],
+        },
+        "background": {
+            "type": "string",
+            "description": "Background of the image: transparent, opaque or auto (default). A transparent background needs the png format.",
+            "enum": ["auto", "transparent", "opaque"],
+        },
+        "output_format": {"type": "string", "description": "File format of the image; png by default. Layers are always png.", "enum": ["png", "jpeg"]},
+        "watermark": {"type": "boolean", "description": 'Whether the image carries the "AI 生成" mark in its lower right corner; it does by default.'},
+        "seed": {"type": "integer", "description": "Seed of the generation, to repeat a result; -1 for a random one.", "minimum": -1, "maximum": 2147483647},
+        "optimize_prompt_options": {
+            "type": "object",
+            "description": "How the prompt is rewritten before the image is made.",
+            "properties": {"mode": {"type": "string", "description": "The rewriting mode; Seedream 5.5 has the standard one.", "enum": ["standard"]}},
+        },
+        "safety_identifier": {
+            "type": "string",
+            "description": "An identifier of the end user that stays the same for that user, for the provider's abuse detection; best a hash.",
+            "maxLength": 64,
+        },
+        "layer_decomposition": {
+            "type": "boolean",
+            "description": "Split one image into a base image and layers instead of generating. Every call then needs exactly one image, and every layer is billed as an image.",
+        },
+        "layer_decomposition_options": {
+            "type": "object",
+            "description": "How an image is split into layers.",
+            "properties": {
+                "max_images": {"type": "integer", "description": "The most images one split returns, the base image included; 30 by default.", "minimum": 2, "maximum": 100},
+                "text_recognition": {"type": "boolean", "description": "Whether a layer of text comes with its text, lines, fonts and colours."},
+            },
+        },
+    }
+    PER_REQUEST = ("size", "background")
+    # A split takes no background and no size in pixels, and returns the image as it is.
+    PER_REQUEST_UNLESS = ("layer_decomposition",)
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url, **kwargs)
+        # The endpoint a connection's credentials name is its chat model's: an image model is called by its own name.
+        api_key, _, _ = decode_volc_key(key, model_name, use_endpoint=False)
+        self.async_client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url or "https://ark.cn-beijing.volces.com/api/v3", timeout=REQUEST_TIMEOUT_SECONDS, max_retries=int(kwargs.get("max_retries", 0))
+        )
+
+    @classmethod
+    def usage_note(cls, fixed: Mapping[str, Any]) -> str:
+        if fixed.get("layer_decomposition") is not True:
+            return ""
+        return "This tool is set to split an image into layers instead of generating one: pass exactly one file ID in image_ids. The prompt may say which elements to split out."
+
+    @classmethod
+    def needs_prompt(cls, fixed: Mapping[str, Any]) -> bool:
+        # A split works from the image alone.
+        return fixed.get("layer_decomposition") is not True
+
+    async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        body: dict[str, Any] = dict(params)
+        if body.get("layer_decomposition") is not True:
+            # Ark refuses the options of a split that is not asked for: a generation leaves them out.
+            body.pop("layer_decomposition_options", None)
+        if images:
+            body["image"] = [f"data:{image.mime_type};base64,{base64.b64encode(image.data).decode('ascii')}" for image in images]
+        try:
+            response = await self.async_client.images.generate(model=self.model_name, prompt=prompt, response_format="b64_json", extra_body=body)
+        except APIStatusError as error:
+            code = error.code or ""
+            message = error.body.get("message") if isinstance(error.body, dict) else None
+            told = _ARK_REQUEST_ID.sub("", message).strip() if isinstance(message, str) else ""
+            if "SensitiveContentDetected" in code or "RiskDetection" in code:
+                stage = "input" if code.startswith("Input") else "output" if code.startswith("Output") else None
+                raise ImageRefusedError(told or code, stage) from error
+            if told and code.startswith(("InvalidParameter", "MissingParameter", "InvalidImageURL")):
+                raise ImageRequestError(told) from error
+            raise
+        answer = response.to_dict()
+        generated: list[GeneratedImage] = []
+        for item in answer.get("data") or []:
+            data = base64.b64decode(item.get("b64_json") or "") if isinstance(item, dict) else b""
+            mime_type = image_mime_type(data)
+            if mime_type is None:
+                raise ValueError("The image model answered without an image")
+            generated.append(GeneratedImage(data, mime_type, {name: value for name, value in item.items() if name not in ("b64_json", "url")}))
+        if not generated:
+            raise ValueError("The image model answered without an image")
+        usage = answer.get("usage")
+        return ImageResult(generated, usage if isinstance(usage, dict) else {})

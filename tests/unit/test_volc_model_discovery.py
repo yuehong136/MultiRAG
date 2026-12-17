@@ -35,6 +35,17 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
         {"id": "embedding-output", "modalities": {"output_modalities": ["embeddings"]}},
         {"id": "voice", "modalities": {"output_modalities": ["audio"]}},
         {"id": "shutdown", "status": "Shutdown"},
+        # Image models as Ark lists them: by their domain, without token limits, some without modalities.
+        {
+            "id": "doubao-seedream-5-5-261028",
+            "domain": "ImageGeneration",
+            "modalities": {"input_modalities": ["text", "image"], "output_modalities": ["image"]},
+            "features": {"tools": {"function_calling": False}},
+        },
+        {"id": "image-without-modalities", "domain": "ImageGeneration"},
+        {"id": "image-shutdown", "domain": "ImageGeneration", "status": "Shutdown"},
+        # Images as an output alone say too little: Ark's video models read and write them too.
+        {"id": "image-output-only", "domain": "VideoGeneration", "modalities": {"output_modalities": ["image"]}},
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -47,11 +58,13 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     assert ModelMeta["VolcEngine"] is VolcEngine
     items = await model_provider_service.discover_models("VolcEngine", DiscoveryInput(api_key=key))
     by_name = {item.model_name: item for item in items}
-    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "text-task", "mixed-task", "unrelated"}
+    images = {"doubao-seedream-5-5-261028", "image-without-modalities"}
+    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "text-task", "mixed-task", "unrelated", *images}
+    assert all((by_name[name].model_types, by_name[name].max_tokens, by_name[name].features) == (["image_generation"], 0, []) for name in images)
     assert by_name["vision"].model_types == ["chat", "image2text"]
     assert by_name["vision"].max_tokens == 0 and by_name["vision"].features == ["is_tools", "thinking"]
     assert by_name["unrelated"].model_types == ["chat"]
-    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name not in {"vision", "unrelated"})
+    assert all(by_name[name].model_types == ["embedding"] for name in by_name if name not in {"vision", "unrelated", *images})
     assert all(item.source == "remote" for item in items) and all(client.is_closed for client in clients)
 
 
