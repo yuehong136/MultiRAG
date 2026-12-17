@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
+from uuid import uuid4
 
 import requests
 import xxhash
@@ -722,10 +723,15 @@ class FileService(CommonService):
             raise RuntimeError("Failed to store uploaded file.")
 
     @staticmethod
-    def store_runtime_file(owner_id: str, filename: str, blob: bytes, mime_type: str | None) -> dict[str, Any]:
-        """Keep a file in the owner's runtime namespace: what a user attaches, and what a tool makes for them."""
-        location = get_uuid()
-        descriptor = {
+    def store_runtime_file(owner_id: str, filename: str, blob: bytes, mime_type: str | None, origin: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Keep a file in the owner's runtime namespace: what a user attaches, and what a tool makes for them.
+
+        ``origin`` is the run a tool made the file in. It is written here, with the file, because it is what
+        later lets a viewer of that shared run read the file: a record the server made, not a request's claim.
+        """
+        # Random, where other IDs here are time-based: with a share token, knowing the ID is part of reading the file.
+        location = uuid4().hex
+        descriptor: dict[str, Any] = {
             "id": location,
             "name": filename,
             "size": len(blob),
@@ -735,6 +741,8 @@ class FileService(CommonService):
             "created_at": time.time(),
             "preview_url": None,
         }
+        if origin is not None:
+            descriptor["origin"] = origin
         try:
             FileService._put_runtime_object(owner_id, location, blob)
             FileService._put_runtime_object(owner_id, FileService._runtime_descriptor_key(location), json.dumps(descriptor, ensure_ascii=False).encode())

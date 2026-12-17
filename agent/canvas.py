@@ -209,6 +209,17 @@ class Graph:
         """
         self.run_files.append({"id": file["id"], "name": file.get("name"), "mime_type": file.get("mime_type"), "size": file.get("size"), "created_by": self.artifact_owner_id})
 
+    def run_file_origin(self) -> dict[str, Any] | None:
+        """The run a tool's file is made in, as the file's own descriptor records it; None outside a saved session.
+
+        A viewer of a shared Agent is let read a file by this record alone. ``has_principal`` tells a run
+        somebody was signed in to from one made with the owner's credential only, as a share link's are.
+        """
+        agent_id, session_id = getattr(self, "_id", None), self.artifact_session_id
+        if not agent_id or not session_id:
+            return None
+        return {"agent_id": agent_id, "session_id": session_id, "has_principal": self._run_context is not None and self._run_context.principal is not None}
+
     def emit_run_event(self, event: str, data: dict[str, Any]) -> None:
         """Put an event of a node that is running into this run's stream, in the order it is raised.
 

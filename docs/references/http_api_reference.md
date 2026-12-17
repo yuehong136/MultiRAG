@@ -434,6 +434,23 @@ user_inputs；此入口不额外发送 `[DONE]`。strict 失败发送非零 code
 SDK code，流式为非零 SSE code；不会执行 Canvas 或创建会话。
 此节是活动 agentbots 路由；未注册的 `/agents/{id}/completions` 仍返回 404。
 
+### 分享与嵌入页读取本会话生成的图片
+
+**GET** `/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}`
+（完整路径 `/api/v1/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}`）。
+使用 `Authorization: Bearer <beta token>`；JWT 和普通 API Key 不能替代。
+它只读一种图片：这个 Agent 的这个会话里，由工具（出图工具，或返回图片的 MCP 工具）在一次不带登录身份的运行中生成的图片。
+`session_id` 是补全流里返回的那个；`file_id` 取自回答里的链接 `/api/v1/documents/runtime/<file_id>/image`，
+链接本身不变，分享页和嵌入页把它换到本路径读取。
+
+放行需要同时满足：Agent 属于 beta token 的租户；会话属于该 Agent；文件自己的记录写明它出自这个 Agent、这个会话，
+且那次运行没有登录身份；字节是完整受支持的 raster 图片。记录由服务器在存图时写下，请求里的任何字段都不构成授权。
+别的会话或别的 Agent 的图、登录用户运行时生成的图、访客上传的附件、知识库图片，以及这项记录上线前生成的图，
+都按“图片不可用”回答，与文件不存在无法区分。
+
+成功与失败的响应形状、响应头和错误表与下文[读取缩略图和图片](#读取缩略图和图片)相同；
+缺失、无效或有歧义的 beta token 返回 HTTP 401、`code:401`。token 每次请求都重新查库，删除或更换后旧 token 立即读不到。
+
 ## 对话 API
 
 ### 上传运行时附件
@@ -1259,6 +1276,9 @@ SQL、队列归属和当前状态协调，后来任务世代的写入不会被�
 | `GET /api/v1/thumbnails?doc_ids=id1&doc_ids=id2` | HTTP200、`code:0`、`data` 为文档 ID 到缩略图 URL 的映射；最多100个原始 ID，重复也计入上限。过滤不存在、无权读取或知识库停用的文档；保留 inline `data:image/*`、null 和空串。 |
 | `GET /api/v1/documents/images/{image_id}` | 读取可访问知识库中的精确 SQL thumbnail，或由同知识库索引与 Document 登记的图片；禁用文档的登记图片仍可读取。 |
 | `GET /api/v1/documents/runtime/{file_id}/image` | 读取上传时登记在当前认证 owner downloads 空间的运行时附件，校验可信 sidecar 与实际大小；请求中的 owner、created_by、preview_url 不构成授权。 |
+
+分享与嵌入页的访客没有这三种凭据；他们读本会话生成的图片走
+[beta token 的路径](#分享与嵌入页读取本会话生成的图片)，响应合同相同。
 
 binary 成功响应为完整原始 PNG、JPEG、GIF、WebP 或 BMP 字节，`Content-Type` 与实际格式一致。
 `image_id` 的首个 hyphen 分隔知识库和对象 key；对象 key 中的空间、percent、Unicode、hyphen

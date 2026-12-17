@@ -19,6 +19,15 @@ Share/Widget 在同一上传入口显式传入其 beta token；只有唯一匹�
 选择其他人的空间。beta 不可使用此入口。生成附件仍走独立的
 `/api/v1/agentbots/{agent_id}/attachments/{attachment_id}` 合同。
 
+工具生成的图片（出图工具、返回图片的 MCP 工具）存在运行归属者的同一空间里。存图时服务器把这次运行写进
+文件描述符的 `origin`：`agent_id`、`session_id`、`has_principal`（运行是否带登录身份）；没有保存会话的运行不写。
+运行时文件的 ID 是随机的 UUID4。登录的归属者读图仍走 `/api/v1/documents/runtime/{file_id}/image`，不看 `origin`。
+beta 只能经 `GET /api/v1/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}` 读图：
+Agent 须属于凭据租户，会话须是该 Agent 的（`dialog_id`、`source`），`origin` 须与路径一致且 `has_principal` 为 false。
+这样公开运行生成的图只有拿着同一会话的访客读得到；所有者自己运行时生成的图、访客上传的附件和没有 `origin`
+的旧文件，beta 都读不到，回答与文件不存在相同。它是 LibreChat 分享路由按分享快照放行文件的做法，
+不是 RAGFlow 的“有 beta 就能读所有者整个下载桶”。
+
 Agent debug 与普通/公开会话运行，在消费消息文件或 Begin/UserFillUp 文件输入之前，
 从已认证上传空间恢复描述符，不信任客户端传入的名称、MIME 类型或 `created_by`。
 公开运行先校验 Agent 属于凭据租户；恢复 session 先校验其 `dialog_id` 和 `source`。
@@ -47,9 +56,13 @@ engine 在成功与失败时都释放。清理失败不会覆盖已有主错误�
 
 `tests/integration/test_agent_file_authorization.py` 用注册 HTTP、真实鉴权、scratch
 PostgreSQL 和自有 MinIO 对象验证授权矩阵、字节/描述符、合法运行与跨 Agent/session
-拒绝，独立检查 SQL、对象和运行副作用。PostgreSQL 正向探测只在测试边界把目标替换为
+拒绝，独立检查 SQL、对象和运行副作用；beta 读图的放行与拒绝矩阵也在其中。PostgreSQL 正向探测只在测试边界把目标替换为
 隔离库；真实私网拒绝仍单独验证，生产策略不放开。其余驱动的故障释放用单元测试覆盖，
 不代表已连接真实 MSSQL、DB2 或 Trino 服务。
+
+beta 读图另有一次真实验收：2026-12-17 在本机用真实后端、Web 生产构建和火山方舟 Seedream 5.5 走过一遍：未登录的访客在分享页和嵌入页各出一张图并看到它；
+跨会话、换 Agent、所有者登录运行的图、缺失或错误的 beta 均被拒绝，删除 API Token 后旧 beta 立即返回 401。
+这是一次本机验收，不代表生产部署。
 
 `tests/manual/test_agent_trino_probe_transport.py` 是显式运行的可选驱动验收，需要独立
 安装官方 Trino 客户端及当前项目依赖。它使用自有 HTTPS/HTTP 服务、临时证书和真实

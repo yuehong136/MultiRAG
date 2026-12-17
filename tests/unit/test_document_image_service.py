@@ -16,10 +16,12 @@ from PIL import Image
 
 from api.db.db_models import Knowledgebase
 from api.db.services import document_image_service as service
+from api.db.services.file_service import FileService
 from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, Principal, TenantMembershipEvidence, build_principal_from_authenticated_actor
 from common import resources
 from core.utils.encrypted_storage import EncryptedStorageWrapper
 from core.utils.minio_conn import MultiRAGMinio
+from tests.unit.test_runtime_document_upload import RuntimeStorage
 
 
 def principal(owner: str = "owner", source: AuthenticationSource = AuthenticationSource.WEB_SESSION) -> Principal:
@@ -363,3 +365,74 @@ def test_real_milvus_search_payload_without_broken_get_fields(monkeypatch: pytes
     rows = [{"pk": "chunk", "img_id": "kb-key", "doc_id": "doc", "kb_id": "kb"}, {"pk": "foreign", "img_id": "kb-key", "doc_id": "doc", "kb_id": "foreign"}]
     monkeypatch.setitem(resources._state, "doc_store", SimpleNamespace(db_type=lambda: "milvus", search=lambda *args: (rows, 2), get_fields=forbidden))
     assert service._registered_chunk_documents("tenant", "name", "kb", "kb-key") == ["doc"]
+
+
+AGENT, SESSION = "agent-shared", "session-of-one-viewer"
+MADE_HERE = {"agent_id": AGENT, "session_id": SESSION, "has_principal": False}
+
+
+def _shared_run(async_db: Any, monkeypatch: pytest.MonkeyPatch, *, agent_owner: str | None = "owner", session: str | None = SESSION) -> RuntimeStorage:
+    """The share token's tenant is ``owner``; the two reads of who owns the Agent and whether the session is its."""
+    storage = RuntimeStorage()
+    monkeypatch.setitem(resources._state, "storage", storage)
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(side_effect=[agent_owner, session]))
+    return storage
+
+
+async def test_shared_run_reads_the_image_its_session_made(async_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shared_run(async_db, monkeypatch)
+    data = image_bytes()
+    made = FileService.store_runtime_file("owner", "image-1.png", data, "image/png", MADE_HERE)
+    # Random, so that knowing when a file was made says nothing about what it is called.
+    assert len(made["id"]) == 32 and made["id"][12] == "4" and made["origin"] == MADE_HERE
+    result = await service.read_shared_runtime_image(async_db, "owner", AGENT, SESSION, made["id"])
+    assert result.data == data and result.media_type == "image/png"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,  # what a viewer attached, and every image made before a run was recorded with its file
+        "session-of-one-viewer",
+        {**MADE_HERE, "session_id": "session-of-another-viewer"},
+        {**MADE_HERE, "agent_id": "another-agent"},
+        {**MADE_HERE, "has_principal": True},  # the owner's own signed-in session
+        {"agent_id": AGENT, "session_id": SESSION},
+    ],
+)
+async def test_shared_run_reads_nothing_another_run_made(async_db: Any, monkeypatch: pytest.MonkeyPatch, origin: Any) -> None:
+    storage = _shared_run(async_db, monkeypatch)
+    made = FileService.store_runtime_file("owner", "image-1.png", image_bytes(), "image/png")
+    if origin is not None:
+        # Written as the stored descriptor has it, whatever wrote it.
+        storage.objects["owner-downloads", made["id"] + ".upload.json"] = json.dumps({**made, "origin": origin}).encode()
+    read: list[str] = []
+    monkeypatch.setattr(service, "_read_object", lambda namespace, key, _read=service._read_object: read.append(key) or _read(namespace, key))
+    with pytest.raises(service.ImageUnavailable):
+        await service.read_shared_runtime_image(async_db, "owner", AGENT, SESSION, made["id"])
+    # Refused on what the descriptor says: the image itself is never fetched.
+    assert read == [made["id"] + ".upload.json"] and (("owner-downloads", made["id"]) in storage.objects)
+
+
+@pytest.mark.parametrize("agent_owner,session", [("another-tenant", SESSION), (None, SESSION), ("owner", None)])
+async def test_shared_run_needs_the_tokens_own_agent_and_a_session_of_it(async_db: Any, monkeypatch: pytest.MonkeyPatch, agent_owner: str | None, session: str | None) -> None:
+    _shared_run(async_db, monkeypatch, agent_owner=agent_owner, session=session)
+    made = FileService.store_runtime_file("owner", "image-1.png", image_bytes(), "image/png", MADE_HERE)
+
+    def forbidden(*args: Any) -> Any:
+        pytest.fail("storage read for an Agent or a session the token does not open")
+
+    monkeypatch.setattr(service, "_read_object", forbidden)
+    with pytest.raises(service.ImageUnavailable):
+        await service.read_shared_runtime_image(async_db, "owner", AGENT, SESSION, made["id"])
+
+
+@pytest.mark.parametrize("ids", [(AGENT, SESSION, "A" * 32), (AGENT, SESSION, "../" + "a" * 32), ("", SESSION, "a" * 32), (AGENT, "session\n", "a" * 32)])
+async def test_shared_run_invalid_ids_reach_neither_sql_nor_storage(async_db: Any, monkeypatch: pytest.MonkeyPatch, ids: tuple[str, str, str]) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("lookup for an invalid request")
+
+    monkeypatch.setattr(async_db, "scalar", forbidden)
+    monkeypatch.setattr(service, "_read_object", forbidden)
+    with pytest.raises(service.InvalidImageInput):
+        await service.read_shared_runtime_image(async_db, "owner", *ids)

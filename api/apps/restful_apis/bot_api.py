@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
+from api.apps.services.document_image_http import ImageReadRoute
 from api.db.db_models import APIToken, Search, Tenant, TenantModel, TenantModelProvider, User, db_connection, get_async_db, get_db
 from api.db.joint_services.tenant_model_service import (
     build_bundle_by_id_async,
@@ -34,6 +35,7 @@ from api.db.services.canvas_service import completion as agent_completion
 from api.db.services.conversation_service import ConversationService, async_completion, async_iframe_completion, validate_iframe_access
 from api.db.services.dialog_service import DialogService, async_ask, gen_mindmap
 from api.db.services.doc_metadata_service import DocMetadataService
+from api.db.services.document_image_service import read_shared_runtime_image
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
@@ -66,6 +68,7 @@ from core.prompts.generator import cross_languages, keyword_extraction
 from core.prompts.template import load_prompt
 
 router = APIRouter()
+image_router = APIRouter(route_class=ImageReadRoute)
 
 
 def _label_question_with_conn(question: str, kbs: list) -> Any:
@@ -725,6 +728,26 @@ async def download_agentbot_attachment(
         return response
     except Exception as e:
         return server_error_response(e)
+
+
+@image_router.get("/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}", summary="读取公开 Agent 会话里工具生成的图片")
+async def agentbot_session_image(
+    agent_id: str,
+    session_id: str,
+    file_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: str = Depends(async_beta_token_required),
+) -> Response:
+    """An image a tool made in this session, for the share page and the widget that show it.
+
+    Whoever opens a shared Agent has its token and no account, so the signed-in image endpoint is closed to
+    them. This one reads only what the session's own runs made; every other file answers as unavailable.
+    """
+    result = await read_shared_runtime_image(db, tenant_id, agent_id, session_id, file_id)
+    return Response(content=result.data, media_type=result.media_type)
+
+
+router.include_router(image_router)
 
 
 @router.post("/searchbots/ask", summary="搜索机器人询问")
