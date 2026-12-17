@@ -11,7 +11,13 @@ the upstream credential, is dropped at the end. No credential is printed.
 MODEL_GATEWAY_LIVE_IMAGE_MODEL registers a model as ``image_generation`` and
 asks it for one small, low-quality image, complete and streamed, through
 ``/v1/images/generations``; each call is a real image at the provider's price.
-It can stand in for the chat model, to check images alone.
+It can stand in for the chat model, to check images alone. With
+MODEL_GATEWAY_LIVE_FACTORY=VolcEngine the model is a Seedream of Volcengine Ark,
+which has no stream: it is asked for one image, for an edit of an image given
+inline, and for the first image split into layers (up to three images). Its
+price is in LiteLLM's current cost map only, not in the one bundled with the
+pinned ``litellm``: MODEL_GATEWAY_LIVE_PRICE_MAP names a copy of the current map
+to price the calls with, and every image call then has to be logged with a cost.
 
 Optional: MODEL_GATEWAY_LIVE_FACTORY (default ``OpenAI``),
 MODEL_GATEWAY_LIVE_BASE_URL (default: the provider's own default),
@@ -32,6 +38,7 @@ answer, a tool call with its result (complete and streamed), the three
 """
 
 import base64
+import json
 import os
 import struct
 import sys
@@ -45,6 +52,7 @@ import anthropic
 import openai
 from sqlalchemy.orm import Session
 
+from api.model_gateway import pricing
 from tests.support.database import scratch_database
 from tests.support.model_gateway import MANAGEMENT_PREFIX, anthropic_sdk, data_plane, logs, management, register_model, sdk
 from tests.support.provider_instances import tenant
@@ -52,6 +60,8 @@ from tests.support.provider_instances import tenant
 _PROMPT = [{"role": "user", "content": "Reply with the single word: pong"}]
 # The cheapest image the current OpenAI image models make.
 _IMAGE = {"prompt": "A plain red circle on a white background.", "size": "1024x1024", "quality": "low"}
+# Seedream's lowest price step. Ark answers with a link that expires unless it is asked for the image itself.
+_ARK_IMAGE = {"prompt": _IMAGE["prompt"], "size": "1K", "response_format": "b64_json"}
 _IMAGE_FORMATS = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpeg", b"RIFF": "webp"}
 
 
@@ -70,6 +80,32 @@ def _image_format(b64_json: str | None) -> str | None:
     """What kind of image the base64 text holds; ``None`` when it is not one."""
     data = base64.b64decode(b64_json or "")
     return next((name for magic, name in _IMAGE_FORMATS.items() if data.startswith(magic)), None)
+
+
+def _ark_images(client: openai.OpenAI) -> list[str]:
+    """An image asked of Seedream, an edit of an image given inline and a split into layers, with Ark's own fields in the body."""
+    failures: list[str] = []
+    made_first = ""
+    for step, prompt, extra in (
+        ("image", _ARK_IMAGE["prompt"], {"watermark": False}),
+        ("image edit", "Make the square blue.", {"watermark": False, "image": [_red_square(256)]}),
+        # A split works from the image alone; the SDK still sends the prompt it requires, empty.
+        ("layer split", "", {"layer_decomposition": True, "layer_decomposition_options": {"max_images": 3}}),
+    ):
+        if step == "layer split":
+            extra = {**extra, "image": [f"data:image/png;base64,{made_first}"]}
+        made = client.images.generate(model="live-image", extra_body=extra, **{**_ARK_IMAGE, "prompt": prompt})  # type: ignore[call-overload]
+        answer = made.to_dict()
+        images = answer.get("data") or [{}]
+        first = images[0]
+        kind = _image_format(first.get("b64_json"))
+        made_first = made_first or first.get("b64_json") or ""
+        print(
+            f"{step}: format={kind!r} sizes={[image.get('size') for image in images]} z_index={[image.get('z_index') for image in images]} background={first.get('background')!r} usage={answer.get('usage')}"
+        )
+        if kind is None:
+            failures.append(f"the image model did not answer the {step} request with an image")
+    return failures
 
 
 def _images(client: openai.OpenAI) -> list[str]:
@@ -187,6 +223,9 @@ def main() -> int:
     anthropic_model = os.environ.get("MODEL_GATEWAY_LIVE_ANTHROPIC_MODEL", "")
     owner = uuid4().hex
     failures: list[str] = []
+    price_map = os.environ.get("MODEL_GATEWAY_LIVE_PRICE_MAP", "")
+    if price_map:
+        pricing.install_table(json.loads(Path(price_map).read_text(encoding="utf-8")))
 
     with tempfile.TemporaryDirectory() as evidence, scratch_database(Path(evidence)) as engine:
         with Session(engine) as db:
@@ -231,7 +270,7 @@ def main() -> int:
                     if usage_only:
                         failures.append("the caller received a usage chunk it did not ask for")
                 if image_model:
-                    failures.extend(_images(client))
+                    failures.extend(_ark_images(client) if factory == "VolcEngine" else _images(client))
                 if embedding_model:
                     embedding = client.embeddings.create(model="live-embedding", input="model gateway live check")
                     print(f"embedding: model={embedding.model!r} dimensions={len(embedding.data[0].embedding)} usage={embedding.usage.model_dump()}")
@@ -289,6 +328,8 @@ def main() -> int:
                 print(f"    usage_details={row.usage_details}")
                 if not (row.usage_details or {}).get("generated_images"):
                     failures.append("an image call was logged without the number of images it made")
+                if price_map and row.cost is None:
+                    failures.append("an image call was logged without a cost although the price map lists the model")
             if row.status_code != 200 or row.error_type is not None:
                 failures.append(f"{row.endpoint} was logged with status {row.status_code}")
             elif row.usage_source != "reported":

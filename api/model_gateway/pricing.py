@@ -6,7 +6,9 @@ back to), keeps LiteLLM's field names, and applies the same arithmetic as
 ``litellm.litellm_core_utils.llm_cost_calc.utils.generic_cost_per_token``
 for text tokens: cached prompt tokens are charged at the cache-read rate and
 taken out of the prompt, and a prompt above a ``_above_<n>k_tokens`` threshold
-or inside a ``tiered_pricing`` range is charged at that tier's rates.
+or inside a ``tiered_pricing`` range is charged at that tier's rates. A model
+the map prices by the image and not by the token (Volcengine's Seedream) is
+charged per image, as ``litellm.cost.image.providers.volcengine`` charges it.
 
 The file is read from disk; ``litellm`` itself is not imported, so the data
 plane does not pay its import time. Prices are USD per token. A model
@@ -16,7 +18,7 @@ without a price costs ``None``, never zero.
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -79,12 +81,36 @@ class Rates:
     output_image: Decimal | None = None
 
 
+# LiteLLM's two price steps for a Volcengine image, by its pixels: up to 1536x1536 with the 5% Ark allows on each
+# side at the ``_1K`` price, anything larger at the ``_2K`` one.
+_VOLCENGINE_1K_PIXELS = int(1536 * 1536 * 1.05 * 1.05)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageRates:
+    """USD per image, for a model the cost map prices by the image (``output_cost_per_image``) and not by the token."""
+
+    # A made image of unknown size, or larger than every step below.
+    output: Decimal
+    # ``(pixels up to, rate)``, ascending: the map's ``output_cost_per_image_<step>`` keys.
+    by_pixels: tuple[tuple[int, Decimal], ...] = ()
+    # An image given to work from (``input_cost_per_image``); ``None`` charges nothing for it.
+    input: Decimal | None = None
+
+    def cost(self, input_images: int, generated_images: int, image_pixels: Sequence[int]) -> Decimal:
+        sized = sum((next((rate for upper, rate in self.by_pixels if pixels <= upper), self.output) for pixels in image_pixels[:generated_images]), Decimal(0))
+        unsized = max(generated_images - len(image_pixels), 0) * self.output
+        return sized + unsized + input_images * (self.input or Decimal(0))
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPrice:
     """The rates of one model and where they come from."""
 
     base: Rates
     source: str = LITELLM
+    # Set for a model priced by the image: its calls cost what their images cost, and ``base`` charges nothing.
+    images: ImageRates | None = None
     # ``(prompt tokens above, rates)``, ascending: LiteLLM's ``_above_<n>k_tokens`` keys.
     above: tuple[tuple[int, Rates], ...] = ()
     # ``(prompt tokens up to, rates)``, ascending: LiteLLM's ``tiered_pricing`` ranges.
@@ -111,12 +137,20 @@ class ModelPrice:
         *,
         input_image_tokens: int | None = None,
         output_image_tokens: int | None = None,
+        input_images: int | None = None,
+        generated_images: int | None = None,
+        image_pixels: Sequence[int] = (),
     ) -> Decimal | None:
         """The price of one call, or ``None`` when its usage is unknown.
 
         The image tokens are part of the prompt and of the completion. An image model prices them apart from text,
-        and its output above all: charged as text, a generated image would cost next to nothing.
+        and its output above all: charged as text, a generated image would cost next to nothing. A model priced by
+        the image is charged for the images it was given and made, whatever tokens it reports.
         """
+        if self.images is not None:
+            if input_images is None and generated_images is None:
+                return None
+            return self.images.cost(input_images or 0, generated_images or 0, image_pixels)
         if prompt_tokens is None and completion_tokens is None:
             return None
         prompt, completion = prompt_tokens or 0, completion_tokens or 0
@@ -164,8 +198,23 @@ def _limit(value: Any) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
+def _image_rates(entry: Mapping[str, Any]) -> ImageRates | None:
+    output = _decimal(entry.get("output_cost_per_image"))
+    if output is None:
+        return None
+    steps: list[tuple[int, Decimal]] = []
+    if entry.get("litellm_provider") == "volcengine":
+        small, large = _decimal(entry.get("output_cost_per_image_1K")), _decimal(entry.get("output_cost_per_image_2K"))
+        if small is not None:
+            steps.append((_VOLCENGINE_1K_PIXELS, small))
+        if large is not None:
+            # LiteLLM has no step above this one: a larger image is charged the same.
+            output = large
+    return ImageRates(output=output, by_pixels=tuple(steps), input=_decimal(entry.get("input_cost_per_image")))
+
+
 def price_from_entry(entry: Mapping[str, Any]) -> ModelPrice | None:
-    """One cost map entry as a price; ``None`` when it has no per-token input rate."""
+    """One cost map entry as a price; ``None`` when it has neither a per-token input rate nor a price per image."""
     ranges: list[tuple[float, Rates]] = []
     for tier in entry.get("tiered_pricing") or []:
         bounds = tier.get("range") if isinstance(tier, dict) else None
@@ -174,7 +223,8 @@ def price_from_entry(entry: Mapping[str, Any]) -> ModelPrice | None:
             ranges.append((float(bounds[1]), rates))
     base = _rates(entry) or (min(ranges, key=lambda item: item[0])[1] if ranges else None)
     if base is None:
-        return None
+        images = _image_rates(entry)
+        return ModelPrice(base=Rates(input=Decimal(0)), images=images) if images is not None else None
     above = []
     for name in entry:
         match = _ABOVE.match(name)

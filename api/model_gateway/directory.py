@@ -142,8 +142,12 @@ class DirectoryModel:
 
 
 def supports_vision(model: DirectoryModel, table: PriceTable | None = None) -> bool:
-    """Whether the model reads images: registered as a vision model, or listed as one by LiteLLM."""
-    return VISION in model.model_types or (table or default_table()).supports_vision(model.provider, model.model_name)
+    """Whether the model reads images where the gateway serves it: registered as a vision model, or a chat model LiteLLM lists as one.
+
+    LiteLLM lists an image model as reading images too, for the ones it edits; the gateway relays image
+    generation only, where a request is text, so such a model is not shown as one that reads images.
+    """
+    return VISION in model.model_types or ("chat" in model.model_types and (table or default_table()).supports_vision(model.provider, model.model_name))
 
 
 @dataclass(frozen=True, slots=True)

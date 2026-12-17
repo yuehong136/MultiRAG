@@ -31,10 +31,10 @@ from sqlalchemy.orm import Session
 from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayModelSetting, GatewayRequestLog, GatewaySetting
 from api.db.services import model_provider_service
 from api.db.services.model_deletion_policy import collect_blocking_model_references
-from api.model_gateway import web_search
+from api.model_gateway import pricing, web_search
 from api.model_gateway.health import HealthChecker, HealthResult
 from api.model_gateway.keys import hash_key
-from api.model_gateway.pricing import default_table
+from api.model_gateway.pricing import PriceTable, default_table
 from api.model_gateway.router import Router
 from api.model_gateway.store import SqlGatewayStore
 from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
@@ -1189,6 +1189,81 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
     ]
 
 
+def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by_the_image(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = uuid.uuid4().hex
+    seedream = "doubao-seedream-5-5-261028"
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        # The connection stores the endpoint of its chat model beside the key: neither the key's envelope nor the
+        # endpoint goes to Ark with an image request.
+        image_id = register_model(db, owner, "VolcEngine", seedream, "image_generation", "", json.dumps({"ark_api_key": "ark-secret", "endpoint_id": "ep-chat"}))
+        chat_id = register_model(db, owner, "VolcEngine", "doubao-chat", "chat", "", "ark-secret", instance_name="chat")
+        db.commit()
+    # Seedream 5.5 as LiteLLM's cost map lists it; the map bundled with the pinned ``litellm`` predates the model.
+    listed = {
+        "litellm_provider": "volcengine",
+        "mode": "image_generation",
+        "output_cost_per_image": 0.032857143,
+        "output_cost_per_image_1K": 0.018571429,
+        "output_cost_per_image_2K": 0.032857143,
+        "input_cost_per_image": 0.007142857,
+    }
+    monkeypatch.setattr(pricing, "_installed", PriceTable({f"volcengine/{seedream}": listed}))
+    requests: list[dict[str, Any]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": body})
+        if body.get("layer_decomposition"):
+            data = [{"b64_json": "aGk=", "size": "2048x2048", "z_index": 0, "background": "opaque"}, {"b64_json": "aGk=", "size": "612x408", "z_index": 1, "background": "transparent", "name": "kite"}]
+            return httpx.Response(200, json={"model": seedream, "created": 1, "data": data, "usage": {"input_images": 1, "generated_images": 2, "output_tokens": 17360, "total_tokens": 17360}})
+        size = {"1K": "1024x1024", "2K": "2048x2048"}[body["size"]]
+        usage = {"generated_images": 1, "output_tokens": 4096, "total_tokens": 4096, **({"input_images": len(body["image"])} if "image" in body else {})}
+        return httpx.Response(200, json={"model": seedream, "created": 1, "data": [{"b64_json": "aGk=", "size": size, "background": "opaque"}], "usage": usage})
+
+    with management(owned_engine, owner) as admin:
+        models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
+        assert (models[image_id]["servable_types"], models[image_id]["endpoints"], models[image_id]["state"]) == (["image_generation"], ["images.generations"], "callable")
+        # Priced by the image: no price per token is shown, and the two steps are.
+        shown = models[image_id]["pricing"]
+        assert (shown["input_cost_per_token"], shown["output_cost_per_token"], shown["input_cost_per_image"], shown["output_cost_per_image"]) == (None, None, 0.007142857, [0.018571429, 0.032857143])
+        # Its chat models are reached by an endpoint the gateway does not resolve.
+        assert (models[chat_id]["state"], models[chat_id]["reason"]) == ("unavailable", "endpoint_not_supported")
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "images", "allowed_model_ids": [image_id]}).json()["data"]["key"]
+
+    picture = "data:image/png;base64,aGk="
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        client = sdk(gateway, key)
+        assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {seedream: "text->image"}
+
+        # Ark's own fields ride beside OpenAI's, as its SDK and LiteLLM send them; nothing is renamed or dropped.
+        fields = {"watermark": False, "seed": 7, "optimize_prompt_options": {"mode": "standard"}, "safety_identifier": "user-1", "output_format": "png", "background": "opaque"}
+        made = client.images.generate(model=seedream, prompt="a red kite", size="1K", response_format="b64_json", extra_body=fields)  # type: ignore[call-overload]
+        assert (made.data[0].b64_json, made.to_dict()["data"][0]["size"], made.to_dict()["usage"]["generated_images"]) == ("aGk=", "1024x1024", 1)
+        assert requests[-1] == {
+            "url": "https://ark.cn-beijing.volces.com/api/v3/images/generations",
+            "authorization": "Bearer ark-secret",
+            "body": {"model": seedream, "prompt": "a red kite", "size": "1K", "response_format": "b64_json", **fields},
+        }
+
+        # An edit is the same request with images in it.
+        client.images.generate(model=seedream, prompt="put the logo on it", size="2K", extra_body={"image": [picture, picture]})  # type: ignore[call-overload]
+        assert requests[-1]["url"].endswith("/api/v3/images/generations") and requests[-1]["body"]["image"] == [picture, picture]
+
+        layers = client.images.generate(model=seedream, prompt="", extra_body={"image": picture, "layer_decomposition": True, "layer_decomposition_options": {"max_images": 5}})  # type: ignore[call-overload]
+        assert [(item["z_index"], item["size"]) for item in layers.to_dict()["data"]] == [(0, "2048x2048"), (1, "612x408")]
+        assert requests[-1]["body"]["layer_decomposition_options"] == {"max_images": 5}
+
+    small, large, given = Decimal("0.018571429"), Decimal("0.032857143"), Decimal("0.007142857")
+    rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
+    # Ark reports no input tokens; a call costs what its images cost, each by its own pixels.
+    assert [(row.endpoint, row.status_code, row.upstream_model_id, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_source, row.cost, row.usage_details) for row in rows] == [
+        ("images.generations", 200, image_id, None, 4096, 4096, "reported", small, {"generated_images": 1, "image_sizes": ["1024x1024"]}),
+        ("images.generations", 200, image_id, None, 4096, 4096, "reported", large + 2 * given, {"generated_images": 1, "input_images": 2, "image_sizes": ["2048x2048"]}),
+        ("images.generations", 200, image_id, None, 17360, 17360, "reported", large + small + given, {"generated_images": 2, "input_images": 1, "image_sizes": ["2048x2048", "612x408"]}),
+    ]
+
+
 def test_an_anthropic_protocol_model_is_relayed_natively_on_messages(owned_engine: Engine) -> None:
     owner = uuid.uuid4().hex
     with Session(owned_engine) as db:
@@ -1848,6 +1923,8 @@ def test_gateway_limits_refuse_and_quota_survives_a_restart(owned_engine: Engine
             "cache_read_input_token_cost": None,
             "input_cost_per_image_token": None,
             "output_cost_per_image_token": None,
+            "input_cost_per_image": None,
+            "output_cost_per_image": None,
             "tiered": False,
         }
         assert priced["custom_pricing"] == {"input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06, "cache_read_input_token_cost": None}

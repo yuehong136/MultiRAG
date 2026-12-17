@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.services import model_provider_service
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.volc_auth import decode_volc_credentials
 
 _DASHSCOPE_COMPATIBLE_ROOT = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
@@ -166,6 +167,8 @@ class _AddressRule:
     # resolved root to the one that carries ``/v1/messages``. A caller that speaks Messages is then served
     # there, without translation. Set only for providers checked against their live service.
     messages: Callable[[str], str] | None = None
+    # The key the service takes, read out of the stored credential where a provider stores more than the key.
+    credential: Callable[[str], str] | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -195,6 +198,12 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     # The driver uses the configured base URL verbatim and has a default. The image models are called on
     # ``images/generations`` under the same root, as OpenAI's SDK does; there is no ``core/llm`` driver to mirror yet.
     "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True, model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION})),
+    # Ark's image models only, on ``images/generations`` under the root its drivers use (checked against the live
+    # service with Seedream 5.5). Its chat models are reached by an endpoint the stored credential may name instead
+    # of the model, which the gateway does not resolve.
+    "VolcEngine": _AddressRule(
+        default_base_url="https://ark.cn-beijing.volces.com/api/v3", ensure_version=False, model_types=frozenset({IMAGE_GENERATION}), credential=lambda stored: decode_volc_credentials(stored)[0]
+    ),
     # DashScope serves the Responses API on its compatible root, for some of its models, and the Messages API
     # under ``/apps/anthropic`` of the same host (both checked against the live service).
     "Tongyi-Qianwen": _AddressRule(
@@ -347,6 +356,11 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
     if not model_name:
         raise ModelUnavailable("missing_model_name")
     api_key = str(config.get("api_key") or "")
+    if rule.credential is not None:
+        try:
+            api_key = rule.credential(api_key)
+        except ValueError:
+            raise ModelUnavailable("invalid_credential") from None
     if model_type == "rerank" and rule.rerank is not None:
         endpoint = rule.rerank.url(configured or rule.rerank.default_base_url)
         if not endpoint:

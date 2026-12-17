@@ -111,17 +111,25 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
     """The price a call is charged at and the context limits LiteLLM lists for the model."""
     price = resolve_price(model.provider, model.model_name, model.custom_price)
     custom = model.custom_price.base if model.custom_price is not None else None
+    # A model priced by the image has no price per token to show.
+    images = price.images if price is not None else None
     return {
         "pricing": (
             {
                 "source": price.source,
-                "input_cost_per_token": _rate(price.base.input),
-                "output_cost_per_token": _rate(price.base.output),
+                "input_cost_per_token": _rate(price.base.input) if images is None else None,
+                "output_cost_per_token": _rate(price.base.output) if images is None else None,
                 "cache_read_input_token_cost": _rate(price.base.cache_read),
                 # What an image token is charged at where that differs from text, as an image model's output does;
                 # ``None`` charges it like any other token read or made.
                 "input_cost_per_image_token": _rate(price.base.input_image),
                 "output_cost_per_image_token": _rate(price.base.output_image),
+                # What a model priced by the image charges for an image it is given and for one it makes: the
+                # lowest and the highest of its steps, which go by the size of the image.
+                "input_cost_per_image": _rate(images.input) if images is not None else None,
+                "output_cost_per_image": [_rate(min([images.output, *(rate for _, rate in images.by_pixels)])), _rate(max([images.output, *(rate for _, rate in images.by_pixels)]))]
+                if images is not None
+                else None,
                 # Larger prompts are charged at other rates.
                 "tiered": bool(price.above or price.ranges),
             }

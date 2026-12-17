@@ -133,19 +133,27 @@ def test_a_vision_only_registration_is_a_callable_chat_model():
 
 
 def test_a_model_reads_images_when_registered_so_or_listed_so_by_litellm():
-    table = PriceTable({"gpt-4o": {"litellm_provider": "openai", "supports_vision": True}, "gpt-3.5-turbo": {"litellm_provider": "openai"}})
-    registered, listed, plain, self_hosted = build_directory(
+    table = PriceTable(
+        {
+            "gpt-4o": {"litellm_provider": "openai", "supports_vision": True},
+            "gpt-3.5-turbo": {"litellm_provider": "openai"},
+            "gpt-image-2": {"litellm_provider": "openai", "mode": "image_generation", "supports_vision": True},
+        }
+    )
+    registered, listed, plain, self_hosted, image = build_directory(
         [
             _registered(1, "qwen-vl", types=("image2text", "chat")),
             _registered(2, "gpt-4o", provider="OpenAI"),
             _registered(3, "gpt-3.5-turbo", provider="OpenAI"),
             _registered(4, "gpt-4o", provider="VLLM"),
+            # Listed as reading images for the ones it edits; the gateway relays its generations, which are text in.
+            _registered(5, "gpt-image-2", provider="OpenAI", types=("image_generation",)),
         ],
         {},
         new_models_enabled=True,
     ).models
 
-    assert [supports_vision(model, table) for model in (registered, listed, plain, self_hosted)] == [True, True, False, False]
+    assert [supports_vision(model, table) for model in (registered, listed, plain, self_hosted, image)] == [True, True, False, False, False]
 
 
 def test_lookup_answers_every_name_and_marks_shared_names():

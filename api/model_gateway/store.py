@@ -159,6 +159,9 @@ class RequestLogEntry:
             usage.cache_write_tokens,
             input_image_tokens=usage.input_image_tokens,
             output_image_tokens=usage.output_image_tokens,
+            input_images=usage.input_images,
+            generated_images=usage.generated_images,
+            image_pixels=usage.image_pixels,
         )
 
 
