@@ -6,13 +6,16 @@ See docs/model-provider-lifecycle.md for the explicit upstream differences.
 """
 
 import json
+from datetime import UTC, datetime
 from typing import Any, TypedDict
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Dialog, Knowledgebase, Memory, Search, Tenant, UserCanvas, UserCanvasVersion
+from api.db.db_models import Dialog, ImageBatch, Knowledgebase, Memory, Search, Tenant, UserCanvas, UserCanvasVersion, VideoJob
 from api.db.services.provider_model_resolution import ModelRecord
+from api.media.model_use import active_image_batch
+from api.media.video_jobs import active_video_job
 
 
 class ModelReference(TypedDict):
@@ -74,6 +77,24 @@ async def collect_blocking_model_references(db: AsyncSession, rows: list[ModelRe
     identifiers = {model.id for model, _, _ in rows}
     owners = {provider.tenant_id for _, _, provider in rows}
     references: list[ModelReference] = []
+    # A job may belong to a member or a gateway key. Report the models in use
+    # without exposing job IDs, prompts, owners, key names or the queue length.
+    active_jobs = (
+        ("ImageBatch", select(ImageBatch.model_id).where(ImageBatch.model_id.in_(identifiers), active_image_batch(datetime.now(UTC)))),
+        ("VideoJob", select(VideoJob.model_id).where(VideoJob.model_id.in_(identifiers), active_video_job())),
+    )
+    for resource_type, active in active_jobs:
+        busy = set(await db.scalars(active.distinct()))
+        if busy:
+            references.append(
+                {
+                    "resource_type": resource_type,
+                    "resource_id": None,
+                    "resource_name": None,
+                    "model_names": sorted({model.model_name for model, _, _ in rows if model.id in busy}),
+                    "is_deleted": False,
+                }
+            )
     datasets: dict[str, Knowledgebase] = {}
     canvases: dict[str, UserCanvas] = {}
     published_times: dict[str, int | None] = {}

@@ -495,9 +495,12 @@ async def require_unreferenced(db: AsyncSession, rows: list[ModelRecord]) -> Non
 
 
 async def delete_models(db: AsyncSession, rows: list[ModelRecord]) -> None:
-    await require_unreferenced(db, rows)
     identifiers = [row.id for row, *_ in rows]
     if identifiers:
+        # A reservation takes FOR KEY SHARE on its registration. Wait for it
+        # before reading active jobs and exclude new reservations through commit.
+        await db.execute(select(TenantModel.id).where(TenantModel.id.in_(identifiers)).order_by(TenantModel.id).with_for_update())
+        await require_unreferenced(db, rows)
         await db.execute(delete(TenantModel).where(TenantModel.id.in_(identifiers)))
 
 

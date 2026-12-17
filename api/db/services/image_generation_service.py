@@ -21,16 +21,13 @@ from api.db.services.llm_service import LLMBundle, llm_bundle_scope
 from api.db.services.model_provider_service import resolve_config
 from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 from api.db.services.tenant_llm_service import PreparedTenantLLM
+from api.media.model_use import ACTIVE_IMAGE_STATES, IMAGE_WINDOW, active_image_batch, hold_registration
 from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
 from common.constants import StatusEnum
 from common.image_providers import MODELS, ImageJobFailed, ImageProviderError, fetch_flux, flux_operation_id, flux_polling_url, submit_flux
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult
 
-_ACTIVE = ("queued", "running")
-# SDK timeouts and ordinary storage writes fit within this window. A server crash
-# after dispatch is indistinguishable from an upstream that charged successfully.
-_WINDOW = timedelta(minutes=30)
 _FLUX_LEASE = timedelta(minutes=3)
 _CAPACITY = LoopLocalSemaphore(4)
 _log = logging.getLogger(__name__)
@@ -75,7 +72,7 @@ class Gallery:
     async def remove(self, db: AsyncSession, batch_id: str) -> None:
         await RuntimeAttachmentService.lock_owner(db, self.owner_id)
         batch = await self.get(db, batch_id, lock=True)
-        if _state(batch) in _ACTIVE:
+        if _state(batch) in ACTIVE_IMAGE_STATES:
             raise ImageGenerationError("generation_in_progress", 409)
         ids = RuntimeAttachmentService.retire_batch(batch)
         await db.flush()
@@ -92,7 +89,7 @@ class Gallery:
             await db.commit()
             return existing, False
         now = datetime.now(UTC)
-        active = self.query().where(ImageBatch.state.in_(_ACTIVE), ImageBatch.created_at >= now - _WINDOW)
+        active = self.query().where(active_image_batch(now))
         if (await db.execute(select(func.count()).select_from(active.subquery()))).scalar_one() >= 3:
             raise ImageGenerationError("image_queue_full", 429)
         if request.chat_id:
@@ -101,6 +98,8 @@ class Gallery:
                 raise ImageGenerationError("session_not_found", 404)
             if _has_turn(session, request.request_id):
                 raise ImageGenerationError("request_id_conflict", 409)
+        if not await hold_registration(db, request.model_id):
+            raise ImageGenerationError("model_unavailable", 404)
         config = await _model(db, self.tenant_id, request.model_id)
         driver = ImageGenerationModel[config["llm_factory"]]
         request.check_model(driver)
@@ -140,7 +139,7 @@ class Gallery:
 
 
 def _state(row: ImageBatch) -> str:
-    if row.state in _ACTIVE and row.created_at < datetime.now(UTC) - _WINDOW:
+    if row.state in ACTIVE_IMAGE_STATES and row.created_at < datetime.now(UTC) - IMAGE_WINDOW:
         return "unknown"
     return row.state
 
@@ -204,7 +203,7 @@ async def _claim(batch_id: str) -> tuple[ImageBatch, PreparedTenantLLM] | None:
     async with async_db_connection() as db:
         batch = await db.scalar(
             update(ImageBatch)
-            .where(ImageBatch.id == batch_id, ImageBatch.state == "queued", ImageBatch.created_at >= datetime.now(UTC) - _WINDOW)
+            .where(ImageBatch.id == batch_id, ImageBatch.state == "queued", ImageBatch.created_at >= datetime.now(UTC) - IMAGE_WINDOW)
             .values(state="running", next_poll_at=case((ImageBatch.provider == "BFL", func.now() + _FLUX_LEASE)))
             .returning(ImageBatch)
         )
@@ -444,14 +443,14 @@ async def poll_due_flux() -> None:
         rows = (
             await db.execute(
                 select(ImageBatch.id, ImageBatch.state, ImageBatch.created_at)
-                .where(ImageBatch.provider == "BFL", ImageBatch.state.in_(_ACTIVE), ImageBatch.next_poll_at <= func.now())
+                .where(ImageBatch.provider == "BFL", ImageBatch.state.in_(ACTIVE_IMAGE_STATES), ImageBatch.next_poll_at <= func.now())
                 .order_by(ImageBatch.next_poll_at, ImageBatch.id)
                 .limit(4)
             )
         ).all()
     async with asyncio.TaskGroup() as group:
         for batch_id, state, created_at in rows:
-            if state == "queued" and created_at < datetime.now(UTC) - _WINDOW:
+            if state == "queued" and created_at < datetime.now(UTC) - IMAGE_WINDOW:
                 group.create_task(_failed(batch_id, "outcome_unknown", queued=True))
             else:
                 group.create_task(run_reserved(batch_id) if state == "queued" else _poll_flux(batch_id))

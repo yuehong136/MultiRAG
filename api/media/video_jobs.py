@@ -17,6 +17,7 @@ from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import VideoJob
+from api.media.model_use import hold_registration
 from api.media.video_content import VideoContent, namespace, require_video_storage, transfer
 from common.asyncio_utils import finish_owned_work
 from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoTarget
@@ -188,6 +189,8 @@ class VideoJobs:
                     raise VideoError("video_queue_full", 429)
             if frame_id and self.hold_frame:
                 await self.hold_frame(db, owner.owner_id, frame_id)
+            if not await hold_registration(db, model_id):
+                raise VideoError("video_model_unavailable", 404)
             now = datetime.now(UTC)
             job = VideoJob(
                 id=uuid4().hex,
