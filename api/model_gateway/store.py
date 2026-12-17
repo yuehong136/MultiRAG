@@ -150,6 +150,14 @@ class RequestLogEntry:
 
     @property
     def cost(self) -> Decimal | None:
+        base = self.base_cost
+        tool = self.usage.hosted_image_cost
+        if base is None:
+            return tool
+        return base if tool is None else base + tool
+
+    @property
+    def base_cost(self) -> Decimal | None:
         """USD for this call; ``None`` without a price or without usage."""
         if self.price is None:
             return None
@@ -179,7 +187,7 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
         "api_requests": 1,
         "successful_requests": 0 if entry.failed else 1,
         "failed_requests": 1 if entry.failed else 0,
-        "usage_unknown_requests": 1 if usage.source == "unavailable" else 0,
+        "usage_unknown_requests": int(usage.source == "unavailable" or ("image_generation" in (usage.details or {}) and usage.hosted_image_cost is None)),
         "total_response_time_ms": entry.duration_ms,
     }
     statement = insert(GatewayDailyUsage).values(

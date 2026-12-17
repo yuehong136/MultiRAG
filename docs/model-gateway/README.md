@@ -82,7 +82,7 @@ uv run python -m api.model_gateway.server
 不在范围内：
 
 - 组织、部门、应用、项目、联系人等登记对象，以及申请、审批、分发流程。
-- 钱包、充值和账单。费用是按价格表折算的参考值（美元），不扣款，也不参与限额。
+- 钱包、充值和账单。费用是按价格表折算的参考值（美元），可用于 Key 预算，不实际扣款。
 - 执行工具调用、改写提示词、绑定知识库或助手。这些属于既有 RAG/Agent 接口。
 - 不对同一个部署自动重试；不做按延迟、按用量的路由策略。多部署路由、冷却和换部署重试见第 4 节。
 
@@ -417,6 +417,18 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   它们由提供 Responses 接口的服务执行，chat completion 带不了，这里也没有服务可以代为执行，所以不提供给模型，模型不搜索、照常作答。
   响应对象的 `tools` 列的是实际提供给模型的工具。历史里这类工具留下的记录项（`web_search_call` 等）同样不发：LiteLLM 会把它写成一行 assistant 文本，模型会把它当成一种搜索的办法来模仿。
   Codex 走桥时因此没有联网搜索（第 11 节）。
+  强制使用 `image_generation` 时只选原生 Responses 部署，没有可用部署会拒绝请求。上游拒绝时不会悄悄转成聊天。
+
+**托管出图的计量。** 在原生 Responses 的最终响应中，主模型的 `usage` 与
+[`tool_usage.image_gen`](https://developers.openai.com/api/reference/python/resources/responses/methods/retrieve)
+分别核算。调用日志的 `usage_details.image_generation` 记录工具模型、调用数、成功图片张数、已上报的 token
+及缓存细分、估算美元费用 `cost_usd` 和 `cost_status`。预览不计，完成事件与最终输出按 ID 或输出序号去重。
+图像 token 不叠入聊天模型的上下文价格和 TPM。费用用实际部署的厂商与图片模型匹配价格，每个请求只加一次工具总费用。
+模型、费率或用量无法确定时，该部分费用为 null，整单和日汇总只包含能计价的部分。上游可能漏报不完整的工具调用，
+缺失缓存信息时按未命中估计，不能将金额当作厂商账单。
+
+流式终帧可能含有数 MiB 的图片。超过 1 MiB 的事件原样透传，计量器在有界缓冲中省略长字符串，
+不对这种大事件进行兼容字段补齐。即使客户端提前断开，已完成的出图项仍可计数，缺少最终用量时不推测费用。
 
 **应答怎样对应。** 事件和顺序按 Open Responses 规范和 OpenAI 自己的流：`response.created`、`response.in_progress`，然后每个输出项依次是
 `response.output_item.added`、它的增量、它的 done 事件、`response.output_item.done`，最后是 `response.completed`（或 `response.incomplete`、`response.failed`）。
@@ -599,8 +611,7 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 - 选部署、换部署重试、限额、调用记录与其他端点相同，调用记录的 `endpoint` 是 `images.generations`。
   首包超时 `first_response_timeout_seconds`（默认 600 秒）足够高质量大图；非流式的应答整段读入内存。
 - **内容标识**：网关不改图，不加水印或元数据标识。经网关取图的调用方自己负责生成内容的标识义务。
-- 没有做：需要提交任务再轮询的厂商（不是一次请求一次应答，不属于透传）；对话模型原生出图时的图像用量；
-  Responses 的 `image_generation` 托管工具的图像用量；`/v1/images/variations`（旧接口，不做）。
+- 尚未覆盖需要异步轮询的厂商、Chat Completions 原生图像输出计量和旧接口 `/v1/images/variations`。
 - 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_IMAGE_MODEL` 手动跑，对 OpenAI 每次是四张真实计费的图（生成两张，再改图两张，见下面的图像编辑）。OpenAI 已跑过
   （2026-12-14，`gpt-image-2.6-sunburst`，默认地址，OpenAI SDK 2.30.0 经网关整段和流式各要一张 `1024x1024`、`quality: low` 的图）：
   都返回 200 和 PNG；用量来自上游（15 个输入文本 token、824 个输出图像 token），调用记录里每张 0.024795 美元，与价格表的算法一致；

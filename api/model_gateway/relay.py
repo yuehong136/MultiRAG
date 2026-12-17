@@ -45,6 +45,7 @@ from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS
 from api.model_gateway.errors import GatewayError
+from api.model_gateway.hosted_images import HostedImages, image_model, requires_images
 from api.model_gateway.limits import Limiter, QuotaSpent, Subject, nano_usd
 from api.model_gateway.multipart import Form, read_form
 from api.model_gateway.redis_state import RedisCooldowns
@@ -487,6 +488,10 @@ class Relay:
                     raise errors.invalid_request(responses_bridge.stateless_only(model_name, kept), param=kept.partition("[")[0], code="stored_responses_unavailable")
                 if not deployments:
                     raise errors.compaction_unavailable(model_name)
+                if requires_images(payload):
+                    deployments = [item for item in deployments if self._has_responses(item)]
+                    if not deployments:
+                        raise errors.invalid_request("Image generation requires a native Responses deployment.", param="tool_choice", code="image_tool_unavailable")
             elif not messages_api and model_type == "chat":
                 # An Anthropic-protocol model takes Messages requests only; nothing here turns a chat completion into one.
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
@@ -604,7 +609,8 @@ class Relay:
                 return open_responses.complete(response, payload)
 
         deadline = started + self._settings.total_timeout_seconds
-        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest)
+        images = HostedImages(image_model(payload), entry.attempts[-1].provider) if complete is not None else None
+        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest, images)
 
     async def _open(
         self,
@@ -726,7 +732,7 @@ class Relay:
                     self._without_messages.add(resolved.model_id)
                     surface = None
                     continue
-                if responses_api and not bridging and response.status_code in (404, 405) and responses_bridge.stored_state(payload) is None:
+                if responses_api and not bridging and response.status_code in (404, 405) and responses_bridge.stored_state(payload) is None and not requires_images(payload):
                     # The service has no Responses API after all: the same deployment is asked over chat completions.
                     await response.aclose()
                     bridging = probing = True
@@ -1017,6 +1023,7 @@ class Relay:
         complete: Callable[[dict[str, Any]], bool] | None = None,
         head: bytes = b"",
         rest: AsyncIterator[bytes] | None = None,
+        hosted_images: HostedImages | None = None,
     ) -> Response:
         """Hand the caller a deployment's answer.
 
@@ -1032,7 +1039,7 @@ class Relay:
             tap = (
                 AnthropicUsageTap()
                 if style == ANTHROPIC
-                else ResponsesUsageTap(complete)
+                else ResponsesUsageTap(complete, hosted_images)
                 if style == RESPONSES
                 else ImageUsageTap()
                 if images
@@ -1060,7 +1067,7 @@ class Relay:
             if images:
                 entry.usage = image_usage_from_payload(answer)
             else:
-                entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if responses else usage_from_payload(answer)
+                entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer, hosted_images) if responses else usage_from_payload(answer)
             if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):
                 body = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeDecodeError):
