@@ -91,6 +91,8 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 
 ## 图像生成
 
+接入模型、在首页出图、使用绘画选区或为智能体添加工具，见[生图与改图指南](../../docs/references/image-generation.md)。
+
 `image_generation` 是本地能力（上游 RAGFlow 不做），只接当代模型，不为旧模型写兼容。
 
 - **驱动**（`core/llm/image_generation.py`，注册表 `ImageGenerationModel`）：一个调用同时是生成和改图，
