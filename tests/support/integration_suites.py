@@ -49,6 +49,7 @@ DATABASE_TESTS = frozenset(
         "test_identity_reconciliation_repository.py",
         "test_identity_repository.py",
         "test_identity_schema.py",
+        "test_image_usage.py",
         "test_mcp_interaction_repository.py",
         "test_mcp_interaction_schema.py",
         "test_memory_revision_repository.py",

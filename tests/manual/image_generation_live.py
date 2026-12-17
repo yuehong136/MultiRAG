@@ -82,6 +82,11 @@ async def main() -> int:
         return True
 
     llm_service.TenantLLMService.increase_usage_by_id_async = record  # type: ignore[method-assign]
+
+    async def record_attempt(**attempt: Any) -> None:
+        print(f"image attempt: {attempt['operation']} {attempt['outcome']}")
+
+    llm_service.record_image_usage = record_attempt
     config = {"id": "live", "llm_factory": provider, "llm_name": model, "api_key": key, "api_base": base_url, "model_type": "image_generation"}
 
     def configured(fixed: dict[str, Any]) -> ImageGeneration:
@@ -92,7 +97,14 @@ async def main() -> int:
         made._param.llm_id = "live"
         made._param.params = fixed
         made._canvas = SimpleNamespace(
-            artifact_owner_id=OWNER, globals={"sys.file_refs": []}, is_canceled=lambda: False, get_tenant_id=lambda: "live", keep_run_file=lambda _file: None, run_file_origin=lambda: None
+            artifact_owner_id=OWNER,
+            globals={"sys.file_refs": []},
+            is_canceled=lambda: False,
+            get_tenant_id=lambda: "live",
+            keep_run_file=lambda _file: None,
+            run_file_origin=lambda: None,
+            task_id="live",
+            get_run_context=lambda: None,
         )
         made._provider = lambda: provider  # type: ignore[method-assign]
         made._load_model = lambda: llm_service.LLMBundle.from_prepared(PreparedTenantLLM("live", config, None))  # type: ignore[method-assign]

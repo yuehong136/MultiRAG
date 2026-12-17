@@ -111,7 +111,9 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
 - **参数下发**：`GET /api/v1/models` 和连接的模型列表里，生图模型的条目带
   `image_generation: {parameters, per_request, per_request_unless}`；厂商没有驱动时三者为空。
   Web 的参数说明先取本厂商的中文说明（方舟的尺寸范围、图层格式），再取通用说明，都没有时显示驱动声明里的英文 `description`。
-- **调用**：`LLMBundle.async_generate_image`，按厂商回报的 `usage.total_tokens` 记账，Langfuse 记一条 generation。
+- **调用**：`LLMBundle.async_generate_image` 继续累计厂商回报的正数 `usage.total_tokens`，并独立记录每次生图尝试。
+  见[平台生图用量](../../docs/references/image-usage.md)。可选的 Langfuse generation 只上报输入张数、操作类型和是否带蒙版，
+  以及结果张数与 token 数或异常类型。
 - **连接校验**：真实生成一张图，用驱动的 `PROBE_PARAMS`（最便宜的参数）。没有免费调用能证明模型会出图；
   LiteLLM 的健康检查和 New API 的渠道测试也是这样。它只在用户校验连接时发生，不是定时探测。
 - **图片落地**：模型返回的图片存成运行归属用户的运行时文件（`FileService.store_runtime_file`，
