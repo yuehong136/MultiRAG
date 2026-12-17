@@ -87,9 +87,14 @@ def _size(provider: str, params: dict[str, Any]) -> None:
         raise ImageRequestError("Unsupported image ratio. Use image_size and aspect_ratio.")
 
 
-def _serialize(result: ImageResult) -> httpx.Response:
-    data = [{"b64_json": base64.b64encode(image.data).decode("ascii"), "size": image.details["size"]} for image in result.images]
-    return httpx.Response(200, json={"created": int(time.time()), "data": data, "usage": result.usage})
+def _serialize(result: ImageResult, requested: int) -> httpx.Response:
+    # One Gemini candidate may include more image parts than the user requested.
+    # Limit delivery to the admitted count, but retain full upstream usage.
+    usage = dict(result.usage)
+    if len(result.images) > requested:
+        usage.setdefault("generated_images", len(result.images))
+    data = [{"b64_json": base64.b64encode(image.data).decode("ascii"), "size": image.details["size"]} for image in result.images[:requested]]
+    return httpx.Response(200, json={"created": int(time.time()), "data": data, "usage": usage})
 
 
 async def generate(
@@ -143,4 +148,4 @@ async def generate(
         raise error from None
     entry.native_image = True
     entry.reported_cost = native_image_cost(provider, model, result.usage, base_url=upstream.base_url)
-    return await asyncio.to_thread(_serialize, result)
+    return await asyncio.to_thread(_serialize, result, params.get("n", 1))

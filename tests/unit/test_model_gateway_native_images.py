@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from api.model_gateway.catalog import IMAGE_GENERATION, upstream_from_config
+from api.model_gateway.limits import Limits
 from common.image_providers import MODELS
 from tests.unit.test_model_gateway_relay import AUTH, IMAGE_ID, IMAGES_URL, Gateway, _image_gateway
 
@@ -65,6 +66,25 @@ def test_google_generation_returns_openai_images_and_bills_image_and_reasoning_s
     assert entry.usage.total_tokens == 130 and entry.usage.generated_images == 1
     assert entry.image_cost == entry.cost == Decimal("0.003105")
     assert _BYTES not in repr(entry) and _BODY["prompt"] not in repr(entry)
+
+
+def test_google_extra_image_parts_cannot_expand_an_admitted_request_or_hide_usage() -> None:
+    def multiple(request: httpx.Request) -> httpx.Response:
+        result = _google(request).json()
+        result["candidates"][0]["content"]["parts"].append({"inlineData": {"data": base64.b64encode(_MASK[1]).decode("ascii"), "mimeType": "image/png"}})
+        return httpx.Response(200, json=result)
+
+    gateway = _gateway("Gemini", multiple, frozen=True)
+    gateway.store.caller = replace(gateway.store.caller, limits=Limits(ipm=1))
+    response = gateway.call("POST", IMAGES_URL, headers=AUTH, json=_BODY)
+    assert response.status_code == 200
+    assert response.json()["data"] == [{"b64_json": _BYTES, "size": "12x8"}]
+    assert response.json()["usage"]["generated_images"] == 2
+    entry = gateway.only_record()
+    assert entry.usage.total_tokens == 130 and entry.usage.generated_images == 2
+    assert entry.image_cost == entry.cost == Decimal("0.003105")
+    assert gateway.call("POST", IMAGES_URL, headers=AUTH, json=_BODY).status_code == 429
+    assert len(gateway.upstream_requests) == 1
 
 
 def test_edits_translate_display_alpha_to_a_binary_selection_without_inverting_the_area() -> None:
