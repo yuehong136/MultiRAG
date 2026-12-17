@@ -5,11 +5,15 @@ the connection check, one generation through the Agent tool, and one edit of tha
 Nothing touches a database or the object store: the model is built from the environment and files are
 kept in memory, read back through the service the image link is served by.
 
+With VolcEngine it goes on to what Seedream adds: a size Ark does not accept (no image, the model is told
+why), a transparent image whose size and background the call chose, and the first image split into layers
+(up to four more images).
+
     IMAGE_GENERATION_LIVE_API_KEY=...  IMAGE_GENERATION_LIVE_MODEL=gpt-image-2  \
         uv run python tests/manual/image_generation_live.py
 
-Optional: IMAGE_GENERATION_LIVE_PROVIDER (default OpenAI), IMAGE_GENERATION_LIVE_BASE_URL,
-IMAGE_GENERATION_LIVE_OUT (a directory to save the images in).
+Optional: IMAGE_GENERATION_LIVE_PROVIDER (default OpenAI; VolcEngine with a Seedream model),
+IMAGE_GENERATION_LIVE_BASE_URL, IMAGE_GENERATION_LIVE_OUT (a directory to save the images in).
 """
 
 import asyncio
@@ -17,8 +21,12 @@ import os
 import sys
 import time
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+
+from PIL import Image
 
 from agent.tools.image_generation import ImageGeneration, ImageGenerationParam
 from api.db.model_contract import ModelRegistration
@@ -75,13 +83,20 @@ async def main() -> int:
 
     llm_service.TenantLLMService.increase_usage_by_id_async = record  # type: ignore[method-assign]
     config = {"id": "live", "llm_factory": provider, "llm_name": model, "api_key": key, "api_base": base_url, "model_type": "image_generation"}
-    tool = object.__new__(ImageGeneration)
-    tool._id = "image"
-    tool._param = ImageGenerationParam()
-    tool._param.llm_id = "live"
-    tool._param.params = params
-    tool._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": []}, is_canceled=lambda: False, get_tenant_id=lambda: "live")
-    tool._load_model = lambda: llm_service.LLMBundle.from_prepared(PreparedTenantLLM("live", config, None))  # type: ignore[method-assign]
+
+    def configured(fixed: dict[str, Any]) -> ImageGeneration:
+        """The tool as a builder set it: every one keeps its files with the same owner, so a file ID carries over."""
+        made = object.__new__(ImageGeneration)
+        made._id = "image"
+        made._param = ImageGenerationParam()
+        made._param.llm_id = "live"
+        made._param.params = fixed
+        made._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": []}, is_canceled=lambda: False, get_tenant_id=lambda: "live", keep_run_file=lambda _file: None)
+        made._provider = lambda: provider  # type: ignore[method-assign]
+        made._load_model = lambda: llm_service.LLMBundle.from_prepared(PreparedTenantLLM("live", config, None))  # type: ignore[method-assign]
+        return made
+
+    tool = configured(params)
     principal = build_principal_from_authenticated_actor(
         actor=AuthenticatedActor(platform_user_id=OWNER),
         membership=TenantMembershipEvidence(platform_user_id=OWNER, tenant_id=OWNER),
@@ -110,8 +125,48 @@ async def main() -> int:
             target = Path(out) / f"{step}.{artifact['name'].rsplit('.', 1)[-1]}"
             target.write_bytes(shown.data)
             print(f"  saved {target}")
+    if provider == "VolcEngine" and not failed:
+        failed = not await seedream(configured, tool.output("_ARTIFACTS")[0]["id"], principal, out)
     print("result:", "FAILED" if failed else "OK")
     return 1 if failed else 0
+
+
+async def seedream(configured: Any, first_image: str, principal: Any, out: str | None) -> bool:
+    """What Seedream adds to a generation, each through the tool as a chat model would call it."""
+    free = configured({})
+    print(f"the model may decide: {sorted(set(free.get_meta()['function']['parameters']['properties']) - {'prompt', 'image_ids'})}")
+    answer = await free.invoke_async(prompt="A red paper kite", size="640x480")
+    told = bool(free.error()) and "did not accept the request" in answer and "Request id" not in answer
+    print(f"a size Ark does not accept: {'told to the model' if told else 'NOT told'}: {answer}")
+
+    # Run outside a model's call, a tool keeps the error of its last run: the next call gets a tool of its own.
+    free = configured({})
+    started = time.perf_counter()
+    answer = await free.invoke_async(prompt="A red paper kite, nothing else", size="1K", background="transparent")
+    clear = False
+    if not free.error():
+        shown = await document_image_service.read_runtime_image(principal, free.output("_ARTIFACTS")[-1]["id"])
+        picture = Image.open(BytesIO(shown.data))
+        clear = picture.mode == "RGBA" and picture.getextrema()[3][0] == 0
+        print(f"transparent: {time.perf_counter() - started:.1f}s, {shown.media_type} {picture.size} {picture.mode}, has clear pixels: {clear}")
+        if out:
+            (Path(out) / "transparent.png").write_bytes(shown.data)
+    print(f"  the model reads: {answer}")
+
+    layers = configured({"layer_decomposition": True, "layer_decomposition_options": {"max_images": 4, "text_recognition": True}, "size": "1K"})
+    function = layers.get_meta()["function"]
+    print(f"a tool set to split layers leaves the model: {sorted(set(function['parameters']['properties']) - {'prompt', 'image_ids'})}; it is told: ...{function['description'][-90:]}")
+    started = time.perf_counter()
+    answer = await layers.invoke_async(prompt="", image_ids=[first_image])
+    split = layers.output("images") or []
+    described = [image.get("details", {}) for image in split]
+    print(f"layers: {time.perf_counter() - started:.1f}s, {len(split)} image(s), z_index {[details.get('z_index') for details in described]}, sizes {[details.get('size') for details in described]}")
+    print(f"  the model reads: {answer}")
+    for index, image in enumerate(split):
+        if out:
+            shown = await document_image_service.read_runtime_image(principal, image["id"])
+            (Path(out) / f"layer-{index}.{image['name'].rsplit('.', 1)[-1]}").write_bytes(shown.data)
+    return told and clear and not layers.error() and len(split) >= 2 and described[0].get("z_index") == 0
 
 
 if __name__ == "__main__":

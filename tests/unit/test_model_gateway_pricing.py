@@ -8,7 +8,7 @@ import pytest
 from api.model_gateway import management, pricing
 from api.model_gateway.directory import DirectoryModel
 from api.model_gateway.limits import Limits
-from api.model_gateway.pricing import CUSTOM, LITELLM, ModelPrice, PriceTable, custom_price, default_table, price_from_entry, resolve_price
+from api.model_gateway.pricing import CUSTOM, LITELLM, ImageRates, ModelPrice, PriceTable, Rates, custom_price, default_table, price_from_entry, resolve_price
 
 D = Decimal
 TABLE = PriceTable(
@@ -72,8 +72,10 @@ def test_lookup_goes_by_provider_and_upstream_model_name():
     assert TABLE.lookup("VLLM", "gpt-4o") is None
     assert TABLE.lookup("OpenAI", "gpt-unknown") is None
     assert TABLE.lookup("OpenAI", "") is None
-    # An entry without a per-token input rate (an image model) is not a token price.
-    assert TABLE.lookup("OpenAI", "dall-e-3") is None
+    # An entry without a per-token input rate that prices its images is a price per image, not per token.
+    assert TABLE.lookup("OpenAI", "dall-e-3") == ModelPrice(base=Rates(input=D(0)), images=ImageRates(output=D("0.04")))
+    # One that prices neither is no price.
+    assert PriceTable({"sora": {"litellm_provider": "openai", "output_cost_per_second": 0.1}}).lookup("OpenAI", "sora") is None
 
 
 def test_cached_prompt_tokens_are_charged_at_the_cache_rate_and_taken_out_of_the_prompt():
@@ -173,8 +175,8 @@ def test_a_model_without_image_rates_charges_image_tokens_like_text():
     assert price.cost(10, 5, input_image_tokens=99, output_image_tokens=99) == price.cost(10, 5)
 
 
-def _listed(name: str, price: ModelPrice | None = None) -> dict[str, Any]:
-    model = DirectoryModel(name, name, "OpenAI", "instance", "OpenAI", ("image_generation",), ("image_generation",), None, True, True, None, False, None, Limits(), (name,), False, 0, price)
+def _listed(name: str, price: ModelPrice | None = None, provider: str = "OpenAI") -> dict[str, Any]:
+    model = DirectoryModel(name, name, provider, "instance", provider, ("image_generation",), ("image_generation",), None, True, True, None, False, None, Limits(), (name,), False, 0, price)
     return management._pricing_view(model)["pricing"]
 
 
@@ -190,11 +192,127 @@ def test_the_price_shown_for_a_model_names_what_its_image_tokens_cost(monkeypatc
         "cache_read_input_token_cost": None,
         "input_cost_per_image_token": 8e-06,
         "output_cost_per_image_token": 3e-05,
+        "input_cost_per_image": None,
+        "output_cost_per_image": None,
         "tiered": False,
     }
     # Where a price has no image rates, they are absent, not zero: such tokens are charged like text.
     for shown in (_listed("gpt-4o"), _listed("gpt-image-2.6-sunburst", custom_price(D("0.000001"), D("0.000002"), None))):
         assert (shown["input_cost_per_image_token"], shown["output_cost_per_image_token"]) == (None, None)
+
+
+# Seedream 5.5 as LiteLLM's cost map lists it: yuan per image at 7.0 to the dollar, 0.13 up to 1536x1536 with the
+# 5% Ark allows on each side, 0.23 above, 0.05 for an image given.
+_SEEDREAM = {
+    "litellm_provider": "volcengine",
+    "mode": "image_generation",
+    "output_cost_per_image": 0.032857143,
+    "output_cost_per_image_1K": 0.018571429,
+    "output_cost_per_image_2K": 0.032857143,
+    "input_cost_per_image": 0.007142857,
+}
+_SMALL, _LARGE, _GIVEN = D("0.018571429"), D("0.032857143"), D("0.007142857")
+
+
+def test_a_model_priced_by_the_image_is_charged_for_the_images_it_was_given_and_made():
+    price = PriceTable({"volcengine/doubao-seedream-5-5-261028": _SEEDREAM}).lookup("VolcEngine", "doubao-seedream-5-5-261028")
+
+    assert price.images == ImageRates(output=_LARGE, by_pixels=((2601123, _SMALL), (4624220, _LARGE)), largest=_LARGE, input=_GIVEN)
+    # Each image is charged by its own pixels: 1K and 1.5K at the lower step, anything larger at the higher one. The
+    # map lists no price above it for this model, so the largest images Ark makes are charged that one too.
+    assert price.cost(None, 4096, generated_images=1, image_pixels=(1024 * 1024,)) == _SMALL
+    assert price.cost(None, 9216, generated_images=1, image_pixels=(2048 * 1152,)) == _SMALL
+    assert price.cost(None, 16384, generated_images=1, image_pixels=(2048 * 2048,)) == _LARGE
+    assert price.cost(None, 32400, generated_images=1, image_pixels=(3840 * 2160,)) == _LARGE
+    assert price.cost(None, 10162, generated_images=1, image_pixels=(1613 * 1613,)) == _LARGE
+    # The images a call was given are charged too, each the same.
+    assert price.cost(None, 4096, input_images=2, generated_images=1, image_pixels=(1024 * 1024,)) == _SMALL + 2 * _GIVEN
+    # A split into layers: every image it returns is one image, by its own pixels.
+    assert price.cost(None, 20000, input_images=1, generated_images=3, image_pixels=(2048 * 2048, 600 * 400, 300 * 300)) == _LARGE + 2 * _SMALL + _GIVEN
+    # An image whose size the answer does not say is charged the listed price.
+    assert price.cost(None, None, generated_images=2, image_pixels=(1024 * 1024,)) == _SMALL + _LARGE
+    assert price.cost(None, None, generated_images=1) == _LARGE
+    # More sizes than images billed charge the images billed.
+    assert price.cost(None, None, generated_images=1, image_pixels=(1024 * 1024, 2048 * 2048)) == _SMALL
+    # The tokens Ark reports are not what it charges; without a count of images the cost is unknown, not zero.
+    assert price.cost(None, 4096) is None
+    assert price.cost(None, None, generated_images=0) == D(0)
+
+
+# Seedream 5.5 on BytePlus as the cost map lists it since LiteLLM's change of 2026-12-16: a third step above
+# 2048x2048 with the same 5%, priced in Ark's own part of the entry.
+_SEEDREAM_WITH_A_TOP_STEP = {
+    "litellm_provider": "volcengine",
+    "mode": "image_generation",
+    "output_cost_per_image": 0.035,
+    "output_cost_per_image_1K": 0.02,
+    "output_cost_per_image_2K": 0.035,
+    "input_cost_per_image": 0.008,
+    "provider_specific_entry": {"volcengine_image": {"output_cost_per_image_4K": 0.079}},
+}
+
+
+# The sizes on either side of each cutoff are LiteLLM's own test cases (tests/unit/cost/image/providers/test_volcengine.py).
+@pytest.mark.parametrize(
+    ("width", "height", "expected"),
+    [(1024, 1024, "0.02"), (1612, 1612, "0.02"), (1613, 1613, "0.035"), (2150, 2150, "0.035"), (2151, 2151, "0.079"), (2560, 2560, "0.079"), (3840, 2160, "0.079")],
+)
+def test_an_image_past_the_second_cutoff_is_charged_the_top_step(width: int, height: int, expected: str) -> None:
+    price = price_from_entry(_SEEDREAM_WITH_A_TOP_STEP)
+
+    assert price.images == ImageRates(output=D("0.035"), by_pixels=((2601123, D("0.02")), (4624220, D("0.035"))), largest=D("0.079"), input=D("0.008"))
+    assert price.cost(None, None, generated_images=1, image_pixels=(width * height,)) == D(expected)
+
+
+def test_a_step_is_priced_from_arks_own_part_of_the_entry_first_and_a_missing_one_falls_back() -> None:
+    # Ark's own part wins over the entry for the same step.
+    both = price_from_entry({**_SEEDREAM_WITH_A_TOP_STEP, "output_cost_per_image_4K": 0.5})
+    assert both.cost(None, None, generated_images=1, image_pixels=(2560 * 2560,)) == D("0.079")
+    # The step may also be listed on the entry itself.
+    beside = price_from_entry({**_SEEDREAM, "output_cost_per_image_4K": 0.074285714})
+    assert beside.cost(None, None, generated_images=1, image_pixels=(2560 * 2560,)) == D("0.074285714")
+    # Without a top price the largest images are charged the step below; a step without a price, the listed one.
+    partial = price_from_entry({"litellm_provider": "volcengine", "output_cost_per_image": 9.0, "output_cost_per_image_2K": 2.0})
+    assert [partial.cost(None, None, generated_images=1, image_pixels=(side * side,)) for side in (1024, 2048, 2560)] == [D("9.0"), D("2.0"), D("2.0")]
+    # An image of unknown size is charged the listed price, whatever the steps say.
+    assert partial.cost(None, None, generated_images=1) == D("9.0")
+    # An entry with no step at all is one flat price.
+    assert price_from_entry({"litellm_provider": "volcengine", "output_cost_per_image": 0.03}).images == ImageRates(output=D("0.03"))
+
+
+def test_the_size_steps_are_volcengines_and_other_per_image_prices_are_flat():
+    entry = {"litellm_provider": "fal_ai", "output_cost_per_image": 0.03, "output_cost_per_image_1K": 0.01, "output_cost_per_image_2K": 0.05, "output_cost_per_image_4K": 0.09}
+
+    assert price_from_entry(entry).images == ImageRates(output=D("0.03"))
+    # A per-token price wins where an entry has both: the gateway then charges the tokens the service reports.
+    both = price_from_entry({**_SEEDREAM, "input_cost_per_token": 1e-06, "output_cost_per_image_token": 1.6e-06})
+    assert both.images is None and both.cost(10, 100, output_image_tokens=100) == 10 * D("0.000001") + 100 * D("0.0000016")
+
+
+def test_the_price_shown_for_a_model_priced_by_the_image_is_per_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = PriceTable({"volcengine/doubao-seedream-5-5-261028": _SEEDREAM, "dall-e-3": {"litellm_provider": "openai", "output_cost_per_image": 0.04}})
+    monkeypatch.setattr(pricing, "default_table", lambda: table)
+
+    # No price per token is shown: zero would read as free.
+    assert _listed("doubao-seedream-5-5-261028", provider="VolcEngine") == {
+        "source": LITELLM,
+        "input_cost_per_token": None,
+        "output_cost_per_token": None,
+        "cache_read_input_token_cost": None,
+        "input_cost_per_image_token": None,
+        "output_cost_per_image_token": None,
+        "input_cost_per_image": 0.007142857,
+        "output_cost_per_image": [0.018571429, 0.032857143],
+        "tiered": False,
+    }
+    flat = _listed("dall-e-3")
+    assert (flat["input_cost_per_image"], flat["output_cost_per_image"]) == (None, [0.04, 0.04])
+    # The highest price shown is the top step's where the map has one.
+    monkeypatch.setattr(pricing, "default_table", lambda: PriceTable({"volcengine/dola-seedream-5-5-261028": _SEEDREAM_WITH_A_TOP_STEP}))
+    assert _listed("dola-seedream-5-5-261028", provider="VolcEngine")["output_cost_per_image"] == [0.02, 0.079]
+    # An operator's own price is per token and replaces it.
+    own = _listed("doubao-seedream-5-5-261028", custom_price(D("0.000001"), D("0.000002"), None), provider="VolcEngine")
+    assert (own["source"], own["input_cost_per_token"], own["output_cost_per_image"]) == (CUSTOM, 1e-06, None)
 
 
 def test_the_bundled_cost_map_prices_the_current_openai_image_models():

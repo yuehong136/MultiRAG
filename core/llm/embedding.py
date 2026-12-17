@@ -40,11 +40,11 @@ from common import settings
 from common.exceptions import ModelException
 from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
+from common.volc_auth import decode_volc_key
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
-from core.llm.volc_auth import decode_volc_key
 
 
 def _model_request(call: Callable[..., Any], **kwargs: Any) -> Any:

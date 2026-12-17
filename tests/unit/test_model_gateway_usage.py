@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from api.model_gateway.usage import GENERATED_IMAGES, UNAVAILABLE, ImageUsageTap, SSEUsageTap, image_usage_from_payload, usage_from_payload
+from api.model_gateway.usage import GENERATED_IMAGES, IMAGE_SIZES, INPUT_IMAGES, UNAVAILABLE, ImageUsageTap, SSEUsageTap, image_usage_from_payload, usage_from_payload
 
 _DELTA = b'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":null}\n\n'
 _USAGE_ONLY = b'data: {"id":"c1","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
@@ -180,7 +180,57 @@ def test_volcengine_image_usage_counts_the_images_itself_and_its_output_is_image
 
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, usage.source) == (None, 32768, 32768, "reported")
     assert usage.output_image_tokens == 32768
-    assert usage.details == {GENERATED_IMAGES: 2}
+    assert usage.details == {GENERATED_IMAGES: 2, IMAGE_SIZES: ["2048x2048"]}
+    # What a price per image goes by: the images billed, and the pixels of each whose size is said.
+    assert (usage.input_images, usage.generated_images, usage.image_pixels) == (None, 2, (2048 * 2048,))
+
+
+def _ark_answer(*images: dict, given: int | None = None) -> dict:
+    """An answer of Seedream 5.5 as the live service gives it: each image with its facts, the counts in the usage."""
+    usage = {"generated_images": len(images), "output_tokens": 4096 * len(images), "total_tokens": 4096 * len(images)}
+    if given is not None:
+        usage["input_images"] = given
+    return {"model": "doubao-seedream-5-5-261028", "created": 1, "data": [{"b64_json": "aGk=", **image} for image in images], "usage": usage}
+
+
+def test_volcengine_image_usage_says_the_images_given_and_the_size_of_each_image_made():
+    made = image_usage_from_payload(_ark_answer({"size": "1024x1024", "background": "opaque"}, given=0))
+    edited = image_usage_from_payload(_ark_answer({"size": "2048x1152", "background": "opaque"}, given=2))
+    layers = image_usage_from_payload(
+        _ark_answer(
+            {"size": "2048x2048", "z_index": 0, "background": "opaque"},
+            {"size": "612x408", "z_index": 1, "background": "transparent", "bounding_box": {"absolute": [10, 20, 622, 428]}},
+            {"size": "300x280", "z_index": 2, "background": "transparent"},
+            given=1,
+        )
+    )
+
+    # An image given is recorded when there is one; a generation was given none.
+    assert made.details == {GENERATED_IMAGES: 1, IMAGE_SIZES: ["1024x1024"]}
+    assert (made.input_images, made.generated_images, made.image_pixels) == (0, 1, (1048576,))
+    assert edited.details == {GENERATED_IMAGES: 1, INPUT_IMAGES: 2, IMAGE_SIZES: ["2048x1152"]}
+    assert (edited.input_images, edited.generated_images, edited.image_pixels) == (2, 1, (2359296,))
+    # A split into layers answers with the base image and every layer, each of its own size.
+    assert layers.details == {GENERATED_IMAGES: 3, INPUT_IMAGES: 1, IMAGE_SIZES: ["2048x2048", "612x408", "300x280"]}
+    assert (layers.input_images, layers.generated_images, layers.image_pixels) == (1, 3, (4194304, 249696, 84000))
+    assert (layers.completion_tokens, layers.output_image_tokens, layers.source) == (12288, 12288, "reported")
+
+
+@pytest.mark.parametrize("size", ["auto", "2K", "1024", "0x1024", "1024x", "1024x1024x3", "-1x5", 1024, None, ["1024x1024"]])
+def test_only_a_size_in_pixels_is_read_as_one(size):
+    usage = image_usage_from_payload(_ark_answer({"size": size}))
+
+    assert usage.details == {GENERATED_IMAGES: 1}
+    assert usage.image_pixels == ()
+
+
+def test_the_images_of_a_stream_are_counted_together_for_a_price_per_image():
+    stream = _completed_image(_IMAGE_USAGE, image_bytes=10) + _completed_image(_IMAGE_USAGE, image_bytes=10)
+    tap = ImageUsageTap()
+    _run(tap, [stream])
+
+    # OpenAI says the size of a streamed image beside the image, not in ``data``: the count is what a price per image has.
+    assert (tap.usage.input_images, tap.usage.generated_images, tap.usage.image_pixels) == (None, 2, ())
 
 
 def test_images_without_token_counts_are_counted_and_their_tokens_stay_unknown():

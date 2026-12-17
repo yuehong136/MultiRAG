@@ -34,13 +34,13 @@ from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.volc_auth import decode_volc_key
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
 from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.tool_decorator import resolve_tool_binding
 from core.llm.vertex_auth import vertex_credentials, vertex_request_error
-from core.llm.volc_auth import decode_volc_key
 from core.nlp import is_english
 from core.prompts.generator import vision_llm_describe_prompt
 

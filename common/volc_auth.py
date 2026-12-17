@@ -1,4 +1,4 @@
-"""One credential contract for VolcEngine chat, vision and embeddings."""
+"""One credential contract for VolcEngine: its model drivers, model discovery and the model gateway read a stored key through it."""
 
 import json
 from typing import Any

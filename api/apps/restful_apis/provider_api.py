@@ -95,7 +95,11 @@ def listed_model(model: TenantModel, instance: TenantModelInstance, provider: Te
     item = service.model_projection(model, instance, provider)
     if "image_generation" in item["model_types"]:
         driver = ImageGenerationModel.get(provider.provider_name)
-        item["image_generation"] = {"parameters": driver.PARAMETERS if driver else {}, "per_request": list(driver.PER_REQUEST) if driver else []}
+        item["image_generation"] = {
+            "parameters": driver.PARAMETERS if driver else {},
+            "per_request": list(driver.PER_REQUEST) if driver else [],
+            "per_request_unless": list(driver.PER_REQUEST_UNLESS) if driver else [],
+        }
     return item
 
 

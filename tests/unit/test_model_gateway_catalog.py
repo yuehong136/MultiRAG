@@ -12,10 +12,11 @@ from api.model_gateway.catalog import IMAGE_GENERATION, RELAY_FACTORIES, ModelUn
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
 _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1/", "https://relay.internal/openai/v1", "https://relay.internal/custom"]
-# OpenAI and Tongyi-Qianwen have their own rules and driver shapes, tested below.
+# OpenAI and Tongyi-Qianwen have their own rules and driver shapes, tested below; so has VolcEngine, whose image
+# models alone are relayed.
 _SELF_HOSTED = ["LM-Studio", "LocalAI", "OpenAI-API-Compatible", "VLLM", "Xinference"]
 # Hosted OpenAI-protocol providers: the driver uses the stored base URL verbatim.
-_HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", *_SELF_HOSTED})
+_HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", "VolcEngine", *_SELF_HOSTED})
 _HOSTED_WITH_EMBEDDING = sorted(factory for factory in _HOSTED if "embedding" in relay_types(factory))
 _HOSTED_BASE_URLS = ["", "https://relay.internal/vendor/v1", "https://relay.internal/vendor/v1/", "https://relay.internal/custom"]
 # Providers whose driver strips the ``___<suffix>`` appended at registration time.
@@ -219,7 +220,7 @@ def test_tongyi_embedding_is_relayed_on_the_embedding_driver_host(api_base):
 
 
 def test_every_relayed_provider_is_covered_by_a_contract_test():
-    assert set(_SELF_HOSTED) | set(_HOSTED) | {"OpenAI", "Tongyi-Qianwen"} == RELAY_FACTORIES
+    assert set(_SELF_HOSTED) | set(_HOSTED) | {"OpenAI", "Tongyi-Qianwen", "VolcEngine"} == RELAY_FACTORIES
     assert len(_HOSTED) >= 20
 
 
@@ -250,7 +251,9 @@ def test_hosted_embedding_address_matches_the_embedding_driver(factory, api_base
     assert (target.base_url, target.model_name) == _driver_address(driver)
 
 
-@pytest.mark.parametrize("factory", sorted(RELAY_FACTORIES))
+# A vision model is a chat model registered under another name: a rule that relays no chat model, as VolcEngine's,
+# says nothing about vision ones.
+@pytest.mark.parametrize("factory", sorted(factory for factory in RELAY_FACTORIES if "chat" in relay_types(factory)))
 def test_vision_registrations_are_relayed_exactly_where_a_vision_driver_exists(factory):
     from core.llm import CvModel
 
@@ -311,11 +314,63 @@ def test_openai_image_models_are_called_on_the_images_api_of_the_same_root(api_b
     assert target.model_name == "gpt-image-2.6-sunburst"
 
 
+_ARK = "https://ark.cn-beijing.volces.com/api/v3"
+
+
+@pytest.mark.parametrize("api_base", ["", _ARK, f"{_ARK}/", "https://relay.internal/ark/api/v3", "https://relay.internal/custom"])
+def test_volcengine_image_models_are_called_where_the_image_driver_calls_them(api_base):
+    from core.llm import ImageGenerationModel
+
+    driver = ImageGenerationModel["VolcEngine"]("upstream-key", "doubao-seedream-5-5-261028", base_url=api_base)
+    target = upstream_from_config(_config("VolcEngine", api_base, "doubao-seedream-5-5-261028"), MODEL_ID, IMAGE_GENERATION)
+
+    # The SDK the driver uses posts to ``images/generations`` under its base URL, with or without reference images.
+    assert target.endpoint_url(IMAGE_GENERATION) == f"{str(driver.async_client.base_url).rstrip('/')}/images/generations"
+    assert (target.model_name, target.authorization()) == (driver.model_name, f"Bearer {driver.async_client.api_key}")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "upstream-key",
+        '{"ark_api_key": "upstream-key"}',
+        '{"api_key": "upstream-key"}',
+        # The endpoint a connection names is its chat model's: an image model is called by its own name.
+        '{"api_key": "upstream-key", "endpoint_id": "ep-chat"}',
+        '{"ark_api_key": "upstream-key", "ep_id": "ep-chat"}',
+    ],
+)
+def test_volcengine_key_is_read_out_of_the_stored_credential(stored):
+    target = upstream_from_config(_config("VolcEngine", "", "doubao-seedream-5-5-261028", stored), MODEL_ID, IMAGE_GENERATION)
+
+    assert target.authorization() == "Bearer upstream-key"
+    assert target.model_name == "doubao-seedream-5-5-261028"
+
+
+@pytest.mark.parametrize("stored", ["", '{"ark_api_key": ""}', "[]", '{"ark_api_key": "upstream-key", "ep_id": "ep-a", "endpoint_id": "ep-b"}', '{"ark_api_key": "upstream-key"'])
+def test_a_volcengine_credential_that_cannot_be_read_makes_the_model_unavailable(stored):
+    with pytest.raises(ModelUnavailable) as refused:
+        upstream_from_config(_config("VolcEngine", "", "doubao-seedream-5-5-261028", stored), MODEL_ID, IMAGE_GENERATION)
+
+    assert refused.value.reason == "invalid_credential"
+    # What was stored is not repeated: it may hold the key.
+    assert refused.value.__cause__ is None and "upstream-key" not in str(refused.value)
+
+
+@pytest.mark.parametrize("model_type", ["chat", "image2text", "embedding", "rerank"])
+def test_volcengine_relays_its_image_models_only(model_type):
+    # Its chat models are reached by an endpoint the stored credential may name, which the gateway does not resolve.
+    assert relay_types("VolcEngine") == frozenset({IMAGE_GENERATION})
+    with pytest.raises(ModelUnavailable) as refused:
+        upstream_from_config(_config("VolcEngine", "", "doubao-seed-2-0-pro"), MODEL_ID, model_type)
+    assert refused.value.reason == "endpoint_not_supported"
+
+
 def test_image_generation_is_relayed_only_for_providers_whose_rule_says_so():
     assert IMAGE_GENERATION in relay_types("OpenAI")
     assert endpoints_of(["image_generation"]) == (IMAGE_GENERATION,)
     # A provider is added with its own address rule; until then its image models are listed as not servable.
-    assert [factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)] == ["OpenAI"]
+    assert sorted(factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)) == ["OpenAI", "VolcEngine"]
     with pytest.raises(ModelUnavailable) as refused:
         upstream_from_config(_config("SILICONFLOW", ""), MODEL_ID, IMAGE_GENERATION)
     assert refused.value.reason == "endpoint_not_supported"

@@ -32,6 +32,11 @@ class Usage:
     # ``completion_tokens``.
     input_image_tokens: int | None = None
     output_image_tokens: int | None = None
+    # What a model priced by the image is charged for: the images it was given, the images it made, and the pixels
+    # of each made image whose size the answer says.
+    input_images: int | None = None
+    generated_images: int | None = None
+    image_pixels: tuple[int, ...] = ()
 
 
 UNAVAILABLE = Usage()
@@ -287,18 +292,23 @@ class AnthropicUsageTap(SSEUsageTap):
 # Under this name in a call's usage details: the images an image generation call returned. It is the name of the
 # count in Volcengine Ark's usage; OpenAI's answer lists its images without counting them.
 GENERATED_IMAGES = "generated_images"
+# Next to it, as Ark names them: the images a call was given to work from, and the size of each image it made.
+INPUT_IMAGES = "input_images"
+IMAGE_SIZES = "image_sizes"
 # What an answer says its images are; kept next to the count.
 _IMAGE_FACTS = ("size", "quality", "output_format")
 _OUTPUT_KINDS = ("text_tokens", "image_tokens")
+_SIZE = re.compile(r"([1-9]\d{0,5})x([1-9]\d{0,5})")
 
 
 def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usage:
     """The usage of an image generation answer, or of the event that completes a streamed one.
 
     OpenAI reports ``input_tokens`` and ``output_tokens``, each split into text and image tokens; Volcengine Ark
-    reports ``generated_images`` with ``output_tokens``. The images are counted from the usage when it counts them,
-    else they are ``images`` when the caller counted, else the length of ``data``. An answer with images and no
-    token counts keeps the image count and stays ``unavailable``: its tokens are unknown, not zero.
+    reports ``generated_images`` and ``input_images`` with ``output_tokens``, and says the size of each image next
+    to the image. The images are counted from the usage when it counts them, else they are ``images`` when the
+    caller counted, else the length of ``data``. An answer with images and no token counts keeps the image count
+    and stays ``unavailable``: its tokens are unknown, not zero.
     """
     if not isinstance(payload, dict):
         return UNAVAILABLE
@@ -311,10 +321,17 @@ def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usag
     details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
     if count:
         details[GENERATED_IMAGES] = count
+    given = _count(usage.get(INPUT_IMAGES))
+    if given:
+        details[INPUT_IMAGES] = given
+    sizes = [item["size"] for item in data if isinstance(item, dict) and isinstance(item.get("size"), str) and _SIZE.fullmatch(item["size"])] if isinstance(data, list) else []
+    if sizes:
+        details[IMAGE_SIZES] = sizes
+    pixels = tuple(int(width) * int(height) for width, height in (size.split("x") for size in sizes))
     details.update({name: payload[name] for name in _IMAGE_FACTS if isinstance(payload.get(name), str)})
     prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
     if prompt is None and completion is None and total is None:
-        return Usage(details=details) if details else UNAVAILABLE
+        return Usage(details=details, input_images=given, generated_images=count, image_pixels=pixels) if details else UNAVAILABLE
     made = details.get("output_tokens_details", {})
     # As LiteLLM prices it: output the service does not split into kinds is image output when images came back.
     output_image = _count(made.get("image_tokens")) if any(kind in made for kind in _OUTPUT_KINDS) else completion if count else None
@@ -326,6 +343,9 @@ def image_usage_from_payload(payload: Any, *, images: int | None = None) -> Usag
         source="reported",
         input_image_tokens=_count(details.get("input_tokens_details", {}).get("image_tokens")),
         output_image_tokens=output_image,
+        input_images=given,
+        generated_images=count,
+        image_pixels=pixels,
     )
 
 
@@ -427,4 +447,7 @@ class ImageUsageTap(SSEUsageTap):
             source="reported" if "reported" in (earlier.source, usage.source) else "unavailable",
             input_image_tokens=_added(earlier.input_image_tokens, usage.input_image_tokens),
             output_image_tokens=_added(earlier.output_image_tokens, usage.output_image_tokens),
+            input_images=_added(earlier.input_images, usage.input_images),
+            generated_images=_added(earlier.generated_images, usage.generated_images),
+            image_pixels=earlier.image_pixels + usage.image_pixels,
         )
