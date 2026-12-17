@@ -2779,6 +2779,38 @@ class TenantModelInstance(BaseModel):
     status: Mapped[str] = mapped_column(String(8), nullable=False, default="active", server_default="active")
 
 
+class ImageBatch(Base):
+    """One private generation and its ordered outputs. No provider response or credentials."""
+
+    __tablename__ = "t_ai_image_batches"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_image_batch_request"),
+        sa.Index("ix_image_batch_gallery", "tenant_id", "owner_id", "created_at", "id"),
+        sa.Index("ix_image_batch_session", "session_id"),
+        sa.CheckConstraint("state IN ('queued','running','succeeded','failed','unknown','removed')", name="ck_image_batch_state"),
+        {"schema": "usr_ai"},
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    owner_id: Mapped[str] = mapped_column(String(32))
+    request_id: Mapped[str] = mapped_column(String(96))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(16))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16))
+    chat_id: Mapped[str | None] = mapped_column(String(32))
+    session_id: Mapped[str | None] = mapped_column(String(32))
+    model_id: Mapped[str] = mapped_column(String(32))
+    model_name: Mapped[str] = mapped_column(String(255))
+    provider: Mapped[str] = mapped_column(String(128))
+    prompt: Mapped[str] = mapped_column(Text)
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    input_ids: Mapped[list[str]] = mapped_column(JSONB)
+    mask_file_id: Mapped[str | None] = mapped_column(String(32))
+    images: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
 class PlatformImageUsage(Base):
     """One completed platform image attempt. Model identity and cost survive deletion of the registration."""
 
