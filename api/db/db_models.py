@@ -2779,6 +2779,38 @@ class TenantModelInstance(BaseModel):
     status: Mapped[str] = mapped_column(String(8), nullable=False, default="active", server_default="active")
 
 
+class PlatformImageUsage(Base):
+    """One completed platform image attempt. Model identity and cost survive deletion of the registration."""
+
+    __tablename__ = "t_ai_platform_image_usage"
+    __table_args__ = (
+        sa.Index("ix_platform_image_usage_tenant_actor_time", "tenant_id", "actor_id", "started_at"),
+        sa.Index("ix_platform_image_usage_tenant_time", "tenant_id", "started_at"),
+        {"schema": "usr_ai"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[str | None] = mapped_column(String(32))
+    agent_id: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(128))
+    tool_call_id: Mapped[str | None] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(16))
+    operation: Mapped[str] = mapped_column(String(16))
+    model_id: Mapped[str | None] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(128))
+    model_name: Mapped[str] = mapped_column(String(255))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(BigInteger)
+    outcome: Mapped[str] = mapped_column(String(16))
+    input_images: Mapped[int] = mapped_column(Integer)
+    generated_images: Mapped[int] = mapped_column(Integer)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    usage_details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(20, 10))
+    price_source: Mapped[str | None] = mapped_column(String(32))
+
+
 class TenantModel(BaseModel):
     """A registered model under a provider instance."""
 
