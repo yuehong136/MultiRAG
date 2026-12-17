@@ -64,10 +64,14 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
 
         async def poll(self, operation_id: str) -> VideoProgress:
             events.append("poll")
+            if events.count("poll") > 1:
+                return VideoProgress(operation_id, "succeeded", self.stream, 500, Decimal("9.99"))
             return VideoProgress(operation_id, "succeeded", self.stream, 50)
 
         async def stream(self) -> AsyncIterator[bytes]:
             events.append("content")
+            if events.count("content") == 1:
+                raise OSError("interrupted after settlement")
             yield payload
 
         async def cancel(self, operation_id: str) -> VideoProgress:
@@ -133,9 +137,16 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
             db.commit()
         assert second.portal
         second.portal.call(second.app.state.video_jobs.refresh, job_id)
+        failed = first.get(url, headers=allowed).json()
+        assert (failed["status"], failed["total_tokens"], failed["cost_usd"]) == ("copy_failed", 50, 0.05)
+        with Session(engine) as db:
+            db.execute(update(VideoJob).where(VideoJob.id == job_id).values(next_poll_at=datetime.now(UTC) - timedelta(seconds=10)))
+            db.commit()
+        assert first.portal
+        first.portal.call(first.app.state.video_jobs.refresh, job_id)
         detail = first.get(url, headers=allowed).json()
-        assert detail["status"] == "succeeded" and detail["cost_usd"] == 0.05
-        assert events == ["submit", "poll", "content"]
+        assert (detail["status"], detail["total_tokens"], detail["cost_usd"]) == ("succeeded", 50, 0.05)
+        assert events == ["submit", "poll", "content", "poll", "content"]
         receipt = next(row for row in logs(engine) if row.id == job_id)
         assert (receipt.endpoint, receipt.total_tokens, receipt.cost) == ("videos", 50, Decimal("0.05"))
         assert receipt.usage_details == {"video": {"seconds": 10, "size": "720x1280", "status": "succeeded"}}
@@ -155,7 +166,7 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
         assert first.delete(url, headers=allowed).status_code == 200
         assert second.get(url, headers=allowed).status_code == 404
         assert second.post(path, headers=headers, json=options).status_code == 409
-        assert events == ["submit", "poll", "content"]
+        assert events == ["submit", "poll", "content", "poll", "content"]
 
     with data_plane(engine, transport) as restarted:
         response = restarted.post(path, headers=other, data={"model": model, "prompt": "with frame", "seconds": "5"}, files={"input_reference": ("frame.png", _image("PNG"), "image/png")})
@@ -164,5 +175,5 @@ def test_video_key_scope_lease_and_settlement_across_gateway_restarts(image_reso
         assert restarted.post(cancel_url + "/cancel", headers=other).json()["status"] == "cancelled"
         assert restarted.delete(cancel_url, headers=other).status_code == 200
         assert restarted.post(path, headers=allowed, json=options).status_code == 429
-    assert events == ["submit", "poll", "content", "submit", "cancel"]
+    assert events == ["submit", "poll", "content", "poll", "content", "submit", "cancel"]
     assert len([entry for entry in logs(engine) if entry.id == job_id]) == 1

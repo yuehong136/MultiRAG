@@ -13,13 +13,13 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import VideoJob
 from api.media.video_content import VideoContent, namespace, require_video_storage, transfer
 from common.asyncio_utils import finish_owned_work
-from common.video_protocol import MAX_FRAME_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoTarget
+from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoTarget
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 ResolveVideo = Callable[[VideoJob], Awaitable[VideoTarget]]
@@ -27,10 +27,18 @@ SettleVideo = Callable[[AsyncSession, VideoJob], Awaitable[None]]
 NotifyVideo = Callable[[VideoJob], Awaitable[None]]
 FrameHook = Callable[[AsyncSession, str, str], Awaitable[None]]
 _AWAITING = ("queued", "running", "copying", "copy_failed")
+_ACTIVE = ("submitting", *_AWAITING)
+_CLEANUP = ("removed", "expired")
 _TERMINAL = ("succeeded", "failed", "expired", "cancelled", "unknown")
+_MAX_AGE = timedelta(hours=24)
 _LEASE = timedelta(minutes=4)
 _POLL = timedelta(seconds=6)
 _log = logging.getLogger(__name__)
+
+
+def active_video_job() -> ColumnElement[bool]:
+    """Only outstanding generation and delivery work needs slots and model credentials."""
+    return VideoJob.next_poll_at.is_not(None) & VideoJob.state.in_(_ACTIVE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,18 +176,14 @@ class VideoJobs:
                 if existing.state == "removed" or existing.fingerprint != fingerprint or (self.scope == "platform" and existing.model_id != model_id):
                     raise VideoError("request_id_conflict", 409)
                 return existing, False
-            pending = owner.query().where(VideoJob.next_poll_at.is_not(None))
+            pending = owner.query().where(active_video_job())
             if (await db.execute(select(func.count()).select_from(pending.subquery()))).scalar_one() >= min(3, limits.owner):
                 raise VideoError("video_queue_full", 429)
             if limits.model is not None:
                 # Key and model slots remain occupied during the job, even across worker restarts.
                 model_key = f"video-model:{owner.scope}:{owner.tenant_id}:{model_id}"
                 await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(model_key, 0))))
-                active = (
-                    select(func.count())
-                    .select_from(VideoJob)
-                    .where(VideoJob.tenant_id == owner.tenant_id, VideoJob.scope == owner.scope, VideoJob.model_id == model_id, VideoJob.next_poll_at.is_not(None))
-                )
+                active = select(func.count()).select_from(VideoJob).where(VideoJob.tenant_id == owner.tenant_id, VideoJob.scope == owner.scope, VideoJob.model_id == model_id, active_video_job())
                 if (await db.execute(active)).scalar_one() >= limits.model:
                     raise VideoError("video_queue_full", 429)
             if frame_id and self.hold_frame:
@@ -234,7 +238,7 @@ class VideoJobs:
     async def _claim(self, job_id: str, *, cancel: bool = False) -> VideoJob | None:
         now = datetime.now(UTC)
         eligible = VideoJob.lease_id.is_(None) if cancel else VideoJob.next_poll_at <= now
-        states = ("queued", "running") if cancel else ("submitting", *_AWAITING)
+        states = ("queued", "running") if cancel else (*_ACTIVE, *_CLEANUP)
         async with self.sessions() as db:
             job = await db.scalar(
                 update(VideoJob)
@@ -262,15 +266,37 @@ class VideoJobs:
                 raise VideoError("video_not_found", 404)
             if job.state not in _TERMINAL and not (job.state == "copy_failed" and job.next_poll_at is None):
                 raise VideoError("video_busy", 409)
-            if job.storage_id:
-                await video_content(job).remove()
             job.state = "removed"
-            frame_id = job.frame_id
-            job.prompt = job.frame_id = job.upstream_id = job.storage_id = job.content_size = None
-            if frame_id and self.release_frame:
-                await db.flush()
-                await self.release_frame(db, owner.owner_id, frame_id)
+            job.prompt = job.upstream_id = None
+            # Hide the record first. A rollback must leave the entire published MP4 readable.
+            job.next_poll_at = datetime.now(UTC) + _LEASE if job.storage_id or job.frame_id else None
             await db.commit()
+        if job.next_poll_at:
+            await finish_owned_work(self._purge(job))
+
+    async def _purge(self, job: VideoJob) -> bool:
+        """Retry interrupted cleanup from the durable key, even after a restart."""
+        try:
+            # Unpublished transfers have no final length. At most 64 chunks can exist.
+            if job.storage_id:
+                content = VideoContent(namespace(job.scope, job.tenant_id, job.owner_id), job.storage_id, job.content_size or MAX_VIDEO_BYTES)
+                await content.remove()
+            async with self.sessions() as db:
+                current = await db.scalar(select(VideoJob).where(VideoJob.id == job.id, VideoJob.storage_id == job.storage_id, VideoJob.state != "succeeded").with_for_update())
+                if current:
+                    current.storage_id = current.content_size = None
+                    if current.state in _CLEANUP:
+                        current.lease_id = current.next_poll_at = None
+                    if current.state == "removed" and current.frame_id:
+                        frame_id, current.frame_id = current.frame_id, None
+                        if self.release_frame:
+                            await db.flush()
+                            await self.release_frame(db, job.owner_id, frame_id)
+                    await db.commit()
+            return True
+        except Exception as exc:
+            _log.warning("Video cleanup pending job=%s error=%s", job.id, type(exc).__name__)
+            return False
 
     async def _current(self, db: AsyncSession, claim: VideoJob) -> VideoJob | None:
         return await db.scalar(select(VideoJob).where(VideoJob.id == claim.id, VideoJob.lease_id == claim.lease_id).with_for_update())
@@ -304,16 +330,25 @@ class VideoJobs:
             job.updated_at = now
             job.state = progress.state
             job.error_code = progress.error_code
-            if progress.total_tokens is not None:
-                job.total_tokens = progress.total_tokens
-            if progress.cost_usd is not None:
-                job.cost_usd = progress.cost_usd
-            elif job.token_rate is not None and job.total_tokens is not None:
-                job.cost_usd = job.token_rate * job.total_tokens
+            if job.state in ("queued", "running") and now - job.created_at >= _MAX_AGE:
+                job.state, job.error_code = "expired", "video_expired"
+            if job.settled_at is None:
+                if progress.total_tokens is not None:
+                    job.total_tokens = progress.total_tokens
+                if progress.cost_usd is not None:
+                    job.cost_usd = progress.cost_usd
+                elif job.token_rate is not None and job.total_tokens is not None:
+                    job.cost_usd = job.token_rate * job.total_tokens
+            elif job.state not in ("succeeded", "expired"):
+                # A stale poll during a copy retry cannot re-open or cancel a paid operation.
+                raise VideoError("video_upstream_invalid_response", 502)
             first_settlement = job.state in _TERMINAL and await self._settle(db, job)
             if job.state == "succeeded":
                 # The upstream already charged. Persist its ID before opening any temporary URL.
                 job.state = "copying"
+                # Persist a unique staging prefix before any bytes are written. A failed
+                # commit of the final length can then be recovered by the next poller.
+                job.storage_id = job.lease_id
                 job.next_poll_at = now + _LEASE
             else:
                 job.lease_id = None
@@ -327,7 +362,7 @@ class VideoJobs:
         if not progress.stream:
             raise VideoError("video_missing_content", 502)
         bucket = namespace(job.scope, job.tenant_id, job.owner_id)
-        content = await transfer(bucket, progress.stream)
+        content = await transfer(bucket, progress.stream, storage_id=job.lease_id)
         async with self.sessions() as db:
             current = await self._current(db, job)
             if current:
@@ -356,8 +391,9 @@ class VideoJobs:
                 job.error_code = "video_storage_unavailable" if before_submit else "video_upstream_rejected" if rejected else "outcome_unknown"
                 job.next_poll_at = None
                 first_settlement = await self._settle(db, job)
-            elif now - job.created_at >= timedelta(hours=24):
-                job.state, job.error_code, job.next_poll_at = "expired", "video_expired", None
+            elif now - job.created_at >= _MAX_AGE:
+                job.state, job.error_code = "expired", "video_expired"
+                job.next_poll_at = now + _LEASE if job.storage_id else None
                 first_settlement = await self._settle(db, job)
             else:
                 if job.state == "copying":
@@ -367,6 +403,8 @@ class VideoJobs:
             await db.commit()
         if first_settlement:
             await self._notify(job)
+        if job.storage_id and job.storage_id == claim.lease_id:
+            await self._purge(job)
 
     async def _execute(self, claim: VideoJob, action: str, *, target: VideoTarget | None = None, spec: VideoSpec | None = None) -> None:
         client = None
@@ -375,6 +413,8 @@ class VideoJobs:
                 # A crash between submission and acknowledgement must never purchase another video.
                 raise VideoError("outcome_unknown", 502)
             async with asyncio.timeout(180):
+                if claim.storage_id and not await self._purge(claim):
+                    raise VideoError("video_storage_error", 503)
                 target = target or await self.resolve(claim)
                 if (target.provider, target.model) != (claim.provider, claim.model_name):
                     raise VideoError("video_model_unavailable", 404)
@@ -397,7 +437,9 @@ class VideoJobs:
 
     async def refresh(self, job_id: str) -> None:
         claim = await self._claim(job_id)
-        if claim:
+        if claim and claim.state in _CLEANUP:
+            await self._purge(claim)
+        elif claim:
             await self._execute(claim, "poll")
 
     async def tick(self) -> None:

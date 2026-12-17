@@ -112,9 +112,9 @@ def _byte_range(header: str | None, size: int) -> tuple[int, int]:
     return start, end
 
 
-async def transfer(bucket: str, stream: Callable[[], AsyncIterator[bytes]]) -> VideoContent:
-    """Write under a fresh key. A truncated transfer cannot replace earlier results."""
-    item = VideoContent(bucket, uuid4().hex, 0)
+async def transfer(bucket: str, stream: Callable[[], AsyncIterator[bytes]], *, storage_id: str | None = None) -> VideoContent:
+    """A caller may reserve a fresh key durably before the first chunk is written."""
+    item = VideoContent(bucket, storage_id or uuid4().hex, 0)
     pending = bytearray()
     total = count = 0
     header = bytearray()

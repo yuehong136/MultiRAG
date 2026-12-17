@@ -104,6 +104,24 @@ async def test_transfer_checks_contents_reads_only_requested_range_and_deletes(s
     assert storage.objects == {}
 
 
+async def test_reserved_prefix_can_be_reclaimed_after_an_interrupted_transfer(storage: ObjectStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files, "_CHUNK", 32)
+    monkeypatch.setattr(files, "MAX_VIDEO_BYTES", 128)
+    data = b"\x00\x00\x00\x18ftypisom" + b"0" * 60
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield data
+
+    content = await files.transfer("private", stream, storage_id="staged")
+    assert content.storage_id == "staged"
+    published = await files.transfer("private", stream, storage_id="published")
+    storage.objects.pop(("private", content.key(1)))
+    for _ in range(2):
+        await files.VideoContent("private", "staged", files.MAX_VIDEO_BYTES).remove()
+    assert all(key.startswith("published/") for _, key in storage.objects)
+    assert b"".join([block async for block in published.read(0, len(data) - 1)]) == data
+
+
 @pytest.mark.parametrize("failure", ["empty", "invalid", "truncated", "overflow", "network"])
 async def test_incomplete_or_invalid_stream_does_not_publish_or_leave_partial_objects(storage: ObjectStore, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     monkeypatch.setattr(files, "_CHUNK", 32)

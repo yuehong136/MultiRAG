@@ -9,14 +9,16 @@ from uuid import uuid4
 
 import pytest
 import requests
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from api.db import db_models
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider, VideoJob
 from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services.platform_videos import platform_jobs
-from api.media.video_content import _CHUNK
+from api.media.video_content import _CHUNK, namespace
+from api.media.video_jobs import VideoOwner, active_video_job
 from common import video_providers
 from common.video_protocol import VideoProgress, VideoSpec, VideoTarget
 from tests.support.document_image_http import bootstrapped_engine as bootstrapped_engine
@@ -56,6 +58,10 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
         async def poll(self, operation_id: str) -> VideoProgress:
             assert operation_id == "operation_private"
             events.append("poll")
+            if events.count("submit") > 3:
+                return VideoProgress(operation_id, "queued" if events.count("submit") == 4 else "running")
+            if events.count("poll") == 2:
+                return VideoProgress(operation_id, "running", total_tokens=999)
             return VideoProgress(operation_id, "succeeded", self.stream, 128, Decimal("0.0125"))
 
         async def stream(self) -> AsyncIterator[bytes]:
@@ -129,9 +135,37 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
         settled = row.settled_at
     due(job["id"])
     run(race())
+    stale = http("GET", path).json()["data"]
+    assert (stale["status"], stale["total_tokens"], stale["cost_usd"]) == ("copy_failed", 128, 0.0125)
+    storage = env["storage"]
+    bucket = namespace("platform", owner, owner)
+    original_commit = AsyncSession.commit
+    interrupted = []
+
+    async def interrupt_publication(session: AsyncSession) -> None:
+        for row in session.dirty:
+            if isinstance(row, VideoJob) and row.id == job["id"] and row.state == "succeeded":
+                interrupted.append(row.storage_id)
+                if len(interrupted) == 1:
+                    raise OSError("publication failed before commit")
+                await original_commit(session)
+                raise OSError("publication committed but acknowledgment lost")
+        await original_commit(session)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(AsyncSession, "commit", interrupt_publication)
+        due(job["id"])
+        run(race())
+        assert http("GET", path).json()["data"]["status"] == "copy_failed"
+        assert len(interrupted) == 1
+        for index in range(2):
+            assert storage.get_bytes(bucket, f"{interrupted[0]}/{index}.part") is None
+        due(job["id"])
+        run(race())
+    assert len(set(interrupted)) == 2
     ready = http("GET", path).json()["data"]
     assert ready["status"] == "succeeded" and ready["bytes"] == len(binary)
-    assert events.count("submit") == 1 and events.count("poll") == events.count("download") == 2
+    assert (events.count("submit"), events.count("poll"), events.count("download")) == (1, 4, 3)
     with Session(env["engine"]) as db:
         row = db.get(VideoJob, job["id"])
         assert row and row.settled_at == settled
@@ -145,8 +179,39 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
     assert http("HEAD", path + "/content").headers["Content-Length"] == str(len(binary))
     assert http("GET").json()["data"]["items"] == [ready]
     assert http("DELETE", path, "other").status_code == 404
-    assert http("DELETE", path).status_code == 200
+
+    async def reject_delete(session: AsyncSession) -> None:
+        raise OSError("deletion not committed")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(AsyncSession, "commit", reject_delete)
+        with pytest.raises(OSError, match="deletion not committed"):
+            run(platform_jobs().remove(VideoOwner("platform", owner, owner), job["id"]))
+    assert http("GET", path + "/content").content == binary
+    original_remove = storage.rm
+
+    def partial_remove(bucket_name: str, key: str) -> Any:
+        if key == f"{interrupted[1]}/1.part":
+            raise OSError("temporary storage interruption")
+        return original_remove(bucket_name, key)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(storage, "rm", partial_remove)
+        assert http("DELETE", path).status_code == 200
     assert http("GET", path + "/content").status_code == 404
+    assert storage.get_bytes(bucket, f"{interrupted[1]}/0.part") is None
+    assert storage.get_bytes(bucket, f"{interrupted[1]}/1.part") == binary[_CHUNK:]
+    with Session(env["engine"]) as db:
+        row = db.get_one(VideoJob, job["id"])
+        assert row.state == "removed" and row.next_poll_at and row.frame_id == frame
+        assert not db.scalar(select(VideoJob.id).where(VideoJob.id == row.id, active_video_job()))
+    due(job["id"])
+    run(race())
+    assert storage.get_bytes(bucket, f"{interrupted[1]}/1.part") is None
+    with Session(env["engine"]) as db:
+        row = db.get_one(VideoJob, job["id"])
+        assert row.next_poll_at is row.storage_id is row.content_size is row.frame_id is None
+    assert events.count("poll") == 4
     assert http("POST", json=body).status_code in (409, 422)
     second = {"request_id": uuid4().hex, "model_id": model, "prompt": "cancel"}
     pending = http("POST", json=second).json()["data"]
@@ -157,3 +222,19 @@ def test_video_operations_survive_restarts_without_replaying_paid_requests(image
     for _ in range(2):
         assert http("POST", json=lost).json()["data"]["status"] == "unknown"
     assert events.count("submit") == 3
+
+    for state in ("queued", "running"):
+        request = {"request_id": uuid4().hex, "model_id": model, "prompt": state}
+        waiting = http("POST", json=request).json()["data"]
+        with Session(env["engine"]) as db:
+            row = db.get_one(VideoJob, waiting["id"])
+            row.created_at = datetime.now(UTC) - timedelta(hours=25)
+            row.next_poll_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+        run(race())
+        expired = http("POST", json=request).json()["data"]
+        assert (expired["status"], expired["error_code"]) == ("expired", "video_expired")
+        with Session(env["engine"]) as db:
+            row = db.get_one(VideoJob, waiting["id"])
+            assert row.settled_at and row.next_poll_at is row.lease_id is None
+    assert events.count("submit") == 5 and events.count("poll") == 6
