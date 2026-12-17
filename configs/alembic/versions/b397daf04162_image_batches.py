@@ -47,4 +47,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(sa.text(f'LOCK TABLE "{_SCHEMA}".{_NAME} IN ACCESS EXCLUSIVE MODE'))
+    if op.get_bind().scalar(sa.select(sa.exists().select_from(sa.table(_NAME, schema=_SCHEMA)))):
+        raise RuntimeError("Export and explicitly clear image batches before downgrade.")
     op.drop_table(_NAME, schema=_SCHEMA)

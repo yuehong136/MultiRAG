@@ -116,4 +116,6 @@ fi
 
 先升级数据库，再部署 API 与网关。独立网关处理视频时按需初始化对象存储，需配置相同的存储服务及适用的加密密钥。只用图片不要求网关开通视频存储。生产环境请把 MP4 置于私有存储，代理保留 `Authorization`、`Idempotency-Key`、`Range`、`Content-Range` 和 `Accept-Ranges`，并允许预期的请求体大小。
 
+升级前备份数据库和私有对象。回退前先停用新提交，等已受理的任务完成查询、转存和对账。仍有 FLUX 恢复信息、图片批次、视频任务、平台生图用量或 Key 图片限额时，相应数据库降级会拒绝执行。请保留备份和账目，评估回退期间的限额与数据兼容性，勿直接删表或跳过迁移。参见[跨版本升级和降级保护测试](../../tests/integration/test_media_migrations.py)。
+
 可以先用[网关图片契约测试](../../tests/unit/test_model_gateway_native_images.py)和[隔离视频测试](../../tests/integration/test_model_gateway_videos.py)检查路由、账目与访问范围。它们不购买真实图片或视频。真实图片冒烟的密钥和开关见[运行说明](../../tests/manual/README.md)。

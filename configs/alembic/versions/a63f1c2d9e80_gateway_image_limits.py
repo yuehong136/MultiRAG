@@ -44,6 +44,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # Do not silently reopen a restricted key on an older gateway.
+    op.execute(sa.text(f'LOCK TABLE "{SCHEMA}".{_KEYS} IN ACCESS EXCLUSIVE MODE'))
     if op.get_bind().scalar(
         sa.text(f"""
         SELECT EXISTS(SELECT 1 FROM "{SCHEMA}".{_KEYS}

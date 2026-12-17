@@ -24,6 +24,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(sa.text(f'LOCK TABLE "{_SCHEMA}".{_TABLE} IN ACCESS EXCLUSIVE MODE'))
+    batches = sa.table(_TABLE, sa.column("upstream_id"), sa.column("next_poll_at"), schema=_SCHEMA)
+    pending = sa.or_(batches.c.upstream_id.is_not(None), batches.c.next_poll_at.is_not(None))
+    if op.get_bind().scalar(sa.select(sa.exists().where(pending))):
+        raise RuntimeError("Reconcile accepted image operations before downgrade.")
     op.drop_index(_INDEX, table_name=_TABLE, schema=_SCHEMA)
     op.drop_column(_TABLE, "next_poll_at", schema=_SCHEMA)
     op.drop_column(_TABLE, "upstream_id", schema=_SCHEMA)

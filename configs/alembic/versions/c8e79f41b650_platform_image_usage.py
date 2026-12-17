@@ -50,4 +50,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    _table().drop(op.get_bind(), checkfirst=True)
+    bind = op.get_bind()
+    table = _table()
+    if not sa.inspect(bind).has_table(table.name, schema=SCHEMA):
+        return
+    op.execute(sa.text(f'LOCK TABLE "{SCHEMA}".{table.name} IN ACCESS EXCLUSIVE MODE'))
+    if bind.scalar(sa.select(sa.exists().select_from(table))):
+        raise RuntimeError("Export and explicitly clear platform image usage before downgrade.")
+    table.drop(bind)
