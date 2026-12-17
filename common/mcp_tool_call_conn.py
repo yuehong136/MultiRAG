@@ -66,7 +66,7 @@ MCP_OWNER_LOOP_START_TIMEOUT = 5.0
 MCP_APPEND_SERVER_LOGS_TO_RESULT = os.environ.get("MCP_APPEND_SERVER_LOGS_TO_RESULT", "false").lower() in {"1", "true", "yes", "on"}
 
 from common.constants import MCPServerType
-from common.exceptions import TOOL_FAILED
+from common.exceptions import TOOL_FAILED, ToolError
 
 # How the MCP tool call made in this context ended, for a caller that needs more than the text it returns.
 # Calls made at once may share a session, so the session's own record of its last call cannot tell them apart.
@@ -1197,6 +1197,11 @@ class MCPToolCallSession(ToolCallSession):
             logging.error(text)
             _call_failed(text)
             return text
+        except ToolError as error:
+            # Written to be read, such as the identity policy refusing the call: the model is told as much.
+            logging.warning("MCP tool '%s' refused on server %s: %s (%s)", name, self._mcp_server.id, error, error.code)
+            _call_failed(str(error))
+            return str(error)
         except Exception as e:
             # Not a failure anyone wrote a message for: the model is told only that the tool failed.
             logging.exception(f"Error calling tool '{name}' on MCP server: {self._mcp_server.id}")

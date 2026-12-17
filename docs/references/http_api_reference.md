@@ -361,7 +361,8 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
   对应 MCP 的 `ToolError`）原样给模型；其他异常只给一句固定的话 `An error occurred while running the tool.`
   （OpenAI Agents SDK 的默认文本），异常原文不进模型的上下文，因此也不会被转述给用户。原文在 `tool_result.error`
   （`internal_error` 时形如 `异常类型: 原文`）和服务端日志里。MCP 服务端自己回报的错误内容仍给模型（协议本意），
-  这次调用记为失败。
+  这次调用记为失败。身份委托策略拒绝一次 MCP 调用（`McpDelegationError`）也是写给模型看的失败：模型读到固定的
+  `MCP delegation rejected`，事件里记为 `mcp_error`，不发出任何远端请求。
 - 工具失败不等于节点失败：对话模型读到失败后通常继续作答，节点仍以 `node_finished` 正常结束。
 - `node_warning` 目前只有一种：`{"type": "unsupported", "feature": "tools"}`，表示 Agent 节点挂了工具，
   而所选的对话模型没有开启工具调用，这次运行不把工具交给它，模型照常作答（`model` 是模型名）。

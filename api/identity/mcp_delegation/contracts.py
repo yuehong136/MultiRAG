@@ -8,6 +8,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
+from common.exceptions import ToolError
+
 
 class DelegationErrorCode(StrEnum):
     SNAPSHOT_INVALID = "snapshot_invalid"
@@ -26,12 +28,17 @@ class DelegationErrorCode(StrEnum):
     TOKEN_ISSUANCE_FAILED = "token_issuance_failed"
 
 
-class McpDelegationError(RuntimeError):
-    """Stable, non-sensitive P3 refusal."""
+class McpDelegationError(ToolError, RuntimeError):
+    """Stable, non-sensitive P3 refusal.
+
+    Its text is written to be read, by the model too: a refused MCP tool call answers with it, where an
+    exception nobody wrote a message for answers only that the tool failed.
+    """
+
+    code: DelegationErrorCode
 
     def __init__(self, code: DelegationErrorCode) -> None:
-        self.code = code
-        super().__init__("MCP delegation rejected")
+        super().__init__("MCP delegation rejected", code=code)
 
 
 @dataclass(frozen=True, slots=True)

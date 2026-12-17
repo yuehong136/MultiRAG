@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from common import resources
 from common.constants import MCPServerType
+from common.exceptions import ToolError
 from common.mcp_tool_call_conn import MCPToolBinding, MCPToolCallSession
 from scripts.check_mcp_compat import MODERN_SERVER, ManagedServer, _read_json
 from tests.compat.mcp.loopback_transport import fixture_destinations
@@ -114,8 +115,8 @@ async def run_probe(report_dir: Path) -> dict[str, Any]:
                 for forbidden in ("compat_fail", "unknown_model_alias"):
                     try:
                         await agent.toolcall_session.tool_call_async(forbidden, {})
-                    except AssertionError:
-                        pass
+                    except ToolError as refused:
+                        assert refused.code == "unknown_tool"
                     else:
                         raise AssertionError("unexposed tool was callable")
                 # Even bypassing the alias router cannot authorize a denied

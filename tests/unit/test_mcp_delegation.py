@@ -34,6 +34,7 @@ from api.identity.principal import (
 )
 from api.identity.run_context import RunContext
 from common.constants import MCPServerType
+from common.exceptions import ToolError, tool_failure_text
 
 NOW = datetime(2026, 8, 13, 12, 0, tzinfo=UTC)
 
@@ -220,6 +221,14 @@ def _run_context(user_id: str = "user-a") -> RunContext:
         agent_id="agent-a",
         agent_revision_id="release-a",
     )
+
+
+def test_refusal_is_a_tool_error_that_keeps_its_policy_code() -> None:
+    refusal = McpDelegationError(DelegationErrorCode.SCOPE_DENIED)
+
+    assert isinstance(refusal, ToolError) and isinstance(refusal, RuntimeError)
+    assert refusal.code is DelegationErrorCode.SCOPE_DENIED
+    assert str(refusal) == tool_failure_text(refusal) == "MCP delegation rejected"
 
 
 def test_snapshot_loaders_verify_both_canonical_revisions(tmp_path: Path) -> None:

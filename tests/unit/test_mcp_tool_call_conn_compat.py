@@ -523,6 +523,30 @@ def test_failure_nobody_wrote_a_message_for_tells_the_model_only_that_the_tool_f
     assert outcome == {"is_error": True, "error": "RuntimeError: could not reach postgres://svc:hunter2@10.0.0.7/internal"}
 
 
+def test_refusal_written_to_be_read_reaches_the_model_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.identity.mcp_delegation.contracts import DelegationErrorCode, McpDelegationError
+    from common import mcp_tool_call_conn
+
+    class RefusedFuture:
+        def result(self, *, timeout: float | int) -> str:
+            del timeout
+            raise McpDelegationError(DelegationErrorCode.SCOPE_DENIED)
+
+    def fake_schedule(coroutine: Any, _loop: object) -> RefusedFuture:
+        coroutine.close()
+        return RefusedFuture()
+
+    session = _bare_session()
+    session._event_loop = object()  # type: ignore[assignment]
+    monkeypatch.setattr(mcp_tool_call_conn.asyncio, "run_coroutine_threadsafe", fake_schedule)
+
+    with mcp_call_outcome() as outcome:
+        text = session.tool_call("denied", {})
+
+    assert text == "MCP delegation rejected"
+    assert outcome == {"is_error": True, "error": "MCP delegation rejected"}
+
+
 async def test_calls_made_at_once_on_one_session_each_learn_their_own_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_call_server(*_args: object, **kwargs: Any) -> CallToolResult:
         name = kwargs["name"]
