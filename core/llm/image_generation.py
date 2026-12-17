@@ -17,75 +17,17 @@ import base64
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 from openai import APIStatusError, AsyncOpenAI
 
+from common import image_providers
+from common.image_providers import GeneratedImage, ImageRefusedError, ImageRequestError, ImageResult, InputImage, image_mime_type
 from common.volc_auth import decode_volc_key
 
 # Generating can take minutes at high quality; LibreChat allows the same five minutes for one image request.
 REQUEST_TIMEOUT_SECONDS = 300.0
-
-
-class ImageRefusedError(Exception):
-    """The provider's safety system refused the request; asking again in other words is not the answer.
-
-    ``stage`` is where it refused, when the provider says: ``input`` for the prompt or the images given,
-    ``output`` for the image it had made. OpenAI reports both as ``moderation_blocked``.
-    """
-
-    def __init__(self, message: str, stage: str | None = None) -> None:
-        super().__init__(message)
-        self.stage = stage
-
-
-class ImageRequestError(Exception):
-    """The provider refused the request for what it asks: a parameter it does not take, or a value out of range.
-
-    The message is the provider's own account of what is wrong, without identifiers: whoever chose the
-    parameters, a chat model included, can correct the request from it.
-    """
-
-
-def image_mime_type(data: bytes) -> str | None:
-    """The image format the bytes are in, told from the bytes themselves; ``None`` when they are no image."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
-@dataclass(frozen=True)
-class InputImage:
-    """An image to edit or to work from."""
-
-    data: bytes
-    mime_type: str
-    name: str = "image"
-
-
-@dataclass(frozen=True)
-class GeneratedImage:
-    data: bytes
-    mime_type: str
-    # What the provider said about this image besides its bytes (its size, its place among layers, ...), as it said it.
-    details: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class ImageResult:
-    images: list[GeneratedImage]
-    # The provider's usage object as it reported it; empty when it reported none.
-    usage: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def total_tokens(self) -> int:
-        total = self.usage.get("total_tokens")
-        return total if isinstance(total, int) and not isinstance(total, bool) and total > 0 else 0
 
 
 class Base(ABC):
@@ -311,3 +253,52 @@ class VolcEngineImage(Base):
             raise ValueError("The image model answered without an image")
         usage = answer.get("usage")
         return ImageResult(generated, usage if isinstance(usage, dict) else {})
+
+
+class _NativeImage(Base):
+    """HTTP adapters shared with the gateway, with clients owned by the bundle."""
+
+    _FACTORY_NAME: str
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url)
+        self._key = key
+        self._base_url = base_url
+        self.async_client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False)
+
+    async def async_generate(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+        return await image_providers.generate(self.async_client, self._FACTORY_NAME, self._key, self.model_name, self._base_url, prompt, images, timeout=REQUEST_TIMEOUT_SECONDS, **params)
+
+
+class WanImage(_NativeImage):
+    _FACTORY_NAME = "Tongyi-Qianwen"
+    MAX_REFERENCES = image_providers.MAX_REFERENCES[_FACTORY_NAME]
+    PARAMETERS = image_providers.PARAMETERS[_FACTORY_NAME]
+    PROBE_PARAMS = {"size": "1K", "n": 1}
+    PER_REQUEST = ("size",)
+
+
+class GeminiImage(_NativeImage):
+    _FACTORY_NAME = "Gemini"
+    MAX_REFERENCES = image_providers.MAX_REFERENCES[_FACTORY_NAME]
+    MASK_ENCODING = image_providers.MASK_ENCODINGS[_FACTORY_NAME]
+    PARAMETERS = image_providers.PARAMETERS[_FACTORY_NAME]
+    PROBE_PARAMS = {"image_size": "1K"}
+    PER_REQUEST = ("image_size", "aspect_ratio", "background")
+
+
+class FluxImage(_NativeImage):
+    _FACTORY_NAME = "BFL"
+    MAX_REFERENCES = image_providers.MAX_REFERENCES[_FACTORY_NAME]
+    MASK_ENCODING = image_providers.MASK_ENCODINGS[_FACTORY_NAME]
+    PARAMETERS = image_providers.PARAMETERS[_FACTORY_NAME]
+    PROBE_PARAMS = {"resolution": "1MP", "mode": "fast"}
+    PER_REQUEST = ("mode", "resolution", "aspect_ratio")
+
+    @classmethod
+    def request_parameters(cls, fixed: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        offered = super().request_parameters(fixed)
+        if "width" in fixed or "height" in fixed:
+            offered.pop("resolution", None)
+            offered.pop("aspect_ratio", None)
+        return offered
