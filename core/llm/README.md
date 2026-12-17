@@ -118,6 +118,10 @@ uv run --no-sync pytest tests/unit/test_agent_tool_result_contract.py tests/unit
   与用户上传的附件同一处），得到 32 位文件 ID。历史里只有链接 `/api/v1/documents/runtime/<文件 ID>/image`，
   没有厂商链接，也没有 base64；读取走既有端点，只有归属用户读得到。这是 LibreChat 的 `file_id`、
   Dify 的 `ToolFile` 的做法。不放进 7 天过期的沙箱产物桶。
+- **分享页和嵌入页**：访客没有登录身份，图存在 Agent 所有者名下。存图时把这次运行（Agent、会话、是否带登录身份）
+  写进文件描述符；访客凭分享口令经 `GET /api/v1/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}`
+  只读得到本会话生成的图。回答里的链接和模型看到的内容不变，由页面换路径读取。
+  授权细则见[Agent 运行文件](../../docs/references/agent-file-authorization.md)。
 - **Agent 工具**（`agent/tools/image_generation.py`，函数名 `image_generation`）：模型只填 `prompt` 和可选的
   `image_ids`（要改或要参考的图片的文件 ID，LibreChat 图像工具的参数）。用哪个生图模型由搭建者在工具配置里定（`llm_id`）。
   工具给模型的结果是一句短文本加文件 ID，不含图片字节；图片经 `_ARTIFACTS` 由 Agent 附在回答末尾。

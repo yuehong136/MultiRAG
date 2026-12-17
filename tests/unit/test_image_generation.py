@@ -203,14 +203,16 @@ class _Files:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, existing: dict[str, tuple[str, str, bytes]] | None = None) -> None:
         self.files = dict(existing or {})
         self.stored: list[tuple[str, str, bytes, str]] = []
+        self.origins: list[dict[str, Any] | None] = []
         service = tool_module.FileService
         monkeypatch.setattr(service, "store_runtime_file", self.store)
         monkeypatch.setattr(service, "resolve_runtime_uploads", self.resolve)
         monkeypatch.setattr(service, "get_blob", lambda owner_id, file_id: self.files[file_id][2] if owner_id == OWNER else None)
 
-    def store(self, owner_id: str, filename: str, blob: bytes, mime_type: str) -> dict[str, Any]:
+    def store(self, owner_id: str, filename: str, blob: bytes, mime_type: str, origin: dict[str, Any] | None = None) -> dict[str, Any]:
         file_id = f"{len(self.stored) + 1:x}" * 32
         self.stored.append((owner_id, filename, blob, mime_type))
+        self.origins.append(origin)
         self.files[file_id] = (filename, mime_type, blob)
         return {"id": file_id, "name": filename, "mime_type": mime_type, "size": len(blob)}
 
@@ -221,9 +223,17 @@ class _Files:
 
 
 class _RunCanvas(SimpleNamespace):
-    """What a tool that makes files uses of its Canvas: whose they are, and the run's own note of them."""
+    """What a tool that makes files uses of its Canvas: whose they are, which run made them, and the run's own note of them."""
 
+    _id = "agent"
+    artifact_session_id: str | None = "session"
+    _run_context: Any = None
     keep_run_file = Canvas.keep_run_file
+    run_file_origin = Canvas.run_file_origin
+
+
+# A run made with the owner's credential alone, as a share link's are.
+MADE_IN = {"agent_id": "agent", "session_id": "session", "has_principal": False}
 
 
 def _tool(monkeypatch: pytest.MonkeyPatch, bundle: _Bundle, params: dict[str, Any] | None = None, file_refs: list[Any] | None = None) -> ImageGeneration:
@@ -324,6 +334,8 @@ async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_o
     assert bundle.calls == [("a red kite", [], {"size": "1024x1024", "quality": "low"})]
     assert bundle.closed == 1
     assert files.stored == [(OWNER, "image-1.png", PNG, "image/png")]
+    # Written with the file: what a viewer of this shared run is later let read it by.
+    assert files.origins == [MADE_IN]
     assert tool.output("_ARTIFACTS") == [{"id": FIRST, "name": "image-1.png", "url": runtime_image_url(FIRST), "mime_type": "image/png", "size": len(PNG)}]
     # The run notes whose file it made, for the session that will show it and one day remove it.
     assert tool._canvas.run_files == [{"id": FIRST, "name": "image-1.png", "mime_type": "image/png", "size": len(PNG), "created_by": OWNER}]
@@ -459,7 +471,7 @@ async def test_the_agent_adds_tool_context_to_its_prompt_and_shows_images_from_m
     assert agent._keep_mcp_image(PNG, "image/png") == FIRST
     # The declared type is not trusted: a file that is no image is not kept.
     assert agent._keep_mcp_image(b"<svg/>", "image/png") is None
-    assert files.stored == [(OWNER, "mcp-image-1.png", PNG, "image/png")]
+    assert files.stored == [(OWNER, "mcp-image-1.png", PNG, "image/png")] and files.origins == [MADE_IN]
     assert agent._canvas.run_files == [{"id": FIRST, "name": "mcp-image-1.png", "mime_type": "image/png", "size": len(PNG), "created_by": OWNER}]
     assert agent._collect_tool_artifact_markdown() == f"![mcp-image-1.png]({runtime_image_url(FIRST)})"
 
@@ -975,3 +987,19 @@ async def test_a_request_the_provider_does_not_accept_is_the_models_to_correct(m
     ended = events[-1][1]
     assert (ended["status"], ended["error_code"]) == ("failed", "invalid_arguments")
     assert files.stored == [] and bundle.closed == 1
+
+
+@pytest.mark.parametrize(
+    "canvas,origin",
+    [
+        (_RunCanvas(), MADE_IN),
+        (_RunCanvas(_run_context=SimpleNamespace(principal=None)), MADE_IN),
+        # Somebody was signed in to the run: its files are theirs to read, and no share link's.
+        (_RunCanvas(_run_context=SimpleNamespace(principal=object())), {**MADE_IN, "has_principal": True}),
+        # A debug run has no saved session for a viewer to open.
+        (_RunCanvas(artifact_session_id=None), None),
+        (_RunCanvas(_id=None), None),
+    ],
+)
+def test_a_run_records_itself_as_where_its_files_were_made(canvas: _RunCanvas, origin: dict[str, Any] | None) -> None:
+    assert canvas.run_file_origin() == origin

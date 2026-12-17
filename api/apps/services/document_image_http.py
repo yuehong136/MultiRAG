@@ -1,4 +1,4 @@
-"""HTTP adaptation scoped to the three authorized image read endpoints."""
+"""HTTP adaptation scoped to the authorized image read endpoints."""
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -11,6 +11,7 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
 from api.db.services.document_image_service import ImageStorageFailure, ImageUnavailable, InvalidImageBytes, InvalidImageInput
+from api.utils.api_utils import SDKAuthError
 
 IMAGE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 logger = logging.getLogger(__name__)
@@ -48,6 +49,9 @@ class ImageReadRoute(APIRoute):
                 return _error(415, 102, "Image data is invalid.")
             except ImageStorageFailure:
                 return _error(500, 500, "Image could not be read.")
+            except SDKAuthError:
+                # A share token that is missing or no longer valid, on the endpoint a shared run's viewer reads by.
+                return _error(401, 401, "Unauthorized")
             except HTTPException as error:
                 if error.status_code in {401, 403}:
                     challenge = next((value for key, value in (error.headers or {}).items() if key.lower() == "www-authenticate"), None)

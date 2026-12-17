@@ -7,6 +7,7 @@ import json
 import os
 from collections.abc import Iterator
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -14,6 +15,7 @@ from uuid import uuid4
 import pytest
 import requests
 import sqlalchemy as sa
+from PIL import Image
 from sqlalchemy.orm import Session
 
 from api.db.db_models import API4Conversation, APIToken, Tenant, User, UserCanvas, UserTenant
@@ -316,6 +318,68 @@ def test_uploaded_files_run_with_server_metadata_and_session_path_binding(agent_
     response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": env["agents"]["private"], **payload}, timeout=30)
     assert response.status_code == 200 and '"event": "error"' not in response.text
     assert response.json()["retcode"] == 0 and response.json()["data"]["data"]["content"] == "file run"
+
+
+def test_share_token_reads_only_the_images_its_own_session_made(agent_files: dict[str, Any]) -> None:
+    """A viewer of a shared Agent sees what a tool made in the session they opened, and nothing else the owner has."""
+    env = agent_files
+    owner, agent, base = env["owners"][0], env["agents"]["private"], env["base"]
+    token = {"Authorization": f"Bearer {env['beta']['owner']}"}
+    stream = BytesIO()
+    Image.new("RGB", (3, 2), "teal").save(stream, format="PNG")
+    image = stream.getvalue()
+    # Two viewers open the same shared Agent: each run starts a session of its own.
+    opened = [requests.post(f"{base}/api/v1/agentbots/{agent}/completions", headers=token, json={"query": "hello", "stream": False}, timeout=30).json() for _ in range(2)]
+    assert all(body["code"] == 0 for body in opened)
+    mine, theirs = (body["data"]["session_id"] for body in opened)
+
+    def made(session_id: str, **origin: Any) -> str:
+        return FileService.store_runtime_file(owner, "image-1.png", image, "image/png", {"agent_id": agent, "session_id": session_id, "has_principal": False, **origin})["id"]
+
+    def read(file_id: str, *, session_id: str = mine, agent_id: str = agent, headers: dict[str, str] | None = token) -> requests.Response:
+        return requests.get(f"{base}/api/v1/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}", headers=headers or {}, timeout=30)
+
+    shown = made(mine)
+    # A time-based ID would tell a viewer roughly what another viewer's image is called.
+    assert len(shown) == 32 and shown[12] == "4"
+    response = read(shown)
+    assert response.status_code == 200 and response.content == image and response.headers["Content-Type"] == "image/png"
+    assert response.headers["X-Content-Type-Options"] == "nosniff" and response.headers["Cache-Control"] == "no-store"
+
+    unavailable = {"code": 102, "message": "Image is unavailable.", "data": None}
+    others = {
+        "another viewer's session": made(theirs),
+        "another Agent of the owner": made(mine, agent_id=env["agents"]["team"]),
+        "the owner's own signed-in session": made(mine, has_principal=True),
+        "a file somebody attached": FileService.store_runtime_file(owner, "photo.png", image, "image/png")["id"],
+        "nothing at all": uuid4().hex,
+    }
+    for what, file_id in others.items():
+        response = read(file_id)
+        assert (response.status_code, response.json()) == (404, unavailable), what
+    # The session and the Agent in the path are what is checked, not only the file.
+    for what, response in {
+        "through another session": read(shown, session_id=theirs),
+        "through a session that does not exist": read(shown, session_id=uuid4().hex),
+        "through another Agent": read(shown, agent_id=env["agents"]["team"]),
+        "with another tenant's share token": read(shown, headers={"Authorization": f"Bearer {env['beta']['foreign']}"}),
+    }.items():
+        assert (response.status_code, response.json()) == (404, unavailable), what
+    assert read(others["another viewer's session"], session_id=theirs).content == image
+
+    unauthorized = {"code": 401, "message": "Unauthorized", "data": None}
+    for headers in [None, {"Authorization": "Bearer not-a-share-token"}, {"Authorization": f"Bearer {env['beta']['duplicate']}"}, {"Authorization": f"Bearer {env['beta']['orphan']}"}]:
+        response = read(shown, headers=headers)
+        assert (response.status_code, response.json()) == (401, unauthorized), headers
+        assert response.headers["X-Content-Type-Options"] == "nosniff" and response.headers["Cache-Control"] == "no-store"
+
+    # The signed-in endpoint stays what it was: closed to a share token, open to the owner for all that is theirs.
+    signed_in = f"{base}/api/v1/documents/runtime/{{}}/image"
+    assert requests.get(signed_in.format(shown), headers=token, timeout=30).status_code == 401
+    for file_id in [shown, others["the owner's own signed-in session"], others["a file somebody attached"]]:
+        response = requests.get(signed_in.format(file_id), headers={"Authorization": f"Bearer {env['jwts'][0]}"}, timeout=30)
+        assert response.status_code == 200 and response.content == image
+    assert requests.get(signed_in.format(shown), headers={"Authorization": f"Bearer {env['jwts'][1]}"}, timeout=30).status_code == 404
 
 
 def test_foreign_uploaded_descriptor_denied_before_run_side_effects(agent_files: dict[str, Any]) -> None:

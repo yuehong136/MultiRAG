@@ -15,7 +15,7 @@ from api.apps.services.document_image_http import ImageReadRoute, thumbnail_url
 from api.db.db_models import get_async_db
 from api.db.services.document_image_service import ImageBytes, ImageStorageFailure, ImageUnavailable, InvalidImageBytes, InvalidImageInput
 from api.identity.principal import Principal
-from api.utils.api_utils import async_current_user
+from api.utils.api_utils import SDKAuthError, async_beta_token_required, async_current_user
 
 _READS = [
     ("/api/v1/thumbnails", "list_thumbnails", {"doc_ids": ["a", "b", "a"]}),
@@ -229,3 +229,80 @@ def test_retired_image_read_distinguishes_queue_age_from_a_write() -> None:
     after["redis"]["dump"] = b"changed stream"
     with pytest.raises(AssertionError):
         _assert_retirement_unchanged(before, after)
+
+
+_SHARED = "/api/v1/agentbots/agent-shared/sessions/session-one/images/" + "a" * 32
+
+
+def _shared_module() -> Any:
+    return sys.modules["api.apps.restful_apis.bot"]
+
+
+def test_shared_run_image_route_reads_by_share_token(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    contexts = {context.path: context.original_route for context in iter_route_contexts(client.app.routes) if isinstance(context.original_route, APIRoute)}
+    route = contexts["/api/v1/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}"]
+    assert isinstance(route, ImageReadRoute) and inspect.iscoroutinefunction(route.endpoint)
+    dependencies = {dep.call for dep in route.dependant.dependencies}
+    # A viewer of a shared Agent has its token and no account: the signed-in user is not asked for.
+    assert async_beta_token_required in dependencies and get_async_db in dependencies and async_current_user not in dependencies
+    calls: list[tuple[Any, ...]] = []
+
+    async def tenant() -> str:
+        return "tenant-of-the-token"
+
+    async def read(*args: Any) -> ImageBytes:
+        calls.append(args)
+        return ImageBytes(b"raw-raster-result", "image/webp")
+
+    client.app.dependency_overrides[async_beta_token_required] = tenant
+    monkeypatch.setattr(_shared_module(), "read_shared_runtime_image", read)
+    response = client.get(_SHARED)
+    assert response.status_code == 200 and response.content == b"raw-raster-result" and response.headers["content-type"] == "image/webp"
+    _headers(response)
+    assert isinstance(calls[0][0], AsyncSession) and calls[0][1:] == ("tenant-of-the-token", "agent-shared", "session-one", "a" * 32)
+
+
+@pytest.mark.parametrize(
+    "failure,status,code,message",
+    [
+        (InvalidImageInput, 400, 101, "Invalid image request."),
+        (ImageUnavailable, 404, 102, "Image is unavailable."),
+        (InvalidImageBytes, 415, 102, "Image data is invalid."),
+        (ImageStorageFailure, 500, 500, "Image could not be read."),
+        (RuntimeError, 500, 500, "Image could not be read."),
+    ],
+)
+def test_shared_run_image_errors_are_safe_json(client: Any, monkeypatch: pytest.MonkeyPatch, failure: type[Exception], status: int, code: int, message: str) -> None:
+    async def tenant() -> str:
+        return "tenant-of-the-token"
+
+    async def read(*args: Any) -> Any:
+        raise failure("private-key/private-token") if failure is RuntimeError else failure()
+
+    client.app.dependency_overrides[async_beta_token_required] = tenant
+    monkeypatch.setattr(_shared_module(), "read_shared_runtime_image", read)
+    response = client.get(_SHARED)
+    assert response.status_code == status and response.json() == {"code": code, "message": message, "data": None}
+    _headers(response)
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer", "Basic share-token", "share-token"])
+def test_shared_run_image_without_a_share_token_is_unauthorized(client: Any, monkeypatch: pytest.MonkeyPatch, authorization: str | None) -> None:
+    async def forbid(*args: Any) -> Any:
+        pytest.fail("a request with no share token reached the image service")
+
+    monkeypatch.setattr(_shared_module(), "read_shared_runtime_image", forbid)
+    # The real dependency: a credential that is not a bearer token is refused before any lookup.
+    response = client.get(_SHARED, headers={"Authorization": authorization} if authorization else {})
+    assert response.status_code == 401 and response.json() == {"code": 401, "message": "Unauthorized", "data": None}
+    _headers(response)
+
+
+def test_shared_run_image_refused_token_says_nothing_of_why(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refused() -> str:
+        raise SDKAuthError("Authentication error: API key is invalid!")
+
+    client.app.dependency_overrides[async_beta_token_required] = refused
+    response = client.get(_SHARED)
+    assert response.status_code == 401 and response.json() == {"code": 401, "message": "Unauthorized", "data": None}
+    _headers(response)

@@ -60,10 +60,13 @@ def runtime_image_url(file_id: str) -> str:
     return f"/api/v1/documents/runtime/{file_id}/image"
 
 
-def store_runtime_image(owner_id: str, data: bytes, mime_type: str, stem: str = "image") -> dict[str, Any]:
-    """Keep an image as the owner's runtime file and describe it as an ``_ARTIFACTS`` entry with its ``id``."""
+def store_runtime_image(owner_id: str, data: bytes, mime_type: str, stem: str = "image", origin: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Keep an image as the owner's runtime file and describe it as an ``_ARTIFACTS`` entry with its ``id``.
+
+    ``origin`` is the run that made it, ``Canvas.run_file_origin``: what a shared run's viewer reads it by.
+    """
     name = f"{stem}.{_EXTENSIONS[mime_type]}"
-    descriptor = FileService.store_runtime_file(owner_id, name, data, mime_type)
+    descriptor = FileService.store_runtime_file(owner_id, name, data, mime_type, origin)
     return {"id": descriptor["id"], "name": name, "url": runtime_image_url(descriptor["id"]), "mime_type": mime_type, "size": len(data)}
 
 
@@ -246,8 +249,8 @@ class ImageGeneration(ToolBase, ABC):
             return ""
         # A run may call the tool more than once; every image of the run is shown.
         shown = self.output("_ARTIFACTS") or []
-        owner_id = self._canvas.artifact_owner_id
-        made = [await asyncio.to_thread(store_runtime_image, owner_id, image.data, image.mime_type, f"image-{len(shown) + index}") for index, image in enumerate(result.images, start=1)]
+        owner_id, origin = self._canvas.artifact_owner_id, self._canvas.run_file_origin()
+        made = [await asyncio.to_thread(store_runtime_image, owner_id, image.data, image.mime_type, f"image-{len(shown) + index}", origin) for index, image in enumerate(result.images, start=1)]
         for image in made:
             self._canvas.keep_run_file(image)
         self.set_output("_ARTIFACTS", [*shown, *made])

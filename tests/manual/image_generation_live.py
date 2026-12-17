@@ -91,7 +91,9 @@ async def main() -> int:
         made._param = ImageGenerationParam()
         made._param.llm_id = "live"
         made._param.params = fixed
-        made._canvas = SimpleNamespace(artifact_owner_id=OWNER, globals={"sys.file_refs": []}, is_canceled=lambda: False, get_tenant_id=lambda: "live", keep_run_file=lambda _file: None)
+        made._canvas = SimpleNamespace(
+            artifact_owner_id=OWNER, globals={"sys.file_refs": []}, is_canceled=lambda: False, get_tenant_id=lambda: "live", keep_run_file=lambda _file: None, run_file_origin=lambda: None
+        )
         made._provider = lambda: provider  # type: ignore[method-assign]
         made._load_model = lambda: llm_service.LLMBundle.from_prepared(PreparedTenantLLM("live", config, None))  # type: ignore[method-assign]
         return made
