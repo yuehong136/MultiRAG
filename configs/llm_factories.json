@@ -638,9 +638,23 @@
             "name": "VolcEngine",
             "logo": "",
             "url": "https://ark.cn-beijing.volces.com/api/v3",
-            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT, IMAGE GENERATION",
+            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT, IMAGE GENERATION, VIDEO GENERATION",
             "status": "1",
             "llm": [
+                {
+                    "llm_name": "doubao-seedance-2-5-260628",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "doubao-seedance-2-5-flash-261115",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
                 {
                     "llm_name": "doubao-seedream-5-5-261028",
                     "tags": "IMAGE GENERATION",
@@ -2318,9 +2332,17 @@
         {
             "name": "Google Cloud",
             "logo": "",
-            "tags": "LLM",
+            "tags": "LLM, VIDEO GENERATION",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "gemini-omni-1.2-flash",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                }
+            ]
         },
         {
             "name": "HuggingFace",

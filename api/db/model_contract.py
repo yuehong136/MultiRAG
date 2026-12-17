@@ -6,15 +6,15 @@ from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
-# Capabilities that have a tenant default; ``image_generation`` is chosen per call and has none.
+# Generation models are chosen per call and have no tenant default.
 DefaultModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"]
 # ``image_generation`` is the name LiteLLM's cost map (``mode``) and OpenAI's hosted tool use for these models.
-ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr", "image_generation"]
+ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr", "image_generation", "video_generation"]
 ModelStatus = Literal["active", "inactive"]
 ModelID = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
 # The first seven are RAGFlow's capability bits. RAGFlow's Go implementation has since taken 128 (decision) and
 # 256 (scoring) and has no image generation, so this local capability sits well above where upstream is growing.
-MODEL_TYPE_BITS = {"chat": 1, "embedding": 2, "speech2text": 4, "image2text": 8, "rerank": 16, "tts": 32, "ocr": 64, "image_generation": 1 << 16}
+MODEL_TYPE_BITS = {"chat": 1, "embedding": 2, "speech2text": 4, "image2text": 8, "rerank": 16, "tts": 32, "ocr": 64, "image_generation": 1 << 16, "video_generation": 1 << 17}
 DEFAULT_MODEL_FIELDS = {"chat": "llm_id", "embedding": "embd_id", "rerank": "rerank_id", "image2text": "img2txt_id", "speech2text": "asr_id", "tts": "tts_id", "ocr": "ocr_id"}
 
 
