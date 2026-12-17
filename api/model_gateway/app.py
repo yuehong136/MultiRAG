@@ -265,7 +265,7 @@ def create_app(
         content = {
             "object": "usage",
             "key": {"name": caller.key_name},
-            "limits": {"rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
+            "limits": {**({"ipm": caller.limits.ipm} if caller.limits.ipm is not None else {}), "rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
             # Shortest window first. ``resets_at`` is null for a 5-hour window that is not open: it opens with the next call.
             "quotas": [use.view() for use in await gateway_store.quota_uses(caller, now)],
             "today": (await gateway_store.usage_since(caller.key_id, today)).view(),

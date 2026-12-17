@@ -21,7 +21,12 @@ def _tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def declares_images(payload: dict[str, Any]) -> bool:
-    return bool(_tools(payload)) or payload.get("tool_choice") == {"type": "image_generation"}
+    choice = payload.get("tool_choice")
+    if choice == "none":
+        return False
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        return bool(_tools(choice))
+    return bool(_tools(payload)) or (isinstance(choice, dict) and choice.get("type") == "image_generation")
 
 
 def requires_images(payload: dict[str, Any]) -> bool:

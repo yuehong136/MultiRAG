@@ -45,8 +45,8 @@ from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
 from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.hosted_images import HostedImages, image_model, requires_images
-from api.model_gateway.limits import Limiter, QuotaSpent, Subject, nano_usd
+from api.model_gateway.hosted_images import HostedImages, declares_images, image_model, requires_images
+from api.model_gateway.limits import IMAGE_USD, Limiter, QuotaSpent, QuotaUse, Subject, nano_usd
 from api.model_gateway.multipart import Form, read_form
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.responses_bridge import Bridge
@@ -330,9 +330,60 @@ def _end_user_of(user_id: str) -> str:
     return user_id
 
 
-def _key_subject(caller: Caller) -> Subject | None:
-    if caller.limits or caller.quotas:
-        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quotas=caller.quotas)
+def _image_count(value: Any, name: str) -> int:
+    if type(value) is not int or not 0 < value <= 2_000_000_000:
+        raise errors.invalid_request(f"An image rate limit requires a positive integer {name}.", param=name, code="invalid_image_count")
+    return value
+
+
+def _requested_images(endpoint: str, payload: dict[str, Any], form: Form | None) -> int:
+    """An upper bound charged once at admission, including on failures and disconnects."""
+    if endpoint == RESPONSES:
+        # The cap covers all built-in tools. With an image tool, all calls could be images.
+        return _image_count(payload.get("max_tool_calls"), "max_tool_calls")
+    if form is not None:
+        fields = sum(1 for name, _ in form.parts if name == "n")
+        if not fields:
+            return 1
+        raw = form.text("n")
+        if fields != 1 or not raw or not raw.isascii() or not raw.isdigit() or len(raw) > 10:
+            raise errors.invalid_request("Provide one integer n for the image count.", param="n", code="invalid_image_count")
+        return _image_count(int(raw), "n")
+    # The API forwards provider-specific JSON fields. Bound each supported multi-image mode separately.
+    count = _image_count(payload.get("n", 1), "n")
+    if payload.get("layer_decomposition", False) is not False:
+        options = payload.get("layer_decomposition_options", {})
+        maximum = options.get("max_images", 30) if isinstance(options, dict) else None
+        if payload["layer_decomposition"] is not True or count != 1 or type(maximum) is not int or not 2 <= maximum <= 100:
+            raise errors.invalid_request("Use layer_decomposition=true with max_images from 2 to 100 and no batch.", code="invalid_image_count")
+        count = maximum
+    if payload.get("sequential_image_generation", "disabled") != "disabled":
+        raise errors.invalid_request("Sequential image generation has no supported rate bound for this key.", code="invalid_image_count")
+    return count
+
+
+async def _key_subject(store: GatewayStore, caller: Caller, entry: RequestLogEntry, payload: dict[str, Any], form: Form | None) -> Subject | None:
+    """Only requests capable of generating images are subject to image controls."""
+    quotas = tuple(q for q in caller.quotas if q.unit != IMAGE_USD)
+    budget = next((q for q in caller.quotas if q.unit == IMAGE_USD), None)
+    images = entry.endpoint in (IMAGES, EDITS) or (entry.endpoint == RESPONSES and declares_images(payload))
+    requested = 0
+    limits = caller.limits
+    if images:
+        if budget is not None:
+            # Read settled daily totals directly. This avoids a second spend counter drifting across
+            # key policy changes, Redis failover, log pruning or a request that spans UTC midnight.
+            now = entry.started_at
+            used = await store.quota_used_since(caller.key_id, IMAGE_USD, budget.period_start(now))
+            use = QuotaUse(budget, used, budget.period_end(now))
+            if use.spent:
+                raise QuotaSpent(use, [use], now)
+        if limits.ipm is not None:
+            requested = _requested_images(entry.endpoint, payload, form)
+    elif limits.ipm is not None:
+        limits = dataclasses.replace(limits, ipm=None)
+    if limits or quotas:
+        return Subject(kind="key", id=caller.key_id, label="this API key", limits=limits, quotas=quotas, requested_images=requested)
     return None
 
 
@@ -506,7 +557,7 @@ class Relay:
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
-            key_subject = _key_subject(caller)
+            key_subject = await _key_subject(self._store, caller, entry, payload, form)
             if key_subject is not None:
                 usage_headers = clients.usage_headers(entry.client, await self._limiter.admit(request_id, [key_subject]) or ())
                 self._admitted[request_id] = [key_subject]

@@ -185,7 +185,8 @@ uv run python -m api.model_gateway.server
 | `expires_at` | 可空 |
 | `allow_all_models`、`allowed_instance_ids`、`allowed_model_ids` | 可调用范围：全部开放模型（含以后开放的）；或者整个连接（含该连接以后开放的模型）加上逐个指定的已登记模型 ID（快照）。默认不允许全部；两个列表都为空且未允许全部时拒绝一切调用。ID 指向的对象删除后保留，管理页面据此显示已失效 |
 | `rpm_limit`、`tpm_limit`、`max_parallel_requests` | 可空，这把 Key 的限额（第 7 节） |
-| `quotas` | 这把 Key 的配额，每项是一个窗口里的 token 数或花费（美元）：`[{"window": "5h", "unit": "tokens", "limit": 2000000}, {"window": "month", "unit": "usd", "limit": 50}]`，窗口是 `5h`、`day`、`week`、`month`，单位是 `tokens`、`usd`，一个窗口每种单位至多一项；空数组表示不设配额（第 7 节） |
+| `quotas` | 这把 Key 的配额，每项是一个窗口里的 token 数或花费（美元）：`[{"window": "5h", "unit": "tokens", "limit": 2000000}, {"window": "month", "unit": "usd", "limit": 50}]`，窗口是 `5h`、`day`、`week`、`month`，单位是 `tokens`、`usd`，`day` 另支持 `image_usd`，一个窗口每种单位至多一项；空数组表示不设配额（第 7 节） |
+| `ipm_limit` | 每分钟允许请求的最大出图张数，正整数，空值不限。生图、改图和 Responses 出图工具共用（第 7 节） |
 | `quota_windows` | 滚动窗口的起点，由数据面写入：`{"5h": "2026-12-03T08:00:05+00:00"}`。放在 Key 这一行上，多个数据面进程和重启后的进程才会认同一个起点 |
 | `last_used_at` | 低频更新，不随每个请求写库 |
 | `created_by`、`updated_by` | 管理操作人，不代表调用身份 |
@@ -269,6 +270,7 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `date`、`key_id`、`model_id`、`endpoint` | 汇总维度；`model_id` 是实际调用的已登记模型，在解析出模型之前就被拒绝的调用记为空串 |
 | `key_name`、`model_name` | 最近一次调用时的名称快照 |
 | `prompt_tokens`、`completion_tokens`、`cache_read_input_tokens`、`total_tokens`、`spend` | 只累计用量已知的调用；`spend` 是美元 |
+| `image_spend` | 上述花费中已计价的图像部分（美元），包括 Images 调用和 Responses 托管出图工具 |
 | `api_requests`、`successful_requests`、`failed_requests`、`usage_unknown_requests`、`total_response_time_ms` | 调用数、成功数、失败数、用量未知的调用数、总耗时 |
 
 度量列沿用 LiteLLM 日汇总表（`LiteLLM_DailyUserSpend`）的列名。迁移 `0a2c4e6f8b1d` 用已有的调用记录回填这张表。
@@ -1121,9 +1123,9 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 - 网关不更新 `TenantModel.used_tokens`。该累计值仍只由 `LLMBundle` 写入，避免两处计数。
 - 查询按 Key、模型、时间范围、状态、`end_user`、客户端和会话筛选。`/usage` 仍直接对调用记录分组；
   概览的 7 / 30 天窗口、Key 的配额已用量读按日汇总表，24 小时窗口按小时分桶，仍读调用记录。
-- **Key 持有者自查**：数据面的 `GET /v1/usage` 用调用方自己的 Key 认证，返回这把 Key 的名字、限额（`rpm`、`tpm`、`max_parallel`，没有的为 null）、
+- **Key 持有者自查**：数据面的 `GET /v1/usage` 用调用方自己的 Key 认证，返回这把 Key 的名字、限额（`rpm`、`tpm`、`max_parallel`，没有的为 null，设有图片速率时另有 `ipm`）、
   配额 `quotas`（每项：`window`、`unit`、`limit`、`used`、`remaining`、`resets_at`，窗口短的在前，同一窗口里 token 在花费之前；
-  `unit` 是 `usd` 时三个数字是美元，精确到百万分之一；没有配额时是空数组；
+  `unit` 是 `usd` 或 `image_usd` 时三个数字是美元，精确到百万分之一；没有配额时是空数组；
   还没有被调用打开的 5 小时窗口 `used` 为 0、`resets_at` 为 null）以及今天和本月（UTC）的请求数、各类 token 和费用，
   自然周期的数字来自按日汇总表，5 小时窗口的已用量从窗口起点读调用记录。查询不会打开窗口。它不是一次调用：不写调用记录，不计入限额。用途是客户端自己的状态栏和余额显示（例如 CC Switch 的用量查询脚本）。
 - **网关代搜的次数**记在调用记录的 `usage_details.web_search_requests` 里（第 4 节「联网搜索」），没有搜索的调用没有这一项。
@@ -1182,8 +1184,44 @@ OpenAI 兼容端点继续接收目录中的调用名称。
 | 维度 | 字段 | 说明 |
 |---|---|---|
 | 单个 Key | `rpm_limit`、`tpm_limit`、`max_parallel_requests` | 每分钟请求数、每分钟 token 数、并发上限 |
+| 单个 Key | `ipm_limit`、每日 `image_usd` | 每分钟按最大出图张数准入，按 UTC 自然日统计图像费用，两项可独立设置 |
 | 单个 Key | `quotas` | 配额，按 token 数或按花费（美元），一个窗口每种至多一项，各自计数：`5h` 是滚动窗口，`day`、`week`、`month` 按 UTC 自然日、自然周（周一起）、自然月重置 |
 | 单个模型 | `rpm_limit`、`tpm_limit`、`max_parallel_requests` | 存在模型设置行上，该模型所有 Key 合计，保护上游容量；多建 Key 不能绕过，换用别名或带前缀的名字也不能绕过 |
+
+### 图像限额
+
+在控制台的 Key 用量限制中填写每分钟出图张数和图像每日预算。也可在创建或更新 Key 时提交下列字段。
+修改时 `quotas` 整表替换，请一起保留需要的其他配额。将 `ipm_limit` 设为 null 可单独取消速率限制。
+
+```json
+{
+  "ipm_limit": 5,
+  "quotas": [
+    {"window": "day", "unit": "usd", "limit": 50},
+    {"window": "day", "unit": "image_usd", "limit": 10}
+  ]
+}
+```
+
+**每分钟出图张数**（IPM）在转发前按请求上限整批计入固定分钟窗口，和同一 Key 的其他速率限制一起原子检查。
+5 张额度下并发两单各 3 张，只有一单能通过。被拒绝的一单返回 429，`retry-after` 提示窗口重置秒数，
+`x-ratelimit-remaining-images` 提示还可请求的张数。已准入的请求即使失败、断线或少出图，也不退还该分钟额度。
+参考图、蒙版和中间预览不计入张数。同一网关请求换部署只占一次 Key 的张数。未设置 IPM 的 Key 不要求补充以下字段。
+
+- 生图 JSON 和改图表单按 `n` 计，缺省 1。改图只接受单个同名文本值。方舟拆层按 `layer_decomposition_options.max_images` 计，含底图，缺省 30，范围 2 到 100。未支持的连续组图模式不能在限速 Key 上启用。
+- Responses 和 Codex 的请求显式启用托管出图工具时，请传正整数 [max_tool_calls](https://developers.openai.com/api/reference/python/resources/responses/methods/create)。它是所有内置工具的调用次数上限，按每次调用可能生成一张图预扣，即使最后没有调用也占用本分钟额度。缺少上限或数量无效返回 400 `invalid_image_count`。限额仅覆盖网关可识别的协议字段，厂商须遵守上限。
+- 共享计数使用 Redis，Redis 不可用时需要共享 IPM 的图片请求返回 503 `image_limit_unavailable`，普通请求保留原降级策略。显式配置 memory 时，每个进程独立计数。
+
+**图像每日预算**使用请求开始时所在的 UTC 日期。每次可能出图的请求都从数据库读取这个 Key 已经结算的 `image_spend`。
+Images 按整单费用统计，Responses 仅统计托管出图工具费用。总预算包含这些费用且只算一次。达到预算后新的这类请求返回
+429 `insufficient_quota`，纯文字请求仍受原有限额管理。费用事后结算，执行中的并发请求可能超支，价格或用量未知的部分无法计入。
+需要控制此风险时应同时配置 IPM 和并发上限。管理端 Key 详情与 `GET /v1/usage` 的 `quotas` 都能看到已用、剩余和重置时间。
+
+升级前备份网关 Key、调用记录和日汇总。先由主 API 运行迁移 `a63f1c2d9e80`，再更新所有数据面实例，最后启用限额。
+独立 Images 的既有费用从日汇总回填，托管出图仅能回填仍保留的日志中已计价的部分。降级前需要显式清除图片限额或恢复备份。
+降级会丢失新增的图像费用拆分列，原来的总费用仍保留。
+
+### 常规限额
 
 实现在 `api/model_gateway/limits.py`：
 
@@ -1235,10 +1273,10 @@ Claude Code 没有对应的显示：经网关接入时它不读 Anthropic 订阅
 限制：
 
 - **计数放在哪里由 `state_store` 决定**，默认 `redis`。`memory`：在数据面进程内，多个进程各自计数，重启后每分钟窗口清空。
-  `redis`（`api/model_gateway/redis_state.py` 的 `RedisLimiter`）：四种限额都放在 Redis，多个进程合并计数，重启不清空。
+  `redis`（`api/model_gateway/redis_state.py` 的 `RedisLimiter`）：常规限额和 IPM 放在 Redis，图像日预算直接读数据库，多个进程合并计数，重启不清空。
   做法照 LiteLLM 的 v3 限流器（`parallel_request_limiter_v3.py`）：一个 Lua 脚本先检查所有维度、全部通过才计数，
   所以无论多少进程并发，被拒绝的请求都不消耗任何额度；窗口仍是固定的一分钟。并发槽位带过期时间，进程崩溃留下的槽位
-  在 `total_timeout_seconds` 加一分钟后自动释放。**Redis 不可用时默认放行并退回本进程计数**（LiteLLM 也是这样），
+  在 `total_timeout_seconds` 加一分钟后自动释放。**Redis 不可用时除共享 IPM 保护的出图请求外，默认放行并退回本进程计数**（LiteLLM 也是这样），
   恢复后自动切回；期间的计数不会补记到 Redis。
 - Redis 客户端在应答超时后会把同一条命令再发一次。准入脚本因此不把这个请求自己上一次占下的并发槽位算作别人的
   （机器繁忙时出现过：第一次已经占位，重发的那次看到槽位已满而拒绝了自己）；每分钟请求数在这种重发下仍会多记一次。
@@ -1268,7 +1306,7 @@ Claude Code 没有对应的显示：经网关接入时它不读 Anthropic 订阅
 | `GET /api/v1/model-gateway/usage` | 按 Key、模型、日期或 `end_user` 汇总用量 |
 
 Key 的范围在创建和修改时校验：模型 ID 必须是本租户登记的模型，连接 ID 必须是本租户的连接。
-限额字段在创建和修改时都可以带；修改时显式传 `null` 表示取消该项限额。配额是 `quotas` 列表（`window`、`unit`、`limit`；`unit` 省略时是 `tokens`，`usd` 的 `limit` 是美元），修改时整表替换，
+限额字段在创建和修改时都可以带；修改时显式传 `null` 表示取消该项限额。配额是 `quotas` 列表（`window`、`unit`、`limit`；`unit` 省略时是 `tokens`，`usd` 和 `image_usd` 的 `limit` 是美元），修改时整表替换，
 省略则不变，空数组取消全部配额；一个窗口的配额全部去掉时，5 小时窗口的起点一并清掉。Key 列表里每项配额带当前窗口的 `used`、`remaining` 和
 `resets_at`（还没有被调用打开的 5 小时窗口为 `null`）。
 调用记录按页查询（每页最多 100 条），用量汇总默认取最近 7 天，日期按 UTC 划分。

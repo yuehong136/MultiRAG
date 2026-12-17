@@ -53,7 +53,7 @@ RateLimit = Annotated[int, Field(gt=0, le=2_000_000_000)]
 # ``5h`` opens with a call and closes five hours later; the others are UTC calendar periods (the week from Monday).
 QuotaWindow = Literal["5h", "day", "week", "month"]
 # What a quota allows: a number of tokens, or US dollars of what the calls cost.
-QuotaUnit = Literal["tokens", "usd"]
+QuotaUnit = Literal["tokens", "usd", "image_usd"]
 # The largest of each. Counted in billionths, a budget this large is still a whole number a counter holds exactly.
 _MAX_TOKEN_QUOTA = 9_000_000_000_000_000
 _MAX_BUDGET_USD = 1_000_000
@@ -87,6 +87,8 @@ class KeyQuota(_Body):
 
     @model_validator(mode="after")
     def _a_limit_its_unit_counts(self) -> Self:
+        if self.unit == "image_usd" and self.window != "day":
+            raise ValueError("an image budget uses the UTC day")
         if self.unit == "tokens":
             if self.limit != int(self.limit) or self.limit > _MAX_TOKEN_QUOTA:
                 raise ValueError(f"a token quota is a whole number of tokens, at most {_MAX_TOKEN_QUOTA}")
@@ -100,14 +102,15 @@ class KeyQuota(_Body):
 
 
 class _KeyLimits(_Limits):
+    ipm_limit: RateLimit | None = None
     # At most one of each unit per window. Left out, a key's quotas stay as they are; an empty list removes them.
-    quotas: Annotated[list[KeyQuota], Field(max_length=8)] | None = None
+    quotas: Annotated[list[KeyQuota], Field(max_length=9)] | None = None
 
     @model_validator(mode="after")
     def _one_quota_of_a_unit_per_window(self) -> Self:
         held = [(quota.window, quota.unit) for quota in self.quotas or []]
         if len(set(held)) != len(held):
-            raise ValueError("each window may hold one quota of tokens and one of dollars")
+            raise ValueError("each window may hold one quota of each unit")
         return self
 
 

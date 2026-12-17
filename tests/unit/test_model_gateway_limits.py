@@ -1,5 +1,7 @@
 """In-process admission limits: request rate, token rate, concurrency and quota."""
 
+import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -65,6 +67,25 @@ async def refused(limiter: MemoryLimiter, request_id: str, subjects: list[Subjec
         await limiter.admit(request_id, subjects)
     assert raised.value.status_code == 429
     return raised.value
+
+
+async def test_image_admission_checks_entire_batch_once_without_debiting_a_refusal() -> None:
+    clock = Clock()
+    limiter = MemoryLimiter(clock=clock)
+    target = key(Limits(ipm=5, rpm=3))
+    three = replace(target, requested_images=3)
+    results = await asyncio.gather(limiter.admit("r1", [three]), limiter.admit("r2", [three]), return_exceptions=True)
+    assert results[0] == []
+    error = results[1]
+    assert isinstance(error, GatewayError)
+    assert (error.status_code, error.error_type) == (429, "images")
+    assert error.headers == {"retry-after": "55", "x-ratelimit-limit-images": "5", "x-ratelimit-remaining-images": "2"}
+    await limiter.settle("r1", [three], None)
+    await limiter.admit("r3", [replace(target, requested_images=2)])
+    await limiter.admit("text", [target])
+    assert (await refused(limiter, "r4", [target])).error_type == "requests"
+    clock.advance(seconds=55)
+    await limiter.admit("r5", [replace(target, requested_images=5)])
 
 
 async def test_requests_per_minute_refuses_until_the_window_ends():

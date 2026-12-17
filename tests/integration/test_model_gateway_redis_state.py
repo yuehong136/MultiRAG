@@ -4,8 +4,10 @@ Two limiters over one Redis stand in for two data plane processes. Every test
 works under its own key prefix and removes it afterwards.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -83,6 +85,24 @@ async def refused(limiter: RedisLimiter, request_id: str, subjects: list[Subject
         await limiter.admit(request_id, subjects)
     assert raised.value.status_code == 429
     return raised.value
+
+
+async def test_two_processes_admit_image_batches_atomically(processes: Processes) -> None:
+    first, second = processes.limiter(), processes.limiter()
+    target = replace(key(Limits(ipm=5)), requested_images=3, quotas=(Quota(100, "day"), Quota(200, "week")))
+    results = await asyncio.gather(first.admit("r1", [target]), second.admit("r2", [target]), return_exceptions=True)
+    errors = [result for result in results if isinstance(result, GatewayError)]
+    assert len(errors) == 1 and errors[0].error_type == "images"
+    assert errors[0].headers["x-ratelimit-remaining-images"] == "2"
+    # Replay the winning command. The server-generated request ID already holds its reservation.
+    winner = "r2" if isinstance(results[0], GatewayError) else "r1"
+    await second.admit(winner, [target])
+    await first.admit("r3", [replace(target, requested_images=2)])
+    assert (await refused(second, "r4", [replace(target, requested_images=1)])).error_type == "images"
+    await first.admit("text", [replace(target, requested_images=0)])
+    await second.admit("other", [replace(target, id="key-2")])
+    processes.clock.advance(seconds=55)
+    await first.admit("r5", [replace(target, requested_images=5)])
 
 
 async def test_two_processes_share_one_request_window(processes: Processes) -> None:

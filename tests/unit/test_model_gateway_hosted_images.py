@@ -53,6 +53,7 @@ def test_a_tool_is_billed_once_alongside_the_primary_model(stream: bool) -> None
     usage = record.usage
     assert usage.total_tokens == 53 and usage.generated_images == 2
     assert usage.hosted_image_cost == _PRICE
+    assert record.image_cost == _PRICE
     assert record.base_cost == 55 and record.cost == 55 + _PRICE
     assert usage.details and usage.details["image_generation"]["total_tokens"] == 1020
     assert usage.details["image_generation"]["calls"] == 2

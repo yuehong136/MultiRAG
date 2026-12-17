@@ -23,7 +23,7 @@ from api.model_gateway.catalog import IMAGE_GENERATION, ModelUnavailable, Upstre
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
-from api.model_gateway.limits import NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
+from api.model_gateway.limits import IMAGE_USD, NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
 from api.model_gateway.pricing import ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
@@ -157,6 +157,11 @@ class RequestLogEntry:
         return base if tool is None else base + tool
 
     @property
+    def image_cost(self) -> Decimal | None:
+        """The image portion of cost, never the text model fee on a Responses call."""
+        return self.base_cost if self.endpoint in ("images.generations", "images.edits") else self.usage.hosted_image_cost
+
+    @property
     def base_cost(self) -> Decimal | None:
         """USD for this call; ``None`` without a price or without usage."""
         if self.price is None:
@@ -184,6 +189,7 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
         "cache_read_input_tokens": usage.cache_read_tokens or 0,
         "total_tokens": usage.total_tokens or 0,
         "spend": cost if cost is not None else Decimal(0),
+        "image_spend": entry.image_cost or Decimal(0),
         "api_requests": 1,
         "successful_requests": 0 if entry.failed else 1,
         "failed_requests": 1 if entry.failed else 0,
@@ -285,7 +291,7 @@ def quotas_of(stored: Any) -> tuple[Quota, ...]:
             limit = stated if unit == TOKENS else nano_usd(stated) or 0
         elif isinstance(stated, float) and unit != TOKENS:
             limit = nano_usd(stated) or 0
-        if limit > 0:
+        if limit > 0 and (unit != IMAGE_USD or item["window"] == "day"):
             found[(item["window"], unit)] = Quota(limit=limit, window=item["window"], unit=unit)
     return tuple(found[(window, unit)] for window in QUOTA_WINDOWS for unit in QUOTA_UNITS if (window, unit) in found)
 
@@ -377,7 +383,7 @@ class SqlGatewayStore:
                 allowed_model_ids=frozenset(key.allowed_model_ids),
                 allowed_instance_ids=frozenset(str(item) for item in key.allowed_instance_ids or []),
                 tags=dict(key.tags) if key.tags else None,
-                limits=Limits(rpm=key.rpm_limit, tpm=key.tpm_limit, max_parallel=key.max_parallel_requests),
+                limits=Limits(ipm=key.ipm_limit, rpm=key.rpm_limit, tpm=key.tpm_limit, max_parallel=key.max_parallel_requests),
                 quotas=quotas_of(key.quotas),
             )
 
@@ -490,6 +496,10 @@ class SqlGatewayStore:
         """
         since = since.astimezone(UTC)
         daily, logged = (GatewayDailyUsage.total_tokens, GatewayRequestLog.total_tokens) if unit == TOKENS else (GatewayDailyUsage.spend, GatewayRequestLog.cost)
+        if unit == IMAGE_USD:
+            if since.timetz() != time(0, tzinfo=UTC):
+                raise ValueError("image budgets require UTC midnight")
+            daily = GatewayDailyUsage.image_spend
         if since.timetz() == time(0, tzinfo=UTC):
             query: Any = select(func.coalesce(func.sum(daily), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:

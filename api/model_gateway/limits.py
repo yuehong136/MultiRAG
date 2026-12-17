@@ -1,8 +1,9 @@
 """Admission limits of the data plane.
 
-Four limits exist: requests per minute, tokens per minute, concurrent
-requests, and quotas. The first three can be set on a key and on a
-published model (shared by all its keys); quotas belong to keys.
+Requests per minute, tokens per minute and concurrency can be set on a
+key or a published model. Images per minute and quotas belong to keys.
+Image rates debit the requested upper bound at admission. The image-only
+budget is checked against settled UTC daily spend by the relay.
 
 A quota allows a number of tokens, or an amount of money for what the
 calls cost, in one window; a key may hold one of each per window. Money is
@@ -38,8 +39,8 @@ ROLLING_WINDOWS = {"5h": timedelta(hours=5)}
 # How long a window lasts at most, for those who order and label them.
 WINDOW_MINUTES = {"5h": 300, "day": 1440, "week": 10080, "month": 44640}
 # What a quota is counted in. Tokens first: the order quotas of one window are shown and checked in.
-TOKENS, USD = "tokens", "usd"
-QUOTA_UNITS = (TOKENS, USD)
+TOKENS, USD, IMAGE_USD = "tokens", "usd", "image_usd"
+QUOTA_UNITS = (TOKENS, USD, IMAGE_USD)
 # Money is counted in billionths of a dollar: the cheapest call still counts, and a counter stays a whole number.
 NANO_USD = 1_000_000_000
 
@@ -58,9 +59,10 @@ class Limits:
     rpm: int | None = None
     tpm: int | None = None
     max_parallel: int | None = None
+    ipm: int | None = None
 
     def __bool__(self) -> bool:
-        return self.rpm is not None or self.tpm is not None or self.max_parallel is not None
+        return self.rpm is not None or self.tpm is not None or self.max_parallel is not None or self.ipm is not None
 
 
 NO_LIMITS = Limits()
@@ -84,6 +86,9 @@ class Quota:
     @property
     def worded(self) -> str:
         """The allowance in words: "20000 tokens", "$50.00"."""
+        if self.unit == IMAGE_USD:
+            value = f"{self.limit / NANO_USD:,.6f}".rstrip("0").rstrip(".")
+            return f"${value} for image generation"
         return f"{self.limit} tokens" if self.unit == TOKENS else f"${self.limit / NANO_USD:,.2f}"
 
     @property
@@ -141,6 +146,8 @@ class Subject:
     label: str
     limits: Limits = NO_LIMITS
     quotas: tuple[Quota, ...] = ()
+    # Upper bound on images requested by this call. Zero for non-image traffic.
+    requested_images: int = 0
 
 
 class QuotaSpent(GatewayError):
@@ -219,6 +226,7 @@ class MemoryLimiter:
         self._clock = clock
         # Per subject: (minute, count). An entry for an older minute counts as zero.
         self._requests: dict[_SubjectKey, tuple[int, int]] = {}
+        self._images: dict[_SubjectKey, tuple[int, int]] = {}
         self._tokens: dict[_SubjectKey, tuple[int, int]] = {}
         self._running: dict[_SubjectKey, set[str]] = {}
         # Per key id, window and unit: (window start, window end, what was used in it).
@@ -243,10 +251,16 @@ class MemoryLimiter:
                 raise errors.rate_limit_exceeded(subject.label, "tokens", limits.tpm, retry_after)
             if limits.rpm is not None and self._window(self._requests, key, minute) >= limits.rpm:
                 raise errors.rate_limit_exceeded(subject.label, "requests", limits.rpm, retry_after)
+            if limits.ipm is not None and subject.requested_images:
+                remaining = limits.ipm - self._window(self._images, key, minute)
+                if subject.requested_images > remaining:
+                    raise errors.rate_limit_exceeded(subject.label, "images", limits.ipm, retry_after, remaining=max(remaining, 0))
             if limits.max_parallel is not None and len(self._running.get(key, ())) >= limits.max_parallel:
                 raise errors.concurrency_limit_exceeded(subject.label, limits.max_parallel)
         for subject in subjects:
             key, limits = (subject.kind, subject.id), subject.limits
+            if limits.ipm is not None and subject.requested_images:
+                self._images[key] = (minute, self._window(self._images, key, minute) + subject.requested_images)
             if limits.rpm is not None:
                 self._requests[key] = (minute, self._window(self._requests, key, minute) + 1)
             if limits.max_parallel is not None:
