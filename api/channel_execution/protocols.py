@@ -16,7 +16,7 @@ from api.channel_execution.models import (
     TrustedChannelContext,
     WorkloadIdentity,
 )
-from api.channel_execution.session_models import PreparedCanvasExecution, PreparedDialogExecution
+from api.channel_execution.session_models import CanvasImages, PreparedCanvasExecution, PreparedDialogExecution
 from api.identity.run_context import RunContext
 
 
@@ -203,7 +203,7 @@ class CanvasTargetDriver(Protocol):
         session_id: str | None,
         run_context: RunContext,
         operation: ExecutionOperation,
-    ) -> AsyncIterator[str]: ...
+    ) -> AsyncIterator[str | CanvasImages]: ...
 
 
 @runtime_checkable

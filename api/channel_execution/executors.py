@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from collections.abc import AsyncIterator
@@ -24,7 +25,10 @@ from api.channel_execution.protocols import (
     DialogHistoryTransaction,
     DialogTargetDriver,
 )
-from api.channel_execution.reasoning import StreamingReasoningFilter, strip_reasoning
+from api.channel_execution.reasoning import RuntimeImageFilter, StreamingReasoningFilter, strip_reasoning
+from api.channel_execution.session_models import CanvasImages
+from api.channel_images import MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TURN_BYTES
+from api.channel_providers.registry import UnknownChannelProvider, provider_spec
 from api.db.db_models import Dialog
 from api.identity.run_context import RunContext
 from common.constants import StatusEnum
@@ -181,7 +185,7 @@ class SqlAlchemyCanvasTargetDriver:
         session_id: str | None,
         run_context: RunContext,
         operation: ExecutionOperation = "message",
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[str | CanvasImages]:
         return self._stream(
             tenant_id=tenant_id,
             target=target,
@@ -200,7 +204,8 @@ class SqlAlchemyCanvasTargetDriver:
         session_id: str | None,
         run_context: RunContext,
         operation: ExecutionOperation,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[str | CanvasImages]:
+        from api.db.services.canvas_service import PreparedAgentRun
         from api.db.services.canvas_service import completion as canvas_completion
 
         if run_context.tenant_id != tenant_id:
@@ -227,6 +232,22 @@ class SqlAlchemyCanvasTargetDriver:
         if run_context.principal is None:
             completion_kwargs["user_id"] = ""
         try:
+            if prepared.conversation is not None:
+                # Continuations run on the driver's private candidate. Use the
+                # detached snapshot rather than re-opening the public session.
+                snapshot = prepared.conversation
+                caller_id = run_context.platform_user_id or tenant_id
+                dsl = snapshot["dsl"]
+                completion_kwargs["tenant_id"] = caller_id
+                completion_kwargs["prepared_run"] = PreparedAgentRun(
+                    agent_id=target.target_id,
+                    caller_id=caller_id,
+                    runtime_tenant_id=tenant_id,
+                    dsl=dsl if isinstance(dsl, str) else json.dumps(dsl),
+                    version_title=snapshot.get("version_title"),
+                    conversation=snapshot,
+                    run_context=run_context,
+                )
             async with aclosing(canvas_completion(**completion_kwargs)) as frames:
                 async for frame in frames:
                     payload = _decode_sse_payload(frame)
@@ -243,6 +264,8 @@ class SqlAlchemyCanvasTargetDriver:
                 raise TargetExecutionFailedError()
             await self._history.commit(prepared, generated_session_id)
             promoted = True
+            if prepared.visible_images:
+                yield CanvasImages(generated_session_id, tuple(prepared.visible_images))
         finally:
             if not promoted:
                 await self._history.abort(prepared, generated_session_id)
@@ -407,6 +430,41 @@ class SqlAlchemyDialogTargetDriver:
         return Dialog(**snapshot)
 
 
+async def _reply_images(context: TrustedChannelContext, turn: CanvasImages) -> tuple[str | None, ...]:
+    """Resolve only the committed turn's files. No worker storage credentials, URLs or file IDs."""
+    from api.db.services.document_image_service import ImageReadError, read_generated_image
+
+    try:
+        supported = provider_spec(context.provider).generated_image_reply
+    except UnknownChannelProvider:
+        supported = False
+    if not supported:
+        return (None,)
+    remaining = MAX_TURN_BYTES
+    encoded: list[str | None] = []
+    for file_id in turn.file_ids[:MAX_IMAGES]:
+        try:
+            image = await read_generated_image(
+                context.principal_id or context.tenant_id,
+                context.target.target_id,
+                turn.execution_id,
+                file_id,
+                has_principal=context.principal is not None,
+                max_bytes=min(MAX_IMAGE_BYTES, remaining),
+            )
+        except ImageReadError:
+            encoded.append(None)
+            continue
+        if image.media_type not in {"image/jpeg", "image/png", "image/webp"}:
+            encoded.append(None)
+            continue
+        remaining -= len(image.data)
+        encoded.append(base64.b64encode(image.data).decode("ascii"))
+    if len(turn.file_ids) > MAX_IMAGES:
+        encoded.append(None)
+    return tuple(encoded)
+
+
 class MultiRAGCanvasAgentExecutor:
     """Executes ``multirag.canvas_agent`` and filters its internal SSE stream."""
 
@@ -445,15 +503,20 @@ class MultiRAGCanvasAgentExecutor:
             ),
             operation=command.operation,
         )
-        return self._events(frames)
+        return self._events(frames, context)
 
-    async def _events(self, frames: AsyncIterator[str]) -> AsyncIterator[ExecutionEvent]:
+    async def _events(self, frames: AsyncIterator[str | CanvasImages], context: TrustedChannelContext) -> AsyncIterator[ExecutionEvent]:
         session_id: str | None = None
+        images: CanvasImages | None = None
+        image_filter = RuntimeImageFilter()
         in_reasoning = False
         saw_completion = False
         saw_content = False
         async with aclosing(frames) as managed_frames:
             async for frame in managed_frames:
+                if isinstance(frame, CanvasImages):
+                    images = frame
+                    continue
                 payload = _decode_sse_payload(frame)
                 if payload is None:
                     continue
@@ -479,14 +542,17 @@ class MultiRAGCanvasAgentExecutor:
                 content = data.get("content")
                 if in_reasoning or not isinstance(content, str) or not content:
                     continue
-                sanitized = content.replace("<think>", "").replace("</think>", "")
+                sanitized = image_filter.feed(content.replace("<think>", "").replace("</think>", ""))
                 if sanitized:
                     saw_content = True
                     yield ExecutionEvent(event="message_delta", content=sanitized, session_id=session_id)
 
+        if image_filter.pending:
+            yield ExecutionEvent(event="message_delta", content=image_filter.pending, session_id=session_id)
+            saw_content = True
         if not saw_completion or not session_id or not saw_content:
             raise TargetExecutionFailedError()
-        yield ExecutionEvent(event="message_completed", session_id=session_id)
+        yield ExecutionEvent(event="message_completed", session_id=session_id, images=await _reply_images(context, images) if images else None)
 
 
 class MultiRAGDialogExecutor:

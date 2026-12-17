@@ -9,6 +9,28 @@ _UNCLOSED_THINK_RE = re.compile(r"<think>.*$", flags=re.IGNORECASE | re.DOTALL)
 _OPEN_MARKER = "<think>"
 _CLOSE_MARKER = "</think>"
 
+# The Agent appends these references to the answer. They are display hints,
+# never read authority. The channel delivers the actual raster separately.
+RUNTIME_IMAGE = re.compile(r"!\[[^\]\n]{0,256}\]\(/api/v1/documents/runtime/([a-f0-9]{32})/image\)")
+
+
+class RuntimeImageFilter:
+    """Keep private runtime URLs out of card and plain text updates across delta boundaries."""
+
+    def __init__(self) -> None:
+        self.pending = ""
+
+    def feed(self, delta: str) -> str:
+        text = RUNTIME_IMAGE.sub("[图片]", self.pending + delta)
+        self.pending = ""
+        # Hold only a possible unfinished image link. Ordinary text still streams immediately.
+        offset = text.rfind("![", max(0, len(text) - 350))
+        if offset >= 0 and ")" not in text[offset:] and "\n" not in text[offset:]:
+            self.pending = text[offset:]
+        elif text.endswith("!"):
+            self.pending = "!"
+        return text[: -len(self.pending)] if self.pending else text
+
 
 def strip_reasoning(text: str) -> str:
     """Return the user-visible portion of complete or partial think blocks."""

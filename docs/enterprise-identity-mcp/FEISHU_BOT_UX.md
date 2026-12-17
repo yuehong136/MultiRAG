@@ -58,7 +58,7 @@ Agent message_delta
 | `api/channels/core/base.py` | `Channel.begin_reply()` 默认 buffered；`ReplyContext` 携带状态、动作与最终能力 | 普通 Provider 完成时只发一条文本，支持逐 Provider 覆盖 |
 | `api/channels/feishu/channel.py` | 协商允许时使用 Typing + CardKit 2.0；否则 buffered text；form callback 校验 app-bound WS 的 tenant/app/operator/message lineage | Markdown/公式走 CardKit renderer；native form 只接收有界 typed callback，不宣称 webhook signature 验证 |
 | `api/channels/feishu/channel.py` | 入站消息仍只支持 text，但已保留 header tenant 与类型化 open/user/union ID，Bridge/runtime client 发送冻结、repr 脱敏的 structured assertion | 无话题、引用、附件或 mention；C3 已提升 LINKED Principal，P2 已把它传入 Agent/RAG/Memory/workflow/MCP context seam；A2/P3 源码默认关闭，单机临时 live 已通过但生产 rollout 未开始 |
-| `api/channel_providers/feishu.py` | 声明私聊文本、CardKit 渐进式、交互、取消、反馈与 threaded reply；文件/图片仍为 false | 管理面与运行时共用同一 Provider 事实源 |
+| `api/channel_providers/feishu.py` | 声明私聊文本、CardKit 渐进式、交互、取消、反馈与 threaded reply。内部标志 `generated_image_reply` 只允许生成图输出，文件和图片输入仍关闭 | 管理面与运行时共用同一 Provider 事实源 |
 
 必须保留的已有优势：SDK 回调只规范化并入队、有界队列、每会话顺序、Redis 原子去重、
 binding leader lease、generation fence、Secret/日志脱敏，以及产生副作用后不盲目自动重试。
@@ -299,6 +299,10 @@ RAG 来源必须通过 `references_ready` 结构化事件输出，而不是从�
 
 生成文件、图片或报告使用 `artifact_ready`；Channel 负责上传/发送，绝不能把本地路径、对象存储
 临时签名或内部下载 URL直接发给用户。
+
+EIM-U6 / CHN-X11 已实现飞书私聊中的 Canvas Agent 生成图回复。权限、图片来源校验、限额、
+新旧 worker 兼容和失败提示见 [Channel 运行说明](../../api/channels/README.md#飞书私聊生成图eim-u6--chn-x11)。
+这部分只覆盖输出。普通文件、图片输入和语音仍在规划中。
 
 ---
 

@@ -221,6 +221,19 @@ async def read_runtime_image(principal: Principal, file_id: str) -> ImageBytes:
     return await _runtime_raster(owner, await _runtime_descriptor(owner, file_id))
 
 
+async def read_generated_image(owner: str, agent_id: str, session_id: str, file_id: str, *, has_principal: bool, max_bytes: int | None = None) -> ImageBytes:
+    """Check a server-side file origin after the caller has authorised a specific run."""
+    if not isinstance(file_id, str) or re.fullmatch(r"[0-9a-f]{32}", file_id) is None:
+        raise InvalidImageInput()
+    descriptor = await _runtime_descriptor(owner, file_id)
+    origin = descriptor.get("origin")
+    if not isinstance(origin, dict) or origin.get("agent_id") != agent_id or origin.get("session_id") != session_id or origin.get("has_principal") is not has_principal:
+        raise ImageUnavailable()
+    if max_bytes is not None and descriptor["size"] > max_bytes:
+        raise InvalidImageBytes()
+    return await _runtime_raster(owner, descriptor)
+
+
 async def read_shared_runtime_image(db: AsyncSession, tenant_id: str, agent_id: str, session_id: str, file_id: str) -> ImageBytes:
     """An image a tool made in one session of a shared Agent, for whoever holds that Agent's share token.
 
@@ -235,9 +248,4 @@ async def read_shared_runtime_image(db: AsyncSession, tenant_id: str, agent_id: 
     session = await db.scalar(select(API4Conversation.id).where(API4Conversation.id == session_id, API4Conversation.dialog_id == agent_id, API4Conversation.source == "agent"))
     if owner != tenant_id or session is None:
         raise ImageUnavailable()
-    descriptor = await _runtime_descriptor(tenant_id, file_id)
-    origin = descriptor.get("origin")
-    # Decided before the image is read, so a file of another run answers as one that is not there.
-    if not isinstance(origin, dict) or origin.get("agent_id") != agent_id or origin.get("session_id") != session_id or origin.get("has_principal") is not False:
-        raise ImageUnavailable()
-    return await _runtime_raster(tenant_id, descriptor)
+    return await read_generated_image(tenant_id, agent_id, session_id, file_id, has_principal=False)

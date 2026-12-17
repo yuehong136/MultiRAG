@@ -941,6 +941,7 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 
 | 日期 | 变更 | 提交 | 记录人 |
 |---|---|---|---|
+| 2026-12-17 | **CHN-X11 / EIM-U6** API 在提交后提供当前轮授权生成图，须由 worker 显式声明支持。修复续聊私有候选的会话校验，保留 Agent 所有者和来源约束。隔离集成覆盖跨租户拒绝、历史提交、分享读取与越权拒绝。其他附件输入输出待做。 | worker `bd7a6cfa`，API 本次提交（未部署） | Codex |
 | 2026-12-17 | **CHN-X11 / EIM-U6** 飞书私聊生成图输出第一步。worker 声明接收能力并兼容旧版文本流，校验图片事件、等待成功终态与 DONE，再向原消息逐张回复。复用回复 UUID 去重，失败保留已执行标记。 | 本次提交（未部署） | Codex |
 | 2026-12-01 | **CHN-X25**。收窄顶层状态写入，并通过独立 PostgreSQL 读回复核创建默认停用、旧状态整数值、跨租户启停拒绝、缺凭据拒绝、专用启停和级联删除。校验 OpenAPI、拒绝写入的 SQL 零副作用与运行时过滤。 | 本次提交（未部署） | Codex |
 | 2026-08-30 | **CHN-O16 / EIM-O5 完成 `✅`。** 真实飞书 p2p 固定提示产生七字段原生表单，等待输入期间由受控 runner 重启 API/supervisor，提交后同一交互出现 strict terminal v2 预览卡；callback、resume、terminal delivery 各一次，无 `safe_error`，跨仓 trace/A6 ledger 对账且 create/draft/submit/`doCreateRequest` 全零。验收先发现 terminal delivery loop 在 Stage A→B 的瞬时 HTTP 503 后永久退出，`a5464413` 改为沿既有 0.5 秒 bounded poll 重试并以精确生产错误码回归。证据目录 `/Users/xldu/.local/share/multirag/secure-leave-e2e/evidence/eim-o5-20260830T060041Z-1847e961` 独立校验为 5 文件、16/16 checks；MR verify **2998 passed**、integration **227 passed**、smoke PASS、MCP compatibility **22/22**，of_mcp verify **1010 passed / 2 skipped**、contract 零漂移。同步回调当前只回 toast，终态卡到达前原表单仍短暂可点击；行锁消费 nonce/state 与 receipt/resume 唯一约束确保二次点击不产生第二个逻辑预览，立即 processing 卡及更新排序另立 UX 切片 | MultiRAG `a546441368ba08862441119cdb7fd5be3fe620ac`；of_mcp `d81c209431ed1054817bf605239481a36fbd44cb` | Codex |

@@ -133,6 +133,7 @@ _FORM = ProviderForm(
 
 PROVIDER_SPEC = ProviderSpec(
     name="feishu",
+    generated_image_reply=True,
     display_name="Feishu / Lark",
     form=_FORM,
     capabilities=ProviderCapabilities(
