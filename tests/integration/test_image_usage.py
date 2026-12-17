@@ -19,7 +19,7 @@ from api.db.db_models import GatewayModelSetting, PlatformImageUsage, UserCanvas
 from api.db.services.image_usage_service import ImageUsageContext, ImageUsageDenied, image_usage_summary, record_image_usage
 from api.db.services.llm_service import LLMBundle
 from api.model_gateway import pricing
-from core.llm.image_generation import GeneratedImage, ImageResult
+from core.llm.image_generation import GeneratedImage, ImageResult, InputImage
 from tests.support.database import _alembic_config
 
 pytestmark = pytest.mark.integration
@@ -141,6 +141,50 @@ async def test_platform_image_usage_isolation_and_cost(bootstrapped_async_engine
         await db.execute(sa.delete(UserTenant).where(UserTenant.tenant_id == tenant))
         await db.execute(sa.delete(GatewayModelSetting).where(GatewayModelSetting.tenant_id == tenant))
         await db.execute(sa.delete(UserCanvas).where(UserCanvas.id == agent))
+
+
+async def test_native_generation_and_edits_preserve_price_sources(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
+    monkeypatch.setattr(db_models, "async_session_factory", sessions)
+    tenant, custom = uuid4().hex, uuid4().hex
+    async with sessions.begin() as db:
+        db.add(GatewayModelSetting(id=uuid4().hex, tenant_id=tenant, model_id=custom, input_cost_per_token=Decimal("0.001"), output_cost_per_token=Decimal("0.002"), created_by=tenant))
+
+    gemini = {"input_tokens": 10, "output_tokens": 25, "output_tokens_details": {"reasoning_tokens": 5, "image_tokens": 20}}
+    wan = {"generated_images": 2, "image_count": 2, "cost": 999}
+    cases = [
+        ("BFL", "flux-3.1-image", "", {"cost": 1.5}, "bfl_credits", Decimal("0.015")),
+        ("BFL", "flux-3.1-image", "", {}, None, None),
+        ("Gemini", "gemini-nano-banana-3", "", gemini, "gemini_standard", Decimal("0.0006525")),
+        ("Gemini", "gemini-nano-banana-3", "", gemini, "custom", Decimal("0.06")),
+        ("Tongyi-Qianwen", "wan2.7-image-pro", "https://dashscope-intl.aliyuncs.com/api/v1", wan, "wan_sg", Decimal("0.15")),
+        ("Tongyi-Qianwen", "wan2.7-image-pro", "https://dashscope.aliyuncs.com", wan, None, None),
+    ]
+    try:
+        for provider, model, url, usage, source, expected in cases:
+            bundle = object.__new__(LLMBundle)
+            bundle.db = None
+            bundle.tenant_id = tenant
+            bundle.model_config = {"id": custom if source == "custom" else uuid4().hex, "llm_factory": provider, "api_base": url}
+            bundle.llm_name = model
+            bundle.langfuse = None
+            result = ImageResult([GeneratedImage(b"private", "image/png")], {**usage, "private": "private"})
+            bundle.mdl = MagicMock(async_generate=AsyncMock(return_value=result))
+            monkeypatch.setattr(bundle, "_record_usage_async", AsyncMock(return_value=True))
+            for refs in ([], [InputImage(b"private", "image/png")]):
+                await bundle.async_generate_image("private", refs)
+            async with sessions() as reader:
+                rows = (await reader.scalars(sa.select(PlatformImageUsage).where(PlatformImageUsage.tenant_id == tenant, PlatformImageUsage.model_id == bundle.model_config["id"]))).all()
+                assert len(rows) == 2 and {row.operation for row in rows} == {"generate", "edit"}
+                for row in rows:
+                    assert (row.price_source, row.cost_usd) == (source, expected)
+                    assert "private" not in repr(row.usage_details) and "aliyuncs" not in repr(row.usage_details)
+                    if source == "bfl_credits":
+                        assert row.usage_details["credits"] == 1.5
+    finally:
+        async with sessions.begin() as db:
+            await db.execute(sa.delete(PlatformImageUsage).where(PlatformImageUsage.tenant_id == tenant))
+            await db.execute(sa.delete(GatewayModelSetting).where(GatewayModelSetting.tenant_id == tenant))
 
 
 async def test_bundle_records_direct_calls_even_without_tokens_or_price(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:

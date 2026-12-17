@@ -15,6 +15,8 @@ from api.db import UserTenantRole, db_models
 from api.db.db_models import GatewayModelSetting, PlatformImageUsage, UserCanvas, UserTenant
 from api.model_gateway.pricing import ModelPrice, custom_price, resolve_price
 from api.model_gateway.usage import IMAGE_SIZES, Usage, image_usage_from_payload
+from common.image_pricing import native_image_cost
+from common.image_providers import MODELS
 from core.llm.image_generation import ImageResult
 
 
@@ -35,6 +37,8 @@ async def _price(db: AsyncSession, tenant_id: str, model_id: str | None, provide
         setting = await db.scalar(select(GatewayModelSetting).where(GatewayModelSetting.tenant_id == tenant_id, GatewayModelSetting.model_id == model_id))
         if setting is not None:
             custom = custom_price(setting.input_cost_per_token, setting.output_cost_per_token, setting.cache_read_input_token_cost)
+    if MODELS.get(provider) == name:
+        return custom
     # The first access may read the packaged LiteLLM price map from disk.
     return await asyncio.to_thread(resolve_price, provider, name, custom)
 
@@ -88,14 +92,36 @@ async def record_image_usage(
     input_images: int,
     outcome: str,
     result: ImageResult | None,
+    base_url: str | None = None,
+    settled_usage: dict[str, Any] | None = None,
 ) -> None:
     """Persist the attempt in its own short transaction, even when the caller later fails to save its files."""
     if db_models.async_session_factory is None:
         raise RuntimeError("Platform image usage requires an async database session")
-    async with db_models.async_session_factory.begin() as db:
+    reported: dict[str, Any] | None
+    if settled_usage is not None:
+        # BFL has already settled the job before the delivery URL is downloaded.
+        if result is not None or provider != "BFL" or model_name != MODELS["BFL"]:
+            raise ValueError("Only a settled FLUX operation may supply usage without a result.")
+        usage = image_usage_from_payload({"usage": settled_usage})
+        generated = usage.generated_images or 0
+        reported = settled_usage
+    else:
         usage = _image_usage(result) if result else Usage()
+        generated = len(result.images) if result else 0
+        reported = result.usage if result else None
+    async with db_models.async_session_factory.begin() as db:
         given = usage.input_images if usage.input_images is not None else input_images
-        price = await _price(db, tenant_id, model_id, provider, model_name) if result else None
+        price = await _price(db, tenant_id, model_id, provider, model_name) if reported is not None else None
+        cost = _cost(price, usage, given)
+        source = price.source if price else None
+        details = _details(usage)
+        if reported is not None and price is None and MODELS.get(provider) == model_name:
+            cost = native_image_cost(provider, model_name, reported, base_url=base_url)
+            if cost is not None:
+                source = {"BFL": "bfl_credits", "Gemini": "gemini_standard", "Tongyi-Qianwen": "wan_sg"}[provider]
+                if provider == "BFL":
+                    details["credits"] = reported["cost"]
         statement = insert(PlatformImageUsage).values(
             id=attempt_id,
             tenant_id=tenant_id,
@@ -112,11 +138,11 @@ async def record_image_usage(
             duration_ms=duration_ms,
             outcome=outcome,
             input_images=given,
-            generated_images=len(result.images) if result else 0,
+            generated_images=generated,
             total_tokens=usage.total_tokens,
-            usage_details=_details(usage),
-            cost_usd=_cost(price, usage, given),
-            price_source=price.source if price else None,
+            usage_details=details,
+            cost_usd=cost,
+            price_source=source,
         )
         await db.execute(statement.on_conflict_do_nothing(index_elements=[PlatformImageUsage.id]))
 

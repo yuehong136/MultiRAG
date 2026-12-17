@@ -550,6 +550,7 @@ class LLMBundle(LLM4Tenant):
                             model_id=self.model_config.get("id"),
                             model_name=self.llm_name,
                             provider=self.model_config["llm_factory"],
+                            base_url=self.model_config.get("api_base"),
                             context=usage_context or ImageUsageContext(actor_id=None, source="other"),
                             started_at=started_at,
                             duration_ms=int((time.monotonic() - started) * 1000),
