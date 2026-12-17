@@ -4579,6 +4579,7 @@ class GatewayKey(BaseModel):
         sa.CheckConstraint(
             "(rpm_limit IS NULL OR rpm_limit > 0) AND (tpm_limit IS NULL OR tpm_limit > 0) AND (max_parallel_requests IS NULL OR max_parallel_requests > 0)", name="ck_gateway_keys_limits"
         ),
+        sa.CheckConstraint("ipm_limit IS NULL OR ipm_limit > 0", name="ck_gateway_keys_ipm"),
         sa.Index("uq_gateway_keys_tenant_name_live", "tenant_id", "name", unique=True, postgresql_where=text("status <> 'revoked'")),
         sa.Index("uq_gateway_keys_import_source", "import_source", "import_id", unique=True, postgresql_where=text("import_source IS NOT NULL")),
         {"schema": "usr_ai"},
@@ -4604,7 +4605,8 @@ class GatewayKey(BaseModel):
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_parallel_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # What the key may use per window, in tokens or in dollars of what its calls cost; at most one of each per window:
+    ipm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A day may also hold an image_usd budget alongside these quotas:
     # [{"window": "5h" | "day" | "week" | "month", "unit": "tokens" | "usd", "limit": n}].
     quotas: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     # When the rolling window of each kind last opened ({"5h": ISO instant}); written by the data plane.
@@ -4763,6 +4765,7 @@ class GatewayDailyUsage(BaseModel):
     cache_read_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     total_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
+    image_spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
     api_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     successful_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     failed_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")

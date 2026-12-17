@@ -261,6 +261,9 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     units = ScriptDirectory.from_config(_alembic_config()).get_revision("9f6a3c1d7e2b")
     assert units is not None and units.down_revision == search.revision
     unit_revision = units.module
+    images = ScriptDirectory.from_config(_alembic_config()).get_revision("a63f1c2d9e80")
+    assert images is not None and images.down_revision == "c8e79f41b650"
+    image_revision = images.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
@@ -284,6 +287,7 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
                 quota_revision,
                 search_revision,
                 unit_revision,
+                image_revision,
             )
             if model_first:
                 metadata = sa.MetaData()
@@ -346,6 +350,8 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             search_revision.upgrade()
             unit_revision.upgrade()
             unit_revision.upgrade()
+            image_revision.upgrade()
+            image_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
             if not model_first:
                 after_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
@@ -405,6 +411,20 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             keys = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
             connection.execute(keys.insert().values(id="key-1", tenant_id="t", name="runner", secret_hash="a" * 64, created_by="u"))
             assert connection.scalar(sa.select(keys.c.allowed_instance_ids)) == []
+            with pytest.raises(IntegrityError), connection.begin_nested():
+                connection.execute(keys.update().values(ipm_limit=0))
+            with connection.begin_nested() as restore:
+                connection.execute(keys.update().values(ipm_limit=4))
+                with pytest.raises(RuntimeError, match="remove image limits"):
+                    image_revision.downgrade()
+                connection.execute(keys.update().values(ipm_limit=None, quotas=[{"window": "day", "unit": "image_usd", "limit": 1}]))
+                with pytest.raises(RuntimeError, match="remove image limits"):
+                    image_revision.downgrade()
+                connection.execute(keys.update().values(quotas=[]))
+                image_revision.downgrade()
+                image_revision.upgrade()
+                _assert_schema_matches_models(connection, schema)
+                restore.rollback()
             connection.execute(settings_table.insert().values(id="s-1", tenant_id="t", model_id="a" * 32, created_by="u"))
             connection.execute(settings_table.insert().values(id="s-2", tenant_id="t", model_id="b" * 32, created_by="u"))
             with pytest.raises(IntegrityError), connection.begin_nested():
