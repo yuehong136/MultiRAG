@@ -2812,6 +2812,48 @@ class ImageBatch(Base):
     images: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
 
 
+class VideoJob(Base):
+    """A durable upstream operation. Results are stored as private, bounded chunks."""
+
+    __tablename__ = "t_ai_video_jobs"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "scope", "owner_id", "request_id", name="uq_video_job_request"),
+        sa.Index("ix_video_jobs_due", "scope", "next_poll_at"),
+        sa.Index("ix_video_jobs_owner", "tenant_id", "scope", "owner_id", "created_at", "id"),
+        sa.CheckConstraint("scope IN ('gateway','platform')", name="ck_video_job_scope"),
+        {"schema": "usr_ai"},
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    scope: Mapped[str] = mapped_column(String(16))
+    owner_id: Mapped[str] = mapped_column(String(32))
+    key_name: Mapped[str | None] = mapped_column(String(255))
+    request_id: Mapped[str] = mapped_column(String(96))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(24))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    prompt: Mapped[str | None] = mapped_column(Text)
+    frame_id: Mapped[str | None] = mapped_column(String(32))
+    model_id: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(128))
+    model_name: Mapped[str] = mapped_column(String(255))
+    call_name: Mapped[str] = mapped_column(String(512))
+    seconds: Mapped[int] = mapped_column(Integer)
+    size: Mapped[str] = mapped_column(String(16))
+    upstream_id: Mapped[str | None] = mapped_column(String(512))
+    next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_id: Mapped[str | None] = mapped_column(String(32))
+    retries: Mapped[int] = mapped_column(Integer, default=0)
+    storage_id: Mapped[str | None] = mapped_column(String(32))
+    content_size: Mapped[int | None] = mapped_column(BigInteger)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    token_rate: Mapped[Decimal | None] = mapped_column(sa.Numeric(24, 10))
+    cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(24, 10))
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PlatformImageUsage(Base):
     """One completed platform image attempt. Model identity and cost survive deletion of the registration."""
 
