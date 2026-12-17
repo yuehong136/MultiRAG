@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import Mapping
@@ -11,17 +12,26 @@ from io import BytesIO
 from openai import APIConnectionError, APIStatusError, APITimeoutError
 from PIL import Image
 
+from common.image_providers import MODELS as NATIVE_MODELS
+from common.image_providers import ImageProviderError
 from core.llm import ImageGenerationModel
 from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult
 
 # Changes to the paid models, destinations or number of requests require a reviewed code change.
-MODELS = {"OpenAI": "gpt-image-2.6-sunburst", "VolcEngine": "doubao-seedream-5-5-261028"}
+MODELS = {
+    "OpenAI": "gpt-image-2.6-sunburst",
+    "VolcEngine": "doubao-seedream-5-5-261028",
+    "Gemini": NATIVE_MODELS["Gemini"],
+    "BFL": NATIVE_MODELS["BFL"],
+    "Tongyi-Qianwen": NATIVE_MODELS["Tongyi-Qianwen"],
+}
 
 
 def _authorized(env: Mapping[str, str]) -> bool:
     branch = env.get("IMAGE_CANARY_BRANCH")
     return (
         env.get("IMAGE_CANARY_ENABLED") == "1"
+        and env.get("IMAGE_CANARY_PROVIDER_ENABLED") == "1"
         and env.get("GITHUB_ACTIONS") == "true"
         and env.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"}
         and env.get("GITHUB_REF_PROTECTED") == "true"
@@ -30,7 +40,7 @@ def _authorized(env: Mapping[str, str]) -> bool:
     )
 
 
-def _validate(provider: str, result: ImageResult) -> dict[str, int]:
+def _validate(provider: str, result: ImageResult) -> dict[str, int | float]:
     (image,) = result.images
     with Image.open(BytesIO(image.data), formats=["JPEG", "PNG", "WEBP"]) as picture:
         width, height = picture.size
@@ -39,12 +49,25 @@ def _validate(provider: str, result: ImageResult) -> dict[str, int]:
         # Seedream's minimum canvas up to the gateway's first price step (5% rounding per side).
         if provider == "VolcEngine" and not 921_600 <= width * height <= (1536 * 1.05) ** 2:
             raise ValueError("unexpected resolution for 1K")
+        # A 1K/1MP preset can vary in shape. Reject tiny placeholders and higher resolution tiers.
+        if provider in NATIVE_MODELS and not 512 * 1024 <= width * height < 2 * 1024**2:
+            raise ValueError("unexpected native image resolution")
         picture.load()
+    if provider in ("VolcEngine", "Tongyi-Qianwen", "BFL"):
+        # Wan's normalized generated_images may fall back to the number of delivered files.
+        count = result.usage.get("image_count" if provider == "Tongyi-Qianwen" else "generated_images")
+        if type(count) is not int or count != 1:
+            raise ValueError("invalid image usage")
+        if provider == "Tongyi-Qianwen":
+            return {"width": width, "height": height, "image_count": count}
+        if provider == "BFL":
+            # Only get_result reports settled credits. The submission estimate is not a charge.
+            cost = result.usage.get("cost")
+            if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                raise ValueError("missing settled credits")
+            return {"width": width, "height": height, "credits": cost}
     if result.total_tokens <= 0:
         raise ValueError("missing token usage")
-    count = result.usage.get("generated_images")
-    if provider == "VolcEngine" and (type(count) is not int or count != 1):
-        raise ValueError("invalid image usage")
     return {"width": width, "height": height, "total_tokens": result.total_tokens}
 
 
@@ -59,7 +82,7 @@ async def main(env: Mapping[str, str]) -> int:
         return 2
 
     model = MODELS[provider]
-    report: dict[str, str | int] = {"provider": provider, "model": model}
+    report: dict[str, str | int | float] = {"provider": provider, "model": model}
     started = time.monotonic()
     # Keep even SDK debug logs and provider errors out of the Actions log.
     previous = logging.root.manager.disable
@@ -79,6 +102,8 @@ async def main(env: Mapping[str, str]) -> int:
         status = "connection"
     except APIStatusError as exc:
         status = f"http_{exc.status_code}"
+    except ImageProviderError as exc:
+        status = "timeout" if exc.status_code == 504 else f"provider_{exc.status_code}"
     except ImageRefusedError:
         status = "moderation"
     except ImageRequestError:

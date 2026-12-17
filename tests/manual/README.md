@@ -69,23 +69,31 @@ PYTHONPATH=. uv run --no-sync python tests/manual/model_gateway_socket_limit.py
 
 [Image provider canary](../../.github/workflows/image-canary.yml) 独立于 PR 和本地模型质量回归。
 只有非 fork 仓库的受保护默认分支可以运行，定时为每天北京时间 04:47（前一日 UTC 20:47），也支持手动触发。
-仓库变量 `IMAGE_CANARY_ENABLED` 未设置或不为 `1` 时跳过付费作业，跳过不代表模型正常。
+仓库总开关 `IMAGE_CANARY_ENABLED` 和对应厂商开关都设为 `1` 才执行。升级前已开总开关的仓库也需逐家选择，
+包含原来的 OpenAI 和方舟。作业名带 `disabled` 时所有步骤跳过，不能算作验证通过。
 
-1. 先在厂商侧为测试单独设限，使用仅能调用指定模型的低额度 Key。每次完整执行预计两张，
-   每月 31 夜预计每家各 31 张，手动触发或重跑另计。按当前厂商价格预留费用，超时也可能计费。
-   脚本限制请求次数，不提供金额硬上限。
-2. 在仓库创建两个 GitHub Environments，只允许受保护默认分支部署。分别在
-   `image-canary-openai` 配置环境密钥 `IMAGE_CANARY_OPENAI_KEY`，在 `image-canary-ark`
-   配置环境密钥 `IMAGE_CANARY_ARK_KEY`。不要使用仓库级同名密钥。确认托管 runner 所在地区允许访问对应服务。
-3. 最后将仓库 Actions 变量 `IMAGE_CANARY_ENABLED` 设为 `1`，在默认分支手动运行一次，核对两个作业和厂商用量。
-   关闭时删除变量或设为 `0`。运行中的任务不会因此撤销。开启 Actions 失败通知，并检查最近成功时间，
+| 厂商、型号 | 单次参数 | 仓库 Actions 变量 | GitHub Environment | 该环境的 Secret |
+|---|---|---|---|---|
+| OpenAI `gpt-image-2.6-sunburst` | 1024×1024、low | `IMAGE_CANARY_OPENAI_ENABLED` | `image-canary-openai` | `IMAGE_CANARY_OPENAI_KEY` |
+| 方舟 `doubao-seedream-5-5-261028` | 1K | `IMAGE_CANARY_ARK_ENABLED` | `image-canary-ark` | `IMAGE_CANARY_ARK_KEY` |
+| Gemini `gemini-nano-banana-3` | 1K、仅图像 | `IMAGE_CANARY_GEMINI_ENABLED` | `image-canary-gemini` | `IMAGE_CANARY_GEMINI_KEY` |
+| BFL `flux-3.1-image` | 1MP、fast | `IMAGE_CANARY_BFL_ENABLED` | `image-canary-bfl` | `IMAGE_CANARY_BFL_KEY` |
+| 通义万相 `wan2.7-image-pro` | 1K、1 张 | `IMAGE_CANARY_WAN_ENABLED` | `image-canary-wan` | `IMAGE_CANARY_WAN_KEY` |
+
+1. 先在厂商侧为测试独立设限，使用仅能调用指定模型的低额度 Key。每个启用的厂商每夜预计一张，
+   手动触发或重跑另计。按当前厂商价格预留费用，超时也可能计费。脚本限制请求次数，不提供金额硬上限。
+2. 为需要测试的厂商创建表中环境，只允许受保护默认分支部署，分别配置环境密钥。不要使用仓库级同名密钥。
+   确认托管 runner 所在地区允许访问对应服务。通义使用北京的 DashScope 地址，方舟使用北京地址。
+3. 设置相应厂商的仓库变量，最后开启总开关。在默认分支手动运行一次，核对启用的作业和厂商用量。
+   关闭时删除相应变量或设为 `0`。运行中的任务不会因此撤销。开启 Actions 失败通知，并检查最近成功时间，
    [定时任务可能延迟或漏跑](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
 
 [单次探测](image_generation_canary.py) 使用与 [平台手工验收](image_generation_live.py) 相同的生产驱动和最低档探测参数。
-OpenAI 用 `gpt-image-2.6-sunburst` 低质量 1024×1024，方舟用 `doubao-seedream-5-5-261028` 的 1K。
-每个作业只调一次生成，SDK 重试关闭，不另做付费的连接检查。核对单张、解码、尺寸、token 用量和方舟张数。
-不写入图片、提示词、响应正文或异常原文。配置错误退出 2，厂商、网络或响应异常退出 1。
-遇到 `http_401`、`http_403` 先看凭证与地域，`http_429` 查配额，`invalid_response` 查接口和模型变更。
+每个作业只提交一次生成，不重试，不另做付费连接检查。BFL 在同一时限内轮询已受理任务，BFL 和万相还需下载结果。
+核对单张、解码和尺寸。OpenAI、方舟与 Gemini 验证总 token，方舟另验张数。万相检查上游报告的张数，
+BFL 检查完成时的 credits，缺失时均报错。日志不写图片、签名链接、提示词、响应正文或异常原文。
+配置错误退出 2，厂商、网络或响应异常退出 1。遇到 `http_` 或 `provider_` 前缀的 401、403 先看凭证与地域，
+429 查配额，`invalid_response` 查尺寸、用量字段和模型变更。
 编辑、拆层、Agent 文件回读和网关计价仍用手工脚本验收。离线回归可运行
 `uv run --no-sync pytest tests/unit/test_image_generation_canary.py -q`，该测试用内存 HTTP 替身，不需要凭证。
 
