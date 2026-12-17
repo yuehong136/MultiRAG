@@ -4,9 +4,10 @@ import hashlib
 import json
 from typing import Annotated, Any, Literal, Self
 
-from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from common.image_providers import ImageRequestError, validate_options
+from common.image_selection import validate_image_parameters
 from core.llm.image_generation import Base
 
 ImageId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -19,21 +20,11 @@ class ImageGenerationError(Exception):
         self.status = status
 
 
-def _closed(schema: dict[str, Any]) -> dict[str, Any]:
-    """Do not pass arbitrary SDK options, credentials or transport overrides."""
-    if schema.get("type") == "object":
-        return {**schema, "properties": {k: _closed(v) for k, v in schema.get("properties", {}).items()}, "additionalProperties": False}
-    if schema.get("type") == "array":
-        return {**schema, "items": _closed(schema["items"])}
-    if schema.get("type") == "string":
-        return {"maxLength": 1024, **schema}
-    return schema
-
-
 def validate_parameters(driver: type[Base], params: dict[str, Any]) -> None:
-    specification = _closed({"type": "object", "properties": driver.PARAMETERS})
-    if not Draft202012Validator(specification).is_valid(params):
-        raise ImageGenerationError("invalid_parameters")
+    try:
+        validate_image_parameters(driver.PARAMETERS, params)
+    except ImageRequestError as exc:
+        raise ImageGenerationError("invalid_parameters") from exc
 
 
 class GenerationRequest(BaseModel):
@@ -79,3 +70,7 @@ class GenerationRequest(BaseModel):
             raise ImageGenerationError("too_many_references")
         if self.params.get("background") == "transparent" and self.params.get("output_format") == "jpeg":
             raise ImageGenerationError("invalid_parameters")
+        try:
+            validate_options(getattr(driver, "_FACTORY_NAME", ""), self.prompt, len(self.image_ids), self.mask_file_id is not None, self.params)
+        except ImageRequestError as exc:
+            raise ImageGenerationError("invalid_parameters") from exc

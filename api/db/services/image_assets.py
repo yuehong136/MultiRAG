@@ -1,17 +1,15 @@
 """Runtime image inputs and outputs shared by the editor, chats and Agent tools."""
 
 import asyncio
-from io import BytesIO
 from typing import Any
 
-from PIL import Image, ImageOps, UnidentifiedImageError
-
 from api.db.services.file_service import FileService, RuntimeAttachmentError
+from common.image_providers import ImageRequestError
+from common.image_selection import checked_mask
 from core.llm.image_generation import InputImage, image_mime_type
 
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 _MAX_INPUT_BYTES = 128 * 1024 * 1024
-_MAX_PIXELS = 8192 * 8192
 
 
 def runtime_image_url(file_id: str) -> str:
@@ -49,43 +47,10 @@ async def input_images(owner_id: str, file_ids: list[str]) -> list[InputImage]:
 
 
 def _checked_mask(base: InputImage, mask: InputImage, encoding: str) -> tuple[InputImage, tuple[str, bytes, str]]:
-    """The Web editor sends transparent pixels for the area to edit in display orientation."""
-    if mask.mime_type != "image/png" or len(mask.data) >= 4_000_000:
-        raise RuntimeAttachmentError("The selection must be a PNG smaller than 4 MB.")
     try:
-        with Image.open(BytesIO(base.data)) as source, Image.open(BytesIO(mask.data)) as overlay:
-            if any(image.width * image.height > _MAX_PIXELS or getattr(image, "is_animated", False) for image in (source, overlay)):
-                raise RuntimeAttachmentError("Unsupported image dimensions or animation.")
-            if overlay.format != "PNG" or "A" not in overlay.getbands():
-                raise RuntimeAttachmentError("A selection requires a PNG alpha channel.")
-            normalized = ImageOps.exif_transpose(source)
-            if overlay.size != normalized.size:
-                raise RuntimeAttachmentError("The selection must match the first image.")
-            alpha = overlay.getchannel("A")
-            if alpha.getextrema()[0] != 0:
-                raise RuntimeAttachmentError("The selection is empty.")
-            if source.format != "PNG" or source.getexif().get(274, 1) != 1:
-                buf = BytesIO()
-                normalized.convert("RGBA").save(buf, format="PNG")
-                if buf.tell() >= 50_000_000:
-                    raise RuntimeAttachmentError("The normalized image is too large.")
-                base = InputImage(buf.getvalue(), "image/png", "base.png")
-            if encoding == "alpha":
-                data = mask.data
-            elif encoding in ("binary", "grayscale"):
-                selection = ImageOps.invert(alpha)
-                if encoding == "binary":
-                    selection = selection.point([0] * 128 + [255] * 128)
-                buf = BytesIO()
-                selection.save(buf, format="PNG")
-                data = buf.getvalue()
-            else:
-                raise RuntimeAttachmentError("This model does not support selection editing.")
-    except RuntimeAttachmentError:
-        raise
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError, ValueError) as exc:
-        raise RuntimeAttachmentError("The selection or base image is invalid.") from exc
-    return base, ("mask.png", data, "image/png")
+        return checked_mask(base, mask, encoding)
+    except ImageRequestError as exc:
+        raise RuntimeAttachmentError(str(exc)) from exc
 
 
 async def selection(owner_id: str, images: list[InputImage], file_id: str, encoding: str | None) -> tuple[str, bytes, str]:

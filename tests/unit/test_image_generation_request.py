@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from api.db.db_models import ImageBatch
 from api.db.services import image_generation_service as service
 from api.db.services.image_request import GenerationRequest, ImageGenerationError
-from core.llm.image_generation import GeneratedImage, ImageResult, OpenAIImage, VolcEngineImage
+from core.llm.image_generation import Base, FluxImage, GeneratedImage, ImageResult, OpenAIImage, VolcEngineImage, WanImage
 
 REQUEST: dict[str, Any] = {"request_id": "ui-1234567", "model_id": "a" * 32, "prompt": " a kite "}
 BASE = "b" * 32
@@ -75,6 +75,24 @@ def test_model_capabilities_and_fingerprint() -> None:
     b = GenerationRequest.model_validate({**REQUEST, "params": {"quality": "low", "n": 2}, "image_ids": [BASE, MASK]})
     c = GenerationRequest.model_validate({**REQUEST, "params": {"n": 2, "quality": "low"}, "image_ids": [MASK, BASE]})
     assert a.fingerprint == b.fingerprint != c.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("driver", "options", "images", "mask"),
+    [
+        (FluxImage, {"width": 1024}, 0, False),
+        (FluxImage, {"width": 1024, "height": 1024, "resolution": "1k"}, 1, False),
+        (FluxImage, {"resolution": "match_first_image"}, 0, False),
+        (FluxImage, {}, 10, True),
+        (WanImage, {"size": "4K"}, 1, False),
+        (WanImage, {"size": "3200*3200"}, 1, False),
+        (WanImage, {"size": "200*400"}, 0, False),
+    ],
+)
+def test_native_combinations_fail_before_reservation(driver: type[Base], options: dict[str, Any], images: int, mask: bool) -> None:
+    request = GenerationRequest.model_validate({**REQUEST, "params": options, "image_ids": [f"{index:032x}" for index in range(images)], "mask_file_id": MASK if mask else None})
+    with pytest.raises(ImageGenerationError, match="invalid_parameters"):
+        request.check_model(driver)
 
 
 def test_stale_job_gets_no_automatic_resubmission() -> None:

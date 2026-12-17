@@ -31,6 +31,31 @@ def _inline(image: InputImage) -> str:
     return f"data:{image.mime_type};base64,{base64.b64encode(image.data).decode('ascii')}"
 
 
+def validate_options(provider: str, prompt: str, references: int, has_mask: bool, options: dict[str, Any]) -> None:
+    """Validate option combinations after schema checks, before reserving or sending a paid request."""
+    if provider == "Tongyi-Qianwen":
+        if len(prompt) > 5000:
+            raise ImageRequestError("Wan prompts are limited to 5000 characters.")
+        size = options.get("size", "2K")
+        if "*" in size:
+            width, height = map(int, size.split("*"))
+            if max(width, height) > 8 * min(width, height) or not 768**2 <= width * height <= (2048 if references else 4096) ** 2:
+                raise ImageRequestError("Wan image dimensions are out of range.")
+        elif references and size == "4K":
+            raise ImageRequestError("Wan edits support 1K or 2K.")
+    if provider == "BFL":
+        if has_mask and references > 9:
+            raise ImageRequestError("FLUX accepts up to nine references with a selection.")
+        if not references and "match_first_image" in options.values():
+            raise ImageRequestError("Matching a reference requires an image.")
+        if "width" in options or "height" in options:
+            if not {"width", "height"} <= options.keys() or "resolution" in options or "aspect_ratio" in options:
+                raise ImageRequestError("Set width and height together, without resolution or aspect ratio.")
+            width, height = options["width"], options["height"]
+            if max(width, height) > 8 * min(width, height) or not 250000 <= width * height <= 16822272:
+                raise ImageRequestError("FLUX image dimensions are out of range.")
+
+
 def _validate(provider: str, prompt: str, images: list[InputImage], options: dict[str, Any]) -> InputImage | None:
     mask = options.pop("mask", None)
     if not prompt.strip():
@@ -42,6 +67,7 @@ def _validate(provider: str, prompt: str, images: list[InputImage], options: dic
         raise ImageRequestError("Unsupported image parameter or value.")
     if len(images) > MAX_REFERENCES[provider]:
         raise ImageRequestError("Too many reference images.")
+    validate_options(provider, prompt, len(images), mask is not None, options)
     for image in images:
         if image_mime_type(image.data) != image.mime_type or (provider != "Gemini" and len(image.data) > 20 * 1024 * 1024):
             raise ImageRequestError("Unsupported or oversized input image.")
@@ -56,15 +82,6 @@ def _validate(provider: str, prompt: str, images: list[InputImage], options: dic
 
 async def _wan(client: httpx.AsyncClient, key: str, base_url: str | None, prompt: str, images: list[InputImage], options: dict[str, Any]) -> ImageResult:
     # https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference
-    if len(prompt) > 5000:
-        raise ImageRequestError("Wan prompts are limited to 5000 characters.")
-    size = options.get("size", "2K")
-    if "*" in size:
-        width, height = map(int, size.split("*"))
-        if max(width, height) > 8 * min(width, height) or not 768**2 <= width * height <= (2048 if images else 4096) ** 2:
-            raise ImageRequestError("Wan image dimensions are out of range.")
-    elif images and size == "4K":
-        raise ImageRequestError("Wan edits support 1K or 2K.")
     content = [{"image": _inline(image)} for image in images]
     content.append({"text": prompt})
     body = {"model": MODELS["Tongyi-Qianwen"], "input": {"messages": [{"role": "user", "content": content}]}, "parameters": options}
@@ -167,16 +184,6 @@ async def submit_flux(client: httpx.AsyncClient, key: str, base_url: str | None,
     # https://docs.bfl.ai/api-reference/utility/generate-an-image-with-flux-3-1
     images = images or []
     mask = _validate("BFL", prompt, images, params)
-    if mask and len(images) > 9:
-        raise ImageRequestError("FLUX accepts up to nine references with a selection.")
-    if not images and "match_first_image" in params.values():
-        raise ImageRequestError("Matching a reference requires an image.")
-    if "width" in params or "height" in params:
-        if not {"width", "height"} <= params.keys() or "resolution" in params or "aspect_ratio" in params:
-            raise ImageRequestError("Set width and height together, without resolution or aspect ratio.")
-        width, height = params["width"], params["height"]
-        if max(width, height) > 8 * min(width, height) or not 250000 <= width * height <= 16822272:
-            raise ImageRequestError("FLUX image dimensions are out of range.")
     body = {"prompt": prompt, **params}
     if images:
         body["images"] = [_inline(image) for image in images]
