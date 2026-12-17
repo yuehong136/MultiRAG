@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from api.model_gateway.catalog import IMAGE_GENERATION, RELAY_FACTORIES, ModelUnavailable, endpoints_of, relay_types, upstream_from_config
+from api.model_gateway.catalog import IMAGE_EDITS, IMAGE_GENERATION, RELAY_FACTORIES, ModelUnavailable, endpoints_of, image_endpoints, relay_types, takes_reference_images, upstream_from_config
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
 _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1/", "https://relay.internal/openai/v1", "https://relay.internal/custom"]
@@ -312,6 +312,26 @@ def test_openai_image_models_are_called_on_the_images_api_of_the_same_root(api_b
 
     assert target.endpoint_url(IMAGE_GENERATION) == f"{(api_base or 'https://api.openai.com/v1').rstrip('/')}/images/generations"
     assert target.model_name == "gpt-image-2.6-sunburst"
+
+
+@pytest.mark.parametrize("api_base", _OPENAI_BASE_URLS)
+def test_openai_image_models_take_edits_on_the_same_root(api_base):
+    """OpenAI's SDK posts ``images.edit()`` to ``images/edits`` under the base URL its other calls use."""
+    target = upstream_from_config(_config("OpenAI", api_base, "gpt-image-2.6-sunburst"), MODEL_ID, IMAGE_GENERATION)
+
+    assert target.image_edits
+    assert target.endpoint_url(IMAGE_EDITS) == f"{(api_base or 'https://api.openai.com/v1').rstrip('/')}/images/edits"
+    # The endpoint is the image models': a chat model of the same service is not offered on it.
+    assert not upstream_from_config(_config("OpenAI", api_base, "gpt-5.4"), MODEL_ID, "chat").image_edits
+
+
+def test_where_a_providers_image_models_take_the_images_to_work_from():
+    # OpenAI has an endpoint for them; Ark reads them from the generation request, so its models have no second endpoint.
+    assert (image_endpoints("OpenAI"), image_endpoints("VolcEngine"), image_endpoints("Gemini")) == (("images.generations", "images.edits"), ("images.generations",), ())
+    assert not upstream_from_config(_config("VolcEngine", "", "doubao-seedream-5-5-261028"), MODEL_ID, IMAGE_GENERATION).image_edits
+    assert (takes_reference_images("OpenAI"), takes_reference_images("VolcEngine")) == (True, True)
+    # A provider whose image models are not relayed, and one outside the rules.
+    assert (takes_reference_images("SILICONFLOW"), takes_reference_images("Gemini")) == (False, False)
 
 
 _ARK = "https://ark.cn-beijing.volces.com/api/v3"

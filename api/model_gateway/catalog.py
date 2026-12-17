@@ -51,6 +51,8 @@ ANTHROPIC = "anthropic"
 ANTHROPIC_VERSION = "2023-06-01"
 # The capability of a model that makes images, and the endpoint it is called on: OpenAI's Images API.
 IMAGE_GENERATION = "image_generation"
+# OpenAI's endpoint for the images an image model works from, which it takes as files of a multipart form.
+IMAGE_EDITS = "image_edits"
 _ANTHROPIC_ROOT = "https://api.anthropic.com"
 
 
@@ -169,6 +171,10 @@ class _AddressRule:
     messages: Callable[[str], str] | None = None
     # The key the service takes, read out of the stored credential where a provider stores more than the key.
     credential: Callable[[str], str] | None = None
+    # Where the provider's image models take the images to work from: ``IMAGE_EDITS`` for OpenAI's own endpoint
+    # for them, ``IMAGE_GENERATION`` for a service that reads them from the JSON of the generation request itself.
+    # Empty when the gateway carries none to them.
+    reference_images: str = ""
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -196,13 +202,24 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "LocalAI": _AddressRule(responses=True, rerank=_RerankRule(_rerank_appended)),
     "LM-Studio": _AddressRule(responses=True),
     # The driver uses the configured base URL verbatim and has a default. The image models are called on
-    # ``images/generations`` under the same root, as OpenAI's SDK does; there is no ``core/llm`` driver to mirror yet.
-    "OpenAI": _AddressRule(default_base_url="https://api.openai.com/v1", ensure_version=False, responses=True, model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION})),
+    # ``images/generations`` and ``images/edits`` under the same root, as OpenAI's SDK and the image driver do.
+    "OpenAI": _AddressRule(
+        default_base_url="https://api.openai.com/v1",
+        ensure_version=False,
+        responses=True,
+        model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION}),
+        reference_images=IMAGE_EDITS,
+    ),
     # Ark's image models only, on ``images/generations`` under the root its drivers use (checked against the live
-    # service with Seedream 5.5). Its chat models are reached by an endpoint the stored credential may name instead
-    # of the model, which the gateway does not resolve.
+    # service with Seedream 5.5). Ark has no edits endpoint: the images to work from go in that request's own
+    # ``image`` field. Its chat models are reached by an endpoint the stored credential may name instead of the
+    # model, which the gateway does not resolve.
     "VolcEngine": _AddressRule(
-        default_base_url="https://ark.cn-beijing.volces.com/api/v3", ensure_version=False, model_types=frozenset({IMAGE_GENERATION}), credential=lambda stored: decode_volc_credentials(stored)[0]
+        default_base_url="https://ark.cn-beijing.volces.com/api/v3",
+        ensure_version=False,
+        model_types=frozenset({IMAGE_GENERATION}),
+        credential=lambda stored: decode_volc_credentials(stored)[0],
+        reference_images=IMAGE_GENERATION,
     ),
     # DashScope serves the Responses API on its compatible root, for some of its models, and the Messages API
     # under ``/apps/anthropic`` of the same host (both checked against the live service).
@@ -245,7 +262,7 @@ _RELAY_RULES: dict[str, _AddressRule] = {
 }
 RELAY_FACTORIES: frozenset[str] = frozenset(_RELAY_RULES)
 # Paths under the provider's root. Rerank has none: its rule yields the whole URL.
-_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings", "responses": "responses", IMAGE_GENERATION: "images/generations"}
+_ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "embeddings", "responses": "responses", IMAGE_GENERATION: "images/generations", IMAGE_EDITS: "images/edits"}
 # The endpoint each registered capability is called on. ``image2text`` is a
 # model that reads images: the vision drivers send it chat completions with
 # image parts, so to the gateway it is a chat model registered under another name.
@@ -275,6 +292,20 @@ def chat_endpoints(factory: str) -> tuple[str, ...]:
         return ("messages",)
     # On ``responses`` a model is relayed where its service has the API and asked over chat completions where not.
     return ("chat.completions", "messages", "responses")
+
+
+def image_endpoints(factory: str) -> tuple[str, ...]:
+    """The data plane endpoints a provider's image models can be called on."""
+    rule = _RELAY_RULES.get(factory)
+    if rule is None:
+        return ()
+    return ("images.generations", "images.edits") if rule.reference_images == IMAGE_EDITS else ("images.generations",)
+
+
+def takes_reference_images(factory: str) -> bool:
+    """Whether the gateway carries images to a provider's image models, on either of the two endpoints."""
+    rule = _RELAY_RULES.get(factory)
+    return rule is not None and bool(rule.reference_images)
 
 
 def endpoints_of(model_types: Iterable[str]) -> tuple[str, ...]:
@@ -311,6 +342,8 @@ class UpstreamTarget:
     responses: bool = False
     # The service also takes Anthropic Messages requests, at ``/v1/messages`` under this root; empty when it does not.
     messages_root: str = ""
+    # The service has OpenAI's ``images/edits`` for this image model, under the same root.
+    image_edits: bool = False
 
     def messages_surface(self) -> "UpstreamTarget | None":
         """This model on its service's own Messages API, or ``None`` when the service has none.
@@ -375,7 +408,15 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
         raise ModelUnavailable("missing_base_url")
     messages_root = rule.messages(base_url) if rule.messages is not None and model_type in (None, "chat", VISION) else ""
     return UpstreamTarget(
-        model_id=model_id, factory=factory, model_name=model_name, base_url=base_url, api_key=api_key, dialect=rule.dialect, responses=rule.serves_responses(model_name), messages_root=messages_root
+        model_id=model_id,
+        factory=factory,
+        model_name=model_name,
+        base_url=base_url,
+        api_key=api_key,
+        dialect=rule.dialect,
+        responses=rule.serves_responses(model_name),
+        messages_root=messages_root,
+        image_edits=rule.reference_images == IMAGE_EDITS and model_type in (None, IMAGE_GENERATION),
     )
 
 

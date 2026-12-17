@@ -1109,11 +1109,17 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
         "output_tokens_details": {"image_tokens": 272, "text_tokens": 0},
         "total_tokens": 284,
     }
+    # An edit reads its images, which the service counts in tokens of their own.
+    edit_usage = {**usage, "input_tokens": 350, "input_tokens_details": {"text_tokens": 30, "image_tokens": 320}, "total_tokens": 622}
     said = {"size": "1024x1024", "quality": "low", "output_format": "png"}
     completed = b"event: image_generation.completed\ndata: " + json.dumps({"type": "image_generation.completed", "b64_json": "A" * (2 << 20), **said, "usage": usage}).encode() + b"\n\n"
     requests: list[dict[str, Any]] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/images/edits"):
+            # A form, whose parts the unit tests compare one by one.
+            requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": request.content})
+            return httpx.Response(200, json={"created": 1, "data": [{"b64_json": "aGk="}], **said, "usage": edit_usage})
         body = json.loads(request.content)
         requests.append({"url": str(request.url), "authorization": request.headers.get("authorization"), "body": body})
         if request.url.path.endswith("/chat/completions"):
@@ -1133,7 +1139,8 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
 
     with management(owned_engine, owner) as admin:
         models = {item["model_id"]: item for item in admin.get(f"{_PREFIX}/catalog").json()["data"]["models"]}
-        assert (models[image_id]["servable_types"], models[image_id]["endpoints"], models[image_id]["state"]) == (["image_generation"], ["images.generations"], "callable")
+        # OpenAI's image models are also given images to work from, on an endpoint of its own.
+        assert (models[image_id]["servable_types"], models[image_id]["endpoints"], models[image_id]["state"]) == (["image_generation"], ["images.generations", "images.edits"], "callable")
         # What its image tokens cost is listed with the price: the text output rate alone would read as free.
         listed = default_table().lookup("OpenAI", "gpt-image-2")
         assert models[image_id]["pricing"]["output_cost_per_image_token"] == float(listed.base.output_image) > models[image_id]["pricing"]["output_cost_per_token"]
@@ -1145,7 +1152,7 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
         client = sdk(gateway, key)
         architectures = {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data}
-        assert architectures == {"gpt-image-2": "text->image", "qwen-chat": "text->text"}
+        assert architectures == {"gpt-image-2": "text+image->image", "qwen-chat": "text->text"}
 
         made = client.images.generate(model="gpt-image-2", **asked)  # type: ignore[call-overload]
         assert (made.data[0].b64_json, made.size, made.usage.total_tokens, made.usage.output_tokens_details.image_tokens) == ("aGk=", "1024x1024", 284, 272)
@@ -1153,6 +1160,13 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
 
         events = list(client.images.generate(model="gpt-image-2", stream=True, **asked))  # type: ignore[call-overload]
         assert [(event.type, len(event.b64_json), event.usage.total_tokens) for event in events] == [("image_generation.completed", 2 << 20, 284)]
+
+        picture = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+        edited = client.images.edit(model="gpt-image-2", image=("square.png", picture, "image/png"), prompt="make it blue", quality="low")
+        assert (edited.data[0].b64_json, edited.usage.total_tokens, edited.usage.input_tokens_details.image_tokens) == ("aGk=", 622, 320)
+        assert (requests[-1]["url"], requests[-1]["authorization"]) == ("https://api.openai.com/v1/images/edits", "Bearer openai-secret")
+        # The picture as it was sent, under the name the service knows the model by.
+        assert picture in requests[-1]["body"] and b'name="model"\r\n\r\ngpt-image-2\r\n' in requests[-1]["body"]
 
         forwarded = len(requests)
         with pytest.raises(openai.BadRequestError) as mismatch:
@@ -1179,12 +1193,17 @@ def test_image_models_are_served_on_the_images_endpoint_logged_with_their_cost_a
     cost = price.cost(12, 272, input_image_tokens=0, output_image_tokens=272)
     assert cost > 272 * price.base.input
     details = {**said, "generated_images": 1, "input_tokens_details": usage["input_tokens_details"], "output_tokens_details": usage["output_tokens_details"]}
+    # The images an edit read are charged at the image input rate, and their number is kept from the request.
+    edit_cost = price.cost(350, 272, input_image_tokens=320, output_image_tokens=272)
+    assert edit_cost == cost + 18 * price.base.input + 320 * price.base.input_image
+    edit_details = {**details, "input_images": 1, "input_tokens_details": edit_usage["input_tokens_details"]}
     rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
     assert [
         (row.endpoint, row.stream, row.status_code, row.upstream_model_id, row.prompt_tokens, row.completion_tokens, row.total_tokens, row.usage_source, row.cost, row.usage_details) for row in rows
     ] == [
         ("images.generations", False, 200, image_id, 12, 272, 284, "reported", cost, details),
         ("images.generations", True, 200, image_id, 12, 272, 284, "reported", cost, details),
+        ("images.edits", False, 200, image_id, 350, 272, 622, "reported", edit_cost, edit_details),
         ("images.generations", False, 400, None, None, None, None, "unavailable", None, None),
     ]
 
@@ -1234,7 +1253,8 @@ def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by
     picture = "data:image/png;base64,aGk="
     with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
         client = sdk(gateway, key)
-        assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {seedream: "text->image"}
+        # Ark's models are given images too, in the generation request, so they have the one endpoint.
+        assert {model.id: model.to_dict()["architecture"]["modality"] for model in client.models.list().data} == {seedream: "text+image->image"}
 
         # Ark's own fields ride beside OpenAI's, as its SDK and LiteLLM send them; nothing is renamed or dropped.
         fields = {"watermark": False, "seed": 7, "optimize_prompt_options": {"mode": "standard"}, "safety_identifier": "user-1", "output_format": "png", "background": "opaque"}
@@ -1254,6 +1274,13 @@ def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by
         assert [(item["z_index"], item["size"]) for item in layers.to_dict()["data"]] == [(0, "2048x2048"), (1, "612x408")]
         assert requests[-1]["body"]["layer_decomposition_options"] == {"max_images": 5}
 
+        # Ark has no edits endpoint, and a form is not turned into its JSON.
+        forwarded = len(requests)
+        with pytest.raises(openai.BadRequestError) as no_endpoint:
+            client.images.edit(model=seedream, image=("logo.png", b"\x89PNG", "image/png"), prompt="put the logo on it")
+        assert no_endpoint.value.code == "model_endpoint_mismatch" and "/v1/images/generations" in str(no_endpoint.value)
+        assert len(requests) == forwarded
+
     small, large, given = Decimal("0.018571429"), Decimal("0.032857143"), Decimal("0.007142857")
     rows = [row for row in logs(owned_engine) if row.tenant_id == owner]
     # Ark reports no input tokens; a call costs what its images cost, each by its own pixels.
@@ -1261,6 +1288,7 @@ def test_a_volcengine_image_model_is_relayed_with_arks_own_fields_and_charged_by
         ("images.generations", 200, image_id, None, 4096, 4096, "reported", small, {"generated_images": 1, "image_sizes": ["1024x1024"]}),
         ("images.generations", 200, image_id, None, 4096, 4096, "reported", large + 2 * given, {"generated_images": 1, "input_images": 2, "image_sizes": ["2048x2048"]}),
         ("images.generations", 200, image_id, None, 17360, 17360, "reported", large + small + given, {"generated_images": 2, "input_images": 1, "image_sizes": ["2048x2048", "612x408"]}),
+        ("images.edits", 400, None, None, None, None, "unavailable", None, {"input_images": 1}),
     ]
 
 
