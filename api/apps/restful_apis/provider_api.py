@@ -99,6 +99,7 @@ def listed_model(model: TenantModel, instance: TenantModelInstance, provider: Te
             "parameters": driver.PARAMETERS if driver else {},
             "per_request": list(driver.PER_REQUEST) if driver else [],
             "per_request_unless": list(driver.PER_REQUEST_UNLESS) if driver else [],
+            **({"mask_encoding": driver.MASK_ENCODING} if driver and driver.MASK_ENCODING else {}),
         }
     return item
 

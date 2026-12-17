@@ -27,15 +27,18 @@ from agent.tools.base import ToolBase, ToolMeta, ToolParamBase, current_tool_cal
 from api.db.db_models import db_connection
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.file_service import FileService, RuntimeAttachmentError
+from api.db.services.image_assets import EXTENSIONS, input_images, runtime_image_url, selection, store_runtime_image
+from api.db.services.image_usage_service import ImageUsageContext
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
 from common.exceptions import ToolError
 from core.llm import ImageGenerationModel
-from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult, InputImage, image_mime_type
+from core.llm.image_generation import ImageRefusedError, ImageRequestError, ImageResult, InputImage
+
+__all__ = ["ImageGeneration", "ImageGenerationParam", "runtime_image_url", "runtime_images_context", "store_runtime_image"]
 
 _FILE_ID = re.compile(r"[0-9a-f]{32}")
 _PIXELS = re.compile(r"[1-9]\d*x[1-9]\d*")
-_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 # What the chat model reads when the provider's safety system refuses. Left with the provider's own error it
 # rewords the prompt and calls again, a second wait that mostly ends the same way; OpenAI's guidance for a
 # blocked request is to tell the user, not to retry.
@@ -55,21 +58,6 @@ def _set_values(params: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def runtime_image_url(file_id: str) -> str:
-    """Where a signed-in owner reads a runtime image; the file ID is the only reference kept in history."""
-    return f"/api/v1/documents/runtime/{file_id}/image"
-
-
-def store_runtime_image(owner_id: str, data: bytes, mime_type: str, stem: str = "image", origin: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Keep an image as the owner's runtime file and describe it as an ``_ARTIFACTS`` entry with its ``id``.
-
-    ``origin`` is the run that made it, ``Canvas.run_file_origin``: what a shared run's viewer reads it by.
-    """
-    name = f"{stem}.{_EXTENSIONS[mime_type]}"
-    descriptor = FileService.store_runtime_file(owner_id, name, data, mime_type, origin)
-    return {"id": descriptor["id"], "name": name, "url": runtime_image_url(descriptor["id"]), "mime_type": mime_type, "size": len(data)}
-
-
 async def runtime_images_context(owner_id: str, file_refs: Any) -> str:
     """What to tell the model about the images attached to this turn, so it can name them in ``image_ids``."""
     ids = [ref["id"] for ref in file_refs or [] if isinstance(ref, dict) and isinstance(ref.get("id"), str) and _FILE_ID.fullmatch(ref["id"])]
@@ -79,7 +67,7 @@ async def runtime_images_context(owner_id: str, file_refs: Any) -> str:
         files = await FileService.resolve_runtime_uploads(owner_id, ids)
     except RuntimeAttachmentError:
         return ""
-    lines = [f"- {file['id']} ({file['name']})" for file in files if file["mime_type"] in _EXTENSIONS]
+    lines = [f"- {file['id']} ({file['name']})" for file in files if file["mime_type"] in EXTENSIONS]
     if not lines:
         return ""
     return "Images attached to the user's latest message, by file ID:\n" + "\n".join(lines)
@@ -163,6 +151,11 @@ class ImageGeneration(ToolBase, ABC):
     def get_meta(self) -> dict[str, Any]:
         meta = self._param.get_meta()
         function = meta["function"]
+        if self._driver and self._driver.MASK_ENCODING:
+            function["parameters"]["properties"]["mask_file_id"] = {
+                "type": "string",
+                "description": "Only for a selection supplied by the user. File ID of the transparent PNG mask for the first image. Omit the mask from image_ids.",
+            }
         for name, schema in self._request_parameters.items():
             function["parameters"]["properties"][name] = {key: schema[key] for key in ("type", "description", "enum") if key in schema}
         if self._driver is not None and (note := self._driver.usage_note(self._param.fixed_params())):
@@ -207,19 +200,10 @@ class ImageGeneration(ToolBase, ABC):
             return []
         if not isinstance(image_ids, list) or not all(isinstance(file_id, str) and _FILE_ID.fullmatch(file_id) for file_id in image_ids):
             raise ToolError("image_ids must be file IDs of 32 lowercase hexadecimal characters", code="invalid_arguments")
-        owner_id = self._canvas.artifact_owner_id
         try:
-            files = await FileService.resolve_runtime_uploads(owner_id, image_ids)
-        except RuntimeAttachmentError:
-            raise ToolError("An image in image_ids does not exist or does not belong to this user", code="invalid_arguments") from None
-        images: list[InputImage] = []
-        for file in files:
-            data = await asyncio.to_thread(FileService.get_blob, owner_id, file["id"])
-            mime_type = image_mime_type(data or b"")
-            if mime_type is None:
-                raise ToolError(f"File {file['id']} is not a PNG, JPEG or WebP image", code="invalid_arguments")
-            images.append(InputImage(data, mime_type, file["name"]))
-        return images
+            return await input_images(self._canvas.artifact_owner_id, image_ids)
+        except RuntimeAttachmentError as error:
+            raise ToolError(str(error), code="invalid_arguments") from None
 
     async def _invoke_async(self, **kwargs: Any) -> str:
         if self.check_if_canceled("ImageGeneration processing"):
@@ -228,11 +212,27 @@ class ImageGeneration(ToolBase, ABC):
         if not prompt and self._needs_prompt:
             raise ToolError("prompt is required", code="invalid_arguments")
         images = await self._input_images(kwargs.get("image_ids"))
+        chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
+        if mask := kwargs.get("mask_file_id"):
+            if not isinstance(mask, str) or not _FILE_ID.fullmatch(mask) or mask in (kwargs.get("image_ids") or []):
+                raise ToolError("A selection requires a separate mask file ID.", code="invalid_arguments")
+            try:
+                chosen["mask"] = await selection(self._canvas.artifact_owner_id, images, mask, getattr(self._driver, "MASK_ENCODING", None))
+            except RuntimeAttachmentError as error:
+                raise ToolError(str(error), code="invalid_arguments") from None
+        context = self._canvas.get_run_context()
+        call = current_tool_call()
+        usage = ImageUsageContext(
+            actor_id=context.principal.platform_user_id if context and context.principal else None,
+            source="agent",
+            agent_id=getattr(self._canvas, "_id", None),
+            run_id=self._canvas.task_id,
+            tool_call_id=call.call_id if call else None,
+        )
         bundle = await asyncio.to_thread(self._load_model)
         try:
             # What the image model is not given, it decides itself.
-            chosen = {name: kwargs[name] for name in self._request_parameters if kwargs.get(name) not in ("", None)}
-            result: ImageResult = await bundle.async_generate_image(prompt, images, **chosen, **self._param.fixed_params())
+            result: ImageResult = await bundle.async_generate_image(prompt, images, usage_context=usage, **chosen, **self._param.fixed_params())
         except ImageRequestError as invalid:
             # The provider's own account of what the request got wrong: with it the model can ask again correctly.
             raise ToolError(f"The image provider did not accept the request: {invalid}", code="invalid_arguments") from invalid

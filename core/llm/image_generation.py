@@ -89,6 +89,8 @@ class ImageResult:
 
 
 class Base(ABC):
+    # How to encode an edit selection. Absent on models that only take references.
+    MASK_ENCODING: str | None = None
     # The cheapest request the provider's models take, for connection checks: a check is a real image.
     PROBE_PARAMS: dict[str, Any] = {}
     # What the models take besides the prompt and the images, by parameter name: ``enum`` where no other value
@@ -129,6 +131,7 @@ class OpenAIImage(Base):
     """OpenAI's Images API through its SDK: ``images.generate``, or ``images.edit`` when images are given."""
 
     _FACTORY_NAME = "OpenAI"
+    MASK_ENCODING = "alpha"
     PROBE_PARAMS = {"size": "1024x1024", "quality": "low"}
     PARAMETERS = {
         "size": {
