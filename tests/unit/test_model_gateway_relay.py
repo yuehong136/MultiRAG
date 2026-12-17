@@ -1447,7 +1447,8 @@ def test_refused_image_request_is_the_services_verdict_and_costs_nothing():
 
 def test_models_endpoint_says_which_models_make_images():
     gateway = _image_gateway(_completion)
-    # LiteLLM lists the image models as reading images: they do, on the edits endpoint, which is not relayed.
+    # LiteLLM lists the image models as reading images. That is about the images they edit, which is said by
+    # where the gateway carries images to them (see the image edit tests), not by the mark of a chat model.
     gateway.store.vision = {"image-default"}
 
     listed = {model["id"]: model["architecture"] for model in gateway.call("GET", "/v1/models", headers=AUTH).json()["data"]}

@@ -137,6 +137,8 @@ class RequestLogEntry:
     client: str | None = None
     client_version: str | None = None
     session_id: str | None = None
+    # What the request itself says that the answer does not, kept with the usage details: the images an edit was given.
+    given: dict[str, Any] | None = None
     # The price in force for this call; not stored, only the resulting cost is.
     price: ModelPrice | None = None
     # Deployments tried before the one that answered, then that one.

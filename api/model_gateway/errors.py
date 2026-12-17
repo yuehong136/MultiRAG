@@ -54,6 +54,10 @@ def request_too_large(limit: int) -> GatewayError:
     return GatewayError(413, f"Request body exceeds the {limit} byte limit.", error_type="invalid_request_error", code="request_too_large", headers=FINAL)
 
 
+def unsupported_media_type(expected: str) -> GatewayError:
+    return GatewayError(415, f"This endpoint takes a {expected} request body.", error_type="invalid_request_error", code="unsupported_media_type", headers=FINAL)
+
+
 def model_not_allowed(model: str) -> GatewayError:
     message = f"This API key is not allowed to use the model '{model}'. The key's owner can add the model to it; GET /v1/models lists what it may call now."
     return GatewayError(403, message, error_type="invalid_request_error", code="model_not_allowed", param="model", headers=FINAL)

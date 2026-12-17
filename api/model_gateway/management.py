@@ -79,7 +79,13 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
         "endpoints": [
             name
             for kind in model.servable_types
-            for name in (catalog.chat_endpoints(model.provider) if kind == "chat" else ("embeddings" if kind == "embedding" else "images.generations" if kind == catalog.IMAGE_GENERATION else kind,))
+            for name in (
+                catalog.chat_endpoints(model.provider)
+                if kind == "chat"
+                else catalog.image_endpoints(model.provider)
+                if kind == catalog.IMAGE_GENERATION
+                else ("embeddings" if kind == "embedding" else kind,)
+            )
         ],
         "state": model.state,
         "reason": model.reason,

@@ -11,6 +11,9 @@ the upstream credential, is dropped at the end. No credential is printed.
 MODEL_GATEWAY_LIVE_IMAGE_MODEL registers a model as ``image_generation`` and
 asks it for one small, low-quality image, complete and streamed, through
 ``/v1/images/generations``; each call is a real image at the provider's price.
+The image is then edited twice through ``/v1/images/edits``, as OpenAI's SDK
+sends an edit: once with a mask for a whole answer, once together with a second
+image for a stream. That is four images in all.
 It can stand in for the chat model, to check images alone. With
 MODEL_GATEWAY_LIVE_FACTORY=VolcEngine the model is a Seedream of Volcengine Ark,
 which has no stream: it is asked for one image, for an edit of an image given
@@ -65,15 +68,19 @@ _ARK_IMAGE = {"prompt": _IMAGE["prompt"], "size": "1K", "response_format": "b64_
 _IMAGE_FORMATS = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpeg", b"RIFF": "webp"}
 
 
-def _red_square(side: int = 64) -> str:
-    """A solid red PNG as a data URL; providers refuse images of only a few pixels."""
+def _png(side: int, row: bytes, colour_type: int) -> bytes:
+    """A square PNG whose rows are all ``row``; PNG's colour type 2 is RGB, 6 is RGB with alpha."""
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    rows = (b"\x00" + b"\xff\x00\x00" * side) * side
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
-    return "data:image/png;base64," + base64.b64encode(png).decode()
+    header = struct.pack(">IIBBBBB", side, side, 8, colour_type, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress((b"\x00" + row) * side)) + chunk(b"IEND", b"")
+
+
+def _red_square(side: int = 64) -> str:
+    """A solid red PNG as a data URL; providers refuse images of only a few pixels."""
+    return "data:image/png;base64," + base64.b64encode(_png(side, b"\xff\x00\x00" * side, 2)).decode()
 
 
 def _image_format(b64_json: str | None) -> str | None:
@@ -126,6 +133,34 @@ def _images(client: openai.OpenAI) -> list[str]:
     print(f"image stream: events={kinds} format={_image_format(getattr(last, 'b64_json', None))!r} usage={usage.model_dump(exclude_none=True) if usage else None}")
     if not kinds or kinds[-1] != "image_generation.completed" or _image_format(getattr(last, "b64_json", None)) is None:
         failures.append("the image stream did not end with a finished image")
+    if kind is not None and first is not None:
+        failures.extend(_image_edits(client, base64.b64decode(first.b64_json or "")))
+    return failures
+
+
+def _image_edits(client: openai.OpenAI, made: bytes) -> list[str]:
+    """Two edits of the image just made, as files of a form: with a mask for a whole answer, with a second image for a stream."""
+    failures: list[str] = []
+    side = int(str(_IMAGE["size"]).partition("x")[0])
+    # A mask is as large as the image and transparent where the image may change: here, its left half.
+    mask = _png(side, b"\x00\x00\x00\x00" * (side // 2) + b"\x00\x00\x00\xff" * (side - side // 2), 6)
+    circle = ("circle.png", made, "image/png")
+    edited = client.images.edit(model="live-image", image=circle, mask=("mask.png", mask, "image/png"), prompt="Make the left half of the circle blue.", size=_IMAGE["size"], quality="low")  # type: ignore[call-overload]
+    first = edited.data[0] if edited.data else None
+    kind = _image_format(first.b64_json if first else None)
+    print(f"image edit: format={kind!r} size={edited.size!r} quality={edited.quality!r} usage={edited.usage.model_dump(exclude_none=True) if edited.usage else None}")
+    if kind is None:
+        failures.append("the image model did not answer the edit with an image")
+    square = ("square.png", _png(256, b"\xff\x00\x00" * 256, 2), "image/png")
+    events = list(
+        client.images.edit(model="live-image", image=[circle, square], prompt="Put the red square next to the circle.", size=_IMAGE["size"], quality="low", stream=True, partial_images=1)  # type: ignore[call-overload]
+    )
+    kinds = [event.type for event in events]
+    last = events[-1] if events else None
+    usage = getattr(last, "usage", None)
+    print(f"image edit stream: events={kinds} format={_image_format(getattr(last, 'b64_json', None))!r} usage={usage.model_dump(exclude_none=True) if usage else None}")
+    if not kinds or kinds[-1] != "image_edit.completed" or _image_format(getattr(last, "b64_json", None)) is None:
+        failures.append("the image edit stream did not end with a finished image")
     return failures
 
 
@@ -324,10 +359,12 @@ def main() -> int:
                 f"tokens={row.prompt_tokens}/{row.completion_tokens}/{row.total_tokens} usage_source={row.usage_source} first_token_ms={row.first_token_ms} duration_ms={row.duration_ms} "
                 f"cost={row.cost}"
             )
-            if row.endpoint == "images.generations":
+            if row.endpoint in ("images.generations", "images.edits"):
                 print(f"    usage_details={row.usage_details}")
                 if not (row.usage_details or {}).get("generated_images"):
                     failures.append("an image call was logged without the number of images it made")
+                if row.endpoint == "images.edits" and not (row.usage_details or {}).get("input_images"):
+                    failures.append("an image edit was logged without the number of images it was given")
                 if price_map and row.cost is None:
                     failures.append("an image call was logged without a cost although the price map lists the model")
             if row.status_code != 200 or row.error_type is not None:

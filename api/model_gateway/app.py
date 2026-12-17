@@ -20,14 +20,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity
-from api.model_gateway.catalog import IMAGE_GENERATION
+from api.model_gateway.catalog import IMAGE_GENERATION, takes_reference_images
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
 from api.model_gateway.limits import Limiter, MemoryLimiter
 from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.redis_state import RedisAffinity, RedisCooldowns, RedisLimiter, shared_redis
-from api.model_gateway.relay import IMAGES, REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
+from api.model_gateway.relay import EDITS, IMAGES, REQUEST_ID_HEADER, Relay, caller_credential, request_id_of
 from api.model_gateway.retention import LogCleaner, LogPruner
 from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
 from common.app_config import ModelGatewayConfig, get_app_config
@@ -44,9 +44,11 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     OpenAI's model object says nothing about capabilities, so a caller could not
     tell which models read images; clients that know OpenRouter's field can.
     """
-    # Images are read on the chat endpoints. An image model takes its reference images on OpenAI's edits
-    # endpoint, which is not relayed, so what can be sent to it here is text.
-    inputs = ["text", "image"] if model.vision and "chat" in model.endpoints else ["text"]
+    # Images are read on the chat endpoints. An image model is given the images to work from on the edits endpoint,
+    # or in the generation request itself, where its service takes them and the gateway carries them there.
+    reads = model.vision and "chat" in model.endpoints
+    edits = IMAGE_GENERATION in model.endpoints and takes_reference_images(model.provider)
+    inputs = ["text", "image"] if reads or edits else ["text"]
     outputs = ["text"] if "chat" in model.endpoints else ["embeddings"] if "embedding" in model.endpoints else ["image"] if IMAGE_GENERATION in model.endpoints else ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
@@ -215,6 +217,12 @@ def create_app(
         """OpenAI's Images API, relayed as it is to the image model's own service; the images are not kept here."""
         relay: Relay = request.app.state.relay
         return await relay.handle(request, endpoint=IMAGES, model_type=IMAGE_GENERATION)
+
+    @app.post("/v1/images/edits")
+    async def image_edits(request: Request) -> Response:
+        """OpenAI's image edits: a multipart form with the images to work from, relayed part by part to a service that has the endpoint."""
+        relay: Relay = request.app.state.relay
+        return await relay.handle(request, endpoint=EDITS, model_type=IMAGE_GENERATION, multipart=True)
 
     @app.post("/v1/responses")
     async def responses(request: Request) -> Response:

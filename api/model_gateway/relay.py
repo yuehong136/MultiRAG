@@ -8,6 +8,10 @@ The one exception is the Responses API's response object, which is given the
 fields its specification requires where a service left them out (see
 ``open_responses``).
 
+An image edit is the one request that is not JSON: its images come as files
+of a multipart form, which is sent on part by part with the same single
+change, the model name (see ``multipart``).
+
 A caller may also speak another protocol than the model's service: a Messages
 request for a service without the Messages API, or a Responses request for one
 without the Responses API, goes out as a chat completion and its answer is
@@ -39,15 +43,17 @@ from fastapi.responses import Response, StreamingResponse
 from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, open_responses, rerank, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import Limiter, QuotaSpent, Subject, nano_usd
+from api.model_gateway.multipart import Form, read_form
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.responses_bridge import Bridge
 from api.model_gateway.router import STATUS_TIMEOUT, STATUS_UNREACHABLE, Router, is_retryable
 from api.model_gateway.store import Attempt, Caller, GatewayStore, RequestLogEntry, ResolvedModel
 from api.model_gateway.usage import (
     BY_GATEWAY,
+    INPUT_IMAGES,
     UNAVAILABLE,
     WEB_SEARCHES,
     WEB_SEARCHES_BY,
@@ -99,8 +105,13 @@ def _elapsed_ms(started: float) -> int:
 
 
 RESPONSES = "responses"
-# The name image generation calls are logged under.
+# The names image generation calls and image edits are logged under.
 IMAGES = "images.generations"
+EDITS = "images.edits"
+# The fields of an edit that hold the images to work from, as OpenAI's SDK and curl name them, and the one for the
+# part of the image to change.
+_EDITED_IMAGES = ("image", "image[]")
+MASK = "mask"
 
 
 def _sse_error(error: GatewayError, *, style: str = "") -> bytes:
@@ -406,11 +417,14 @@ class Relay:
         # Deployments whose service turned out to have no Responses API for them; they are asked over chat completions.
         self._without_responses: set[str] = set()
 
-    async def handle(self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None, compact: bool = False) -> Response:
+    async def handle(
+        self, request: Request, *, endpoint: str, model_type: str, messages_api: bool = False, rename: Callable[[str], str] | None = None, compact: bool = False, multipart: bool = False
+    ) -> Response:
         """Relay one call. ``messages_api`` takes an Anthropic Messages request and answers in that format.
 
         ``rename`` turns a client's own spelling of a model name, as its model list gave it, into the call name.
         ``compact`` marks the Responses API's request to shorten a conversation, ``POST /responses/compact``.
+        ``multipart`` marks a request whose body is a form with files, as an image edit's is.
         """
         request_id = request_id_of(request)
         started_at, started = datetime.now(UTC), time.monotonic()
@@ -429,8 +443,17 @@ class Relay:
         entry.client, entry.client_version, entry.session_id = clients.identify(request.headers)
         # Where the key's quotas stand, for a client that shows its user their limits.
         usage_headers: dict[str, str] = {}
+        form: Form | None = None
         try:
-            payload = await self._read_json(request)
+            if multipart:
+                form = await read_form(request, self._settings.max_image_request_bytes)
+                # What the routing below reads of a request, said by the form's fields.
+                payload: dict[str, Any] = {"stream": (form.text("stream") or "").strip().lower() == "true"}
+                payload.update({name: said for name in ("model", "user") if (said := form.text(name)) is not None})
+                given = {INPUT_IMAGES: form.files(*_EDITED_IMAGES), MASK: form.files(MASK) > 0}
+                entry.given = {name: value for name, value in given.items() if value}
+            else:
+                payload = await self._read_json(request)
             model_name = payload.get("model")
             if not isinstance(model_name, str) or not model_name.strip():
                 raise errors.invalid_request("You must provide a model parameter.", param="model", code="missing_model")
@@ -442,6 +465,13 @@ class Relay:
             end_user = payload.get("user")
             entry.end_user = end_user[:_MAX_END_USER_LENGTH] if isinstance(end_user, str) and end_user else None
             deployments = await self._store.resolve_deployments(caller, model_name, model_type)
+            if entry.endpoint == EDITS:
+                # The form goes to a service that has OpenAI's edits endpoint. Others take the images to work from
+                # in the generation request itself, in fields of their own, and nothing here turns a form into those.
+                deployments = [item for item in deployments if item.upstream.image_edits]
+                if not deployments:
+                    message = f"The service of the model '{model_name}' has no image edits endpoint. Send the images to work from to /v1/images/generations, in the fields that service documents."
+                    raise errors.invalid_request(message, param="model", code="model_endpoint_mismatch")
             if entry.endpoint == RESPONSES:
                 # A Responses request is relayed to a service that has the API and sent as a chat completion to one
                 # that has not (see ``responses_bridge``). Nothing here turns it into a Messages request.
@@ -486,7 +516,7 @@ class Relay:
                 # Anthropic runs its web search tool itself; for any other service the gateway does.
                 response = await self._search_turn(request, payload, tool, caller, deployments, entry, started)
             else:
-                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact)
+                response = await self._route(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact, form=form)
             response.headers.update(usage_headers)
             return response
         except GatewayError as error:
@@ -495,6 +525,10 @@ class Relay:
             entry.status_code, entry.error_type, entry.error_code = error.status_code, error.error_type, error.code
             await self._finish(entry, started)
             raise
+        finally:
+            if form is not None:
+                # A request body is sent whole before its answer is read, so nothing reads the files after this.
+                await form.close()
 
     async def count_tokens(self, request: Request, *, rename: Callable[[str], str] | None = None) -> int:
         """Input tokens of a Messages request the caller could send. Counted locally and not logged."""
@@ -540,10 +574,19 @@ class Relay:
         return payload
 
     async def _route(
-        self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False, compact: bool = False
+        self,
+        request: Request,
+        payload: dict[str, Any],
+        deployments: list[ResolvedModel],
+        entry: RequestLogEntry,
+        started: float,
+        *,
+        messages_api: bool = False,
+        compact: bool = False,
+        form: Form | None = None,
     ) -> Response:
         """Relay one request: the answer of the deployment that took it, or its refusal."""
-        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact)
+        opened = await self._open(request, payload, deployments, entry, started, messages_api=messages_api, compact=compact, form=form)
         if compact and opened.refused and opened.response.status_code in (404, 405):
             # The service has the Responses API without this part of it, and says so in words of its own.
             await opened.response.aclose()
@@ -564,11 +607,21 @@ class Relay:
         return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest)
 
     async def _open(
-        self, request: Request, payload: dict[str, Any], deployments: list[ResolvedModel], entry: RequestLogEntry, started: float, *, messages_api: bool = False, compact: bool = False
+        self,
+        request: Request,
+        payload: dict[str, Any],
+        deployments: list[ResolvedModel],
+        entry: RequestLogEntry,
+        started: float,
+        *,
+        messages_api: bool = False,
+        compact: bool = False,
+        form: Form | None = None,
     ) -> _Opened:
         """Try the deployments in the router's order until one answers or none may be tried.
 
-        ``payload`` is the request as the caller sent it. A Messages request
+        ``payload`` is the request as the caller sent it; ``form`` is its body when that is a multipart form,
+        which is sent to each deployment tried from the files it was read into. A Messages request
         goes to a deployment's own Messages API when its service has one, as
         it is; only a deployment without one is sent the request's
         chat-completion form, which is built when the first such deployment is tried.
@@ -647,11 +700,11 @@ class Relay:
                 searching = responses_api and not bridging and resolved.upstream.factory != "OpenAI" and _declares_hosted_search(payload)
                 head, rest = b"", None
                 try:
-                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
+                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact, form=form)
                     while response.status_code in (400, 422) and await self._learn(response, resolved.model_id, translated=translating is not None, searching=searching):
                         # The refused wording or limit was the gateway's to choose, so the gateway chooses again; each lesson is tried once.
                         await response.aclose()
-                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
+                        response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact, form=form)
                     if searching and response.status_code == 200 and resolved.model_id not in self._hosted_search:
                         if "text/event-stream" not in response.headers.get("content-type", ""):
                             self._hosted_search[resolved.model_id] = True
@@ -662,7 +715,7 @@ class Relay:
                                 await response.aclose()
                                 self._hosted_search[resolved.model_id] = False
                                 head, rest = b"", None
-                                response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact)
+                                response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact, form=form)
                             elif begun and failed is None:
                                 self._hosted_search[resolved.model_id] = True
                 except GatewayError as error:
@@ -890,14 +943,19 @@ class Relay:
         await self._limiter.settle(request_id, [subject], None)
 
     async def _send(
-        self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False, compact: bool = False
+        self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False, compact: bool = False, form: Form | None = None
     ) -> tuple[httpx.Response, bool]:
         """Call one deployment and return its response once the status line is in.
 
         ``translated`` marks a chat completion the gateway built from a Messages or a Responses request,
-        ``compact`` a request for the Responses API's ``/compact``.
+        ``compact`` a request for the Responses API's ``/compact``. ``form`` is the body of a multipart request,
+        which goes out in place of ``payload``.
         """
         upstream = resolved.upstream
+        if form is not None:
+            # The length is known, so the body is not sent in chunks, which not every server takes.
+            content_type, length, parts = form.encoded({"model": upstream.model_name})
+            return await self._post(request, upstream.endpoint_url(IMAGE_EDITS), parts, {"content-type": content_type, "content-length": str(length)}, resolved, entry), True
         body = dict(payload)
         body["model"] = upstream.model_name
         # What goes out is a Responses request only when it was not rebuilt.
@@ -922,21 +980,26 @@ class Relay:
             body["stream_options"] = options
         if upstream.dialect:
             body = rerank.to_upstream(upstream.dialect, body)
-        # Compression would make the relayed bytes depend on content-encoding handling.
-        headers = {"content-type": "application/json", "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
-        headers.update(upstream.credential_headers())
-        # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
-        headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
+        headers = {"content-type": "application/json"}
         if native:
             # The caller's protocol version and beta features decide what the request body may contain.
             headers["anthropic-version"] = request.headers.get("anthropic-version") or ANTHROPIC_VERSION
             if "anthropic-beta" in request.headers:
                 headers["anthropic-beta"] = request.headers["anthropic-beta"]
         url = upstream.endpoint_url(RESPONSES if responses else resolved.model_type) + ("/compact" if compact else "")
-        upstream_request = self._client.build_request("POST", url, content=_encode_body(body), headers=headers)
+        return await self._post(request, url, _encode_body(body), headers, resolved, entry), caller_asked_for_usage
+
+    async def _post(self, request: Request, url: str, content: bytes | AsyncIterator[bytes], content_headers: dict[str, str], resolved: ResolvedModel, entry: RequestLogEntry) -> httpx.Response:
+        """Send a request body to a deployment under its own credential; the response comes back with its status line in."""
+        # Compression would make the relayed bytes depend on content-encoding handling.
+        headers = {**content_headers, "accept": request.headers.get("accept") or "application/json", "accept-encoding": "identity", REQUEST_ID_HEADER: entry.id}
+        headers.update(resolved.upstream.credential_headers())
+        # Should this upstream be the gateway itself, the call is not routed to this deployment a second time.
+        headers[loops.VISITED_HEADER] = loops.visiting(request.headers, resolved.model_id)
+        upstream_request = self._client.build_request("POST", url, content=content, headers=headers)
         try:
             async with asyncio.timeout(self._settings.first_response_timeout_seconds):
-                return await self._client.send(upstream_request, stream=True), caller_asked_for_usage
+                return await self._client.send(upstream_request, stream=True)
         except (TimeoutError, httpx.TimeoutException):
             raise errors.upstream_timeout() from None
         except httpx.HTTPError:
@@ -963,7 +1026,7 @@ class Relay:
         content_type = response.headers.get("content-type", "application/json")
         # What the upstream speaks: a rebuilt request is answered by a chat completion, whatever the caller's endpoint.
         responses = entry.endpoint == RESPONSES and translation is None
-        images = entry.endpoint == IMAGES
+        images = entry.endpoint in (IMAGES, EDITS)
         if "text/event-stream" in content_type:
             style = ANTHROPIC if dialect == ANTHROPIC else RESPONSES if responses else ""
             tap = (
@@ -1120,6 +1183,9 @@ class Relay:
 
     async def _finish(self, entry: RequestLogEntry, started: float) -> None:
         entry.duration_ms = _elapsed_ms(started)
+        if entry.given:
+            # Kept with the usage, where the log shows them; what the answer itself reports stands.
+            entry.usage = dataclasses.replace(entry.usage, details={**entry.given, **(entry.usage.details or {})})
         subjects = self._admitted.pop(entry.id, None)
         if subjects:
             # Settle before the log write so a slow database does not hold a slot.
