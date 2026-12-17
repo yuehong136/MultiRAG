@@ -1,13 +1,15 @@
 # MultiRAG 模型网关（Model Gateway）
 
 > 状态：**P1 最小闭环、P2 限额、模型目录（取代发布）、调用记录清理、费用与按日汇总、多部署路由、Redis 共享计数、后台健康检查、Key 轮换、`/v1/messages`、视觉模型（image2text）、`/v1/rerank`、Anthropic 协议上游的原生透传、`/v1/responses`（原生透传，以及给没有这个接口的模型用的 chat completion 桥）已实现；P3 余项尚未实现**（见第 10 节）
-> 最后核验：2026-12-06
+> 图片和视频接口核验于 2026-12-17，其他章节以各自核验记录为准。
 > 维护范围：把已登记的模型以标准模型接口对外提供、API Key、调用记录与用量、限额
 
 本目录是模型网关的权威文档入口。它不替代模型连接与目录的合同
 （[MODEL_PROVIDERS](../../api/db/services/MODEL_PROVIDERS.md)）、模型删除保护
 （[模型配置生命周期](../model-provider-lifecycle.md)），也不改变既有 RAG SDK 接口。
 第 10 节标为未实现的内容仍是提案，其余描述当前实现。
+
+[图片和视频 API 接入指南](media.md)列出可调用型号、请求示例、成本口径和异步任务的恢复方式。
 
 ## 0. 启用与运行
 
@@ -122,7 +124,7 @@ uv run python -m api.model_gateway.server
 
 | 属性 | 含义 |
 |---|---|
-| `servable_types` | 网关能在哪些端点上服务它，目前是 `chat`、`embedding`、`rerank`、`image_generation` 的子集。登记能力到端点的对应：`chat` 和 `image2text` 都由 `chat` 端点服务，`embedding`、`rerank` 各由同名端点服务，`image_generation` 由图像生成端点服务 |
+| `servable_types` | 网关可服务的能力包括 `chat`、`embedding`、`rerank`、`image_generation` 和 `video_generation`。`chat` 与 `image2text` 共用聊天端点。图片和视频使用各自的专用端点 |
 | `supports_vision` | 是否读图：登记能力里有 `image2text`，或登记为 `chat` 且 LiteLLM 价格表里这个模型的 `supports_vision` 为真（价格表把会改图的生图模型也标为读图，那说的是改图时读参考图，不是对话里读图，所以只登记为 `image_generation` 的模型不算）。只用于展示和 `/v1/models`，不参与授权和路由 |
 | `reason` | 当前不能服务的原因：`provider_not_supported`（厂商不在转发规则里）、`endpoint_not_supported`（没有可服务的能力）、`model_disabled`（模型、连接或厂商在模型管理里停用） |
 | `enabled` | 开放开关。没人设置过时取租户默认值（`enabled_by_default` 为真） |
@@ -289,8 +291,12 @@ python -m api.model_gateway.import_keys migration.json --apply
 | `POST /v1/chat/completions` | 透传，含流式；带图片的请求也走这里 |
 | `POST /v1/embeddings` | 透传 |
 | `POST /v1/rerank` | Cohere / Jina 形状的重排序请求，见下面的重排序 |
-| `POST /v1/images/generations` | OpenAI 的 Images API：原样透传，含流式；图片不经网关保存，见下面的图像生成 |
-| `POST /v1/images/edits` | OpenAI 的改图接口：`multipart/form-data` 表单逐个分片原样重发，含流式；只对有这个端点的厂商开放，见下面的图像编辑 |
+| `POST /v1/images/generations` | OpenAI 与方舟使用上游协议，万相、Gemini 和 FLUX 通过共享适配器返回 `b64_json` |
+| `POST /v1/images/edits` | `multipart/form-data` 上传参考图。OpenAI 原样转发，万相、Gemini 和 FLUX 按各厂商协议转换。方舟经生成端点改图 |
+| `POST /v1/videos`、`GET /v1/videos` | 创建视频任务或按当前 Key 查询历史。文本用 JSON，首帧可用 multipart 文件。参见[视频任务](media.md#视频任务) |
+| `GET`、`DELETE /v1/videos/{id}` | 查询任务或删除已结束任务的本地内容 |
+| `POST /v1/videos/{id}/cancel` | 请求取消，以厂商最终结果为准 |
+| `GET`、`HEAD /v1/videos/{id}/content` | 成功后读取 MP4，支持单段 `Range` |
 | `POST /v1/responses` | OpenAI 的 Responses API：上游有这个接口的模型原样透传，没有的转成 chat completion 再转回来，见下面的 Responses 和它后面的桥 |
 | `POST /v1/responses/compact` | Responses API 的压缩对话请求，透传给提供它的上游，见下面的 Responses |
 
@@ -572,15 +578,15 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 它没有租户默认模型，由每次调用指明。
 
 对外是 OpenAI Images API 的形状。同类网关对外都用它（LiteLLM、new-api、Portkey），火山方舟自己的生图接口也是这个形状。
-网关不替旧模型做任何转换：不处理 `response_format`，不把 `n` 拆成多次请求，不替调用方换算尺寸。
+OpenAI 和方舟使用下列透传规则。万相、Gemini 与 FLUX 走[原生图片适配](media.md#原生图片适配)，统一校验参数、参考图与蒙版，整段返回结果。
 
 - **透传**：请求只把 `model` 换成上游模型名，其余参数（`prompt`、`size`、`quality`、`n`、`background`、`output_format`、`moderation`、
   `stream`、`partial_images`，以及厂商自己的扩展参数）原样转发；响应原样返回。网关不解析、不保存、不转存图片：
   上游给 `b64_json` 就是 `b64_json`，给有时效的 `url` 就是那个 `url`，保存是调用方的事。
-- **收录范围**：`OpenAI` 和 `VolcEngine`（火山方舟），请求地址都是根地址下的 `images/generations`，与 OpenAI SDK 一致。网关不依赖 `core/llm`，
-  契约测试比对的是这个地址本身；平台内的生图驱动（`core/llm/image_generation.py`）经 OpenAI SDK 调的是同一地址。其余厂商的 `image_generation` 登记在目录里显示 `endpoint_not_supported`；
-  每收录一家是一条地址规则（`catalog.py` 的 `model_types`）。
-- **火山方舟**：只转发它的生图模型（规则的 `model_types` 只有 `image_generation`），留空地址时为 `https://ark.cn-beijing.volces.com/api/v3`。
+- 网关只经 `catalog` 读取模型配置。OpenAI 和方舟的请求地址都是根地址下的 `images/generations`。
+  平台的生图驱动经 OpenAI SDK 调用同一地址。其他三家共用 `common/image_providers`，网关独立于 `core/llm`。
+  目录按提供方和具体型号判断可用能力，未收录的型号不开放调用。
+- 方舟的生图默认地址是 `https://ark.cn-beijing.volces.com/api/v3`。视频另走异步任务接口。
   它的对话模型仍不转发：方舟的对话调用可以按凭据里写的接入点而不是模型名寻址，网关不做这层解析。
   方舟连接登记的凭据可能是带接入点的信封，转发前先取出其中的 key（规则的 `credential`，解析器是 `common/volc_auth.py`，
   与平台驱动共用；网关仍不依赖 `core/llm`）；解不出来时这个部署是 `invalid_credential`。
@@ -605,15 +611,15 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
   `input_cost_per_image`（每张参考图）和 `output_cost_per_image`（`[最低, 最高]`，各档里最便宜和最贵的每张价）；
   Web 显示成「$0.0186 – $0.0329 / 张」，悬浮列出每张输出图和每张参考图的价格。
 - **健康检查**：不探测，见下面的后台健康检查。
-- **`/v1/models`**：网关能把参考图送到的生图模型（OpenAI 经改图端点，方舟经本端点的 `image` 字段），`architecture.modality` 是 `text+image->image`；
+- `/v1/models` 对支持参考图的生图模型返回 `architecture.modality` 为 `text+image->image`，
   其余是 `text->image`。依据是地址规则（`catalog.py` 的 `reference_images`），不是价格表的读图标记；
   管理目录的 `supports_vision` 说的是对话里读图，只登记为 `image_generation` 的模型不标「视觉」。
 - **同名的两个连接**：同一个模型名登记在两个连接上时，它们是这个名字的两个部署（第 3 节的多部署），调用会在两者之间分配；
   用来试验的连接不想接流量就停用它，或在模型设置里关掉。
-- 选部署、换部署重试、限额、调用记录与其他端点相同，调用记录的 `endpoint` 是 `images.generations`。
+- 透传调用沿用通用的路由、重试、限额和调用记录。原生适配器发出请求后不会再尝试其他部署。生图调用的 `endpoint` 是 `images.generations`。
   首包超时 `first_response_timeout_seconds`（默认 600 秒）足够高质量大图；非流式的应答整段读入内存。
 - **内容标识**：网关不改图，不加水印或元数据标识。经网关取图的调用方自己负责生成内容的标识义务。
-- 尚未覆盖需要异步轮询的厂商、Chat Completions 原生图像输出计量和旧接口 `/v1/images/variations`。
+- FLUX 在当前请求内轮询。Chat Completions 原生图像输出计量和旧接口 `/v1/images/variations` 尚未覆盖。
 - 真实上游用 `tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_IMAGE_MODEL` 手动跑，对 OpenAI 每次是四张真实计费的图（生成两张，再改图两张，见下面的图像编辑）。OpenAI 已跑过
   （2026-12-14，`gpt-image-2.6-sunburst`，默认地址，OpenAI SDK 2.30.0 经网关整段和流式各要一张 `1024x1024`、`quality: low` 的图）：
   都返回 200 和 PNG；用量来自上游（15 个输入文本 token、824 个输出图像 token），调用记录里每张 0.024795 美元，与价格表的算法一致；
@@ -627,8 +633,8 @@ chat completions。所以网关把它当作 `chat` 端点能服务的另一种�
 
 ### 图像编辑（`/v1/images/edits`）
 
-OpenAI 的改图接口，对应 OpenAI SDK 的 `images.edit()`。请求体是 `multipart/form-data`，图片作为文件分片上传；
-这是数据面唯一不读 JSON 的端点（`multipart.py`）。
+改图对应 OpenAI SDK 的 `images.edit()`。请求体使用 `multipart/form-data`，图片作为带文件名的分片上传。
+下列透传规则适用于 OpenAI。其他厂商的[参数、尺寸和蒙版](media.md#原生图片适配)由原生协议适配器处理。
 
 - **只换模型名，其余原样重发**：分片的名字、顺序、文件名、内容类型和每个字节都照调用方发来的重发，只把 `model` 字段的值换成上游模型名。
   网关不认识的字段也照发，`partial_images`、`markup`、`input_fidelity` 和以后新增的字段都不需要改网关；
@@ -645,9 +651,9 @@ OpenAI 的改图接口，对应 OpenAI SDK 的 `images.edit()`。请求体是 `m
   每张图的格式和大小是上游的规则，网关不校验，上游的 4xx 原样返回。
 - **只接受表单**：JSON 请求体返回 415 `unsupported_media_type`（LiteLLM、new-api 另收 JSON 形状的改图请求，OpenAI SDK 不发，不做）；
   读不出来的表单返回 400 `invalid_multipart`。
-- **收录范围**：地址规则里写明有改图端点的厂商（`catalog.py` 规则的 `reference_images`），目前只有 `OpenAI`，地址是根地址下的 `images/edits`。
+- OpenAI 在根地址下的 `images/edits` 接收原始表单。万相、Gemini 和 FLUX 由 `native_images.py` 校验参数并转换。
   火山方舟的参考图放在生成请求里，没有这个端点；用它的模型调这里返回 400 `model_endpoint_mismatch`，错误信息指向 `/v1/images/generations`。
-  网关不把表单转换成别家的 JSON。
+  原生适配器只接受文件上传，不抓取调用方提供的远程图片地址。
 - **换部署重试**：一个部署失败后，同一份表单从头重读，换上下一个部署的模型名重发；选部署、重试次数、冷却、限额与其他端点相同。
   请求带 `Content-Length` 发出，不用分块传输。首包超时 `first_response_timeout_seconds` 从开始发送算起，包含上传的时间。
 - **流式**（表单字段 `stream` 的值是 `true`）：事件是 `image_edit.partial_image` 和 `image_edit.completed`，处理与图像生成的流相同。
@@ -656,7 +662,7 @@ OpenAI 的改图接口，对应 OpenAI SDK 的 `images.edit()`。请求体是 `m
   `mask: true`（带了蒙版时）取自请求本身，失败的调用也记；它们不参与计价。
 - **调用记录**的 `endpoint` 是 `images.edits`；管理目录里 OpenAI 生图模型的 `endpoints` 是 `images.generations` 和 `images.edits`，
   Web 的调用记录显示为「图像编辑」。
-- 没有做：JSON 形状的改图请求；非 OpenAI 上游的表单转换。
+- 改图端点不接受 JSON 请求体。
 - 真实上游：`tests/manual/model_gateway_live.py` 的 `MODEL_GATEWAY_LIVE_IMAGE_MODEL` 在生成两张图之后改图两次。OpenAI 已跑过
   （2026-12-17，`gpt-image-2.6-sunburst`，默认地址，OpenAI SDK 2.30.0 经网关）：一张图加蒙版，整段返回；两张图（`image[]`），流式返回。
   都是 200 和 PNG，用量来自上游（读入 1024 和 1280 个图像 token，各输出 824 个），`usage_details` 记下 `input_images` 1 和 2 以及 `mask`，
@@ -1022,8 +1028,8 @@ Codex 的搜索是 Responses 协议里的托管工具，网关原样透传：上
 - 结果写入 `t_ai_gateway_model_health`，每个模型一行，每轮覆盖，不留历史；管理面的模型目录带出 `health`
   （状态、失败分类、来源、状态码、错误信息、耗时、检查时间）。检查关闭时，或结果比三轮更旧时，`health` 为空。
 - 探测是真实的、会计费的上游调用，但不写调用记录，不计入任何限额。每个数据面进程各跑各的检查。
-- **生图模型不探测**。LiteLLM 和 new-api 对生图模型的探测都是真的生成一张图；LiteLLM 的后台检查默认关，这里默认开，
-  照做就是每一轮给每个生图模型买一张图。所以每轮跳过它们，目录里的 `health` 为空，路由只靠真实调用失败后的冷却。
+- **图片和视频模型跳过后台健康探测**。主动生成会消耗额度，健康检查不提交生成请求。
+  需要验证真实图片调用时，按[厂商冒烟说明](../../tests/manual/README.md)逐家启用。
   这是和两家不一样的取舍。要改成真实探测，去掉 `store.py` 的 `health_targets()` 里的跳过，并给 `health.py` 的 `probe_body` 加上图像请求。
 - 没有做：按探测结果自动关闭模型（new-api 的自动禁用）。现在只调整路由顺序和显示，开关仍由管理者决定。
 
@@ -1403,6 +1409,7 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 花费预算（**已实现**） | 配额带单位：token 数或花费（美元）；花费按调用的费用计数，Redis 和进程内两套计数器都认；迁移把已有的配额改成带单位的形状 | 花费预算在越线的那次调用之后拒绝，错误信息写明金额；没有定价的模型不计入；重启后的进程从按日汇总（自然周期）和调用记录（5 小时窗口）读回同一个已花金额；迁移可重复执行、可回退 |
 | 配额窗口与联网搜索（**已实现**） | 一把 Key 每个窗口一项 token 配额，含从第一次调用起算的 5 小时窗口；给 Codex 的用量响应头和 `usage_limit_reached`；Messages 请求里的 `web_search` 服务端工具由网关执行；搜索服务的设置与试搜 | 5 小时窗口的起点两个进程一致、重启后仍在；配额拒绝时 Codex 显示重置时刻、Claude Code 显示原话；真实 Claude Code 的 WebSearch 拿到网关给的链接；Anthropic 的 SDK 把网关拼出的消息当作 Anthropic 的来读 |
 | 图像生成（**已实现**） | 模型能力 `image_generation`；`/v1/images/generations` 透传，含流式；图像用量与图像 token 计价；生图模型不做后台探测；火山方舟的生图模型（凭据信封、按张用量与按张计价）；改图 `/v1/images/edits`（表单逐片原样重发，独立的大小上限，OpenAI） | 真实 OpenAI SDK 经网关取到 `gpt-image-2.6-sunburst` 的图，整段和流式的用量、张数和费用都记进调用记录；经网关对方舟 `doubao-seedream-5-5-261028` 生成、改图、拆图层，张数、尺寸和按张的费用都记进调用记录；经网关对 `gpt-image-2.6-sunburst` 改图（带蒙版、两张图流式），读入的图像 token、张数和费用都记进调用记录；对话模型不能在这个端点上调用，反之亦然 |
+| 原生图片适配与视频任务 | 万相、Gemini、FLUX；方舟及 Google Cloud 视频，逐 Key 隔离、独立结算、断点下载 | `test_model_gateway_native_images.py` 使用受控 HTTP 响应。`test_model_gateway_videos.py` 使用两个网关实例、隔离 PostgreSQL、MinIO 和受控厂商 |
 | P3 按需 | 其余非 OpenAI 协议厂商；Messages 到 Responses 的转换；按花费的预算与告警；正文日志（手动开启）；管理审计；严格预算 | 每项单独立项和验收 |
 
 验证按 [AGENTS.md 的验证表](../../AGENTS.md#验证) 执行：
@@ -1527,12 +1534,12 @@ Key 范围里的对应 ID 保留，管理页面显示为已失效。
 | 费用用 LiteLLM 的价格表、字段名和算法，不自建价格数据 | [LiteLLM `model_prices_and_context_window.json`](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)、[`llm_cost_calc/utils.py`](https://github.com/BerriAI/litellm/blob/main/litellm/litellm_core_utils/llm_cost_calc/utils.py)（`85ba26ff`） |
 | 按日汇总表的列名和 upsert 累加；调用记录分批清理 | [LiteLLM `schema.prisma` 的 DailyUserSpend、`daily_spend_bulk_upsert.py`、`spend_log_cleanup.py`](https://github.com/BerriAI/litellm/tree/main/litellm/proxy/db)（`85ba26ff`） |
 | 视觉是对话模型的能力标记，不是单独的端点；模型列表用 `architecture.input_modalities` 说明能不能读图 | LiteLLM 价格表的 `supports_vision`（随依赖安装的版本）、[OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md)（2026-12-01 核对） |
-| 生图的登记能力叫 `image_generation`；对外是 OpenAI Images API 的形状，只换模型名 | LiteLLM 价格表的 `mode` 与 `supported_endpoints`（随依赖安装的 1.111.1）、[new-api `relay-router.go`](https://github.com/QuantumNous/new-api/blob/main/router/relay-router.go)、[OpenAI SDK 的 `ImagesResponse`](https://github.com/openai/openai-python/blob/main/src/openai/types/images_response.py)（2026-12-14 核对） |
+| 生图的登记能力叫 `image_generation`；对外是 OpenAI Images API 的形状，OpenAI 透传路径只换模型名 | LiteLLM 价格表的 `mode` 与 `supported_endpoints`（随依赖安装的 1.111.1）、[new-api `relay-router.go`](https://github.com/QuantumNous/new-api/blob/main/router/relay-router.go)、[OpenAI SDK 的 `ImagesResponse`](https://github.com/openai/openai-python/blob/main/src/openai/types/images_response.py)（2026-12-14 核对） |
 | 图像用量的字段、流式事件的名字和张数字段 | [OpenAI SDK `images_response.py`](https://github.com/openai/openai-python/blob/main/src/openai/types/images_response.py)、[`image_gen_completed_event.py`](https://github.com/openai/openai-python/blob/main/src/openai/types/image_gen_completed_event.py)、[火山方舟 SDK `images.py` 的 `generated_images`](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkarkruntime/types/images/images.py)（2026-12-14 核对） |
 | 图像 token 单独计价，输出没有拆分时算作图像 token | LiteLLM `litellm_core_utils/llm_cost_calc/utils.py` 的 `calculate_image_response_cost_from_usage`（随依赖安装的 1.111.1，2026-12-14 核对） |
 | 方舟的生图字段放在请求体顶层原样转发；按张计价、按像素分档、参考图另计 | [LiteLLM `cost/image/providers/volcengine`](https://github.com/BerriAI/litellm/tree/main/litellm/cost/image/providers) 与价格表的 `doubao-seedream-5-5-*` 条目、[new-api 的火山渠道](https://github.com/QuantumNous/new-api/tree/main/relay/channel/volcengine)、[火山方舟 SDK `images.py`](https://github.com/volcengine/volcengine-python-sdk/blob/master/volcenginesdkarkruntime/types/images/images.py)（2026-12-16 核对） |
 | 生图模型不做后台探测（与参考实现不同） | LiteLLM `litellm_core_utils/health_check_helpers.py`、[new-api `channel-test.go`](https://github.com/QuantumNous/new-api/blob/main/controller/channel-test.go)：两家的探测都是真实生成一张图，LiteLLM 的后台检查默认关（2026-12-14 核对） |
-| 生图模型在模型列表里是 `text->image` | [OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md) 的 `output_modalities`（2026-12-14 核对） |
+| 支持参考图的模型在模型列表里是 `text+image->image` | [OpenRouter 模型列表](https://openrouter.ai/docs/api/api-reference/models/get-models.md) 的 `output_modalities`（2026-12-14 核对） |
 | 请求体上限 32 MiB | [Anthropic API 错误说明](https://platform.claude.com/docs/en/api/errors)（标准端点 32 MB）、[OpenAI 图片与视觉指南](https://developers.openai.com/api/docs/guides/images-vision)（单次请求 512 MB）（2026-12-01 核对，经搜索结果摘要，未逐页打开） |
 | 重排序接受 Cohere / Jina 形状，不同协议的上游由网关转换 | [LiteLLM `/rerank`](https://docs.litellm.ai/docs/rerank)（凭已有了解，未重新核对）；[DashScope 文本排序 API](https://help.aliyun.com/zh/model-studio/text-rerank-api)（2026-12-01 经搜索结果摘要核对兼容接口只覆盖 `qwen3-rerank`，原生请求和响应形状由真实调用确认） |
 | 上游说 Anthropic 协议时原样透传，凭据放 `x-api-key`，版本缺省 `2023-06-01`，转发 `anthropic-beta` | new-api `relay/channel/claude/adaptor.go`、Bifrost `integrations/anthropic.go`、LiteLLM 主干 `messages/native/handler.py`（2026-11-26 记录时核对，2026-12-01 实现时未重新核对）；[Anthropic Messages 流式事件](https://platform.claude.com/docs/en/api/messages-streaming)（凭已有了解，由真实 SDK 的集成测试印证） |
