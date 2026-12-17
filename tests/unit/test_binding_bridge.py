@@ -900,6 +900,32 @@ async def test_terminal_snapshot_replaces_deltas_before_reply_completion() -> No
     assert state.status == {"message-1": "replied"}
 
 
+@pytest.mark.parametrize("failed", [False, True])
+async def test_image_delivery_after_text_is_idempotent_on_partial_failure(failed: bool, caplog: pytest.LogCaptureFixture) -> None:
+    sent: list[tuple[int, bytes]] = []
+
+    class ImageChannel(_Channel):
+        async def reply_image(self, source: IncomingMessage, data: bytes, *, index: int) -> None:
+            assert self.sent[0].content == "answer"
+            sent.append((index, data))
+            if failed and index == 0:
+                raise RuntimeError("private-provider-data")
+
+    channel = ImageChannel()
+    state = _StateStore()
+    executor = _Executor([MessageDeltaEvent(content="answer"), MessageCompletedEvent(session_id="session", images=(b"a", b"b"))])
+    bridge = _bridge(channel=channel, state=state, executor=executor)
+    await bridge.handle_message(_message())
+    await bridge.handle_message(_message())
+    assert sent == [(0, b"a"), (1, b"b")]
+    assert len(executor.calls) == 1
+    assert state.status == {"message-1": "executed" if failed else "replied"}
+    assert len(channel.sent) == (2 if failed else 1)
+    if failed:
+        assert "图片" in channel.sent[1].content
+    assert "private-provider-data" not in caplog.text
+
+
 class _SerialExecutor(_Executor):
     def __init__(self) -> None:
         super().__init__()

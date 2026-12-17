@@ -22,6 +22,7 @@ class MessageCompletedEvent:
 
     session_id: str
     content: str | None = None
+    images: tuple[bytes | None, ...] = field(default=(), repr=False)
     event: Literal["message_completed"] = field(default="message_completed", init=False)
 
 

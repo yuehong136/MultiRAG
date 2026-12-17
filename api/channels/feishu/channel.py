@@ -27,6 +27,7 @@ import warnings
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import import_module
+from io import BytesIO
 from typing import Any, Protocol, runtime_checkable
 
 from websockets.exceptions import ConnectionClosedOK
@@ -49,7 +50,7 @@ from ..identity_events import (
     ChannelIdentitySubject,
     IdentityEventHandler,
 )
-from .reply import CARD_ANSWER_ELEMENT_ID, FeishuProgressiveReplySession
+from .reply import CARD_ANSWER_ELEMENT_ID, FeishuProgressiveReplySession, delivery_uuid
 
 LOGGER = logging.getLogger(__name__)
 _IDENTITY_EVENT_TIMEOUT_SECONDS = 2.5
@@ -104,6 +105,8 @@ class _FeishuSDK(Protocol):
     ) -> Any: ...
 
     def create_message(self, client: Any, chat_id: str, content: str) -> Any: ...
+
+    def upload_image(self, client: Any, data: bytes) -> Any: ...
 
     def create_card(self, client: Any, card_json: str) -> Any: ...
 
@@ -186,6 +189,8 @@ class _LarkOapiSDK:
 
         self._create_message_request = im_api.CreateMessageRequest
         self._create_message_body = im_api.CreateMessageRequestBody
+        self._create_image_request = im_api.CreateImageRequest
+        self._create_image_body = im_api.CreateImageRequestBody
         self._reply_message_request = im_api.ReplyMessageRequest
         self._reply_message_body = im_api.ReplyMessageRequestBody
         self._patch_message_request = im_api.PatchMessageRequest
@@ -302,6 +307,12 @@ class _LarkOapiSDK:
             body = body.uuid(delivery_uuid)
         request = self._reply_message_request.builder().message_id(message_id).request_body(body.build()).build()
         return client.im.v1.message.reply(request)
+
+    def upload_image(self, client: Any, data: bytes) -> Any:
+        with BytesIO(data) as stream:
+            body = self._create_image_body.builder().image_type("message").image(stream).build()
+            request = self._create_image_request.builder().request_body(body).build()
+            return client.im.v1.image.create(request)
 
     def create_message(self, client: Any, chat_id: str, content: str) -> Any:
         request = (
@@ -731,6 +742,19 @@ class FeishuChannel(Channel):
                 code,
             )
             raise FeishuSendError(code)
+
+    async def reply_image(self, source: IncomingMessage, data: bytes, *, index: int) -> None:
+        if source.account_id != self.account_id or source.chat_type != "p2p" or not source.message_id:
+            raise FeishuSendError("INVALID_IMAGE_DESTINATION")
+        response = await asyncio.to_thread(self._sdk.upload_image, self._rest, data)
+        self._require_success(response)
+        key = self._require_response_value(response, "image_key")
+        await self.reply_content(
+            source.message_id,
+            json.dumps({"image_key": key}),
+            message_type="image",
+            delivery_uuid=delivery_uuid(source, f"image:{index}"),
+        )
 
     async def begin_reply(
         self,

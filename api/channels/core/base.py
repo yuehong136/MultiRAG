@@ -532,6 +532,10 @@ class Channel(ABC):
             )
             return ChannelActionResponse(toast_type="error", content="提交失败，请稍后再试。")
 
+    async def reply_image(self, source: IncomingMessage, data: bytes, *, index: int) -> None:
+        """Deliver an approved raster as a separate native reply, if supported."""
+        raise NotImplementedError("Image replies unavailable")
+
     async def begin_reply(
         self,
         source: IncomingMessage,
