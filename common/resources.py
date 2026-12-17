@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 _lock = threading.RLock()
 _state: dict[str, Any] = {}
+_media_storage: Any = None
 
 
 class ResourcesNotInitialized(RuntimeError):
@@ -154,7 +155,7 @@ def _create_msg_store(engine: str) -> Any:
     return None
 
 
-def _create_storage() -> Any:
+def _create_storage(*, require_crypto: bool = False) -> Any:
     storage_impl = StorageFactory.create(Storage[_storage_type()])
 
     crypto_enabled = os.environ.get("MultiRAG_CRYPTO_ENABLED", "false").lower() == "true"
@@ -166,6 +167,8 @@ def _create_storage() -> Any:
             crypto_key = os.environ.get("MultiRAG_CRYPTO_KEY")
             return create_encrypted_storage(storage_impl, algorithm=algorithm, key=crypto_key, encryption_enabled=crypto_enabled)
         except Exception as e:
+            if require_crypto:
+                raise ResourcesNotInitialized("Configured storage encryption could not be initialized.") from None
             logging.error(f"Failed to initialize encrypted storage: {e}")
     return storage_impl
 
@@ -202,7 +205,9 @@ def init_resources(force: bool = False) -> None:
 
 def reset_resources() -> None:
     """清空资源注册表（仅测试使用）。"""
+    global _media_storage
     with _lock:
+        _media_storage = None
         _state.clear()
 
 
@@ -228,6 +233,24 @@ def msg_store() -> Any:
 
 def storage() -> Any:
     return _require("storage")
+
+
+def media_storage() -> Any:
+    """Reuse application storage or lazily open only the gateway's object store.
+
+    Keep the lightweight handle outside _state so full initialization remains possible
+    without creating a search client or a signing key in the gateway.
+    """
+    global _media_storage
+    with _lock:
+        handle = _state.get("storage")
+        if handle is None:
+            if _media_storage is None:
+                _media_storage = _create_storage(require_crypto=True)
+            handle = _media_storage
+        if os.environ.get("MultiRAG_CRYPTO_ENABLED", "false").lower() == "true" and getattr(handle, "encryption_enabled", False) is not True:
+            raise ResourcesNotInitialized("Configured storage encryption is unavailable.")
+        return handle
 
 
 def retriever() -> Any:

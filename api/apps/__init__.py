@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import sys
 from collections.abc import AsyncIterator
@@ -27,6 +28,7 @@ from common.exceptions import ModelException
 from common.log_ctx import bind_log_context
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
+from common.video_protocol import VideoError
 from errors.exceptions import AITranslateException
 from workflow_v2.workflow_exceptions import NodeExecutionError, WorkflowValidationError
 from workflow_v2.workflow_state_manager import workflow_state_manager
@@ -139,10 +141,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await start_core_worker()
 
     from api.apps.services.agent_background_tasks import stop_agent_tasks
+    from api.db import db_models
+    from api.db.services.image_generation_service import recover_flux
+    from api.db.services.platform_videos import platform_jobs
 
+    media_tasks = []
+    if db_models.async_session_factory:
+        media_tasks.append(asyncio.create_task(platform_jobs().run(), name="platform-video-poll"))
+        media_tasks.append(asyncio.create_task(recover_flux(), name="platform-flux-poll"))
     try:
         yield  # 这里暂停执行，等待应用程序运行
     finally:
+        for task in media_tasks:
+            task.cancel()
+        if media_tasks:
+            await asyncio.gather(*media_tasks, return_exceptions=True)
         await stop_agent_tasks()
 
     await stop_core_worker()
@@ -451,6 +464,11 @@ pages_dir = [
 for directory in pages_dir:
     for path in search_pages_path(directory):
         register_page(path)
+
+
+@app.exception_handler(VideoError)
+async def video_error_handler(request: Request, exc: VideoError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"code": exc.status, "message": exc.code, "data": False}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.exception_handler(AITranslateException)

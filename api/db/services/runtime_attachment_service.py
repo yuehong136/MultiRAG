@@ -8,7 +8,7 @@ from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, ImageBatch
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Conversation, Dialog, ImageBatch, VideoJob
 from api.db.services.file_service import FileService
 
 # Where an Agent session keeps the note of what its tools made in a run: beside the answer, or beside the user
@@ -30,6 +30,7 @@ class RuntimeAttachmentService:
             ids.append(batch.mask_file_id)
         batch.prompt, batch.params, batch.input_ids, batch.mask_file_id, batch.images = "", {}, [], None, []
         batch.chat_id, batch.session_id, batch.error_code, batch.state = None, None, None, "removed"
+        batch.upstream_id, batch.next_poll_at = None, None
         return ids
 
     @staticmethod
@@ -55,6 +56,8 @@ class RuntimeAttachmentService:
         path = cast("$.** ? (@.id == $attachment || @.file_id == $attachment)", JSONPATH)
         variables = cast({"attachment": location}, JSONB)
         if await db.scalar(select(Conversation.id).where(Conversation.id != session_id, func.jsonb_path_exists(Conversation.message, path, variables)).limit(1)):
+            return True
+        if await db.scalar(select(VideoJob.id).where(VideoJob.scope == "platform", VideoJob.owner_id == owner_id, VideoJob.frame_id == location).limit(1)):
             return True
         if await db.scalar(
             select(ImageBatch.id)
