@@ -127,9 +127,7 @@ def _pricing_view(model: DirectoryModel) -> dict[str, Any]:
                 # What a model priced by the image charges for an image it is given and for one it makes: the
                 # lowest and the highest of its steps, which go by the size of the image.
                 "input_cost_per_image": _rate(images.input) if images is not None else None,
-                "output_cost_per_image": [_rate(min([images.output, *(rate for _, rate in images.by_pixels)])), _rate(max([images.output, *(rate for _, rate in images.by_pixels)]))]
-                if images is not None
-                else None,
+                "output_cost_per_image": [_rate(rate) for rate in images.span()] if images is not None else None,
                 # Larger prompts are charged at other rates.
                 "tiered": bool(price.above or price.ranges),
             }

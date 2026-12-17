@@ -1101,6 +1101,10 @@ OpenAI 兼容端点继续接收目录中的调用名称。
   不少于当前在用条目数的一半），通过才替换；拉取失败或校验不过时继续用上一次成功的结果，从没成功过就用包里那份。
   数据面有定时循环；主 API 没有，改为在打开模型目录时按需在后台触发。两个进程各拉各的，可能短暂不一致。
   它是一个对外网络请求，访问不了时只会记一条警告、继续用现有价格。已经存进调用记录的费用不受影响。
+  默认地址在 `raw.githubusercontent.com`，连不上它的环境不必为了新模型的价格升级 `litellm`，把 `price_map_url` 换成
+  能连上的同一份文件即可：内部镜像、本机文件，或 jsDelivr 对该仓库的镜像
+  `https://cdn.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json`（2026-12-17 实测能拉到并通过校验；
+  它是第三方 CDN，内容比仓库晚若干小时）。
 - **缓存写入**：Anthropic 协议的上游单独报告写入缓存的输入 token，按价格表的 `cache_creation_input_token_cost` 计；没有该价格时按输入价。
   管理者自定的价格没有这一项，写入部分按其输入价计。
 - **图像 token**：生图模型读入和生成的图像 token 有自己的单价（价格表的 `input_cost_per_image_token`、`output_cost_per_image_token`），
@@ -1109,10 +1113,14 @@ OpenAI 兼容端点继续接收目录中的调用名称。
   生成的图会被记成 0 元。
 - **按张计价**：价格表里没有 token 输入价、但有 `output_cost_per_image` 的条目（方舟的 Seedream）按张计：
   每张生成的图一份输出价，每张读入的参考图一份 `input_cost_per_image`，不看它报的 token。算法照 LiteLLM 的
-  `litellm/cost/image/providers/volcengine`：方舟的条目按像素分两档，一张图的像素不超过 1536x1536 再各放宽 5% 时用
-  `output_cost_per_image_1K`，更大的用 `output_cost_per_image_2K`；应答没说尺寸的图按 `output_cost_per_image`。
-  图层拆分的每个图层都是一张图。张数未知时费用为空。已知的差距：方舟对约 462 万像素以上的图另有更贵的一档，
-  LiteLLM 的价格表没有这一档，这样的图按 `_2K` 价记，比方舟的账单低；等 LiteLLM 补上后随价格表更新。
+  `litellm/cost/image/providers/volcengine`（2026-12-16 起的三档）：方舟的条目按一张图的像素分档，边长各放宽 5%，
+  不超过 1536x1536 用 `output_cost_per_image_1K`，不超过 2048x2048 用 `output_cost_per_image_2K`，更大的用
+  `output_cost_per_image_4K`，没有这一项时退回 `_2K`。每一档先读条目里 `provider_specific_entry.volcengine_image` 下的同名项，
+  再读条目本身；某一档没有价格、或应答没说尺寸的图按 `output_cost_per_image`。图层拆分的每个图层都是一张图。
+  张数未知时费用为空。已知的差距：最贵一档的价格 LiteLLM 目前只给国际站（BytePlus）的 `dola-seedream-5-5-*` 条目定了，
+  国内站的 `doubao-seedream-5-5-*` 还没有，约 462 万像素以上的图仍按 `_2K` 价记，比方舟的账单低；LiteLLM 补上后随价格表
+  生效，不用再改代码。同一处的图层单价（`layer_output_cost_per_image_<档>`）和免费参考图张数（`free_input_images`）
+  只用在 Seedream 5.5 之前的型号上，网关没有读。
   这些条目只在拉到的新价格表里（随依赖安装的 1.111.1 那份没有），访问不了外网的环境要把 `price_map_url` 指向内部镜像或本机文件，
   否则 Seedream 的调用没有费用。管理者自定的价格仍是按 token 的，不能填每张价；给这类模型填了自定价格，它就改按 token 计。
 - 尚未做：音频、按次计费等其余非 token 价格；按服务层级（batch / flex）区分价格；按缓存时长（5 分钟 / 1 小时）区分写入价。
