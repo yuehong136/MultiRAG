@@ -33,7 +33,16 @@ tenant default. The model gateway relays it, and inside the platform the `ImageG
 driver serves the Agent image tool (see `core/llm/README.md`); connection verification makes one
 real image at the provider's cheapest settings. A listed image generation model also carries
 `image_generation`: the parameters its driver takes, as JSON Schema properties, and the ones worth
-deciding per request. Model metadata
+deciding per request.
+
+Video generation (`video_generation`, bit `1 << 17`) has no tenant default. Only the
+[supported provider and model pairs](../../../common/video_protocol.py) can use this capability.
+Each is registered as video generation alone, so the first-capability probe cannot accidentally
+invoke a chat model. Verification checks access to Ark model metadata or Google Cloud
+Interactions metadata without generating a video. It cannot guarantee generation entitlement.
+See the [short video guide](../../../docs/references/video-generation.md) for credentials and usage.
+
+Model metadata
 keeps the token limit and tool flag in `extra`, with `used_tokens` alongside it
 for MultiRAG accounting. Scoped resolution checks ownership, model/instance/provider
 status and the requested capability before passing credentials to a driver.

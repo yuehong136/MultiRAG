@@ -323,7 +323,9 @@ async def patch_model(
         row = (await db.execute(query)).one_or_none()
         if row is None:
             raise LookupError("Model not found")
-        model, _, _ = row
+        model, _, provider = row
+        if body.model_type is not None:
+            service.validate_video_model(provider.provider_name, model.model_name, body.model_type)
         if body.status is not None:
             model.status = body.status
         if body.model_type is not None:
