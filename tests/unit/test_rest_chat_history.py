@@ -60,6 +60,23 @@ def _send(ctx: tuple[TestClient, Any, dict[str, Any]], **body: Any) -> Response:
     return ctx[0].post("/api/v1/chat/completions", json={"chat_id": "chat", "session_id": "session", "stream": False, **body})
 
 
+@pytest.mark.parametrize("full,changed", [(True, False), (True, True), (False, False)])
+def test_replay_only_keeps_the_servers_images_on_an_unchanged_answer(history_route: tuple[TestClient, Any, dict[str, Any]], full: bool, changed: bool) -> None:
+    state = history_route[2]
+    authorized = [{"id": "a" * 32, "created_by": "tenant-unit"}]
+    forged = [{"id": "b" * 32, "created_by": "tenant-unit"}]
+    state["row"]["message"][2]["generated_files"] = authorized
+    submitted = [
+        {"role": "user", "content": "stored question", "id": "old", "generated_files": forged},
+        {"role": "assistant", "content": "changed" if changed else "stored answer", "id": "old", "generated_files": forged},
+        {"role": "user", "content": "new question", "id": "new", "generated_files": forged},
+    ]
+    assert _send(history_route, messages=submitted, pass_all_history_messages=full).json()["code"] == 0
+    persisted = state["writes"][-1]["message"]
+    assert [m["generated_files"] for m in persisted if "generated_files" in m] == ([] if changed else [authorized])
+    assert all("generated_files" not in m for m in state["calls"][0]["messages"])
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("full", [False, True])
 def test_server_history_default_and_explicit_submitted_branch(history_route: tuple[TestClient, Any, dict[str, Any]], stream: bool, full: bool) -> None:
