@@ -8,7 +8,20 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from api.model_gateway.catalog import IMAGE_EDITS, IMAGE_GENERATION, RELAY_FACTORIES, ModelUnavailable, endpoints_of, image_endpoints, relay_types, takes_reference_images, upstream_from_config
+from api.model_gateway.catalog import (
+    IMAGE_EDITS,
+    IMAGE_GENERATION,
+    RELAY_FACTORIES,
+    VIDEO_GENERATION,
+    ModelUnavailable,
+    endpoints_of,
+    image_endpoints,
+    relay_types,
+    takes_reference_images,
+    upstream_from_config,
+)
+from common import image_providers
+from common.video_protocol import VIDEO_MODELS
 
 _BASE_URLS = ["http://models.internal:8000", "http://models.internal:8000/", "http://models.internal:8000/v1", "http://models.internal:8000/serving/v1/", "http://models.internal:8000/proxy"]
 _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1/", "https://relay.internal/openai/v1", "https://relay.internal/custom"]
@@ -16,7 +29,8 @@ _OPENAI_BASE_URLS = ["", "https://api.openai.com/v1", "https://api.openai.com/v1
 # models alone are relayed.
 _SELF_HOSTED = ["LM-Studio", "LocalAI", "OpenAI-API-Compatible", "VLLM", "Xinference"]
 # Hosted OpenAI-protocol providers: the driver uses the stored base URL verbatim.
-_HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", "VolcEngine", *_SELF_HOSTED})
+_MEDIA_ONLY = {"BFL", "Gemini", "Google Cloud", "VolcEngine"}
+_HOSTED = sorted(RELAY_FACTORIES - {"OpenAI", "Tongyi-Qianwen", *_MEDIA_ONLY, *_SELF_HOSTED})
 _HOSTED_WITH_EMBEDDING = sorted(factory for factory in _HOSTED if "embedding" in relay_types(factory))
 _HOSTED_BASE_URLS = ["", "https://relay.internal/vendor/v1", "https://relay.internal/vendor/v1/", "https://relay.internal/custom"]
 # Providers whose driver strips the ``___<suffix>`` appended at registration time.
@@ -61,7 +75,7 @@ def test_credential_is_not_printed():
     ("config", "reason"),
     [
         (_config("Ollama", "http://models.internal:11434"), "provider_not_supported"),
-        (_config("Gemini", ""), "provider_not_supported"),
+        (_config("Unregistered", ""), "provider_not_supported"),
         # A native-only DashScope proxy has no OpenAI-compatible root to relay to.
         (_config("Tongyi-Qianwen", "https://dashscope-proxy.internal/api/v1"), "unsupported_base_url"),
         (_config("VLLM", ""), "missing_base_url"),
@@ -220,7 +234,7 @@ def test_tongyi_embedding_is_relayed_on_the_embedding_driver_host(api_base):
 
 
 def test_every_relayed_provider_is_covered_by_a_contract_test():
-    assert set(_SELF_HOSTED) | set(_HOSTED) | {"OpenAI", "Tongyi-Qianwen", "VolcEngine"} == RELAY_FACTORIES
+    assert set(_SELF_HOSTED) | set(_HOSTED) | {"OpenAI", "Tongyi-Qianwen"} | _MEDIA_ONLY == RELAY_FACTORIES
     assert len(_HOSTED) >= 20
 
 
@@ -302,7 +316,7 @@ def test_chat_only_providers_do_not_relay_embeddings(factory):
 
 
 def test_providers_outside_the_rules_relay_nothing():
-    assert relay_types("Gemini") == frozenset()
+    assert relay_types("Unregistered") == frozenset()
 
 
 @pytest.mark.parametrize("api_base", _OPENAI_BASE_URLS)
@@ -327,11 +341,15 @@ def test_openai_image_models_take_edits_on_the_same_root(api_base):
 
 def test_where_a_providers_image_models_take_the_images_to_work_from():
     # OpenAI has an endpoint for them; Ark reads them from the generation request, so its models have no second endpoint.
-    assert (image_endpoints("OpenAI"), image_endpoints("VolcEngine"), image_endpoints("Gemini")) == (("images.generations", "images.edits"), ("images.generations",), ())
+    assert (image_endpoints("OpenAI"), image_endpoints("VolcEngine"), image_endpoints("Gemini")) == (
+        ("images.generations", "images.edits"),
+        ("images.generations",),
+        ("images.generations", "images.edits"),
+    )
     assert not upstream_from_config(_config("VolcEngine", "", "doubao-seedream-5-5-261028"), MODEL_ID, IMAGE_GENERATION).image_edits
     assert (takes_reference_images("OpenAI"), takes_reference_images("VolcEngine")) == (True, True)
     # A provider whose image models are not relayed, and one outside the rules.
-    assert (takes_reference_images("SILICONFLOW"), takes_reference_images("Gemini")) == (False, False)
+    assert (takes_reference_images("SILICONFLOW"), takes_reference_images("Gemini")) == (False, True)
 
 
 _ARK = "https://ark.cn-beijing.volces.com/api/v3"
@@ -378,9 +396,9 @@ def test_a_volcengine_credential_that_cannot_be_read_makes_the_model_unavailable
 
 
 @pytest.mark.parametrize("model_type", ["chat", "image2text", "embedding", "rerank"])
-def test_volcengine_relays_its_image_models_only(model_type):
+def test_volcengine_relays_only_image_and_video_models(model_type):
     # Its chat models are reached by an endpoint the stored credential may name, which the gateway does not resolve.
-    assert relay_types("VolcEngine") == frozenset({IMAGE_GENERATION})
+    assert relay_types("VolcEngine") == frozenset({IMAGE_GENERATION, VIDEO_GENERATION})
     with pytest.raises(ModelUnavailable) as refused:
         upstream_from_config(_config("VolcEngine", "", "doubao-seed-2-0-pro"), MODEL_ID, model_type)
     assert refused.value.reason == "endpoint_not_supported"
@@ -390,7 +408,32 @@ def test_image_generation_is_relayed_only_for_providers_whose_rule_says_so():
     assert IMAGE_GENERATION in relay_types("OpenAI")
     assert endpoints_of(["image_generation"]) == (IMAGE_GENERATION,)
     # A provider is added with its own address rule; until then its image models are listed as not servable.
-    assert sorted(factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)) == ["OpenAI", "VolcEngine"]
+    assert sorted(factory for factory in RELAY_FACTORIES if IMAGE_GENERATION in relay_types(factory)) == ["BFL", "Gemini", "OpenAI", "Tongyi-Qianwen", "VolcEngine"]
     with pytest.raises(ModelUnavailable) as refused:
         upstream_from_config(_config("SILICONFLOW", ""), MODEL_ID, IMAGE_GENERATION)
     assert refused.value.reason == "endpoint_not_supported"
+
+
+@pytest.mark.parametrize("provider, name", image_providers.MODELS.items())
+def test_media_image_targets_share_the_platform_adapter(provider: str, name: str) -> None:
+    target = upstream_from_config(_config(provider, "", name + "___instance"), MODEL_ID, IMAGE_GENERATION)
+    assert target.image_edits and target.endpoint == image_providers.endpoint(provider, "")
+    assert not target.responses and not target.messages_root
+    with pytest.raises(ModelUnavailable, match="model_not_available"):
+        upstream_from_config(_config(provider, "", "other"), MODEL_ID, IMAGE_GENERATION)
+
+
+@pytest.mark.parametrize("provider, name", [(provider, name) for provider, names in VIDEO_MODELS.items() for name in names])
+def test_video_targets_pass_only_the_pinned_model_and_credential_to_video_adapter(provider: str, name: str) -> None:
+    config = {**_config(provider, "", name), "api_key_payload": "full-credential"}
+    target = upstream_from_config(config, MODEL_ID, VIDEO_GENERATION)
+    assert (target.model_name, target.api_key) == (name, "full-credential")
+    assert "full-credential" not in repr(target)
+    with pytest.raises(ModelUnavailable, match="model_not_available"):
+        upstream_from_config(_config(provider, "", "other"), MODEL_ID, VIDEO_GENERATION)
+
+
+@pytest.mark.parametrize("provider", sorted(_MEDIA_ONLY))
+def test_media_providers_never_relay_text(provider: str) -> None:
+    with pytest.raises(ModelUnavailable, match="endpoint_not_supported"):
+        upstream_from_config(_config(provider, ""), MODEL_ID, "chat")

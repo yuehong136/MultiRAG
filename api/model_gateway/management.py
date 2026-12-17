@@ -84,6 +84,8 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
                 if kind == "chat"
                 else catalog.image_endpoints(model.provider)
                 if kind == catalog.IMAGE_GENERATION
+                else ("videos",)
+                if kind == catalog.VIDEO_GENERATION
                 else ("embeddings" if kind == "embedding" else kind,)
             )
         ],

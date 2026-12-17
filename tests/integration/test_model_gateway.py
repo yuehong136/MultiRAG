@@ -629,7 +629,8 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         ordered = admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"order": 1, "weight": 3}).json()["data"]
         assert (ordered["order"], ordered["weight"]) == (1, 3)
         assert admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"order": 0}).status_code in (400, 422)
-        assert (models[hosted_id]["state"], models[hosted_id]["reason"]) == ("unavailable", "provider_not_supported")
+        # Gemini's image adapter does not make its chat protocol an OpenAI-compatible deployment.
+        assert (models[hosted_id]["state"], models[hosted_id]["reason"]) == ("unavailable", "endpoint_not_supported")
 
         closed = admin.patch(f"{_PREFIX}/catalog/models/{closed_id}", json={"enabled": False}).json()["data"]
         assert (closed["state"], closed["enabled_by_default"]) == ("closed", False)

@@ -50,8 +50,8 @@ def main() -> None:
     from common.app_config import get_app_config
     from common.bootstrap import ensure_initialized
 
-    # Configuration and tracing only: the data plane needs neither document
-    # stores nor object storage. Tracing must be set up before the database
+    # Configuration and tracing only. A video operation lazily obtains object storage
+    # without loading document stores. Tracing must be set up before the database
     # models are imported, which is why the application import comes later.
     ensure_initialized(initialize_resources=False)
     settings = get_app_config().model_gateway
