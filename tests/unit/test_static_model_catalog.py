@@ -1,9 +1,10 @@
-"""A public model declaration is not a configured tenant model or a credential."""
+"""The read-only catalog lists provider presets; it is not a configured tenant model or a credential."""
 
 import base64
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import quote
 
@@ -12,7 +13,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import get_async_db
-from api.db.services import static_model_catalog
+from api.db.provider_catalog import catalog_regions, public_factories
+from api.db.services import model_provider_service, static_model_catalog
 from api.utils.api_utils import async_current_user
 from common import settings
 
@@ -23,65 +25,115 @@ def detail(name: str) -> str:
     return CATALOG + "/" + quote(base64.b64encode(name.encode()).decode(), safe="+")
 
 
+def factory(name: str, rank: int, *models: tuple[str, str, int, bool]) -> dict[str, Any]:
+    llm = [{"llm_name": model, "mdl_type": kind, "max_tokens": limit, "is_tools": tools, "api_key": "never-publish"} for model, kind, limit, tools in models]
+    return {"name": name, "rank": rank, "llm": llm}
+
+
 @pytest.fixture
 def fixture_catalog(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     path = tmp_path / "all_models.json"
+    path.write_text("[]")
     monkeypatch.setattr(static_model_catalog, "get_project_base_directory", lambda *_: path)
-    static_model_catalog._load_catalog.cache_clear()
+    static_model_catalog._load_specs.cache_clear()
     try:
         yield path
     finally:
-        static_model_catalog._load_catalog.cache_clear()
+        static_model_catalog._load_specs.cache_clear()
 
 
-def test_full_catalog_and_alias_are_distinct_from_installed_models(client: TestClient) -> None:
-    expected = json.loads((Path(__file__).resolve().parents[2] / "configs/all_models.json").read_bytes())
-    response = client.get(CATALOG)
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["code"] == 0 and payload["total"] == len(expected) > 100
-    assert [row["name"] for row in payload["data"]] == [row["name"] for row in expected]
-    assert all("id" not in row and "api_key" not in row for row in payload["data"])
-    model = client.get(detail("wISEDIAG-Z1 Think")).json()["data"]
-    assert model["name"] == "zzkj-think" and model["max_tokens"] == 32000 and model["thinking"]["default_value"]
-    assert client.get(detail("zzkj-think")).json()["data"] == model
-    assert client.get(detail("bge-m3")).json()["data"]["max_dimension"] == 1024
+def test_full_catalog_lists_every_public_preset(client: TestClient) -> None:
+    payload = client.get(CATALOG).json()
+    rows = payload["data"]
+    assert payload["code"] == 0 and payload["total"] == len(rows) > 100
+    assert all("id" not in row and "api_key" not in row for row in rows)
+    offered = {(offer["provider_name"], offer["region"], offer["model_name"]) for row in rows for offer in row["providers"]}
+    for provider in public_factories():
+        for region in catalog_regions(provider["name"]):
+            for model in model_provider_service.catalog(provider["name"], region):
+                assert (provider["name"], region, model.model_name) in offered
+    # A model a provider lists is found without choosing that provider first.
+    row = client.get(detail("GPT-6.2-SOL")).json()["data"]
+    assert row["name"] == "gpt-6.2-sol" and ("OpenAI", "") in {(offer["provider_name"], offer["region"]) for offer in row["providers"]}
+    # Entries only the shared specification file names are not listed.
+    assert client.get(detail("zzkj-think")).status_code == 404
     assert client.get(detail("unknown/model@tenant")).status_code == 404
     assert client.get(detail("a" * 32)).status_code == 404
 
 
-def test_paging_escaped_aliases_and_safe_projection(client: TestClient, fixture_catalog: Path) -> None:
-    alias = "aa?aa>中文/模型a"
-    rows = [
-        {"name": "A", "model_types": ["chat"], "alias": [alias], "max_tokens": 0, "api_key": "never-publish", "thinking": {"default_value": False, "clear_thinking": True, "token": "never-publish"}},
-        {"name": "B", "model_types": ["other"]},
-        {"name": "另一个/模型", "model_types": ["embedding"]},
+def test_rows_join_provider_spellings_and_take_shared_specs(client: TestClient, fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = {
+        "name": "org/GLM-9",
+        "alias": ["glm-9"],
+        "model_types": ["tts"],
+        "max_tokens": 1,
+        "max_completion_tokens": 64,
+        "thinking": {"default_value": True, "clear_thinking": False, "token": "never-publish"},
+    }
+    fixture_catalog.write_text(json.dumps([spec, {"name": "spec-only", "model_types": ["chat"]}]))
+    presets = [
+        factory("Low", 1, ("glm-9", "chat", 100, False)),
+        factory("SILICONFLOW", 900, ("zai-org/GLM-9", "image2text", 200, True), ("zeta", "chat", 5, False), ("alpha", "embedding", 6, False)),
+        factory("siliconflow_intl", 0, ("zai-org/glm-9", "chat", 300, False)),
+        factory("FastEmbed", 999, ("hidden", "embedding", 1, False)),
     ]
-    fixture_catalog.write_text(json.dumps(rows))
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", presets)
+    response = client.get(CATALOG)
+    assert response.status_code == 200 and "never-publish" not in response.text
+    rows = response.json()["data"]
+    # Providers by rank, then each provider's presets in declared order.
+    assert [row["name"] for row in rows] == ["glm-9", "zeta", "alpha"] and response.json()["total"] == 3
+    assert rows[0] == {
+        "name": "glm-9",
+        "alias": ["zai-org/GLM-9"],
+        "model_types": ["image2text", "chat"],
+        "max_tokens": 300,
+        "max_completion_tokens": 64,
+        "thinking": {"default_value": True, "clear_thinking": False},
+        "is_tools": True,
+        "providers": [
+            {"provider_name": "SILICONFLOW", "region": "cn", "model_name": "zai-org/GLM-9", "model_types": ["image2text"], "max_tokens": 200, "is_tools": True},
+            {"provider_name": "SILICONFLOW", "region": "intl", "model_name": "zai-org/glm-9", "model_types": ["chat"], "max_tokens": 300, "is_tools": False},
+            {"provider_name": "Low", "region": "", "model_name": "glm-9", "model_types": ["chat"], "max_tokens": 100, "is_tools": False},
+        ],
+    }
+    for name in ("ZAI-ORG/glm-9", "glm-9"):
+        assert client.get(detail(name)).json()["data"] == rows[0]
+    for missing in ("org/GLM-9", "spec-only", "hidden"):
+        assert client.get(detail(missing)).status_code == 404
+
+
+def test_paging_and_escaped_spellings(client: TestClient, fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spelling = "aa?aa>中文/模型a"
+    monkeypatch.setattr(
+        settings, "FACTORY_LLM_INFOS", [factory("A", 2, (spelling, "chat", 0, False), ("B", "rerank", 1, False)), factory("B", 1, ("模型A", "chat", 0, False), ("另一个/模型", "embedding", 2, False))]
+    )
     response = client.get(CATALOG + "?page_size=2")
-    assert response.json()["total"] == 3 and "never-publish" not in response.text
-    assert "%2F" in detail(alias) and "+" in detail(alias)
-    row = client.get(detail(alias)).json()["data"]
-    assert row["name"] == "A" and row["max_tokens"] == 0 and row == response.json()["data"][0]
-    changed = static_model_catalog.get_model_by_name_or_alias("A")
+    rows = response.json()["data"]
+    assert response.json()["total"] == 3 and [row["name"] for row in rows] == ["模型A", "B"]
+    assert "%2F" in detail(spelling) and "+" in detail(spelling)
+    row = client.get(detail(spelling)).json()["data"]
+    assert row["alias"] == [spelling] and row["max_tokens"] == 0 and row == rows[0]
+    changed = static_model_catalog.get_model_by_name_or_alias("模型A")
     assert changed is not None
     changed["alias"].clear()
-    assert client.get(detail(alias)).json()["data"] == row
+    assert client.get(detail(spelling)).json()["data"] == row
     assert client.get(CATALOG + "?page=1&page_size=2").json()["data"] == [client.get(detail("另一个/模型")).json()["data"]]
     assert client.get(CATALOG + "?page=2&page_size=2").json()["data"] == []
     assert len(client.get(CATALOG + "?page=0&page_size=0").json()["data"]) == 3
 
 
 @pytest.mark.parametrize("conflict", ["ALPHA", "bETA", " ", " trailing"])
-def test_bad_catalog_fails_atomically_and_retries(client: TestClient, fixture_catalog: Path, conflict: str) -> None:
-    first = {"name": "Alpha", "alias": ["Beta"], "model_types": ["chat"]}
+def test_bad_spec_file_fails_atomically_and_retries(client: TestClient, fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch, conflict: str) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory("A", 1, ("beta", "chat", 8, False))])
+    first = {"name": "Alpha", "alias": ["Beta"], "model_types": ["chat"], "max_chars": 9}
     fixture_catalog.write_text(json.dumps([first, {"name": "second", "alias": [conflict], "model_types": ["chat"]}]))
-    for url in [CATALOG, detail("Alpha")]:
+    for url in [CATALOG, detail("beta")]:
         response = client.get(url)
         assert response.status_code == 503 and response.json()["code"] == 503
-        assert "Alpha" not in response.text
+        assert "beta" not in response.text.lower()
     fixture_catalog.write_text(json.dumps([first]))
-    assert client.get(detail("beta")).json()["data"] == first
+    assert client.get(detail("BETA")).json()["data"]["max_chars"] == 9
 
 
 @pytest.mark.parametrize(
