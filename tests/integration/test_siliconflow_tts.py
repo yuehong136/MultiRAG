@@ -31,6 +31,7 @@ from tests.support.resource_journal import ResourceJournal
 
 pytestmark = pytest.mark.integration
 MODELS = ("FunAudioLLM/CosyVoice2-0.5B", "fnlp/MOSS-TTSD-v0.5")
+TEXT_LIMITS = {"FunAudioLLM/CosyVoice2-0.5B": 128000, "fnlp/MOSS-TTSD-v0.5": 32000}
 AUDIO = b"ID3-controlled-speech-first-last"
 
 
@@ -112,7 +113,7 @@ def test_siliconflow_catalog_verify_create_default_and_speech(http: tuple[TestCl
     declarations = client.get("/api/v1/providers/SILICONFLOW/models?page_size=100").json()["data"]["items"]
     declaration = next(item for item in declarations if item["model_name"] == model_name)
     assert declaration["model_types"] == ["tts"] and declaration["is_tools"] is False
-    assert declaration["max_tokens"] == 26214400
+    assert declaration["max_tokens"] == TEXT_LIMITS[model_name]
     assert model_counts(engine) == [0, 0, 0]
 
     with speech_provider() as (provider_base, state):
@@ -139,7 +140,7 @@ def test_siliconflow_catalog_verify_create_default_and_speech(http: tuple[TestCl
         with Session(engine) as reader:
             config = get_tenant_default_model_by_type(reader, owner, "tts")
             assert config["id"] == identifier and config["llm_name"] == model_name
-            assert config["max_tokens"] == 26214400 and config["api_base"] == provider_base
+            assert config["max_tokens"] == TEXT_LIMITS[model_name] and config["api_base"] == provider_base
             bundle = LLMBundle(reader, owner, config)
             assert b"".join(bundle.tts("Runtime speech")) == AUDIO
 

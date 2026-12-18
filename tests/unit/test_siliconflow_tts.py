@@ -14,6 +14,9 @@ from core.llm import TTSModel
 from core.llm.tts import SILICONFLOWTTS
 
 MODELS = ("FunAudioLLM/CosyVoice2-0.5B", "fnlp/MOSS-TTSD-v0.5")
+# API manual: CosyVoice2 input is at most 128000 characters; MOSS-TTSD input + output stays within 32k tokens.
+# The earlier 26214400 was a 25 MiB byte count, not a text limit.
+TEXT_LIMITS = {"FunAudioLLM/CosyVoice2-0.5B": 128000, "fnlp/MOSS-TTSD-v0.5": 32000}
 
 
 class Response(requests.Response):
@@ -77,7 +80,7 @@ def test_siliconflow_catalog_declares_speech_models(monkeypatch: pytest.MonkeyPa
     matches = [model for model in catalog("SILICONFLOW") if model.model_name == name]
     assert len(matches) == 1
     assert matches[0].model_types == ["tts"]
-    assert matches[0].max_tokens == 26214400
+    assert matches[0].max_tokens == TEXT_LIMITS[name]
     assert matches[0].is_tools is False
     factory = next(item for item in public_factories() if item["name"] == "SILICONFLOW")
     assert "TTS" in factory["tags"].split(",")

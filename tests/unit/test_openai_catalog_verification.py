@@ -44,7 +44,10 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     assert models[factory["default_probe_model"]].model_types[0] == "chat"
     assert models["gpt-6.1-sol"].max_tokens == models["gpt-5.5"].max_tokens == 1050000
     assert models["gpt-5.4-mini"].max_tokens == 400000
-    assert all(not model.is_tools for name, model in models.items() if name.startswith("gpt-6"))
+    # Chat Completions tool calling: GPT-6 Astra, 6.1 Sol and 6.1 Terra need the Responses API, GPT-6 Sol / Luna
+    # need reasoning_effort=none; the 6.2 and 6.3 model pages list function calling with no such condition.
+    tools = {name for name, model in models.items() if name.startswith("gpt-6") and model.is_tools}
+    assert tools == {"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"}
     assert models["gpt-transcribe"].model_types == ["speech2text"]
     assert models["gpt-transcribe"].max_tokens == models["whisper-1"].max_tokens == 0
     # The Go catalog follows upstream commit by commit and is not compared here.
