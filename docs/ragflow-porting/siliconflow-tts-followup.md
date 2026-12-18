@@ -12,7 +12,9 @@ SiliconFlow 语音请求固定使用 MP3、`sample_rate=32000`、流式响应和
 采样率为 32000 或 44100，当前选择 32000。
 
 目录新增 `fnlp/MOSS-TTSD-v0.5`、`FunAudioLLM/CosyVoice2-0.5B`，均声明 `tts`、
-`max_tokens=26214400`、`is_tools=false`；SiliconFlow 工厂增加 TTS 标签。
+`is_tools=false`；SiliconFlow 工厂增加 TTS 标签。`max_tokens` 当时写成 26214400（25 MiB 的字节数，
+不是文本长度），2026-12-18 按[官方接口文档](https://docs.siliconflow.cn/docs/api/audio-speech-post)改正：
+CosyVoice2 的 `input` 最长 128000 字符，记 128000；MOSS-TTSD 的输入加输出不超过 32k token，记 32000。
 其他目录条目及能力保持原值。实际链路通过现有 provider 校验、服务端重验、原子创建、
 租户数值模型与默认模型解析接入 `LLMBundle`，没有新增模型身份或路由合同。
 

@@ -41,14 +41,17 @@ RAGFlow Go 的参照入口是 `conf/models/openai.json`，不是 Python 总目�
 [`gpt-6.1-sol`](https://developers.openai.com/api/docs/models/gpt-6.1-sol)、
 GPT-6.1 Terra 与 GPT-6 Astra 的工具调用需要 Responses；GPT-6 Sol / Luna 的
 Chat Completions 工具调用要求 `reasoning_effort=none`。当前目录的 `is_tools` 无法表达
-这些条件，因此 GPT-6 系列仅声明聊天/图像能力，暂不声明工具能力。
+这些条件，因此 GPT-6 与 GPT-6.1 仅声明聊天/图像能力，不声明工具能力。
 2026-11-26 增加 [`gpt-6.2-sol`](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 与
 [`gpt-6.2-astra`](https://developers.openai.com/api/docs/models/gpt-6.2-astra)：上下文 1,050,000、输出 128,000、文本与图像输入；
-两者拒绝 `reasoning_effort=none`，同样不声明工具能力。
+两者拒绝 `reasoning_effort=none`。
 2026-12-18 增加 [`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra)：
 上下文 1,050,000、输出 128,000，支持 Chat Completions；文本、图像与音频输入，模型页只说明在 Responses 中直接发送音频，
 目录按文本与图像声明。固定推理强度只列 `low` 至 `max`，不含 `none`；持续推理需省略推理强度。
-模型页列出 function calling，但没有写明 Chat Completions 下的条件，与 6.2 一样不声明工具能力。
+6.2 与 6.3 的模型页都把 Chat Completions 列为支持的端点、把 function calling 列为支持的功能，没有附加条件；
+[函数调用指南](https://developers.openai.com/api/docs/guides/function-calling)与[推理指南](https://developers.openai.com/api/docs/guides/reasoning)
+只点名 GPT-6 Astra 与 GPT-6.1 Sol 需要 Responses 才能调用工具。2026-12-18 复核后，这三个型号声明工具能力
+（此前按 GPT-6 Sol / Luna 的条件类推而未声明）。租户模型在登记时写入 `is_tools`，已登记的模型沿用原值，不随目录变化。
 各型号可用的推理强度见[推理指南](https://developers.openai.com/api/docs/guides/reasoning)与对应模型页。
 聊天请求过滤 GPT-6 的采样参数，保持调用方配置不变。2026-12-18 复核时，
 [最新模型指南](https://developers.openai.com/api/docs/guides/latest-model)已改为 GPT-6.3 迁移说明，不再列出参数限制；
@@ -266,6 +269,7 @@ MCP 与其他工具的行、子 Agent 的工具调用。
   搭建者展开步骤能看到 `BadRequestError: … Invalid size '1x1' …`，服务端日志有完整堆栈。
 - **模型不支持工具**：对话模型选 `gpt-6.2-astra`、挂着图像工具。画布节点有警告标记，表单在模型下方给出说明，
   运行后步骤摘要显示「未使用工具」，步骤里是「gpt-6.2-astra 未启用工具调用，这一步没有使用工具」；换成 gpt-5.4 的 Agent 没有标记。
+  （当时目录未给 gpt-6.2-astra 声明工具；2026-12-18 起新登记的 6.2 / 6.3 带工具能力，复现请改用 `gpt-6.1-sol`。）
 - **随会话删除**：真实出一张图（`1024x1024`、`low`），回答的 `generated_files` 记下了这张图（1.42 MB）；
   删除 Agent 后图片地址由 200 变为 404，库里该 Agent、它的两个会话和执行来源记录都读不到了，另一个 Agent 的会话没有变化。
 - **价格列**：模型提供商和模型网关两处列表里，`gpt-image-2.6` 两个型号显示「$5.00 / $30.00」，

@@ -15,8 +15,13 @@ from common import settings
 from common.app_config import get_factory_llm_infos
 
 CHAT_MODELS = {
-    "gpt-6.3-astra": (1050000, False),
+    "gpt-6.3-astra": (1050000, True),
+    "gpt-6.2-astra": (1050000, True),
+    "gpt-6.2-sol": (1050000, True),
     "gpt-6.1-sol": (1050000, False),
+    "gpt-6.1-terra": (1050000, False),
+    "gpt-6-astra": (1050000, False),
+    "gpt-6-sol": (1050000, False),
     "gpt-6-luna": (1050000, False),
     "gpt-5.6-sol": (1050000, True),
     "gpt-5.5": (1050000, True),

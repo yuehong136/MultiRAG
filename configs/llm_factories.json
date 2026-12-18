@@ -13,21 +13,21 @@
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
                     "max_tokens": 1050000,
                     "mdl_type": "chat",
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "gpt-6.2-astra",
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
                     "max_tokens": 1050000,
                     "mdl_type": "chat",
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "gpt-6.2-sol",
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
                     "max_tokens": 1050000,
                     "mdl_type": "chat",
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "gpt-6.1-sol",
@@ -1530,14 +1530,14 @@
                 {
                     "llm_name": "fnlp/MOSS-TTSD-v0.5",
                     "tags": "TTS",
-                    "max_tokens": 26214400,
+                    "max_tokens": 32000,
                     "is_tools": false,
                     "mdl_type": "tts"
                 },
                 {
                     "llm_name": "FunAudioLLM/CosyVoice2-0.5B",
                     "tags": "TTS",
-                    "max_tokens": 26214400,
+                    "max_tokens": 128000,
                     "is_tools": false,
                     "mdl_type": "tts"
                 },
@@ -2630,7 +2630,7 @@
                 {
                     "llm_name": "whisper-1",
                     "tags": "SPEECH2TEXT",
-                    "max_tokens": 26214400,
+                    "max_tokens": 0,
                     "mdl_type": "speech2text",
                     "is_tools": false
                 },
@@ -2696,7 +2696,7 @@
                 {
                     "llm_name": "whisper-1",
                     "tags": "SPEECH2TEXT",
-                    "max_tokens": 26214400,
+                    "max_tokens": 0,
                     "mdl_type": "speech2text",
                     "is_tools": false
                 },
@@ -3119,7 +3119,7 @@
                 {
                     "llm_name": "whisper-1",
                     "tags": "SPEECH2TEXT",
-                    "max_tokens": 25000000,
+                    "max_tokens": 0,
                     "is_tools": false,
                     "mdl_type": "speech2text"
                 },
