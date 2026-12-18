@@ -104,9 +104,9 @@ def upstream_timeout() -> GatewayError:
     return GatewayError(504, "The model service did not respond in time.", error_type="upstream_error", code="upstream_timeout")
 
 
-def rate_limit_exceeded(subject: str, unit: str, limit: int, retry_after: int) -> GatewayError:
-    """A per-minute limit on ``requests`` or ``tokens`` is used up until the window ends."""
-    headers = {"retry-after": str(retry_after), f"x-ratelimit-limit-{unit}": str(limit), f"x-ratelimit-remaining-{unit}": "0"}
+def rate_limit_exceeded(subject: str, unit: str, limit: int, retry_after: int, *, remaining: int = 0) -> GatewayError:
+    """A per-minute limit on requests, images or tokens is reached until the window ends."""
+    headers = {"retry-after": str(retry_after), f"x-ratelimit-limit-{unit}": str(limit), f"x-ratelimit-remaining-{unit}": str(remaining)}
     return GatewayError(429, f"Rate limit reached for {subject}: {limit} {unit} per minute.", error_type=unit, code="rate_limit_exceeded", headers=headers)
 
 

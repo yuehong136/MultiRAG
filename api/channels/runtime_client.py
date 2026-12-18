@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from api.channel_capabilities import ChannelRuntimeCapabilities, parse_channel_runtime_capabilities
+from api.channel_images import MAX_TURN_BYTES, decode_reply_image
 from api.channel_runtime.callbacks import CallbackBatch
 from api.channel_runtime.schemas import DesiredRuntime, DesiredRuntimeList, RuntimeBindingConfig, RuntimeState
 from api.channels.agent_bridge import AgentExecutionError, AgentReply
@@ -365,7 +366,7 @@ class MultiRAGBindingExecutionClient:
             body["operation"] = operation
         if presentation_ref is not None:
             body["presentation_ref"] = presentation_ref
-        headers = {**self._headers, "Idempotency-Key": event_id}
+        headers = {**self._headers, "Idempotency-Key": event_id, "X-Channel-Reply-Images": "1"}
         try:
             async with asyncio.timeout(self._total_timeout_seconds):
                 async with self._client.stream(
@@ -513,6 +514,8 @@ class MultiRAGBindingExecutionClient:
 
     async def _stream_sse(self, response: httpx.Response) -> AsyncIterator[BindingExecutionEvent]:
         reasoning_filter = StreamingReasoningFilter()
+        images: list[bytes | None] = []
+        remaining = MAX_TURN_BYTES
         session_id = ""
         terminal: MessageCompletedEvent | ExecutionFailedEvent | InteractionRequiredEvent | None = None
         saw_visible_content = False
@@ -547,6 +550,7 @@ class MultiRAGBindingExecutionClient:
             if not isinstance(event, str):
                 raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE")
             if event not in {
+                "artifact_ready",
                 "message_delta",
                 "message_completed",
                 "execution_failed",
@@ -557,9 +561,23 @@ class MultiRAGBindingExecutionClient:
                 continue
             if terminal is not None:
                 raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE")
-
             raw_session_id = payload.get("session_id")
             if raw_session_id is not None and not isinstance(raw_session_id, str):
+                raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE")
+            if event == "artifact_ready":
+                if payload.get("kind") != "image":
+                    continue
+                index = payload.get("index")
+                if type(index) is not int or index != len(images) or "data" not in payload or not session_id or raw_session_id != session_id:
+                    raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE")
+                try:
+                    image = decode_reply_image(payload["data"], index, remaining)
+                except ValueError:
+                    raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE") from None
+                remaining -= len(image or b"")
+                images.append(image)
+                continue
+            if images and (event != "message_completed" or raw_session_id != session_id):
                 raise AgentExecutionError("CHANNEL_EXECUTION_INVALID_SSE")
             if raw_session_id:
                 session_id = raw_session_id
@@ -624,6 +642,7 @@ class MultiRAGBindingExecutionClient:
             terminal = MessageCompletedEvent(
                 session_id=session_id,
                 content=snapshot,
+                images=tuple(images),
             )
 
         raise AgentExecutionError("CHANNEL_EXECUTION_INCOMPLETE")

@@ -22,8 +22,8 @@ class DownRedis:
 
     def register_script(self, script: str) -> Any:
         async def run(keys: Any, args: Any) -> Any:
-            # Admitted, and each row's quota count: the admission script has four keys to a row.
-            return await self._answer([-1, "", *([0] * (len(keys) // 4))])
+            # Admitted, and each row's quota count: the admission script has five keys to a row.
+            return await self._answer([-1, "", *([0] * (len(keys) // 5))])
 
         return run
 
@@ -49,6 +49,15 @@ def _limiter(redis: DownRedis) -> RedisLimiter:
 
 def _key(limits: Limits) -> Subject:
     return Subject("key", "key-1", "this API key", limits)
+
+
+async def test_shared_image_admission_requires_redis_without_blocking_text() -> None:
+    limiter = _limiter(DownRedis())
+    limits = Limits(ipm=2, rpm=1)
+    with pytest.raises(GatewayError) as unavailable:
+        await limiter.admit("img", [Subject("key", "key-1", "key", limits, requested_images=1)])
+    assert (unavailable.value.status_code, unavailable.value.code) == (503, "image_limit_unavailable")
+    await limiter.admit("text", [_key(limits)])
 
 
 async def test_limits_are_counted_in_this_process_while_redis_is_down():

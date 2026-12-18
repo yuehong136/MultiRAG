@@ -17,7 +17,9 @@ from urllib.parse import urlsplit, urlunsplit
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.services import model_provider_service
+from common import image_providers
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
 
 _DASHSCOPE_COMPATIBLE_ROOT = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -51,6 +53,7 @@ ANTHROPIC = "anthropic"
 ANTHROPIC_VERSION = "2023-06-01"
 # The capability of a model that makes images, and the endpoint it is called on: OpenAI's Images API.
 IMAGE_GENERATION = "image_generation"
+VIDEO_GENERATION = "video_generation"
 # OpenAI's endpoint for the images an image model works from, which it takes as files of a multipart form.
 IMAGE_EDITS = "image_edits"
 _ANTHROPIC_ROOT = "https://api.anthropic.com"
@@ -210,21 +213,29 @@ _RELAY_RULES: dict[str, _AddressRule] = {
         model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION}),
         reference_images=IMAGE_EDITS,
     ),
-    # Ark's image models only, on ``images/generations`` under the root its drivers use (checked against the live
+    "Gemini": _AddressRule(model_types=frozenset({IMAGE_GENERATION}), reference_images=IMAGE_EDITS),
+    "BFL": _AddressRule(model_types=frozenset({IMAGE_GENERATION}), reference_images=IMAGE_EDITS),
+    "Google Cloud": _AddressRule(model_types=frozenset({VIDEO_GENERATION})),
+    # Ark's image models use ``images/generations`` under the root its drivers use (checked against the live
     # service with Seedream 5.5). Ark has no edits endpoint: the images to work from go in that request's own
     # ``image`` field. Its chat models are reached by an endpoint the stored credential may name instead of the
     # model, which the gateway does not resolve.
     "VolcEngine": _AddressRule(
         default_base_url="https://ark.cn-beijing.volces.com/api/v3",
         ensure_version=False,
-        model_types=frozenset({IMAGE_GENERATION}),
+        model_types=frozenset({IMAGE_GENERATION, VIDEO_GENERATION}),
         credential=lambda stored: decode_volc_credentials(stored)[0],
         reference_images=IMAGE_GENERATION,
     ),
     # DashScope serves the Responses API on its compatible root, for some of its models, and the Messages API
     # under ``/apps/anthropic`` of the same host (both checked against the live service).
     "Tongyi-Qianwen": _AddressRule(
-        root=_dashscope_compatible_root, responses=_dashscope_serves_responses, messages=_dashscope_messages_root, rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE)
+        model_types=frozenset({"chat", "image2text", "embedding", IMAGE_GENERATION}),
+        reference_images=IMAGE_EDITS,
+        root=_dashscope_compatible_root,
+        responses=_dashscope_serves_responses,
+        messages=_dashscope_messages_root,
+        rerank=_RerankRule(_dashscope_rerank_url, dialect=DASHSCOPE),
     ),
     # The Messages API, relayed as it is and only on ``/v1/messages``. The vision
     # driver sends image blocks to the same API.
@@ -266,7 +277,7 @@ _ENDPOINT_PATHS: dict[str, str] = {"chat": "chat/completions", "embedding": "emb
 # The endpoint each registered capability is called on. ``image2text`` is a
 # model that reads images: the vision drivers send it chat completions with
 # image parts, so to the gateway it is a chat model registered under another name.
-_ENDPOINT_OF: dict[str, str] = {"chat": "chat", "image2text": "chat", "embedding": "embedding", "rerank": "rerank", IMAGE_GENERATION: IMAGE_GENERATION}
+_ENDPOINT_OF: dict[str, str] = {"chat": "chat", "image2text": "chat", "embedding": "embedding", "rerank": "rerank", IMAGE_GENERATION: IMAGE_GENERATION, VIDEO_GENERATION: VIDEO_GENERATION}
 SUPPORTED_MODEL_TYPES: frozenset[str] = frozenset(_ENDPOINT_OF)
 VISION = "image2text"
 
@@ -286,7 +297,7 @@ def dialect_of(factory: str) -> str:
 def chat_endpoints(factory: str) -> tuple[str, ...]:
     """The data plane endpoints a provider's chat models can be called on."""
     rule = _RELAY_RULES.get(factory)
-    if rule is None:
+    if rule is None or "chat" not in rule.capabilities:
         return ()
     if rule.dialect == ANTHROPIC:
         return ("messages",)
@@ -297,7 +308,7 @@ def chat_endpoints(factory: str) -> tuple[str, ...]:
 def image_endpoints(factory: str) -> tuple[str, ...]:
     """The data plane endpoints a provider's image models can be called on."""
     rule = _RELAY_RULES.get(factory)
-    if rule is None:
+    if rule is None or IMAGE_GENERATION not in rule.capabilities:
         return ()
     return ("images.generations", "images.edits") if rule.reference_images == IMAGE_EDITS else ("images.generations",)
 
@@ -389,6 +400,22 @@ def upstream_from_config(config: Mapping[str, Any], model_id: str, model_type: s
     if not model_name:
         raise ModelUnavailable("missing_model_name")
     api_key = str(config.get("api_key") or "")
+    if model_type == VIDEO_GENERATION:
+        if model_name not in VIDEO_MODELS.get(factory, ()):
+            raise ModelUnavailable("model_not_available")
+        # Only the video adapter decodes this credential. It can include a service account or an Ark endpoint.
+        key = str(config.get("api_key_payload") or api_key)
+        return UpstreamTarget(model_id=model_id, factory=factory, model_name=model_name, base_url=configured, api_key=key)
+    if model_type == IMAGE_GENERATION and factory in image_providers.MODELS:
+        if model_name != image_providers.MODELS[factory]:
+            raise ModelUnavailable("model_not_available")
+        try:
+            image_url = image_providers.endpoint(factory, configured)
+        except image_providers.ImageRequestError:
+            raise ModelUnavailable("unsupported_base_url") from None
+        return UpstreamTarget(
+            model_id=model_id, factory=factory, model_name=model_name, base_url=configured or image_providers.DEFAULT_BASES[factory], api_key=api_key, endpoint=image_url, image_edits=True
+        )
     if rule.credential is not None:
         try:
             api_key = rule.credential(api_key)
@@ -470,6 +497,15 @@ class Connection:
     provider: str
 
 
+def _model_relay_types(factory: str, name: str) -> frozenset[str]:
+    kinds = relay_types(factory)
+    if factory in image_providers.MODELS and name != image_providers.MODELS[factory]:
+        kinds = kinds - {IMAGE_GENERATION}
+    if name not in VIDEO_MODELS.get(factory, ()):
+        kinds = kinds - {VIDEO_GENERATION}
+    return kinds
+
+
 async def registered_models(db: AsyncSession, tenant_id: str) -> list[RegisteredModel]:
     """Every model the owner registered, in model management's order."""
     models = []
@@ -488,7 +524,7 @@ async def registered_models(db: AsyncSession, tenant_id: str) -> list[Registered
                 available=projection["effective_status"] == "active",
                 relayable=provider.provider_name in RELAY_FACTORIES,
                 created=int(model.create_time or 0),
-                relay_types=relay_types(provider.provider_name),
+                relay_types=_model_relay_types(provider.provider_name, model.model_name.split("___")[0]),
             )
         )
     return models

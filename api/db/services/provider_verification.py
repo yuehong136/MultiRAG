@@ -155,6 +155,21 @@ def _own_chat_transport(model: Any, seconds: float) -> None:
 
 async def verify_model(provider: str, key: str, base_url: str, declaration: ModelRegistration) -> dict[str, Any]:
     capability = declaration.model_types[0]
+    if capability == "video_generation":
+        # Never buy a video as a connection test. A metadata probe does not guarantee generation entitlement.
+        from common.video_protocol import VideoTarget
+        from common.video_providers import get_client
+
+        try:
+            async with asyncio.timeout(25):
+                video_client = get_client(VideoTarget(provider, declaration.model_name, key, base_url))
+                try:
+                    await video_client.verify()
+                finally:
+                    await finish_owned_work(video_client.aclose())
+        except Exception as exc:
+            raise ValueError(_failure_message(exc)) from None
+        return {"verified": True, "model_name": declaration.model_name, "model_type": capability, "verification": "metadata"}
     if capability not in _REGISTRIES:
         raise ValueError("Connection verification is unavailable for this model capability")
     model: Any = None

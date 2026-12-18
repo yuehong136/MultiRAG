@@ -182,9 +182,12 @@ class ExecutionEvent(BaseModel):
     action_id: str | None = Field(default=None, min_length=1, max_length=32, repr=False)
     revision: int | None = Field(default=None, gt=0)
     expires_at: datetime | None = None
+    images: tuple[str | None, ...] | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def validate_interaction_shape(self) -> ExecutionEvent:
+        if self.images is not None and self.event != "message_completed":
+            raise ValueError("images require message_completed")
         interaction_values = (self.action_id, self.revision, self.expires_at)
         if self.event == "interaction_required":
             if (

@@ -38,6 +38,7 @@ from api.db.services.dialog_service import DialogService, async_chat, gen_mindma
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
+from api.db.services.runtime_attachment_service import GENERATED_FILES
 from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
@@ -1363,6 +1364,9 @@ async def session_completion(
     files = req.pop("files", None)
     if raw_messages is None:
         raw_messages = [{"role": "user", "content": question}]
+    # A client may branch the conversation but cannot declare server-generated attachments.
+    for message in raw_messages:
+        message.pop(GENERATED_FILES, None)
     if files is not None:
         raw_messages[-1]["files"] = files
     messages = _model_messages(raw_messages)
@@ -1418,10 +1422,18 @@ async def session_completion(
                 known_references = {message["id"]: reference for message, reference in zip(old_answers, conv.reference or [], strict=False) if message.get("id")}
                 conv.reference = [deepcopy(known_references.get(message.get("id"), {"chunks": [], "doc_aggs": []})) for message in messages if message["role"] == "assistant"]
                 conv.message = deepcopy(raw_messages)
+                known_images = {
+                    (answer["id"], answer["content"]): answer[GENERATED_FILES]
+                    for answer in old_answers
+                    if isinstance(answer.get("id"), str) and isinstance(answer.get("content"), str) and isinstance(answer.get(GENERATED_FILES), list)
+                }
+                for answer in conv.message:
+                    if answer.get("role") == "assistant" and (published := known_images.pop((answer.get("id"), answer.get("content")), None)):
+                        answer[GENERATED_FILES] = deepcopy(published)
             else:
                 conv.message = deepcopy(conv.message or []) + [deepcopy(messages[-1])]
                 conv.reference = deepcopy(conv.reference or [])
-            messages = _model_messages(conv.message)
+            messages = [{key: value for key, value in message.items() if key != GENERATED_FILES} for message in _model_messages(conv.message)]
             conv.reference.append({"chunks": [], "doc_aggs": []})
         else:
             for message in raw_messages:

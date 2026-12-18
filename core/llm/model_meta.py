@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from common.asyncio_utils import finish_owned_work
+from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
 from core.llm.openrouter_auth import decode_openrouter_key
 
@@ -476,6 +477,11 @@ class VolcEngine(Base):
         elif domain == "ImageGeneration":
             # Ark says an image model by its domain; such a model has no token limits to read a context from.
             return ModelMetadata(name, ["image_generation"], 0, [], name)
+        elif domain == "VideoGeneration":
+            # Only the pinned Seedance models have a matching video adapter.
+            if name in VIDEO_MODELS[self._FACTORY_NAME]:
+                return ModelMetadata(name, ["video_generation"], 0, [], name)
+            return None
         else:
             types = (["chat"] if "text" in outputs else []) + (["embedding"] if "embeddings" in outputs else [])
             if "image" in inputs and "text" in outputs:

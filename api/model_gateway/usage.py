@@ -4,7 +4,10 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
+
+from api.model_gateway.hosted_images import HostedImages
 
 # Only events whose usage is an object are parsed; ``"usage": null`` chunks are skipped.
 _USAGE_OBJECT = re.compile(rb'"usage"\s*:\s*\{')
@@ -37,6 +40,8 @@ class Usage:
     input_images: int | None = None
     generated_images: int | None = None
     image_pixels: tuple[int, ...] = ()
+    # A hosted tool's price is additional to the base model's price.
+    hosted_image_cost: Decimal | None = None
 
 
 UNAVAILABLE = Usage()
@@ -128,7 +133,7 @@ def _event_payload(event: bytes) -> Any:
         return None
     try:
         return json.loads(b"\n".join(data))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
 
 
@@ -159,9 +164,13 @@ class SSEUsageTap:
             del self._buffer[:end]
             forwarded += self._forward(event)
         if len(self._buffer) > _MAX_EVENT_BYTES:
-            forwarded += self._buffer
-            self._buffer.clear()
+            forwarded += self._spill()
         return bytes(forwarded)
+
+    def _spill(self) -> bytes:
+        chunk = bytes(self._buffer)
+        self._buffer.clear()
+        return chunk
 
     def flush(self) -> bytes:
         rest = bytes(self._buffer)
@@ -195,16 +204,17 @@ class SSEUsageTap:
         return not (self._hide and payload.get("choices") == [])
 
 
-def responses_usage_from_payload(payload: Any) -> Usage:
+def responses_usage_from_payload(payload: Any, images: HostedImages | None = None) -> Usage:
     """The usage of an OpenAI Responses answer: ``input_tokens`` and ``output_tokens``, cached input counted inside the input.
 
     A service that has the web search tool runs it for the model; each search is a ``web_search_call`` item of the answer.
     """
-    usage = payload.get("usage") if isinstance(payload, dict) else None
-    if not isinstance(usage, dict):
-        return UNAVAILABLE
+    payload = payload if isinstance(payload, dict) else {}
+    image = (images or HostedImages()).report(payload)
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
     prompt, completion, total = _count(usage.get("input_tokens")), _count(usage.get("output_tokens")), _count(usage.get("total_tokens"))
-    if prompt is None and completion is None and total is None:
+    reported = any(value is not None for value in (prompt, completion, total))
+    if not reported and not image:
         return UNAVAILABLE
     details: dict[str, Any] = {name: value for name, value in usage.items() if name.endswith("_details") and isinstance(value, dict)}
     cached = _count(details.get("input_tokens_details", {}).get("cached_tokens"))
@@ -212,7 +222,19 @@ def responses_usage_from_payload(payload: Any) -> Usage:
     searches = sum(1 for item in output if isinstance(item, dict) and item.get("type") == "web_search_call") if isinstance(output, list) else 0
     if searches:
         details[WEB_SEARCHES], details[WEB_SEARCHES_BY] = searches, BY_SERVICE
-    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, details=details or None, source="reported", cache_read_tokens=cached)
+    if image:
+        details["image_generation"] = image
+        details["generated_images"] = image["generated_images"]
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        details=details or None,
+        source="reported" if reported else "unavailable",
+        cache_read_tokens=cached,
+        generated_images=image["generated_images"] if image else None,
+        hosted_image_cost=Decimal(image["cost_usd"]) if image and image["cost_usd"] is not None else None,
+    )
 
 
 # The events that end a Responses stream; each carries the final response object.
@@ -225,6 +247,54 @@ def _with_payload(event: bytes, payload: dict[str, Any]) -> bytes:
     return b"\n".join([*kept, b"data: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")]) + b"\n\n"
 
 
+class _LargeEvent:
+    """Keep a bounded shadow of a large SSE event, eliding long JSON strings.
+
+    Replacing the whole string (including any split escape) avoids assuming where
+    result, tool_usage or even type appear in the object. The caller gets the wire
+    bytes unchanged. A stream of unbounded non-string metadata is not parsed.
+    """
+
+    _special = re.compile(rb'["\\\r\n]')
+
+    def __init__(self) -> None:
+        self.summary = bytearray()
+        self._start: int | None = None
+        self._escaped = False
+        self._large = False
+
+    def add(self, data: bytes) -> None:
+        pos = 0
+        for match in self._special.finditer(data):
+            if len(self.summary) > _MAX_EVENT_BYTES:
+                return
+            end = match.start()
+            if end > pos:
+                self._append(data[pos:end])
+                self._escaped = False
+            char = match[0]
+            if char == b'"' and not self._escaped:
+                self.summary += char
+                self._start = len(self.summary) if self._start is None else None
+                self._large = False
+            else:
+                self._append(char)
+            self._escaped = char == b"\\" and not self._escaped
+            pos = end + 1
+        if pos < len(data):
+            self._append(data[pos:])
+            self._escaped = False
+
+    def _append(self, data: bytes) -> None:
+        if self._large or len(self.summary) > _MAX_EVENT_BYTES:
+            return
+        if self._start is not None and len(self.summary) + len(data) - self._start > 4096:
+            self.summary[self._start :] = b"..."
+            self._large = True
+        else:
+            self.summary.extend(data[: _MAX_EVENT_BYTES + 1])
+
+
 class ResponsesUsageTap(SSEUsageTap):
     """Pass a Responses event stream through while reading its usage, which is on the event that ends it.
 
@@ -235,24 +305,47 @@ class ResponsesUsageTap(SSEUsageTap):
     ``open_responses``). An event it adds nothing to, and every other event, goes on byte for byte.
     """
 
-    def __init__(self, complete: Callable[[dict[str, Any]], bool] | None = None) -> None:
+    def __init__(self, complete: Callable[[dict[str, Any]], bool] | None = None, images: HostedImages | None = None) -> None:
         super().__init__(hide_usage_only_chunk=False)
         self._complete = complete
+        self._images = images or HostedImages()
+        self._large: _LargeEvent | None = None
+
+    def _spill(self) -> bytes:
+        # Keep enough trailing bytes to recognise a split CRLF CRLF.
+        chunk = bytes(self._buffer[:-3])
+        del self._buffer[:-3]
+        if self._large is None:
+            self._large = _LargeEvent()
+        self._large.add(chunk)
+        return chunk
 
     def _forward(self, event: bytes) -> bytes:
+        if self._large is not None or len(event) > _MAX_EVENT_BYTES:
+            large = self._large or _LargeEvent()
+            self._large = None
+            large.add(event)
+            if len(large.summary) <= _MAX_EVENT_BYTES:
+                self._observe(bytes(large.summary), complete=False)
+            return event
+        return self._observe(event, complete=True)
+
+    def _observe(self, event: bytes, *, complete: bool) -> bytes:
         if b"response." not in event:
             return event
         payload = _event_payload(event)
         if not isinstance(payload, dict):
             return event
         response = payload.get("response")
-        if payload.get("type") in _RESPONSES_FINAL:
+        if payload.get("type") == "response.output_item.done" and not self.finished:
+            self._images.see(payload.get("item"), payload.get("output_index"))
+            # A disconnect may leave this as the only evidence of image output.
+            self.usage = responses_usage_from_payload({}, self._images)
+        if payload.get("type") in _RESPONSES_FINAL and not self.finished:
             # The stream is over with this event, whatever it carries.
             self.finished = True
-            usage = responses_usage_from_payload(response)
-            if usage.source == "reported":
-                self.usage = usage
-        if self._complete is not None and isinstance(response, dict) and self._complete(response):
+            self.usage = responses_usage_from_payload(response, self._images)
+        if complete and self._complete is not None and isinstance(response, dict) and self._complete(response):
             return _with_payload(event, payload)
         return event
 

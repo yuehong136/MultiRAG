@@ -1,6 +1,7 @@
 """Tenant model lifecycle. Callers own the AsyncSession transaction."""
 
 import os
+from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ from api.db.provider_catalog import provider_order, provider_transport, public_f
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
 from common import settings
+from common.video_protocol import VIDEO_MODELS
 
 
 class ModelConflict(ValueError):
@@ -216,9 +218,19 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
     return {"id": provider.id, "name": name, "status": provider.status}
 
 
+def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
+    """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    supported = name in VIDEO_MODELS.get(provider, ())
+    if supported and list(capabilities) != ["video_generation"]:
+        raise ValueError("Select only video generation for this video model")
+    if not supported and "video_generation" in capabilities:
+        raise ValueError("Unsupported video model for this provider")
+
+
 async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
     if await db.scalar(select(TenantModel.id).where(TenantModel.instance_id == instance.id, TenantModel.model_name == registration.model_name)):
         raise ModelConflict("Model already exists")
     model = TenantModel(
@@ -238,6 +250,8 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     """Replace the effective capabilities of each named model in one transaction."""
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    for name in request.model_name:
+        validate_video_model(provider.provider_name, name, request.model_type)
     rows = await db.scalars(select(TenantModel).where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id, TenantModel.model_name.in_(request.model_name)))
     registered = {model.model_name: model for model in rows}
     missing = set(request.model_name) - registered.keys()
@@ -296,6 +310,9 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
         models = [*custom, *models]
     if not models:
         raise ValueError("Select a catalog model or supply a custom model for verification")
+    # Validate the entire candidate before a probe of its first model can incur a charge.
+    for model in models:
+        validate_video_model(provider_name, model.model_name, model.model_types)
     return models
 
 
@@ -370,6 +387,7 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     )
     if model is None or not model.model_types:
         raise ValueError("No active model to verify")
+    validate_video_model(provider.provider_name, model.model_name, model.model_types)
     probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools)
     name = provider.provider_name
     key, base, _region = provider_transport(name, instance.api_key, instance.base_url, instance.region, stored=True)
@@ -477,9 +495,12 @@ async def require_unreferenced(db: AsyncSession, rows: list[ModelRecord]) -> Non
 
 
 async def delete_models(db: AsyncSession, rows: list[ModelRecord]) -> None:
-    await require_unreferenced(db, rows)
     identifiers = [row.id for row, *_ in rows]
     if identifiers:
+        # A reservation takes FOR KEY SHARE on its registration. Wait for it
+        # before reading active jobs and exclude new reservations through commit.
+        await db.execute(select(TenantModel.id).where(TenantModel.id.in_(identifiers)).order_by(TenantModel.id).with_for_update())
+        await require_unreferenced(db, rows)
         await db.execute(delete(TenantModel).where(TenantModel.id.in_(identifiers)))
 
 

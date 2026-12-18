@@ -178,6 +178,8 @@ class ProviderSpec:
 
     # An installation can contain several independently addressable apps.
     account_identity_components: tuple[str, ...] = ()
+    # Private worker delivery only. Does not imply support for incoming image messages.
+    generated_image_reply: bool = False
 
     def account_identity(self, public_config: Any) -> str | None:
         """The provider account a channel connects as, or None if unset."""

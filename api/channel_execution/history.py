@@ -29,7 +29,7 @@ from api.channel_execution.candidate_metadata import (
 )
 from api.channel_execution.errors import TargetExecutionFailedError
 from api.channel_execution.models import ExecutionOperation
-from api.channel_execution.reasoning import strip_reasoning
+from api.channel_execution.reasoning import RUNTIME_IMAGE, strip_reasoning
 from api.channel_execution.session_models import (
     DialogHistoryHead,
     DialogWorkingCopy,
@@ -207,6 +207,16 @@ def _has_visible_assistant(messages: list[dict[str, Any]]) -> bool:
     return isinstance(content, str) and bool(strip_reasoning(content))
 
 
+def _visible_images(message: dict[str, Any]) -> list[str]:
+    """Only tool-created files shown in the successful final answer, in display order."""
+    files = message.get("generated_files")
+    if not isinstance(files, list) or message.get("role") != "assistant":
+        return []
+    generated = {item["id"] for item in files if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    linked = RUNTIME_IMAGE.findall(message["content"])
+    return list(dict.fromkeys(file_id for file_id in linked if file_id in generated))
+
+
 class SqlAlchemyCanvasHistoryTransaction:
     """Canvas-owned candidate transaction around MultiRAG completion."""
 
@@ -294,6 +304,9 @@ class SqlAlchemyCanvasHistoryTransaction:
                 ),
             ]
         )
+        # Only this driver owns the self-scoped candidate. Keep its detached
+        # snapshot for the existing prepared-run contract, never the public row.
+        conversation = deepcopy(candidate.to_dict())
         await _commit(self._db)
         return PreparedCanvasExecution(
             public_session_id=session_id,
@@ -302,6 +315,7 @@ class SqlAlchemyCanvasHistoryTransaction:
             owner_token=owner_token,
             target_id=target_id,
             expected_user_id=expected_user_id,
+            conversation=conversation,
         )
 
     async def commit(
@@ -346,6 +360,7 @@ class SqlAlchemyCanvasHistoryTransaction:
                 self._db,
                 owner_token=prepared.owner_token,
             )
+            prepared.visible_images.extend(_visible_images(messages[-1]))
             return candidate_id
 
         public = await _locked_one(
@@ -381,6 +396,7 @@ class SqlAlchemyCanvasHistoryTransaction:
             self._db,
             owner_token=prepared.owner_token,
         )
+        prepared.visible_images.extend(_visible_images(messages[-1]))
         return prepared.public_session_id
 
     async def abort(

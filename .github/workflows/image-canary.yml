@@ -1,0 +1,66 @@
+name: Image provider canary
+
+on:
+  schedule:
+    - cron: '47 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-provider-canary
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    name: ${{ matrix.provider }} (${{ vars[matrix.opt_in] == '1' && 'enabled' || 'disabled' }})
+    if: >-
+      vars.IMAGE_CANARY_ENABLED == '1' &&
+      github.event.repository.fork == false &&
+      github.ref_protected &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: OpenAI
+            environment: image-canary-openai
+            opt_in: IMAGE_CANARY_OPENAI_ENABLED
+            credential: IMAGE_CANARY_OPENAI_KEY
+          - provider: VolcEngine
+            environment: image-canary-ark
+            opt_in: IMAGE_CANARY_ARK_ENABLED
+            credential: IMAGE_CANARY_ARK_KEY
+          - provider: Gemini
+            environment: image-canary-gemini
+            opt_in: IMAGE_CANARY_GEMINI_ENABLED
+            credential: IMAGE_CANARY_GEMINI_KEY
+          - provider: BFL
+            environment: image-canary-bfl
+            opt_in: IMAGE_CANARY_BFL_ENABLED
+            credential: IMAGE_CANARY_BFL_KEY
+          - provider: Tongyi-Qianwen
+            environment: image-canary-wan
+            opt_in: IMAGE_CANARY_WAN_ENABLED
+            credential: IMAGE_CANARY_WAN_KEY
+    environment: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: vars[matrix.opt_in] == '1'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        if: vars[matrix.opt_in] == '1'
+      - name: Generate one image without retries
+        if: vars[matrix.opt_in] == '1'
+        timeout-minutes: 6
+        env:
+          IMAGE_CANARY_ENABLED: ${{ vars.IMAGE_CANARY_ENABLED }}
+          IMAGE_CANARY_PROVIDER_ENABLED: ${{ vars[matrix.opt_in] }}
+          IMAGE_CANARY_PROVIDER: ${{ matrix.provider }}
+          IMAGE_CANARY_KEY: ${{ secrets[matrix.credential] }}
+          IMAGE_CANARY_BRANCH: ${{ github.event.repository.default_branch }}
+        run: .venv/bin/python -m tests.manual.image_generation_canary

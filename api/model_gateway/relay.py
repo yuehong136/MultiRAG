@@ -40,12 +40,13 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
-from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, open_responses, rerank, responses_bridge, web_search
+from api.model_gateway import anthropic, anthropic_stream, clients, errors, loops, native_images, open_responses, rerank, responses_bridge, web_search
 from api.model_gateway.affinity import Affinity, conversation_key
 from api.model_gateway.anthropic import Translation
-from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS
+from api.model_gateway.catalog import ANTHROPIC, ANTHROPIC_VERSION, IMAGE_EDITS, IMAGE_GENERATION
 from api.model_gateway.errors import GatewayError
-from api.model_gateway.limits import Limiter, QuotaSpent, Subject, nano_usd
+from api.model_gateway.hosted_images import HostedImages, declares_images, image_model, requires_images
+from api.model_gateway.limits import IMAGE_USD, Limiter, QuotaSpent, QuotaUse, Subject, nano_usd
 from api.model_gateway.multipart import Form, read_form
 from api.model_gateway.redis_state import RedisCooldowns
 from api.model_gateway.responses_bridge import Bridge
@@ -70,6 +71,7 @@ from api.model_gateway.usage import (
     usage_from_payload,
 )
 from common.app_config import ModelGatewayConfig
+from common.image_providers import MODELS as NATIVE_IMAGES
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,24 @@ _MAX_NAME_LENGTH = 128
 _MAX_END_USER_LENGTH = 255
 # Upstream error bodies are relayed, but a broken upstream must not flood memory.
 _MAX_ERROR_BODY_BYTES = 1 << 20
+
+
+async def read_json(request: Request, limit: int) -> dict[str, Any]:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and (len(declared) > 20 or int(declared) > limit):
+        raise errors.request_too_large(limit)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise errors.request_too_large(limit)
+    try:
+        payload = json.loads(bytes(body))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise errors.invalid_request("The request body is not valid JSON.", code="invalid_json") from None
+    if not isinstance(payload, dict):
+        raise errors.invalid_request("The request body must be a JSON object.", code="invalid_json")
+    return payload
 
 
 def request_id_of(request: Request) -> str:
@@ -329,13 +349,69 @@ def _end_user_of(user_id: str) -> str:
     return user_id
 
 
-def _key_subject(caller: Caller) -> Subject | None:
-    if caller.limits or caller.quotas:
-        return Subject(kind="key", id=caller.key_id, label="this API key", limits=caller.limits, quotas=caller.quotas)
+def _image_count(value: Any, name: str) -> int:
+    if type(value) is not int or not 0 < value <= 2_000_000_000:
+        raise errors.invalid_request(f"An image rate limit requires a positive integer {name}.", param=name, code="invalid_image_count")
+    return value
+
+
+def _requested_images(endpoint: str, payload: dict[str, Any], form: Form | None) -> int:
+    """An upper bound charged once at admission, including on failures and disconnects."""
+    if endpoint == RESPONSES:
+        # The cap covers all built-in tools. With an image tool, all calls could be images.
+        return _image_count(payload.get("max_tool_calls"), "max_tool_calls")
+    if form is not None:
+        fields = sum(1 for name, _ in form.parts if name == "n")
+        if not fields:
+            return 1
+        raw = form.text("n")
+        if fields != 1 or not raw or not raw.isascii() or not raw.isdigit() or len(raw) > 10:
+            raise errors.invalid_request("Provide one integer n for the image count.", param="n", code="invalid_image_count")
+        return _image_count(int(raw), "n")
+    # The API forwards provider-specific JSON fields. Bound each supported multi-image mode separately.
+    count = _image_count(payload.get("n", 1), "n")
+    if payload.get("layer_decomposition", False) is not False:
+        options = payload.get("layer_decomposition_options", {})
+        maximum = options.get("max_images", 30) if isinstance(options, dict) else None
+        if payload["layer_decomposition"] is not True or count != 1 or type(maximum) is not int or not 2 <= maximum <= 100:
+            raise errors.invalid_request("Use layer_decomposition=true with max_images from 2 to 100 and no batch.", code="invalid_image_count")
+        count = maximum
+    if payload.get("sequential_image_generation", "disabled") != "disabled":
+        raise errors.invalid_request("Sequential image generation has no supported rate bound for this key.", code="invalid_image_count")
+    return count
+
+
+async def key_subject(store: GatewayStore, caller: Caller, entry: RequestLogEntry, payload: dict[str, Any], form: Form | None) -> Subject | None:
+    """Only requests capable of generating images are subject to image controls."""
+    quotas = tuple(q for q in caller.quotas if q.unit != IMAGE_USD)
+    if caller.async_ledger and quotas:
+        uses = await store.quota_uses(dataclasses.replace(caller, quotas=quotas), entry.started_at)
+        for used_quota in uses:
+            if used_quota.spent:
+                raise QuotaSpent(used_quota, uses, entry.started_at)
+    budget = next((q for q in caller.quotas if q.unit == IMAGE_USD), None)
+    images = entry.endpoint in (IMAGES, EDITS) or (entry.endpoint == RESPONSES and declares_images(payload))
+    requested = 0
+    limits = caller.limits
+    if images:
+        if budget is not None:
+            # Read settled daily totals directly. This avoids a second spend counter drifting across
+            # key policy changes, Redis failover, log pruning or a request that spans UTC midnight.
+            now = entry.started_at
+            used = await store.quota_used_since(caller.key_id, IMAGE_USD, budget.period_start(now))
+            use = QuotaUse(budget, used, budget.period_end(now))
+            if use.spent:
+                raise QuotaSpent(use, [use], now)
+        if limits.ipm is not None:
+            requested = _requested_images(entry.endpoint, payload, form)
+    elif limits.ipm is not None:
+        limits = dataclasses.replace(limits, ipm=None)
+    if limits or quotas:
+        return Subject(kind="key", id=caller.key_id, label="this API key", limits=limits, quotas=quotas, requested_images=requested)
     return None
 
 
-def _model_subject(resolved: ResolvedModel) -> Subject | None:
+def model_subject(resolved: ResolvedModel) -> Subject | None:
     if resolved.limits:
         return Subject(kind="model", id=str(resolved.model_id), label=f"the model '{resolved.name}'", limits=resolved.limits)
     return None
@@ -487,6 +563,10 @@ class Relay:
                     raise errors.invalid_request(responses_bridge.stateless_only(model_name, kept), param=kept.partition("[")[0], code="stored_responses_unavailable")
                 if not deployments:
                     raise errors.compaction_unavailable(model_name)
+                if requires_images(payload):
+                    deployments = [item for item in deployments if self._has_responses(item)]
+                    if not deployments:
+                        raise errors.invalid_request("Image generation requires a native Responses deployment.", param="tool_choice", code="image_tool_unavailable")
             elif not messages_api and model_type == "chat":
                 # An Anthropic-protocol model takes Messages requests only; nothing here turns a chat completion into one.
                 deployments = [item for item in deployments if item.upstream.dialect != ANTHROPIC]
@@ -501,10 +581,10 @@ class Relay:
             # A call refused before any deployment was tried is logged under the first one.
             entry.upstream_model_id = deployments[0].upstream.model_id
             entry.upstream_model_name = deployments[0].upstream.model_name[:_MAX_END_USER_LENGTH]
-            key_subject = _key_subject(caller)
-            if key_subject is not None:
-                usage_headers = clients.usage_headers(entry.client, await self._limiter.admit(request_id, [key_subject]) or ())
-                self._admitted[request_id] = [key_subject]
+            key_limit = await key_subject(self._store, caller, entry, payload, form)
+            if key_limit is not None:
+                usage_headers = clients.usage_headers(entry.client, await self._limiter.admit(request_id, [key_limit]) or ())
+                self._admitted[request_id] = [key_limit]
             if messages_api:
                 metadata = payload.get("metadata")
                 user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
@@ -556,22 +636,7 @@ class Relay:
             await asyncio.gather(*self._background, return_exceptions=True)
 
     async def _read_json(self, request: Request) -> dict[str, Any]:
-        limit = self._settings.max_request_bytes
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit:
-            raise errors.request_too_large(limit)
-        body = bytearray()
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > limit:
-                raise errors.request_too_large(limit)
-        try:
-            payload = json.loads(bytes(body))
-        except (ValueError, UnicodeDecodeError):
-            raise errors.invalid_request("The request body is not valid JSON.", code="invalid_json") from None
-        if not isinstance(payload, dict):
-            raise errors.invalid_request("The request body must be a JSON object.", code="invalid_json")
-        return payload
+        return await read_json(request, self._settings.max_request_bytes)
 
     async def _route(
         self,
@@ -604,7 +669,8 @@ class Relay:
                 return open_responses.complete(response, payload)
 
         deadline = started + self._settings.total_timeout_seconds
-        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest)
+        images = HostedImages(image_model(payload), entry.attempts[-1].provider) if complete is not None else None
+        return await self._deliver(opened.response, asked_for_usage, entry, started, deadline, opened.translation, opened.dialect, complete, opened.head, opened.rest, images)
 
     async def _open(
         self,
@@ -656,7 +722,7 @@ class Relay:
             entry.upstream_model_id = resolved.upstream.model_id
             entry.upstream_model_name = resolved.upstream.model_name[:_MAX_END_USER_LENGTH]
             entry.price = resolved.price
-            subject = _model_subject(resolved)
+            subject = model_subject(resolved)
             if subject is not None:
                 try:
                     await self._limiter.admit(entry.id, [subject])
@@ -671,6 +737,10 @@ class Relay:
                     admitted.append(subject)
             calls_left -= 1
             may_retry = calls_left > 0 and index < len(plan) - 1 and time.monotonic() < deadline
+            if resolved.model_type == IMAGE_GENERATION and resolved.upstream.factory in NATIVE_IMAGES:
+                # A native request includes paid submission, polling and result download. A late failure
+                # cannot safely be retried against another deployment.
+                may_retry = False
             surface = resolved.upstream.messages_surface() if messages_api and resolved.model_id not in self._without_messages else None
             # Whether the Responses request goes out as a chat completion, and whether that is being found out now.
             bridging, probing = responses_api and not self._has_responses(resolved), False
@@ -700,7 +770,7 @@ class Relay:
                 searching = responses_api and not bridging and resolved.upstream.factory != "OpenAI" and _declares_hosted_search(payload)
                 head, rest = b"", None
                 try:
-                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact, form=form)
+                    response, caller_asked_for_usage = await self._send(request, body, target, entry, translated=translating is not None, compact=compact, form=form, deadline=deadline)
                     while response.status_code in (400, 422) and await self._learn(response, resolved.model_id, translated=translating is not None, searching=searching):
                         # The refused wording or limit was the gateway's to choose, so the gateway chooses again; each lesson is tried once.
                         await response.aclose()
@@ -726,7 +796,7 @@ class Relay:
                     self._without_messages.add(resolved.model_id)
                     surface = None
                     continue
-                if responses_api and not bridging and response.status_code in (404, 405) and responses_bridge.stored_state(payload) is None:
+                if responses_api and not bridging and response.status_code in (404, 405) and responses_bridge.stored_state(payload) is None and not requires_images(payload):
                     # The service has no Responses API after all: the same deployment is asked over chat completions.
                     await response.aclose()
                     bridging = probing = True
@@ -736,8 +806,9 @@ class Relay:
                     self._without_responses.add(resolved.model_id)
                 break
             if failure is not None:
-                status = STATUS_TIMEOUT if failure.code == "upstream_timeout" else STATUS_UNREACHABLE
-                await self._failed(resolved, status, len(plan))
+                if failure.status_code >= 500:
+                    status = STATUS_TIMEOUT if failure.code == "upstream_timeout" else STATUS_UNREACHABLE
+                    await self._failed(resolved, status, len(plan))
                 entry.attempts.append(_attempt(resolved, failure.status_code, failure.code, attempt_started))
                 if not may_retry:
                     raise failure
@@ -943,7 +1014,16 @@ class Relay:
         await self._limiter.settle(request_id, [subject], None)
 
     async def _send(
-        self, request: Request, payload: dict[str, Any], resolved: ResolvedModel, entry: RequestLogEntry, *, translated: bool = False, compact: bool = False, form: Form | None = None
+        self,
+        request: Request,
+        payload: dict[str, Any],
+        resolved: ResolvedModel,
+        entry: RequestLogEntry,
+        *,
+        translated: bool = False,
+        compact: bool = False,
+        form: Form | None = None,
+        deadline: float | None = None,
     ) -> tuple[httpx.Response, bool]:
         """Call one deployment and return its response once the status line is in.
 
@@ -952,6 +1032,11 @@ class Relay:
         which goes out in place of ``payload``.
         """
         upstream = resolved.upstream
+        if resolved.model_type == IMAGE_GENERATION and upstream.factory in NATIVE_IMAGES:
+            timeout = self._settings.total_timeout_seconds if deadline is None else deadline - time.monotonic()
+            if timeout <= 0:
+                raise errors.upstream_timeout()
+            return await native_images.generate(self._client, upstream, entry, payload, form, timeout), True
         if form is not None:
             # The length is known, so the body is not sent in chunks, which not every server takes.
             content_type, length, parts = form.encoded({"model": upstream.model_name})
@@ -1017,6 +1102,7 @@ class Relay:
         complete: Callable[[dict[str, Any]], bool] | None = None,
         head: bytes = b"",
         rest: AsyncIterator[bytes] | None = None,
+        hosted_images: HostedImages | None = None,
     ) -> Response:
         """Hand the caller a deployment's answer.
 
@@ -1032,7 +1118,7 @@ class Relay:
             tap = (
                 AnthropicUsageTap()
                 if style == ANTHROPIC
-                else ResponsesUsageTap(complete)
+                else ResponsesUsageTap(complete, hosted_images)
                 if style == RESPONSES
                 else ImageUsageTap()
                 if images
@@ -1060,7 +1146,7 @@ class Relay:
             if images:
                 entry.usage = image_usage_from_payload(answer)
             else:
-                entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer) if responses else usage_from_payload(answer)
+                entry.usage = anthropic_usage_from_payload(answer) if dialect == ANTHROPIC else responses_usage_from_payload(answer, hosted_images) if responses else usage_from_payload(answer)
             if complete is not None and isinstance(answer, dict) and answer.get("object", "response") == "response" and complete(answer):
                 body = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeDecodeError):

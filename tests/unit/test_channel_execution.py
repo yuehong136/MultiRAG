@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from api.channel_execution.models import (
 )
 from api.channel_execution.registry import TargetExecutorRegistry
 from api.channel_execution.service import ChannelExecutionService, PublishedTargetExecutionService
+from api.channel_execution.session_models import CanvasImages
 from api.identity.contracts import (
     ExternalIdentityRecord,
     IdentityResolutionResult,
@@ -875,6 +877,45 @@ class _CanvasAdapter:
 
 def _frame(payload: dict[str, object]) -> str:
     return "data:" + json.dumps(payload) + "\n\n"
+
+
+async def test_canvas_image_delivery_needs_committed_metadata_and_actor_bound_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.channel_execution.history import _visible_images
+    from api.db.services.file_service import FileService
+    from common import resources
+    from tests.unit.test_document_image_service import image_bytes
+    from tests.unit.test_runtime_document_upload import RuntimeStorage
+
+    storage = RuntimeStorage()
+    monkeypatch.setitem(resources._state, "storage", storage)
+    context = _context()
+    data = image_bytes()
+
+    def make(session: str) -> str:
+        origin = {"agent_id": context.target.target_id, "session_id": session, "has_principal": True}
+        return FileService.store_runtime_file("principal-trusted", "a.png", data, "image/png", origin)["id"]
+
+    real, other, hidden, forged = make("candidate"), make("wrong"), make("candidate"), make("candidate")
+    answer = "".join(f"![a.png](/api/v1/documents/runtime/{key}/image)" for key in (real, forged, real, other))
+    files = [{"id": key} for key in (real, hidden, other)]
+    ids = _visible_images({"role": "assistant", "content": answer, "generated_files": files})
+    assert ids == [real, other]
+    assert not _visible_images({"role": "user", "content": answer, "generated_files": files})
+    executor = MultiRAGCanvasAgentExecutor(_CanvasAdapter([]))
+
+    async def frames(committed: bool) -> AsyncIterator[str | CanvasImages]:
+        yield _frame({"event": "tool_result", "data": {"files": [{"id": forged}]}})
+        for fragment in answer:
+            yield _frame({"event": "message", "session_id": "public", "data": {"content": fragment}})
+        yield _frame({"event": "message_end", "data": {"images": [forged]}})
+        if committed:
+            yield CanvasImages("candidate", tuple(ids))
+
+    events = await _collect(executor._events(frames(True), context))
+    assert "".join(event.content or "" for event in events) == "[图片]" * 4
+    assert events[-1].images == (base64.b64encode(data).decode(), None)
+    assert events[-1].session_id == "public"
+    assert (await _collect(executor._events(frames(False), context)))[-1].images is None
 
 
 async def test_canvas_executor_filters_reasoning_trace_and_tool_events() -> None:

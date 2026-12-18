@@ -291,6 +291,31 @@ EIM-U12 / CHN-U14 允许 `message_completed` 携带可选的用户可见权威�
 额外字段并继续消费原 delta。按 CHN-ADR-06，consumer/tolerate 已先部署到 generation 8 worker，随后
 Dialog producer 才开始 emit；Canvas 的终态 wire 保持不变。
 
+### 飞书私聊生成图（EIM-U6 / CHN-X11）
+
+仅支持 Managed 模式下绑定到 Canvas Agent 的飞书私聊。除原有的 `im:message:send_as_bot` 发送权限外，
+还需开通[上传图片](https://open.feishu.cn/document/server-docs/im-v1/image/create)所需的 `im:resource:upload`，
+发布并确认租户已授权。已有 `im:resource` 权限的应用也可上传。
+用户发文字请求，Agent 的生图工具成功产出并在最终回答中展示的图片，
+会以单独的图片消息回复原消息。文本或卡片里保留 `[图片]` 占位。此功能会把图片上传至飞书，
+应先确认组织允许该数据流向。已发送的副本受飞书留存策略管理，删除平台会话或撤销分享无法撤回副本。
+
+- API 在历史提交成功后，取本轮助手消息的 `generated_files` 与可见图片引用的交集并按首次出现顺序去重。
+  读取前还需核对存储所有者、Agent、实际执行会话和用户身份类型。续聊时使用私有候选会话校验文件来源，
+  对外事件仍使用公开会话 ID。模型写入的链接不能单独触发读取，worker 没有对象存储凭据。
+- 先更新 worker，再更新 API。新 worker 用 `X-Channel-Reply-Images: 1` 协商私有 SSE 扩展，旧 API 仍可返回文本。
+  未声明能力的旧 worker 不会收到图片。API 在 `message_completed` 前逐张发送 `artifact_ready`，
+  包含 `kind=image`、`session_id`、连续的 `index` 及 base64 `data`。不可用的位置用 null 标记。
+  反向代理需保留该头，关闭缓存，禁止记录流正文。
+- 本项目按原始字节限制每轮 8 张、单张 8 MiB、合计 16 MiB，仅接收已验证的 PNG、JPEG、WebP。
+  worker 校验会话、序号、大小和文件头，并等到成功终态及 `[DONE]` 后才交付。
+  通过机器人应用以 `image_type=message` 上传，再用 `image_key` [回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)。
+  每张图片根据原消息和序号派生稳定 UUID，飞书对同一 UUID 的回复去重窗口为一小时。
+  超限、读取失败、权限不足或上传失败时保留文本，
+  独立尝试其余图片并提示一次，不为补发而重新执行 Agent。
+
+### Canvas 私有候选会话（EIM-U13 / CHN-U15）
+
 EIM-U13 / CHN-U15 在 API 执行层为 Canvas `candidate_cas` 增加 MultiRAG 自有 sidecar。已有会话的
 候选副本与 owner metadata 在同一短事务创建；新会话仍由原有 Canvas completion 创建，但
 execution-scoped `Session.info` capture 会由 `before_flush` observer 在**同一次 flush**附加 metadata，
@@ -835,8 +860,8 @@ docker compose logs -f multirag-channel-supervisor   # 应出现 ws_connected / 
 - 主加密密钥支持在线轮换（密钥环，见上），但**没有存量密文重加密流程**：旧密文要靠旧
   密钥留在环上才读得到，只有该渠道下次保存新凭据时才会改用 active 密钥重写。因此
   **仍然不得直接替换旧 key**——替换 ≠ 轮换。
-- 当前支持飞书私聊文本、CardKit 渐进式回复，以及默认关闭但已完成一次单机临时 live 的 native MCP
-  form 源码；生产 rollout 仍未完成，也仍不支持群聊、图片、文件、语音或 H5/URL elicitation。
+- 当前支持飞书私聊文本、CardKit 渐进式回复、Canvas Agent 生成图输出，以及默认关闭但已完成一次单机临时 live 的 native MCP
+  form 源码。生产 rollout 仍未完成。尚不支持群聊、图片输入、通用文件、语音或 H5/URL elicitation。
 - native form 本阶段不开放 U7 敏感写；密码/API key/token/OAuth/支付凭据、复杂联动、附件、人员选择
   和多步骤表单均不进入 CardKit。`lark-channel-sdk` 也未安装或迁移，仍由后续 EIM-C5/CHN-P14 PoC
   单独决定。

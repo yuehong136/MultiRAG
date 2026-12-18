@@ -20,7 +20,7 @@ from api.db.db_models import GatewayDailyUsage, GatewayKey, GatewayModelHealth, 
 from api.model_gateway import catalog, web_search
 from api.model_gateway.directory import CALLABLE, Directory, DirectoryModel, load_directory, supports_vision
 from api.model_gateway.keys import issue_key, redact_key, reissue_key
-from api.model_gateway.limits import QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
+from api.model_gateway.limits import IMAGE_USD, QUOTA_WINDOWS, TOKENS, USD, Quota, QuotaUse, nano_usd
 from api.model_gateway.price_refresh import refresher_of
 from api.model_gateway.pricing import resolve_price
 from api.model_gateway.schemas import (
@@ -84,6 +84,8 @@ def _catalog_model_view(model: DirectoryModel, requests: dict[str, int], health:
                 if kind == "chat"
                 else catalog.image_endpoints(model.provider)
                 if kind == catalog.IMAGE_GENERATION
+                else ("videos",)
+                if kind == catalog.VIDEO_GENERATION
                 else ("embeddings" if kind == "embedding" else kind,)
             )
         ],
@@ -326,6 +328,7 @@ def _key_view(row: GatewayKey, quotas: list[dict[str, Any]]) -> dict[str, Any]:
         "allowed_model_ids": row.allowed_model_ids,
         "allowed_instance_ids": [str(item) for item in row.allowed_instance_ids or []],
         "rpm_limit": row.rpm_limit,
+        "ipm_limit": row.ipm_limit,
         "tpm_limit": row.tpm_limit,
         "max_parallel_requests": row.max_parallel_requests,
         # Each quota with what was used of it in its current window and when that window ends
@@ -376,11 +379,17 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
         since = Quota(limit=1, window=window).period_start(now)
         # Calendar periods start at a UTC midnight, so whole days are exact.
         query = (
-            select(GatewayDailyUsage.key_id, func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0), func.coalesce(func.sum(GatewayDailyUsage.spend), 0))
+            select(
+                GatewayDailyUsage.key_id,
+                func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0),
+                func.coalesce(func.sum(GatewayDailyUsage.spend), 0),
+                func.coalesce(func.sum(GatewayDailyUsage.image_spend), 0),
+            )
             .where(GatewayDailyUsage.key_id.in_(key_ids), GatewayDailyUsage.date >= since.date())
             .group_by(GatewayDailyUsage.key_id)
         )
-        for key_id, tokens, spend in (await db.execute(query)).all():
+        for key_id, tokens, spend, image_spend in (await db.execute(query)).all():
+            used[(key_id, window, IMAGE_USD)] = nano_usd(image_spend) or 0
             used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens), nano_usd(spend) or 0
     # Rolling windows open with a call at any instant, so their use is read from the logs: the calls that ended in each.
     opened: dict[tuple[str, str], datetime] = {}
@@ -433,6 +442,7 @@ async def build_key(db: AsyncSession, tenant_id: str, actor_id: str, body: Gatew
         allowed_model_ids=await _checked_model_ids(db, tenant_id, body.allowed_model_ids),
         allowed_instance_ids=await _checked_instance_ids(db, tenant_id, body.allowed_instance_ids),
         rpm_limit=body.rpm_limit,
+        ipm_limit=body.ipm_limit,
         tpm_limit=body.tpm_limit,
         max_parallel_requests=body.max_parallel_requests,
         quotas=[quota.model_dump() for quota in body.quotas or []],

@@ -319,11 +319,18 @@
         {
             "name": "Tongyi-Qianwen",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,TTS,SPEECH2TEXT,MODERATION",
+            "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,TTS,SPEECH2TEXT,MODERATION,IMAGE GENERATION",
             "status": "1",
             "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "rank": "994",
             "llm": [
+                {
+                    "llm_name": "wan2.7-image-pro",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
                 {
                     "llm_name": "qwen-flash",
                     "tags": "LLM,CHAT,1.05M",
@@ -638,9 +645,23 @@
             "name": "VolcEngine",
             "logo": "",
             "url": "https://ark.cn-beijing.volces.com/api/v3",
-            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT, IMAGE GENERATION",
+            "tags": "LLM, TEXT EMBEDDING, IMAGE2TEXT, IMAGE GENERATION, VIDEO GENERATION",
             "status": "1",
             "llm": [
+                {
+                    "llm_name": "doubao-seedance-2-5-260628",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "doubao-seedance-2-5-flash-261115",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                },
                 {
                     "llm_name": "doubao-seedream-5-5-261028",
                     "tags": "IMAGE GENERATION",
@@ -959,12 +980,35 @@
             "llm": []
         },
         {
+            "name": "BFL",
+            "logo": "",
+            "tags": "IMAGE GENERATION",
+            "status": "1",
+            "url": "https://api.bfl.ai",
+            "llm": [
+                {
+                    "llm_name": "flux-3.1-image",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                }
+            ]
+        },
+        {
             "name": "Gemini",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT",
+            "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT,IMAGE GENERATION",
             "status": "1",
             "rank": "997",
             "llm": [
+                {
+                    "llm_name": "gemini-nano-banana-3",
+                    "tags": "IMAGE GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "image_generation",
+                    "is_tools": false
+                },
                 {
                     "llm_name": "gemini-3.8-flash",
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
@@ -2318,9 +2362,17 @@
         {
             "name": "Google Cloud",
             "logo": "",
-            "tags": "LLM",
+            "tags": "LLM, VIDEO GENERATION",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "gemini-omni-1.2-flash",
+                    "tags": "VIDEO GENERATION",
+                    "max_tokens": 0,
+                    "mdl_type": "video_generation",
+                    "is_tools": false
+                }
+            ]
         },
         {
             "name": "HuggingFace",

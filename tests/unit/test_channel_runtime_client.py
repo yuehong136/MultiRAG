@@ -740,6 +740,33 @@ async def test_execution_stream_yields_ordered_typed_events_and_ignores_additive
 
 
 @pytest.mark.asyncio
+async def test_execution_stream_accepts_only_bounded_inline_images_on_success() -> None:
+    async def read(images: list[object], session_id: str = "s", done: bool = True) -> list[object]:
+        frames = [{"event": "message_delta", "session_id": "s", "content": "answer"}]
+        for index, image in enumerate(images):
+            frames.append({"event": "artifact_ready", "session_id": session_id, "kind": "image", "index": index, "data": image})
+        frames.append({"event": "message_completed", "session_id": "s"})
+
+        async def handler(_request: httpx.Request) -> httpx.Response:
+            assert _request.headers["X-Channel-Reply-Images"] == "1"
+            data = "".join("data:" + json.dumps(frame) + "\n\n" for frame in frames)
+            return httpx.Response(200, text=data + ("data:[DONE]\n\n" if done else ""))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            return list(await _collect_execution_stream(_execution_client(http_client)))
+
+    png = "iVBORw0KGgo="
+    assert await read([png, None]) == [MessageDeltaEvent(content="answer", session_id="s"), MessageCompletedEvent(session_id="s", images=(b"\x89PNG\r\n\x1a\n", None))]
+    for bad in ([png] * 9, ["https://outside.example"], ["bm90IGFuIGltYWdl"], [42]):
+        with pytest.raises(AgentExecutionError, match="INVALID_SSE"):
+            await read(bad)
+    with pytest.raises(AgentExecutionError, match="INVALID_SSE"):
+        await read([png], session_id="other")
+    with pytest.raises(AgentExecutionError, match="INCOMPLETE"):
+        await read([png], done=False)
+
+
+@pytest.mark.asyncio
 async def test_execution_stream_sends_presentation_ref_and_parses_strict_interaction_terminal() -> None:
     captured: list[dict[str, object]] = []
     expires_at = datetime(2026, 8, 24, 12, tzinfo=UTC)

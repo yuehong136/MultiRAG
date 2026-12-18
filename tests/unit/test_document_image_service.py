@@ -379,6 +379,20 @@ def _shared_run(async_db: Any, monkeypatch: pytest.MonkeyPatch, *, agent_owner: 
     return storage
 
 
+async def test_channel_image_checks_run_owner_and_limit_before_blob(async_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shared_run(async_db, monkeypatch)
+    data = image_bytes()
+    made = FileService.store_runtime_file("actor", "image-1.png", data, "image/png", {**MADE_HERE, "has_principal": True})
+    read: list[str] = []
+    monkeypatch.setattr(service, "_read_object", lambda namespace, key, _read=service._read_object: read.append(key) or _read(namespace, key))
+    for owner, session, principal, size in [("other", SESSION, True, len(data)), ("actor", "wrong", True, len(data)), ("actor", SESSION, False, len(data)), ("actor", SESSION, True, len(data) - 1)]:
+        with pytest.raises(service.ImageReadError):
+            await service.read_generated_image(owner, AGENT, session, made["id"], has_principal=principal, max_bytes=size)
+    assert made["id"] not in read
+    image = await service.read_generated_image("actor", AGENT, SESSION, made["id"], has_principal=True, max_bytes=len(data))
+    assert image.data == data and image.media_type == "image/png"
+
+
 async def test_shared_run_reads_the_image_its_session_made(async_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _shared_run(async_db, monkeypatch)
     data = image_bytes()

@@ -2779,6 +2779,116 @@ class TenantModelInstance(BaseModel):
     status: Mapped[str] = mapped_column(String(8), nullable=False, default="active", server_default="active")
 
 
+class ImageBatch(Base):
+    """One private generation and its ordered outputs. No provider response or credentials."""
+
+    __tablename__ = "t_ai_image_batches"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_image_batch_request"),
+        sa.Index("ix_image_batch_gallery", "tenant_id", "owner_id", "created_at", "id"),
+        sa.Index("ix_image_batch_session", "session_id"),
+        sa.Index("ix_image_batch_poll", "next_poll_at", postgresql_where=sa.text("next_poll_at IS NOT NULL")),
+        sa.CheckConstraint("state IN ('queued','running','succeeded','failed','unknown','removed')", name="ck_image_batch_state"),
+        {"schema": "usr_ai"},
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    owner_id: Mapped[str] = mapped_column(String(32))
+    request_id: Mapped[str] = mapped_column(String(96))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(16))
+    saved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16))
+    chat_id: Mapped[str | None] = mapped_column(String(32))
+    session_id: Mapped[str | None] = mapped_column(String(32))
+    model_id: Mapped[str] = mapped_column(String(32))
+    model_name: Mapped[str] = mapped_column(String(255))
+    provider: Mapped[str] = mapped_column(String(128))
+    prompt: Mapped[str] = mapped_column(Text)
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    input_ids: Mapped[list[str]] = mapped_column(JSONB)
+    mask_file_id: Mapped[str | None] = mapped_column(String(32))
+    images: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    upstream_id: Mapped[str | None] = mapped_column(String(192))
+    next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class VideoJob(Base):
+    """A durable upstream operation. Results are stored as private, bounded chunks."""
+
+    __tablename__ = "t_ai_video_jobs"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "scope", "owner_id", "request_id", name="uq_video_job_request"),
+        sa.Index("ix_video_jobs_due", "scope", "next_poll_at"),
+        sa.Index("ix_video_jobs_owner", "tenant_id", "scope", "owner_id", "created_at", "id"),
+        sa.CheckConstraint("scope IN ('gateway','platform')", name="ck_video_job_scope"),
+        {"schema": "usr_ai"},
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    scope: Mapped[str] = mapped_column(String(16))
+    owner_id: Mapped[str] = mapped_column(String(32))
+    key_name: Mapped[str | None] = mapped_column(String(255))
+    request_id: Mapped[str] = mapped_column(String(96))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(24))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    prompt: Mapped[str | None] = mapped_column(Text)
+    frame_id: Mapped[str | None] = mapped_column(String(32))
+    model_id: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(128))
+    model_name: Mapped[str] = mapped_column(String(255))
+    call_name: Mapped[str] = mapped_column(String(512))
+    seconds: Mapped[int] = mapped_column(Integer)
+    size: Mapped[str] = mapped_column(String(16))
+    upstream_id: Mapped[str | None] = mapped_column(String(512))
+    next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_id: Mapped[str | None] = mapped_column(String(32))
+    retries: Mapped[int] = mapped_column(Integer, default=0)
+    storage_id: Mapped[str | None] = mapped_column(String(32))
+    content_size: Mapped[int | None] = mapped_column(BigInteger)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    token_rate: Mapped[Decimal | None] = mapped_column(sa.Numeric(24, 10))
+    cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(24, 10))
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlatformImageUsage(Base):
+    """One completed platform image attempt. Model identity and cost survive deletion of the registration."""
+
+    __tablename__ = "t_ai_platform_image_usage"
+    __table_args__ = (
+        sa.Index("ix_platform_image_usage_tenant_actor_time", "tenant_id", "actor_id", "started_at"),
+        sa.Index("ix_platform_image_usage_tenant_time", "tenant_id", "started_at"),
+        {"schema": "usr_ai"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[str | None] = mapped_column(String(32))
+    agent_id: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(128))
+    tool_call_id: Mapped[str | None] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(16))
+    operation: Mapped[str] = mapped_column(String(16))
+    model_id: Mapped[str | None] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(128))
+    model_name: Mapped[str] = mapped_column(String(255))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(BigInteger)
+    outcome: Mapped[str] = mapped_column(String(16))
+    input_images: Mapped[int] = mapped_column(Integer)
+    generated_images: Mapped[int] = mapped_column(Integer)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    usage_details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(20, 10))
+    price_source: Mapped[str | None] = mapped_column(String(32))
+
+
 class TenantModel(BaseModel):
     """A registered model under a provider instance."""
 
@@ -4547,6 +4657,7 @@ class GatewayKey(BaseModel):
         sa.CheckConstraint(
             "(rpm_limit IS NULL OR rpm_limit > 0) AND (tpm_limit IS NULL OR tpm_limit > 0) AND (max_parallel_requests IS NULL OR max_parallel_requests > 0)", name="ck_gateway_keys_limits"
         ),
+        sa.CheckConstraint("ipm_limit IS NULL OR ipm_limit > 0", name="ck_gateway_keys_ipm"),
         sa.Index("uq_gateway_keys_tenant_name_live", "tenant_id", "name", unique=True, postgresql_where=text("status <> 'revoked'")),
         sa.Index("uq_gateway_keys_import_source", "import_source", "import_id", unique=True, postgresql_where=text("import_source IS NOT NULL")),
         {"schema": "usr_ai"},
@@ -4572,7 +4683,8 @@ class GatewayKey(BaseModel):
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_parallel_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # What the key may use per window, in tokens or in dollars of what its calls cost; at most one of each per window:
+    ipm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A day may also hold an image_usd budget alongside these quotas:
     # [{"window": "5h" | "day" | "week" | "month", "unit": "tokens" | "usd", "limit": n}].
     quotas: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     # When the rolling window of each kind last opened ({"5h": ISO instant}); written by the data plane.
@@ -4731,6 +4843,7 @@ class GatewayDailyUsage(BaseModel):
     cache_read_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     total_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
+    image_spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
     api_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     successful_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     failed_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")

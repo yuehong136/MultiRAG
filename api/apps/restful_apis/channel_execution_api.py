@@ -246,7 +246,7 @@ router = APIRouter(lifespan=_channel_execution_lifespan)
 
 
 def _encode_sse(event: ExecutionEvent) -> str:
-    payload = event.model_dump(mode="json", exclude_none=True)
+    payload = event.model_dump(mode="json", exclude_none=True, exclude={"images"})
     return "data:" + json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n\n"
 
 
@@ -305,6 +305,7 @@ async def execute_channel_binding(
     command: ChannelExecutionCommand,
     binding_id: str = Path(min_length=1, max_length=255),
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=255),
+    reply_images: str | None = Header(default=None, alias="X-Channel-Reply-Images"),
     workload: WorkloadIdentity = Depends(require_channel_workload),
     service: ChannelExecutionService = Depends(get_channel_execution_service),
 ) -> StreamingResponse:
@@ -331,11 +332,17 @@ async def execute_channel_binding(
 
     async def generate() -> AsyncIterator[str]:
         async for event in events:
+            # Only a complete, committed turn carries images. The header is
+            # version negotiation, not authority to choose a file or target.
+            if reply_images == "1" and event.event == "message_completed" and event.images:
+                for index, image in enumerate(event.images):
+                    artifact = {"event": "artifact_ready", "session_id": event.session_id, "kind": "image", "index": index, "data": image}
+                    yield "data:" + json.dumps(artifact, separators=(",", ":")) + "\n\n"
             yield _encode_sse(event)
         yield "data:[DONE]\n\n"
 
     response = StreamingResponse(generate(), media_type="text/event-stream")
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store"
     response.headers["Connection"] = "keep-alive"
     response.headers["X-Accel-Buffering"] = "no"
     response.headers["Content-Type"] = "text/event-stream; charset=utf-8"

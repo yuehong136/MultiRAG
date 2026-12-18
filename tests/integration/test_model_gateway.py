@@ -261,6 +261,9 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     units = ScriptDirectory.from_config(_alembic_config()).get_revision("9f6a3c1d7e2b")
     assert units is not None and units.down_revision == search.revision
     unit_revision = units.module
+    images = ScriptDirectory.from_config(_alembic_config()).get_revision("a63f1c2d9e80")
+    assert images is not None and images.down_revision == "c8e79f41b650"
+    image_revision = images.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
@@ -284,6 +287,7 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
                 quota_revision,
                 search_revision,
                 unit_revision,
+                image_revision,
             )
             if model_first:
                 metadata = sa.MetaData()
@@ -346,6 +350,8 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             search_revision.upgrade()
             unit_revision.upgrade()
             unit_revision.upgrade()
+            image_revision.upgrade()
+            image_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
             if not model_first:
                 after_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
@@ -405,6 +411,38 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             keys = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
             connection.execute(keys.insert().values(id="key-1", tenant_id="t", name="runner", secret_hash="a" * 64, created_by="u"))
             assert connection.scalar(sa.select(keys.c.allowed_instance_ids)) == []
+            with pytest.raises(IntegrityError), connection.begin_nested():
+                connection.execute(keys.update().values(ipm_limit=0))
+            with connection.begin_nested() as restore:
+                connection.execute(keys.update().values(ipm_limit=4))
+                with pytest.raises(RuntimeError, match="remove image limits"):
+                    image_revision.downgrade()
+                connection.execute(keys.update().values(ipm_limit=None, quotas=[{"window": "day", "unit": "image_usd", "limit": 1}]))
+                with pytest.raises(RuntimeError, match="remove image limits"):
+                    image_revision.downgrade()
+                connection.execute(keys.update().values(quotas=[]))
+                image_revision.downgrade()
+                # Direct image calls can be restored from daily rows even after log cleanup.
+                # Only the explicit image portion of a hosted call belongs in the image budget.
+                stamp = datetime(2026, 12, 1, 23, 59, tzinfo=UTC)
+                bucket = {"tenant_id": "t", "key_id": "key-1", "key_name": "runner"}
+                prior = sa.Table("t_ai_gateway_daily_usage", sa.MetaData(), autoload_with=connection, schema=schema)
+                for endpoint in ("images.generations", "images.edits", "responses"):
+                    connection.execute(prior.insert().values(**bucket, id=endpoint, date=stamp.date(), endpoint=endpoint, spend=10))
+                history = sa.Table("t_ai_gateway_request_logs", sa.MetaData(), autoload_with=connection, schema=schema)
+                connection.execute(
+                    history.insert().values(**bucket, id="hosted", endpoint="responses", status_code=200, started_at=stamp, duration_ms=1, usage_details={"image_generation": {"cost_usd": "0.025"}})
+                )
+                image_revision.upgrade()
+                image_revision.upgrade()
+                _assert_schema_matches_models(connection, schema)
+                restored = sa.Table("t_ai_gateway_daily_usage", sa.MetaData(), autoload_with=connection, schema=schema)
+                assert dict(connection.execute(sa.select(restored.c.endpoint, restored.c.image_spend)).all()) == {
+                    "images.generations": 10,
+                    "images.edits": 10,
+                    "responses": Decimal("0.025"),
+                }
+                restore.rollback()
             connection.execute(settings_table.insert().values(id="s-1", tenant_id="t", model_id="a" * 32, created_by="u"))
             connection.execute(settings_table.insert().values(id="s-2", tenant_id="t", model_id="b" * 32, created_by="u"))
             with pytest.raises(IntegrityError), connection.begin_nested():
@@ -591,7 +629,8 @@ def test_gateway_serves_registered_models_with_scoped_keys(owned_engine: Engine)
         ordered = admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"order": 1, "weight": 3}).json()["data"]
         assert (ordered["order"], ordered["weight"]) == (1, 3)
         assert admin.patch(f"{_PREFIX}/catalog/models/{chat_id}", json={"order": 0}).status_code in (400, 422)
-        assert (models[hosted_id]["state"], models[hosted_id]["reason"]) == ("unavailable", "provider_not_supported")
+        # Gemini's image adapter does not make its chat protocol an OpenAI-compatible deployment.
+        assert (models[hosted_id]["state"], models[hosted_id]["reason"]) == ("unavailable", "endpoint_not_supported")
 
         closed = admin.patch(f"{_PREFIX}/catalog/models/{closed_id}", json={"enabled": False}).json()["data"]
         assert (closed["state"], closed["enabled_by_default"]) == ("closed", False)
@@ -1773,6 +1812,61 @@ def test_the_call_that_opens_a_five_hour_window_is_counted_in_it_when_the_logs_a
     assert len(upstream.requests) == 2
     with management(owned_engine, owner) as admin:
         assert [(quota["window"], quota["used"]) for quota in admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"]] == [("5h", 10)]
+
+
+def test_image_budget_only_counts_images_and_survives_log_pruning(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        chat = register_model(db, owner, "OpenAI", "gpt-5.4", "chat", "", "openai-secret")
+        image = register_model(db, owner, "OpenAI", "gpt-image-2", "image_generation", "", "openai-secret")
+        db.commit()
+    # One requested image costs less than this budget. Two exceed it, even if one came from a Responses tool.
+    price = default_table().lookup("OpenAI", "gpt-image-2")
+    assert price and price.base.output_image
+    image_cost = price.base.output_image * 1000
+    budget = {"window": "day", "unit": "image_usd", "limit": float(image_cost * Decimal("1.5"))}
+    with management(owned_engine, owner) as admin:
+        admin.patch(f"{_PREFIX}/catalog/models/{chat}", json={"input_cost_per_token": "0.1", "output_cost_per_token": "0.2"})
+        key = admin.post(f"{_PREFIX}/keys", json={"name": "gallery", "allowed_model_ids": [chat, image], "ipm_limit": 4, "quotas": [budget]}).json()["data"]
+        assert key["ipm_limit"] == 4 and key["quotas"][0]["used"] == 0
+    authorization = {"authorization": f"Bearer {key['key']}"}
+    calls: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        image_usage = {"input_tokens": 0, "input_tokens_details": {"image_tokens": 0}, "output_tokens": 1000, "total_tokens": 1000}
+        if request.url.path.endswith("/images/generations"):
+            return httpx.Response(200, json={"data": [{"b64_json": "aGk="}], "usage": image_usage})
+        answer = _response_object("gpt-5.4")
+        if json.loads(request.content).get("tools"):
+            answer.update(output=[{"type": "image_generation_call", "id": "ig1", "result": "aGk=", "status": "completed"}], tool_usage={"image_gen": image_usage})
+        return httpx.Response(200, json=answer)
+
+    text_request = {"model": "gpt-5.4", "input": "Hi"}
+    hosted = {**text_request, "tools": [{"type": "image_generation", "model": "gpt-image-2"}], "max_tool_calls": 1}
+    direct = {"model": "gpt-image-2", "prompt": "a square"}
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as gateway:
+        assert gateway.post("/v1/responses", headers=authorization, json=hosted).status_code == 200
+        usage = gateway.get("/v1/usage", headers=authorization).json()
+        assert usage["limits"]["ipm"] == 4 and usage["quotas"][0]["used"] == float(image_cost)
+        assert usage["today"]["cost"] > budget["limit"]
+        assert gateway.post("/v1/images/generations", headers=authorization, json=direct).status_code == 200
+        assert gateway.post("/v1/responses", headers=authorization, json=hosted).status_code == 429
+        assert gateway.post("/v1/responses", headers=authorization, json=text_request).status_code == 200
+    with Session(owned_engine) as reader:
+        assert reader.scalar(sa.select(sa.func.sum(GatewayDailyUsage.image_spend)).where(GatewayDailyUsage.key_id == key["id"])) == image_cost * 2
+        reader.execute(sa.delete(GatewayRequestLog).where(GatewayRequestLog.key_id == key["id"]))
+        reader.commit()
+    with data_plane(owned_engine, httpx.MockTransport(upstream)) as restarted:
+        refused = restarted.post("/v1/images/generations", headers=authorization, json=direct)
+        assert refused.status_code == 429 and refused.json()["error"]["code"] == "insufficient_quota"
+        assert len(calls) == 3
+    with management(owned_engine, owner) as admin:
+        shown = admin.get(f"{_PREFIX}/keys").json()["data"][0]
+        assert shown["quotas"][0]["used"] == float(image_cost * 2) and shown["quotas"][0]["remaining"] == 0
+        cleared = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"ipm_limit": None, "quotas": []}).json()["data"]
+        assert cleared["ipm_limit"] is None and cleared["quotas"] == []
 
 
 def test_a_budget_is_spent_by_what_the_calls_cost_and_every_process_reads_the_same_spend(owned_engine: Engine) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -17,11 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlalchemy.orm import Session, object_session
 
 from api.channel_execution.errors import TargetExecutionFailedError
-from api.channel_execution.executors import SqlAlchemyDialogTargetDriver
+from api.channel_execution.executors import SqlAlchemyCanvasTargetDriver, SqlAlchemyDialogTargetDriver
 from api.channel_execution.history import SqlAlchemyCanvasHistoryTransaction, SqlAlchemyDialogHistoryTransaction
-from api.channel_execution.models import ExecutionOperation
-from api.db.db_models import API4Conversation, ChannelCanvasCandidate, Conversation, Dialog
+from api.channel_execution.models import ExecutionOperation, ExecutionTargetRef
+from api.channel_execution.session_models import CanvasImages
+from api.db.db_models import API4Conversation, ChannelCanvasCandidate, Conversation, Dialog, UserCanvas
 from api.db.services.api_service import API4ConversationService
+from api.identity.run_context import RunContext
 
 
 def _dialog_messages() -> list[dict[str, str]]:
@@ -427,6 +431,71 @@ async def test_dialog_driver_uses_a_detached_target_configuration_snapshot(
         persisted = await db.get(Dialog, dialog_id)
         assert persisted is not None
         assert persisted.prompt_config["system"] == "original"
+
+
+async def test_canvas_continuation_commits_only_visible_images_from_its_private_candidate(bootstrapped_async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the actual completion and SQL promotion. Only generation and runtime registration are controlled."""
+    from agent import canvas
+    from api.db.services import canvas_service
+
+    public_id = "channel-image-turn"
+    factory = async_sessionmaker(bootstrapped_async_engine, expire_on_commit=False)
+    real, hidden, forged = ("a" * 32, "b" * 32, "c" * 32)
+    executions: list[str] = []
+
+    class DrawingCanvas:
+        def __init__(self, dsl: str, tenant_id: str, **kwargs: Any) -> None:
+            self.dsl = dsl
+            self.task_id = kwargs["task_id"]
+            self.run_files: list[dict[str, Any]] = []
+            self.history: list[Any] = []
+            self.globals = {"sys.history": []}
+            self.error = ""
+            self.artifact_session_id = ""
+
+        async def run(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+            executions.append(self.artifact_session_id)
+            self.run_files = [{"id": real}, {"id": hidden}]
+            answer = "".join(f"![image](/api/v1/documents/runtime/{key}/image)" for key in (real, forged, real))
+            yield {"event": "message", "data": {"content": answer}}
+            yield {"event": "message_end", "data": {}}
+
+        def get_reference(self) -> dict[str, Any]:
+            return {}
+
+        def cancel_task(self) -> None:
+            pass
+
+        def __str__(self) -> str:
+            return self.dsl
+
+    async def bind_task(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(canvas, "Canvas", DrawingCanvas)
+    monkeypatch.setattr(canvas_service, "bind_canvas_task", bind_task)
+    monkeypatch.setattr(canvas_service, "require_runtime_finish", lambda task: None)
+    async with factory() as db:
+        db.add(UserCanvas(id="canvas-1", user_id="tenant", title="images", dsl=_safe_canvas_dsl()))
+        db.add(API4Conversation(id=public_id, name="images", dialog_id="canvas-1", user_id="", message=_dialog_messages()[1:], reference=[], source="agent", dsl=_safe_canvas_dsl()))
+        await db.commit()
+        driver = SqlAlchemyCanvasTargetDriver(db)
+        target = ExecutionTargetRef(target_type="multirag.canvas_agent", target_id="canvas-1", revision_id="rev-1")
+        context = RunContext(tenant_id="tenant", agent_id=target.target_id, agent_revision_id=target.revision_id)
+        with pytest.raises(PermissionError, match="authenticated tenant"):
+            [frame async for frame in driver.stream(tenant_id="other", target=target, question="draw", session_id=public_id, run_context=replace(context, tenant_id="other"))]
+        assert executions == []
+        assert await db.scalar(select(ChannelCanvasCandidate).where(ChannelCanvasCandidate.public_session_id == public_id)) is None
+        frames = [frame async for frame in driver.stream(tenant_id="tenant", target=target, question="draw", session_id=public_id, run_context=context)]
+    assert len(executions) == 1 and executions[0] != public_id
+    assert frames[-1] == CanvasImages(executions[0], (real,))
+    assert all(isinstance(frame, str) and json.loads(frame[5:])["session_id"] == public_id for frame in frames[:-1])
+    async with factory() as reader:
+        row = await reader.get(API4Conversation, public_id)
+        assert row is not None and row.message[-1]["generated_files"] == [{"id": real}, {"id": hidden}]
+        assert row.message[-2]["content"] == "draw"
+        assert await reader.get(API4Conversation, executions[0]) is None
+        assert await reader.scalar(select(ChannelCanvasCandidate).where(ChannelCanvasCandidate.candidate_session_id == executions[0])) is None
 
 
 async def test_canvas_regenerate_projects_visible_history_before_execution(

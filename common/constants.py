@@ -31,6 +31,7 @@ class LLMType(StrEnum):
     TTS = "tts"
     OCR = "ocr"
     IMAGE_GENERATION = "image_generation"
+    VIDEO_GENERATION = "video_generation"
 
 
 class TaskStatus(StrEnum):

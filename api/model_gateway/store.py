@@ -17,14 +17,14 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, GatewaySetting, Tenant
+from api.db.db_models import GatewayDailyUsage, GatewayImportedCredential, GatewayKey, GatewayModelHealth, GatewayRequestLog, GatewaySetting, Tenant, VideoJob
 from api.model_gateway import errors, web_search
-from api.model_gateway.catalog import IMAGE_GENERATION, ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
+from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, ModelUnavailable, UpstreamTarget, endpoints_of, resolve_upstream
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
-from api.model_gateway.limits import NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
-from api.model_gateway.pricing import ModelPrice, default_table, resolve_price
+from api.model_gateway.limits import IMAGE_USD, NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
+from api.model_gateway.pricing import CUSTOM, ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
 # last_used_at is a hint for operators, not an audit trail: refresh it rarely.
@@ -46,6 +46,7 @@ class Caller:
     tags: dict[str, Any] | None = None
     limits: Limits = NO_LIMITS
     quotas: tuple[Quota, ...] = ()
+    async_ledger: bool = False
 
     def may_use(self, model_id: str, instance_id: str) -> bool:
         return self.allow_all_models or model_id in self.allowed_model_ids or instance_id in self.allowed_instance_ids
@@ -143,6 +144,10 @@ class RequestLogEntry:
     price: ModelPrice | None = None
     # Deployments tried before the one that answered, then that one.
     attempts: list[Attempt] = field(default_factory=list)
+    # Only trusted adapters set these fields. Native image costs can be unknown even
+    # when the general price table happens to have an entry for the same name.
+    reported_cost: Decimal | None = None
+    native_image: bool = False
 
     @property
     def failed(self) -> bool:
@@ -150,7 +155,25 @@ class RequestLogEntry:
 
     @property
     def cost(self) -> Decimal | None:
+        base = self.base_cost
+        tool = self.usage.hosted_image_cost
+        if base is None:
+            return tool
+        return base if tool is None else base + tool
+
+    @property
+    def image_cost(self) -> Decimal | None:
+        """The image portion of cost, never the text model fee on a Responses call."""
+        return self.base_cost if self.endpoint in ("images.generations", "images.edits") else self.usage.hosted_image_cost
+
+    @property
+    def base_cost(self) -> Decimal | None:
         """USD for this call; ``None`` without a price or without usage."""
+        if self.native_image or self.reported_cost is not None:
+            if self.price is None or self.price.source != CUSTOM:
+                return self.reported_cost
+            if self.usage.prompt_tokens is None or self.usage.completion_tokens is None:
+                return None
         if self.price is None:
             return None
         usage = self.usage
@@ -176,10 +199,11 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
         "cache_read_input_tokens": usage.cache_read_tokens or 0,
         "total_tokens": usage.total_tokens or 0,
         "spend": cost if cost is not None else Decimal(0),
+        "image_spend": entry.image_cost or Decimal(0),
         "api_requests": 1,
         "successful_requests": 0 if entry.failed else 1,
         "failed_requests": 1 if entry.failed else 0,
-        "usage_unknown_requests": 1 if usage.source == "unavailable" else 0,
+        "usage_unknown_requests": int(usage.source == "unavailable" or ("image_generation" in (usage.details or {}) and usage.hosted_image_cost is None)),
         "total_response_time_ms": entry.duration_ms,
     }
     statement = insert(GatewayDailyUsage).values(
@@ -277,7 +301,7 @@ def quotas_of(stored: Any) -> tuple[Quota, ...]:
             limit = stated if unit == TOKENS else nano_usd(stated) or 0
         elif isinstance(stated, float) and unit != TOKENS:
             limit = nano_usd(stated) or 0
-        if limit > 0:
+        if limit > 0 and (unit != IMAGE_USD or item["window"] == "day"):
             found[(item["window"], unit)] = Quota(limit=limit, window=item["window"], unit=unit)
     return tuple(found[(window, unit)] for window in QUOTA_WINDOWS for unit in QUOTA_UNITS if (window, unit) in found)
 
@@ -361,6 +385,13 @@ class SqlGatewayStore:
             if key.last_used_at is None or now - key.last_used_at >= _LAST_USED_REFRESH:
                 await db.execute(update(GatewayKey).where(GatewayKey.id == key.id).values(last_used_at=now))
                 await db.commit()
+            # An asynchronous charge may settle on a different worker after its HTTP slot was
+            # released. Only keys with such charges need a ledger check in addition to the limiter.
+            quotas = quotas_of(key.quotas)
+            async_ledger = False
+            if any(quota.unit != IMAGE_USD for quota in quotas):
+                settled = select(VideoJob.id).where(VideoJob.scope == "gateway", VideoJob.tenant_id == key.tenant_id, VideoJob.owner_id == key.id, VideoJob.settled_at.is_not(None)).limit(1)
+                async_ledger = await db.scalar(settled) is not None
             return Caller(
                 key_id=key.id,
                 tenant_id=key.tenant_id,
@@ -369,8 +400,9 @@ class SqlGatewayStore:
                 allowed_model_ids=frozenset(key.allowed_model_ids),
                 allowed_instance_ids=frozenset(str(item) for item in key.allowed_instance_ids or []),
                 tags=dict(key.tags) if key.tags else None,
-                limits=Limits(rpm=key.rpm_limit, tpm=key.tpm_limit, max_parallel=key.max_parallel_requests),
-                quotas=quotas_of(key.quotas),
+                limits=Limits(ipm=key.ipm_limit, rpm=key.rpm_limit, tpm=key.tpm_limit, max_parallel=key.max_parallel_requests),
+                quotas=quotas,
+                async_ledger=async_ledger,
             )
 
     async def visible_models(self, caller: Caller) -> list[PublicModel]:
@@ -482,6 +514,10 @@ class SqlGatewayStore:
         """
         since = since.astimezone(UTC)
         daily, logged = (GatewayDailyUsage.total_tokens, GatewayRequestLog.total_tokens) if unit == TOKENS else (GatewayDailyUsage.spend, GatewayRequestLog.cost)
+        if unit == IMAGE_USD:
+            if since.timetz() != time(0, tzinfo=UTC):
+                raise ValueError("image budgets require UTC midnight")
+            daily = GatewayDailyUsage.image_spend
         if since.timetz() == time(0, tzinfo=UTC):
             query: Any = select(func.coalesce(func.sum(daily), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:
@@ -514,7 +550,7 @@ class SqlGatewayStore:
                     if model.state != CALLABLE:
                         continue
                     model_type = model.servable_types[0]
-                    if model_type == IMAGE_GENERATION:
+                    if model_type in (IMAGE_GENERATION, VIDEO_GENERATION):
                         # The smallest real request to an image model is an image, at an image's price, every round.
                         continue
                     try:
@@ -549,41 +585,50 @@ class SqlGatewayStore:
             await db.commit()
         return int(getattr(result, "rowcount", 0) or 0)
 
+    @property
+    def sessions(self) -> SessionFactory:
+        return self._sessions
+
     async def record(self, entry: RequestLogEntry) -> None:
         async with self._sessions() as db:
-            db.add(
-                GatewayRequestLog(
-                    id=entry.id,
-                    tenant_id=entry.tenant_id,
-                    key_id=entry.key_id,
-                    key_name=entry.key_name,
-                    model=entry.model,
-                    upstream_model_id=entry.upstream_model_id,
-                    upstream_model_name=entry.upstream_model_name,
-                    endpoint=entry.endpoint,
-                    stream=entry.stream,
-                    status_code=entry.status_code,
-                    error_type=entry.error_type,
-                    error_code=entry.error_code,
-                    prompt_tokens=entry.usage.prompt_tokens,
-                    completion_tokens=entry.usage.completion_tokens,
-                    total_tokens=entry.usage.total_tokens,
-                    cache_read_input_tokens=entry.usage.cache_read_tokens,
-                    cost=entry.cost,
-                    usage_details=entry.usage.details,
-                    attempts=[attempt.view() for attempt in entry.attempts] if len(entry.attempts) > 1 else None,
-                    usage_source=entry.usage.source,
-                    started_at=entry.started_at,
-                    first_token_ms=entry.first_token_ms,
-                    duration_ms=entry.duration_ms,
-                    end_user=entry.end_user,
-                    client_ip=entry.client_ip,
-                    tags=entry.tags,
-                    client=entry.client,
-                    client_version=entry.client_version,
-                    session_id=entry.session_id,
-                )
-            )
-            # Same transaction: the daily sums never disagree with the logs.
-            await db.execute(daily_usage_upsert(entry))
+            await record_in_session(db, entry)
             await db.commit()
+
+
+async def record_in_session(db: AsyncSession, entry: RequestLogEntry) -> None:
+    """Write one usage receipt in the caller's transaction. An asynchronous operation settles atomically."""
+    db.add(
+        GatewayRequestLog(
+            id=entry.id,
+            tenant_id=entry.tenant_id,
+            key_id=entry.key_id,
+            key_name=entry.key_name,
+            model=entry.model,
+            upstream_model_id=entry.upstream_model_id,
+            upstream_model_name=entry.upstream_model_name,
+            endpoint=entry.endpoint,
+            stream=entry.stream,
+            status_code=entry.status_code,
+            error_type=entry.error_type,
+            error_code=entry.error_code,
+            prompt_tokens=entry.usage.prompt_tokens,
+            completion_tokens=entry.usage.completion_tokens,
+            total_tokens=entry.usage.total_tokens,
+            cache_read_input_tokens=entry.usage.cache_read_tokens,
+            cost=entry.cost,
+            usage_details=entry.usage.details,
+            attempts=[attempt.view() for attempt in entry.attempts] if len(entry.attempts) > 1 else None,
+            usage_source=entry.usage.source,
+            started_at=entry.started_at,
+            first_token_ms=entry.first_token_ms,
+            duration_ms=entry.duration_ms,
+            end_user=entry.end_user,
+            client_ip=entry.client_ip,
+            tags=entry.tags,
+            client=entry.client,
+            client_version=entry.client_version,
+            session_id=entry.session_id,
+        )
+    )
+    # Same transaction: the daily sums never disagree with the logs.
+    await db.execute(daily_usage_upsert(entry))

@@ -544,18 +544,31 @@ async def completion(
     if prepared_run is not None and (prepared_run.agent_id != agent_id or prepared_run.caller_id != tenant_id):
         raise PermissionError("Prepared run identity is inconsistent.")
 
-    if prepared_run is None:
+    # A channel continuation is a server-prepared, self-scoped working copy
+    # of the published Agent. Retain the channel owner's authorization check.
+    private_candidate = (
+        bool(session_id)
+        and prepared_run is not None
+        and prepared_run.conversation is not None
+        and prepared_run.conversation.get("id") == session_id
+        and prepared_run.conversation.get("dialog_id") == session_id
+        and prepared_run.conversation.get("user_id") == session_id
+        and prepared_run.run_context is not None
+        and prepared_run.run_context.agent_id == agent_id
+    )
+    if prepared_run is None or private_candidate:
         # Beta/ordinary SDK runs have an owner credential, not TEAM authority.
         # Validate the path even on resume before restoring any uploaded bytes.
         owner = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id))
-        if owner != tenant_id:
+        if owner != runtime_tenant_id:
             raise PermissionError("Agent does not belong to the authenticated tenant.")
     runtime_dsl = prepared_run.dsl if prepared_run is not None else None
     if session_id:
         session = await db.get(API4Conversation, session_id)
         if session is None:
             raise LookupError("Session not found!")
-        if session.dialog_id != agent_id or session.source != "agent":
+        expected_dialog_id = session_id if private_candidate else agent_id
+        if session.dialog_id != expected_dialog_id or session.source != "agent" or (private_candidate and session.user_id != session_id):
             raise PermissionError("Session does not belong to the requested agent.")
         if runtime_dsl is None:
             runtime_dsl = session.dsl if isinstance(session.dsl, str) else json.dumps(session.dsl, ensure_ascii=False)

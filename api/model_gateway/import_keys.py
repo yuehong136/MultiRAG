@@ -51,7 +51,11 @@ async def import_keys(db: AsyncSession, batch: GatewayKeyImportBatch, *, apply: 
         if "error" in report:
             continue
         # Compare the original manifest, never replay it over later rotations or policy edits.
-        fingerprint = hash_key(json.dumps(item.model_dump(mode="json"), sort_keys=True, separators=(",", ":")))
+        # Preserve the fingerprints of manifests imported before the optional image rate existed.
+        policy = item.model_dump(mode="json")
+        if item.ipm_limit is None:
+            policy.pop("ipm_limit")
+        fingerprint = hash_key(json.dumps(policy, sort_keys=True, separators=(",", ":")))
         existing = await db.scalar(select(GatewayKey).where(GatewayKey.import_source == batch.source, GatewayKey.import_id == item.source_id))
         if existing is not None:
             if existing.import_spec_hash != fingerprint:

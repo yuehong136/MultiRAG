@@ -7,6 +7,14 @@ from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
+class CanvasImages:
+    """Private driver result, separate from model-controlled SSE content."""
+
+    execution_id: str
+    file_ids: tuple[str, ...] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedCanvasExecution:
     """Canvas candidate head and the public head it may replace."""
 
@@ -16,6 +24,8 @@ class PreparedCanvasExecution:
     owner_token: str
     target_id: str
     expected_user_id: str = field(default="", repr=False)
+    conversation: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+    visible_images: list[str] = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

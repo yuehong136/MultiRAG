@@ -868,6 +868,7 @@ class BindingBridge:
                             record,
                             session_id=event.session_id,
                             authoritative_content=event.content,
+                            images=event.images,
                             started_at=started_at,
                         )
                         continue
@@ -1049,12 +1050,30 @@ class BindingBridge:
         )
         return True
 
+    async def _deliver_images(self, message: IncomingMessage, images: tuple[bytes | None, ...]) -> bool:
+        """Finish all independent slots without retrying a paid execution."""
+        failed = False
+        for index, image in enumerate(images):
+            if image is None:
+                failed = True
+                continue
+            try:
+                await self._channel.reply_image(message, image, index=index)
+            except Exception:
+                # A provider error can contain private URLs or a request body.
+                self._log(logging.ERROR, "reply_failed", message, "IMAGE_DELIVERY_FAILURE")
+                failed = True
+        if failed:
+            await self._safe_reply(message, "有图片未能发送，已保留本次回答。")
+        return not failed
+
     async def _complete_reply(
         self,
         record: _ExecutionRecord,
         *,
         session_id: str,
         authoritative_content: str | None,
+        images: tuple[bytes | None, ...],
         started_at: float,
     ) -> None:
         message = record.source
@@ -1072,6 +1091,11 @@ class BindingBridge:
             if authoritative_content is not None:
                 await reply_session.replace(authoritative_content)
             await reply_session.complete()
+            if images and not await self._deliver_images(message, images):
+                record.telemetry_outcome = ChannelMessageOutcome(ChannelResult.FAILED, ChannelReason.DELIVERY_FAILURE)
+                await self._mark_executed(message)
+                self._release_record(record)
+                return
         except Exception:
             record.telemetry_outcome = ChannelMessageOutcome(
                 ChannelResult.FAILED,

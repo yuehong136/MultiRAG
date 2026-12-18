@@ -1,17 +1,17 @@
 """Limit counters and cooldowns shared by every data plane process, in Redis.
 
-``RedisLimiter`` enforces the same four limits as ``MemoryLimiter`` with the
+``RedisLimiter`` enforces the same limits as ``MemoryLimiter`` with the
 same fixed one-minute windows, so two gateway processes count together and a
 restart does not empty the windows. One Lua script checks every subject and
 only then counts, as LiteLLM's v3 rate limiter does
 (``litellm/proxy/hooks/parallel_request_limiter_v3.py``): a refusal changes
 nothing, however many processes race.
 
-The script works on rows of four counters. A subject is one row, and each
+The script works on rows of five counters. A subject is one row, and each
 quota it holds beyond the first is a row of its own with nothing but that quota.
 
-Redis being unreachable must not stop the gateway. Like LiteLLM, a failing
-call falls back to counters in this process until Redis answers again.
+If Redis is unreachable, ordinary calls fall back to local counters. Only
+requests needing a shared image reservation must wait for Redis.
 """
 
 import logging
@@ -64,17 +64,17 @@ def shared_redis(config: RedisConfig, *, max_connections: int | None = None) -> 
     return Redis.from_pool(BlockingConnectionPool(max_connections=max_connections, timeout=_OPERATION_TIMEOUT_SECONDS, **options))
 
 
-# KEYS: four per row — requests, tokens, running, quota.
-# ARGV: request id, now, slot expiry, window ttl, slot ttl; then four per row — rpm, tpm, parallel, quota (-1: none).
+# KEYS: five per row — requests, tokens, running, quota, images.
+# ARGV: request id, now, slot expiry, window ttl, slot ttl; then rpm, tpm, parallel, quota, ipm (-1: none), image count per row.
 # Returns the row that refused and why (-1 and '' when admitted), then every row's quota count as it stood.
 _ADMIT = """
-local rows = #KEYS / 4
+local rows = #KEYS / 5
 local now = tonumber(ARGV[2])
 local used = {}
 for i = 0, rows - 1 do
     used[i + 1] = 0
-    if tonumber(ARGV[9 + i * 4]) >= 0 then
-        used[i + 1] = tonumber(redis.call('GET', KEYS[i * 4 + 4]) or '0')
+    if tonumber(ARGV[9 + i * 6]) >= 0 then
+        used[i + 1] = tonumber(redis.call('GET', KEYS[i * 5 + 4]) or '0')
     end
 end
 local function answer(row, reason)
@@ -85,24 +85,35 @@ local function answer(row, reason)
     return result
 end
 for i = 0, rows - 1 do
-    local rpm, tpm = tonumber(ARGV[6 + i * 4]), tonumber(ARGV[7 + i * 4])
-    local parallel, quota = tonumber(ARGV[8 + i * 4]), tonumber(ARGV[9 + i * 4])
+    local rpm, tpm = tonumber(ARGV[6 + i * 6]), tonumber(ARGV[7 + i * 6])
+    local parallel, quota = tonumber(ARGV[8 + i * 6]), tonumber(ARGV[9 + i * 6])
     if quota >= 0 and used[i + 1] >= quota then
         return answer(i, 'quota')
     end
-    if tpm >= 0 and tonumber(redis.call('GET', KEYS[i * 4 + 2]) or '0') >= tpm then
+    if tpm >= 0 and tonumber(redis.call('GET', KEYS[i * 5 + 2]) or '0') >= tpm then
         return answer(i, 'tokens')
     end
-    if rpm >= 0 and tonumber(redis.call('GET', KEYS[i * 4 + 1]) or '0') >= rpm then
+    if rpm >= 0 and tonumber(redis.call('GET', KEYS[i * 5 + 1]) or '0') >= rpm then
         return answer(i, 'requests')
+    end
+    local ipm, images = tonumber(ARGV[10 + i * 6]), tonumber(ARGV[11 + i * 6])
+    if ipm >= 0 and images > 0 then
+        local key = KEYS[i * 5 + 5]
+        -- A retry of the same Redis command already owns its reservation.
+        if redis.call('HEXISTS', key, ARGV[1]) == 0 then
+            local remaining = ipm - tonumber(redis.call('HGET', key, 'total') or '0')
+            if images > remaining then
+                return answer(i, 'images:' .. math.max(remaining, 0))
+            end
+        end
     end
     if parallel >= 0 then
         -- Slots of requests whose process died are given back once they expire.
-        redis.call('ZREMRANGEBYSCORE', KEYS[i * 4 + 3], '-inf', now)
-        local held = redis.call('ZCARD', KEYS[i * 4 + 3])
+        redis.call('ZREMRANGEBYSCORE', KEYS[i * 5 + 3], '-inf', now)
+        local held = redis.call('ZCARD', KEYS[i * 5 + 3])
         -- The client sends a command again when its answer did not arrive in time: the slot this very request
         -- took the first time is its own, not somebody else's.
-        if redis.call('ZSCORE', KEYS[i * 4 + 3], ARGV[1]) then
+        if redis.call('ZSCORE', KEYS[i * 5 + 3], ARGV[1]) then
             held = held - 1
         end
         if held >= parallel then
@@ -111,13 +122,20 @@ for i = 0, rows - 1 do
     end
 end
 for i = 0, rows - 1 do
-    if tonumber(ARGV[6 + i * 4]) >= 0 then
-        redis.call('INCR', KEYS[i * 4 + 1])
-        redis.call('EXPIRE', KEYS[i * 4 + 1], tonumber(ARGV[4]))
+    if tonumber(ARGV[6 + i * 6]) >= 0 then
+        redis.call('INCR', KEYS[i * 5 + 1])
+        redis.call('EXPIRE', KEYS[i * 5 + 1], tonumber(ARGV[4]))
     end
-    if tonumber(ARGV[8 + i * 4]) >= 0 then
-        redis.call('ZADD', KEYS[i * 4 + 3], tonumber(ARGV[3]), ARGV[1])
-        redis.call('EXPIRE', KEYS[i * 4 + 3], tonumber(ARGV[5]))
+    if tonumber(ARGV[10 + i * 6]) >= 0 and tonumber(ARGV[11 + i * 6]) > 0 then
+        local key = KEYS[i * 5 + 5]
+        if redis.call('HSETNX', key, ARGV[1], '1') == 1 then
+            redis.call('HINCRBY', key, 'total', ARGV[11 + i * 6])
+            redis.call('EXPIRE', key, tonumber(ARGV[4]))
+        end
+    end
+    if tonumber(ARGV[8 + i * 6]) >= 0 then
+        redis.call('ZADD', KEYS[i * 5 + 3], tonumber(ARGV[3]), ARGV[1])
+        redis.call('EXPIRE', KEYS[i * 5 + 3], tonumber(ARGV[5]))
     end
 end
 return answer(-1, '')
@@ -205,6 +223,8 @@ class RedisLimiter:
             refusal, uses = await self._admit_shared(request_id, subjects, now)
         except _UNAVAILABLE:
             self._note_unavailable()
+            if any(subject.requested_images and subject.limits.ipm is not None for subject in subjects):
+                raise errors.GatewayError(503, "The shared image limit is temporarily unavailable.", error_type="server_error", code="image_limit_unavailable", headers={"retry-after": "1"}) from None
             counted_here = await self._fallback.admit(request_id, subjects)
             self._local.add(request_id)
             return counted_here
@@ -252,12 +272,20 @@ class RedisLimiter:
             # The rates and the slots of a subject are counted once, on its first row.
             leads = id(subject) not in first
             first.add(id(subject))
-            keys += [self._key(subject, "requests", minute), self._key(subject, "tokens", minute), self._key(subject, "running"), self._quota_key(subject, quota, start)]
+            keys += [
+                self._key(subject, "requests", minute),
+                self._key(subject, "tokens", minute),
+                self._key(subject, "running"),
+                self._quota_key(subject, quota, start),
+                self._key(subject, "images", minute),
+            ]
             limits += [
                 _limit(subject.limits.rpm) if leads else _UNSET,
                 _limit(subject.limits.tpm) if leads else _UNSET,
                 _limit(subject.limits.max_parallel) if leads else _UNSET,
                 quota.limit if quota is not None else _UNSET,
+                _limit(subject.limits.ipm) if leads else _UNSET,
+                subject.requested_images if leads else 0,
             ]
         index, reason, *counts = await self._admit(keys=keys, args=[request_id, seconds, seconds + self._slot_ttl, _WINDOW_TTL_SECONDS, self._slot_ttl, *limits])
         index, reason = int(index), reason.decode() if isinstance(reason, bytes) else str(reason)
@@ -271,6 +299,9 @@ class RedisLimiter:
         if reason == "tokens":
             assert subject.limits.tpm is not None
             return errors.rate_limit_exceeded(subject.label, "tokens", subject.limits.tpm, retry_after), uses
+        if reason.startswith("images:"):
+            assert subject.limits.ipm is not None
+            return errors.rate_limit_exceeded(subject.label, "images", subject.limits.ipm, retry_after, remaining=int(reason.split(":")[1])), uses
         if reason == "requests":
             assert subject.limits.rpm is not None
             return errors.rate_limit_exceeded(subject.label, "requests", subject.limits.rpm, retry_after), uses

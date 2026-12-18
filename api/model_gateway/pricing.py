@@ -79,6 +79,7 @@ class Rates:
     # Image tokens of an image model, read and made (LiteLLM's ``*_cost_per_image_token``); ``None`` charges them like text.
     input_image: Decimal | None = None
     output_image: Decimal | None = None
+    cache_read_image: Decimal | None = None
 
 
 # LiteLLM's price steps for a Volcengine image, by its pixels: with the 5% Ark allows on each side, up to 1536x1536
@@ -194,6 +195,7 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
     cache_write = _decimal(entry.get(f"cache_creation_input_token_cost{suffix}"))
     input_image = _decimal(entry.get(f"input_cost_per_image_token{suffix}"))
     output_image = _decimal(entry.get(f"output_cost_per_image_token{suffix}"))
+    cached_image = _decimal(entry.get(f"cache_read_input_image_token_cost{suffix}"))
     return Rates(
         input=cost,
         output=output if output is not None else (fallback.output if fallback else Decimal(0)),
@@ -201,6 +203,7 @@ def _rates(entry: Mapping[str, Any], suffix: str = "", fallback: Rates | None = 
         cache_write=cache_write if cache_write is not None else (fallback.cache_write if fallback else None),
         input_image=input_image if input_image is not None else (fallback.input_image if fallback else None),
         output_image=output_image if output_image is not None else (fallback.output_image if fallback else None),
+        cache_read_image=cached_image if cached_image is not None else (fallback.cache_read_image if fallback else None),
     )
 
 

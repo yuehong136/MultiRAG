@@ -187,7 +187,8 @@ class _Bundle:
         self.calls: list[tuple[str, list[InputImage], dict[str, Any]]] = []
         self.closed = 0
 
-    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, *, usage_context: Any, **params: Any) -> ImageResult:
+        self.usage_context = usage_context
         self.calls.append((prompt, list(images or []), params))
         if isinstance(self.result, Exception):
             raise self.result
@@ -228,6 +229,8 @@ class _RunCanvas(SimpleNamespace):
     _id = "agent"
     artifact_session_id: str | None = "session"
     _run_context: Any = None
+    task_id = "run"
+    get_run_context = Canvas.get_run_context
     keep_run_file = Canvas.keep_run_file
     run_file_origin = Canvas.run_file_origin
 
@@ -263,7 +266,7 @@ def test_the_model_may_decide_the_per_request_parameters_the_tool_leaves_unset(m
 
     parameters = tool.get_meta()["function"]["parameters"]
 
-    assert set(parameters["properties"]) == {"prompt", "image_ids", "size", "background"}
+    assert set(parameters["properties"]) == {"prompt", "image_ids", "size", "background", "mask_file_id"}
     assert parameters["required"] == ["prompt"]
     assert parameters["properties"]["background"] == {"type": "string", "description": OpenAIImage.PARAMETERS["background"]["description"], "enum": ["auto", "transparent", "opaque"]}
     # Only what every tool schema may carry goes to the model: the usual sizes are in the description.
@@ -279,6 +282,7 @@ async def test_what_the_model_chose_is_sent_and_what_the_tool_sets_is_not_overri
 
     # quality is the builder's, an empty background is left to the image model, output_format is not per-request.
     assert bundle.calls == [("a poster", [], {"size": "1536x1024", "quality": "low", "n": 2})]
+    assert bundle.usage_context.actor_id is None and bundle.usage_context.run_id == "run"
     assert tool.error() is None
 
 
@@ -316,12 +320,23 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
 
     assert response.status_code == 200, response.text
     items = {item["name"]: item for item in response.json()["data"]["items"]}
-    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {"parameters": OpenAIImage.PARAMETERS, "per_request": ["size", "quality", "background"], "per_request_unless": []}
+    assert items["gpt-image-2.6-sunburst"]["image_generation"] == {
+        "parameters": OpenAIImage.PARAMETERS,
+        "per_request": ["size", "quality", "background"],
+        "per_request_unless": [],
+        "mask_encoding": "alpha",
+        "max_references": 16,
+    }
     assert "image_generation" not in items["gpt-6-luna"]
     # A provider no driver serves yet still lists its model, with nothing to set.
-    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": []}
+    assert items["painter"]["image_generation"] == {"parameters": {}, "per_request": [], "per_request_unless": [], "max_references": 0}
     # Seedream's switch to another kind of call is listed, for a form to say what then stays the builder's.
-    assert items["doubao-seedream-5-5-261028"]["image_generation"] == {"parameters": VolcEngineImage.PARAMETERS, "per_request": ["size", "background"], "per_request_unless": ["layer_decomposition"]}
+    assert items["doubao-seedream-5-5-261028"]["image_generation"] == {
+        "parameters": VolcEngineImage.PARAMETERS,
+        "per_request": ["size", "background"],
+        "per_request_unless": ["layer_decomposition"],
+        "max_references": 10,
+    }
 
 
 async def test_a_generated_image_becomes_a_file_of_the_user_and_the_model_gets_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -399,6 +414,14 @@ async def test_a_refused_request_is_a_failed_call_the_model_is_told_not_to_repea
     assert (ended["status"], ended["error_code"], ended["error"]) == ("failed", "moderation_blocked", "Your request was rejected by the safety system.")
     assert "files" not in ended and files.stored == [] and not tool.output("_ARTIFACTS")
     assert bundle.closed == 1
+
+
+@pytest.mark.parametrize("fixed", [{"extra_headers": {"Authorization": "untrusted"}}, {"usage_context": "chat"}, {"mask": "url"}, {"n": 99}])
+async def test_tool_parameters_cannot_override_transport_attribution_or_file_selection(monkeypatch: pytest.MonkeyPatch, fixed: dict[str, Any]) -> None:
+    bundle = _Bundle(ImageResult([]))
+    tool = _tool(monkeypatch, bundle, fixed)
+    assert "Invalid image generation parameters" in await tool.invoke_async(prompt="a kite")
+    assert bundle.calls == []
 
 
 async def test_file_ids_turn_the_call_into_an_edit_of_those_images(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -597,6 +620,7 @@ async def test_an_image_the_tool_kept_is_read_back_by_its_owner_and_by_nobody_el
 
 
 async def test_the_model_bundle_records_the_tokens_the_provider_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_service, "record_image_usage", AsyncMock())
     _driver(monkeypatch, lambda _request: _answer(PNG))
     recorded: list[tuple[str, int]] = []
 

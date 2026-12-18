@@ -81,6 +81,7 @@ class _FakeSDK:
         self.identity_callback: Any = None
         self.bound_loop: asyncio.AbstractEventLoop | None = None
         self.replies: list[tuple[str, str]] = []
+        self.uploaded: list[bytes] = []
         self.reply_details: list[tuple[str, str, str, str | None]] = []
         self.creates: list[tuple[str, str]] = []
         self.cards: list[str] = []
@@ -125,6 +126,11 @@ class _FakeSDK:
     ) -> _Response:
         self.replies.append((message_id, content))
         self.reply_details.append((message_id, content, message_type, delivery_uuid))
+        return self.response
+
+    def upload_image(self, client: Any, data: bytes) -> _Response:
+        self.uploaded.append(data)
+        self.response.data.image_key = f"img_{len(self.uploaded)}"
         return self.response
 
     def create_message(self, client: Any, chat_id: str, content: str) -> _Response:
@@ -799,6 +805,35 @@ def test_sdk_domain_mapping_never_defaults_unknown_values_to_feishu() -> None:
     assert sdk._domain("lark") == "lark-domain"
     with pytest.raises(ValueError, match="domain"):
         sdk._domain("unknown")
+
+
+def test_lark_sdk_builds_message_image_request_with_binary_upload() -> None:
+    def capture(request: Any) -> str:
+        assert request.body.image_type == "message"
+        assert request.body.image.read() == b"png bytes"
+        return "ok"
+
+    client = SimpleNamespace(im=SimpleNamespace(v1=SimpleNamespace(image=SimpleNamespace(create=capture))))
+    assert _LarkOapiSDK().upload_image(client, b"png bytes") == "ok"
+
+
+async def test_feishu_image_replies_use_per_slot_deduplication_and_never_forward_urls() -> None:
+    channel, sdk = _channel()
+    source = IncomingMessage(channel="feishu", account_id="bot-1", chat_id="chat", chat_type="p2p", message_id="om-source", sender_id="sender", content="draw")
+    for slot in (0, 1, 0):
+        await channel.reply_image(source, b"png", index=slot)
+    assert sdk.uploaded == [b"png"] * 3
+    assert [item[:3] for item in sdk.reply_details] == [("om-source", json.dumps({"image_key": f"img_{i}"}), "image") for i in (1, 2, 3)]
+    first, second, replay = [item[3] for item in sdk.reply_details]
+    assert first and first == replay and first != second
+    sdk.response = _Response(ok=False, code=403)
+    with pytest.raises(FeishuSendError):
+        await channel.reply_image(source, b"denied", index=2)
+    assert len(sdk.reply_details) == 3
+    source.chat_type = "group"
+    with pytest.raises(FeishuSendError):
+        await channel.reply_image(source, b"group", index=2)
+    assert len(sdk.uploaded) == 4
 
 
 def test_lark_sdk_builds_cardkit_reaction_and_idempotent_reply_requests() -> None:

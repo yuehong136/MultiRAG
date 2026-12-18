@@ -5,10 +5,12 @@ import logging
 import queue
 import re
 import threading
+import time
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -19,10 +21,11 @@ from sqlalchemy.orm import Session
 from api.db.db_models import LLM, Tenant, TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS
 from api.db.services.common_service import CommonService
+from api.db.services.image_usage_service import ImageUsageContext, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
 from common.token_utils import num_tokens_from_string
-from core.llm.image_generation import ImageResult, InputImage
+from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
 
 _owned_bundles: ContextVar[list["LLMBundle"] | None] = ContextVar("owned_llm_bundles", default=None)
 
@@ -505,26 +508,66 @@ class LLMBundle(LLM4Tenant):
             if self.langfuse:
                 generation.end()
 
-    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, **params: Any) -> ImageResult:
+    async def async_generate_image(self, prompt: str, images: list[InputImage] | None = None, *, usage_context: ImageUsageContext | None = None, **params: Any) -> ImageResult:
         """Images for a prompt; with ``images``, edits of them. Other parameters are the provider's own."""
+        if usage_context is not None and not isinstance(usage_context, ImageUsageContext):
+            raise TypeError("Image usage attribution requires server-side context")
+        masked = params.get("mask") is not None
+        operation = "layers" if params.get("layer_decomposition") is True else "mask" if masked else "edit" if images else "generate"
         generation = None
         if self.langfuse:
             generation = self._start_langfuse_observation(
-                as_type="generation", trace_context=self.trace_context, name="image_generation", model=self.llm_name, input={"prompt": prompt, "images": len(images or []), **params}
+                as_type="generation",
+                trace_context=self.trace_context,
+                name="image_generation",
+                model=self.llm_name,
+                input={"images": len(images or []), "operation": operation, "mask": masked},
             )
         try:
             # 避免在外部模型调用期间持有 idle-in-transaction
             self._release_db_before_long_io()
+            attempt_id = uuid4().hex
+            started_at, started = datetime.now(UTC), time.monotonic()
+            result: ImageResult | None = None
+            outcome = "failed"
             try:
-                result: ImageResult = await self.mdl.async_generate(prompt, images, **params)
-            except Exception as e:
+                result = await self.mdl.async_generate(prompt, images, **params)
+                outcome = "success"
+            except (Exception, asyncio.CancelledError) as e:
+                if isinstance(e, asyncio.CancelledError):
+                    outcome = "cancelled"
+                elif isinstance(e, ImageRefusedError):
+                    outcome = "refused"
                 if generation:
                     generation.update(output={"error": type(e).__name__})
                 raise
+            finally:
+                try:
+                    await finish_owned_work(
+                        record_image_usage(
+                            attempt_id=attempt_id,
+                            tenant_id=self.tenant_id,
+                            model_id=self.model_config.get("id"),
+                            model_name=self.llm_name,
+                            provider=self.model_config["llm_factory"],
+                            base_url=self.model_config.get("api_base"),
+                            context=usage_context or ImageUsageContext(actor_id=None, source="other"),
+                            started_at=started_at,
+                            duration_ms=int((time.monotonic() - started) * 1000),
+                            operation=operation,
+                            input_images=len(images or []),
+                            outcome=outcome,
+                            result=result,
+                        )
+                    )
+                except Exception as exc:
+                    # Never trigger a second paid generation after a logging failure, or expose a SQL payload in logs.
+                    logging.error("Image usage write failed attempt=%s error=%s", attempt_id, type(exc).__name__)
+            assert result is not None
             if not await self._record_usage_async(result.total_tokens):
                 logging.error(f"LLMBundle.async_generate_image can't update token usage for {self.tenant_id}/IMAGE_GENERATION llm_name: {self.llm_name}, used_tokens: {result.total_tokens}")
             if generation:
-                generation.update(output={"images": len(result.images)}, usage_details={"total_tokens": result.total_tokens})
+                generation.update(output={"images": len(result.images)}, usage_details={"total_tokens": result.total_tokens} if result.total_tokens else {})
             return result
         finally:
             if generation:

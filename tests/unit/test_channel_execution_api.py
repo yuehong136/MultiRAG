@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from time import sleep
 from types import SimpleNamespace
+from typing import Any
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from pydantic import SecretStr
@@ -36,6 +40,8 @@ from common.app_config import EnterpriseSubjectResolutionConfig
 
 
 class _RouteService:
+    images: tuple[str | None, ...] | None = None
+
     async def execute(
         self,
         *,
@@ -53,6 +59,7 @@ class _RouteService:
                 event="message_completed",
                 content="authoritative ##0$$ answer",
                 session_id="session-1",
+                images=self.images,
             )
 
         return _events()
@@ -128,6 +135,44 @@ def test_internal_route_returns_only_sanitized_sse_contract(client) -> None:
     assert 'data:{"event":"message_completed","content":"authoritative ##0$$ answer","session_id":"session-1"}' in response.text
     assert "data:[DONE]" in response.text
     assert "trace" not in response.text
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_image_frames_are_opt_in_and_keep_the_legacy_terminal_contract(client: Any, current: bool) -> None:
+    service = _RouteService()
+    service.images = ("iVBORw0KGgo=", None)
+    client.app.dependency_overrides[require_channel_workload] = lambda: WorkloadIdentity(subject="runner-unit")
+    client.app.dependency_overrides[get_channel_execution_service] = lambda: service
+    headers = {"Idempotency-Key": "evt-1"}
+    if current:
+        headers["X-Channel-Reply-Images"] = "1"
+    response = client.post("/api/v1/internal/channel-bindings/binding-1/executions", headers=headers, json=_payload())
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    frames = [json.loads(frame[5:]) for frame in response.text.splitlines() if frame.startswith("data:{")]
+    assert frames[0]["event"] == "message_delta"
+    assert frames[-1] == {"event": "message_completed", "session_id": "session-1", "content": "authoritative ##0$$ answer"}
+    expected = [{"event": "artifact_ready", "session_id": "session-1", "kind": "image", "index": index, "data": image} for index, image in enumerate(service.images)]
+    assert frames[1:-1] == (expected if current else [])
+    assert response.text.endswith("data:[DONE]\n\n")
+
+
+async def test_managed_worker_receives_image_bytes_from_the_registered_execution_route(client: Any) -> None:
+    from api.channels.execution_events import MessageCompletedEvent, MessageDeltaEvent
+    from api.channels.runtime_client import MultiRAGBindingExecutionClient
+    from tests.unit.test_document_image_service import image_bytes
+
+    png = image_bytes()
+    service = _RouteService()
+    service.images = (base64.b64encode(png).decode("ascii"), None)
+    client.app.dependency_overrides[require_channel_workload] = lambda: WorkloadIdentity(subject="runner-unit")
+    client.app.dependency_overrides[get_channel_execution_service] = lambda: service
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app)) as http:
+        worker = MultiRAGBindingExecutionClient(base_url="http://testserver", binding_id="binding-1", binding_generation=1, api_token="unit", client=http)
+        stream = worker.stream(question="hello", event_id="evt-1", conversation_key="feishu:chat:user", provider="feishu", subject="ou-1", conversation="oc-1")
+        assert [event async for event in stream] == [
+            MessageDeltaEvent(content="answer", session_id="session-1"),
+            MessageCompletedEvent(session_id="session-1", content="authoritative ##0$$ answer", images=(png, None)),
+        ]
 
 
 def test_internal_route_tolerates_structured_identity_but_keeps_legacy_actor_authoritative(client) -> None:

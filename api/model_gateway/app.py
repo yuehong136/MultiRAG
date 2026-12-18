@@ -18,9 +18,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, web_search
+from api.model_gateway import anthropic, clients, codex, errors, installers, overload, responses_bridge, videos, web_search
 from api.model_gateway.affinity import Affinity
-from api.model_gateway.catalog import IMAGE_GENERATION, takes_reference_images
+from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, takes_reference_images
 from api.model_gateway.codex import CodexReleases
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.health import HealthChecker, HealthStore
@@ -31,6 +31,7 @@ from api.model_gateway.relay import EDITS, IMAGES, REQUEST_ID_HEADER, Relay, cal
 from api.model_gateway.retention import LogCleaner, LogPruner
 from api.model_gateway.store import GatewayStore, PublicModel, SqlGatewayStore
 from common.app_config import ModelGatewayConfig, get_app_config
+from common.video_protocol import VideoError
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,9 @@ def _architecture(model: PublicModel) -> dict[str, Any]:
     # or in the generation request itself, where its service takes them and the gateway carries them there.
     reads = model.vision and "chat" in model.endpoints
     edits = IMAGE_GENERATION in model.endpoints and takes_reference_images(model.provider)
-    inputs = ["text", "image"] if reads or edits else ["text"]
-    outputs = ["text"] if "chat" in model.endpoints else ["embeddings"] if "embedding" in model.endpoints else ["image"] if IMAGE_GENERATION in model.endpoints else ["scores"]
+    inputs = ["text", "image"] if reads or edits or VIDEO_GENERATION in model.endpoints else ["text"]
+    modalities = {"chat": "text", "embedding": "embeddings", IMAGE_GENERATION: "image", VIDEO_GENERATION: "video", "rerank": "scores"}
+    outputs = [name for kind, name in modalities.items() if kind in model.endpoints] or ["scores"]
     return {"modality": f"{'+'.join(inputs)}->{'+'.join(outputs)}", "input_modalities": inputs, "output_modalities": outputs}
 
 
@@ -104,6 +106,7 @@ def create_app(
         gateway_limiter = RedisLimiter(redis, gateway_store.quota_used_since, slot_ttl_seconds=settings.total_timeout_seconds + 60, window_start=gateway_store.open_quota_window)
     else:
         gateway_limiter = MemoryLimiter(usage_since=gateway_store.quota_used_since, window_start=gateway_store.open_quota_window)
+    video_jobs = videos.gateway_video_jobs(gateway_store.sessions, gateway_limiter) if isinstance(gateway_store, SqlGatewayStore) else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -138,10 +141,11 @@ def create_app(
             refresher = refresher_of(settings)
             if refresher is not None:
                 prices = asyncio.create_task(refresher.run_forever(), name="model-gateway-price-map")
+            poller = asyncio.create_task(video_jobs.run(), name="model-gateway-video-poll") if video_jobs else None
             try:
                 yield
             finally:
-                for task in (cleanup, checks, prices, warm):
+                for task in (cleanup, checks, prices, warm, poller):
                     if task is not None:
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
@@ -150,6 +154,14 @@ def create_app(
                     await redis.aclose()
 
     app = FastAPI(title="MultiRAG Model Gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    if video_jobs:
+        app.state.video_jobs = video_jobs
+        videos.mount(app, gateway_store, gateway_limiter, settings, video_jobs)
+
+    @app.exception_handler(VideoError)
+    async def video_error_handler(request: Request, error: VideoError) -> JSONResponse:
+        kind = "upstream_error" if error.status >= 500 else "rate_limit_error" if error.status == 429 else "invalid_request_error"
+        return _error_response(request, GatewayError(error.status, error.code.replace("_", " "), error_type=kind, code=error.code, headers=errors.FINAL))
 
     @app.exception_handler(GatewayError)
     async def gateway_error_handler(request: Request, error: GatewayError) -> JSONResponse:
@@ -265,7 +277,7 @@ def create_app(
         content = {
             "object": "usage",
             "key": {"name": caller.key_name},
-            "limits": {"rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
+            "limits": {**({"ipm": caller.limits.ipm} if caller.limits.ipm is not None else {}), "rpm": caller.limits.rpm, "tpm": caller.limits.tpm, "max_parallel": caller.limits.max_parallel},
             # Shortest window first. ``resets_at`` is null for a 5-hour window that is not open: it opens with the next call.
             "quotas": [use.view() for use in await gateway_store.quota_uses(caller, now)],
             "today": (await gateway_store.usage_since(caller.key_id, today)).view(),
