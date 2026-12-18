@@ -1,4 +1,12 @@
-"""Read-only metadata shared with the native catalog. Never load tenant bindings here."""
+"""The read-only model catalog: every public provider preset, one row per model.
+
+Rows are built from the provider presets, the same lists a provider's own catalog
+shows, so a model any provider lists can be found here. Providers spell one model
+differently (``glm-5.3``, ``zai-org/GLM-5.3``): the rows group spellings that share
+a last path segment, ignoring case, and keep each provider's own entry. The shared
+``configs/all_models.json`` only adds specifications to the models it names; its
+other entries are not listed. Never load tenant bindings here.
+"""
 
 from functools import lru_cache
 from pathlib import Path
@@ -6,9 +14,14 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, TypeAdapter
 
+from api.db.provider_catalog import catalog_regions, provider_order, public_factories
+from api.db.services.model_provider_service import catalog, catalog_entries
 from common.file_utils import get_project_base_directory
 
 Limit = Annotated[int, Field(strict=True, ge=0)]
+# Specifications that only the shared file declares. Presets stay authoritative for
+# names, capabilities, context and tool support.
+SPEC_FIELDS = {"max_completion_tokens", "max_dimension", "dimensions", "max_documents", "max_chars", "thinking"}
 
 
 class Thinking(BaseModel):
@@ -32,8 +45,24 @@ class CatalogEntry(BaseModel):
     thinking: Thinking | None = None
 
 
+class ProviderOffer(BaseModel):
+    """One provider's preset for a model, under the name that provider uses."""
+
+    provider_name: str
+    region: str
+    model_name: str
+    model_types: list[str]
+    max_tokens: int
+    is_tools: bool
+
+
+class CatalogModel(CatalogEntry):
+    is_tools: bool
+    providers: list[ProviderOffer]
+
+
 @lru_cache(maxsize=1)
-def _load_catalog() -> tuple[list[CatalogEntry], dict[str, CatalogEntry]]:
+def _load_specs() -> dict[str, CatalogEntry]:
     path = Path(get_project_base_directory("configs", "all_models.json"))
     rows = TypeAdapter(list[CatalogEntry]).validate_json(path.read_bytes())
     index: dict[str, CatalogEntry] = {}
@@ -43,16 +72,57 @@ def _load_catalog() -> tuple[list[CatalogEntry], dict[str, CatalogEntry]]:
             if not name or name.strip() != name or key in index:
                 raise ValueError("Invalid or ambiguous catalog identity")
             index[key] = row
-    return rows, index
+    return index
+
+
+def _offers() -> list[ProviderOffer]:
+    offers: list[ProviderOffer] = []
+    for factory in sorted(public_factories(), key=lambda item: provider_order(item["name"])):
+        provider = factory["name"]
+        for region in catalog_regions(provider):
+            # Keep the order the presets are declared in, newest first, after merging repeated names.
+            position: dict[str, int] = {}
+            for index, (model, _raw) in enumerate(catalog_entries(provider, region)):
+                position.setdefault(model.model_name, index)
+            for model in sorted(catalog(provider, region), key=lambda item: position[item.model_name]):
+                offers.append(ProviderOffer(provider_name=provider, region=region, **model.model_dump()))
+    return offers
+
+
+def _catalog() -> list[CatalogModel]:
+    specs = _load_specs()
+    groups: dict[str, list[ProviderOffer]] = {}
+    for offer in _offers():
+        groups.setdefault(offer.model_name.rsplit("/", 1)[-1].lower(), []).append(offer)
+    rows: list[CatalogModel] = []
+    for key, offers in groups.items():
+        spellings: dict[str, str] = {}
+        for offer in offers:
+            spellings.setdefault(offer.model_name.lower(), offer.model_name)
+        # The shortest spelling is usually the first-party ID; ties keep provider order.
+        name = min(spellings.values(), key=len)
+        spec = next((specs[lookup] for lookup in (*spellings, key) if lookup in specs), None)
+        rows.append(
+            CatalogModel(
+                name=name,
+                alias=[spelling for spelling in spellings.values() if spelling != name],
+                model_types=list(dict.fromkeys(kind for offer in offers for kind in offer.model_types)),
+                max_tokens=max(offer.max_tokens for offer in offers),
+                is_tools=any(offer.is_tools for offer in offers),
+                providers=offers,
+                **(spec.model_dump(include=SPEC_FIELDS, exclude_none=True) if spec else {}),
+            )
+        )
+    return rows
 
 
 def list_all_models(page: int, size: int) -> tuple[list[dict[str, Any]], int]:
-    rows, _ = _load_catalog()
+    rows = _catalog()
     selected = rows[page * size : (page + 1) * size] if size else rows
     return [row.model_dump(exclude_none=True) for row in selected], len(rows)
 
 
 def get_model_by_name_or_alias(name: str) -> dict[str, Any] | None:
-    _, index = _load_catalog()
-    row = index.get(name.lower())
+    key = name.lower()
+    row = next((row for row in _catalog() if key in {spelling.lower() for spelling in (row.name, *row.alias)}), None)
     return row.model_dump(exclude_none=True) if row else None

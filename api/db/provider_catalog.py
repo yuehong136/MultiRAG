@@ -48,6 +48,11 @@ def regional_provider(provider: str, region: str) -> str:
     return "siliconflow_intl" if region == "intl" else provider
 
 
+def catalog_regions(provider: str) -> tuple[str, ...]:
+    """Regions whose preset lists differ. ``""`` is a provider's single list; Tongyi's regions share one."""
+    return ("cn", "intl") if provider == "SILICONFLOW" else ("",)
+
+
 def _openrouter_transport_key(key: str) -> str:
     """Use one known envelope for the chat and vision runtime adapters."""
     return json.dumps(decode_openrouter_key(key), ensure_ascii=False)

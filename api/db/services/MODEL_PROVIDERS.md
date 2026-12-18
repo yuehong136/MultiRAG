@@ -90,18 +90,40 @@ Authenticated clients can browse model specifications in Settings → Model
 providers → Model catalog. Both `/api/v1` and the separately authenticated
 `/api/v1/admin` prefix expose these GET routes without a request body.
 
-- `/all-models` returns public declarations from `configs/all_models.json` as
-  `data` with a top-level `total`. Omit pagination for all entries. A positive
-  `page_size` enables zero-based `page`, independent of one-based inventories.
-- `/all-models/{selector}` resolves a case-insensitive name or alias. Encode
-  the UTF-8 bytes with standard padded Base64 and URL-escape the path segment.
+- `/all-models` lists every public provider preset, the same lists the
+  per-provider route below reads, as `data` with a top-level `total`. Omit
+  pagination for all entries. A positive `page_size` enables zero-based `page`,
+  independent of one-based inventories.
+  - One row per model. Spellings that share a last path segment, ignoring case,
+    are one model (`glm-5.3`, `zai-org/GLM-5.3`): the shortest is `name`, the
+    others are `alias`.
+  - `providers` lists each provider's own preset in provider order: provider,
+    `region` (`cn`/`intl` for SiliconFlow, otherwise empty), the provider's model
+    name, capabilities, `max_tokens` and `is_tools`. The row's `model_types` is
+    their union, `max_tokens` the largest and `is_tools` true when any provider
+    declares tools.
+  - `configs/all_models.json`, shared with the Go catalog, only adds
+    `max_completion_tokens`, dimensions, document and character limits and
+    `thinking` to a row whose spelling it names. Its other entries are not
+    listed.
+- `/all-models/{selector}` resolves a case-insensitive name or alias of a row.
+  Encode the UTF-8 bytes with standard padded Base64 and URL-escape the path
+  segment.
 - `/providers/{provider}/models/{name}` reads a public provider preset by
   exact name, URL-escaped directly, with the same optional `region` as the
   provider list. A provider that relies on discovery may have no presets.
 
 The catalog grants no inference capability. Use the owner's `/models`
 inventory and persisted model IDs for that. Invalid selectors return 400,
-missing entries 404, and an unreadable or ambiguous global catalog 503.
+missing entries 404, and an unreadable or ambiguous `all_models.json` or an
+invalid preset 503, never a partial catalog.
+
+Building the list from the presets keeps a separate list from drifting away from
+them: LobeHub joins its per-provider `model-bank` lists the same way, and like
+its discover pages, models.dev and OpenRouter, a model offered by several
+providers is one row with a provider breakdown. The parallel Go server still
+lists `configs/all_models.json` itself; the Web catalog shows provider
+breakdowns only when a row carries them.
 
 ## Existing installations
 
