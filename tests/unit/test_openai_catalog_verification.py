@@ -22,7 +22,23 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     factory = next(item for item in get_factory_llm_infos() if item["name"] == "OpenAI")
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [factory])
     models = {model.model_name: model for model in model_provider_service.catalog("OpenAI")}
-    excluded = {"gpt-3.5-turbo", "gpt-3.5-turbo-16k-0613", "gpt-4.1-nano", "gpt-4.5-preview", "gpt-4-32k", "o4-mini-high", "gpt-5.2-pro", "gpt-5.2", "gpt-5", "gpt-5.1"}
+    # Responses-only pro models, approval-gated cyber models and IDs OpenAI does not publish stay out.
+    excluded = {
+        "gpt-3.5-turbo",
+        "gpt-3.5-turbo-16k-0613",
+        "gpt-4.1-nano",
+        "gpt-4.5-preview",
+        "gpt-4-32k",
+        "o4-mini-high",
+        "gpt-5.2-pro",
+        "gpt-5.4-pro",
+        "gpt-5.5-pro",
+        "gpt-6-cyber",
+        "gpt-6.2-astra-pro",
+        "gpt-5.2",
+        "gpt-5",
+        "gpt-5.1",
+    }
     assert not models.keys() & excluded
     assert factory["default_probe_model"] == "gpt-6-luna"
     assert models[factory["default_probe_model"]].model_types[0] == "chat"
@@ -32,12 +48,12 @@ def test_openai_catalog_lists_current_models_and_excludes_retired_or_incompatibl
     assert models["gpt-transcribe"].model_types == ["speech2text"]
     assert models["gpt-transcribe"].max_tokens == models["whisper-1"].max_tokens == 0
     # The Go catalog follows upstream commit by commit and is not compared here.
-    for name in ("gpt-6.2-sol", "gpt-6.2-astra"):
+    for name in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"):
         assert models[name].max_tokens == 1050000
         assert models[name].model_types == ["chat", "image2text"]
-    # Image generation lists the models released in 2026 only.
+    # Image generation lists the current models only; gpt-image-2 is deprecated in favour of 2.6.
     images = [name for name, model in models.items() if model.model_types == ["image_generation"]]
-    assert images == ["gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
+    assert images == ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
     assert all(models[name].max_tokens == 0 and not models[name].is_tools for name in images)
     assert len(models) == 24
 

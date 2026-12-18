@@ -12,7 +12,7 @@ from core.llm import chat
 
 
 @pytest.mark.parametrize("provider", [Provider.OpenAI, Provider.Azure_OpenAI])
-@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-6.1-terra"])
+@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-6.1-terra", "gpt-6.3-astra"])
 @pytest.mark.parametrize(
     ("configuration", "request_options", "expected"),
     [

@@ -9,6 +9,13 @@
             "rank": "999",
             "llm": [
                 {
+                    "llm_name": "gpt-6.3-astra",
+                    "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
+                    "max_tokens": 1050000,
+                    "mdl_type": "chat",
+                    "is_tools": false
+                },
+                {
                     "llm_name": "gpt-6.2-astra",
                     "tags": "LLM,CHAT,1.05M,IMAGE2TEXT",
                     "max_tokens": 1050000,
@@ -164,13 +171,6 @@
                 },
                 {
                     "llm_name": "gpt-image-2.5-flare",
-                    "tags": "IMAGE GENERATION",
-                    "max_tokens": 0,
-                    "mdl_type": "image_generation",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "gpt-image-2",
                     "tags": "IMAGE GENERATION",
                     "max_tokens": 0,
                     "mdl_type": "image_generation",

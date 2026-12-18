@@ -9,7 +9,7 @@ With VolcEngine it goes on to what Seedream adds: a size Ark does not accept (no
 why), a transparent image whose size and background the call chose, and the first image split into layers
 (up to four more images).
 
-    IMAGE_GENERATION_LIVE_API_KEY=...  IMAGE_GENERATION_LIVE_MODEL=gpt-image-2  \
+    IMAGE_GENERATION_LIVE_API_KEY=...  IMAGE_GENERATION_LIVE_MODEL=gpt-image-2.6-sunburst  \
         uv run python tests/manual/image_generation_live.py
 
 Optional: IMAGE_GENERATION_LIVE_PROVIDER (default OpenAI; VolcEngine with a Seedream model),

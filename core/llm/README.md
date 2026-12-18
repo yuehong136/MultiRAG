@@ -21,15 +21,21 @@
 ## OpenAI 内置目录
 
 2026-10-29 按 [OpenAI 模型目录](https://developers.openai.com/api/docs/models)和
-[退役公告](https://developers.openai.com/api/docs/deprecations)核对。
+[退役公告](https://developers.openai.com/api/docs/deprecations)核对；2026-12-18 按这两页、
+[全部模型](https://developers.openai.com/api/docs/models/all)与各模型页复核。
 Python 使用 `configs/llm_factories.json`，并行 Go 实现使用
 `configs/models/openai.json`，沿用各自 JSON schema。2026-11-26 起 Python 目录先行更新，
 Go 目录随上游提交逐步跟进，两份不再要求逐项一致。
 RAGFlow Go 的参照入口是 `conf/models/openai.json`，不是 Python 总目录；供应商声明仍需与官方接口核对。
 
-内置聊天目录保留 GPT-6 / 6.1 / 6.2、GPT-5.6、5.5 和 5.4 / mini。
+内置聊天目录保留 GPT-6 / 6.1 / 6.2 / 6.3、GPT-5.6、5.5 和 5.4 / mini。
 不再为新实例列出 GPT-3.5、GPT-4 系列、旧 o 系列、2026 年之前发布的 GPT-5 / 5.1 / 5.2、已弃用的 5.4-nano
-以及 ChatGPT 专用别名。`gpt-5.2-pro` 只支持 Responses，当前 Chat Completions 适配器不列出它。
+以及 ChatGPT 专用别名。`gpt-5.2-pro`、[`gpt-5.4-pro`](https://developers.openai.com/api/docs/models/gpt-5.4-pro)
+与 [`gpt-5.5-pro`](https://developers.openai.com/api/docs/models/gpt-5.5-pro) 只支持 Responses，
+当前 Chat Completions 适配器不列出它们。需要 Daybreak Red 审批的
+[`gpt-6-cyber`](https://developers.openai.com/api/docs/models/gpt-6-cyber) / `gpt-5.6-cyber`
+与限定机构使用的 GPT-Rosalind 不作为通用候选。OpenRouter 的 `openai/gpt-6.2-astra-pro`
+在官方目录没有对应模型 ID（模型页 404），不列出。
 这只调整内置候选，不删除租户已保存的模型，也不更换其默认模型。
 
 [`gpt-6.1-sol`](https://developers.openai.com/api/docs/models/gpt-6.1-sol)、
@@ -39,15 +45,23 @@ Chat Completions 工具调用要求 `reasoning_effort=none`。当前目录的 `i
 2026-11-26 增加 [`gpt-6.2-sol`](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 与
 [`gpt-6.2-astra`](https://developers.openai.com/api/docs/models/gpt-6.2-astra)：上下文 1,050,000、输出 128,000、文本与图像输入；
 两者拒绝 `reasoning_effort=none`，同样不声明工具能力。
-聊天请求过滤 GPT-6 不支持的采样参数，保持调用方配置不变；接口限制见
-[官方兼容说明](https://developers.openai.com/api/docs/guides/latest-model#update-api-and-model-parameters)。
+2026-12-18 增加 [`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra)：
+上下文 1,050,000、输出 128,000，支持 Chat Completions；文本、图像与音频输入，模型页只说明在 Responses 中直接发送音频，
+目录按文本与图像声明。固定推理强度只列 `low` 至 `max`，不含 `none`；持续推理需省略推理强度。
+模型页列出 function calling，但没有写明 Chat Completions 下的条件，与 6.2 一样不声明工具能力。
+各型号可用的推理强度见[推理指南](https://developers.openai.com/api/docs/guides/reasoning)与对应模型页。
+聊天请求过滤 GPT-6 的采样参数，保持调用方配置不变。2026-12-18 复核时，
+[最新模型指南](https://developers.openai.com/api/docs/guides/latest-model)已改为 GPT-6.3 迁移说明，不再列出参数限制；
+[Chat Completions 参考](https://developers.openai.com/api/docs/api-reference/chat/create)只说明推理模型的参数支持因模型而异、
+`max_tokens` 已弃用并改用 `max_completion_tokens`，过滤规则维持不变。
 Go 的 GPT-5 / GPT-6 请求同样省略采样参数，输出上限使用 `max_completion_tokens`，
 显式推理强度通过 `reasoning_effort` 传递；其他模型仍使用原请求字段。
 
 嵌入保留 text-embedding-3-small / large 与兼容用 ada-002，不自动迁移已建向量。
 文件转写增加 [`gpt-transcribe`](https://developers.openai.com/api/docs/models/gpt-transcribe)。
-图像生成列出 2026 年发布的 `gpt-image-2.6-sunburst` / `flare`、`gpt-image-2.5-sunburst` / `flare` 与 `gpt-image-2`
-（2026-12-15 加入，名称取自 openai-python v3.68.0 的 `ImageModel` 枚举），`max_tokens=0`；它们只是候选，新连接的默认探测模型仍是对话模型。
+图像生成列出 `gpt-image-2.6-sunburst` / `flare` 与 `gpt-image-2.5-sunburst` / `flare`，`max_tokens=0`；
+它们只是候选，新连接的默认探测模型仍是对话模型。`gpt-image-2` 于 2026-11-10 公告弃用（2027-02-10 停用，
+替代为 2.6 系列），2026-12-18 起不再列出。
 whisper-1（2027-02-26 停用）与 tts-1（2027-01-06 停用）暂保留现有接口兼容；
 Realtime 替代品不冒充 `/audio/speech` 模型。音频模型没有可核实的文本上下文时使用 `max_tokens=0`，
 不把文件字节上限当成 token 数。
@@ -199,7 +213,7 @@ MCP 工具返回的图片随 `tool_result` 提前送达（它们仍只在正文�
 
 ```sh
 uv run --no-sync pytest tests/unit/test_image_generation.py -q
-IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2 uv run python tests/manual/image_generation_live.py
+IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_MODEL=gpt-image-2.6-sunburst uv run python tests/manual/image_generation_live.py
 IMAGE_GENERATION_LIVE_API_KEY=... IMAGE_GENERATION_LIVE_PROVIDER=VolcEngine IMAGE_GENERATION_LIVE_MODEL=doubao-seedream-5-5-261028 uv run python tests/manual/image_generation_live.py
 ```
 
