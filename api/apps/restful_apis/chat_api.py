@@ -248,6 +248,8 @@ def build_chat_response(db: Session, chat: Any) -> dict[str, Any]:
     data["dataset_ids"] = kb_ids
     data["kb_names"] = kb_names
     data.pop("kb_ids", None)
+    if data.get("meta_data_filter") is None:
+        data["meta_data_filter"] = {}
     if "search_mode" in data:
         data["search_mode"] = search_mode_response(data["search_mode"])
     return data
@@ -269,6 +271,8 @@ def build_session_response(session: Any) -> dict[str, Any]:
     data.pop("_sa_instance_state", None)
     data["chat_id"] = data.pop("dialog_id", data.get("chat_id"))
     data["messages"] = _stored_session_messages(data.pop("message", data.get("messages")))
+    if data.get("reference") is None:
+        data["reference"] = []
     return data
 
 
@@ -439,6 +443,11 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
         return False, "`top_k` must be an integer between 1 and 2048."
 
+    if req.get("meta_data_filter") is None:
+        req["meta_data_filter"] = {}
+    elif not isinstance(req["meta_data_filter"], dict):
+        return False, "`meta_data_filter` should be an object."
+
     if req.get("tenant_id"):
         return False, "`tenant_id` must not be provided."
 
@@ -521,6 +530,10 @@ def _prepare_update_payload(
     if not current_chat:
         return False, "Chat not found!"
     current = current_chat.to_dict()
+    if req.get("meta_data_filter", current.get("meta_data_filter")) is None:
+        req["meta_data_filter"] = {}
+    elif "meta_data_filter" in req and not isinstance(req["meta_data_filter"], dict):
+        return False, "`meta_data_filter` should be an object."
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
         value = req["top_k"]
         if type(value) is not int or not 2048 < value <= 10000 or value != current.get("top_k"):

@@ -29,12 +29,13 @@ def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContrac
     assert chat["name"] == "管理合同" and chat["tenant_id"] == owner
     assert chat["llm_id"] == ctx.model_id("chat", credential=credential) and chat["llm_setting"] == {}
     assert chat["dataset_ids"] == [] and chat["kb_names"] == []
+    assert chat["meta_data_filter"] == {}
     assert "{knowledge}" in chat["prompt_config"]["system"]
     assert chat["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
     assert not {"kb_ids", "avatar", "prompt", "llm"}.intersection(chat)
     row = ctx.read_chat(chat_id)
     assert row["tenant_id"] == owner and row["kb_ids"] == [] and row["icon"] == chat["icon"]
-    for field in ("name", "llm_id", "llm_setting", "prompt_config"):
+    for field in ("name", "llm_id", "llm_setting", "prompt_config", "meta_data_filter"):
         assert row[field] == chat[field]
 
     patch = {"prompt_config": {"prologue": "你好", "quote": False}, "llm_setting": {"temperature": 0}, "tenant_id": "forged", "kb_names": ["response only"]}
@@ -421,3 +422,28 @@ def test_file_upload_persists_sql_and_object_bytes(runtime_upload_api: dict[str,
             remaining = connection.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_([file_id, folder])))
         env["journal"].event("upload-sql-cleanup-readback", ids=[file_id, folder], remaining=remaining)
         assert remaining == 0
+
+
+def test_chat_metadata_filter_defaults_and_repair(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    chat = ctx.create_chat(meta_data_filter=None)
+    chat_id = chat["id"]
+    path = f"/chats/{chat_id}"
+    assert chat["meta_data_filter"] == ctx.read_chat(chat_id)["meta_data_filter"] == {}
+    with ctx.runtime["engine"].begin() as conn:
+        conn.execute(sa.update(Dialog).where(Dialog.id == chat_id).values(meta_data_filter=sa.null()))
+    assert ctx.read_chat(chat_id)["meta_data_filter"] is None
+    assert ctx.request("GET", path).json()["data"]["meta_data_filter"] == {}
+    for patch, expected in [
+        ({"name": "edited"}, {}),
+        ({"meta_data_filter": {"method": "manual"}}, {"method": "manual"}),
+        ({"name": "edited"}, {"method": "manual"}),
+        ({"meta_data_filter": None}, {}),
+    ]:
+        response = ctx.request("PATCH", path, json=patch).json()
+        assert response["code"] == 0 and response["data"]["meta_data_filter"] == expected
+        assert ctx.read_chat(chat_id)["meta_data_filter"] == expected
+    before = ctx.snapshot()
+    for method, url in [("POST", "/chats"), ("PUT", path), ("PATCH", path)]:
+        assert ctx.request(method, url, json={"name": "invalid", "meta_data_filter": []}).json()["code"] != 0
+    assert ctx.snapshot() == before
