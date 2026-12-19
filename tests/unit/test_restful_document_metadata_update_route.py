@@ -101,14 +101,16 @@ def test_batch_typed_updates_summary_and_delete_on_insert(db: Any, monkeypatch: 
 
     records: dict[str, Any] = {"a": {"tags": ["old", "keep"], "malformed": [[], [7, None]]}}
 
-    def save(_db: Any, identifier: str, tenant: str, kb: str, data: dict[str, Any]) -> bool:
+    def patch(_db: Any, identifier: str, tenant: str, kb: str, data: dict[str, Any], removed: list[str]) -> bool:
         assert (tenant, kb) == ("owner", "dataset")
-        records[identifier] = data
+        assert "malformed" not in data and not removed
+        records.setdefault(identifier, {}).update(data)
         return True
 
-    store = SimpleNamespace(list_by_doc_ids=lambda _db, ids: {key: records[key] for key in ids if key in records}, upsert=save)
+    store = SimpleNamespace(list_by_doc_ids=lambda _db, ids: {key: records[key] for key in ids if key in records}, patch=patch)
     monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: store))
     monkeypatch.setattr(DocMetadataService, "_kb_tenant", staticmethod(lambda *_: "owner"))
+    monkeypatch.setattr(DocMetadataService, "_batch_tenant", staticmethod(lambda *_: "owner"))
     updates = [
         {"key": "score", "valueType": "number", "value": [["42"]]},
         {"key": "tags", "match": "old", "valueType": "list", "value": [["new", "new"], "keep"]},
@@ -163,3 +165,17 @@ def test_metadata_batch_never_widens_invalid_selectors(client: TestClient, monke
         response = client.request(method, url, json={**selection, **changes})
         assert response.json() == {"code": 0, "data": {"updated": 0, "matched_docs": len(expected)}}
         assert write.call_args.args[2] == expected
+
+
+def test_batch_patch_preserves_changes_missing_from_snapshot(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Mock()
+    store.list_by_doc_ids.return_value = {"known": {"old": 1, "keep": "stale"}}
+    store.patch.return_value = True
+    monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: store))
+    monkeypatch.setattr(DocMetadataService, "_batch_tenant", staticmethod(lambda *_: "tenant"))
+    assert DocMetadataService.batch_update_metadata(db, "kb", [], [{"key": "new", "value": 0}]) == 0
+    store.list_by_doc_ids.assert_not_called()
+    assert DocMetadataService.batch_update_metadata(db, "kb", ["known", "missing", "known"], [{"key": "new", "value": 0}], [{"key": "old"}]) == 2
+    assert [call.args for call in store.patch.call_args_list] == [(db, "known", "tenant", "kb", {"new": 0}, ["old"]), (db, "missing", "tenant", "kb", {"new": 0}, [])]
+    store.upsert.assert_not_called()
+    store.delete.assert_not_called()

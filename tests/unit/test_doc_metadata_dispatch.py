@@ -104,9 +104,9 @@ def test_batch_metadata_read_rejects_foreign_scope(connector: tuple[Any, Mock]) 
 def test_batch_does_not_count_rejected_storage_writes(monkeypatch: pytest.MonkeyPatch, db: Any, mode: str) -> None:
     store = Mock()
     store.list_by_doc_ids.return_value = {} if mode == "insert" else {"doc": {"old": "value"}}
-    store.upsert.return_value = store.delete.return_value = False
+    store.patch.return_value = False
     monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: store))
-    monkeypatch.setattr(DocMetadataService, "_kb_tenant", lambda *args: "tenant")
+    monkeypatch.setattr(DocMetadataService, "_batch_tenant", lambda *args: "tenant")
     with pytest.raises(RuntimeError, match="Metadata storage rejected"):
         DocMetadataService.batch_update_metadata(db, "kb", ["doc"], [] if mode == "delete" else [{"key": "new", "value": "value"}], [{"key": "old"}] if mode == "delete" else [])
 
@@ -171,10 +171,11 @@ def test_incomplete_mget_fails_before_any_batch_mutation(connector: tuple[Any, M
     engine = EngineMetadataStore()
     monkeypatch.setattr(engine, "list_by_doc_ids", lambda db, ids: {row["id"]: row["meta_fields"] for row in store.get_doc_metadata_rows("index", ids, "kb")})
     mutate = Mock()
+    monkeypatch.setattr(engine, "patch", mutate)
     monkeypatch.setattr(engine, "upsert", mutate)
     monkeypatch.setattr(engine, "delete", mutate)
     monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: engine))
-    monkeypatch.setattr(DocMetadataService, "_kb_tenant", lambda *args: "tenant")
+    monkeypatch.setattr(DocMetadataService, "_batch_tenant", lambda *args: "tenant")
     with pytest.raises(RuntimeError):
         DocMetadataService.batch_update_metadata(db, "kb", requested_ids, [{"key": "new", "value": "value"}], [])
     mutate.assert_not_called()

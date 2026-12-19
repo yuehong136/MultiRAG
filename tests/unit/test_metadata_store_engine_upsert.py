@@ -71,3 +71,59 @@ def test_insert_uses_bulk_visibility_without_another_refresh(db: Any, es_store: 
     client.indices.refresh.side_effect = RuntimeError("refresh failed")
     assert store.upsert(db, "d1", "t1", "kb1", {"author": "ada"}) is True
     client.indices.refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("result", ["updated", "created", "deleted", "rejected", "failed-shard", "malformed"])
+def test_scoped_patch_only_sets_requested_fields(db: Any, es_store: tuple[EngineMetadataStore, Any, Mock], result: str) -> None:
+    store, _, client = es_store
+    changes = {} if result == "deleted" else {"tag": False}
+    response = client.update.return_value
+    if result == "failed-shard":
+        response["_shards"]["failed"] = 1
+    elif result == "malformed":
+        response.pop("_shards")
+    else:
+        response["result"] = result
+    assert store.patch(db, "d1", "t1", "kb1", changes, ["old"]) is (result in {"updated", "created", "deleted"})
+    params = client.update.call_args.kwargs
+    assert (params["index"], params["id"], params["refresh"]) == ("multirag_doc_meta_t1", "d1", "wait_for")
+    assert params["body"]["script"]["params"] == {"id": "d1", "kb": "kb1", "removed": ["old"], "changes": changes}
+    if changes:
+        assert params["body"]["upsert"] == {"id": "d1", "kb_id": "kb1", "meta_fields": changes}
+    else:
+        assert "upsert" not in params["body"]
+    client.bulk.assert_not_called()
+    client.delete_by_query.assert_not_called()
+
+
+@pytest.mark.parametrize("infinity", [False, True])
+@pytest.mark.parametrize("case", ["existing", "insert", "delete", "foreign", "failed"])
+def test_json_cell_patch_locks_owner_and_reads_fresh_row(db: Any, monkeypatch: pytest.MonkeyPatch, infinity: bool, case: str) -> None:
+    connector = Mock()
+    monkeypatch.setattr(db, "scalar", Mock(return_value="d"))
+    monkeypatch.setattr(db, "commit", Mock())
+    monkeypatch.setattr(db, "rollback", Mock())
+    monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", infinity)
+    monkeypatch.setattr(settings, "DOC_ENGINE_OCEANBASE", not infinity)
+    monkeypatch.setattr(settings, "docStoreConn", connector)
+    connector.get.return_value = None if case == "insert" else {"id": "d", "kb_id": "other" if case == "foreign" else "kb", "meta_fields": '{"old": 1}' if case == "delete" else '{"old":1,"fresh":2}'}
+    connector.insert.return_value = []
+    connector.delete.return_value = 1
+    connector.update.return_value = case != "failed"
+    changes = {} if case == "delete" else {"tag": False}
+    assert EngineMetadataStore().patch(db, "d", "tenant", "kb", changes, ["old"]) is (case not in {"foreign", "failed"})
+    assert "FOR UPDATE" in str(db.scalar.call_args.args[0])
+    index = "multirag_doc_meta_tenant"
+    connector.get.assert_called_once_with("d", index, ["kb"])
+    if case == "existing":
+        connector.update.assert_called_once_with({"id": "d", "kb_id": "kb"}, {"meta_fields": {"fresh": 2, "tag": False}}, index, "")
+        connector.delete.assert_not_called()
+    elif case == "insert":
+        connector.insert.assert_called_once_with([{"id": "d", "kb_id": "kb", "meta_fields": changes}], index, "" if infinity else "kb")
+    elif case == "delete":
+        connector.delete.assert_called_once_with({"id": "d", "kb_id": "kb"}, index, "")
+    else:
+        db.rollback.assert_called_once()
+        db.commit.assert_not_called()
+        connector.insert.assert_not_called()
+        connector.delete.assert_not_called()

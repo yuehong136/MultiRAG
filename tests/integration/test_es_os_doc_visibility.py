@@ -87,3 +87,20 @@ def test_closed_index_refresh_and_count_fail_closed(search_store: dict[str, Any]
     assert env["store"].refresh_idx(index) is False
     assert env["store"].count_idx(index) == -1
     assert env["reader"].indices.exists(index=index)
+
+
+def test_metadata_patch_merges_at_write_time_and_rejects_wrong_dataset(search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = search_store
+    index = env["index_name"]("multirag_doc_meta_test_patch_")
+    tenant = index.removeprefix("multirag_doc_meta_")
+    monkeypatch.setitem(settings.__dict__, "docStoreConn", env["store"])
+    monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+    monkeypatch.setattr(settings, "DOC_ENGINE_OCEANBASE", False)
+    store = EngineMetadataStore()
+    with Session() as db:
+        assert store.patch(db, "doc", tenant, "kb", {"fresh": 4, "old": True}, [])
+        assert store.patch(db, "doc", tenant, "kb", {"tag": False}, ["old"])
+        assert not store.patch(db, "doc", tenant, "other", {"bad": True}, ["fresh"])
+        assert env["reader"].get(index=index, id="doc")["_source"]["meta_fields"] == {"fresh": 4, "tag": False}
+        assert store.patch(db, "doc", tenant, "kb", {}, ["fresh", "tag"])
+        assert env["reader"].count(index=index)["count"] == 0

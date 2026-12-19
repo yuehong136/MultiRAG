@@ -24,6 +24,7 @@ Two implementations:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -38,6 +39,10 @@ class MetadataStore(ABC):
     @abstractmethod
     def upsert(self, db: Session, doc_id: str, tenant_id: str, kb_id: str, meta_fields: dict) -> bool:
         """Insert or update metadata for a document. Return True on success."""
+
+    @abstractmethod
+    def patch(self, db: Session, doc_id: str, tenant_id: str, kb_id: str, changes: dict[str, Any], removed: list[str]) -> bool:
+        """Apply only these keys to the current row. Preserve unrelated concurrent edits."""
 
     @abstractmethod
     def delete(self, db: Session, doc_id: str, tenant_id: str, kb_id: str) -> bool:

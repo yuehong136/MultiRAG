@@ -22,7 +22,7 @@ def _complete_shards(response: Any, *, noop: bool = False) -> bool:
     if not isinstance(shards, Mapping):
         return False
     total, successful, failed = (shards.get(key) for key in ("total", "successful", "failed"))
-    if any(type(value) is not int for value in (total, successful, failed)) or failed != 0:
+    if type(total) is not int or type(successful) is not int or type(failed) is not int or failed != 0:
         return False
     # An update whose script explicitly does nothing may perform no shard writes.
     if noop and total == successful == 0:
@@ -84,6 +84,28 @@ class SearchMetadata:
                 logger.exception("Metadata replacement failed: %s/%s", index_name, doc_id)
                 return False
         return False
+
+    def patch_meta_fields(self, index_name: str, doc_id: str, kb_id: str, changes: dict[str, Any], removed: list[str]) -> bool:
+        """Merge at the primary shard, including on conflicts with a concurrent insert."""
+        source = """
+            if (ctx._source.kb_id != params.kb || (ctx._source.id != null && ctx._source.id != params.id)) {
+                throw new IllegalArgumentException("metadata scope mismatch");
+            }
+            for (def key : params.removed) { ctx._source.meta_fields.remove(key); }
+            ctx._source.meta_fields.putAll(params.changes);
+            if (ctx._source.meta_fields.isEmpty()) { ctx.op = 'delete'; }
+        """
+        body: dict[str, Any] = {"script": {"source": source, "params": {"id": doc_id, "kb": kb_id, "removed": removed, "changes": changes}}}
+        if changes:
+            body["upsert"] = {"id": doc_id, "kb_id": kb_id, "meta_fields": changes}
+        try:
+            response = self._doc_meta_client().update(index=index_name, id=doc_id, body=body, retry_on_conflict=3, refresh="wait_for")
+            result = response.get("result")
+            expected = {"updated", "created"} if changes else {"updated", "deleted"}
+            return result in expected and _complete_shards(response)
+        except Exception:
+            logger.exception("Metadata patch failed: %s/%s", index_name, doc_id)
+            return False
 
     def doc_meta_mapping(self, index_name: str) -> dict[str, Any]:
         return self._doc_meta_client().indices.get_mapping(index=index_name)[index_name]["mappings"]

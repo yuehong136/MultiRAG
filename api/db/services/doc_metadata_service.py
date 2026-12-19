@@ -474,6 +474,13 @@ class DocMetadataService:
         return result
 
     @classmethod
+    def _batch_tenant(cls, db: Session, kb_id: str, doc_ids: list[str]) -> str | None:
+        tenant_id = cls._kb_tenant(db, kb_id)
+        if tenant_id and set(db.scalars(select(Document.id).where(Document.kb_id == kb_id, Document.id.in_(doc_ids)))) != set(doc_ids):
+            raise RuntimeError("Metadata batch contains documents outside the requested dataset.")
+        return tenant_id
+
+    @classmethod
     def batch_update_metadata(cls, db: Session, kb_id: str, doc_ids: list[str], updates: list[dict[str, Any]] | None = None, deletes: list[dict[str, Any]] | None = None) -> int:
         """Batch update/delete metadata fields across multiple documents."""
         updates = updates or []
@@ -481,7 +488,7 @@ class DocMetadataService:
         if not doc_ids:
             return 0
 
-        tenant_id = cls._kb_tenant(db, kb_id)
+        tenant_id = cls._batch_tenant(db, kb_id, doc_ids)
         if not tenant_id:
             return 0
 
@@ -499,10 +506,9 @@ class DocMetadataService:
                     meta = json.loads(meta)
                 except Exception:
                     return {}
-            return deepcopy(meta) if isinstance(meta, dict) else {}
+            return meta if isinstance(meta, dict) else {}
 
-        def _apply_updates(meta: dict[str, Any]) -> bool:
-            changed = False
+        def _apply_updates(meta: dict[str, Any]) -> None:
             for upd in updates:
                 key = upd.get("key")
                 if not key:
@@ -514,12 +520,10 @@ class DocMetadataService:
                     if match_provided:
                         continue
                     meta[key] = dedupe_list(new_value) if isinstance(new_value, list) else new_value
-                    changed = True
                     continue
                 if isinstance(meta[key], list):
                     if not match_provided:
                         meta[key] = dedupe_list(meta[key] + (new_value if isinstance(new_value, list) else [new_value]))
-                        changed = True
                     else:
                         new_list, replaced = [], False
                         for item in meta[key]:
@@ -530,18 +534,13 @@ class DocMetadataService:
                                 new_list.append(item)
                         if replaced:
                             meta[key] = dedupe_list(new_list)
-                            changed = True
                 else:
                     if not match_provided:
                         meta[key] = new_value
-                        changed = True
                     elif str(meta[key]) == str(match_value):
                         meta[key] = new_value
-                        changed = True
-            return changed
 
-        def _apply_deletes(meta: dict[str, Any]) -> bool:
-            changed = False
+        def _apply_deletes(meta: dict[str, Any]) -> None:
             for d in deletes:
                 key = d.get("key")
                 if not key or key not in meta:
@@ -550,7 +549,6 @@ class DocMetadataService:
                 if isinstance(meta[key], list):
                     if value is None:
                         del meta[key]
-                        changed = True
                     else:
                         new_list = [x for x in meta[key] if str(x) != str(value)]
                         if len(new_list) != len(meta[key]):
@@ -558,44 +556,24 @@ class DocMetadataService:
                                 meta[key] = new_list
                             else:
                                 del meta[key]
-                            changed = True
                 else:
                     if value is None or str(meta[key]) == str(value):
                         del meta[key]
-                        changed = True
-            return changed
 
-        found_ids: set[str] = set()
+        # The batch read can be stale even when it reports no row. Compute a
+        # key delta and let storage merge it into the current document atomically.
+        snapshots = dict(rows)
         updated = 0
-
-        for doc_id, raw_meta in rows:
-            found_ids.add(doc_id)
-            meta = _norm(raw_meta)
-            orig = deepcopy(meta)
-            changed = _apply_updates(meta)
-            changed = _apply_deletes(meta) or changed
-            if changed and meta != orig:
-                if not meta:
-                    persisted = store.delete(db, doc_id, tenant_id, kb_id)
-                else:
-                    processed = cls._split_combined_values(meta)
-                    persisted = store.upsert(db, doc_id, tenant_id, kb_id, processed)
-                if persisted is not True:
-                    raise RuntimeError(f"Metadata storage rejected the update for document {doc_id}.")
-                updated += 1
-
-        # Insert for docs without existing metadata rows
-        doc_ids_set = set(doc_ids)
-        missing = doc_ids_set - found_ids
-        if missing and updates:
-            for doc_id in missing:
-                meta: dict = {}
-                _apply_updates(meta)
-                _apply_deletes(meta)
-                if meta:
-                    processed = cls._split_combined_values(meta)
-                    if store.upsert(db, doc_id, tenant_id, kb_id, processed) is not True:
-                        raise RuntimeError(f"Metadata storage rejected the insert for document {doc_id}.")
-                    updated += 1
-
+        for doc_id in dict.fromkeys(doc_ids):
+            original = _norm(snapshots.get(doc_id))
+            meta = deepcopy(original)
+            _apply_updates(meta)
+            _apply_deletes(meta)
+            changes = {key: value for key, value in meta.items() if key not in original or original[key] != value}
+            removed = [key for key in original if key not in meta]
+            if not changes and not removed:
+                continue
+            if store.patch(db, doc_id, tenant_id, kb_id, cls._split_combined_values(changes), removed) is not True:
+                raise RuntimeError(f"Metadata storage rejected the update for document {doc_id}.")
+            updated += 1
         return updated
