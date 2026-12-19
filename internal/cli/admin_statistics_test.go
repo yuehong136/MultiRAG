@@ -243,3 +243,51 @@ func TestOrderedAdminResponseErrorsAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminOrderedSummariesAndQuota(t *testing.T) {
+	client := NewMultiRAGClient("admin")
+	client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" {
+			t.Error("missing session")
+		}
+		if r.URL.Path == "/api/v1/admin/users/quota/summary" {
+			fmt.Fprint(w, `{"code":0,"data":{"storage":[{"Users":9007199254740993,"Plan":"Free","extra":"private"}],"apps":[],"api":[{"Plan":"Free","Tokens":123}]}}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"_order":["z","a"],"a":2,"z":9007199254740993}}`)
+	})
+	client.HTTPClient.LoginToken = "admin-session"
+	app := newTestCLIWithClient(t, client)
+	for _, stmt := range []string{"SHOW DATA SUMMARY", "SHOW DATA ORPHAN", "SHOW DATA STORAGE", "SHOW DATA INDEX", "SHOW TASKS SUMMARY", "SHOW USERS PLAN SUMMARY"} {
+		r, err := registryCommand(t, app, stmt+";")
+		if err != nil {
+			t.Fatal(stmt, err)
+		}
+		out := renderUsage(t, r, OutputFormatPlain)
+		if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "_order") || strings.Index(out, "z") < 0 || strings.Index(out, "z") >= strings.LastIndex(out, "a") {
+			t.Fatal(stmt, out)
+		}
+	}
+	r, err := registryCommand(t, app, "SHOW QUOTA SUMMARY;")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []OutputFormat{OutputFormatPlain, OutputFormatTable, OutputFormatJSON} {
+		out := renderUsage(t, r, format)
+		if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "private") {
+			t.Fatal(out)
+		}
+		if format == OutputFormatJSON {
+			if !json.Valid([]byte(out)) {
+				t.Fatal(out)
+			}
+		} else if !strings.Contains(out, "No data") || !strings.Contains(out, "API Requests") || !strings.Contains(strings.ToLower(out), "plan") || strings.Index(strings.ToLower(out), "plan") >= strings.Index(strings.ToLower(out), "users") {
+			t.Fatal(out)
+		}
+	}
+	for _, bad := range []string{`{"api":{}}`, `{"storage":[null]}`, `{"apps":[{"error":"private"}]}`} {
+		if _, err := HandleCommonDataResponse(&Response{StatusCode: 200, Body: []byte(`{"code":0,"data":` + bad + `}`)}, "admin_show_quota_summary"); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal(bad)
+		}
+	}
+}

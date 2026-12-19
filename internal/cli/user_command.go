@@ -392,11 +392,7 @@ func (c *MultiRAGClient) APIListIngestionTasks(cmd *Command) (ResponseIf, error)
 	if err != nil {
 		return nil, err
 	}
-	result, err := decodeAPIRows("list ingestion tasks", response)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return HandleCommonResponse(response, "list ingestion tasks")
 }
 
 func (c *MultiRAGClient) APIRemoveTaskCommand(cmd *Command) (ResponseIf, error) {

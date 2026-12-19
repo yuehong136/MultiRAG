@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -762,4 +763,194 @@ func HandleSimpleResponse(response *Response, command string) (ResponseIf, error
 		}
 	}
 	return &SimpleResponse{Message: "success", Duration: response.Duration}, nil
+}
+
+func adminResultError(command string, data map[string]any, ordered bool) error {
+	value, failed := data["error"]
+	if !failed {
+		return nil
+	}
+	notice, ok := value.(string)
+	if strings.Contains(notice, "enterprise edition") {
+		if strings.Contains(command, "key") {
+			return &authError{message: "API key management is implemented in enterprise edition"}
+		}
+		if ordered {
+			switch command {
+			case "admin_show_tasks_summary":
+				return fmt.Errorf("Show ingestion tasks summary requires the enterprise edition")
+			case "admin_show_quota_summary":
+				return fmt.Errorf("Show quota summary requires the enterprise edition")
+			}
+			return fmt.Errorf("%s requires the enterprise edition", command)
+		}
+	}
+	if ordered {
+		return fmt.Errorf("invalid statistics for %s", command)
+	}
+	if ok {
+		return fmt.Errorf("%s", notice)
+	}
+	return nil
+}
+
+func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error) {
+	if resp != nil && resp.StatusCode == 501 {
+		return nil, fmt.Errorf("%s: not implemented in the open-source edition", command)
+	}
+	ordered := false
+	switch command {
+	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_command",
+		"admin_show_data_summary", "admin_show_data_orphan", "admin_show_data_storage", "admin_show_data_index",
+		"admin_show_tasks_summary", "admin_show_quota_summary":
+		ordered = true
+	}
+	if err := checkResponse(command, resp, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+		return nil, err
+	}
+	var result CommonDataResponse
+	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
+	if ordered {
+		decoder.UseNumber()
+	}
+	if err := decoder.Decode(&result); err != nil {
+		return nil, err
+	}
+	if result.Data == nil {
+		return nil, fmt.Errorf("missing data for %s", command)
+	}
+	if err := adminResultError(command, result.Data, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+		return nil, err
+	}
+	result.Duration = resp.Duration
+	if command == "admin_show_quota_summary" {
+		for _, section := range quotaSections {
+			raw, exists := result.Data[section.key]
+			if !exists {
+				continue
+			}
+			rows, ok := raw.([]any)
+			if !ok {
+				return nil, fmt.Errorf("invalid quota section")
+			}
+			for _, value := range rows {
+				row, ok := value.(map[string]any)
+				if !ok || len(row) == 0 || row["error"] != nil {
+					return nil, fmt.Errorf("invalid quota row")
+				}
+			}
+		}
+		return &QuotaSummaryResponse{result}, nil
+	}
+	if ordered {
+		if raw, ok := result.Data["_order"]; ok {
+			order, ok := raw.([]any)
+			if !ok {
+				return nil, fmt.Errorf("invalid metric order")
+			}
+			for _, entry := range order {
+				if name, ok := entry.(string); !ok || strings.TrimSpace(name) == "" {
+					return nil, fmt.Errorf("invalid metric name")
+				}
+			}
+		}
+		return &OrderedCommonDataResponse{result}, nil
+	}
+	return &result, nil
+}
+
+func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
+	if resp != nil && resp.StatusCode == 501 {
+		return nil, fmt.Errorf("%s: not implemented in the open-source edition", command)
+	}
+	if !strings.HasPrefix(command, "admin_") {
+		result, err := decodeAPIRows(command, resp)
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	ordered := command == "admin_list_users_condition_command" || command == "admin_list_user_ingestion_tasks"
+	if err := checkResponse(command, resp, ordered || !strings.HasPrefix(command, "admin_")); err != nil {
+		return nil, err
+	}
+	var result CommonResponse
+	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
+	if ordered {
+		decoder.UseNumber()
+	}
+	if err := decoder.Decode(&result); err != nil {
+		return nil, err
+	}
+	if result.Data == nil {
+		return nil, fmt.Errorf("missing data for %s", command)
+	}
+	for i, row := range result.Data {
+		if err := adminResultError(command, row, ordered); err != nil {
+			return nil, err
+		}
+		if !ordered {
+			continue
+		}
+		if len(row) == 0 {
+			return nil, fmt.Errorf("invalid user row")
+		}
+		if _, ok := row["_columns"]; ok && i == 0 {
+			if _, _, valid := ExtractColumnsAndCleanData(result.Data[:1]); !valid {
+				return nil, fmt.Errorf("invalid column order")
+			}
+		} else if ok && result.Data[0]["_columns"] == nil {
+			return nil, fmt.Errorf("column order must start on the first row")
+		}
+	}
+	result.Duration = resp.Duration
+	if ordered {
+		return &OrderedCommonResponse{result}, nil
+	}
+	return &result, nil
+}
+
+type QuotaSummaryResponse struct{ CommonDataResponse }
+
+func (r *QuotaSummaryResponse) Type() string { return "quota_summary" }
+
+var quotaSections = []struct {
+	key, title string
+	columns    []string
+}{
+	{"storage", "Storage", []string{"Plan", "Users", "Avg Used", "Limit", "Avg Usage"}},
+	{"apps", "Apps", []string{"Plan", "Avg Used", "Limit", "Avg Usage"}},
+	{"api", "API Requests", []string{"Plan", "Tokens", "Limit/min"}},
+}
+
+func (r *QuotaSummaryResponse) PrintOut() {
+	if r.Code != 0 {
+		r.CommonDataResponse.PrintOut()
+		return
+	}
+	if r.outputFormat == OutputFormatJSON {
+		data := make(map[string][]map[string]any, len(quotaSections))
+		for _, section := range quotaSections {
+			data[section.key] = r.metricDetails(section.key, section.columns)
+		}
+		raw, err := json.MarshalIndent(data, "", "  ")
+		if err != nil {
+			fmt.Println("Invalid quota summary")
+			return
+		}
+		fmt.Println(string(raw))
+		return
+	}
+	for i, section := range quotaSections {
+		if i > 0 {
+			fmt.Println()
+		}
+		fmt.Printf("--- %s ---\n", section.title)
+		rows := r.metricDetails(section.key, section.columns)
+		if len(rows) == 0 {
+			fmt.Println("No data")
+			continue
+		}
+		PrintTableSimpleByFormatWithOrder(rows, section.columns, r.outputFormat)
+	}
 }

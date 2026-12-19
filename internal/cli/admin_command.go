@@ -639,117 +639,17 @@ func (c *CLI) AdminPurgeUsersCommand(cmd *Command) (ResponseIf, error) {
 	return decodeAdminObject(cmd, resp, err)
 }
 
-func adminResultError(cmd *Command, data map[string]any, ordered bool) error {
-	value, failed := data["error"]
-	if !failed {
-		return nil
-	}
-	notice, ok := value.(string)
-	if strings.Contains(notice, "enterprise edition") {
-		if strings.Contains(cmd.Type, "key") {
-			return &authError{message: "API key management is implemented in enterprise edition"}
-		}
-		if ordered {
-			return fmt.Errorf("%s requires the enterprise edition", cmd.Type)
-		}
-	}
-	if ordered {
-		return fmt.Errorf("invalid statistics for %s", cmd.Type)
-	}
-	if ok {
-		return fmt.Errorf("%s", notice)
-	}
-	return nil
-}
-
 func decodeAdminObject(cmd *Command, resp *Response, err error) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp != nil && resp.StatusCode == 501 {
-		return nil, fmt.Errorf("%s: not implemented in the open-source edition", cmd.Type)
-	}
-	ordered := cmd.Type == "admin_show_user_summary_command" || cmd.Type == "admin_show_users_summary_command"
-	if err = checkResponse(cmd.Type, resp, ordered); err != nil {
-		return nil, err
-	}
-	var result CommonDataResponse
-	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
-	if ordered {
-		decoder.UseNumber()
-	}
-	if err = decoder.Decode(&result); err != nil {
-		return nil, err
-	}
-	if result.Data == nil {
-		return nil, fmt.Errorf("missing data for %s", cmd.Type)
-	}
-	if err := adminResultError(cmd, result.Data, ordered); err != nil {
-		return nil, err
-	}
-	result.Duration = resp.Duration
-	if ordered {
-		if raw, ok := result.Data["_order"]; ok {
-			order, ok := raw.([]any)
-			if !ok {
-				return nil, fmt.Errorf("invalid metric order")
-			}
-			for _, entry := range order {
-				if name, ok := entry.(string); !ok || strings.TrimSpace(name) == "" {
-					return nil, fmt.Errorf("invalid metric name")
-				}
-			}
-		}
-		return &OrderedCommonDataResponse{result}, nil
-	}
-	return &result, nil
+	return HandleCommonDataResponse(resp, cmd.Type)
 }
-
 func decodeAdminRows(cmd *Command, resp *Response, err error) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp != nil && resp.StatusCode == 501 {
-		return nil, fmt.Errorf("%s: not implemented in the open-source edition", cmd.Type)
-	}
-	ordered := cmd.Type == "admin_list_users_condition_command"
-	if err = checkResponse(cmd.Type, resp, ordered); err != nil {
-		return nil, err
-	}
-	var result CommonResponse
-	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
-	if ordered {
-		decoder.UseNumber()
-	}
-	if err = decoder.Decode(&result); err != nil {
-		return nil, err
-	}
-	if result.Data == nil {
-		return nil, fmt.Errorf("missing data for %s", cmd.Type)
-	}
-	for i, row := range result.Data {
-		if err := adminResultError(cmd, row, ordered); err != nil {
-			return nil, err
-		}
-		if !ordered {
-			continue
-		}
-		if len(row) == 0 {
-			return nil, fmt.Errorf("invalid user row")
-		}
-		if _, ok := row["_columns"]; ok && i == 0 {
-			if _, _, valid := ExtractColumnsAndCleanData(result.Data[:1]); !valid {
-				return nil, fmt.Errorf("invalid column order")
-			}
-		} else if ok && result.Data[0]["_columns"] == nil {
-			return nil, fmt.Errorf("column order must start on the first row")
-		}
-	}
-	result.Duration = resp.Duration
-	if ordered {
-		return &OrderedCommonResponse{result}, nil
-	}
-	return &result, nil
+	return HandleCommonResponse(resp, cmd.Type)
 }
 
 func (c *CLI) AdminListRolesCommand(cmd *Command) (ResponseIf, error) {
