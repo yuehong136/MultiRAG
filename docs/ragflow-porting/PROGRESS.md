@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-19 · 49312cac 后二十项本地集成
+
+从 `74597b86831dc8b3bf4aa9b1a69cfe59296aea91` 起，20 个提交、178 条路径变动、38 项分工完成定向验收。已派和连续本地验收末项均为 `2667995b257691c6e33ca2f84c06c2de19cbf18f`。受验后端 `3cfc33ad69f5f7db3ddbd76d2defeb2f8d962c34`，Web pin `5420e1f47a3d59977744fe88d9e22f2f6608c494`。逐项结论、提前采用的后修、双端差异和分版本证据见[本批账本](batch-after-49312cac.md)。下一项 `8081a77c7c770cd44e6e1d16516bfdf51a3dd9a9` 为 Python S3 存储补齐移动和复制，未派发。远程 `ci-required` 待运行。
+
 ## 2026-12-19 · 479a9a71 后二十项本地集成
 
 20 项、69 条路径变动和 37 项分工完成本地定向验收。已派与连续本地验收末项均为 `49312cace3f97205f055114dd884519a805b4b1b`。后端受验版本 `db531240a8184b13a579e55f943f143c0e04b762`，Web pin `7f21ddefea593316ede61bbe851c7c2dd406ef1d`。逐项实现、跨仓联调、故障恢复、企业占位和分版本证据见[本批账本](batch-after-479a9a71.md)。下一项 `74597b86831dc8b3bf4aa9b1a69cfe59296aea91` 为 Go 消息查询和更新，未派发。远程 `ci-required` 待运行。
