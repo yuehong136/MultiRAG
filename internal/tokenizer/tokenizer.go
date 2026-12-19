@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pkoukk/tiktoken-go"
 	"go.uber.org/zap"
@@ -557,4 +558,33 @@ func NumTokensFromString(s string) int {
 		return len([]byte(s))
 	}
 	return len(enc.Encode(s, nil, nil))
+}
+
+// TrimContentToTokenLimit returns a UTF-8 prefix of at most limit cl100k tokens.
+func TrimContentToTokenLimit(s string, limit int) string {
+	if limit <= 0 || s == "" {
+		return ""
+	}
+	enc, err := getCL100KEncoder()
+	if err != nil {
+		// Use the same conservative byte count as NumTokensFromString.
+		s = s[:min(limit, len(s))]
+	} else {
+		tokens := enc.Encode(s, nil, nil)
+		if len(tokens) <= limit {
+			return s
+		}
+		// A token boundary can land inside a UTF-8 sequence.
+		for n := limit; n > 0; n-- {
+			prefix := enc.Decode(tokens[:n])
+			if utf8.ValidString(prefix) && len(enc.Encode(prefix, nil, nil)) <= limit {
+				return prefix
+			}
+		}
+		return ""
+	}
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
