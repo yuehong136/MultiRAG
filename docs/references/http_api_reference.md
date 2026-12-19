@@ -434,9 +434,35 @@ user_inputs；此入口不额外发送 `[DONE]`。strict 失败发送非零 code
 成功运行完整保存消息与结果；生成器在完成、出错和关闭时均释放。
 
 缺失/无效 beta 凭据返回 HTTP 401、`retcode=109`、`retmsg`、`data=false`。
-有效 beta token 的非 owner 首次运行沿用既有拒绝合同：HTTP 200，非流式为非零
-SDK code，流式为非零 SSE code；不会执行 Canvas 或创建会话。
+补全、读取输入表单和读取工具日志都要求 Agent 属于该 beta token 的租户。
+已绑定具体资源的 token 还须匹配资源类型和 ID。通过令牌校验后，若租户不拥有该 Agent，
+服务端在开启 SSE 前返回 HTTP 200 和 JSON `{"code":102,"message":"Agent not found."}`，
+不执行 Canvas 或创建会话。
 此节是活动 agentbots 路由；未注册的 `/agents/{id}/completions` 仍返回 404。
+
+### 分享与嵌入页查看工具进度
+
+**GET** `/agentbots/{agent_id}/logs/{message_id}` 使用分享链接的 beta token。
+传入运行事件里的 `message_id`。服务端按 Agent 与消息定位本次运行，返回 `code=0`，
+`data` 是按组件分组的工具调用列表。每项提供 `component_id` 和 `trace`，
+每次调用只包含 `path`、`tool_name` 和 `elapsed_time`。工具参数和原始结果仅供搭建者查看。
+日志自最后一次工具调用起保留 10 分钟。没有记录或已过期时，`data` 为空对象。
+存储不可用时返回非零业务码。
+
+### Webhook 的访问控制
+
+生产 Python 入口 `/agents/{agent_id}/webhook` 按 Begin 节点的 `params.security` 验证请求。
+**升级前请检查既有 Webhook**。缺少安全配置或未明确允许匿名访问的无认证配置会被拒绝。
+需要公开访问时，在编辑器中明确开启匿名访问，保存后的配置为
+`{"auth_type":"none","allow_anonymous":true}`。也可以配置 `token`、`basic` 或 `jwt`。
+未指定上限时，单次请求体最多 10 MiB，每个 Agent 的默认令牌桶容量 60，每分钟补充 60 次。
+开启匿名访问仍会执行请求大小、IP 白名单和限流检查。
+
+`/agents/{agent_id}/webhook/test` 与 **GET** `/agents/{agent_id}/webhook/logs`
+仅供 Agent 所有者使用。测试请求的 `Authorization` 用于验证平台身份。
+Webhook 自身的 Basic、JWT 或指定 `Authorization` 为令牌头的认证请改放
+`X-Webhook-Authorization`。其他自定义令牌头使用配置的原名。
+认证头和 Cookie 会在传入工作流前移除。
 
 ### 分享与嵌入页读取本会话生成的图片
 
@@ -1323,7 +1349,8 @@ GET /documents/artifact/{filename}
 CodeExec 生成的 URL 带 `run_id`；有持久化 Agent 会话时另带 `session_id`，例如
 `/api/v1/documents/artifact/<filename>?run_id=<run_id>&session_id=<session_id>`。
 服务端在上传时登记文件名与请求用户、运行 ID、可选会话 ID 的精确绑定；下载时检查该登记，
-会话运行还要求会话存在且 Canvas 可访问。只提供一个属于自己的 `session_id`，或让助手消息
+会话运行还要求该 Agent 会话的 `user_id` 或 `exp_user_id` 匹配当前用户，且 Canvas 仍可访问。
+只提供一个属于自己的 `session_id`，或让助手消息
 引用其他人的文件 URL，均不能取得该对象。流式链接在登记完成后即可下载，无需等待助手消息落库。
 历史上未登记的裸链接无法证明归属，不提供无鉴权兜底。成功时响应为原始文件字节，
 `Content-Type` 按扩展名设置，HTML 与 SVG 强制作为附件下载。
