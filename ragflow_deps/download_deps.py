@@ -65,10 +65,12 @@ GO_NATIVE_LINUX_AMD64 = {
 }
 
 
-def download_go_native(directory: Path) -> None:
+def download_go_native(directory: Path, component: str | None = None) -> None:
     """Populate a Linux amd64 build cache without replacing an existing installation."""
     directory.mkdir(parents=True, exist_ok=True)
     for name, (url, digest, required) in GO_NATIVE_LINUX_AMD64.items():
+        if component is not None and name != component:
+            continue
         target = directory / name
         if target.exists():
             if all((target / path).is_file() for path in required):
@@ -213,7 +215,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Skip build dependencies and only populate --runtime-model-dir",
     )
     parser.add_argument("--go-native-linux-amd64", type=Path, metavar="DIR", help="Only prepare Linux amd64 static archives for the optional Go build tags")
+    parser.add_argument("--go-native-component", choices=sorted(GO_NATIVE_LINUX_AMD64), help="Prepare just this component of the Linux native cache")
     args = parser.parse_args(argv)
+    if args.go_native_component is not None and args.go_native_linux_amd64 is None:
+        parser.error("--go-native-component requires --go-native-linux-amd64")
     if args.go_native_linux_amd64 is not None and (args.china_mirrors or args.runtime_model_dir is not None or args.runtime_models_only):
         parser.error("--go-native-linux-amd64 is a standalone download mode")
     if args.runtime_models_only and args.runtime_model_dir is None:
@@ -224,7 +229,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     if args.go_native_linux_amd64 is not None:
-        download_go_native(args.go_native_linux_amd64.expanduser().resolve())
+        download_go_native(args.go_native_linux_amd64.expanduser().resolve(), args.go_native_component)
         return
     runtime_dir = args.runtime_model_dir.expanduser().resolve() if args.runtime_model_dir is not None else None
     os.chdir(Path(__file__).resolve().parent)

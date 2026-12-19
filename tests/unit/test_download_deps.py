@@ -101,3 +101,19 @@ def test_native_only_keeps_prepared_libraries_and_rejects_bad_archives(tmp_path:
     (cache / "test/lib/lib.a").unlink()
     with pytest.raises(RuntimeError, match="Incomplete native installation"):
         download_deps.main(command)
+
+
+def test_go_native_component_downloads_only_the_requested_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def retrieve(url: str, target: Path) -> None:
+        assert url == download_deps.GO_NATIVE_LINUX_AMD64["office_oxide"][0]
+        target.write_bytes(b"wrong digest")
+
+    monkeypatch.setattr(download_deps.urllib.request, "urlretrieve", retrieve)
+    component = ["--go-native-component", "office_oxide"]
+    with pytest.raises(SystemExit):
+        download_deps.main(component)
+    with pytest.raises(SystemExit):
+        download_deps.main(["--go-native-linux-amd64", str(tmp_path), "--go-native-component", "unknown"])
+    with pytest.raises(RuntimeError, match="SHA256 mismatch for office_oxide"):
+        download_deps.main(["--go-native-linux-amd64", str(tmp_path), *component])
+    assert not list(tmp_path.iterdir())

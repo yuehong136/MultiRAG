@@ -132,7 +132,8 @@ Linux x86-64 可运行
 
 DeepDoc 的 `internal/deepdoc/parser/docx.Parse` 将 Word 标题、段落、表格和图片按顺序转成共享 Section。
 该接口要求 CGO 和 `office_oxide` 标签，缺少原生支持时返回错误。独立 ingestion CLI 的 OOXML 解析路径保持原有输出。
-设置 `OFFICE_OXIDE_PREFIX` 后可运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
+Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-native-component office_oxide`。
+将 `OFFICE_OXIDE_PREFIX` 指向包含 `include` 和 `lib` 的 `office_oxide` 目录后可运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
 脚本在临时目录创建 Word 文档，用 python-docx 生成对照结果并执行 Go 原生竞态测试。
 
 ### 构建 Go 入口

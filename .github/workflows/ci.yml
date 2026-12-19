@@ -293,6 +293,12 @@ jobs:
           exit 1
       - name: Native PDF rendering, extraction and Python comparison
         run: uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
+      - name: Native DOCX extraction with generated Word documents
+        env:
+          OFFICE_OXIDE_PREFIX: ${{ runner.temp }}/native/office_oxide
+        run: |
+          uv run --no-project --python 3.13 --script ragflow_deps/download_deps.py --go-native-linux-amd64 "$RUNNER_TEMP/native" --go-native-component office_oxide
+          uv run --no-project --python 3.13 --script scripts/test_go_docx.py
       - name: Build, vet and separate command binaries
         run: |
           set -euo pipefail
