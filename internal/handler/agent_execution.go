@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/service"
 	"multirag/internal/utility"
@@ -200,32 +201,44 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 		}
 		return
 	}
-	writeAgentEventStream(c, events, false)
+	writeAgentEventStream(c, events, "")
 }
 
-func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, done bool) {
+func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, completionSession string) {
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-store")
 	c.Header("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(c.Writer)
-	for event := range events {
+	writeEvent := func(event service.AgentRunEvent) error {
 		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return
+			return err
 		}
-		raw, err := json.Marshal(event)
+		raw, err := runtime.SafeJSONMarshal(event)
 		if err != nil {
-			return
+			return err
 		}
-		if _, err = c.Writer.Write(append(append([]byte("data: "), raw...), []byte("\n\n")...)); err != nil {
-			return
+		if _, err = c.Writer.Write(append(append([]byte("data: "), raw...), []byte("\\n\\n")...)); err != nil {
+			return err
 		}
-		if err = controller.Flush(); err != nil {
-			return
-		}
+		return controller.Flush()
 	}
-	if done && c.Request.Context().Err() == nil {
-		_, _ = c.Writer.Write([]byte("data: [DONE]\n\n"))
-		_ = controller.Flush()
+	emitted := false
+	for event := range events {
+		if c.Request.Context().Err() != nil || writeEvent(event) != nil {
+			return
+		}
+		emitted = true
+	}
+	if completionSession != "" && c.Request.Context().Err() == nil {
+		if !emitted {
+			event := service.AgentRunEvent{SessionID: completionSession, CreatedAt: time.Now().Unix(), Data: map[string]any{}}
+			if writeEvent(event) != nil {
+				return
+			}
+		}
+		if _, err := c.Writer.Write([]byte("data: [DONE]\\n\\n")); err == nil {
+			_ = controller.Flush()
+		}
 	}
 }
 func (h *AgentHandler) CancelAgent(c *gin.Context) {
@@ -360,10 +373,13 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 	}
 	run.Inputs = req.Inputs
+	if run.SessionID == "" {
+		run.SessionID = utility.GenerateToken()
+	}
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
 		jsonError(c, code, err.Error())
 		return
 	}
-	writeAgentEventStream(c, events, true)
+	writeAgentEventStream(c, events, run.SessionID)
 }

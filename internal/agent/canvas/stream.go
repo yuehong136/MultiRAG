@@ -25,6 +25,7 @@ package canvas
 import (
 	"encoding/json"
 	"errors"
+	"multirag/internal/agent/runtime"
 	"sync"
 
 	"go.uber.org/zap"
@@ -117,11 +118,10 @@ func (e *channelEmitter) Channel() <-chan StreamEvent {
 // `{"error": "..."}` payload so the SSE stream never gets a malformed
 // frame.
 func FormatSSE(ev StreamEvent) string {
-	body, err := json.Marshal(ev.Data)
+	body, err := runtime.SafeJSONMarshal(ev.Data)
 	if err != nil {
 		body, _ = json.Marshal(map[string]string{
-			"error":  "stream marshal failed",
-			"detail": err.Error(),
+			"error": "stream marshal failed",
 		})
 	}
 	return "data: " + string(body) + "\n\n"

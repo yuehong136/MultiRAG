@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"multirag/internal/agent/runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -682,7 +683,7 @@ func (s *AgentService) RunAgentWithWebhook(ctx context.Context, userID string, c
 	go func() {
 		defer close(out)
 		for ev := range events {
-			data, err := json.Marshal(ev.Data)
+			data, err := runtime.SafeJSONMarshal(ev.Data)
 			if err != nil {
 				data = []byte(`{"message":"Cannot serialize webhook event"}`)
 				ev.Event = "error"

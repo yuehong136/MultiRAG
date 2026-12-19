@@ -1,0 +1,34 @@
+package component
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/cloudwego/eino/components/tool"
+)
+
+type bgptTestTool struct{ tool.InvokableTool }
+
+func (bgptTestTool) InvokableRun(_ context.Context, args string, _ ...tool.Option) (string, error) {
+	if args != `{"query":"sample"}` {
+		return "", errors.New("unexpected model-visible arguments")
+	}
+	return `{"results":[{"title":"sample"}]}`, nil
+}
+
+func TestBGPTCanvasDispatch(t *testing.T) {
+	node, err := New("BGPT", map[string]any{"top_n": 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.(*bgptComponent).inner = bgptTestTool{}
+	stream, err := node.Stream(t.Context(), map[string]any{"query": "sample", "api_key": "unused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := <-stream
+	if len(out["json"].([]any)) != 1 || out["formalized_content"] != `{"results":[{"title":"sample"}]}` {
+		t.Fatal(out)
+	}
+}

@@ -152,7 +152,7 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 		RunID:      s.RunID,
 		TaskID:     s.TaskID,
 	}
-	return json.Marshal(snap)
+	return SafeJSONMarshal(snap)
 }
 
 // UnmarshalJSON restores the wire shape produced by MarshalJSON.
