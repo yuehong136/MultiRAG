@@ -233,8 +233,12 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
     if name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
     catalog(name)
-    if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == name.lower())):
-        raise ModelConflict("Provider already exists")
+    existing = (await db.scalars(select(TenantModelProvider).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == name.lower()).limit(2))).all()
+    if len(existing) > 1:
+        raise ModelConflict("Ambiguous provider name")
+    if existing:
+        provider = existing[0]
+        return {"id": provider.id, "name": provider.provider_name, "status": provider.status}
     provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=name, status="active")
     db.add(provider)
     await db.flush()

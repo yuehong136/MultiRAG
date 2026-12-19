@@ -137,7 +137,10 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 		if err := tx.Model(&entity.TenantModelProvider{}).Where("tenant_id=? AND lower(provider_name)=?", tenantID, strings.ToLower(providerName)).Count(&existing).Error; err != nil {
 			return err
 		}
-		if existing != 0 {
+		if existing == 1 {
+			return nil
+		}
+		if existing > 1 {
 			return gorm.ErrDuplicatedKey
 		}
 		return tx.Create(tenantModelProvider).Error

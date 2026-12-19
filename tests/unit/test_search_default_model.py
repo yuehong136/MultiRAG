@@ -81,3 +81,9 @@ async def test_invalid_saved_model_reference_never_falls_back_or_loads_resources
     finally:
         await db.close()
     forbidden.assert_not_awaited()
+
+
+@pytest.mark.parametrize("answer", ["", "  ", "<think>hidden", "<think>internal</think>  ", "<think>one</think><think>two</think>"])
+def test_search_rejects_empty_or_reasoning_only_answers(answer: str) -> None:
+    with pytest.raises(RuntimeError, match="no visible answer"):
+        dialog_service._require_search_answer(answer)

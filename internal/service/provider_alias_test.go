@@ -24,7 +24,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if err := f.Read.QueryRow("SELECT provider_name FROM tenant_model_provider WHERE tenant_id='owner'").Scan(&name); err != nil || name != "SILICONFLOW" {
 		t.Fatal(name, err)
 	}
-	if code, err := svc.AddModelProvider("SILICONFLOW", "owner"); code != common.CodeConflict || err == nil {
+	if code, err := svc.AddModelProvider("SILICONFLOW", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatal(code, err)
 	}
 	if rows, _, err := svc.ListProvidersOfTenant("owner"); err != nil || len(rows) != 1 || rows[0]["name"] != name {
@@ -48,11 +48,14 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
-	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeConflict || err == nil {
+	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatal(code, err)
 	}
 	if err := f.DB.Create(&entity.TenantModelProvider{ID: "separate", ProviderName: name, TenantID: "owner"}).Error; err != nil {
 		t.Fatal(err)
+	}
+	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeConflict || err == nil {
+		t.Fatal("ambiguous registration accepted", code, err)
 	}
 	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 0 {
 		t.Fatal("exact identity lost", rows, err)

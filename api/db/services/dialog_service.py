@@ -2272,6 +2272,13 @@ def _search_chat_model_reference(search_config: dict[str, Any], fallback: str | 
     return reference
 
 
+def _require_search_answer(text: str) -> None:
+    """Do not finalize or cite an empty or reasoning-only model response."""
+    visible = text.rsplit("</think>", 1)[-1].split("<think>", 1)[0]
+    if not visible.strip():
+        raise RuntimeError("Search model returned no visible answer")
+
+
 def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
     if search_config is None:
         search_config = {}
@@ -2373,6 +2380,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
     for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1}):
         answer = ans
         yield {"answer": answer, "reference": {}}
+    _require_search_answer(answer)
     yield decorate_answer(answer)
 
 
@@ -2513,6 +2521,7 @@ async def async_ask(
             continue
         yield {"answer": value, "reference": {}, "final": False}
     full_answer = last_state.full_text if last_state else ""
+    _require_search_answer(full_answer)
     # citation finalize：同步 embedding HTTP + 自开连接记账，不持有请求 Session
     # （bundles 已剥离 facade），整段外移工作线程，避免阻塞事件循环
     await _hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs)

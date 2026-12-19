@@ -2225,13 +2225,15 @@ def test_provider_case_fallback_preserves_explicit_identity(http: tuple[Any, ...
     created = client.put(root, json={"provider_name": " oPeNaI "})
     assert created.status_code == 200 and created.json()["data"]["name"] == "OpenAI"
     registered = created.json()["data"]["id"]
-    assert client.put(root, json={"provider_name": "OPENAI"}).status_code == 409
+    repeated = client.put(root, json={"provider_name": "OPENAI"})
+    assert repeated.status_code == 200 and repeated.json()["data"] == created.json()["data"]
     assert client.get(root + "/openai/instances").json()["data"]["items"] == []
     assert client.get(root + "/openai").json()["data"]["name"] == "OpenAI"
     legacy = uuid4().hex
     with Session(engine) as db:
         db.add(TenantModelProvider(id=legacy, tenant_id=owner, provider_name="OPENAI", status="active"))
         db.commit()
+    assert client.put(root, json={"provider_name": "OpenAI"}).status_code == 409
     assert client.delete(root + "/openai").status_code == 404
     with Session(engine) as reader:
         assert reader.get(TenantModelProvider, legacy) and reader.get(TenantModelProvider, registered)
