@@ -90,7 +90,8 @@ func (dao *UserDAO) Update(user *entity.User) error {
 
 // UpdateAccessToken update user's access token
 func (dao *UserDAO) UpdateAccessToken(user *entity.User, token string) error {
-	return DB.Model(user).Update("access_token", token).Error
+	// A logout that began before a new login cannot revoke that later session.
+	return DB.Model(user).Where(map[string]any{"access_token": user.AccessToken}).Update("access_token", token).Error
 }
 
 // List list users (only active users with status != "0")

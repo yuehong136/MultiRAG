@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/golang-jwt/jwt/v4"
@@ -194,7 +195,7 @@ func MatchesUserSession(id string, stored *string) bool {
 	if !strings.HasPrefix(*stored, "session:") {
 		return id == ""
 	}
-	return id == sessionID(*stored)
+	return *stored != "session:" && id == sessionID(*stored)
 }
 
 // SignUserJWT signs a web session using the platform user ID, including for
@@ -205,7 +206,7 @@ func SignUserJWT(userID, secret string, generation ...*string) (string, error) {
 	}
 	claims := jwt.RegisteredClaims{Subject: userID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour))}
 	if len(generation) != 0 {
-		if len(generation) != 1 || generation[0] == nil || !strings.HasPrefix(*generation[0], "session:") {
+		if len(generation) != 1 || generation[0] == nil || *generation[0] == "session:" || !strings.HasPrefix(*generation[0], "session:") {
 			return "", errors.New("missing login session")
 		}
 		claims.ID = sessionID(*generation[0])
@@ -213,12 +214,17 @@ func SignUserJWT(userID, secret string, generation ...*string) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
 
+type userJWTClaims struct {
+	jwt.RegisteredClaims
+	SessionID json.RawMessage `json:"jti"`
+}
+
 // ParseUserJWT verifies the signed claims. Callers must also match the account session.
 func ParseUserJWT(authorization, secret string) (*jwt.RegisteredClaims, error) {
 	if secret == "" {
 		return nil, errors.New("signing key unavailable")
 	}
-	claims := &jwt.RegisteredClaims{}
+	claims := &userJWTClaims{}
 	token, err := jwt.ParseWithClaims(strings.TrimPrefix(authorization, "Bearer "), claims, func(token *jwt.Token) (interface{}, error) {
 		if token.Method != jwt.SigningMethodHS256 {
 			return nil, errors.New("invalid signing method")
@@ -228,5 +234,10 @@ func ParseUserJWT(authorization, secret string) (*jwt.RegisteredClaims, error) {
 	if err != nil || !token.Valid || claims.Subject == "" || claims.ExpiresAt == nil {
 		return nil, errors.New("invalid JWT")
 	}
-	return claims, nil
+	if claims.SessionID != nil {
+		if json.Unmarshal(claims.SessionID, &claims.ID) != nil || len(claims.ID) != 64 {
+			return nil, errors.New("invalid session identifier")
+		}
+	}
+	return &claims.RegisteredClaims, nil
 }

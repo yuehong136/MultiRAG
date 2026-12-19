@@ -55,9 +55,14 @@ func TestUserSessionRotationAndPasswordChange(t *testing.T) {
 		}
 		return claims.ID
 	}
-	first, second := login(), login()
+	first := login()
+	stale := user
+	second := login()
+	if _, err := service.Logout(&stale); err != nil {
+		t.Fatal(err)
+	}
 	current, _ := read()
-	if first == second || utility.MatchesUserSession(first, &current) {
+	if first == second || utility.MatchesUserSession(first, &current) || !utility.MatchesUserSession(second, &current) {
 		t.Fatal("old session survived login")
 	}
 	if _, err := service.ChangePassword(&user, &ChangePasswordRequest{NewPassword: &next}); err == nil {

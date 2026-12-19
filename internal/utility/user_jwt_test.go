@@ -59,3 +59,16 @@ func TestUserSessionBinding(t *testing.T) {
 		t.Fatal("signed an invalidated session")
 	}
 }
+
+func TestUserSessionMalformedClaimsAreNotLegacy(t *testing.T) {
+	const key = "test-session-key"
+	for _, value := range []any{nil, "", 123, "short"} {
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "u", "exp": time.Now().Add(time.Hour).Unix(), "jti": value}).SignedString([]byte(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseUserJWT(signed, key); err == nil {
+			t.Fatal("malformed jti treated as a legacy login")
+		}
+	}
+}
