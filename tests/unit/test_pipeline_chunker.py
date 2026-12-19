@@ -81,3 +81,26 @@ def test_cancel_stops_before_read(node: PipelineChunker, monkeypatch: pytest.Mon
     monkeypatch.setattr(node, "check_if_canceled", lambda _: True)
     monkeypatch.setattr(FileService, "get_blob", lambda *args: pytest.fail("cancelled file read"))
     assert node.invoke(**{"sys.file_refs": [{"id": "a" * 32}]})["chunks"] == []
+
+
+@pytest.mark.parametrize("source", ["Begin", "UserFillUp"])
+def test_form_file_references_survive_pause_and_clear_on_reset(source: str, runtime_uploads: tuple[Any, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    dsl = message_dsl("answer")
+    dsl["components"]["begin"]["obj"]["component_name"] = source
+    dsl["components"]["split"] = {"obj": {"component_name": "PipelineChunker", "params": {"inputs": ["{begin@document}"]}}, "upstream": [], "downstream": []}
+    monkeypatch.setattr(FileService, "parse", lambda *args: "parsed")
+    canvas = Canvas(json.dumps(dsl), "caller")
+    try:
+        form = canvas.get_component_obj("begin")
+        form._invoke(inputs={"document": {"type": "file", "value": [runtime_uploads[1]]}})
+        assert form.output("document") == ["parsed"]
+        resumed = Canvas(str(canvas), "caller")
+        try:
+            split = resumed.get_component_obj("split")
+            assert split.get_input() == {"begin@document": [{"id": "a" * 32}]}
+            resumed.get_component_obj("begin").reset(True)
+            assert not split.get_input()["begin@document"]
+        finally:
+            resumed._thread_pool.shutdown()
+    finally:
+        canvas._thread_pool.shutdown()

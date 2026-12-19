@@ -518,8 +518,8 @@ def test_preflight_uses_executable_replica_resume_and_fillup_snapshot(agent_file
     assert not [call for call in env["object_calls"] if call[0] == "get"]
 
 
-@pytest.mark.parametrize("parser_id", ["one", "naive"])
-def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict[str, Any], parser_id: str) -> None:
+@pytest.mark.parametrize(("parser_id", "ref"), [("one", "sys.file_refs"), ("naive", "sys.file_refs"), ("one", "begin@source")])
+def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict[str, Any], parser_id: str, ref: str) -> None:
     env = agent_files
     token = f"Bearer {env['beta']['owner']}"
     files = [upload(env, credential=token, files={"file": (name + ".txt", name.encode(), "text/plain")}).json()["data"] for name in ("first", "second")]
@@ -528,7 +528,7 @@ def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict
     components["begin"]["downstream"] = ["PipelineChunker:split"]
     components["Message:answer"]["upstream"] = ["PipelineChunker:split"]
     components["PipelineChunker:split"] = {
-        "obj": {"component_name": "PipelineChunker", "params": {"inputs": ["{sys.file_refs}"], "parser_id": parser_id}},
+        "obj": {"component_name": "PipelineChunker", "params": {"inputs": ["{" + ref + "}"], "parser_id": parser_id}},
         "upstream": ["begin"],
         "downstream": ["Message:answer"],
     }
@@ -536,6 +536,8 @@ def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict
     with env["engine"].begin() as db:
         assert db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent_id).values(dsl=dsl)).rowcount == 1
     payload = {"query": "split", "files": [{**f, "created_by": env["owners"][1], "name": "forged.pdf"} for f in files], "stream": False}
+    if ref == "begin@source":
+        payload["inputs"] = {"source": {"type": "file", "value": payload.pop("files")}}
     before = snapshot(env)
     response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, **payload}, timeout=30)
     assert response.status_code == 200 and response.json()["retcode"] == 0

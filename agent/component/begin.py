@@ -54,10 +54,11 @@ class Begin(UserFillUp):
     def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("Begin processing"):
             return
+        self._param.file_refs = {}
         for k, value in self._merge_runtime_inputs(kwargs.get("inputs")).items():
             if self.check_if_canceled("Begin processing"):
                 return
-            resolved = self._resolve_input_value(value, self._param.layout_recognize or None)
+            resolved = self._resolve_input_value(k, value, self._param.layout_recognize or None)
             self.set_output(k, resolved)
             self.set_input_value(k, resolved)
 

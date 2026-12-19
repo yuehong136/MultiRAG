@@ -23,11 +23,12 @@ from agent.persondata_input import is_persondata_input
 
 
 class UserFillUpParam(ComponentParamBase):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.enable_tips = True
         self.tips = "Please fill up the form"
         self.layout_recognize = ""
+        self.file_refs: dict[str, list[dict[str, str]]] = {}
 
     def check(self) -> bool:
         return True
@@ -40,7 +41,11 @@ class UserFillUp(ComponentBase):
         # Await Response must not consume the initial question.
         return runtime_inputs or {}
 
-    def _resolve_input_value(self, value: Any, layout_recognize: str | None) -> Any:
+    def reset(self, only_output: bool = False) -> None:
+        super().reset(only_output)
+        self._param.file_refs = {}
+
+    def _resolve_input_value(self, name: str, value: Any, layout_recognize: str | None) -> Any:
         if is_persondata_input(value):
             raise ValueError("Unsupported workflow input type: person_data")
         if not isinstance(value, dict):
@@ -48,8 +53,12 @@ class UserFillUp(ComponentBase):
         if "file" in str(value.get("type", "")).lower():
             if value.get("optional") and value.get("value") is None:
                 return None
-            files = value["value"]
-            return self._canvas.get_files(files if isinstance(files, list) else [files], layout_recognize=layout_recognize)
+            files = value["value"] if isinstance(value["value"], list) else [value["value"]]
+            parsed = self._canvas.get_files(files, layout_recognize=layout_recognize)
+            # Other components consume parsed text. Retain only validated IDs
+            # alongside it for a downstream chunker, including after a pause.
+            self._param.file_refs[name] = [{"id": item["id"]} for item in files]
+            return parsed
         return value.get("value")
 
     def _invoke(self, **kwargs: Any) -> None:
@@ -78,11 +87,12 @@ class UserFillUp(ComponentBase):
                 content = re.sub(r"\{%s\}" % k, ans, content)
 
             self.set_output("tips", content)
+        self._param.file_refs = {}
         layout_recognize = self._param.layout_recognize or None
         for k, v in self._merge_runtime_inputs(kwargs.get("inputs")).items():
             if self.check_if_canceled("UserFillUp processing"):
                 return
-            v = self._resolve_input_value(v, layout_recognize)
+            v = self._resolve_input_value(k, v, layout_recognize)
             self.set_output(k, v)
 
     def thoughts(self) -> str:

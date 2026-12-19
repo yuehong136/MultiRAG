@@ -98,6 +98,7 @@ class PipelineChunker(ComponentBase, ABC):
         # map ComponentBase clears. Keep execution data out of that list.
         super().reset(only_output=True)
         self._param.debug_inputs = {}
+        self._filenames: dict[str, list[str]] = {}
 
     def get_input_elements(self) -> dict[str, dict[str, Any]]:
         elements = {}
@@ -110,9 +111,20 @@ class PipelineChunker(ComponentBase, ABC):
         return {key: {"name": key, "type": "file"} for key in self.get_input_elements()}
 
     def get_input(self, key: str | None = None) -> Any:
-        if key is not None:
-            return self._canvas.get_variable_value(key)
-        return {name: self._canvas.get_variable_value(name) for name in self.get_input_elements()}
+        if key is None:
+            return {name: self.get_input(name) for name in self.get_input_elements()}
+        key = key.strip("{} ")
+        if key == "sys.files":
+            # Imported workflows may still use the text-facing upload variable.
+            key = "sys.file_refs"
+        if "@" in key:
+            component_id, field = key.split("@", 1)
+            source = self._canvas.get_component_obj(component_id)
+            if source.component_name in {"Begin", "UserFillUp"}:
+                refs = source.get_param("file_refs") or {}
+                if field in refs:
+                    return refs[field]
+        return self._canvas.get_variable_value(key)
 
     def get_input_values(self) -> dict[str, Any]:
         return getattr(self, "_filenames", {})
@@ -132,7 +144,7 @@ class PipelineChunker(ComponentBase, ABC):
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)), attempts=1)
     def _invoke(self, **kwargs: Any) -> None:
-        self._filenames: dict[str, list[str]] = {}
+        self._filenames = {}
         if self.check_if_canceled("PipelineChunker processing"):
             return
         chunker = _load_chunker(self._param.parser_id)
@@ -144,7 +156,7 @@ class PipelineChunker(ComponentBase, ABC):
 
         for ref in self._param.inputs:
             key = ref.strip("{} ")
-            values = kwargs[key] if key in kwargs else self._canvas.get_variable_value(ref)
+            values = kwargs[key] if key in kwargs else self.get_input(key)
             for value in values if isinstance(values, list) else [values]:
                 if self.check_if_canceled("PipelineChunker processing"):
                     return
