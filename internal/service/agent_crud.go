@@ -19,11 +19,13 @@ import (
 
 // SaveAgentRequest has no caller-controlled owner or primary key.
 type SaveAgentRequest struct {
-	Title       *string         `json:"title,omitempty"`
-	Description *string         `json:"description,omitempty"`
-	Permission  *string         `json:"permission,omitempty"`
-	CanvasType  *string         `json:"canvas_type,omitempty"`
-	DSL         json.RawMessage `json:"dsl,omitempty"`
+	Title          *string         `json:"title,omitempty"`
+	Avatar         *string         `json:"avatar,omitempty"`
+	CanvasCategory *string         `json:"canvas_category,omitempty"`
+	Description    *string         `json:"description,omitempty"`
+	Permission     *string         `json:"permission,omitempty"`
+	CanvasType     *string         `json:"canvas_type,omitempty"`
+	DSL            json.RawMessage `json:"dsl,omitempty"`
 }
 
 func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, error) {
@@ -35,6 +37,9 @@ func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, erro
 	}
 	if req.Title != nil && (strings.TrimSpace(*req.Title) == "" || utf8.RuneCountInString(*req.Title) > 255) {
 		return nil, fmt.Errorf("title must contain 1 to 255 characters")
+	}
+	if req.CanvasCategory != nil && *req.CanvasCategory != "agent_canvas" && *req.CanvasCategory != "dataflow_canvas" {
+		return nil, fmt.Errorf("invalid canvas_category")
 	}
 	if req.CanvasType != nil && utf8.RuneCountInString(*req.CanvasType) > 32 {
 		return nil, fmt.Errorf("canvas_type is too long")
@@ -154,43 +159,6 @@ func (s *AgentService) mutateAgent(ctx context.Context, actorID, canvasID string
 		return common.CodeServerError, fmt.Errorf("Unable to save agent.")
 	}
 	return common.CodeSuccess, nil
-}
-
-func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string, req *SaveAgentRequest) (common.ErrorCode, error) {
-	dsl, err := validateAgentSave(req, false)
-	if err != nil {
-		return common.CodeArgumentError, err
-	}
-	return s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
-		updates := map[string]any{}
-		if req.Title != nil {
-			var duplicates int64
-			if err := tx.Model(&entity.UserCanvas{}).Where("id <> ? AND user_id = ? AND title = ? AND canvas_category = ?", row.ID, actorID, strings.TrimSpace(*req.Title), row.CanvasCategory).Count(&duplicates).Error; err != nil {
-				return err
-			}
-			if duplicates > 0 {
-				return errAgentTitleExists
-			}
-			updates["title"] = strings.TrimSpace(*req.Title)
-		}
-		if req.Description != nil {
-			updates["description"] = *req.Description
-		}
-		if req.CanvasType != nil {
-			updates["canvas_type"] = *req.CanvasType
-		}
-		if req.Permission != nil {
-			updates["permission"] = *req.Permission
-		}
-		if dsl != nil {
-			updates["dsl"] = dsl
-			updates["release"] = false
-		}
-		if len(updates) == 0 {
-			return nil
-		}
-		return tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", row.ID, actorID).Updates(updates).Error
-	})
 }
 
 func (s *AgentService) DeleteAgent(ctx context.Context, actorID, canvasID string) (common.ErrorCode, error) {

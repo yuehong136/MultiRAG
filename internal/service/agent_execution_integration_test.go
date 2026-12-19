@@ -396,6 +396,17 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	if version == nil || f.versionCount(t, row.ID) != 1 || !f.canvasRelease(t, row.ID) {
 		t.Fatal("published version was not committed")
 	}
+	var original, current, avatar, description, category string
+	if err := f.read.QueryRow("SELECT dsl::text FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Description: agentTestString("settings only"), Avatar: agentTestString("avatar"), CanvasCategory: agentTestString("agent_canvas")})
+	assertAgentSuccess(t, code, err)
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: json.RawMessage("[]"), Description: agentTestString("must not persist")})
+	assertAgentDenied(t, code, err)
+	if err := f.read.QueryRow("SELECT dsl::text, avatar, description, canvas_category FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&current, &avatar, &description, &category); err != nil || current != original || avatar != "avatar" || description != "settings only" || category != "agent_canvas" || !f.canvasRelease(t, row.ID) || f.versionCount(t, row.ID) != 1 {
+		t.Fatal("settings changed DSL, release, or saved versions", err)
+	}
 	_, code, err = s.GetVersion(t.Context(), f.team, row.ID, version.ID)
 	assertAgentSuccess(t, code, err)
 	for _, actor := range []string{f.team, f.invited, f.revoked, f.disabled} {

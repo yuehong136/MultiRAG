@@ -266,3 +266,9 @@ func (dao *UserCanvasDAO) ListTags(ctx context.Context, userID, category string)
 	}
 	return counts, nil
 }
+
+// UpdateFields applies the validated patch inside the transaction holding the owner and canvas locks.
+func (dao *UserCanvasDAO) UpdateFields(tx *gorm.DB, userID, canvasID string, fields map[string]any) (int64, error) {
+	result := tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", canvasID, userID).Updates(fields)
+	return result.RowsAffected, result.Error
+}

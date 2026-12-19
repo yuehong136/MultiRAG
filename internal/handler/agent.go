@@ -458,3 +458,22 @@ func (h *AgentHandler) ListAgentTags(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": tags, "message": "success"})
 }
+
+func (h *AgentHandler) UpdateAgent(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var req service.SaveAgentRequest
+	if err := bindAgentRequest(c, &req, nil, "title", "avatar", "canvas_category", "description", "permission", "canvas_type", "dsl"); err != nil {
+		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
+		return
+	}
+	code, err := h.agentService.UpdateAgent(c.Request.Context(), user.ID, c.Param("agent_id"), &req)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, code, true, "success")
+}
