@@ -10,6 +10,7 @@ import json_repair
 from jinja2.sandbox import SandboxedEnvironment
 
 from api.db.db_models import db_connection
+from api.utils.chat_json import sanitize_chat_json
 from common.constants import TAG_FLD
 from common.misc_utils import hash_str2int
 from common.token_utils import encoder, num_tokens_from_string
@@ -43,16 +44,16 @@ def chunks_format(reference: Any) -> list[dict[str, Any]]:
     return [
         {
             "id": get_value(chunk, "chunk_id", "id"),
-            "content": chunk.get("content") or chunk.get("text") or chunk.get("content_with_weight"),
+            "content": chunk.get("content_with_weight") or chunk.get("content") or chunk.get("text"),
             "document_id": get_value(chunk, "doc_id", "document_id"),
             "document_name": get_value(chunk, "docnm_kwd", "document_name"),
             "dataset_id": get_value(chunk, "kb_id", "dataset_id"),
             "image_id": get_value(chunk, "image_id", "img_id"),
             "positions": get_value(chunk, "positions", "position_int"),
             "url": chunk.get("url"),
-            "similarity": chunk.get("similarity"),
-            "vector_similarity": chunk.get("vector_similarity"),
-            "term_similarity": chunk.get("term_similarity"),
+            "similarity": sanitize_chat_json(chunk.get("similarity")),
+            "vector_similarity": sanitize_chat_json(chunk.get("vector_similarity")),
+            "term_similarity": sanitize_chat_json(chunk.get("term_similarity")),
             "row_id": chunk.get("row_id"),
             "doc_type": get_value(chunk, "doc_type_kwd", "doc_type"),
             **({"document_metadata": chunk["document_metadata"]} if chunk.get("document_metadata") else {}),

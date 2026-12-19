@@ -1,3 +1,9 @@
+import json
+from types import SimpleNamespace
+
+import numpy as np
+
+from api.db.services.conversation_service import structure_answer
 from core.prompts.generator import chunks_format
 
 
@@ -18,3 +24,25 @@ def test_chunks_format_keeps_knowledge_graph_content_with_weight() -> None:
 
     assert chunks[0]["content"] == "---- Entities ----\nentity,data"
     assert chunks[0]["document_name"] == "Related content in Knowledge Graph"
+
+
+def test_weighted_citation_and_scores_survive_session_storage() -> None:
+    raw = {
+        "content_with_weight": "weighted",
+        "content": "fallback",
+        "text": "old",
+        "similarity": float("nan"),
+        "vector_similarity": np.float32("inf"),
+        "term_similarity": float("-inf"),
+    }
+    public = {"content": "public", "similarity": 0.0, "vector_similarity": np.float32(0.25), "term_similarity": None}
+    conversation = SimpleNamespace(message=[], reference=[{}])
+    answer = structure_answer(conversation, {"answer": "reply", "reference": {"chunks": [raw, public]}}, "message", "session")
+    stored = json.loads(json.dumps(conversation.reference, allow_nan=False))[0]
+    assert stored == answer["reference"]
+    first, second = stored["chunks"]
+    assert first["content"] == "weighted" and second["content"] == "public"
+    assert first["similarity"] is None and first["vector_similarity"] is None and first["term_similarity"] is None
+    assert second["similarity"] == 0.0 and second["vector_similarity"] == 0.25 and second["term_similarity"] is None
+    assert np.isnan(raw["similarity"]) and np.isinf(raw["vector_similarity"])
+    assert chunks_format(stored) == stored["chunks"]
