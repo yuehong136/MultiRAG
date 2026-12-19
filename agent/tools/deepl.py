@@ -13,27 +13,43 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import os
 from abc import ABC
+from typing import Any
 
 import deepl
 
-from agent.component.base import ComponentBase, ComponentParamBase
+from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
+from common.connection_utils import timeout
+from common.exceptions import ToolError
 
 
-class DeepLParam(ComponentParamBase):
+class DeepLParam(ToolParamBase):
     """
     Define the DeepL component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        self.meta: ToolMeta = {
+            "name": "deepl_translate",
+            "displayName": "DeepL",
+            "displayDescription": "Translate text with DeepL.",
+            "description": "DeepL translates text into a target language using the DeepL translation service.",
+            "parameters": {
+                "query": {
+                    "type": "string",
+                    "description": "The text to translate.",
+                    "default": "{sys.query}",
+                    "required": True,
+                }
+            },
+        }
         super().__init__()
-        self.auth_key = "xxx"
-        self.parameters = []
+        self.auth_key = ""
         self.source_lang = "ZH"
         self.target_lang = "EN-GB"
 
-    def check(self):
-        self.check_positive_integer(self.top_n, "Top N")
+    def check(self) -> None:
         self.check_valid_value(
             self.source_lang,
             "Source language",
@@ -78,27 +94,46 @@ class DeepLParam(ComponentParamBase):
             ],
         )
 
+    def get_input_form(self) -> dict[str, dict]:
+        return {"query": {"name": "Text", "type": "line"}}
 
-class DeepL(ComponentBase, ABC):
+
+class DeepL(ToolBase, ABC):
     component_name = "DeepL"
 
-    def _run(self, history, **kwargs):
+    @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
+    def _invoke(self, **kwargs: Any) -> str | None:
+        self.set_output("formalized_content", "")
+        self._param.outputs.pop("_ERROR", None)
         if self.check_if_canceled("DeepL processing"):
             return
-        ans = self.get_input()
-        ans = " - ".join(ans["content"]) if "content" in ans else ""
-        if not ans:
-            return DeepL.be_output("")
 
-        if self.check_if_canceled("DeepL processing"):
-            return
+        text = kwargs.get("query")
+        if not text:
+            return ""
+
+        if not isinstance(text, str):
+            raise ToolError("DeepL requires text", code="invalid_arguments")
+        # Never materialize the deployment credential in the canvas or tool metadata.
+        key = self._param.auth_key
+        if not key or key == "xxx":
+            key = os.environ.get("DEEPL_AUTH_KEY", "").strip()
+        if not key:
+            raise ToolError("DeepL authentication key is not configured", code="missing_credentials")
 
         try:
-            translator = deepl.Translator(self._param.auth_key)
-            result = translator.translate_text(ans, source_lang=self._param.source_lang, target_lang=self._param.target_lang)
-
-            return DeepL.be_output(result.text)
-        except Exception as e:
+            translator = deepl.Translator(key)
+            result = translator.translate_text(text, source_lang=self._param.source_lang, target_lang=self._param.target_lang)
+        except Exception:
             if self.check_if_canceled("DeepL processing"):
-                return
-            DeepL.be_output("**Error**:" + str(e))
+                return None
+            # SDK exceptions may contain the request or response body.
+            raise ToolError("DeepL translation failed", code="translation_failed") from None
+
+        if self.check_if_canceled("DeepL processing"):
+            return None
+        self.set_output("formalized_content", result.text)
+        return result.text
+
+    def thoughts(self) -> str:
+        return f"Translating into {self._param.target_lang} with DeepL."

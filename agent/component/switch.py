@@ -21,6 +21,8 @@ from typing import Any
 from agent.component.base import ComponentBase, ComponentParamBase
 from common.connection_utils import timeout
 
+_STRING_OPERATORS = {"contains", "not contains", "start with", "end with"}
+
 
 class SwitchParam(ComponentParamBase):
     """
@@ -75,7 +77,7 @@ class Switch(ComponentBase, ABC):
                 cpn_v = self._canvas.get_variable_value(item["cpn_id"])
                 self.set_input_value(item["cpn_id"], cpn_v)
                 operatee = item.get("value", "")
-                if isinstance(cpn_v, numbers.Number):
+                if isinstance(cpn_v, numbers.Number) and item["operator"] not in _STRING_OPERATORS:
                     operatee = float(operatee)
                 res.append(self.process_operator(cpn_v, item["operator"], operatee))
                 if cond["logical_operator"] != "and" and any(res):
@@ -92,6 +94,9 @@ class Switch(ComponentBase, ABC):
         self.set_output("_next", self._param.end_cpn_ids)
 
     def process_operator(self, input: Any, operator: str, value: Any) -> bool:
+        if operator in _STRING_OPERATORS:
+            input = "" if input is None else str(input)
+            value = "" if value is None else str(value)
         if operator == "contains":
             return True if value.lower() in input.lower() else False
         elif operator == "not contains":

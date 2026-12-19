@@ -160,3 +160,22 @@ async def test_switch_mixed_forms_resume_pending_nodes_once_in_order(canvases: l
     canvases.append(fresh)
     events = [event async for event in fresh.run(query="another turn")]
     assert [event["data"]["component_id"] for event in events if event["event"] == "node_started"] == ["begin", "Switch:route", "Message:else"]
+
+
+@pytest.mark.parametrize(
+    "left,operator,right,target",
+    [
+        (None, "contains", "foo", "else"),
+        ("text", "contains", None, "case"),
+        (None, "not contains", "nil", "case"),
+        (None, "start with", None, "case"),
+        (123, "end with", "23", "case"),
+        (123, "contains", "x", "else"),
+    ],
+)
+async def test_string_conditions_normalize_both_operands(canvases: list[Canvas], monkeypatch: pytest.MonkeyPatch, left: object, operator: str, right: object, target: str) -> None:
+    canvas = load(canvases, [{"logical_operator": "and", "items": [{"cpn_id": "source@value", "operator": operator, "value": right}], "to": ["Message:case"]}])
+    original = canvas.get_variable_value
+    monkeypatch.setattr(canvas, "get_variable_value", lambda name: left if name == "source@value" else original(name))
+    events = [event async for event in canvas.run(query="question")]
+    assert_branch(canvas, events, f"Message:{target}")

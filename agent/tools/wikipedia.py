@@ -17,6 +17,7 @@ import logging
 import os
 import time
 from abc import ABC
+from typing import Any
 
 import wikipedia
 
@@ -133,7 +134,7 @@ class Wikipedia(ToolBase, ABC):
     component_name = "Wikipedia"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 60)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("Wikipedia processing"):
             return
 
@@ -156,8 +157,12 @@ class Wikipedia(ToolBase, ABC):
 
                     try:
                         pages.append(wikipedia.page(p))
+                    except wikipedia.exceptions.DisambiguationError as exc:
+                        logging.info("Wikipedia disambiguation for %r, options: %s", p, exc.options[:5])
+                    except wikipedia.exceptions.PageError:
+                        logging.info("Wikipedia page not found: %r", p)
                     except Exception:
-                        pass
+                        logging.exception("Unexpected error fetching Wikipedia page %r", p)
                 self._retrieve_chunks(pages, get_title=lambda r: r.title, get_url=lambda r: r.url, get_content=lambda r: r.summary)
                 return self.output("formalized_content")
             except Exception as e:
