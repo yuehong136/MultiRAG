@@ -68,10 +68,10 @@ func (dao *APITokenDAO) GetUserByAPITokenContext(ctx context.Context, token stri
 		return nil, gorm.ErrRecordNotFound
 	}
 	var tokens []entity.APIToken
-	if err := DB.WithContext(ctx).Where("token = ?", token).Limit(2).Find(&tokens).Error; err != nil {
+	if err := DB.WithContext(ctx).Where("token = ? OR beta = ?", token, token).Limit(2).Find(&tokens).Error; err != nil {
 		return nil, err
 	}
-	if len(tokens) != 1 || tokens[0].TenantID == "" {
+	if len(tokens) != 1 || tokens[0].Token != token || tokens[0].Beta != nil && *tokens[0].Beta == token || tokens[0].TenantID == "" {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var active int64

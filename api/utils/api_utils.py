@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import APIToken, Tenant, get_async_db, get_db
 from api.db.services.api_service import APITokenService
 from api.db.services.tenant_llm_service import LLMFactoriesService
+from api.identity.document_reader import DocumentReader, SharedDocumentReader
 from api.identity.legacy_owner import principal_from_legacy_owner_context
 from api.identity.principal import AuthenticationSource, Principal
 from common import settings
@@ -316,6 +317,8 @@ def _beta_token_tenant(db: Session, authorization: str, *, dialog_id: str | None
         source = "dialog" if dialog_id else "agent"
         if token.source not in (None, "", "none", source) or (token.dialog_id and token.dialog_id != resource_id):
             raise SDKAuthError("Authentication error: API key is invalid!")
+    elif token.source not in (None, "", "none") or token.dialog_id:
+        raise SDKAuthError("Authentication error: API key is invalid!")
     tenant_id = token.tenant_id
     if not tenant_id or db.scalar(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == StatusEnum.VALID.value)) is None:
         raise SDKAuthError("Authentication error: API key is invalid!")
@@ -534,6 +537,50 @@ def _bearer_token(request: Request) -> str:
 def current_user(request: Request, db: Session = Depends(get_db)) -> Principal:
     """Strict JWT/API identity for legacy handlers sharing the same sync session."""
     return _principal_for_token(db, _bearer_token(request))
+
+
+def _document_reader(db: Session, token: str) -> DocumentReader:
+    from api.apps import manager
+    from api.db.db_models import User, UserTenant
+
+    if token.count(".") == 2:
+        return _principal_for_token(db, token)
+    matches = db.scalars(select(APIToken).where((APIToken.beta == token) | (APIToken.token == token)).limit(2)).all()
+    if len(matches) != 1 or token.startswith("sbd_"):
+        raise manager.not_authenticated_exception
+    row = matches[0]
+    if row.beta != token:
+        return _principal_for_token(db, token)
+    if row.token == token or row.dialog_id or row.source not in (None, "", "none"):
+        raise manager.not_authenticated_exception
+    owner = db.scalar(
+        select(User.id)
+        .join(UserTenant, UserTenant.user_id == User.id)
+        .join(Tenant, Tenant.id == UserTenant.tenant_id)
+        .where(
+            User.id == row.tenant_id,
+            Tenant.id == row.tenant_id,
+            Tenant.status == "1",
+            User.status == "1",
+            User.is_active,
+            User.is_authenticated,
+            ~User.is_anonymous,
+            User.is_superuser.is_not(True),
+            UserTenant.role == "owner",
+            UserTenant.status == "1",
+        )
+    )
+    if not owner:
+        raise manager.not_authenticated_exception
+    return SharedDocumentReader(owner)
+
+
+async def async_document_reader(request: Request, db: AsyncSession = Depends(get_async_db)) -> DocumentReader:
+    """Only the three registered read routes accept an unbound share credential."""
+    if request.headers.get("Authorization") is None:
+        return await async_current_user(request, db)
+    token = _bearer_token(request)
+    return await db.run_sync(lambda session: _document_reader(session, token))  # TODO(async-phase4): request-local auth SQL.
 
 
 async def async_current_user(request: Request, db: AsyncSession = Depends(get_async_db)) -> Principal:

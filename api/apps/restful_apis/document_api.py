@@ -32,10 +32,12 @@ from api.db.services.document_service import DocumentService
 from api.db.services.document_status_service import batch_document_status, writable_dataset
 from api.db.services.file_service import FileService, UploadInfoArgumentError, UploadInfoCleanupError
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.identity.document_reader import DocumentReader
 from api.utils.api_utils import (
     Principal,
     async_current_tenant_id,
     async_current_user,
+    async_document_reader,
     check_duplicate_ids,
     construct_json_result,
     get_error_argument_result,
@@ -59,12 +61,12 @@ logger = logging.getLogger(__name__)
 
 
 @image_router.get("/thumbnails", summary="获取已授权文档的缩略图")
-async def thumbnails(doc_ids: list[str] = Query(...), db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(async_current_user)) -> Response:
+async def thumbnails(doc_ids: list[str] = Query(...), db: AsyncSession = Depends(get_async_db), principal: DocumentReader = Depends(async_document_reader)) -> Response:
     return JSONResponse(content={"code": 0, "message": "success", "data": await list_thumbnails(db, principal, doc_ids)})
 
 
 @image_router.get("/documents/images/{image_id:path}", summary="读取已登记的数据集图片")
-async def dataset_image(image_id: str, db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(async_current_user)) -> Response:
+async def dataset_image(image_id: str, db: AsyncSession = Depends(get_async_db), principal: DocumentReader = Depends(async_document_reader)) -> Response:
     result = await read_dataset_image(db, principal, image_id)
     return Response(content=result.data, media_type=result.media_type)
 
@@ -79,7 +81,7 @@ file_router = APIRouter(route_class=DocumentFileRoute)
 
 
 @file_router.get("/documents/{doc_id}/preview", summary="预览已授权知识库文档")
-async def preview_document(doc_id: str, db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(async_current_user)) -> Response:
+async def preview_document(doc_id: str, db: AsyncSession = Depends(get_async_db), principal: DocumentReader = Depends(async_document_reader)) -> Response:
     return document_file_response(await read_document_file(db, principal, doc_id))
 
 

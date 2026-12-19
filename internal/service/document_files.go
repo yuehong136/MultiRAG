@@ -123,6 +123,9 @@ func (s *DocumentFileService) GetDocumentPreview(ctx context.Context, userID, do
 	if err != nil {
 		return nil, err
 	}
+	if shared := sharedReaderTenant(ctx); shared != "" && (download || row.TenantID != shared) {
+		return nil, ErrDocumentFileUnavailable
+	}
 	if download && row.Role != "owner" && row.Role != "admin" {
 		return nil, ErrDocumentDownloadDenied
 	}

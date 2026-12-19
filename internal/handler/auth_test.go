@@ -25,6 +25,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
+	"multirag/internal/entity"
+	"multirag/internal/server/local"
 )
 
 // TestBetaAuthMiddleware_MissingHeader pins the no-header branch —
@@ -62,5 +64,34 @@ func TestBetaAuthMiddleware_MissingHeader(t *testing.T) {
 	if resp.Code != common.CodeUnauthorized {
 		t.Errorf("code = %d, want %d; body = %s",
 			resp.Code, common.CodeUnauthorized, rec.Body.String())
+	}
+}
+
+func TestAuthMiddlewareRejectsOnce(t *testing.T) {
+	previous := local.GetAdminStatus()
+	t.Cleanup(func() { local.SetAdminStatus(previous.Status, previous.Reason) })
+	local.SetAdminStatus(1, "test")
+	for _, tc := range []struct {
+		status  int
+		super   bool
+		headers int
+	}{
+		{401, false, 0}, {401, false, 2}, {403, true, 1}, {503, false, 1},
+	} {
+		h := &AuthHandler{userService: &stubUserTokenResolver{getUserByTokenFn: func(_ string) (*entity.User, common.ErrorCode, error) {
+			return &entity.User{ID: "owner", IsSuperuser: &tc.super}, common.CodeSuccess, nil
+		}}}
+		app := gin.New()
+		app.GET("/", h.AuthMiddleware(), func(c *gin.Context) { t.Fatal("rejected credentials reached handler") })
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for i := 0; i < tc.headers; i++ {
+			req.Header.Add("Authorization", "Bearer id")
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		var out struct{ Code int }
+		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Code == 0 {
+			t.Fatalf("rejection %d: %d %s", tc.status, rec.Code, rec.Body.String())
+		}
 	}
 }

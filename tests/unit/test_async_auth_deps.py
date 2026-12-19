@@ -38,7 +38,7 @@ def _req(auth=None):
 
 
 def _token_rows(tenant_id="tenant-async"):
-    return [types.SimpleNamespace(tenant_id=tenant_id)]
+    return [types.SimpleNamespace(tenant_id=tenant_id, source=None, dialog_id=None)]
 
 
 def _active_user(user_id: str, email: str | None, nickname: str):

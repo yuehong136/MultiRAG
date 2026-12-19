@@ -182,7 +182,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	engine.GET("/health", r.systemHandler.Health)
 
 	engine.POST("/api/v1/datasets/:dataset_id/documents/batch-update-status", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.BatchUpdateDocumentStatus)
-	engine.GET("/api/v1/documents/:id/preview", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.GetDocumentPreview)
+	engine.GET("/api/v1/documents/:id/preview", r.authHandler.SharedReadAuthMiddleware(r.authHandler.DocumentStatusAuthMiddleware()), r.documentHandler.GetDocumentPreview)
 	engine.GET("/api/v1/documents/:id/download", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.DownloadDocumentFile)
 	engine.GET("/api/v1/documents/artifact/:filename", r.authHandler.DocumentStatusAuthMiddleware(), r.documentHandler.GetDocumentArtifact)
 	engine.GET("/api/v1/datasets/:dataset_id/documents/:document_id", r.authHandler.DatasetDocumentAuthMiddleware(), r.documentHandler.DownloadDocument)
@@ -196,10 +196,16 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
 		public.GET("/searchbots/detail", r.searchbotHandler.SearchbotDetail)
+		shared := public.Group("", r.authHandler.SharedReadAuthMiddleware(r.authHandler.AuthMiddleware()))
+		shared.GET("/thumbnails", r.documentHandler.GetThumbnails)
+		shared.GET("/documents/images/*image_id", r.documentHandler.GetDocumentImage)
+		shared.POST("/searchbots/related_questions", r.searchbotHandler.Handle)
+		shared.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
+		shared.POST("/searchbots/ask", r.searchbotHandler.Ask)
 		if r.botHandler != nil {
-			beta := r.authHandler.BetaAuthMiddleware()
-			RegisterChatbotRoutes(public.Group("/chatbots"), beta, r.botHandler)
-			RegisterAgentbotRoutes(public.Group("/agentbots"), beta, r.botHandler)
+			beta := public.Group("", r.authHandler.BetaAuthMiddleware())
+			RegisterChatbotRoutes(beta.Group("/chatbots"), r.botHandler)
+			RegisterAgentbotRoutes(beta.Group("/agentbots"), r.botHandler)
 		}
 		public.POST("/auth/login", r.userHandler.Login)
 		public.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
@@ -305,9 +311,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				documents.GET("/:id", r.documentHandler.GetDocumentByID)
 				documents.PUT("/:id", r.documentHandler.UpdateDocument)
 			}
-
-			v1.GET("/thumbnails", r.documentHandler.GetThumbnails)
-			v1.GET("/documents/images/*image_id", r.documentHandler.GetDocumentImage)
 
 			// RESTful dataset routes
 			datasets := v1.Group("/datasets")
@@ -419,9 +422,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.DELETE("/agents/:agent_id/sessions/:session_id", r.agentHandler.DeleteAgentSessionItem)
 			v1.POST("/agents/:agent_id/upload", r.agentHandler.UploadAgentFile)
 			RegisterAgentExecutionRoutes(v1, r.agentHandler)
-			v1.POST("/searchbots/related_questions", r.searchbotHandler.Handle)
-			v1.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
-			v1.POST("/searchbots/ask", r.searchbotHandler.Ask)
 
 			if r.modelHandler != nil {
 				v1.GET("/all-models", r.modelHandler.ListAllModels)

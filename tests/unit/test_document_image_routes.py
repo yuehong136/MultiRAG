@@ -15,7 +15,7 @@ from api.apps.services.document_image_http import ImageReadRoute, thumbnail_url
 from api.db.db_models import get_async_db
 from api.db.services.document_image_service import ImageBytes, ImageStorageFailure, ImageUnavailable, InvalidImageBytes, InvalidImageInput
 from api.identity.principal import Principal
-from api.utils.api_utils import SDKAuthError, async_beta_token_required, async_current_user
+from api.utils.api_utils import SDKAuthError, async_beta_token_required, async_current_user, async_document_reader
 
 _READS = [
     ("/api/v1/thumbnails", "list_thumbnails", {"doc_ids": ["a", "b", "a"]}),
@@ -42,10 +42,11 @@ def test_image_routes_have_real_async_dependencies_and_local_adapter(client: Any
         assert isinstance(route, ImageReadRoute)
         assert inspect.iscoroutinefunction(route.endpoint)
         dependencies = {dep.call for dep in route.dependant.dependencies}
-        assert async_current_user in dependencies
+        auth = async_current_user if "runtime" in path else async_document_reader
+        assert auth in dependencies
         if "runtime" not in path:
             assert get_async_db in dependencies
-        principal_dependency = next(dep for dep in route.dependant.dependencies if dep.call is async_current_user)
+        principal_dependency = next(dep for dep in route.dependant.dependencies if dep.call is auth)
         assert get_async_db in {dep.call for dep in principal_dependency.dependencies}
     assert not isinstance(contexts["/api/v1/documents/ingest"], ImageReadRoute)
 
@@ -111,7 +112,7 @@ def test_image_dependency_rejections_have_headers_and_safe_challenge(client: Any
     async def forbid(*args: Any) -> Any:
         pytest.fail("rejected credential reached image service")
 
-    client.app.dependency_overrides[async_current_user] = deny
+    client.app.dependency_overrides[async_current_user if "runtime" in path else async_document_reader] = deny
     monkeypatch.setattr(_module(), function, forbid)
     response = client.get(path, params=params)
     assert response.status_code == status

@@ -430,3 +430,53 @@ def test_agentbot_attachment_rejects_unavailable_objects_and_preserves_json(docu
         with env["engine"].connect() as db:
             assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_([first, foreign]))) == 0
             assert db.scalar(sa.select(APIToken.beta).where(APIToken.token == env["api_key"])) is None
+
+
+def test_beta_document_read_scope(document_files: dict[str, Any]) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    env = document_files
+    owner, other = env["owners"]
+    doc_id, foreign = env["docs"]["own"], env["docs"]["foreign"]
+    dataset = env["datasets"]["own"]
+    token, beta, bound = (uuid4().hex for _ in range(3))
+    key = "cover.png"
+    png = BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(png, format="PNG")
+    env["storage_adapter"].put(dataset, key, png.getvalue())
+
+    def read(path: str, credential: str = beta) -> requests.Response:
+        return requests.get(env["base"] + "/api/v1/" + path, headers={"Authorization": "Bearer " + credential}, timeout=15)
+
+    try:
+        with Session(env["engine"]) as db:
+            db.add(APIToken(tenant_id=owner, name="reader", token=token, beta=beta))
+            db.execute(sa.update(Document).where(Document.id == doc_id).values(thumbnail=key))
+            db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(source="agent", dialog_id=uuid4().hex, beta=bound))
+            db.add(UserTenant(id=uuid4().hex, tenant_id=other, user_id=owner, role="normal", invited_by=other))
+            db.commit()
+        preview, image, thumbs = f"documents/{doc_id}/preview", f"documents/images/{dataset}-{key}", f"thumbnails?doc_ids={doc_id}&doc_ids={foreign}"
+        for credential in (beta, token, env["jwt"]):
+            assert read(preview, credential).content == b"own\x00 bytes"
+            response = read(image, credential)
+            assert response.status_code == 200 and response.content == png.getvalue() and response.headers["Cache-Control"] == "no-store"
+        assert read(thumbs).json()["data"] == {doc_id: "/api/v1/" + image}
+        before = list(env["reads"])
+        for path in (preview, image, thumbs):
+            for credential in (bound, "invalid"):
+                assert read(path, credential).status_code == 401
+        assert read(f"documents/{foreign}/preview").status_code == 404
+        for path in (f"documents/{doc_id}/download", f"documents/runtime/{env['attachment']}/image"):
+            assert read(path).status_code == 401
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(beta=beta))
+            db.commit()
+        assert read(preview).status_code == 401
+        assert env["reads"] == before
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(APIToken).where(APIToken.token == token))
+            db.execute(sa.delete(UserTenant).where(UserTenant.tenant_id == other, UserTenant.user_id == owner))
+            db.commit()

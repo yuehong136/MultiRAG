@@ -176,6 +176,7 @@ def client(client_user):
         ),
         api_utils.async_current_tenant_id: lambda: "tenant-unit",
     }
+    baseline[api_utils.async_document_reader] = baseline[api_utils.async_current_user]
     app.dependency_overrides.update(baseline)
     yield TestClient(app)
     for dep in baseline:

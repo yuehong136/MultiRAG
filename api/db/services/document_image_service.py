@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.db_models import API4Conversation, Document, Knowledgebase, UserCanvas, UserTenant
 from api.db.services.file_service import FileService, RuntimeAttachmentError
 from api.db.services.user_service import UserTenantService
+from api.identity.document_reader import DocumentReader, SharedDocumentReader
 from api.identity.principal import Principal
 from common import settings
 from common.doc_store.doc_store_base import OrderByExpr
@@ -114,8 +115,8 @@ def _read_object(namespace: str, key: str) -> bytes:
     return data
 
 
-async def _readable_dataset(db: AsyncSession, principal: Principal, kb_id: str) -> Knowledgebase | None:
-    if not isinstance(principal, Principal):
+async def _readable_dataset(db: AsyncSession, principal: DocumentReader, kb_id: str) -> Knowledgebase | None:
+    if not isinstance(principal, (Principal, SharedDocumentReader)):
         raise ImageUnavailable()
     row = (
         await db.execute(
@@ -125,14 +126,19 @@ async def _readable_dataset(db: AsyncSession, principal: Principal, kb_id: str) 
             .limit(1)
         )
     ).first()
+    if row and isinstance(principal, SharedDocumentReader) and row[0].tenant_id != principal.tenant_id:
+        return None
     return row[0] if row and UserTenantService.can_access_tenant_resources(row[1]) else None
 
 
-async def list_thumbnails(db: AsyncSession, principal: Principal, doc_ids: list[str]) -> dict[str, str | None]:
+async def list_thumbnails(db: AsyncSession, principal: DocumentReader, doc_ids: list[str]) -> dict[str, str | None]:
     if not isinstance(doc_ids, list) or not doc_ids or len(doc_ids) > 100 or any(not _valid_id(doc_id) for doc_id in doc_ids):
         raise InvalidImageInput()
     ids = list(dict.fromkeys(doc_ids))
-    documents = (await db.execute(select(Document.id, Document.kb_id, Document.thumbnail).where(Document.id.in_(ids)))).all()
+    selection = select(Document.id, Document.kb_id, Document.thumbnail).where(Document.id.in_(ids))
+    if isinstance(principal, SharedDocumentReader):
+        selection = selection.where(Document.status == "1")
+    documents = (await db.execute(selection)).all()
     rows = {row.id: row for row in documents}
     access: dict[str, bool] = {}
     result: dict[str, str | None] = {}
@@ -172,17 +178,20 @@ def _registered_chunk_documents(tenant_id: str, kb_name: str, kb_id: str, image_
         raise ImageStorageFailure() from None
 
 
-async def read_dataset_image(db: AsyncSession, principal: Principal, image_id: str, expected_dataset_id: str | None = None) -> ImageBytes:
+async def read_dataset_image(db: AsyncSession, principal: DocumentReader, image_id: str, expected_dataset_id: str | None = None) -> ImageBytes:
     kb_id, key = _split_image_id(image_id)
     if expected_dataset_id is not None and expected_dataset_id != kb_id:
         raise ImageUnavailable()
     kb = await _readable_dataset(db, principal, kb_id)
     if kb is None:
         raise ImageUnavailable()
-    document_id = await db.scalar(select(Document.id).where(Document.kb_id == kb_id, Document.thumbnail == key).limit(1))
+    registered = select(Document.id).where(Document.kb_id == kb_id)
+    if isinstance(principal, SharedDocumentReader):
+        registered = registered.where(Document.status == "1")
+    document_id = await db.scalar(registered.where(Document.thumbnail == key).limit(1))
     if document_id is None:
         doc_ids = await asyncio.to_thread(_registered_chunk_documents, kb.tenant_id, kb.name, kb_id, image_id)
-        document_id = await db.scalar(select(Document.id).where(Document.kb_id == kb_id, Document.id.in_(doc_ids)).limit(1)) if doc_ids else None
+        document_id = await db.scalar(registered.where(Document.id.in_(doc_ids)).limit(1)) if doc_ids else None
     if document_id is None:
         raise ImageUnavailable()
     data = await asyncio.to_thread(_read_object, kb_id, key)

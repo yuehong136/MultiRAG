@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.db_models import Document, Knowledgebase, Tenant, UserTenant
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.user_service import UserTenantService
+from api.identity.document_reader import DocumentReader, SharedDocumentReader
 from api.identity.principal import Principal
 from common import settings
 
@@ -47,7 +48,7 @@ def _read_object(namespace: str, key: str) -> bytes:
     return data
 
 
-async def read_document_file(db: AsyncSession, principal: Principal, doc_id: str, *, download: bool = False) -> DocumentFile:
+async def read_document_file(db: AsyncSession, principal: DocumentReader, doc_id: str, *, download: bool = False) -> DocumentFile:
     row = (
         await db.execute(
             select(Document, Knowledgebase, UserTenant.role)
@@ -61,6 +62,8 @@ async def read_document_file(db: AsyncSession, principal: Principal, doc_id: str
     if row is None or not UserTenantService.can_access_tenant_resources(row[2]):
         raise DocumentFileUnavailable()
     doc, kb, role = row
+    if isinstance(principal, SharedDocumentReader) and (kb.tenant_id != principal.tenant_id or download):
+        raise DocumentFileUnavailable()
     if download and not UserTenantService.can_download(role):
         raise DocumentDownloadDenied()
     try:

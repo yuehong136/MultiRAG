@@ -38,7 +38,12 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 		}
 	}
 	var documents []entity.Document
-	if err := s.db.WithContext(ctx).Select("id", "kb_id", "thumbnail").Where("id IN ?", ids).Find(&documents).Error; err != nil {
+	query := s.db.WithContext(ctx).Select("id", "kb_id", "thumbnail").Where("id IN ?", ids)
+	shared := sharedReaderTenant(ctx)
+	if shared != "" {
+		query = query.Where("status='1'")
+	}
+	if err := query.Find(&documents).Error; err != nil {
 		return nil, err
 	}
 	result := map[string]*string{}
@@ -46,11 +51,11 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 	for _, doc := range documents {
 		allowed, known := access[doc.KbID]
 		if !known {
-			_, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
+			kb, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, err
 			}
-			allowed = err == nil
+			allowed = err == nil && (shared == "" || shared == kb.TenantID)
 			access[doc.KbID] = allowed
 		}
 		if !allowed {
@@ -79,8 +84,16 @@ func (s *DocumentService) GetDocumentImage(ctx context.Context, userID, imageID 
 	if err != nil {
 		return nil, "", err
 	}
+	query := s.db.WithContext(ctx).Model(&entity.Document{})
+	if shared := sharedReaderTenant(ctx); shared != "" {
+		if shared != kb.TenantID {
+			return nil, "", ErrImageUnavailable
+		}
+		query = query.Where("status='1'")
+	}
+	query = query.Session(&gorm.Session{})
 	var count int64
-	if err = s.db.WithContext(ctx).Model(&entity.Document{}).Where("kb_id = ? AND thumbnail = ?", namespace, key).Count(&count).Error; err != nil {
+	if err = query.Where("kb_id = ? AND thumbnail = ?", namespace, key).Count(&count).Error; err != nil {
 		return nil, "", err
 	}
 	if count == 0 {
@@ -119,7 +132,7 @@ func (s *DocumentService) GetDocumentImage(ctx context.Context, userID, imageID 
 		if len(ids) == 0 {
 			return nil, "", ErrImageUnavailable
 		}
-		if err = s.db.WithContext(ctx).Model(&entity.Document{}).Where("kb_id = ? AND id IN ?", kb.ID, ids).Count(&count).Error; err != nil {
+		if err = query.Where("kb_id = ? AND id IN ?", kb.ID, ids).Count(&count).Error; err != nil {
 			return nil, "", err
 		}
 		if count == 0 {

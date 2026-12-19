@@ -23,6 +23,7 @@ import (
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,7 +45,7 @@ func NewAuthHandler() *AuthHandler {
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := c.GetHeader("Authorization")
-		if token == "" {
+		if token == "" || len(c.Request.Header.Values("Authorization")) != 1 {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "Missing Authorization header",
@@ -56,12 +57,12 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		// Get user by access token; fall back to API token authentication
 		authViaAPIToken := false
 		user, code, err := h.userService.GetUserByToken(token)
-		if err != nil {
+		if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
-			if err != nil {
+			if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 				c.JSON(http.StatusUnauthorized, gin.H{
-					"code":    code,
+					"code":    common.CodeUnauthorized,
 					"message": "Invalid access token",
 				})
 				c.Abort()
@@ -158,5 +159,36 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		c.Set("user", u)
 		c.Set("user_id", u.ID)
 		c.Next()
+	}
+}
+
+// SharedReadAuthMiddleware accepts an unbound tenant beta credential only on
+// registered read/search routes. Keep the original signed-session and SDK
+// policies, including the stricter preview checks, on their respective paths.
+func (h *AuthHandler) SharedReadAuthMiddleware(account gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		auth := c.GetHeader("Authorization")
+		parts := strings.Fields(auth)
+		if len(c.Request.Header.Values("Authorization")) != 1 || len(parts) == 0 || len(parts) > 2 || len(parts) == 2 && !strings.EqualFold(parts[0], "Bearer") {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Invalid credentials"})
+			return
+		}
+		if len(parts) == 2 && strings.Count(parts[1], ".") != 2 {
+			user, code, err := h.userService.GetUserByBotToken(auth, "", "")
+			if err == nil && code == common.CodeSuccess && user != nil && user.ID != "" {
+				if user.IsSuperuser != nil && *user.IsSuperuser || !local.IsAdminAvailable() {
+					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": common.CodeForbidden, "message": "Access denied"})
+					return
+				}
+				c.Request = c.Request.WithContext(service.WithSharedReader(c.Request.Context(), user.ID))
+				c.Set("user", user)
+				c.Set("user_id", user.ID)
+				c.Set("email", user.Email)
+				c.Next()
+				return
+			}
+		}
+		account(c)
 	}
 }
