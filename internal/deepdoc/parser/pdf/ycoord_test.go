@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	lyt "multirag/internal/deepdoc/parser/pdf/layout"
 	"multirag/internal/deepdoc/parser/pdf/pdfium"
 )
 
@@ -24,7 +25,7 @@ func TestYCoord_SameLineCharsHaveEqualBottom(t *testing.T) {
 		t.Fatal("no chars")
 	}
 
-	lines := groupCharsToLines(chars, false)
+	lines := lyt.GroupCharsToLines(chars, false)
 	for li, line := range lines {
 		if len(line) <= 1 {
 			continue

@@ -7,6 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	inf "multirag/internal/deepdoc/parser/pdf/inference"
+	tbl "multirag/internal/deepdoc/parser/pdf/table"
+	pdf "multirag/internal/deepdoc/parser/pdf/type"
+	"multirag/internal/deepdoc/parser/pdf/util"
 )
 
 // TestTableRotation_Integration validates rotation detection with real DeepDoc.
@@ -29,7 +34,7 @@ func TestTableRotation_Integration(t *testing.T) {
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}
-	dd, err := NewDeepDocClient(baseURL)
+	dd, err := inf.NewInferenceClient(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +57,7 @@ func TestTableRotation_Integration(t *testing.T) {
 	pageCount, _ := eng.PageCount()
 	t.Logf("PDF: %d pages", pageCount)
 
-	cfg := DefaultParserConfig()
+	cfg := pdf.DefaultParserConfig()
 	cfg.ToPage = pageCount - 1
 	autoRotate := true
 	cfg.AutoRotateTables = &autoRotate
@@ -77,14 +82,14 @@ func TestTableRotation_Integration(t *testing.T) {
 			tableCount++
 
 			// Crop table region
-			cropped, err := cropImageRegion(pageImg, r)
+			cropped, err := util.CropImageRegion(pageImg, r)
 			if err != nil {
 				t.Errorf("  crop table %d: %v", tableCount, err)
 				continue
 			}
 
 			// Evaluate rotation
-			angle, _, scores := evaluateTableOrientation(context.Background(), cropped, dd)
+			angle, _, scores := tbl.EvaluateTableOrientation(context.Background(), cropped, dd)
 			t.Logf("  Page %d Table %d: %dx%d, bestAngle=%d°, scores: 0=%.3f 90=%.3f 180=%.3f 270=%.3f",
 				pg, tableCount, cropped.Bounds().Dx(), cropped.Bounds().Dy(),
 				angle,
@@ -127,7 +132,7 @@ func TestTableRotation_Stability(t *testing.T) {
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}
-	dd, err := NewDeepDocClient(baseURL)
+	dd, err := inf.NewInferenceClient(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,11 +179,11 @@ func TestTableRotation_Stability(t *testing.T) {
 				continue
 			}
 			tables++
-			cropped, _ := cropImageRegion(pageImg, r)
+			cropped, _ := util.CropImageRegion(pageImg, r)
 			if cropped == nil {
 				continue
 			}
-			angle, _, _ := evaluateTableOrientation(context.Background(), cropped, dd)
+			angle, _, _ := tbl.EvaluateTableOrientation(context.Background(), cropped, dd)
 			if angle != 0 {
 				rotated++
 				t.Logf("  %s: rotated table detected (angle=%d°)", e.Name(), angle)

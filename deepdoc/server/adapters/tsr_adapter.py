@@ -8,13 +8,7 @@ from deepdoc.vision.table_structure_recognizer import TableStructureRecognizer
 
 logger = logging.getLogger(__name__)
 
-# OSS model label → Go tsrLabels index (labels are identical)
-# Go-side (internal/parser/deepdoc.go):
-#   var tsrLabels = []string{
-#       "table", "table column", "table row",
-#       "table column header", "table projected row header",
-#       "table spanning cell",
-#   }
+# Class IDs must match DefaultTSRLabels in internal/deepdoc/parser/pdf/inference/client.go.
 TSR_CLASS_MAP = {
     "table": 0,
     "table column": 1,
@@ -47,7 +41,7 @@ class TSRAdapter:
         if self._tsr is None:
             raise RuntimeError("TSRAdapter.load() must be called before inference")
 
-        width, height = img.size
+        width, height = float(img.width), float(img.height)
 
         tables = self._tsr([img], thr=self.thr)
 

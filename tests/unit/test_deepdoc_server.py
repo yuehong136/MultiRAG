@@ -57,5 +57,8 @@ def test_model_labels_and_clipping(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(layout, "_layouter", Layout())
     monkeypatch.setattr(tsr, "_tsr", lambda *_args, **_kwargs: [[{"label": "table column", "x0": 2, "top": -4, "x1": 5, "bottom": 11, "score": 0.8}]])
     img = Image.new("RGB", (10, 10))
-    assert layout(img) == [[0, 2, 10, 6, 0.7, 8]]
-    assert tsr(img) == [[2, 0, 5, 10, 0.8, 1]]
+    regions = layout(img)
+    cells = tsr(img)
+    assert regions == [[0, 2, 10, 6, 0.7, 8]]
+    assert cells == [[2, 0, 5, 10, 0.8, 1]]
+    assert all(isinstance(value, float) for row in regions + cells for value in row)
