@@ -6,7 +6,9 @@
 
 import socket
 import sys
+from typing import Any
 
+import httpx
 import pytest
 
 from api.apps.services import langfuse_api_service
@@ -100,7 +102,7 @@ _KEYS = {"secret_key": "sk-x", "public_key": "pk-x", "host": "http://169.254.169
 
 
 def test_restful_set_api_key_blocks_private_host_before_probe(client, monkeypatch):
-    monkeypatch.setattr(langfuse_api_service, "Langfuse", _BombLangfuse)
+    monkeypatch.setattr(langfuse_api_service.httpx, "Client", _BombLangfuse)
 
     resp = client.post("/api/v1/langfuse/api-key", json=_KEYS)
 
@@ -128,16 +130,18 @@ def test_set_api_key_allowlisted_host_passes_boundary(client, monkeypatch):
         lambda: types.SimpleNamespace(observability=types.SimpleNamespace(langfuse_allowed_hosts=["langfuse.internal"])),
     )
 
-    class _OkLangfuse:
-        def __init__(self, *args, **kwargs):
-            pass
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url == "http://langfuse.internal:3000/api/public/projects"
+        return httpx.Response(200, json={"data": [{"id": "p1", "name": "project"}]})
 
-        def auth_check(self):
-            return True
+    client_type = httpx.Client
+
+    def _OkLangfuse(**kwargs: Any) -> httpx.Client:
+        return client_type(transport=httpx.MockTransport(serve), **kwargs)
 
     from api.db.services.langfuse_service import TenantLangfuseService
 
-    monkeypatch.setattr(langfuse_api_service, "Langfuse", _OkLangfuse)
+    monkeypatch.setattr(langfuse_api_service.httpx, "Client", _OkLangfuse)
     monkeypatch.setattr(TenantLangfuseService, "filter_by_tenant", classmethod(lambda cls, s, tenant_id: None))
     monkeypatch.setattr(TenantLangfuseService, "save", classmethod(lambda cls, s, **kw: None))
 
@@ -145,12 +149,13 @@ def test_set_api_key_allowlisted_host_passes_boundary(client, monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json()["retcode"] == 0
+    assert "secret_key" not in resp.text and "public_key" not in resp.text
 
 
 def test_get_api_key_blocks_stored_private_host(client, monkeypatch):
     from api.db.services.langfuse_service import TenantLangfuseService
 
-    monkeypatch.setattr(langfuse_api_service, "Langfuse", _BombLangfuse)
+    monkeypatch.setattr(langfuse_api_service.httpx, "Client", _BombLangfuse)
     monkeypatch.setattr(TenantLangfuseService, "filter_by_tenant_with_info", classmethod(lambda cls, s, tenant_id: dict(_KEYS)))
 
     resp = client.get("/api/v1/langfuse/api-key")
