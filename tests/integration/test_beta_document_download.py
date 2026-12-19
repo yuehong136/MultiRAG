@@ -193,6 +193,29 @@ def test_rejected_tokens_and_tenants_never_reach_storage(downloads: dict[str, An
     assert not env["reads"] and snapshot(env) == before
 
 
+def test_missing_and_inaccessible_downloads_have_the_same_error(downloads: dict[str, Any]) -> None:
+    env = downloads
+    before = snapshot(env)
+    missing = uuid4().hex
+    private = env["docs"]["private"]
+    foreign = env["docs"]["foreign"]
+    dataset = env["datasets"]["private"]
+    beta = env["beta"]["owner"]
+    api_key = env["keys"][0]
+    for path, token in [
+        (f"/documents/{missing}", beta),
+        (f"/documents/{foreign}", beta),
+        (f"/datasets/{dataset}/documents/{missing}", api_key),
+        (f"/datasets/{dataset}/documents/{foreign}", api_key),
+        (f"/datasets/{missing}/documents/{private}", api_key),
+        (f"/datasets/{env['datasets']['foreign']}/documents/{foreign}", api_key),
+    ]:
+        response = env["client"].get(env["base"] + "/api/v1" + path, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        assert response.status_code == 200
+        assert response.json() == {"code": 102, "message": "Document not found!"}
+    assert not env["reads"] and snapshot(env) == before
+
+
 def test_storage_address_provenance_and_dataset_binding(downloads: dict[str, Any]) -> None:
     env = downloads
     before = snapshot(env)

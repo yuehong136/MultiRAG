@@ -38,17 +38,17 @@ def download_document(dataset_id: str, document_id: str, db: Session = Depends(g
         return get_error_data_result(retmsg="Specify document_id please.")
 
     if not KnowledgebaseService.query(db, id=dataset_id, tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return get_error_data_result(retmsg=f"You do not own the dataset {dataset_id}.")
+        return get_error_data_result(retmsg="Document not found!")
 
     doc = DocumentService.query(db, kb_id=dataset_id, id=document_id, status=StatusEnum.VALID.value)
     if not doc:
-        return get_error_data_result(retmsg=f"The dataset not own the document {document_id}.")
+        return get_error_data_result(retmsg="Document not found!")
 
     doc = doc[0]
     try:
         bucket, name = File2DocumentService.get_authorized_document_storage_address(db, document_id, tenant_id)
     except PermissionError:
-        return get_error_data_result(retmsg="You do not have access to this document.")
+        return get_error_data_result(retmsg="Document not found!")
     file_stream = settings.STORAGE_IMPL.get(bucket, name)
     if not file_stream:
         return construct_json_result(message="This file is empty.", code=RetCode.DATA_ERROR)
@@ -86,13 +86,13 @@ def download_doc(
         return get_error_data_result(retmsg="Specify document_id please.")
     doc = DocumentService.query(db, id=document_id, status=StatusEnum.VALID.value)
     if not doc:
-        return get_error_data_result(retmsg=f"The dataset not own the document {document_id}.")
+        return get_error_data_result(retmsg="Document not found!")
     if not KnowledgebaseService.query(db, id=doc[0].kb_id, tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return get_error_data_result(retmsg="You do not have access to this document.")
+        return get_error_data_result(retmsg="Document not found!")
     try:
         bucket, key = File2DocumentService.get_authorized_document_storage_address(db, document_id, tenant_id)
     except PermissionError:
-        return get_error_data_result(retmsg="You do not have access to this document.")
+        return get_error_data_result(retmsg="Document not found!")
     file_stream = settings.STORAGE_IMPL.get(bucket, key)
     if not file_stream:
         return construct_json_result(message="This file is empty.", code=RetCode.DATA_ERROR)
