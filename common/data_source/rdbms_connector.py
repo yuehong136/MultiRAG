@@ -54,6 +54,13 @@ def _text_value(value: Any) -> str:
 def rdbms_scope_signature(config: dict[str, Any], db_type: str) -> str:
     """Fingerprint the row/identity contract, excluding credentials rotation/state."""
     scope = {key: config.get(key) or "" for key in ("database", "query", "content_columns", "metadata_columns", "id_column", "timestamp_column")}
+    if db_type == "bigquery":
+        account = config["credentials"]["service_account_json"]
+        if isinstance(account, str):
+            account = json.loads(account)
+        scope.update({key: config.get(key) or "" for key in ("project_id", "dataset_id", "table_id", "location")})
+        scope.update(db_type=db_type, username=account["client_email"])
+        return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     scope.update(
         db_type=db_type,
         host=config.get("host") or "localhost",

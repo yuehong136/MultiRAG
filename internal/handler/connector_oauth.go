@@ -58,12 +58,56 @@ func (h *ConnectorHandler) PollGoogleWebOAuthResult(c *gin.Context) {
 }
 
 func (h *ConnectorHandler) GoogleDriveWebOAuthCallback(c *gin.Context) {
-	h.googleWebOAuthCallback(c, "google-drive")
+	h.webOAuthCallback(c, "google-drive")
 }
 func (h *ConnectorHandler) GmailWebOAuthCallback(c *gin.Context) {
-	h.googleWebOAuthCallback(c, "gmail")
+	h.webOAuthCallback(c, "gmail")
 }
-func (h *ConnectorHandler) googleWebOAuthCallback(c *gin.Context, source string) {
+func (h *ConnectorHandler) StartBoxWebOAuth(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var request service.StartBoxWebOAuthRequest
+	if bindObjectRequest(c, &request) != nil {
+		jsonError(c, common.CodeBadRequest, "Invalid OAuth request")
+		return
+	}
+	result, code, err := h.connectorService.StartBoxWebOAuth(c.Request.Context(), user.ID, &request)
+	if err != nil {
+		jsonError(c, code, "Unable to start connector authorization")
+		return
+	}
+	jsonResponse(c, code, result, "success")
+}
+
+func (h *ConnectorHandler) PollBoxWebOAuthResult(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var request service.PollBoxWebOAuthResultRequest
+	if bindObjectRequest(c, &request) != nil {
+		jsonError(c, common.CodeBadRequest, "Invalid OAuth result request")
+		return
+	}
+	result, code, err := h.connectorService.PollBoxWebOAuthResult(c.Request.Context(), user.ID, &request)
+	if err != nil {
+		jsonError(c, code, "Unable to read connector authorization")
+		return
+	}
+	jsonResponse(c, code, result, "success")
+}
+
+func (h *ConnectorHandler) BoxWebOAuthCallback(c *gin.Context) {
+	h.webOAuthCallback(c, "box")
+}
+
+func (h *ConnectorHandler) webOAuthCallback(c *gin.Context, source string) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Referrer-Policy", "no-referrer")
@@ -75,7 +119,12 @@ func (h *ConnectorHandler) googleWebOAuthCallback(c *gin.Context, source string)
 			break
 		}
 	}
-	html := h.connectorService.GoogleWebOAuthCallback(c.Request.Context(), source, state, oauthError, code)
+	var html string
+	if source == "box" {
+		html = h.connectorService.BoxWebOAuthCallback(c.Request.Context(), state, oauthError, code)
+	} else {
+		html = h.connectorService.GoogleWebOAuthCallback(c.Request.Context(), source, state, oauthError, code)
+	}
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
 }
 

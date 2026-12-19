@@ -280,11 +280,13 @@ def poll_google_web_result(
     response_description="OAuth 授权 URL",
     deprecated=True,
 )
-def start_box_web_oauth(request: BoxWebOAuthStartRequest, user=Depends(manager)):
+def start_box_web_oauth(request: BoxWebOAuthStartRequest, user: User = Depends(manager)) -> JSONResponse:
     success, result, retcode = connector_oauth_service.start_box_oauth(user.id, request.client_id, request.client_secret, request.redirect_uri)
     if not success:
         return get_json_result(retcode=retcode or RetCode.ARGUMENT_ERROR, retmsg=result)
-    return get_json_result(data=result)
+    response = get_json_result(data=result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get(
@@ -298,9 +300,11 @@ def box_web_oauth_callback(
     code: str | None = Query(None, description="授权码"),
     error: str | None = Query(None, description="错误码"),
     error_description: str | None = Query(None, description="错误描述"),
-):
+) -> HTMLResponse:
     flow_id, success, message = connector_oauth_service.handle_box_callback(state, code, error, error_description)
-    return HTMLResponse(content=connector_oauth_service.render_oauth_popup_html(flow_id, success, message, "box"), status_code=200)
+    return HTMLResponse(
+        content=connector_oauth_service.render_oauth_popup_html(flow_id, success, message, "box"), status_code=200, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    )
 
 
 @router.post(
@@ -309,8 +313,10 @@ def box_web_oauth_callback(
     response_description="OAuth 凭证",
     deprecated=True,
 )
-def poll_box_web_result(request: BoxWebOAuthResultRequest, user=Depends(manager)):
+def poll_box_web_result(request: BoxWebOAuthResultRequest, user: User = Depends(manager)) -> JSONResponse:
     success, result, retcode = connector_oauth_service.poll_box_result(user.id, request.flow_id)
     if not success:
         return get_json_result(retcode=retcode or RetCode.ARGUMENT_ERROR, retmsg=result)
-    return get_json_result(data=result)
+    response = get_json_result(data=result)
+    response.headers["Cache-Control"] = "no-store"
+    return response

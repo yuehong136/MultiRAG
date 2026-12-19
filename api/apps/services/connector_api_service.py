@@ -34,6 +34,7 @@ from api.db.db_models import Connector, SyncLogs
 from api.db.services.connector_service import Connector2KbService, ConnectorService, SyncLogsService
 from common.constants import ConnectorTaskType, FileSource, RetCode, TaskStatus
 from common.data_source.azure_blob_connector import AzureBlobConnector
+from common.data_source.bigquery_connector import BigQueryConnector
 from common.data_source.exceptions import ConnectorMissingCredentialError, ConnectorValidationError
 from common.data_source.microsoft_graph import graph_batch_size
 from common.data_source.onedrive_connector import OneDriveConnector
@@ -50,7 +51,7 @@ _UPDATABLE_FIELDS = ("prune_freq", "refresh_freq", "config", "timeout_secs")
 
 AUTH_ERROR = "No authorization."
 
-_WORKER_STATE_FIELDS = {"imap": "imap_sync_scopes", "mysql": "rdbms_sync_scopes", "postgresql": "rdbms_sync_scopes", "mssql": "rdbms_sync_scopes"}
+_WORKER_STATE_FIELDS = {"bigquery": "rdbms_sync_scopes", "imap": "imap_sync_scopes", "mysql": "rdbms_sync_scopes", "postgresql": "rdbms_sync_scopes", "mssql": "rdbms_sync_scopes"}
 
 
 def _validate_schedule(req: dict[str, Any]) -> str | None:
@@ -80,7 +81,10 @@ def get_connector(db: Session, connector_id: str) -> tuple[bool, Any, RetCode | 
     connector = ConnectorService.get_by_id(db, connector_id)
     if not connector:
         return False, "Can't find this Connector!", RetCode.DATA_ERROR
-    return True, connector.to_dict(), None
+    data = connector.to_dict()
+    if connector.source in {FileSource.BIGQUERY, FileSource.BOX}:
+        data["config"] = {k: v for k, v in (connector.config or {}).items() if k not in ("credentials", "rdbms_sync_scopes")}
+    return True, data, None
 
 
 def create_connector(db: Session, req: dict[str, Any], tenant_id: str) -> tuple[bool, Any, RetCode | None]:
@@ -93,6 +97,11 @@ def create_connector(db: Session, req: dict[str, Any], tenant_id: str) -> tuple[
     config = dict(req.get("config") or {})
     if state_key := _WORKER_STATE_FIELDS.get(req["source"]):
         config.pop(state_key, None)
+    if req["source"] == FileSource.BIGQUERY:
+        try:
+            BigQueryConnector.build_connector(config)
+        except (ConnectorValidationError, ConnectorMissingCredentialError) as exc:
+            return False, str(exc), RetCode.DATA_ERROR
     if req["source"] == FileSource.AZURE_BLOB:
         try:
             AzureBlobConnector.build_connector(config)
@@ -139,6 +148,16 @@ def update_connector(db: Session, connector_id: str, req: dict[str, Any]) -> tup
         return False, "Can't find this Connector!", RetCode.DATA_ERROR
 
     changes = {field: req[field] for field in _UPDATABLE_FIELDS if field in req}
+    if "config" in changes and connector.source in {FileSource.BIGQUERY, FileSource.BOX}:
+        config = dict(changes["config"])
+        if "credentials" not in config and "credentials" in (connector.config or {}):
+            config["credentials"] = connector.config["credentials"]
+        if connector.source == FileSource.BIGQUERY:
+            try:
+                BigQueryConnector.build_connector(config)
+            except (ConnectorValidationError, ConnectorMissingCredentialError) as exc:
+                return False, str(exc), RetCode.DATA_ERROR
+        changes["config"] = config
     if "config" in changes and connector.source == FileSource.AZURE_BLOB:
         try:
             AzureBlobConnector.build_connector(changes["config"])
@@ -259,7 +278,7 @@ async def test_connector(db: AsyncSession, connector_id: str) -> tuple[bool, Any
     connector = await db.scalar(select(Connector).where(Connector.id == connector_id))
     if connector is None:
         return False, "Can't find this Connector!", RetCode.DATA_ERROR
-    if connector.source not in {FileSource.REST_API, FileSource.TEAMS, FileSource.ONEDRIVE, FileSource.OUTLOOK}:
+    if connector.source not in {FileSource.BIGQUERY, FileSource.REST_API, FileSource.TEAMS, FileSource.ONEDRIVE, FileSource.OUTLOOK}:
         return False, "Connection testing is not supported for this source.", RetCode.DATA_ERROR
     config = dict(connector.config or {})
     if connector.source == FileSource.ONEDRIVE and config.get("drive_ids") == []:
@@ -267,7 +286,13 @@ async def test_connector(db: AsyncSession, connector_id: str) -> tuple[bool, Any
     if connector.source == FileSource.OUTLOOK and config.get("user_ids") == []:
         return False, "Outlook connection testing requires at least one configured mailbox ID.", RetCode.DATA_ERROR
     try:
-        if connector.source == FileSource.REST_API:
+        if connector.source == FileSource.BIGQUERY:
+            adapter = BigQueryConnector.build_connector(config)
+            try:
+                await asyncio.to_thread(adapter.validate_connector_settings)
+            finally:
+                adapter.close()
+        elif connector.source == FileSource.REST_API:
             await asyncio.to_thread(RestAPIConnector.validate_config, config, config.get("credentials") or {})
         else:
             source = connector.source

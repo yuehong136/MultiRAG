@@ -339,7 +339,9 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
         if any(model.model_name in selected for model in custom):
             raise ValueError("Custom model duplicates a selected catalog model")
         models = [*custom, *models]
-    if not models:
+    # A generic endpoint can be registered first and receive models later.
+    # Explicit selections and connection tests must always have a probe target.
+    if not models and not (isinstance(request, InstanceInput) and request.model_ids is None):
         raise ValueError("Select a catalog model or supply a custom model for verification")
     # Validate the entire candidate before a probe of its first model can incur a charge.
     for model in models:
@@ -551,7 +553,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     else:
         provider_name = _catalog_selector(provider_name)
     models = candidate_models(provider_name, request)
-    await _verify_registration(db, tenant_id, existing, provider_name, request, models)
+    if models:
+        await _verify_registration(db, tenant_id, existing, provider_name, request, models)
     owner = await lock_owner(db, tenant_id)
     if owner.status != "1":
         raise LookupError("Tenant not found")

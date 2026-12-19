@@ -25,6 +25,7 @@ SOFTWARE.
 from .airtable_connector import AirtableConnector
 from .asana_connector import AsanaConnector
 from .azure_blob_connector import AzureBlobConnector
+from .bigquery_connector import BigQueryConnector
 from .blob_connector import BlobStorageConnector
 from .config import BlobType, DocumentSource
 from .confluence_connector import ConfluenceConnector
@@ -57,6 +58,7 @@ __all__ = [
     "AsanaConnector",
     "AzureBlobConnector",
     "BasicExpertInfo",
+    "BigQueryConnector",
     "BlobStorageConnector",
     "BlobType",
     "ConfluenceConnector",

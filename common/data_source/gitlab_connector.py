@@ -22,7 +22,6 @@ exclude_patterns = [
     "logs",
     ".github/",
     ".gitlab/",
-    ".pre-commit-config.yaml",
 ]
 
 

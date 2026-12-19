@@ -139,3 +139,15 @@ def test_explicit_empty_repository_is_authoritative_but_missing_branch_is_not() 
     project.empty_repo = True
     assert collect_slim_document_snapshot(source) == ()
     assert list(source.load_from_state()) == []
+
+
+def test_gitlab_includes_repository_hooks_in_both_inventories() -> None:
+    project = Project()
+    name = ".pre-commit-config.yaml"
+    project.repository_tree = lambda **kwargs: iter([{"name": name, "path": name, "type": "blob"}])
+    project.commits.list = lambda **kwargs: [SimpleNamespace(committed_date="2026-02-01T00:00:00Z")]
+    source = connector(project, include_code_files=True, include_mrs=False, include_issues=False)
+    docs = [doc for batch in source.load_from_state() for doc in batch]
+    assert [doc.semantic_identifier for doc in docs] == [name]
+    assert [doc.id for doc in collect_slim_document_snapshot(source)] == [docs[0].id]
+    assert project.downloads == [name]
