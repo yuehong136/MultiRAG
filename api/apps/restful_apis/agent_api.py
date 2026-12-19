@@ -1076,7 +1076,8 @@ async def exp_agent_completion(
                 if parsed.keys() == {"session_id", "data"} and parsed["session_id"] and parsed["data"] == {}:
                     return get_json_result(data={"session_id": parsed["session_id"]})
                 aggregate.add(parsed)
-            return get_json_result(data=aggregate.finish())
+            answer = aggregate.finish()
+            return get_json_result(data=answer if prepared.builder else public_agent_event(answer))
         except Exception:
             logging.exception("Agent completion failed")
             return get_data_error_result(retmsg="Agent completion failed.")
@@ -1103,7 +1104,7 @@ async def exp_agent_completion(
                         ans.setdefault("data", {})["trace"] = trace_items
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
                 elif event in ("message", "message_end", "a2ui_command", "user_inputs", "workflow_finished"):
-                    yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
+                    yield "data:" + json.dumps(ans if prepared.builder else public_agent_event(ans), ensure_ascii=False) + "\n\n"
                 elif event == "node_started" or event in TOOL_EVENTS:
                     # A step is shown from when it starts and a tool call while it runs, as the draft run shows them.
                     # Whether the caller is the builder is the run's own record, not a flag of this request: later
@@ -1417,31 +1418,32 @@ async def debug(
         # setup 产物已全是纯值——结束读事务，避免连接在下方组件执行（可能分钟级 LLM）期间钉死
         await db.rollback()
 
-        component = canvas.get_component(req["component_id"])["obj"]
-        component.reset()
+        async with canvas.mcp_sessions():
+            component = canvas.get_component(req["component_id"])["obj"]
+            component.reset()
 
-        if isinstance(component, LLM):
-            component.set_debug_inputs(req["params"])
+            if isinstance(component, LLM):
+                component.set_debug_inputs(req["params"])
 
-        # 同步 invoke 会在事件循环上 asyncio.run 组件的 async 实现（靠 nest_asyncio 补丁），
-        # 直接走组件自己的 async 入口
-        await component.invoke_async(**{k: o["value"] for k, o in req["params"].items()})
-        outputs = component.output()
+            # 同步 invoke 会在事件循环上 asyncio.run 组件的 async 实现（靠 nest_asyncio 补丁），
+            # 直接走组件自己的 async 入口
+            await component.invoke_async(**{k: o["value"] for k, o in req["params"].items()})
+            outputs = component.output()
 
-        # 处理流式输出
-        for k in outputs.keys():
-            if isinstance(outputs[k], partial):
-                txt = ""
-                iter_obj = outputs[k]()
-                if inspect.isasyncgen(iter_obj):
-                    async for c in iter_obj:
-                        txt += c
-                else:
-                    for c in iter_obj:
-                        txt += c
-                outputs[k] = txt
+            # 处理流式输出
+            for k in outputs.keys():
+                if isinstance(outputs[k], partial):
+                    txt = ""
+                    iter_obj = outputs[k]()
+                    if inspect.isasyncgen(iter_obj):
+                        async for c in iter_obj:
+                            txt += c
+                    else:
+                        for c in iter_obj:
+                            txt += c
+                    outputs[k] = txt
 
-        return get_json_result(data=outputs)
+            return get_json_result(data=outputs)
     except Exception as e:
         return server_error_response(e)
 
@@ -2675,28 +2677,31 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
 
     else:  # Streaming mode
 
-        async def sse():
+        async def sse() -> AsyncGenerator[str, None]:
             nonlocal canvas
             contents: list[str] = []
             status = 200
             try:
-                async for ans in canvas.run(
-                    query="",
-                    user_id=owner_id,
-                    webhook_payload=clean_request,
-                ):
-                    if ans["event"] == "message":
-                        content = ans["data"]["content"]
-                        if ans["data"].get("start_to_think", False):
-                            content = "<think>"
-                        elif ans["data"].get("end_to_think", False):
-                            content = "</think>"
-                        if content:
-                            contents.append(content)
-                    if ans["event"] == "message_end":
-                        status = int(ans["data"].get("status", status))
-                    if is_test:
-                        append_webhook_trace(agent_id, start_ts, ans)
+                async with aclosing(
+                    canvas.run(
+                        query="",
+                        user_id=owner_id,
+                        webhook_payload=clean_request,
+                    )
+                ) as events:
+                    async for ans in events:
+                        if ans["event"] == "message":
+                            content = ans["data"]["content"]
+                            if ans["data"].get("start_to_think", False):
+                                content = "<think>"
+                            elif ans["data"].get("end_to_think", False):
+                                content = "</think>"
+                            if content:
+                                contents.append(content)
+                        if ans["event"] == "message_end":
+                            status = int(ans["data"].get("status", status))
+                        if is_test:
+                            append_webhook_trace(agent_id, start_ts, ans)
 
                 if is_test:
                     append_webhook_trace(

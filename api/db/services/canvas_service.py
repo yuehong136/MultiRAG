@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
@@ -246,8 +247,9 @@ class UserCanvasService(CommonService):
 
         tag_list = [tag.strip() for tag in (tags or "").split(",") if tag.strip()]
         if tag_list:
-            wrapped = func.concat(",", cls.model.tags, ",")
-            base = base.where(or_(*(wrapped.contains(f",{tag},", autoescape=True) for tag in tag_list)))
+            # Older imports retain whitespace around commas. Match the whole
+            # trimmed token counted by list_tags, including any literal metacharacters.
+            base = base.where(or_(*(cls.model.tags.regexp_match(rf"(^|,)\s*{re.escape(tag)}\s*(,|$)") for tag in tag_list)))
 
         order_col = getattr(cls.model, orderby)
         base = base.order_by(sa_desc(order_col) if desc else asc(order_col), sa_desc(cls.model.id) if desc else asc(cls.model.id))

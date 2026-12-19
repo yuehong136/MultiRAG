@@ -1,8 +1,12 @@
 import hashlib
 import os
 import shutil
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
+from typing import Any
 
 import tiktoken
 
@@ -88,6 +92,65 @@ def total_token_count_from_response(resp):
         except Exception:
             pass
     return 0
+
+
+class ChatTokens(int):
+    """Carry the provider split on the driver's integer result, never on a shared model."""
+
+    prompt: int
+    completion: int
+
+    def __new__(cls, total: int, prompt: int = 0, completion: int = 0) -> "ChatTokens":
+        result = super().__new__(cls, total)
+        result.prompt, result.completion = (prompt, completion) if prompt + completion == total else (0, 0)
+        return result
+
+    def plus(self, other: int) -> "ChatTokens":
+        return ChatTokens(self + other, self.prompt + getattr(other, "prompt", 0), self.completion + getattr(other, "completion", 0))
+
+
+def chat_tokens_from_response(response: Any) -> ChatTokens:
+    """Read a provider snapshot, including usage-only final streaming chunks."""
+    usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+    if usage is None:
+        return ChatTokens(0)
+
+    def read(name: str) -> int:
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if isinstance(value, (int, str)):
+            try:
+                return max(0, int(value))
+            except ValueError:
+                return 0
+        return 0
+
+    prompt = read("prompt_tokens") or read("input_tokens")
+    completion = read("completion_tokens") or read("output_tokens")
+    return ChatTokens(read("total_tokens") or (prompt + completion), prompt, completion)
+
+
+@dataclass
+class AgentRunUsage:
+    tenant_id: str | None
+    session_id: str | None
+    user_id: str | None
+    _counts: dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0})
+    _lock: Lock = field(default_factory=Lock)
+
+    def record(self, prompt: int, completion: int, total: int) -> None:
+        # Parallel tools can run in different threads sharing the same copied context.
+        with self._lock:
+            self._counts["prompt_tokens"] += prompt
+            self._counts["completion_tokens"] += completion
+            self._counts["total_tokens"] += total
+            self._counts["calls"] += 1
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return self._counts.copy()
+
+
+agent_run_usage: ContextVar[AgentRunUsage | None] = ContextVar("agent_run_usage", default=None)
 
 
 def truncate(string: str, max_len: int) -> str:

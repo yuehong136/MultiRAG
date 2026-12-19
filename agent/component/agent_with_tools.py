@@ -97,7 +97,8 @@ class Agent(LLM, ToolBase):
             indexed_meta["function"]["name"] = indexed_name
             self.tool_meta.append(indexed_meta)
 
-        self._mcp_sessions = []  # 保存 MCP 会话引用以便预热
+        self._mcp_sessions: list[MCPToolCallSession] = []
+        reserved_names = set(self.tools)
         interaction_tool_gate_enabled = False
         mcp_name_counts: dict[str, int] = {}
         for mcp in self._param.mcp:
@@ -137,30 +138,30 @@ class Agent(LLM, ToolBase):
                         for tool_name, tool_meta in mcp["tools"].items()
                         if isinstance(tool_meta, dict) and isinstance(tool_meta.get("_meta"), dict) and tool_meta["_meta"].get("com.ofmcp/interaction-mode") == "ask-before-effect"
                     )
-            tool_call_session = MCPToolCallSession(
-                mcp_server,
-                mcp_server.variables,
-                custom_header,
-                **session_kwargs,
-            )
-            tool_call_session.image_sink = self._keep_mcp_image
-            self._mcp_sessions.append(tool_call_session)
+            aliases: dict[str, str] = {}
             for tnm, meta in mcp["tools"].items():
                 if credential_provider is not None and not credential_provider.is_authorized(tnm):
                     continue
                 model_name = tnm
-                if mcp_name_counts[tnm] > 1 or model_name in self.tools:
+                if mcp_name_counts[tnm] > 1 or model_name in reserved_names:
                     model_name = f"{tnm}_{mcp_tool_index}"
-                    while model_name in self.tools:
+                    while model_name in reserved_names:
                         mcp_tool_index += 1
                         model_name = f"{tnm}_{mcp_tool_index}"
                 mcp_tool_index += 1
                 self.tool_meta.append(
                     mcp_tool_metadata_to_openai_tool(meta, function_name=model_name),
                 )
-                self.tools[model_name] = MCPToolBinding.from_session(tool_call_session, tnm)
+                reserved_names.add(model_name)
+                aliases[model_name] = tnm
+            # Validate delegation on construction. Creating live clients waits until
+            # the run, so inspecting a DSL or rejecting a request owns no threads.
+            open_session = partial(self._open_session, mcp_server, custom_header, session_kwargs, aliases)
+            if getattr(canvas, "_loading_components", False) is True:
+                canvas._mcp_openers.append(open_session)
+            else:
+                open_session(self._mcp_sessions)
 
-        # 预热 MCP 会话：等待所有会话初始化完成
         for session in self._mcp_sessions:
             if not session.wait_ready(timeout=20):
                 logging.warning("MCP session failed to initialize, some tools may not work properly")
@@ -180,6 +181,13 @@ class Agent(LLM, ToolBase):
         )
         if self.tool_meta and self.chat_mdl is not None:
             self.chat_mdl.bind_tools(self.toolcall_session, self.tool_meta)
+
+    def _open_session(self, server: Any, headers: Any, options: dict[str, Any], aliases: dict[str, str], sessions: list[MCPToolCallSession]) -> None:
+        session = MCPToolCallSession(server, server.variables, headers, **options)
+        sessions.append(session)
+        session.image_sink = self._keep_mcp_image
+        for alias, name in aliases.items():
+            self.tools[alias] = MCPToolBinding.from_session(session, name)
 
     def _bundle_options(self) -> dict[str, Any]:
         return {**super()._bundle_options(), "max_rounds": self._param.max_rounds, "verbose_tool_use": False}

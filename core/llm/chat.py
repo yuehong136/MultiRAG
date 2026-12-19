@@ -36,7 +36,7 @@ from openai import AsyncOpenAI, OpenAI
 
 from common.exceptions import ToolError, tool_failure_text
 from common.misc_utils import thread_pool_exec
-from common.token_utils import num_tokens_from_string, total_token_count_from_response
+from common.token_utils import ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
 from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
@@ -239,6 +239,28 @@ def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+class _StreamUsage:
+    """Providers may send cumulative usage repeatedly, or only on the last chunk."""
+
+    def __init__(self) -> None:
+        self.snapshot = ChatTokens(0)
+        self.estimate = 0
+
+    def observe(self, chunk: Any) -> None:
+        self.snapshot = chat_tokens_from_response(chunk) or self.snapshot
+
+    def count_content(self, chunk: Any, content: str, *, tool_round: bool = False) -> None:
+        if not self.snapshot:
+            count = total_token_count_from_response(chunk)
+            if tool_round and count:
+                self.estimate = count
+            else:
+                self.estimate += count or num_tokens_from_string(content)
+
+    def total(self) -> ChatTokens:
+        return self.snapshot or ChatTokens(self.estimate)
+
+
 class Base(ToolHistoryMixin, ABC):
     _use_openai_clients = True
 
@@ -306,8 +328,10 @@ class Base(ToolHistoryMixin, ABC):
         request_kwargs = _chat_template_request_options({**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
         response = await self.async_client.chat.completions.create(**request_kwargs)
 
+        usage = _StreamUsage()
         async with response:
             async for resp in response:
+                usage.observe(resp)
                 if not resp.choices:
                     continue
                 if not resp.choices[0].delta.content:
@@ -323,9 +347,7 @@ class Base(ToolHistoryMixin, ABC):
                     reasoning_start = False
                     ans = resp.choices[0].delta.content
 
-                tol = total_token_count_from_response(resp)
-                if not tol:
-                    tol = num_tokens_from_string(resp.choices[0].delta.content)
+                usage.count_content(resp, resp.choices[0].delta.content)
 
                 finish_reason = resp.choices[0].finish_reason if hasattr(resp.choices[0], "finish_reason") else ""
                 if finish_reason == "length":
@@ -333,7 +355,8 @@ class Base(ToolHistoryMixin, ABC):
                         ans += LENGTH_NOTIFICATION_CN
                     else:
                         ans += LENGTH_NOTIFICATION_EN
-                yield ans, tol
+                yield ans, 0
+        yield "", usage.total()
 
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -347,8 +370,12 @@ class Base(ToolHistoryMixin, ABC):
             try:
                 async for delta_ans, tol in self._async_chat_streamly(history, gen_conf, **kwargs):
                     ans = delta_ans
-                    total_tokens += tol
-                    yield ans
+                    if isinstance(tol, ChatTokens):
+                        total_tokens = tol
+                    else:
+                        total_tokens += tol
+                    if ans or not isinstance(tol, ChatTokens):
+                        yield ans
 
                 yield total_tokens
                 return
@@ -432,7 +459,7 @@ class Base(ToolHistoryMixin, ABC):
             history.insert(0, {"role": "system", "content": system})
 
         ans = ""
-        tk_count = 0
+        tk_count = ChatTokens(0)
         hist = deepcopy(history)
         for attempt in range(self.max_retries + 1):
             history = deepcopy(hist)
@@ -442,7 +469,7 @@ class Base(ToolHistoryMixin, ABC):
                     response = await self.async_client.chat.completions.create(
                         model=self.model_name, messages=history, tools=self.tools, tool_choice="auto", **_chat_template_request_options({**gen_conf, "chat_template_kwargs": chat_template_kwargs})
                     )
-                    tk_count += total_token_count_from_response(response)
+                    tk_count = tk_count.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
                     if not response.choices or not response.choices[0].message:
                         raise Exception(f"500 response structure error. Response: {response}")
 
@@ -489,7 +516,7 @@ class Base(ToolHistoryMixin, ABC):
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
                 response, token_count = await self._async_chat(history, gen_conf, chat_template_kwargs=chat_template_kwargs)
                 ans += response
-                tk_count += token_count
+                tk_count = tk_count.plus(token_count)
                 return ans, tk_count
             except Exception as e:
                 e = await self._exceptions_async(e, attempt)
@@ -507,7 +534,7 @@ class Base(ToolHistoryMixin, ABC):
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
 
-        total_tokens = 0
+        total_tokens = ChatTokens(0)
         hist = deepcopy(history)
 
         for attempt in range(self.max_retries + 1):
@@ -531,7 +558,9 @@ class Base(ToolHistoryMixin, ABC):
                     answer = ""
 
                     async with response:
+                        usage = _StreamUsage()
                         async for resp in response:
+                            usage.observe(resp)
                             if not hasattr(resp, "choices") or not resp.choices:
                                 continue
 
@@ -571,16 +600,13 @@ class Base(ToolHistoryMixin, ABC):
                                 answer += delta.content
                                 yield delta.content
 
-                            tol = total_token_count_from_response(resp)
-                            if not tol:
-                                total_tokens += num_tokens_from_string(delta.content)
-                            else:
-                                total_tokens = tol
+                            usage.count_content(resp, delta.content, tool_round=True)
 
                             finish_reason = getattr(resp.choices[0], "finish_reason", "")
                             if finish_reason == "length":
                                 yield self._length_stop("")
 
+                    total_tokens = total_tokens.plus(usage.total())
                     if answer and not final_tool_calls:
                         yield total_tokens
                         return
@@ -619,20 +645,18 @@ class Base(ToolHistoryMixin, ABC):
                 )
 
                 async with response:
+                    usage = _StreamUsage()
                     async for resp in response:
+                        usage.observe(resp)
                         if not hasattr(resp, "choices") or not resp.choices:
                             continue
                         delta = resp.choices[0].delta
                         if not hasattr(delta, "content") or delta.content is None:
                             continue
-                        tol = total_token_count_from_response(resp)
-                        if not tol:
-                            total_tokens += num_tokens_from_string(delta.content)
-                        else:
-                            total_tokens = tol
+                        usage.count_content(resp, delta.content, tool_round=True)
                         yield delta.content
 
-                yield total_tokens
+                yield total_tokens.plus(usage.total())
                 return
 
             except Exception as e:
@@ -654,10 +678,10 @@ class Base(ToolHistoryMixin, ABC):
             final_ans = ""
             tol_token = 0
             async for delta, tol in self._async_chat_streamly(history, gen_conf, with_reasoning=False, **kwargs):
+                tol_token = tol if isinstance(tol, ChatTokens) else tol_token + tol
                 if delta.startswith("<think>") or delta.endswith("</think>"):
                     continue
                 final_ans += delta
-                tol_token = tol
 
             if len(final_ans.strip()) == 0:
                 final_ans = "**ERROR**: Empty response from reasoning model"
@@ -669,12 +693,13 @@ class Base(ToolHistoryMixin, ABC):
         request_options = _chat_template_request_options({**gen_conf, **kwargs})
         response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
 
+        tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
         if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
-            return "", 0
+            return "", tokens
         ans = response.choices[0].message.content.strip()
         if response.choices[0].finish_reason == "length":
             ans = self._length_stop(ans)
-        return ans, total_token_count_from_response(response)
+        return ans, tokens
 
     async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1608,13 +1633,14 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         for attempt in range(self.max_retries + 1):
             try:
                 async with self._completion(completion_args) as response:
+                    tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
                     if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
-                        return "", 0
+                        return "", tokens
                     ans = response.choices[0].message.content.strip()
                     if response.choices[0].finish_reason == "length":
                         ans = self._length_stop(ans)
 
-                    return ans, total_token_count_from_response(response)
+                    return ans, tokens
             except Exception as e:
                 e = await self._exceptions_async(e, attempt)
                 if e:
@@ -1640,7 +1666,9 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         for attempt in range(self.max_retries + 1):
             try:
                 async with self._completion(completion_args) as stream:
+                    usage = _StreamUsage()
                     async for resp in stream:
+                        usage.observe(resp)
                         if not hasattr(resp, "choices") or not resp.choices:
                             continue
 
@@ -1659,10 +1687,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                             reasoning_start = False
                             ans = delta.content
 
-                        tol = total_token_count_from_response(resp)
-                        if not tol:
-                            tol = num_tokens_from_string(delta.content)
-                        total_tokens += tol
+                        usage.count_content(resp, delta.content)
 
                         finish_reason = resp.choices[0].finish_reason if hasattr(resp.choices[0], "finish_reason") else ""
                         if finish_reason == "length":
@@ -1675,7 +1700,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                         if kwargs.get("with_reasoning", True) and _reasoning and delta.content:
                             reasoning_start = False
                             yield delta.content
-                yield total_tokens
+                yield usage.total()
                 return
             except Exception as e:
                 e = await self._exceptions_async(e, attempt)
@@ -1735,7 +1760,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             history.insert(0, {"role": "system", "content": system})
 
         ans = ""
-        tk_count = 0
+        tk_count = ChatTokens(0)
         hist = deepcopy(history)
         for attempt in range(self.max_retries + 1):
             history = deepcopy(hist)
@@ -1745,7 +1770,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
 
                     completion_args = self._construct_completion_args(history=history, stream=False, tools=True, **{**gen_conf, "chat_template_kwargs": chat_template_kwargs})
                     async with self._completion(completion_args) as response:
-                        tk_count += total_token_count_from_response(response)
+                        tk_count = tk_count.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
 
                     if not hasattr(response, "choices") or not response.choices or not response.choices[0].message:
                         raise Exception(f"500 response structure error. Response: {response}")
@@ -1793,7 +1818,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
 
                 response, token_count = await self.async_chat("", history, gen_conf, chat_template_kwargs=chat_template_kwargs)
                 ans += response
-                tk_count += token_count
+                tk_count = tk_count.plus(token_count)
                 return ans, tk_count
 
             except Exception as e:
@@ -1812,7 +1837,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
 
-        total_tokens = 0
+        total_tokens = ChatTokens(0)
         hist = deepcopy(history)
 
         for attempt in range(self.max_retries + 1):
@@ -1828,7 +1853,9 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                         final_tool_calls = {}
                         answer = ""
 
+                        usage = _StreamUsage()
                         async for resp in response:
+                            usage.observe(resp)
                             if not hasattr(resp, "choices") or not resp.choices:
                                 continue
 
@@ -1868,16 +1895,13 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                                 answer += delta.content
                                 yield delta.content
 
-                            tol = total_token_count_from_response(resp)
-                            if not tol:
-                                total_tokens += num_tokens_from_string(delta.content)
-                            else:
-                                total_tokens = tol
+                            usage.count_content(resp, delta.content, tool_round=True)
 
                             finish_reason = getattr(resp.choices[0], "finish_reason", "")
                             if finish_reason == "length":
                                 yield self._length_stop("")
 
+                    total_tokens = total_tokens.plus(usage.total())
                     if answer and not final_tool_calls:
                         yield total_tokens
                         return
@@ -1918,20 +1942,18 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                     timeout=self.timeout,
                 )
 
+                usage = _StreamUsage()
                 async for resp in response:
+                    usage.observe(resp)
                     if not hasattr(resp, "choices") or not resp.choices:
                         continue
                     delta = resp.choices[0].delta
                     if not hasattr(delta, "content") or delta.content is None:
                         continue
-                    tol = total_token_count_from_response(resp)
-                    if not tol:
-                        total_tokens += num_tokens_from_string(delta.content)
-                    else:
-                        total_tokens = tol
+                    usage.count_content(resp, delta.content, tool_round=True)
                     yield delta.content
 
-                yield total_tokens
+                yield total_tokens.plus(usage.total())
                 return
 
             except Exception as e:
@@ -1957,6 +1979,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             completion_args.update(
                 {
                     "stream": stream,
+                    "stream_options": {"include_usage": True},
                 }
             )
         if tools and self.tools:
