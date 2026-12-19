@@ -121,8 +121,16 @@ class UpdateSessionRequest(BaseModel):
 
 
 class DeleteSessionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     ids: list[str] | None = None
-    delete_all: bool = False
+    delete_all: StrictBool = False
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if self.delete_all and "ids" in self.model_fields_set:
+            raise ValueError("Use only one of ids or delete_all")
+        return self
 
 
 class TTSRequest(BaseModel):
@@ -1212,6 +1220,7 @@ async def update_session(
 
 @router.delete("/chats/{chat_id}/sessions", summary="Delete chat sessions")
 async def delete_sessions(
+    raw_request: Request,
     chat_id: str,
     request: DeleteSessionsRequest,
     db: AsyncSession = Depends(get_async_db),
@@ -1220,6 +1229,10 @@ async def delete_sessions(
 ) -> Response:
     if not await db.run_sync(lambda s: _owned_chat_exists(s, tenant_id, chat_id)):  # TODO(async-phase4)
         return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+
+    pairs = json.loads(await raw_request.body(), object_pairs_hook=list)
+    if len(pairs) != len(request.model_fields_set):
+        return JSONResponse(status_code=400, content={"code": 400, "message": "Duplicate selector"})
 
     try:
         session_ids = request.ids

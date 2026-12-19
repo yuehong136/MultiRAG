@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -200,6 +201,18 @@ def test_session_projection_partial_delete_and_denial(rest_chat_contract: RestCh
     ):
         assert ctx.request(method, path, credential=credential, json=body).json()["code"] != 0
         assert ctx.snapshot() == before
+    path = f"/chats/{chat['id']}/sessions"
+    for invalid in ({"ids": [], "delete_all": True}, {"ids": None, "delete_all": True}, {"delete_all": "true"}, {"delete_all": 1}, {"session_ids": [], "delete_all": True}):
+        assert ctx.request("DELETE", path, credential=credential, json=invalid).status_code == 422
+        assert ctx.snapshot() == before
+    repeated = requests.delete(
+        f"{ctx.runtime['base']}/api/v1{path}",
+        headers={"Authorization": f"Bearer {ctx.runtime[credential]}", "Content-Type": "application/json"},
+        timeout=30,
+        data='{"delete_all":false,"delete_all":true}',
+    )
+    assert repeated.status_code == 400
+    assert ctx.snapshot() == before
     result = ctx.request("DELETE", f"/chats/{chat['id']}/sessions", credential=credential, json={"ids": [sessions[0], sessions[0], foreign_session, "missing"]}).json()
     assert result["code"] == 0 and result["data"]["success_count"] == 1 and len(result["data"]["errors"]) == 3
     assert ctx.read_session(sessions[0]) is None and ctx.read_session(foreign_session) is not None
