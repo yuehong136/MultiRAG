@@ -289,6 +289,15 @@ def sandbox_admin_runtime(postgres_service: None, monkeypatch: pytest.MonkeyPatc
                 client.reload_provider()
 
 
+def test_admin_plan_summary_requires_admin_and_reports_unsupported(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    http, headers, _, _ = sandbox_admin_runtime
+    path = "/api/v1/admin/users/plan/summary"
+    for denied in ({}, headers["user"]):
+        assert http.get(path, headers=denied).status_code in {401, 403}
+    reply = http.get(path, headers=headers["admin"])
+    assert reply.status_code == 501 and reply.json()["code"] == 501 and not reply.json().get("data")
+
+
 def test_admin_sandbox_identity_strict_types_defaults_and_no_denied_effects(
     sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
