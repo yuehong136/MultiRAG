@@ -188,16 +188,16 @@ def _catalog_selector(selector: str) -> str:
 async def _find_provider(db: AsyncSession, tenant_id: str, selector: str) -> TenantModelProvider | None:
     """Resolve owned ID, exact name, then an unambiguous case-insensitive name."""
     selector = selector.strip()
+    owned = TenantModelProvider.tenant_id == tenant_id
+    folded = func.lower(TenantModelProvider.provider_name) == selector.lower()
+    variants = select(func.count(TenantModelProvider.id)).where(owned, folded).correlate(None).scalar_subquery()
     query = (
         select(TenantModelProvider)
-        .where(TenantModelProvider.tenant_id == tenant_id, or_(func.lower(TenantModelProvider.provider_name) == selector.lower(), TenantModelProvider.id == selector))
-        .order_by((TenantModelProvider.id == selector).desc(), (TenantModelProvider.provider_name == selector).desc())
-        .limit(2)
+        .where(owned, or_(TenantModelProvider.id == selector, TenantModelProvider.provider_name == selector, folded & (variants == 1)))
+        .order_by((TenantModelProvider.id == selector).desc())
+        .limit(1)
     )
-    rows = (await db.scalars(query)).all()
-    if rows and (len(rows) == 1 or rows[0].id == selector or rows[0].provider_name == selector):
-        return rows[0]
-    return None
+    return await db.scalar(query)
 
 
 async def catalog_provider_name(db: AsyncSession, tenant_id: str, selector: str) -> str:

@@ -1099,6 +1099,14 @@ HTTP 状态与对应业务码。
 结果 `data` 是按创建时间倒序排列的任务数组，含任务、数据集和文档 ID、状态与进度。
 仅返回当前用户上传、仍有权访问的文档的解析和 Dataflow 任务。指定无权访问的数据集会返回业务错误。
 
+### 移除当前用户的文档摄取任务
+
+`DELETE /api/v1/datasets/ingestion/tasks` 使用 JWT 或 API Key，提交 `{"tasks":["<id1>","<id2>"]}`，
+对应 CLI 命令 `REMOVE INGESTION TASKS 'id1 id2';`。每次接受 1 至 100 个不同任务 ID。
+服务只移除调用者自己有权访问的非运行中任务记录，保留文档与已索引内容。Python 端保留重跑和清理仍需使用的分块 ID 所在记录。
+任一任务不存在、无权操作或不可移除时，整批回滚。成功响应按输入顺序返回 `data` 数组，
+每项包含 `task_id` 与 `"remove":"success"`。
+
 ### 数据集摄取日志
 
 `GET /api/v1/datasets/{dataset_id}/ingestions` 按现行数据集访问权限读取摄取日志，

@@ -13,11 +13,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from api.apps.services.memory_api_service import MessageService
-from api.db.db_models import Dialog, Knowledgebase, Memory, Search, Tenant, UserCanvas, UserCanvasVersion
+from api.db.db_models import Dialog, Knowledgebase, Memory, Search, Task, Tenant, UserCanvas, UserCanvasVersion
 from api.db.joint_services import memory_write_runtime
 from common import settings
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.dataset_management_http import management_api as management_api
 from tests.support.registered_model import register_model
+from tests.support.resource_journal import ResourceJournal
 
 
 def test_go_cli_resource_lifecycle(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -84,3 +86,38 @@ def test_go_cli_resource_lifecycle(release_api: dict[str, Any], monkeypatch: pyt
                 elif entity is not UserCanvas:
                     db.execute(delete(entity).where(scope, clause))
                 db.commit()
+
+
+def test_go_cli_remove_ingestion_tasks(management_api: dict[str, Any], tmp_path: Path) -> None:
+    env = management_api
+    executable = tmp_path / "cli"
+    subprocess.run([os.environ.get("MULTIRAG_TEST_GO", "go"), "build", "-o", str(executable), "./cmd/multirag-cli.go"], check=True, timeout=200)
+    first, second = uuid4().hex, uuid4().hex
+    journal = ResourceJournal("ingestion-task-cli")
+    journal.event("reserve-sql", database=env["engine"].url.database, tasks=[first, second])
+
+    def run(verb: str) -> str:
+        args = [str(executable), "-h", urlsplit(env["base"]).netloc, "-t", env["keys"][0], "-o", "json", verb]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60, cwd=tmp_path, env={**os.environ, "HOME": str(tmp_path)})
+        assert result.returncode == 0, verb
+        return result.stdout
+
+    def remaining() -> set[str]:
+        with Session(env["engine"]) as db:
+            return set(db.scalars(select(Task.id).where(Task.id.in_([first, second]))))
+
+    try:
+        with Session(env["engine"]) as db:
+            db.add_all([Task(id=identifier, doc_id=env["documents"][0], progress=1) for identifier in (first, second)])
+            db.commit()
+        assert first in run("LIST INGESTION TASKS;")
+        output = run(f"REMOVE INGESTION TASKS '{first} {second}';")
+        assert first in output and second in output and "success" in output
+        assert not remaining()
+        assert first not in run("LIST INGESTION TASKS;")
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(delete(Task).where(Task.id.in_([first, second])))
+            db.commit()
+        assert not remaining()
+        journal.event("sql-cleanup-readback", remaining=0)

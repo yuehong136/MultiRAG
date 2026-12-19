@@ -637,6 +637,11 @@ default document page. Ambiguous names require an ID.
 scope your ingestion tasks to one dataset. Omit `FROM` to see all your tasks.
 The tasks endpoint takes a JSON GET body containing `dataset_id` or null.
 
+Use `REMOVE INGESTION TASKS 'id1 id2';` for up to 100 distinct job IDs.
+The server verifies ownership, dataset access and job state before removing
+the whole selection. Active jobs and Python jobs whose chunk IDs are still
+needed for a rerun cannot be removed. Documents and indexed chunks are retained.
+
 ## Bedrock and FuturMix
 
 Bedrock instances may omit `URL`: runtime and control endpoints are derived from

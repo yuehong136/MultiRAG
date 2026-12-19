@@ -1,13 +1,22 @@
-"""Read document ingestion jobs using current dataset access and document ownership."""
+"""Manage document ingestion jobs using current dataset access and document ownership."""
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Document, Knowledgebase, Task
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from common.constants import TaskStatus
+
+
+def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
+    return (
+        Document.created_by == user_id,
+        Document.status == "1",
+        Task.task_type.in_(("", "dataflow", "dataflow_rerun")),
+        KnowledgebaseService._visibility_and_status_filter(user_id),
+    )
 
 
 async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str | None) -> tuple[bool, list[dict[str, Any]] | str]:
@@ -20,12 +29,7 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
         select(Task.id, Task.doc_id, Task.task_type, Task.progress, Task.create_time, Task.update_time, Document.kb_id, Document.run)
         .join(Document, Document.id == Task.doc_id)
         .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
-        .where(
-            Document.created_by == user_id,
-            Document.status == "1",
-            Task.task_type.in_(("", "dataflow", "dataflow_rerun")),
-            KnowledgebaseService._visibility_and_status_filter(user_id),
-        )
+        .where(*_owned_jobs(user_id))
         .order_by(Task.create_time.desc(), Task.id.desc())
     )
     if dataset_id is not None:
@@ -57,3 +61,36 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
             }
         )
     return True, tasks
+
+
+async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
+    """Remove an entire selection or roll it back, preserving documents and index state."""
+    # Python page jobs also carry the chunk IDs needed to clean up and reuse
+    # parser output on a rerun. A task record with live references must stay.
+    eligible = (
+        select(Task.id)
+        .join(Document, Document.id == Task.doc_id)
+        .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+        .where(
+            *_owned_jobs(user_id),
+            Task.id.in_(task_ids),
+            Document.run.in_((TaskStatus.UNSTART, TaskStatus.DONE, TaskStatus.CANCEL, TaskStatus.FAIL)),
+            or_(Task.progress <= 0, Task.progress >= 1, Document.run == TaskStatus.CANCEL),
+            or_(Task.chunk_ids.is_(None), Task.chunk_ids == ""),
+        )
+        .order_by(Task.id)
+        .with_for_update()
+    )
+    try:
+        selected = list(await db.scalars(eligible))
+        if not task_ids or len(selected) != len(task_ids):
+            await db.rollback()
+            return False, "One or more ingestion tasks cannot be removed."
+        removed = await db.scalars(delete(Task).where(Task.id.in_(selected)).returning(Task.id))
+        if set(removed) != set(task_ids):
+            raise RuntimeError("Ingestion task removal was not confirmed")
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+    return True, [{"task_id": identifier, "remove": "success"} for identifier in task_ids]

@@ -128,6 +128,27 @@ func checkpointFiles(checkpoints []entity.JSONMap) []string {
 	return names
 }
 
+func removableIngestionStatuses() []string {
+	return []string{common.IngestionTaskCreated, common.IngestionTaskStopped, common.IngestionTaskCompleted, common.IngestionTaskFailed}
+}
+
+// RemoveOwned deletes job records only. The same statement checks current
+// ownership, dataset visibility and state. A partial match rolls back the batch.
+func (dao *IngestionTaskDAO) RemoveOwned(ctx context.Context, userID string, taskIDs []string) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Where("user_id=? AND id IN ? AND status IN ?", userID, taskIDs, removableIngestionStatuses()).
+			Where("dataset_id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).
+			Delete(&entity.IngestionTask{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(taskIDs)) {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
+}
+
 func (dao *IngestionTaskDAO) RemoveByAPIServerOrAdminServer(taskID string, userID *string) (*TaskInfo, error) {
 	info := TaskInfo{TaskID: taskID}
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -138,9 +159,7 @@ func (dao *IngestionTaskDAO) RemoveByAPIServerOrAdminServer(taskID string, userI
 		if userID != nil && task.UserID != *userID {
 			return errors.New("task does not belong to the user")
 		}
-		switch task.Status {
-		case common.IngestionTaskCreated, common.IngestionTaskStopped, common.IngestionTaskCompleted, common.IngestionTaskFailed:
-		default:
+		if !slices.Contains(removableIngestionStatuses(), task.Status) {
 			return fmt.Errorf("task %s is executing, cannot be removed", taskID)
 		}
 		var tasklets []entity.IngestionTasklet

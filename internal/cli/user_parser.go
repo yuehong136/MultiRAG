@@ -23,6 +23,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 func (p *Parser) parseAPILoginUser() (*Command, error) {
@@ -1210,6 +1212,8 @@ func (p *Parser) parseAPIRemoveCommands() (*Command, error) {
 	p.nextToken() // consume REMOVE
 
 	switch p.curToken.Type {
+	case TokenIngestion:
+		return p.parseAPIRemoveTask()
 	case TokenTag:
 		return p.parseDevRemoveTags()
 	case TokenChunks, TokenAll:
@@ -1217,6 +1221,26 @@ func (p *Parser) parseAPIRemoveCommands() (*Command, error) {
 	default:
 		return nil, fmt.Errorf("unknown REMOVE target: %s", p.curToken.Value)
 	}
+}
+
+func (p *Parser) parseAPIRemoveTask() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenTasks {
+		return nil, fmt.Errorf("expected TASKS")
+	}
+	p.nextToken()
+	value, err := p.parseQuotedString()
+	ids := strings.Fields(value)
+	if err != nil || !common.ValidIngestionTaskIDs(ids) {
+		return nil, fmt.Errorf("invalid ingestion task IDs")
+	}
+	p.nextToken()
+	if err := p.finishServerCommand(); err != nil {
+		return nil, err
+	}
+	cmd := NewCommand("api_remove_task")
+	cmd.Params["tasks"] = ids
+	return cmd, nil
 }
 
 var errDuplicateModelTokenLimit = errors.New("duplicate token limit")

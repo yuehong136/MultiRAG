@@ -208,6 +208,8 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.MediaCommand(cmd, "ocr")
 	case "api_list_dataset_files":
 		return c.APIListDatasetFilesCommand(cmd)
+	case "api_remove_task":
+		return c.APIRemoveTaskCommand(cmd)
 	case "api_list_ingestion_tasks":
 		return c.ListUserIngestionTasks(cmd)
 	case "api_list_dataset_documents":
