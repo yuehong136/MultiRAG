@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"multirag/internal/entity"
 )
@@ -203,4 +204,37 @@ func (dao *ChatDAO) QueryByTenantIDAndID(tenantID string, chatID string, status 
 	var chats []*entity.Chat
 	err := DB.Where("tenant_id = ? AND id = ? AND status = ?", tenantID, chatID, status).Find(&chats).Error
 	return chats, err
+}
+
+func (dao *ChatDAO) ExistsByNameTenantStatus(name, tenantID, status string) (bool, error) {
+	var count int64
+	err := DB.Model(&entity.Chat{}).
+		Where("name = ? AND tenant_id = ? AND status = ?", name, tenantID, status).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// CreateREST preserves explicitly set zero thresholds despite GORM column defaults.
+func (dao *ChatDAO) CreateREST(chat *entity.Chat) error {
+	similarity, weight := chat.SimilarityThreshold, chat.VectorSimilarityWeight
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var tenant entity.Tenant
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND status=?", chat.TenantID, string(entity.StatusValid)).Take(&tenant).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&entity.Chat{}).Where("name=? AND tenant_id=? AND status=?", chat.Name, chat.TenantID, string(entity.StatusValid)).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return gorm.ErrDuplicatedKey
+		}
+		if err := tx.Create(chat).Error; err != nil {
+			return err
+		}
+		if similarity != chat.SimilarityThreshold || weight != chat.VectorSimilarityWeight {
+			return tx.Model(chat).UpdateColumns(map[string]any{"similarity_threshold": similarity, "vector_similarity_weight": weight}).Error
+		}
+		return nil
+	})
 }

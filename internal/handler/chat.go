@@ -18,6 +18,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -346,4 +347,98 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 		"data":    result,
 		"message": "success",
 	})
+}
+
+var chatNullableFields = map[string]bool{"name": true, "meta_data_filter": true, "dataset_ids": true, "kb_ids": true, "llm_id": true, "llm_setting": true, "prompt_config": true, "rerank_id": true, "icon": true, "language": true, "description": true}
+
+// Create creates a chat.
+// @Summary Create Chat
+// @Description Create a chat, aligned with Python POST /api/v1/chats.
+// @Tags chat
+// @Accept json
+// @Produce json
+// @Param request body service.CreateChatRequest true "chat configuration"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/v1/chats [post]
+func (h *ChatHandler) Create(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	var req map[string]interface{}
+	if err := bindObjectJSONNullable(c, &req, chatNullableFields); err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+	if req == nil {
+		req = map[string]interface{}{}
+	}
+
+	result, code, err := h.chatService.Create(user.ID, req)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    common.CodeSuccess,
+		"data":    result,
+		"message": "success",
+	})
+}
+
+// UpdateChat updates a chat by ID using REST PUT semantics.
+func (h *ChatHandler) UpdateChat(c *gin.Context) {
+	h.updateChatByMethod(c, false)
+}
+
+// PatchChat updates a chat by ID using REST PATCH semantics.
+func (h *ChatHandler) PatchChat(c *gin.Context) {
+	h.updateChatByMethod(c, true)
+}
+
+func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	chatID := c.Param("chat_id")
+	if chatID == "" {
+		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		return
+	}
+
+	var req map[string]interface{}
+	if err := bindObjectJSONNullable(c, &req, chatNullableFields); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	var (
+		result map[string]interface{}
+		err    error
+	)
+	if patch {
+		result, err = h.chatService.PatchChat(user.ID, chatID, req)
+	} else {
+		result, err = h.chatService.UpdateChat(user.ID, chatID, req)
+	}
+	if err != nil {
+		if errors.Is(err, service.ErrNoChatAuthorization) {
+			c.JSON(http.StatusOK, gin.H{
+				"code":    common.CodeAuthenticationError,
+				"data":    false,
+				"message": "No authorization.",
+			})
+			return
+		}
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, "success")
 }

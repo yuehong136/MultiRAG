@@ -35,6 +35,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/storage"
 )
 
 // ChatSessionService chat session (conversation) service
@@ -675,4 +676,303 @@ func formatReferenceChunks(ref map[string]any) []map[string]any {
 		chunks = append(chunks, chunk)
 	}
 	return ChunksFormat(chunks)
+}
+
+func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
+	name := "New session"
+	if rawName, exists := req["name"]; exists {
+		nameStr, ok := rawName.(string)
+		if !ok || strings.TrimSpace(nameStr) == "" {
+			return nil, common.CodeDataError, errors.New("`name` can not be empty.")
+		}
+		name = strings.TrimSpace(nameStr)
+	}
+	nameRunes := []rune(name)
+	if len(nameRunes) > 255 {
+		name = string(nameRunes[:255])
+	}
+
+	var payload *ChatSessionPayload
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		dialog, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		if errors.Is(err, ErrChatSessionAccessDenied) {
+			code = common.CodeAuthenticationError
+			return errors.New("No authorization.")
+		}
+		if err != nil {
+			return err
+		}
+		prologue := ""
+		if dialog.PromptConfig != nil {
+			if value, ok := dialog.PromptConfig["prologue"].(string); ok {
+				prologue = value
+			}
+		}
+		messagesJSON, _ := json.Marshal([]map[string]interface{}{
+			{
+				"role":    "assistant",
+				"content": prologue,
+			},
+		})
+
+		referenceJSON, _ := json.Marshal([]interface{}{})
+
+		conv := &entity.ChatSession{
+			ID:        common.GenerateUUID(),
+			DialogID:  chatID,
+			Name:      &name,
+			Message:   messagesJSON,
+			UserID:    &userID,
+			Reference: referenceJSON,
+		}
+
+		if err := tx.Create(conv).Error; err != nil {
+			return err
+		}
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx, conv.ID, chatID)
+		if err != nil {
+			return err
+		}
+		payload, err = buildSessionPayload(row, nil)
+		return err
+	})
+	if err != nil {
+		return nil, code, err
+	}
+	return payload, common.CodeSuccess, nil
+}
+
+func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID string, req map[string]interface{}) (interface{}, string, common.ErrorCode, error) {
+	_, err := s.ensureOwnedChat(dao.DB.WithContext(ctx), userID, chatID)
+	if err != nil && !errors.Is(err, ErrChatSessionAccessDenied) {
+		return nil, "", common.CodeServerError, err
+	}
+	if err != nil {
+		return false, "No authorization.", common.CodeAuthenticationError, errors.New("No authorization.")
+	}
+
+	if len(req) == 0 {
+		return map[string]interface{}{}, "success", common.CodeSuccess, nil
+	}
+
+	for key := range req {
+		if key != "ids" && key != "delete_all" {
+			return nil, "", common.CodeBadRequest, errors.New("Invalid selector.")
+		}
+	}
+	_, present := req["ids"]
+	sessionIDs, hasIDs := stringSliceFromValue(req["ids"])
+	deleteAll, isBool := req["delete_all"].(bool)
+	if _, ok := req["delete_all"]; ok && !isBool || present && (!hasIDs || deleteAll) {
+		return nil, "", common.CodeBadRequest, errors.New("Invalid selector.")
+	}
+	if !hasIDs || len(sessionIDs) == 0 {
+
+		if deleteAll {
+			sessions, err := s.chatSessionDAO.ListByDialogID(chatID)
+			if err != nil {
+				return nil, "", common.CodeServerError, err
+			}
+			for _, session := range sessions {
+				sessionIDs = append(sessionIDs, session.ID)
+			}
+			if len(sessionIDs) == 0 {
+				return map[string]interface{}{}, "success", common.CodeSuccess, nil
+			}
+		} else {
+			return map[string]interface{}{}, "success", common.CodeSuccess, nil
+		}
+	}
+
+	uniqueIDs, duplicateMessages := checkDuplicateChatSessionIDs(sessionIDs)
+
+	errorsList := make([]string, 0)
+	successCount := 0
+	cleanupFailed := false
+
+	for _, sid := range uniqueIDs {
+		err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "runtime-upload-cleanup:"+userID).Error; err != nil {
+				return err
+			}
+			if _, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID); err != nil {
+				return err
+			}
+			row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx.Clauses(clause.Locking{Strength: "UPDATE"}), sid, chatID)
+			if err != nil {
+				return err
+			}
+			if err = s.removeSessionUploadFiles(tx, userID, row); err != nil {
+				return err
+			}
+			result := tx.Where("id=? AND dialog_id=?", sid, chatID).Delete(&entity.ChatSession{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+			return nil
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			errorsList = append(errorsList, fmt.Sprintf("The chat doesn't own the session %s", sid))
+			continue
+		}
+		if err != nil {
+			errorsList = append(errorsList, fmt.Sprintf("Session %s deletion could not be confirmed.", sid))
+			cleanupFailed = true
+			continue
+		}
+		successCount++
+	}
+
+	allErrors := append(errorsList, duplicateMessages...)
+
+	if len(allErrors) > 0 {
+		if successCount > 0 {
+			return map[string]interface{}{
+				"success_count": successCount,
+				"errors":        allErrors,
+			}, fmt.Sprintf("Partially deleted %d sessions with %d errors", successCount, len(allErrors)), common.CodeSuccess, nil
+		}
+
+		if cleanupFailed {
+			return nil, "", common.CodeServerError, errors.New(strings.Join(allErrors, "; "))
+		}
+		return nil, "", common.CodeDataError, errors.New(strings.Join(allErrors, "; "))
+	}
+
+	return true, "success", common.CodeSuccess, nil
+}
+
+func stringSliceFromValue(value interface{}) ([]string, bool) {
+	var raw []interface{}
+	switch typed := value.(type) {
+	case []interface{}:
+		raw = typed
+	case []string:
+		raw = make([]interface{}, 0, len(typed))
+		for _, item := range typed {
+			raw = append(raw, item)
+		}
+	default:
+		return nil, false
+	}
+
+	ids := make([]string, 0, len(raw))
+	for _, item := range raw {
+		id, ok := item.(string)
+		if !ok || strings.TrimSpace(id) == "" {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+func checkDuplicateChatSessionIDs(ids []string) ([]string, []string) {
+	idCount := make(map[string]int, len(ids))
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		idCount[id]++
+		if idCount[id] == 1 {
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+
+	duplicateMessages := make([]string, 0)
+	for _, id := range uniqueIDs {
+		if idCount[id] > 1 {
+			duplicateMessages = append(duplicateMessages, fmt.Sprintf("Duplicate session ids: %s", id))
+		}
+	}
+	return uniqueIDs, duplicateMessages
+}
+
+// removeSessionUploadFiles follows the same owner lock and namespace as Python.
+// Never use client-supplied locations or remove a shared or managed upload.
+func (s *ChatSessionService) removeSessionUploadFiles(tx *gorm.DB, owner string, session *entity.ChatSession) error {
+	messages, err := parseMessages(session.Message)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, msg := range messages {
+		for _, field := range []string{"files", "generated_files"} {
+			items, _ := msg[field].([]any)
+			for _, item := range items {
+				file, _ := item.(map[string]any)
+				id, _ := file["id"].(string)
+				if file["created_by"] != owner || !runtimeUploadID.MatchString(id) || seen[id] {
+					continue
+				}
+				seen[id] = true
+				keys = append(keys, id)
+			}
+		}
+	}
+	// Linked image batches need the production gallery retirement transaction.
+	tables := map[string]bool{}
+	var names []string
+	if err := tx.Raw("SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_name IN ('t_ai_image_batches','t_ai_video_jobs')").Scan(&names).Error; err != nil {
+		return err
+	}
+	for _, name := range names {
+		tables[name] = true
+	}
+	if tables["t_ai_image_batches"] {
+		var linked bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM t_ai_image_batches WHERE session_id=? AND chat_id=?)", session.ID, session.DialogID).Scan(&linked).Error; err != nil {
+			return err
+		}
+		if linked {
+			return errors.New("managed image session requires production deletion")
+		}
+	}
+	var remove []string
+	for _, id := range keys {
+		referenced := false
+		// Pass jsonpath as data so GORM does not interpret its predicate as a placeholder.
+		path := "$.** ? (@.id == $attachment || @.file_id == $attachment)"
+		vars := fmt.Sprintf(`{"attachment":"%s"}`, id)
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM t_ai_conversations WHERE id<>? AND jsonb_path_exists(message,?::jsonpath,?::jsonb))
+            OR EXISTS(SELECT 1 FROM t_ai_api4conversations WHERE jsonb_path_exists(message,?::jsonpath,?::jsonb) OR jsonb_path_exists(dsl,?::jsonpath,?::jsonb))`, session.ID, path, vars, path, vars, path, vars).Scan(&referenced).Error; err != nil {
+			return err
+		}
+		if referenced {
+			continue
+		}
+		if tables["t_ai_image_batches"] {
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM t_ai_image_batches WHERE owner_id=? AND state<>'removed' AND (mask_file_id=? OR input_ids@>jsonb_build_array(?::text) OR images@>jsonb_build_array(jsonb_build_object('id',?::text))))`, owner, id, id, id).Scan(&referenced).Error; err != nil {
+				return err
+			}
+			if referenced {
+				continue
+			}
+		}
+		if tables["t_ai_video_jobs"] {
+			if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM t_ai_video_jobs WHERE owner_id=? AND scope='platform' AND frame_id=?)", owner, id).Scan(&referenced).Error; err != nil {
+				return err
+			}
+			if referenced {
+				continue
+			}
+		}
+		remove = append(remove, id, id+".upload.json")
+	}
+	if len(remove) == 0 {
+		return nil
+	}
+	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
+	checker, ok := store.(agentUploadObjectChecker)
+	if !ok {
+		return ErrAgentUploadCleanup
+	}
+	return compensateAgentUploads(tx.Statement.Context, store, checker, owner+"-downloads", remove, nil)
 }

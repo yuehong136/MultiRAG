@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"multirag/internal/common"
 
@@ -399,4 +400,92 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeBadRequest, "user_id is required")
+		return
+	}
+
+	chatID := strings.TrimSpace(c.Param("chat_id"))
+	if chatID == "" {
+		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		return
+	}
+
+	req := map[string]interface{}{}
+	if c.Request.ContentLength != 0 {
+		if err := bindObjectJSON(c, &req); err != nil {
+			jsonError(c, common.CodeBadRequest, err.Error())
+			return
+		}
+	}
+
+	result, code, err := h.chatSessionService.CreateSession(c.Request.Context(), userID, chatID, req)
+	if err != nil {
+		if code == common.CodeAuthenticationError {
+			jsonResponse(c, code, false, err.Error())
+			return
+		}
+		if code == common.CodeServerError {
+			jsonError(c, code, "Session operation failed.")
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	chatID := strings.TrimSpace(c.Param("chat_id"))
+	if chatID == "" {
+		jsonError(c, common.CodeBadRequest, "chat_id is required")
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeBadRequest, "user_id is required")
+		return
+	}
+
+	req := map[string]interface{}{}
+	if c.Request.ContentLength != 0 {
+		if err := bindObjectJSON(c, &req); err != nil {
+			jsonError(c, common.CodeBadRequest, err.Error())
+			return
+		}
+	}
+
+	result, message, code, err := h.chatSessionService.DeleteSessions(c.Request.Context(), userID, chatID, req)
+	if err != nil {
+		if code == common.CodeAuthenticationError {
+			jsonResponse(c, code, false, err.Error())
+			return
+		}
+		if code == common.CodeServerError {
+			jsonError(c, code, "Session operation failed.")
+			return
+		}
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, message)
 }
