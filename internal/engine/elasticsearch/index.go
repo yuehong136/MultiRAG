@@ -18,6 +18,37 @@ func (e *elasticsearchEngine) CreateChunkStore(ctx context.Context, base, datase
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(base, "memory_") {
+		if vectorSize > 4096 {
+			return fmt.Errorf("memory vector dimension exceeds 4096")
+		}
+		if _, _, err := types.MemoryMessageAddress(strings.TrimPrefix(base, "memory_"), dataset, 0); err != nil {
+			return err
+		}
+		if exists {
+			return e.ensureMemoryMessageVectorMapping(ctx, base, vectorSize)
+		}
+		raw, err := json.Marshal(getMemoryMessageMapping(vectorSize))
+		if err != nil {
+			return err
+		}
+		res, err := (&esapi.IndicesCreateRequest{Index: base, Body: bytes.NewReader(raw)}).Do(ctx, e.client)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.IsError() {
+			if present, checkErr := e.indexExists(ctx, base); checkErr == nil && present {
+				return e.ensureMemoryMessageVectorMapping(ctx, base, vectorSize)
+			}
+			return fmt.Errorf("create memory index failed")
+		}
+		var ack struct{ Acknowledged bool }
+		if json.NewDecoder(res.Body).Decode(&ack) != nil || !ack.Acknowledged {
+			return fmt.Errorf("memory index not acknowledged")
+		}
+		return nil
+	}
 	if exists {
 		body, err := json.Marshal(map[string]interface{}{"properties": map[string]interface{}{fmt.Sprintf("q_%d_vec", vectorSize): map[string]interface{}{"type": "dense_vector", "dims": vectorSize, "index": true, "similarity": "cosine"}}})
 		if err != nil {
@@ -55,6 +86,12 @@ func (e *elasticsearchEngine) DropChunkStore(ctx context.Context, base, dataset 
 func (e *elasticsearchEngine) InsertChunks(ctx context.Context, documents []map[string]interface{}, base, dataset string) ([]string, error) {
 	if strings.TrimSpace(dataset) == "" {
 		return nil, fmt.Errorf("dataset scope is required")
+	}
+	if strings.HasPrefix(base, "memory_") {
+		if len(documents) != 1 {
+			return nil, fmt.Errorf("one memory message required")
+		}
+		return e.InsertMemoryMessage(ctx, base, dataset, documents[0])
 	}
 	return e.bulkInsert(ctx, base, documents, dataset)
 }

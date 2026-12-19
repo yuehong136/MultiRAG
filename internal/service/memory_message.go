@@ -83,7 +83,7 @@ func (s *MemoryService) withMemoryWrite(ctx context.Context, userID, memoryID st
 	})
 }
 
-func (s *MemoryService) UpdateMessage(ctx context.Context, userID, memoryID string, messageID int64, status bool) (bool, error) {
+func (s *MemoryService) UpdateMessageStatus(ctx context.Context, userID, memoryID string, messageID int64, status bool) (bool, error) {
 	err := s.withMemoryWrite(ctx, userID, memoryID, messageID, func(ctx context.Context, memory *entity.Memory) error {
 		if s.docEngine == nil {
 			return types.ErrMemoryWriteUnavailable
@@ -137,4 +137,8 @@ func legacyMemoryQuery(db *gorm.DB) (*gorm.DB, error) {
 		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_writer_admissions a WHERE a.memory_id=m.id AND (a.tenant_id<>m.tenant_id OR a.publication_state<>'ready'))")
 	}
 	return q, nil
+}
+
+func (s *MemoryService) UpdateMessage(ctx context.Context, userID, memoryID string, messageID int64, status bool) (bool, error) {
+	return s.UpdateMessageStatus(ctx, userID, memoryID, messageID, status)
 }

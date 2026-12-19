@@ -206,6 +206,11 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 		// Build kNN query
 		var vectorData []float64
 		if md, ok := matchDense.(*types.MatchDenseExpr); ok {
+			if memory != "" {
+				if err := e.ensureMemoryMessageSearchVectorMappings(ctx, req.IndexNames, md.VectorColumnName, len(md.EmbeddingData)); err != nil {
+					return nil, err
+				}
+			}
 			vectorData = md.EmbeddingData
 			vectorFieldName = md.VectorColumnName
 			k := md.TopN

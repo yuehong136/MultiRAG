@@ -21,7 +21,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
@@ -199,4 +201,271 @@ func (e *elasticsearchEngine) updateSingleMemoryMessage(ctx context.Context, ind
 		return fmt.Errorf("memory message status could not be verified")
 	}
 	return ctx.Err()
+}
+
+func memoryMessageVectorField(vectorSize int) string {
+	return fmt.Sprintf("q_%d_vec", vectorSize)
+}
+
+func memoryMessageVectorProperty(vectorSize int) map[string]interface{} {
+	return map[string]interface{}{
+		"type":       "dense_vector",
+		"dims":       vectorSize,
+		"index":      true,
+		"similarity": "cosine",
+	}
+}
+
+func parseMemoryMessageVectorSize(field string) (int, bool) {
+	if !memoryMessageVectorFieldRE.MatchString(field) {
+		return 0, false
+	}
+	sizeText := strings.TrimSuffix(strings.TrimPrefix(field, "q_"), "_vec")
+	vectorSize, err := strconv.Atoi(sizeText)
+	if err != nil || vectorSize <= 0 {
+		return 0, false
+	}
+	return vectorSize, true
+}
+
+func (e *elasticsearchEngine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
+	req := esapi.IndicesGetMappingRequest{
+		Index: []string{indexName},
+	}
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		return false, fmt.Errorf("failed to get memory vector mapping: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if res.IsError() {
+		return false, fmt.Errorf("get memory mapping: %s", res.Status())
+	}
+	var mappings map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&mappings); err != nil {
+		return false, fmt.Errorf("failed to decode memory vector mapping: %w", err)
+	}
+
+	indexMapping, ok := mappings[indexName].(map[string]interface{})
+	if !ok {
+		return false, nil
+	}
+	mapping, ok := indexMapping["mappings"].(map[string]interface{})
+	if !ok {
+		return false, nil
+	}
+	properties, ok := mapping["properties"].(map[string]interface{})
+	if !ok {
+		return false, nil
+	}
+	raw, exists := properties[fieldName]
+	if !exists {
+		return false, nil
+	}
+	prop, _ := raw.(map[string]any)
+	size, _ := parseMemoryMessageVectorSize(fieldName)
+	if prop["type"] != "dense_vector" || prop["dims"] != float64(size) || prop["index"] == false {
+		return false, fmt.Errorf("incompatible memory vector mapping")
+	}
+	return true, nil
+}
+
+func (e *elasticsearchEngine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
+	if vectorSize <= 0 || vectorSize > 4096 {
+		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
+	}
+
+	fieldName := memoryMessageVectorField(vectorSize)
+	exists, err := e.memoryMessageVectorMappingExists(ctx, indexName, fieldName)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	body := map[string]interface{}{
+		"properties": map[string]interface{}{
+			fieldName: memoryMessageVectorProperty(vectorSize),
+		},
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)
+	}
+
+	req := esapi.IndicesPutMappingRequest{
+		Index: []string{indexName},
+		Body:  bytes.NewReader(data),
+	}
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		return fmt.Errorf("failed to update memory vector mapping: %w", err)
+	}
+	defer res.Body.Close()
+
+	var ack struct{ Acknowledged bool }
+	if res.IsError() || json.NewDecoder(res.Body).Decode(&ack) != nil || !ack.Acknowledged {
+		return fmt.Errorf("memory mapping update not acknowledged")
+	}
+	return nil
+}
+
+func (e *elasticsearchEngine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, indexName string, chunks []map[string]interface{}) error {
+	seen := map[int]struct{}{}
+	for _, chunk := range chunks {
+		for field := range chunk {
+			vectorSize, ok := parseMemoryMessageVectorSize(field)
+			if !ok {
+				continue
+			}
+			if _, ok := seen[vectorSize]; ok {
+				continue
+			}
+			if err := e.ensureMemoryMessageVectorMapping(ctx, indexName, vectorSize); err != nil {
+				return err
+			}
+			seen[vectorSize] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func (e *elasticsearchEngine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, indexNames []string, vectorFieldName string, fallbackVectorSize int) error {
+	vectorSize, ok := parseMemoryMessageVectorSize(vectorFieldName)
+	if !ok || vectorSize != fallbackVectorSize {
+		return fmt.Errorf("invalid memory vector dimension")
+	}
+	if vectorSize <= 0 || vectorSize > 4096 {
+		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
+	}
+
+	for _, indexName := range indexNames {
+		if !strings.HasPrefix(indexName, "memory_") {
+			continue
+		}
+		exists, err := e.indexExists(ctx, indexName)
+		if err != nil {
+			return fmt.Errorf("failed to check memory index existence: %w", err)
+		}
+		if !exists {
+			continue
+		}
+		if err := e.ensureMemoryMessageVectorMapping(ctx, indexName, vectorSize); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func getMemoryMessageMapping(vectorSize int) map[string]interface{} {
+	vectorField := memoryMessageVectorField(vectorSize)
+	return map[string]interface{}{
+		"settings": map[string]interface{}{
+			"number_of_shards":   1,
+			"number_of_replicas": 0,
+		},
+		"mappings": map[string]interface{}{
+			"properties": map[string]interface{}{
+				"memory_id": map[string]interface{}{
+					"type": "keyword",
+				},
+				"user_id": map[string]interface{}{
+					"type": "keyword",
+				},
+				"agent_id": map[string]interface{}{
+					"type": "keyword",
+				},
+				"session_id": map[string]interface{}{
+					"type": "keyword",
+				},
+				"message_id": map[string]interface{}{
+					"type": "long",
+				},
+				"source_id": map[string]interface{}{
+					"type": "long",
+				},
+				"message_type_kwd": map[string]interface{}{
+					"type": "keyword",
+				},
+				"status_int": map[string]interface{}{
+					"type": "integer",
+				},
+				"content_ltks": map[string]interface{}{
+					"type":     "text",
+					"analyzer": "whitespace",
+				},
+				"tokenized_content_ltks": map[string]interface{}{
+					"type":     "text",
+					"analyzer": "whitespace",
+				},
+				"valid_at": map[string]interface{}{
+					"type":   "date",
+					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+				},
+				"invalid_at": map[string]interface{}{
+					"type":   "date",
+					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+				},
+				"forget_at": map[string]interface{}{
+					"type":   "date",
+					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+				},
+				vectorField: memoryMessageVectorProperty(vectorSize),
+			},
+		},
+	}
+}
+
+// InsertMemoryMessage uses the same physical key and field names as Python.
+// Create-only semantics protect history if a restored Redis counter is stale.
+func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, memory string, raw map[string]any) ([]string, error) {
+	id, _ := raw["id"].(string)
+	number, err := types.MemoryMessageID(index, id, []string{memory})
+	if err != nil || number <= 0 || raw["message_id"] != number || raw["memory_id"] != memory || raw["message_type_kwd"] != "raw" {
+		return nil, fmt.Errorf("invalid memory message")
+	}
+	record := map[string]any{}
+	for _, field := range []string{"memory_id", "message_id", "source_id", "message_type_kwd", "agent_id", "user_id", "session_id", "content_ltks", "tokenized_content_ltks", "valid_at", "status_int"} {
+		record[field] = raw[field]
+	}
+	dimensions := 0
+	for field, value := range raw {
+		size, ok := parseMemoryMessageVectorSize(field)
+		if !ok {
+			continue
+		}
+		vector, ok := value.([]float64)
+		if !ok || len(vector) != size || dimensions != 0 {
+			return nil, fmt.Errorf("invalid memory vector")
+		}
+		dimensions = size
+		record[field] = vector
+	}
+	if dimensions == 0 {
+		return nil, fmt.Errorf("missing memory vector")
+	}
+	if err = e.ensureMemoryMessageVectorMappingsForDocs(ctx, index, []map[string]any{record}); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&esapi.CreateRequest{Index: index, DocumentID: id, Refresh: "wait_for", Body: bytes.NewReader(data)}).Do(ctx, e.client)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		ID     string `json:"_id"`
+		Result string `json:"result"`
+	}
+	if resp.StatusCode != http.StatusCreated || json.NewDecoder(resp.Body).Decode(&result) != nil || result.ID != id || result.Result != "created" {
+		return nil, fmt.Errorf("memory append not confirmed")
+	}
+	return []string{id}, nil
 }

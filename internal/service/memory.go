@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"multirag/internal/common"
@@ -211,6 +212,7 @@ func generateOutputFormat(typesToExtract []string) string {
 // MemoryService handles business logic for memory operations
 // It provides methods for creating, updating, deleting, and querying memories
 type MemoryService struct {
+	queue        memoryQueue
 	memoryDAO    *dao.MemoryDAO
 	messageStore enginetypes.MemoryMessageStore
 	docEngine    engine.DocEngine
@@ -808,4 +810,95 @@ func formatRetDataFromMemoryListItem(memory *entity.MemoryListItem) *CreateMemor
 		MemoryType: memoryTypes,
 	}
 	return resp
+}
+
+// AddMessage filters inaccessible memories and queues the raw message for
+// memory extraction. The currentUserID is used only for access control; msg.UserID
+// is the attribution stored on the message and may differ for API-token callers.
+func (s *MemoryService) AddMessage(ctx context.Context, currentUserID string, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
+	requestedMemoryIDs := splitFilterValues(memoryIDs)
+	if len(requestedMemoryIDs) == 0 {
+		return false, "Memory not found.", nil
+	}
+	for _, id := range memoryIDs {
+		if strings.TrimSpace(id) == "" {
+			return false, "Memory not found.", nil
+		}
+	}
+	memories, err := s.filterAccessibleMemories(ctx, currentUserID, memoryIDs)
+	if err != nil {
+		return false, "Memory storage unavailable.", err
+	}
+	if len(memories) == 0 {
+		return false, "Memory not found.", nil
+	}
+
+	accessibleMemoryIDs := make([]string, 0, len(memories))
+	for _, memory := range memories {
+		if memory != nil {
+			accessibleMemoryIDs = append(accessibleMemoryIDs, memory.ID)
+		}
+	}
+	missingMemoryIDs := missingRequestedMemoryIDs(requestedMemoryIDs, accessibleMemoryIDs)
+
+	// Authorize the entire set before any embedding, counter allocation or write.
+	if len(missingMemoryIDs) > 0 {
+		return false, "Memory not found.", nil
+	}
+	res, err := NewMemoryMessageService(s).QueueSaveToMemoryTask(ctx, accessibleMemoryIDs, msg, currentUserID)
+	if err != nil {
+		return false, "Memory storage unavailable.", err
+	}
+	errorMsg := memorySaveErrorMessage(res)
+	if errorMsg != "" {
+		return false, errorMsg, nil
+	}
+	return true, "All add to task.", nil
+}
+
+func missingRequestedMemoryIDs(requestedMemoryIDs, accessibleMemoryIDs []string) []string {
+	if len(requestedMemoryIDs) == 0 {
+		return []string{}
+	}
+
+	accessibleSet := make(map[string]struct{}, len(accessibleMemoryIDs))
+	for _, memoryID := range accessibleMemoryIDs {
+		memoryID = strings.TrimSpace(memoryID)
+		if memoryID != "" {
+			accessibleSet[memoryID] = struct{}{}
+		}
+	}
+
+	missingIDs := make([]string, 0)
+	seenMissing := make(map[string]struct{})
+	for _, memoryID := range requestedMemoryIDs {
+		memoryID = strings.TrimSpace(memoryID)
+		if memoryID == "" {
+			continue
+		}
+		if _, ok := accessibleSet[memoryID]; ok {
+			continue
+		}
+		if _, ok := seenMissing[memoryID]; ok {
+			continue
+		}
+		missingIDs = append(missingIDs, memoryID)
+		seenMissing[memoryID] = struct{}{}
+	}
+	return missingIDs
+}
+
+func memorySaveErrorMessage(res *QueueSaveResult) string {
+	if res == nil {
+		return ""
+	}
+
+	var b strings.Builder
+	if len(res.NotFound) > 0 {
+		b.WriteString(fmt.Sprintf("Memory %v not found.", res.NotFound))
+	}
+	for _, failed := range res.Failed {
+		b.WriteString(fmt.Sprintf("Memory %s failed. Detail: %s", failed.MemoryID, failed.FailMsg))
+	}
+	return b.String()
 }

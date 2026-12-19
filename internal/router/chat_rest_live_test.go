@@ -96,7 +96,7 @@ func (f *chatRESTFixture) serve(t *testing.T) func(string, string, string, strin
 			Code    *int
 			Retcode *int
 			Data    any
-			Message string
+			Message any
 		}
 		if err = json.NewDecoder(resp.Body).Decode(&out); err != nil {
 			t.Fatalf("%s %s %d %v", method, path, resp.StatusCode, err)
@@ -105,7 +105,7 @@ func (f *chatRESTFixture) serve(t *testing.T) func(string, string, string, strin
 			out.Code = out.Retcode
 		}
 		if out.Code == nil || (*out.Code == 0) != success || resp.StatusCode >= 500 && success {
-			t.Fatalf("%s %s HTTP %d: %s", method, path, resp.StatusCode, out.Message)
+			t.Fatalf("%s %s HTTP %d: %v", method, path, resp.StatusCode, out.Message)
 		}
 		return out.Data
 	}
