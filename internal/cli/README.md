@@ -147,7 +147,6 @@ CREATE SEARCH 'Library';
 CREATE MEMORY 'Notes';
 LIST MEMORIES;
 CREATE DATASET 'Manuals';
-CREATE DATASET 'Custom' WITH EMBEDDING 'embed@local@New API' PARSER 'naive';
 ```
 
 A dataset created by name uses the tenant's default embedding and the naive parser.
@@ -162,9 +161,8 @@ in matching order. Supported types are `CHAT`, `VLM`, `EMBEDDING`, `RERANKER`,
 `ASR` and `TTS`. The first model is probed before the server saves the instance.
 
 Agents start with a Begin component. Memory creation uses the enabled chat and
-embedding defaults and stores raw messages. On Python servers a registered
-embedding ID also works directly. Replace `PARSER 'naive'` with `PIPELINE 'name'`
-or a pipeline ID for a dataflow dataset. A name must identify one visible pipeline.
+embedding defaults and stores raw messages. To select an embedding or a pipeline
+explicitly when creating a dataset, use the dataset REST API.
 For providers requiring a credential, place `KEY '…'` before `URL`. The existing
 `ADD PROVIDER … INSTANCE … KEY …` syntax remains available.
 

@@ -154,7 +154,7 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListSearches()
 	case TokenMemories:
 		p.nextToken()
-		return NewCommand("api_list_memories"), p.finishServerCommand()
+		return p.finishResourceCommand(NewCommand("api_list_memories"))
 	case TokenDataset:
 		return p.parseAPIListDatasetCommands()
 	case TokenIngestion:
@@ -349,19 +349,8 @@ func (p *Parser) parseAPICreateCommands() (*Command, error) {
 	p.nextToken() // consume CREATE
 
 	switch p.curToken.Type {
-	case TokenDataset:
-		return p.parseAPICreateDataset()
-	case TokenChat, TokenAgent, TokenMemory, TokenSearch:
-		resource := strings.ToLower(p.curToken.Value)
-		p.nextToken()
-		name, err := p.parseQuotedString()
-		if err != nil || strings.TrimSpace(name) == "" {
-			return nil, fmt.Errorf("expected resource name")
-		}
-		p.nextToken()
-		cmd := NewCommand("api_create_" + resource)
-		cmd.Params[resource+"_name"] = strings.TrimSpace(name)
-		return cmd, p.finishServerCommand()
+	case TokenDataset, TokenChat, TokenAgent, TokenMemory, TokenSearch:
+		return p.parseNamedResource("api_create_")
 	case TokenProvider:
 		p.nextToken()
 		name, err := p.parseQuotedString()
@@ -396,65 +385,30 @@ func (p *Parser) parseAPIAddCommands() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseAPICreateDataset() (*Command, error) {
-	p.nextToken() // consume DATASET
-	datasetName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
+func (p *Parser) parseNamedResource(prefix string) (*Command, error) {
+	resource := strings.ToLower(p.curToken.Value)
 	p.nextToken()
-	if strings.TrimSpace(datasetName) == "" {
-		return nil, fmt.Errorf("expected dataset name")
+	name, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("expected resource name")
 	}
-	cmd := NewCommand("api_create_dataset")
-	cmd.Params["dataset_name"] = datasetName
+	if prefix == "api_create_" {
+		name = strings.TrimSpace(name)
+	}
+	p.nextToken()
+	cmd := NewCommand(prefix + resource)
+	cmd.Params[resource+"_name"] = name
+	return p.finishResourceCommand(cmd)
+}
+
+func (p *Parser) finishResourceCommand(cmd *Command) (*Command, error) {
 	if p.curToken.Type == TokenSemicolon {
-		return cmd, p.finishServerCommand()
-	}
-	if p.curToken.Type != TokenWith {
-		return nil, fmt.Errorf("expected WITH")
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenEmbedding {
-		return nil, fmt.Errorf("expected EMBEDDING")
-	}
-	p.nextToken()
-
-	embedding, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	p.nextToken()
-	cmd.Params["embedding"] = embedding
-
-	if p.curToken.Type == TokenParser {
 		p.nextToken()
-		parserType, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["parser_type"] = parserType
-		p.nextToken()
-	} else if p.curToken.Type == TokenPipeline {
-		p.nextToken()
-		pipeline, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["pipeline"] = pipeline
-		p.nextToken()
-	} else {
-		return nil, fmt.Errorf("expected PARSER or PIPELINE")
 	}
-
-	for _, field := range cmd.Params {
-		if strings.TrimSpace(field.(string)) == "" {
-			return nil, fmt.Errorf("missing dataset argument")
-		}
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("unexpected trailing input")
 	}
-	return cmd, p.finishServerCommand()
+	return cmd, nil
 }
 
 // ==================== User DROP ====================
@@ -466,16 +420,7 @@ func (p *Parser) parseAPIDropCommands() (*Command, error) {
 	case TokenKey:
 		return p.parseAPIKeyCommand("api_delete_api_key", true)
 	case TokenDataset, TokenChat, TokenAgent, TokenMemory, TokenSearch:
-		resource := strings.ToLower(p.curToken.Value)
-		p.nextToken()
-		name, err := p.parseQuotedString()
-		if err != nil || strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
-			return nil, fmt.Errorf("expected resource name")
-		}
-		p.nextToken()
-		cmd := NewCommand("api_drop_" + resource)
-		cmd.Params[resource+"_name"] = name
-		return cmd, p.finishServerCommand()
+		return p.parseNamedResource("api_drop_")
 	case TokenChunkStore:
 		return p.parseDevDropChunkStore()
 	case TokenMetadata:
@@ -1235,12 +1180,9 @@ func (p *Parser) parseAPIRemoveTask() (*Command, error) {
 		return nil, fmt.Errorf("invalid ingestion task IDs")
 	}
 	p.nextToken()
-	if err := p.finishServerCommand(); err != nil {
-		return nil, err
-	}
 	cmd := NewCommand("api_remove_task")
 	cmd.Params["tasks"] = ids
-	return cmd, nil
+	return p.finishResourceCommand(cmd)
 }
 
 var errDuplicateModelTokenLimit = errors.New("duplicate token limit")
