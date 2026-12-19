@@ -571,3 +571,46 @@ def test_authorized_server_session_groups_real_sdk_observations_across_entrypoin
     finally:
         client.shutdown()
         provider.shutdown()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_weighted_reference_survives_committed_session_and_reopen(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    import sys
+
+    import numpy as np
+
+    ctx = rest_chat_contract
+    chat = ctx.create_chat(credential="jwt", prompt_config={"system": "Answer directly", "parameters": []})
+    source = {
+        "chunk_id": "c",
+        "content": "fallback",
+        "content_with_weight": "weighted text",
+        "similarity": np.float32("nan"),
+        "vector_similarity": float("-inf"),
+        "term_similarity": np.float32(0.25),
+        "positions": [[np.int64(0), np.int64(2)]],
+    }
+
+    async def controlled_chat(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {"answer": "numeric answer", "reference": {"chunks": [source]}, "final": True}
+
+    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chat_api"], "async_chat", controlled_chat)
+    response = ctx.request("POST", "/chat/completions", credential="jwt", json={"chat_id": chat["id"], "question": "Cite this", "stream": stream})
+    assert response.status_code == 200
+    if stream:
+        frames = sse_frames(response)
+        assert isinstance(frames[-1], dict) and frames[-1]["data"] is True
+        result = frames[-2]
+    else:
+        result = response.json()
+    assert isinstance(result, dict) and result["code"] == 0
+    data = result["data"]
+    sid = data["session_id"]
+    saved = ctx.read_session(sid)
+    assert saved and saved["reference"][-1] == data["reference"]
+    reopened = ctx.request("GET", f"/chats/{chat['id']}/sessions/{sid}", credential="jwt").json()
+    assert reopened["code"] == 0 and reopened["data"]["reference"][-1] == saved["reference"][-1]
+    chunk = saved["reference"][-1]["chunks"][0]
+    assert chunk["content"] == "weighted text" and chunk["positions"] == [[0, 2]]
+    assert chunk["similarity"] is None and chunk["vector_similarity"] is None and chunk["term_similarity"] == 0.25
+    assert np.isnan(source["similarity"]) and np.isinf(source["vector_similarity"])
