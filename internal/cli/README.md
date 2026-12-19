@@ -353,7 +353,7 @@ PING;
 -- Dataset / model management
 LIST DATASETS;
 SET DEFAULT LLM 'gpt-4';
-RESET DEFAULT LLM;
+RESET DEFAULT CHAT MODEL;
 
 -- Meta commands
 \?          -- Show help
@@ -624,6 +624,15 @@ FuturMix instance creation saves its configuration without an inference probe.
 `LIST PROVIDER 'FuturMix' INSTANCE 'office' MODELS;` reads the static catalog with normal API
 authentication. Dynamic `MODELS SYNC` and `CHECK INSTANCE` remain
 unsupported and do not call an undocumented endpoint or spend inference quota.
+
+### Provider details and balance
+
+`SHOW PROVIDER 'GiteeAI';` reads provider details on the Python API.
+`SHOW PROVIDER 'GiteeAI' INSTANCE 'one';` reads one saved instance.
+Append `BALANCE` before the semicolon to retrieve the account balance with
+that instance’s credentials. The [provider guide](../../api/db/services/MODEL_PROVIDERS.md)
+describes supported protocols, quota units and access restrictions.
+`SHOW PROVIDER 'ZHIPU-AI' MODEL 'glm-5.2';` looks up the provider preset.
 
 ### Static model metadata
 

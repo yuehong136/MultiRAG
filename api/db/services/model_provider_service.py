@@ -26,6 +26,7 @@ from api.db.model_contract import (
 )
 from api.db.provider_catalog import provider_order, provider_transport, public_factories, regional_provider
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
+from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
 from common import settings
 from common.video_protocol import VIDEO_MODELS
@@ -140,6 +141,7 @@ def instance_projection(instance: TenantModelInstance, provider: TenantModelProv
         "provider_name": provider.provider_name,
         "instance_name": instance.instance_name,
         "has_api_key": bool(instance.api_key),
+        "supports_balance": supports_balance(provider.provider_name),
         "base_url": instance.base_url,
         "region": provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2],
         "status": instance.status,
@@ -374,6 +376,18 @@ async def _verify_registration(
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
     return await verify_model(provider_name, key, base, probe)
+
+
+async def instance_balance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:
+    provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    owner = await db.get(Tenant, tenant_id)
+    if owner is None or owner.status != "1":
+        raise LookupError("Tenant not found")
+    if provider.status != "active" or instance.status != "active":
+        raise ValueError("Inactive instance")
+    saved = provider.provider_name, instance.api_key, instance.base_url, instance.region
+    await db.rollback()
+    return await read_balance(*saved)
 
 
 class ProviderTaskError(Exception):

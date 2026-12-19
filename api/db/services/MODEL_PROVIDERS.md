@@ -15,6 +15,23 @@ Instance listings return `has_api_key`, never the credential. An omitted or blan
 PATCH credential retains it; `clear_api_key: true` explicitly clears it only for
 providers that allow keyless configuration. An empty region is valid.
 
+An instance advertises `supports_balance` when its factory has an account
+protocol. Use `GET /api/v1/providers/{provider}/instances/{instance}/balance`
+with the provider name and the stable instance ID. The endpoint also accepts the
+instance name. Only the active owner's saved instance supplies the credential
+and endpoint. The request uses a public HTTPS destination with pinned DNS,
+no redirects, a 30-second deadline and a 1 MiB response limit. It never updates
+tenant settings or sends an inference request.
+
+GiteeAI, Moonshot, SILICONFLOW, DeepInfra, NovitaAI and OpenRouter return
+`balance` and `currency`. NovitaAI billing units are converted to USD.
+DeepSeek also reports `is_available` and `balance_infos` for every currency.
+Fish Audio returns `credit`. CometAPI returns `total_quota` with optional
+`total_used_quota` and `request_count`. Quotas and credits retain their
+provider units. Inactive instances or invalid configuration return 400,
+inaccessible instances return 404, unsupported factories return 501 and
+provider failures return 502. Responses omit supplier diagnostics and credentials.
+
 Tongyi-Qianwen accepts `cn`, `intl`, or an empty/default region. Empty/default
 selects China. Provider listings publish official regional endpoints in the
 optional `url` map. A nonempty `base_url` takes precedence; unknown regions fail
