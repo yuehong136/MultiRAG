@@ -197,3 +197,12 @@ def test_explicit_qwen_specs_and_zhipu_tool_presets(client: TestClient) -> None:
     for spec in tools:
         assert presets[spec["name"]].is_tools is True
     assert not presets["embedding-3"].is_tools and "qwen3.5-ocr" not in presets
+
+
+def test_ocr_specs_keep_registered_names_without_aliasing_different_versions() -> None:
+    specs = static_model_catalog._load_specs()
+    assert "paddleocr-vl-1.5" not in specs
+    assert specs["paddleocr/paddleocr-vl-0.9b"].model_types == ["ocr"]
+    assert specs["pp-ocrv5"].name == "paddleocr/pp-ocrv5"
+    assert specs["pp-structurev3"].name == "paddleocr/pp-structurev3"
+    assert specs["paddleocr-vl"].name == "paddlepaddle/paddleocr-vl"

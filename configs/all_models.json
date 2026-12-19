@@ -24007,9 +24007,7 @@
   },
   {
     "name": "paddleocr/paddleocr-vl-0.9b",
-    "alias": [
-      "paddleocr-vl-1.5"
-    ],
+    "alias": [],
     "model_types": [
       "ocr"
     ]
