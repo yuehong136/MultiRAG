@@ -265,7 +265,10 @@ def test_partial_upload_preserves_error_and_confirms_only_successful_documents(c
     assert response.status_code == 200
     payload = response.json()
     assert payload["code"] == int(RetCode.SERVER_ERROR) and payload["message"] == "failed.exe: unsupported"
-    confirmed = payload["data"]["uploaded"]
+    confirmed = payload["data"]
     assert len(confirmed) == 1 and confirmed[0]["id"] == "doc1"
-    assert confirmed[0]["dataset_id"] == "kb1" and confirmed[0]["run"] == "UNSTART"
+    if raw:
+        assert confirmed[0] == _RAW_DOC
+    else:
+        assert confirmed[0]["dataset_id"] == "kb1" and confirmed[0]["run"] == "UNSTART"
     assert "blob" not in confirmed[0]

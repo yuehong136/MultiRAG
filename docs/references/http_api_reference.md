@@ -384,10 +384,12 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 ### 文档批量上传结果
 
 `POST /datasets/{dataset_id}/documents` 逐文件上传，不自动启动解析。
-全部成功沿用 `code=0` 和现有列表响应；部分失败保留 HTTP 200、非零 `code=500` 与错误 `message`，
-并在 `data.uploaded` 中返回已确认成功的文档。该可选清单始终使用普通映射字段
-（`id/name/dataset_id/run=UNSTART` 等），不含文件字节，也不受 `return_raw_files` 影响。
-全部失败沿用原错误信封，不包含该清单。客户端只确认清单中的文件，重试剩余失败文件，避免重复上传成功项。
+全部成功时返回 `code=0`。部分成功时返回 HTTP 200、业务码 `500` 和逐项错误 `message`。
+两种情况下 `data` 都是已成功创建的文档数组。默认使用映射字段（含 `dataset_id`、`run=UNSTART`），
+`return_raw_files=true` 时保留原始字段（含 `kb_id`）。不返回文件字节。全部失败时没有成功清单。
+
+从旧版升级时，读取部分成功结果的客户端需要从 `data.uploaded` 切换到 `data` 数组。
+启用上传后解析时只提交已确认的文档 ID，重试只上传剩余失败文件。
 
 新建文档时，每个文件的文档、文件记录、关联和数据集计数一起提交。数据库写入失败后，
 服务重新检查文件和缩略图的引用，再清理没有引用的新对象。若错误提示无法确认清理结果，
@@ -557,7 +559,9 @@ SDK 已有 `POST /api/v1/files/upload_info` 继续使用 multipart 字段 `files
 旧的临时 URL/文件转文本入口 `POST /v1/document/parse` 已移除，返回 HTTP 404、
 `code=404`、`data=null`，OpenAPI 不再提供该操作。
 `POST /api/v1/datasets/{dataset_id}/documents/parse` 继续接收 JSON `document_ids`，
-调度数据集文档的异步解析任务；它不返回临时文件的文本内容。
+经共用的入库服务调度数据集文档，返回任务提交结果。旧的 `POST /api/v1/datasets/{dataset_id}/chunks`
+已退役。配置了入库流水线的数据集可用 `POST /api/v1/documents/ingest` 启动或取消，
+请求示例为 `{"doc_ids":["document_id"],"run":"1","delete":false}`。
 会话解析入库入口 `POST /v1/document/upload_and_parse` 已移除，所有请求均返回
 HTTP 404、`code=404`、`data=null`，OpenAPI 不再提供该操作，不上传、解析或调度任务。
 该入口原来把文件写入会话绑定的知识库并同步完成解析入库；这项能力已退役。

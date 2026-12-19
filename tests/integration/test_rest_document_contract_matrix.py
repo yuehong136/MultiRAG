@@ -499,9 +499,12 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
     assert response.status_code == 200
     payload = response.json()
     assert payload["code"] == 500 and payload["message"] == "unsupported.exe: This type of file has not been supported yet!"
-    confirmed = payload["data"]["uploaded"]
+    confirmed = payload["data"]
     assert len(confirmed) == 1 and confirmed[0]["name"] == "valid.txt"
-    assert confirmed[0]["dataset_id"] == env["datasets"][0] and confirmed[0]["run"] == "UNSTART"
+    if raw:
+        assert confirmed[0]["kb_id"] == env["datasets"][0] and "dataset_id" not in confirmed[0]
+    else:
+        assert confirmed[0]["dataset_id"] == env["datasets"][0] and confirmed[0]["run"] == "UNSTART"
     rows = documents(env)
     assert len(rows) == 1 and set(rows) == {confirmed[0]["id"]}
     stored = next(iter(rows.values()))
@@ -524,7 +527,7 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
         retry_failed_only_no_duplicate=True,
         auth_denials_no_write=True,
         return_raw_files=raw,
-        partial_confirmation="canonical",
+        partial_confirmation="raw" if raw else "canonical",
     )
 
 
@@ -547,7 +550,7 @@ def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dic
     response = call(env, "POST", f"/datasets/{dataset}/documents", files=[("file", (name, b"abc")) for name in ("first.txt", "broken.txt", "last.txt")])
     result = response.json()
     assert result["code"] == 500 and result["message"] == "broken.txt: Document creation failed."
-    assert [doc["name"] for doc in result["data"]["uploaded"]] == ["first.txt", "last.txt"]
+    assert [doc["name"] for doc in result["data"]] == ["first.txt", "last.txt"]
     state = snapshot(env)
     assert len(state["sql"][Document.__tablename__]) == len(state["sql"][File2Document.__tablename__]) == 2
     assert not any(row["name"] == "broken.txt" for row in state["sql"][File.__tablename__])

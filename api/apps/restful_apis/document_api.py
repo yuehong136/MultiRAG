@@ -425,18 +425,17 @@ async def upload_documents(
             return get_error_data_result(retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
 
         err, uploaded = FileService.upload_document(s, kb, file_contents, tenant_id, parent_path=parent_path, parser_config_override=parser_config_override)
-        if err:
-            if uploaded:
-                confirmed = [document_api_service.map_doc_keys_with_run_status(item[0], "0") for item in uploaded]
-                return JSONResponse(content=jsonable_encoder({"code": RetCode.SERVER_ERROR, "message": "\n".join(err), "data": {"uploaded": confirmed}}))
-            return get_error_data_result(retmsg="\n".join(err), retcode=RetCode.SERVER_ERROR)
         if not uploaded:
+            if err:
+                return get_error_data_result(retmsg="\n".join(err), retcode=RetCode.SERVER_ERROR)
             return get_error_data_result(retmsg="There seems to be an issue with your file format. Please verify it is correct and not corrupted.", retcode=RetCode.DATA_ERROR)
 
-        docs = [f[0] for f in uploaded]  # 去掉 blob
-        if return_raw_files:
-            return get_result(data=docs)
-        return get_result(data=[document_api_service.map_doc_keys_with_run_status(doc, "0") for doc in docs])
+        docs = [item[0] for item in uploaded]
+        if not return_raw_files:
+            docs = [document_api_service.map_doc_keys_with_run_status(doc, "0") for doc in docs]
+        if err:
+            return JSONResponse(content=jsonable_encoder({"code": RetCode.SERVER_ERROR, "message": "\n".join(err), "data": docs}))
+        return get_result(data=docs)
 
     return await db.run_sync(_upload)  # TODO(async-phase4)
 
