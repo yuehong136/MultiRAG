@@ -31,16 +31,20 @@ def test_weighted_citation_and_scores_survive_session_storage() -> None:
         "content_with_weight": "weighted",
         "content": "fallback",
         "text": "old",
+        "positions": [[np.int64(1), np.int32(2)]],
         "similarity": float("nan"),
         "vector_similarity": np.float32("inf"),
         "term_similarity": float("-inf"),
     }
     public = {"content": "public", "similarity": 0.0, "vector_similarity": np.float32(0.25), "term_similarity": None}
     conversation = SimpleNamespace(message=[], reference=[{}])
-    answer = structure_answer(conversation, {"answer": "reply", "reference": {"chunks": [raw, public]}}, "message", "session")
+    source = {"answer": "reply", "reference": {"chunks": [raw, public]}}
+    answer = structure_answer(conversation, source, "message", "session")
+    assert source["reference"]["chunks"][0] is raw and "id" not in source
     stored = json.loads(json.dumps(conversation.reference, allow_nan=False))[0]
     assert stored == answer["reference"]
     first, second = stored["chunks"]
+    assert first["positions"] == [[1, 2]]
     assert first["content"] == "weighted" and second["content"] == "public"
     assert first["similarity"] is None and first["vector_similarity"] is None and first["term_similarity"] is None
     assert second["similarity"] == 0.0 and second["vector_similarity"] == 0.25 and second["term_similarity"] is None
