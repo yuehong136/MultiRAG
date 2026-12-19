@@ -778,7 +778,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				chunkData["available_int"] = available
 			}
 		}
-		store := storage.GetStorageFactory().GetStorage()
+		var store chunkImageStore
 		var oldImage []byte
 		var imageAttempted, indexAttempted bool
 		defer func() {
@@ -804,9 +804,13 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 			if imageAttempted {
 				var rollbackErr error
 				if oldImage != nil {
-					rollbackErr = store.Put(kb.ID, chunkID, oldImage)
+					rollbackErr = putVerifiedChunkImage(cleanup, store, kb.ID, chunkID, oldImage)
 				} else {
-					rollbackErr = store.Remove(kb.ID, chunkID)
+					rollbackErr = store.RemoveContext(cleanup, kb.ID, chunkID)
+					present, checkErr := store.ObjectExistsContext(cleanup, kb.ID, chunkID)
+					if checkErr != nil || present {
+						rollbackErr = errors.Join(rollbackErr, errors.New("unconfirmed image removal"), checkErr)
+					}
 				}
 				if rollbackErr != nil {
 					writeErr = errors.Join(writeErr, errors.New("chunk image restoration failed"), rollbackErr)
@@ -814,13 +818,11 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 			}
 		}()
 		if imageBinary != nil {
-			checker, ok := store.(interface {
-				ObjectExistsContext(context.Context, string, string) (bool, error)
-			})
+			store, ok = storage.GetStorageFactory().GetStorage().(chunkImageStore)
 			if !ok {
 				return errors.New("image storage verification unavailable")
 			}
-			present, err := checker.ObjectExistsContext(ctx, kb.ID, chunkID)
+			present, err := store.ObjectExistsContext(ctx, kb.ID, chunkID)
 			if err != nil {
 				return err
 			}
@@ -828,13 +830,19 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 				if previous == nil || previous["img_id"] != kb.ID+"-"+chunkID {
 					return errors.New("unassociated image object already exists")
 				}
-				oldImage, err = store.Get(kb.ID, chunkID)
+				oldImage, err = store.GetContext(ctx, kb.ID, chunkID)
 				if err != nil || len(oldImage) == 0 {
 					return errors.New("unable to read previous image")
 				}
 			}
+			if oldImage != nil {
+				imageBinary, err = mergeChunkImages(oldImage, imageBinary)
+				if err != nil {
+					return err
+				}
+			}
 			imageAttempted = true
-			if err = s.storeChunkImage(store, kb.ID, chunkID, imageBinary, oldImage); err != nil {
+			if err = putVerifiedChunkImage(owned, store, kb.ID, chunkID, imageBinary); err != nil {
 				return err
 			}
 		}
@@ -1034,21 +1042,36 @@ func (s *ChunkService) incrementChunkStats(tx *gorm.DB, docID, kbID string, toke
 	return nil
 }
 
-func (s *ChunkService) storeChunkImage(store storage.Storage, bucket, chunkID string, imageBinary, oldBinary []byte) error {
-	if oldBinary == nil {
-		return store.Put(bucket, chunkID, imageBinary)
+type chunkImageStore interface {
+	storage.Storage
+	storage.ContextReader
+	ObjectExistsContext(context.Context, string, string) (bool, error)
+	RemoveContext(context.Context, string, string, ...string) error
+}
+
+func putVerifiedChunkImage(ctx context.Context, store chunkImageStore, bucket, key string, data []byte) error {
+	if err := store.Put(bucket, key, data); err != nil {
+		return err
 	}
+	observed, err := store.GetContext(ctx, bucket, key)
+	if err != nil || !bytes.Equal(data, observed) {
+		return errors.New("chunk image write could not be verified")
+	}
+	return nil
+}
+
+func mergeChunkImages(oldBinary, imageBinary []byte) ([]byte, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(oldBinary))
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > (20<<20)/cfg.Height {
-		return errors.New("invalid existing image")
+		return nil, errors.New("invalid existing image")
 	}
 	oldImage, _, err := image.Decode(bytes.NewReader(oldBinary))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	newImage, _, err := image.Decode(bytes.NewReader(imageBinary))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	oldBounds, newBounds := oldImage.Bounds(), newImage.Bounds()
 	width := oldBounds.Dx()
@@ -1057,7 +1080,7 @@ func (s *ChunkService) storeChunkImage(store storage.Storage, bucket, chunkID st
 	}
 	height := oldBounds.Dy() + newBounds.Dy()
 	if width > (20<<20)/height {
-		return errors.New("merged image too large")
+		return nil, errors.New("merged image too large")
 	}
 	combined := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.Draw(combined, combined.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
@@ -1066,9 +1089,9 @@ func (s *ChunkService) storeChunkImage(store storage.Storage, bucket, chunkID st
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, combined, nil); err != nil {
-		return err
+		return nil, err
 	}
-	return store.Put(bucket, chunkID, buf.Bytes())
+	return buf.Bytes(), nil
 }
 
 func acquireChunkImageMergeLock(key string) *chunkImageMergeLock {

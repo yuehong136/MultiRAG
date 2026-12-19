@@ -79,6 +79,10 @@ func (d *stubEmbeddingDriver) Embed(_ *string, texts []string, _ *models.APIConf
 	return []models.EmbeddingData{{Index: 1, Embedding: []float64{3, 4, 1, 2}}, {Index: 0, Embedding: []float64{1, 2, 3, 4}}}, nil
 }
 
+type silentChunkStore struct{ *scratch.Objects }
+
+func (*silentChunkStore) Put(string, string, []byte, ...string) error { return nil }
+
 type addChunkTestEngine struct {
 	engine.DocEngine
 	failAfterInsert bool
@@ -270,6 +274,14 @@ func TestAddChunkScratch(t *testing.T) {
 			if _, err = svc.AddChunk(ctx, &replaced, owner); err == nil || writer.failAfterInsert {
 				t.Fatal("post-index failure not exercised", err)
 			}
+			f.ReadObject(t, kb, id, previous)
+			verifyStats()
+			verifyIndex()
+			factory.SetStorage(&silentChunkStore{f.Store})
+			if _, err := svc.AddChunk(ctx, &replaced, owner); err == nil || !strings.Contains(err.Error(), "image write could not be verified") {
+				t.Fatal("silent object failure not detected", err)
+			}
+			factory.SetStorage(f.Store)
 			f.ReadObject(t, kb, id, previous)
 			verifyStats()
 			verifyIndex()
