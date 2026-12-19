@@ -779,6 +779,11 @@ func (c *MultiRAGClient) APICreateProviderInstanceCommand(cmd *Command) (Respons
 			payload[key] = value
 		}
 	}
+	if models, ok := cmd.Params["models"].([]customModelDeclaration); ok {
+		payload["model_ids"] = []string{}
+		payload["custom_models"] = models
+	}
+
 	resp, err := c.HTTPClient.Request("POST", url, "api", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create provider instance")

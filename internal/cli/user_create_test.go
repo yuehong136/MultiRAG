@@ -112,3 +112,32 @@ func TestCreateResourceErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestNewAPIInitialModels(t *testing.T) {
+	c := createClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/providers/New API/instances" || r.Method != "POST" {
+			t.Error(r.URL.Path)
+		}
+		var body struct {
+			Models []customModelDeclaration `json:"custom_models"`
+			IDs    []string                 `json:"model_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.IDs == nil || len(body.Models) != 2 || body.Models[0].Name != "chat" || body.Models[1].MaxTokens != 4096 || body.Models[1].Types[0] != "embedding" {
+			t.Error(body, err)
+		}
+		fmt.Fprint(w, `{"code":0}`)
+	})
+	base := "CREATE PROVIDER 'New API' INSTANCE 'local' KEY 'fixture' URL 'https://gateway.example/v1' MODEL 'chat embed' WITH TOKENS 8192 CHAT, "
+	for _, bad := range []string{"OCR;", "DOC_PARSE;", "EMBEDDING 32;", "ASR THINK;", "TTS; ignored"} {
+		if _, err := NewParser(base + bad).Parse(false); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	cmd, err := NewParser(base + "TOKENS 4096 EMBEDDING;").Parse(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecuteUserCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+}

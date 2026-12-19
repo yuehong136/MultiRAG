@@ -140,13 +140,18 @@ on the Python server. Unsupported providers return an error. Use `SHOW PROVIDER 
 Create resources in user mode with a quoted name.
 
 ```sql
-CREATE PROVIDER 'VLLM' INSTANCE 'local' URL 'http://localhost:8000/v1';
+CREATE PROVIDER 'New API' INSTANCE 'local' KEY '…' URL 'https://gateway.example/v1' MODEL 'chat embed' WITH TOKENS 8192 CHAT, TOKENS 4096 EMBEDDING;
 CREATE AGENT 'Research';
 CREATE CHAT 'Support';
 CREATE SEARCH 'Library';
 CREATE MEMORY 'Notes';
-CREATE DATASET 'Manuals' WITH EMBEDDING 'embed@one@New API' PARSER 'naive';
+CREATE DATASET 'Manuals' WITH EMBEDDING 'embed@local@New API' PARSER 'naive';
 ```
+
+On the Python server, New API instances require an initial model declaration.
+List model names separated by spaces and give each a comma-separated configuration
+in matching order. Supported types are `CHAT`, `VLM`, `EMBEDDING`, `RERANKER`,
+`ASR` and `TTS`. The first model is probed before the server saves the instance.
 
 Agents start with a Begin component. Memory creation uses the enabled chat and
 embedding defaults and stores raw messages. On Python servers a registered

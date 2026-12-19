@@ -1162,6 +1162,23 @@ func (p *Parser) parseAPICreateProviderInstance(providerName string, create bool
 			cmd.Params["region"] = value
 		}
 	}
+	if create && providerName == "New API" && p.curToken.Type == TokenModel {
+		p.nextToken()
+		raw, err := p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		names, err := parseModelNames(raw)
+		if err != nil {
+			return nil, err
+		}
+		p.nextToken()
+		if p.curToken.Type != TokenWith {
+			return nil, fmt.Errorf("expected WITH")
+		}
+		p.nextToken()
+		return p.parseModelDeclarations(cmd, names)
+	}
 	if p.curToken.Type == TokenEOF {
 		return cmd, nil
 	}
@@ -1663,6 +1680,10 @@ func (p *Parser) parseAPIAddModel() (*Command, error) {
 	p.nextToken()
 	cmd := NewCommand("api_add_custom_model")
 	cmd.Params["provider_name"], cmd.Params["instance_name"] = providerName, instanceName
+	return p.parseModelDeclarations(cmd, modelNames)
+}
+
+func (p *Parser) parseModelDeclarations(cmd *Command, modelNames []string) (*Command, error) {
 	models := make([]customModelDeclaration, 0, len(modelNames))
 	for modelIndex, currentModelName := range modelNames {
 		var types []string
@@ -1745,6 +1766,9 @@ func (p *Parser) parseAPIAddModel() (*Command, error) {
 		if thinking {
 			value := true
 			model.Thinking = &value
+		}
+		if cmd.Type == "api_create_provider_instance" && (model.Thinking != nil || model.MaxDimension != nil || slices.Contains(types, "ocr") || slices.Contains(types, "doc_parse")) {
+			return nil, fmt.Errorf("unsupported New API model option")
 		}
 		models = append(models, model)
 		if p.curToken.Type != TokenComma {
