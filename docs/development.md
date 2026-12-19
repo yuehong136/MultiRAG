@@ -130,6 +130,11 @@ Linux x86-64 可运行
 `pdf_oxide` 目录。缺失所需资源会报错。独立的原生回归脚本
 `scripts/test_go_pdf.py` 继续使用固定版本的 pypdfium2 生成和验证测试文档。
 
+DeepDoc 的 `internal/deepdoc/parser/docx.Parse` 将 Word 标题、段落、表格和图片按顺序转成共享 Section。
+该接口要求 CGO 和 `office_oxide` 标签，缺少原生支持时返回错误。独立 ingestion CLI 的 OOXML 解析路径保持原有输出。
+设置 `OFFICE_OXIDE_PREFIX` 后可运行 `uv run --no-project --python 3.13 --script scripts/test_go_docx.py`。
+脚本在临时目录创建 Word 文档，用 python-docx 生成对照结果并执行 Go 原生竞态测试。
+
 ### 构建 Go 入口
 
 在依赖已就绪的 Linux 或 macOS 环境中，首次构建：
