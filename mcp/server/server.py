@@ -74,6 +74,14 @@ class DatasetInfo(BaseModel):
     embd_id: str = Field("", description="Legacy alias of embedding_model for older MCP consumers.")
 
 
+class ChatInfo(BaseModel):
+    """Public assistant identity without provider, prompt or access settings."""
+
+    id: str
+    name: str
+    description: str = ""
+
+
 class ChunkInfo(BaseModel):
     """检索命中 chunk。extra=allow：后端原始字段（content_with_weight、
     similarity、document_metadata 等开放字段集）全部透传，钉板测试锁此契约。"""
@@ -249,6 +257,29 @@ class MultiRAGConnector:
             self._document_metadata_cache.popitem(last=False)
 
     # -- Public API ---------------------------------------------------------
+
+    async def list_chats(self, *, api_key: str, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True) -> list[ChatInfo]:
+        if page < 1 or not 1 <= page_size <= 100:
+            raise ToolError("Invalid chat pagination")
+        response = await self._get("/chats", api_key, {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc})
+        if response is None or response.status_code != 200:
+            raise ToolError("Cannot list chats.")
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise ToolError("Invalid chat response.") from exc
+        if not isinstance(result, dict) or result.get("code") != 0:
+            raise ToolError("Cannot list chats.")
+        data = result.get("data")
+        rows = data.get("chats") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise ToolError("Invalid chat response.")
+        chats = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"] or not isinstance(row.get("name"), str):
+                raise ToolError("Invalid chat entry.")
+            chats.append(ChatInfo(id=row["id"], name=row["name"], description=row.get("description") or ""))
+        return chats
 
     async def _fetch_datasets_page(
         self,
@@ -800,12 +831,29 @@ def _register_tools(server: FastMCP):
         description=("List all available datasets with their IDs, names, descriptions, and embedding_model values. Use this to discover dataset IDs for the multirag_retrieval tool."),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
-    async def tool_list_datasets(ctx: Context) -> list[DatasetInfo]:
+    async def tool_list_datasets(
+        ctx: Context,
+        page: Annotated[int | None, Field(ge=1, description="Omit both pagination fields for the complete catalog.")] = None,
+        page_size: Annotated[int | None, Field(ge=1, le=100)] = None,
+    ) -> list[DatasetInfo]:
         api_key = _resolve_api_key()
         connector = _get_connector()
         await ctx.info("Listing available datasets")
-        datasets = await connector.list_datasets_structured(api_key=api_key)
+        if page is None and page_size is None:
+            datasets = await connector.list_datasets_structured(api_key=api_key)
+        else:
+            datasets = await connector.list_datasets_structured(api_key=api_key, page=page or 1, page_size=page_size or 100)
         return [DatasetInfo(**d) for d in datasets]
+
+    @server.tool(
+        name="list_chats",
+        description="List accessible chat assistants by page, returning their IDs, names and descriptions.",
+        annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
+    )
+    async def tool_list_chats(ctx: Context, page: Annotated[int, Field(ge=1)] = 1, page_size: Annotated[int, Field(ge=1, le=100)] = 30) -> list[ChatInfo]:
+        api_key = _resolve_api_key()
+        await ctx.info("Listing available chat assistants")
+        return await _get_connector().list_chats(api_key=api_key, page=page, page_size=page_size)
 
     @server.resource(
         "datasets://list",

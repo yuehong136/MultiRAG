@@ -489,3 +489,35 @@ def test_turn_feedback_and_delete_preserve_other_references(rest_chat_contract: 
     assert ctx.request("DELETE", f"{path}/b").json()["code"] != 0
     assert ctx.request("PUT", f"{path}/b/feedback", json={"thumbup": False}).json()["code"] != 0
     assert ctx.snapshot() == before and len(calls) == 3
+
+
+def test_mcp_chat_discovery_only_returns_visible_metadata(rest_chat_contract: RestChatContract) -> None:
+    import asyncio
+    import importlib.util
+    from pathlib import Path
+
+    ctx = rest_chat_contract
+    own = [ctx.create_chat(credential="api_key", name=f"catalog-{i}") for i in range(3)]
+    other = ctx.create_chat(credential="jwt", name="another tenant")
+    before = ctx.snapshot()
+    spec = importlib.util.spec_from_file_location("chat_consumer_mcp_server", Path(__file__).resolve().parents[2] / "mcp/server/server.py")
+    assert spec is not None and spec.loader is not None
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+
+    async def inspect() -> None:
+        connector = server.MultiRAGConnector(ctx.runtime["base"])
+        try:
+            for page in (1, 2, 3):
+                rows = await connector.list_chats(api_key=ctx.runtime["api_key"], page=page, page_size=2, orderby="name", desc=False)
+                assert [row.id for row in rows] == [chat["id"] for chat in own[2 * (page - 1) : 2 * page]]
+                assert all(set(row.model_dump()) == {"id", "name", "description"} for row in rows)
+            rows = await connector.list_chats(api_key=ctx.runtime["jwt"])
+            assert [row.id for row in rows] == [other["id"]]
+            with pytest.raises(server.ToolError):
+                await connector.list_chats(api_key="invalid")
+        finally:
+            await connector.close()
+
+    asyncio.run(inspect())
+    assert ctx.snapshot() == before

@@ -163,3 +163,19 @@ async def test_full_discovery_rejects_short_repeated_page_without_total() -> Non
     connector, _ = _make_connector([FakeResponse({"code": 0, "data": [_dataset("a"), _dataset("b")]}), FakeResponse({"code": 0, "data": [_dataset("a")]})])
     with pytest.raises(ToolError, match="progress"):
         await connector.list_datasets_structured("key")
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_list_chats_filters_private_fields_and_forwards_paging(wrapped: bool) -> None:
+    rows = [{"id": "a", "name": "Demo", "description": None, "prompt_config": {"system": "private"}}]
+    connector, calls = _make_connector([FakeResponse({"code": 0, "data": {"chats": rows} if wrapped else rows})])
+    chats = await connector.list_chats(api_key="key", page=2, page_size=3)
+    assert [item.model_dump() for item in chats] == [{"id": "a", "name": "Demo", "description": ""}]
+    assert calls == [{"path": "/chats", "params": {"page": 2, "page_size": 3, "orderby": "create_time", "desc": True}}]
+
+
+@pytest.mark.parametrize("payload", [{"code": 403}, {"code": 0, "data": {}}, {"code": 0, "data": [{"name": "bad"}]}])
+async def test_list_chats_rejects_invalid_results(payload: dict) -> None:
+    connector, _ = _make_connector([FakeResponse(payload)])
+    with pytest.raises(ToolError):
+        await connector.list_chats(api_key="key")

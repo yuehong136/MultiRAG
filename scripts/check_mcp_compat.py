@@ -298,7 +298,7 @@ def run_matrix() -> list[dict[str, Any]]:
         inbound_headers = _read_json(multirag_current["headers_url"])
         inbound_ok = (
             inbound_current.get("protocol_version") == "2026-07-28"
-            and inbound_tools == ["list_datasets", "multirag_retrieval"]
+            and inbound_tools == ["list_chats", "list_datasets", "multirag_retrieval"]
             and inbound_current.get("tool_result") == {"result": []}
             and inbound_headers.get("mcp-protocol-version") == "2026-07-28"
             and inbound_headers.get("mcp-method") == "tools/call"
@@ -332,7 +332,7 @@ def run_matrix() -> list[dict[str, Any]]:
         inbound_legacy_headers = _read_json(multirag_current["headers_url"])
         inbound_legacy_ok = (
             inbound_legacy.get("protocol_version") == "2025-11-25"
-            and inbound_legacy.get("tools") == ["list_datasets", "multirag_retrieval"]
+            and inbound_legacy.get("tools") == ["list_chats", "list_datasets", "multirag_retrieval"]
             and inbound_legacy.get("tool_result") == {"result": []}
             and inbound_legacy_headers.get("mcp-protocol-version") == "2025-11-25"
             and "mcp-method" not in inbound_legacy_headers
@@ -372,7 +372,7 @@ def run_matrix() -> list[dict[str, Any]]:
                 and inbound_exact.get("initialized_status") == 202
                 and inbound_exact.get("list_status") == 200
                 and inbound_exact.get("call_status") == 200
-                and inbound_exact.get("tools") == ["list_datasets", "multirag_retrieval"]
+                and inbound_exact.get("tools") == ["list_chats", "list_datasets", "multirag_retrieval"]
                 and inbound_exact.get("tool_result") == {"result": []}
                 and inbound_exact.get("is_error") is False
                 and inbound_exact_headers.get("mcp-protocol-version") == protocol_version

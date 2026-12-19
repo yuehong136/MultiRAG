@@ -103,6 +103,12 @@ async def test_tools_are_read_only_annotated_and_retrieval_is_structured(monkeyp
     async def fake_retrieval(self, api_key, dataset_ids, **kwargs):
         return fake_result
 
+    async def fake_list_chats(self: object, *, api_key: str, page: int, page_size: int) -> list[server.ChatInfo]:
+        assert api_key and (page, page_size) == (2, 1)
+        return [server.ChatInfo(id="chat1", name="助手")]
+
+    monkeypatch.setattr(server.MultiRAGConnector, "list_chats", fake_list_chats)
+
     async def fake_list_datasets(self, api_key):
         return [{"id": "ds-1", "name": "kb-1", "description": "", "embedding_model": "bge", "embd_id": "bge"}]
 
@@ -119,7 +125,7 @@ async def test_tools_are_read_only_annotated_and_retrieval_is_structured(monkeyp
         assert client.server_info.version != fastmcp.__version__
 
         tools = {t.name: t for t in await client.list_tools()}
-        assert set(tools) == {"list_datasets", "multirag_retrieval"}
+        assert set(tools) == {"list_chats", "list_datasets", "multirag_retrieval"}
         for tool in tools.values():
             assert tool.annotations is not None and tool.annotations.readOnlyHint is True
             assert tool.annotations.idempotentHint is True
@@ -131,6 +137,8 @@ async def test_tools_are_read_only_annotated_and_retrieval_is_structured(monkeyp
         result = await client.call_tool("multirag_retrieval", {"question": "q"})
         assert result.structured_content == fake_result  # 额外字段透传契约
 
+        assistants = await client.call_tool("list_chats", {"page": 2, "page_size": 1})
+        assert assistants.structured_content["result"] == [{"id": "chat1", "name": "助手", "description": ""}]
         listed = await client.call_tool("list_datasets", {})
         assert listed.structured_content["result"][0]["id"] == "ds-1"
 
