@@ -17,7 +17,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	}
 	catalog := &models.ProviderManager{Providers: []models.Provider{{Name: "SiliconFlow"}}}
 	svc := NewModelProviderServiceWithCatalog(catalog, nil)
-	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); err != nil {
+	if code, err := svc.AddModelProvider(" sIlIcOnFlOw ", "owner"); err != nil {
 		t.Fatal(code, err)
 	}
 	var name string
@@ -33,7 +33,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if code, err := svc.CreateProviderInstance("SiliconFlow", "one", "fixture", "owner", ""); err != nil {
 		t.Fatal(code, err)
 	}
-	for _, selector := range []string{"SiliconFlow", "SILICONFLOW"} {
+	for _, selector := range []string{"SiliconFlow", "SILICONFLOW", " siliconflow "} {
 		rows, _, err := svc.ListProviderInstances(selector, "owner")
 		if err != nil || len(rows) != 1 || rows[0]["instance_name"] != "one" {
 			t.Fatal(rows, err)
@@ -56,6 +56,9 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	}
 	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 0 {
 		t.Fatal("exact identity lost", rows, err)
+	}
+	if _, err := svc.DeleteModelProvider("owner", "siliconflow"); err == nil {
+		t.Fatal("ambiguous deletion accepted")
 	}
 	if _, err := svc.DeleteModelProvider("owner", name); err != nil {
 		t.Fatal(err)

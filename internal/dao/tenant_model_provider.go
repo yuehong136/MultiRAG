@@ -19,8 +19,8 @@ package dao
 import (
 	"context"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
+	"strings"
 )
 
 // TenantModelProviderDAO tenant model provider data access object
@@ -45,16 +45,15 @@ func (dao *TenantModelProviderDAO) GetByID(id string) (*entity.TenantModelProvid
 	return &provider, nil
 }
 
-// TenantProviderByName preserves existing registrations when the catalog and
-// the persisted factory spell SiliconFlow differently. If both legacy rows
-// exist, only the exact spelling is selected.
+// TenantProviderByName preserves exact legacy identities. Only a unique
+// case-insensitive match in the same tenant can serve as a fallback.
 func TenantProviderByName(db *gorm.DB, tenantID, providerName string) *gorm.DB {
-	query := db.Where("tenant_id = ?", tenantID)
-	if providerName == "SiliconFlow" || providerName == "SILICONFLOW" {
-		return query.Where("provider_name IN ?", []string{"SiliconFlow", "SILICONFLOW"}).
-			Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN provider_name = ? THEN 0 ELSE 1 END", Vars: []any{providerName}}})
-	}
-	return query.Where("provider_name = ?", providerName)
+	name := strings.TrimSpace(providerName)
+	folded := strings.ToLower(name)
+	matches := db.Session(&gorm.Session{NewDB: true}).Model(&entity.TenantModelProvider{}).
+		Select("count(*)").Where("tenant_id=? AND lower(provider_name)=?", tenantID, folded)
+	return db.Where("tenant_id=?", tenantID).
+		Where("provider_name=? OR (lower(provider_name)=? AND (?)=1)", name, folded, matches)
 }
 
 // GetByTenantIDAndProviderName get the providers by tenant ID and provider name

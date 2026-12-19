@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
@@ -178,21 +178,32 @@ async def lock_owner(db: AsyncSession, tenant_id: str) -> Tenant:
     return owner
 
 
+def _catalog_selector(selector: str) -> str:
+    """Keep the factory's spelling when a catalog label has a unique match."""
+    selector = selector.strip()
+    matches = {item["name"] for item in public_factories() if item["name"].lower() == selector.lower()}
+    return str(next(iter(matches))) if len(matches) == 1 else selector
+
+
 async def _find_provider(db: AsyncSession, tenant_id: str, selector: str) -> TenantModelProvider | None:
-    """Prefer an owned ID over an identically named provider, even for legacy IDs."""
+    """Resolve owned ID, exact name, then an unambiguous case-insensitive name."""
+    selector = selector.strip()
     query = (
         select(TenantModelProvider)
-        .where(TenantModelProvider.tenant_id == tenant_id, or_(TenantModelProvider.provider_name == selector, TenantModelProvider.id == selector))
-        .order_by((TenantModelProvider.id == selector).desc())
-        .limit(1)
+        .where(TenantModelProvider.tenant_id == tenant_id, or_(func.lower(TenantModelProvider.provider_name) == selector.lower(), TenantModelProvider.id == selector))
+        .order_by((TenantModelProvider.id == selector).desc(), (TenantModelProvider.provider_name == selector).desc())
+        .limit(2)
     )
-    return await db.scalar(query)
+    rows = (await db.scalars(query)).all()
+    if rows and (len(rows) == 1 or rows[0].id == selector or rows[0].provider_name == selector):
+        return rows[0]
+    return None
 
 
 async def catalog_provider_name(db: AsyncSession, tenant_id: str, selector: str) -> str:
     """A public factory can be browsed before it has a tenant registration."""
     provider = await _find_provider(db, tenant_id, selector)
-    return provider.provider_name if provider is not None else selector
+    return provider.provider_name if provider is not None else _catalog_selector(selector)
 
 
 async def provider_for_owner(db: AsyncSession, tenant_id: str, name: str) -> TenantModelProvider:
@@ -218,10 +229,11 @@ async def instance_for_owner(db: AsyncSession, tenant_id: str, provider_name: st
 
 async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
+    name = _catalog_selector(name)
     if name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
     catalog(name)
-    if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, TenantModelProvider.provider_name == name)):
+    if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == name.lower())):
         raise ModelConflict("Provider already exists")
     provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=name, status="active")
     db.add(provider)
@@ -536,6 +548,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     existing_id = existing.id if existing is not None else None
     if existing is not None:
         provider_name = existing.provider_name
+    else:
+        provider_name = _catalog_selector(provider_name)
     models = candidate_models(provider_name, request)
     await _verify_registration(db, tenant_id, existing, provider_name, request, models)
     owner = await lock_owner(db, tenant_id)
@@ -549,6 +563,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     if provider is not None and provider.provider_name != provider_name:
         raise ModelConflict("Provider changed during verification")
     if provider is None:
+        if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == provider_name.lower())):
+            raise ModelConflict("Ambiguous provider name")
         provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=provider_name, status="active")
         db.add(provider)
         await db.flush()
