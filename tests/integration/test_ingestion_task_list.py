@@ -118,6 +118,16 @@ def test_stop_selected_tasks_preserves_siblings_and_rejects_mixed_ownership(mana
             assert request_api(env, "PUT", path, credential=env["keys"][0], payload={"tasks": invalid}).json()["code"] != 0
         assert not redis.exists(*keys)
         assert before == sql_state(env)
+        # A competing cancellation must not publish a partial selection or
+        # remove somebody else's flag on rollback.
+        assert redis.set(keys[1], "competing", nx=True, ex=60)
+        conflict = request_api(env, "PUT", path, credential=env["jwt"][0], payload={"tasks": tasks[:2]})
+        assert conflict.json()["code"] != 0 and not redis.exists(keys[0])
+        assert redis.get(keys[1]) in ("competing", b"competing")
+        redis.delete(keys[1])
+        assert before == sql_state(env)
+        with Session(env["engine"]) as db:
+            assert db.scalar(sa.select(Task.progress).where(Task.id == tasks[0])) == 0
         for credential, selected in [(env["jwt"][0], tasks[:1]), (env["keys"][0], tasks[:2])]:
             r = request_api(env, "PUT", path, credential=credential, payload={"tasks": selected})
             assert r.json() == {"code": 0, "data": [{"id": task, "status": "STOPPED"} for task in selected]}

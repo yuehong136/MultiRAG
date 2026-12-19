@@ -8,9 +8,10 @@ from sqlalchemy import ColumnElement, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Document, Knowledgebase, Task
+from api.db.services.document_status_service import finish_status_write
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from common.constants import TaskStatus
-from core.utils.task_runtime import DELETE_CANCEL_SCRIPT, TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, runtime_redis
+from core.utils.task_runtime import TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, runtime_redis
 
 
 def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
@@ -99,8 +100,32 @@ async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[
     return True, [{"task_id": identifier, "remove": "success"} for identifier in task_ids]
 
 
+# A worker may act immediately on a flag. Check the entire selection before
+# publishing any flags, and compensate only writes owned by this request.
+_STOP_TASKS = """
+for _, key in ipairs(KEYS) do
+    if redis.call("EXISTS", key) == 1 then return 0 end
+end
+for _, key in ipairs(KEYS) do
+    redis.call("SET", key, ARGV[1], "EX", ARGV[2])
+end
+return 1
+"""
+
+_UNDO_STOP = """
+for _, key in ipairs(KEYS) do
+    if redis.call("GET", key) == ARGV[1] then redis.call("DEL", key) end
+end
+return 1
+"""
+
+
 async def stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
     """Cancel selected page jobs without clearing chunks or stopping sibling jobs."""
+    return await finish_status_write(_stop_ingestion_tasks(db, user_id, task_ids))
+
+
+async def _stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
     token = uuid4().hex
     pending: list[str] = []
     unavailable = "One or more ingestion tasks cannot be stopped."
@@ -141,18 +166,17 @@ async def stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[st
                     doc.progress_msg = (doc.progress_msg or "") + message
             await db.flush()
             # A worker monitors the Redis flag and the SQL marker guards later writes.
-            client = runtime_redis()
-            for identifier in active_ids:
-                key = f"{identifier}-cancel"
-                if not await asyncio.to_thread(client.set, key, token, ex=TASK_RUNTIME_TTL, nx=True):
-                    raise RuntimeError("Ingestion task cancellation already in progress.")
-                pending.append(key)
+            pending = [f"{identifier}-cancel" for identifier in active_ids]
+            if not await asyncio.to_thread(runtime_redis().eval, _STOP_TASKS, len(pending), *pending, token, TASK_RUNTIME_TTL):
+                pending = []
+                await db.rollback()
+                return False, unavailable
         await db.commit()
     except BaseException:
         try:
             await db.rollback()
         finally:
-            for key in pending:
-                await asyncio.to_thread(runtime_redis().eval, DELETE_CANCEL_SCRIPT, 1, key, token)
+            if pending:
+                await asyncio.to_thread(runtime_redis().eval, _UNDO_STOP, len(pending), *pending, token)
         raise
     return True, [{"id": identifier, "status": "STOPPED"} for identifier in task_ids]
