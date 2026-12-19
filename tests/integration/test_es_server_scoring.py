@@ -370,3 +370,25 @@ def test_complete_chunk_list_crosses_result_window_and_closes_failed_scroll(scor
     assert env["reader"].indices.stats(index=env["index"])["indices"][env["index"]]["total"]["search"]["open_contexts"] == 0
     env["manifest"]["retrieve_all"] = {"source_rows": count + 1, "legacy_cap": 130, "offset_tail": len(tail), "failed_scroll_closed": True}
     env["manifest_file"].write_text(json.dumps(env["manifest"], indent=2))
+
+
+def test_feedback_requires_exact_dataset_and_chunk(scored_store: dict[str, Any]) -> None:
+    store, reader = scored_store["store"], scored_store["reader"]
+    index, kb = scored_store["index"], scored_store["kb"]
+    chunk, foreign = scored_store["ids"]["semantic"], scored_store["ids"]["foreign"]
+
+    def fetch(identifier: str) -> dict[str, Any]:
+        return reader.get(index=index, id=identifier)["_source"]
+
+    before = fetch(foreign)
+    assert not store.adjust_chunk_pagerank_fea(foreign, index, kb, 1.0)
+    assert fetch(foreign) == before
+    assert store.adjust_chunk_pagerank_fea(chunk, index, kb, 1.0)
+    assert fetch(chunk)["pagerank_fea"] == 1
+    assert not store.adjust_chunk_pagerank_fea(chunk, index, "foreign-kb", 2.0)
+    assert fetch(chunk)["pagerank_fea"] == 1
+    assert store.adjust_chunk_pagerank_fea(chunk, index, kb, 250.0)
+    assert fetch(chunk)["pagerank_fea"] == 100
+    assert store.adjust_chunk_pagerank_fea(chunk, index, kb, -101.0)
+    assert "pagerank_fea" not in fetch(chunk)
+    assert fetch(foreign) == before

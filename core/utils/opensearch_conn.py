@@ -31,36 +31,12 @@ from common import settings
 from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, DocStoreConnection, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
+from common.doc_store.pagerank import pagerank_script
 from common.doc_store.search_metadata import SearchMetadata
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english, rag_tokenizer
 
 ATTEMPT_TIME = 2
-
-_PAGERANK_FEA_ADJUST_SCRIPT = """
-double cur = 0.0;
-if (ctx._source.containsKey(params.pf)) {
-  Object v = ctx._source[params.pf];
-  if (v != null) {
-    if (v instanceof Number) {
-      cur = ((Number)v).doubleValue();
-    } else {
-      try { cur = Double.parseDouble(v.toString()); } catch (Exception e) { cur = 0.0; }
-    }
-  }
-}
-double nw = cur + params.delta;
-if (nw < params.min_w) { nw = params.min_w; }
-if (nw > params.max_w) { nw = params.max_w; }
-if (nw <= 0.0) {
-  if (ctx._source.containsKey(params.pf)) {
-    ctx._source.remove(params.pf);
-  }
-} else {
-  ctx._source[params.pf] = nw;
-}
-"""
-
 logger = logging.getLogger("multirag.opensearch_conn")
 
 
@@ -501,38 +477,17 @@ class OSConnection(SearchMetadata, DocStoreConnection):
         max_w: float = 100.0,
         row_id: int | None = None,
     ) -> bool:
-        _ = knowledgebaseId, row_id
-        for _attempt in range(ATTEMPT_TIME):
-            try:
-                self.os.update(
-                    index=indexName,
-                    id=chunk_id,
-                    retry_on_conflict=3,
-                    body={
-                        "script": {
-                            "source": _PAGERANK_FEA_ADJUST_SCRIPT.strip(),
-                            "lang": "painless",
-                            "params": {
-                                "pf": PAGERANK_FLD,
-                                "delta": float(delta),
-                                "min_w": float(min_w),
-                                "max_w": float(max_w),
-                            },
-                        }
-                    },
-                )
-                return True
-            except Exception as e:
-                logger.exception(
-                    "OSConnection.adjust_chunk_pagerank_fea(index=%s, id=%s): %s",
-                    indexName,
-                    chunk_id,
-                    e,
-                )
-                if re.search(r"(timeout|connection|conflict)", str(e).lower()):
-                    continue
-                break
-        return False
+        if not knowledgebaseId or not chunk_id or not indexName:
+            return False
+        script = pagerank_script(knowledgebaseId, chunk_id, delta, min_w, max_w)
+        try:
+            # A transport timeout may follow a committed increment. Only the
+            # primary shard can safely retry a version conflict.
+            response = self.os.update(index=indexName, id=chunk_id, retry_on_conflict=3, body={"script": script})
+            return response.get("result") == "updated"
+        except Exception:
+            logger.exception("Chunk feedback not confirmed for %s in %s", chunk_id, indexName)
+            return False
 
     def delete(self, condition: dict, indexName: str, knowledgebaseId: str) -> int:
         assert "_id" not in condition

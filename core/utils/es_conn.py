@@ -29,35 +29,12 @@ from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import EXACT_SCORE_NO_VECTOR, FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.es_conn_base import ESConnectionBase
+from common.doc_store.pagerank import pagerank_script
 from common.float_utils import get_float
 
 ATTEMPT_TIME = 2
 MAX_RESULT_WINDOW = 10000
 SEARCH_AFTER_BATCH_SIZE = 1000
-
-_PAGERANK_FEA_ADJUST_SCRIPT = """
-double cur = 0.0;
-if (ctx._source.containsKey(params.pf)) {
-  Object v = ctx._source[params.pf];
-  if (v != null) {
-    if (v instanceof Number) {
-      cur = ((Number)v).doubleValue();
-    } else {
-      try { cur = Double.parseDouble(v.toString()); } catch (Exception e) { cur = 0.0; }
-    }
-  }
-}
-double nw = cur + params.delta;
-if (nw < params.min_w) { nw = params.min_w; }
-if (nw > params.max_w) { nw = params.max_w; }
-if (nw <= 0.0) {
-  if (ctx._source.containsKey(params.pf)) {
-    ctx._source.remove(params.pf);
-  }
-} else {
-  ctx._source[params.pf] = nw;
-}
-"""
 
 
 @singleton
@@ -495,43 +472,17 @@ class ESConnection(ESConnectionBase):
         max_w: float = 100.0,
         row_id: int | None = None,
     ) -> bool:
-        _ = knowledgebase_id, row_id
-        for _attempt in range(ATTEMPT_TIME):
-            try:
-                self.es.update(
-                    index=index_name,
-                    id=chunk_id,
-                    retry_on_conflict=3,
-                    script={
-                        "source": _PAGERANK_FEA_ADJUST_SCRIPT.strip(),
-                        "lang": "painless",
-                        "params": {
-                            "pf": PAGERANK_FLD,
-                            "delta": float(delta),
-                            "min_w": float(min_w),
-                            "max_w": float(max_w),
-                        },
-                    },
-                )
-                return True
-            except ConnectionTimeout:
-                self.logger.exception("ES request timeout")
-                time.sleep(3)
-                self._connect()
-                continue
-            except Exception as e:
-                self.logger.exception(
-                    "ESConnection.adjust_chunk_pagerank_fea(index=%s, id=%s): %s",
-                    index_name,
-                    chunk_id,
-                    e,
-                )
-                if re.search(r"connection", str(e).lower()):
-                    time.sleep(3)
-                    self._connect()
-                    continue
-                break
-        return False
+        if not knowledgebase_id or not chunk_id or not index_name:
+            return False
+        script = pagerank_script(knowledgebase_id, chunk_id, delta, min_w, max_w)
+        try:
+            # A transport timeout may follow a committed increment. Only the
+            # primary shard can safely retry a version conflict.
+            response = self.es.update(index=index_name, id=chunk_id, retry_on_conflict=3, script=script)
+            return response.get("result") == "updated"
+        except Exception:
+            self.logger.exception("Chunk feedback not confirmed for %s in %s", chunk_id, index_name)
+            return False
 
     def delete(self, condition: dict, index_name: str, knowledgebase_id: str) -> int:
         assert "_id" not in condition
