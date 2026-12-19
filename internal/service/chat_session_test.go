@@ -248,7 +248,7 @@ func TestUpdateChunkWeight_InfinityUsesAtomicAdjuster(t *testing.T) {
 	docEngine := &fakeInfinityFeedbackDocEngine{}
 	svc := &ChatSessionService{docEngine: docEngine}
 
-	if ok := svc.updateChunkWeight(context.Background(), "tenant-1", "chunk-1", "kb-1", 0.25); !ok {
+	if ok := svc.updateChunkWeight(context.Background(), "tenant-1", "chunk-1", "kb-1", 1); !ok {
 		t.Fatal("expected updateChunkWeight to succeed")
 	}
 	if docEngine.getChunkCalled {
@@ -261,7 +261,7 @@ func TestUpdateChunkWeight_InfinityUsesAtomicAdjuster(t *testing.T) {
 	if call.indexName != "multirag_tenant-1" || call.chunkID != "chunk-1" || call.kbID != "kb-1" {
 		t.Fatalf("call=%#v", call)
 	}
-	requireFloatClose(t, call.delta, 0.25)
+	requireFloatClose(t, call.delta, 1)
 }
 
 func TestApplyChunkFeedback_FallbackClampsAndRemovesPagerank(t *testing.T) {
@@ -368,6 +368,33 @@ func TestSessionMessageOwnershipReferencesAndFeedback(t *testing.T) {
 		refs, err := parseReferenceList(saved.Reference)
 		if err != nil || len(refs) != 2 || refs[0] != nil || !strings.Contains(string(saved.Reference), "preserved") || strings.Contains(string(saved.Reference), "target") {
 			t.Fatal(refs, err)
+		}
+	}
+}
+
+func TestApplyChunkFeedbackInfinityIntegerAllocation(t *testing.T) {
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "true")
+	reference := map[string]any{"chunks": []any{
+		map[string]any{"id": "a", "kb_id": "kb", "similarity": 0.1},
+		map[string]any{"id": "b", "kb_id": "kb", "similarity": 0.9},
+		map[string]any{"id": "c", "kb_id": "kb", "similarity": 0.9},
+	}}
+	for _, weighting := range []string{"relevance", "uniform"} {
+		t.Setenv("CHUNK_FEEDBACK_WEIGHTING", weighting)
+		store := &fakeInfinityFeedbackDocEngine{}
+		svc := &ChatSessionService{docEngine: store}
+		result, err := svc.applyChunkFeedback(t.Context(), "owner", reference, false)
+		want := []string{"b"}
+		if weighting == "uniform" {
+			want = []string{"a", "b", "c"}
+		}
+		if err != nil || len(store.adjustCalls) != len(want) || result["success_count"] != len(want) {
+			t.Fatalf("%s: %v %v", weighting, result, err)
+		}
+		for i, call := range store.adjustCalls {
+			if call.chunkID != want[i] || call.delta != -1 {
+				t.Fatalf("%s: %v", weighting, call)
+			}
 		}
 	}
 }

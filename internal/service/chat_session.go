@@ -1155,7 +1155,27 @@ func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID st
 	if !isPositive {
 		signedBudget = -float64(downvoteWeightDecrement)
 	}
-	deltas := allocateFeedbackDeltas(rows, signedBudget, chunkFeedbackWeighting())
+	weighting := chunkFeedbackWeighting()
+	deltas := allocateFeedbackDeltas(rows, signedBudget, weighting)
+	store := s.feedbackEngine()
+	if typed, ok := store.(interface{ Type() string }); ok && typed.Type() == string(engine.EngineInfinity) {
+		// Infinity stores pagerank as an integer. As in Python, a single
+		// relevance unit goes to the largest remainder (first on ties).
+		// Uniform mode instead applies a full unit per referenced chunk.
+		best := 0
+		for i := range deltas {
+			if math.Abs(deltas[i].delta) > math.Abs(deltas[best].delta) {
+				best = i
+			}
+			if weighting == "uniform" {
+				deltas[i].delta = signedBudget
+			}
+		}
+		if weighting != "uniform" {
+			deltas = deltas[best : best+1]
+			deltas[0].delta = signedBudget
+		}
+	}
 
 	successCount := 0
 	failCount := 0
@@ -1172,7 +1192,7 @@ func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID st
 
 	common.Info("Applied chunk feedback",
 		zap.Bool("is_positive", isPositive),
-		zap.String("weighting", chunkFeedbackWeighting()),
+		zap.String("weighting", weighting),
 		zap.Int("success_count", successCount),
 		zap.Int("chunk_count", len(chunkIDs)),
 	)
@@ -1311,11 +1331,15 @@ func splitFloatBudget(magnitudes []float64, budget float64) []float64 {
 	return out
 }
 
-func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, chunkID, kbID string, delta float64) bool {
-	docEngine := s.docEngine
-	if docEngine == nil {
-		docEngine = engine.Get()
+func (s *ChatSessionService) feedbackEngine() engine.DocEngine {
+	if s.docEngine != nil {
+		return s.docEngine
 	}
+	return engine.Get()
+}
+
+func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, chunkID, kbID string, delta float64) bool {
+	docEngine := s.feedbackEngine()
 	if docEngine == nil {
 		common.Warn("Document engine is not initialized; chunk feedback skipped",
 			zap.String("chunk_id", chunkID),
