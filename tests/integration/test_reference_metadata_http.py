@@ -151,3 +151,21 @@ def test_sql_references_through_openai_sdk(metadata_http: dict[str, Any], monkey
             else:
                 refs = result.choices[0].message.model_dump()["reference"]
             assert [c["document_metadata"] for c in refs] == [{"author": "author-1"}, {"author": "author-2"}]
+
+
+def test_personal_mindmap_uses_saved_selection_and_real_extractor(metadata_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env, ids = metadata_http, metadata_http["ids"]
+
+    async def chat(*args: Any, **kwargs: Any) -> str:
+        return "# Topic\n## Branch\n- Detail"
+
+    monkeypatch.setattr(env["model"], "llm_name", "controlled", raising=False)
+    monkeypatch.setattr(env["model"], "async_chat", chat)
+    body = {"search_id": ids["search"], "question": "Question", "kb_ids": [ids["kb1"]]}
+    result = call(env, "POST", "/chat/mindmap", json=body)
+    assert result["id"] == "Topic" and result["children"][0]["id"] == "Branch"
+    assert requests.post(env["base"] + "/v1/conversation/mindmap", json=body, timeout=20).status_code == 404
+    assert requests.post(env["base"] + "/api/v1/chat/mindmap", json=body, timeout=20).status_code == 401
+    body["kb_ids"] = ["missing"]
+    denied = requests.post(env["base"] + "/api/v1/chat/mindmap", json=body, headers={"Authorization": "Bearer " + env["api_key"]}, timeout=20).json()
+    assert denied["code"] != 0 and not denied.get("data")

@@ -438,6 +438,7 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 	}
 	ids := req.KBIDs
 	if saved, ok := config["kb_ids"]; ok {
+		ids = nil // Never overwrite the caller's slice when decoding the saved selection.
 		raw, err := json.Marshal(saved)
 		if err != nil || json.Unmarshal(raw, &ids) != nil {
 			return nil, ErrRetrievalArgument
