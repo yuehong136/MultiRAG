@@ -52,6 +52,9 @@ if TYPE_CHECKING:
     from api.identity.run_context import RunContext
 
 
+_logger = logging.getLogger(__name__)
+
+
 class Graph:
     """
     dsl = {
@@ -520,6 +523,7 @@ class Canvas(Graph):
             logging.info(msg)
             raise TaskCanceledException(msg)
 
+        _logger.debug("Workflow started: nodes=%d resuming=%s attachments=%d", len(self.components), resuming, len(self.globals["sys.file_refs"]))
         yield decorate("workflow_started", {"inputs": self.redact_sensitive_data(kwargs.get("inputs"))})
         self.retrieval.append({"chunks": {}, "doc_aggs": {}})
 
@@ -594,18 +598,21 @@ class Canvas(Graph):
 
                 fn_invoke_async = getattr(cpn, "_invoke_async", None)
                 use_async = (fn_invoke_async and asyncio.iscoroutinefunction(fn_invoke_async)) or asyncio.iscoroutinefunction(getattr(cpn, "_invoke", None))
+                _logger.debug("Invoking component: step=%d type=%s inputs=%d async=%s", i, cpn.component_name, len(call_kwargs or {}), use_async)
                 tasks.append(asyncio.create_task(_invoke_one(cpn, task_fn, call_kwargs, use_async)))
 
             if tasks:
                 await asyncio.gather(*tasks)
             return t
 
-        def _node_finished(cpn_obj):
+        def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
+            outputs = cpn_obj.output()
+            _logger.debug("Component finished: type=%s outputs=%d failed=%s", cpn_obj.component_name, len(outputs), bool(cpn_obj.error()))
             return decorate(
                 "node_finished",
                 {
                     "inputs": self.redact_sensitive_data(cpn_obj.get_input_values()),
-                    "outputs": self.redact_sensitive_data(cpn_obj.output()),
+                    "outputs": self.redact_sensitive_data(outputs),
                     "component_id": cpn_obj._id,
                     "component_name": self.get_component_name(cpn_obj._id),
                     "component_type": self.get_component_type(cpn_obj._id),

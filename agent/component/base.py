@@ -31,6 +31,8 @@ from api.utils.agent_completion import canvas_json_default
 from common.connection_utils import timeout
 from common.misc_utils import thread_pool_exec
 
+_logger = logging.getLogger(__name__)
+
 _FEEDED_DEPRECATED_PARAMS = "_feeded_deprecated_params"
 _DEPRECATED_PARAMS = "_deprecated_params"
 _USER_FEEDED_PARAMS = "_user_feeded_params"
@@ -456,9 +458,12 @@ class ComponentBase(ABC):
             return self._param.inputs.get(key, {}).get("value")
 
         res = {}
-        for var, o in self.get_input_elements().items():
+        input_elements = self.get_input_elements()
+        _logger.debug("Resolving inputs: type=%s count=%d", self.component_name, len(input_elements))
+        for var in input_elements:
             v = self.get_param(var)
             if v is None:
+                _logger.debug("Skipping unset input")
                 continue
             # Graph.is_reff also accepts bare references and only checks the
             # component before '@'. Check mixed templates first so a suffix
@@ -466,13 +471,17 @@ class ComponentBase(ABC):
             if isinstance(v, str) and (elements := self.get_input_elements_from_text(v)):
                 match = re.fullmatch(f"{self.variable_ref_patt}|{self.iteration_alias_patt}", v)
                 if match and v == v.strip():
+                    _logger.debug("Resolving variable reference")
                     # A reference is a value, whereas a mixed template is text.
                     self.set_input_value(var, elements[match.group(1) or match.group(2)]["value"])
                 else:
+                    _logger.debug("Resolving text template: references=%d", len(elements))
                     self.set_input_value(var, self.string_format(v, {k: e["value"] for k, e in elements.items()}))
             elif isinstance(v, str) and self._canvas.is_reff(v):
+                _logger.debug("Resolving bare reference")
                 self.set_input_value(var, self._canvas.get_variable_value(v))
             else:
+                _logger.debug("Using literal input: type=%s", type(v).__name__)
                 self.set_input_value(var, v)
             res[var] = self.get_input_value(var)
         return res
