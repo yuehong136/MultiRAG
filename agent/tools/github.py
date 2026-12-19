@@ -22,6 +22,7 @@ import requests
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common.http_client import DEFAULT_TIMEOUT
 
 
 class GitHubParam(ToolParamBase):
@@ -72,7 +73,7 @@ class GitHub(ToolBase, ABC):
             try:
                 url = "https://api.github.com/search/repositories?q=" + kwargs["query"] + "&sort=stars&order=desc&per_page=" + str(self._param.top_n)
                 headers = {"Content-Type": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-                response = requests.get(url=url, headers=headers).json()
+                response = requests.get(url=url, headers=headers, timeout=DEFAULT_TIMEOUT).json()
 
                 if self.check_if_canceled("GitHub processing"):
                     return
