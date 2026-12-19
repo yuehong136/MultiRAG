@@ -36,6 +36,22 @@ class UserFillUpParam(ComponentParamBase):
 class UserFillUp(ComponentBase):
     component_name = "UserFillUp"
 
+    def _merge_runtime_inputs(self, runtime_inputs: dict[str, Any] | None) -> dict[str, Any]:
+        # Await Response must not consume the initial question.
+        return runtime_inputs or {}
+
+    def _resolve_input_value(self, value: Any, layout_recognize: str | None) -> Any:
+        if is_persondata_input(value):
+            raise ValueError("Unsupported workflow input type: person_data")
+        if not isinstance(value, dict):
+            return value
+        if "file" in str(value.get("type", "")).lower():
+            if value.get("optional") and value.get("value") is None:
+                return None
+            files = value["value"]
+            return self._canvas.get_files(files if isinstance(files, list) else [files], layout_recognize=layout_recognize)
+        return value.get("value")
+
     def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("UserFillUp processing"):
             return
@@ -63,21 +79,10 @@ class UserFillUp(ComponentBase):
 
             self.set_output("tips", content)
         layout_recognize = self._param.layout_recognize or None
-        for k, v in kwargs.get("inputs", {}).items():
+        for k, v in self._merge_runtime_inputs(kwargs.get("inputs")).items():
             if self.check_if_canceled("UserFillUp processing"):
                 return
-            if isinstance(v, dict) and v.get("type", "").lower().find("file") >= 0:
-                if v.get("optional") and v.get("value", None) is None:
-                    v = None
-                else:
-                    file_value = v["value"]
-                    # Support both single file (backward compatibility) and multiple files
-                    files = file_value if isinstance(file_value, list) else [file_value]
-                    v = self._canvas.get_files(files, layout_recognize=layout_recognize)
-            elif is_persondata_input(v):
-                raise ValueError("Unsupported workflow input type: person_data")
-            else:
-                v = v.get("value")
+            v = self._resolve_input_value(v, layout_recognize)
             self.set_output(k, v)
 
     def thoughts(self) -> str:

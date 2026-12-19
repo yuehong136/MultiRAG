@@ -463,6 +463,8 @@ class Canvas(Graph):
             raise ValueError("Cannot resume workflow with a missing pending component")
         self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
         resuming = bool(self.path and self.get_component_type(self.path[0]).lower() == "userfillup" and (not self.history or self.history[-1][0] != "assistant"))
+        if not resuming:
+            self.globals["sys.query"] = kwargs.get("query") if kwargs.get("query") is not None else ""
         self.add_user_input(kwargs.get("query"))
         # A pause replaces path with the pending nodes; completed outputs are
         # still needed by references when that path resumes.
@@ -881,9 +883,10 @@ class Canvas(Graph):
                 convs.append({"role": role, "content": str(obj)})
         return convs
 
-    def add_user_input(self, question):
+    def add_user_input(self, question: Any) -> None:
         self.history.append(("user", question))
-        self.globals["sys.history"].append(f"{self.history[-1][0]}: {self.history[-1][1]}")
+        rendered = json.dumps(question, ensure_ascii=False) if isinstance(question, dict) else question
+        self.globals["sys.history"].append(f"user: {rendered}")
 
     def get_prologue(self):
         return self.components["begin"]["obj"]._param.prologue

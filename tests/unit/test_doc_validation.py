@@ -87,3 +87,18 @@ def test_validate_chunk_method_rejects_visual_and_presentation_files():
 
     assert error_msg == "Not supported yet!"
     assert error_code == RetCode.DATA_ERROR
+
+
+def test_uuid_imports_accept_other_versions_but_not_malformed_values() -> None:
+    from uuid import UUID, uuid1, uuid4
+
+    from pydantic_core import PydanticCustomError
+
+    from api.utils.validation_utils import validate_uuid1_hex
+
+    for identifier in (uuid1(), uuid4(), UUID("01954212-3456-7abc-9012-1234567890ab")):
+        assert validate_uuid1_hex(identifier) == validate_uuid1_hex(str(identifier)) == identifier.hex
+    for invalid in ("not-an-id", None, 12):
+        with pytest.raises(PydanticCustomError) as exc:
+            validate_uuid1_hex(invalid)
+        assert exc.value.type == "invalid_uuid_format"

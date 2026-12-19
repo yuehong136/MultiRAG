@@ -16,7 +16,6 @@
 from typing import Any
 
 from agent.component.fillup import UserFillUp, UserFillUpParam
-from agent.persondata_input import is_persondata_input
 
 
 class BeginParam(UserFillUpParam):
@@ -39,29 +38,28 @@ class BeginParam(UserFillUpParam):
 class Begin(UserFillUp):
     component_name = "Begin"
 
+    def _merge_runtime_inputs(self, runtime_inputs: dict[str, Any] | None) -> dict[str, Any]:
+        if runtime_inputs:
+            return runtime_inputs
+        fields = self.get_input_elements()
+        query = self._canvas.globals.get("sys.query")
+        if not fields or query is None or query == "":
+            return {}
+        if isinstance(query, dict):
+            return {k: v if isinstance(v, dict) and "value" in v else {"value": v} for k, v in query.items() if k in fields}
+        if len(fields) == 1:
+            return {next(iter(fields)): {"value": query}}
+        return {}
+
     def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("Begin processing"):
             return
-
-        layout_recognize = self._param.layout_recognize or None
-        for k, v in kwargs.get("inputs", {}).items():
+        for k, value in self._merge_runtime_inputs(kwargs.get("inputs")).items():
             if self.check_if_canceled("Begin processing"):
                 return
-
-            if isinstance(v, dict) and v.get("type", "").lower().find("file") >= 0:
-                if v.get("optional") and v.get("value", None) is None:
-                    v = None
-                else:
-                    file_value = v["value"]
-                    # Support both single file (backward compatibility) and multiple files
-                    files = file_value if isinstance(file_value, list) else [file_value]
-                    v = self._canvas.get_files(files, layout_recognize=layout_recognize)
-            elif is_persondata_input(v):
-                raise ValueError("Unsupported workflow input type: person_data")
-            else:
-                v = v.get("value")
-            self.set_output(k, v)
-            self.set_input_value(k, v)
+            resolved = self._resolve_input_value(value, self._param.layout_recognize or None)
+            self.set_output(k, resolved)
+            self.set_input_value(k, resolved)
 
     def thoughts(self) -> str:
         return ""

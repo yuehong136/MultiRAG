@@ -110,3 +110,23 @@ async def test_missing_pending_component_cannot_restart_workflow(runtime: list[C
         await anext(resumed.run(query="continue"))
     assert resumed.globals["sys.conversation_turns"] == 1
     assert resumed.get_variable_value("Message:draft@content") == "Draft:first"
+
+
+def test_initial_query_only_populates_begin_fields(runtime: list[Canvas]) -> None:
+    dsl = paused_dsl()
+    dsl["components"]["begin"]["obj"]["params"]["inputs"] = {"question": {"type": "line"}}
+    canvas = load(runtime, dsl)
+    begin = canvas.get_component_obj("begin")
+    form = canvas.get_component_obj("UserFillUp:first")
+    canvas.globals["sys.query"] = "request"
+    begin.invoke(inputs={})
+    assert begin.output("question") == "request"
+    form.invoke()
+    assert "approval" not in form.output() and form.get_input_value("approval") is None
+    canvas.globals["sys.query"] = {"question": {"value": False}, "ignored": "other"}
+    begin.invoke(inputs={})
+    assert begin.output("question") is False and "ignored" not in begin.get_input_elements()
+    begin.invoke(inputs={"question": {"value": "explicit"}})
+    assert begin.output("question") == "explicit"
+    canvas.add_user_input({"问题": False})
+    assert canvas.globals["sys.history"][-1] == 'user: {"问题": false}'
