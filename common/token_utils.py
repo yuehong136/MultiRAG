@@ -124,9 +124,9 @@ def chat_tokens_from_response(response: Any) -> ChatTokens:
                 return 0
         return 0
 
-    prompt = read("prompt_tokens") or read("input_tokens")
-    completion = read("completion_tokens") or read("output_tokens")
-    return ChatTokens(read("total_tokens") or (prompt + completion), prompt, completion)
+    prompt = read("prompt_tokens") or read("input_tokens") or read("promptTokens")
+    completion = read("completion_tokens") or read("output_tokens") or read("completionTokens")
+    return ChatTokens(read("total_tokens") or read("totalTokens") or (prompt + completion), prompt, completion)
 
 
 @dataclass
