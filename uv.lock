@@ -69,7 +69,7 @@ wheels = [
 
 [[package]]
 name = "agentrun-sdk"
-version = "0.0.23"
+version = "0.0.54"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "agentrun-mem0ai" },
@@ -84,11 +84,12 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydash" },
     { name = "python-dotenv" },
+    { name = "tablestore-agent-storage" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/a3/f8/384b5d3835af7937331074618059e16a0e909c5a1a98b36be16bfc3b6945/agentrun_sdk-0.0.23.tar.gz", hash = "sha256:470c7ec13b3011beaab1b2a6985e4fd9802bc9141fe17af8d83eb871d5425af0" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/15/d7/583d6242a095117b931c6ffa4609bfd80015dc9a13a627af74142cc19ff5/agentrun_sdk-0.0.54.tar.gz", hash = "sha256:e3882ff2f51af945718e1dee0831f891d2732c2b9b71e86add02136d41a609ce" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/94/c5/23570e78f30cb6fe1f7ec10673c3af920eb473b5f1bcb4f46c3f78cf38fe/agentrun_sdk-0.0.23-py3-none-any.whl", hash = "sha256:ebb4579b314286c40304fe5bd56a0ef86c7c333add6804ecb50638fcfc87aae7" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/fb/25/df496144d653e368126fe89fe25505fbdeb4c4683aba91de7a3851b8106f/agentrun_sdk-0.0.54-py3-none-any.whl", hash = "sha256:92c7328b9f05d904bc347db36f2e9ff722587bf44a9dbebecc79c683774f16e4" },
 ]
 
 [[package]]
@@ -289,15 +290,15 @@ wheels = [
 
 [[package]]
 name = "alibabacloud-agentrun20250910"
-version = "5.4.3"
+version = "5.7.5"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "alibabacloud-tea-openapi" },
     { name = "darabonba-core" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/41/96/aa90c247b510962dfbace2876f641dc14f0a7f3f46268c7243c5b36e60e7/alibabacloud_agentrun20250910-5.4.3.tar.gz", hash = "sha256:a52db9147d8df2e4db58b653f21a7211aa58d156cdd790d13497c0513074bf1f" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/df/ac/ff6db15fdfc3f249385a32af3e769880d6b8b9568f11b8e0c8236aaf8205/alibabacloud_agentrun20250910-5.7.5.tar.gz", hash = "sha256:e804b28da6a220ae395c8aa3d78570537cfde05bd4d5ef53784959db94521f59" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/33/6e/f4ea664ecf9dcef2494b7894b22e16b22a1ec2d045f4491591fd5160cdd0/alibabacloud_agentrun20250910-5.4.3-py3-none-any.whl", hash = "sha256:05d34451aed0800537e2cfe34dfa8ef46228d173093104e589bd1921a896df2c" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/67/55/9caacffedc5b28a4c13a199bf585dbcd47e3e6b651fab108e9ff06ca25f6/alibabacloud_agentrun20250910-5.7.5-py3-none-any.whl", hash = "sha256:ed88359cc3983f8bdfe49ad90d9be83661be145fa63007ab68c4e80445d581c6" },
 ]
 
 [[package]]
@@ -454,6 +455,30 @@ dependencies = [
 sdist = { url = "https://mirrors.aliyun.com/pypi/packages/e9/ee/ea90be94ad781a5055db29556744681fc71190ef444ae53adba45e1be5f3/alibabacloud_tea_util-0.3.14.tar.gz", hash = "sha256:708e7c9f64641a3c9e0e566365d2f23675f8d7c2a3e2971d9402ceede0408cdb" }
 wheels = [
     { url = "https://mirrors.aliyun.com/pypi/packages/72/9e/c394b4e2104766fb28a1e44e3ed36e4c7773b4d05c868e482be99d5635c9/alibabacloud_tea_util-0.3.14-py3-none-any.whl", hash = "sha256:10d3e5c340d8f7ec69dd27345eb2fc5a1dab07875742525edf07bbe86db93bfe" },
+]
+
+[[package]]
+name = "aliyun-python-sdk-core"
+version = "2.16.1"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "jmespath" },
+]
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/ea/38/eb3be49159d6442e68189f21a2205a199b51ca46cf42a3f874e695ff0ba9/aliyun_python_sdk_core-2.16.1-py3-none-any.whl", hash = "sha256:0f25a6e8ec1ea29c76610278cff81cbff85149a6e692bf2398a6f9b77e5e7424" },
+]
+
+[[package]]
+name = "aliyun-python-sdk-kms"
+version = "2.16.5"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+dependencies = [
+    { name = "aliyun-python-sdk-core" },
+]
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/a8/2c/9877d0e6b18ecf246df671ac65a5d1d9fecbf85bdcb5d43efbde0d4662eb/aliyun-python-sdk-kms-2.16.5.tar.gz", hash = "sha256:f328a8a19d83ecbb965ffce0ec1e9930755216d104638cd95ecd362753b813b3" }
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/11/5c/0132193d7da2c735669a1ed103b142fd63c9455984d48c5a88a1a516efaa/aliyun_python_sdk_kms-2.16.5-py2.py3-none-any.whl", hash = "sha256:24b6cdc4fd161d2942619479c8d050c63ea9cd22b044fe33b60bbb60153786f0" },
 ]
 
 [[package]]
@@ -4696,7 +4721,7 @@ eval = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agentrun-sdk", specifier = ">=0.0.23,<1.0.0" },
+    { name = "agentrun-sdk", specifier = ">=0.0.51,<1.0.0" },
     { name = "aiohttp", specifier = ">=3.14.1,<4.0.0" },
     { name = "akshare", specifier = ">=1.15.78,<2.0.0" },
     { name = "alembic", specifier = ">=1.13.2" },
@@ -5774,6 +5799,20 @@ wheels = [
     { url = "https://mirrors.aliyun.com/pypi/packages/7b/e8/0fb45f57a2ada1fed374f7494c8cd55e2f88ccd0ab0a669aa3468716bf5f/ormsgpack-1.12.2-cp313-cp313-win_amd64.whl", hash = "sha256:21f4276caca5c03a818041d637e4019bc84f9d6ca8baa5ea03e5cc8bf56140e9" },
     { url = "https://mirrors.aliyun.com/pypi/packages/7a/d4/0cfeea1e960d550a131001a7f38a5132c7ae3ebde4c82af1f364ccc5d904/ormsgpack-1.12.2-cp313-cp313-win_arm64.whl", hash = "sha256:baca4b6773d20a82e36d6fd25f341064244f9f86a13dead95dd7d7f996f51709" },
 ]
+
+[[package]]
+name = "oss2"
+version = "2.19.1"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+dependencies = [
+    { name = "aliyun-python-sdk-core" },
+    { name = "aliyun-python-sdk-kms" },
+    { name = "crcmod" },
+    { name = "pycryptodome" },
+    { name = "requests" },
+    { name = "six" },
+]
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/df/b5/f2cb1950dda46ac2284d6c950489fdacd0e743c2d79a347924d3cc44b86f/oss2-2.19.1.tar.gz", hash = "sha256:a8ab9ee7eb99e88a7e1382edc6ea641d219d585a7e074e3776e9dec9473e59c1" }
 
 [[package]]
 name = "outcome"
@@ -11181,6 +11220,19 @@ dependencies = [
 sdist = { url = "https://mirrors.aliyun.com/pypi/packages/62/00/53f8eeb0016e7ad518f92b085de8855891d10581b42f86d15d1df7a56d33/tablestore-6.4.1.tar.gz", hash = "sha256:005c6939832f2ecd403e01220b7045de45f2e53f1ffaf0c2efc435810885fffb" }
 wheels = [
     { url = "https://mirrors.aliyun.com/pypi/packages/cc/96/a132bdecb753dc9dc34124a53019da29672baaa34485c8c504895897ea96/tablestore-6.4.1-py3-none-any.whl", hash = "sha256:616898d294dfe22f0d427463c241c6788374cdb2ace9aaf85673ce2c2a18d7e0" },
+]
+
+[[package]]
+name = "tablestore-agent-storage"
+version = "1.0.10"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
+dependencies = [
+    { name = "oss2" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/94/a4/ca5e809d54d5fb22a4f9c48827ecaf9a47c0e72f98388ec156086a5d5a4a/tablestore_agent_storage-1.0.10.tar.gz", hash = "sha256:8b62b228684e6df6b01b62d1a9f5a232c38e84905fc980593e8dcecbecd75a64" }
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/09/15/ba30a0624c758c518bab4abbef37eb613dc04a755fa2d5995b6d06bbf48b/tablestore_agent_storage-1.0.10-py3-none-any.whl", hash = "sha256:caab63c42a63e90dd4bbb34310cdb3d7596771989536ba00c24cc60de43663e5" },
 ]
 
 [[package]]

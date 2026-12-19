@@ -28,8 +28,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alibabacloud-go/agentrun-20250910/client"
-	agentrun "github.com/alibabacloud-go/agentrun-20250910/client"
+	"github.com/alibabacloud-go/agentrun-20250910/v5/client"
+	agentrun "github.com/alibabacloud-go/agentrun-20250910/v5/client"
 	openapiutil "github.com/alibabacloud-go/darabonba-openapi/v2/utils"
 )
 
@@ -192,7 +192,7 @@ func (p *AliyunCodeInterpreterProvider) CreateInstance(ctx context.Context, temp
 		templateName = fmt.Sprintf("ragflow-%s-default", lang)
 	}
 
-	// NOTE: Go SDK v1.1.0's CreateCodeInterpreterInput does not
+	// NOTE: Go SDK v5.8.4's CreateCodeInterpreterInput does not
 	// expose a TemplateName field. The Python SDK creates the
 	// template via the high-level `Template.create()` API and
 	// then references it from `Sandbox.create(template_name=...)`.
