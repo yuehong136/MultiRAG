@@ -20,14 +20,19 @@ func TestRouterSetupRegistersSearchDatasetRoute(t *testing.T) {
 	}
 	r.Setup(engine)
 
-	resp := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/dataset-1/search", nil)
-	engine.ServeHTTP(resp, req)
-
-	if resp.Code == http.StatusNotFound {
-		t.Fatalf("POST /api/v1/datasets/:dataset_id/search returned 404; SearchDataset route is not registered")
-	}
-	if resp.Code != http.StatusUnauthorized {
-		t.Fatalf("status=%d body=%s; want auth middleware to handle registered SearchDataset route", resp.Code, resp.Body.String())
+	for _, path := range []string{
+		"/api/v1/datasets/search",
+		"/api/v1/datasets/dataset-1/search",
+		"/api/v1/datasets/dataset-1/documents",
+		"/api/v1/datasets/dataset-1/documents/document-1/chunks",
+	} {
+		t.Run(path, func(t *testing.T) {
+			resp := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			engine.ServeHTTP(resp, req)
+			if resp.Code != http.StatusUnauthorized {
+				t.Fatalf("POST %s returned %d (%s), want auth middleware rejection before payload validation", path, resp.Code, resp.Body.String())
+			}
+		})
 	}
 }
