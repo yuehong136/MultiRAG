@@ -219,7 +219,7 @@ func (s *DocumentFileService) GetDocumentArtifact(ctx context.Context, userID, f
 			return nil, ErrDocumentFileStorage
 		}
 		var conversation entity.API4Conversation
-		err = s.db.WithContext(ctx).Where("id=? AND source=?", *sessionID, "agent").Take(&conversation).Error
+		err = s.db.WithContext(ctx).Where("id=? AND source=? AND (user_id=? OR exp_user_id=?)", *sessionID, "agent", userID, userID).Take(&conversation).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDocumentFileUnavailable
 		}

@@ -87,7 +87,7 @@ func newDocumentFilesFixture(t *testing.T) *documentFilesFixture {
 		}
 	}
 	ids := map[string]string{}
-	for _, name := range []string{"owner", "normal", "admin", "revoked", "invite", "outsider", "disabled-user", "foreign-owner", "inactive-owner", "token-tenant", "member-owner", "member-normal", "member-admin", "member-revoked", "member-invite", "member-disabled", "member-shared", "member-inactive-tenant", "kb", "foreign-kb", "inactive-kb", "disabled-tenant-kb", "doc", "inactive-doc", "foreign-doc", "inactive-kb-doc", "disabled-tenant-doc", "folder", "foreign-folder", "local-file", "shared-file", "link", "second-link", "canvas", "private-canvas", "session", "wrong-source-session", "missing-canvas-session", "private-canvas-session"} {
+	for _, name := range []string{"owner", "normal", "admin", "revoked", "invite", "outsider", "disabled-user", "foreign-owner", "inactive-owner", "token-tenant", "member-owner", "member-normal", "member-admin", "member-revoked", "member-invite", "member-disabled", "member-shared", "member-inactive-tenant", "kb", "foreign-kb", "inactive-kb", "disabled-tenant-kb", "doc", "inactive-doc", "foreign-doc", "inactive-kb-doc", "disabled-tenant-doc", "folder", "foreign-folder", "local-file", "shared-file", "link", "second-link", "canvas", "private-canvas", "session", "foreign-session", "explore-session", "wrong-source-session", "missing-canvas-session", "private-canvas-session"} {
 		ids[name] = strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
 	journal.Event("reserve-owned-identities-before-insert", map[string]any{"sql_ids": ids, "controlled_object_addresses": []string{ids["kb"] + "/source.bin", ids["folder"] + "/local.bin", ids["foreign-folder"] + "/shared.bin"}, "actual_object_backend": false})
@@ -155,6 +155,8 @@ func newDocumentFilesFixture(t *testing.T) *documentFilesFixture {
 	canvases := []entity.UserCanvas{{ID: ids["canvas"], UserID: ids["owner"], Permission: "team", DSL: entity.JSONMap{}}, {ID: ids["private-canvas"], UserID: ids["foreign-owner"], Permission: "me", DSL: entity.JSONMap{}}}
 	sessions := []entity.API4Conversation{
 		{ID: ids["session"], DialogID: ids["canvas"], UserID: ids["normal"], Source: one("agent")},
+		{ID: ids["foreign-session"], DialogID: ids["canvas"], UserID: ids["owner"], Source: one("agent")},
+		{ID: ids["explore-session"], DialogID: ids["canvas"], UserID: ids["owner"], ExpUserID: one(ids["normal"]), Source: one("agent")},
 		{ID: ids["wrong-source-session"], DialogID: ids["canvas"], UserID: ids["normal"], Source: one("chat")},
 		{ID: ids["missing-canvas-session"], DialogID: ids["doc"], UserID: ids["normal"], Source: one("agent")},
 		{ID: ids["private-canvas-session"], DialogID: ids["private-canvas"], UserID: ids["normal"], Source: one("agent")},
@@ -382,12 +384,13 @@ func TestDocumentFilesSQLAuthorizationAndBindings(t *testing.T) {
 	})
 	t.Run("artifact-session-authorization", func(t *testing.T) {
 		filename, run := ids["local-file"]+".csv", ids["doc"]
-		f.journal.Event("reserve-controlled-artifact-identities", map[string]any{"filename": filename, "run_id": run, "session_ids": []string{ids["session"], ids["wrong-source-session"], ids["missing-canvas-session"], ids["private-canvas-session"], ids["doc"]}, "ownership_reader": "controlled", "object_store": "controlled"})
+		f.journal.Event("reserve-controlled-artifact-identities", map[string]any{"filename": filename, "run_id": run, "session_ids": []string{ids["session"], ids["foreign-session"], ids["explore-session"], ids["wrong-source-session"], ids["missing-canvas-session"], ids["private-canvas-session"], ids["doc"]}, "ownership_reader": "controlled", "object_store": "controlled"})
 		for _, test := range []struct {
 			name, session string
 			revoke        bool
 			want          error
 		}{
+			{"foreign-session", "foreign-session", false, ErrDocumentFileUnavailable}, {"explore-session", "explore-session", false, nil},
 			{"active-team-session", "session", false, nil}, {"wrong-conversation-source", "wrong-source-session", false, ErrDocumentFileUnavailable},
 			{"missing-canvas", "missing-canvas-session", false, ErrDocumentFileUnavailable}, {"private-canvas", "private-canvas-session", false, ErrDocumentFileUnavailable},
 			{"missing-conversation", "doc", false, ErrDocumentFileUnavailable}, {"revoked-member", "session", true, ErrDocumentFileUnavailable},
