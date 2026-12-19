@@ -681,6 +681,10 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 	}
 
 	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), userID, filterDict, params)
+	if err != nil && code == common.CodeArgumentError {
+		jsonError(c, code, "memories use different embedding models")
+		return
+	}
 	if err != nil {
 		jsonError(c, code, "Internal server error")
 		return

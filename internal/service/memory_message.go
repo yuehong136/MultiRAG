@@ -54,7 +54,11 @@ func (s *MemoryService) withMemoryWrite(ctx context.Context, userID, memoryID st
 		return conn.Session(&gorm.Session{NewDB: true, Context: context.WithoutCancel(ctx)}).Transaction(func(tx *gorm.DB) error {
 			tx = tx.WithContext(ctx)
 			var memory entity.Memory
-			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", memoryID).Take(&memory).Error; err != nil {
+			legacy, err := legacyMemoryQuery(tx)
+			if err != nil {
+				return err
+			}
+			if err := legacy.Clauses(clause.Locking{Strength: "SHARE"}).Where("m.id=?", memoryID).Take(&memory).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrMemoryUnavailable
 				}
@@ -99,4 +103,38 @@ func (s *MemoryService) UpdateMessage(ctx context.Context, userID, memoryID stri
 		return err
 	})
 	return err == nil, err
+}
+
+// legacyMemoryQuery keeps Python-managed revision history behind its publication,
+// content-hash and source-scope checks. These optional tables are absent in a
+// Go-only schema. Failure to inspect or read them must not grant access.
+func legacyMemoryQuery(db *gorm.DB) (*gorm.DB, error) {
+	var tables struct{ Managed, Sources, Admissions bool }
+	var probe string
+	switch db.Dialector.Name() {
+	case "postgres":
+		probe = `SELECT to_regclass('t_ai_memory_managed_states') IS NOT NULL AS managed,
+ to_regclass('t_ai_memory_source_states') IS NOT NULL AS sources,
+ to_regclass('t_ai_memory_writer_admissions') IS NOT NULL AS admissions`
+	case "mysql":
+		probe = `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_managed_states') AS managed,
+ EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_source_states') AS sources,
+ EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_writer_admissions') AS admissions`
+	default:
+		return nil, errors.New("memory policy probe unavailable")
+	}
+	if err := db.Session(&gorm.Session{NewDB: true}).Raw(probe).Scan(&tables).Error; err != nil {
+		return nil, err
+	}
+	q := db.Table("t_ai_memories AS m").Select("m.*")
+	if tables.Managed {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_managed_states g WHERE g.memory_id=m.id)")
+	}
+	if tables.Sources {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_source_states s WHERE s.memory_id=m.id)")
+	}
+	if tables.Admissions {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_writer_admissions a WHERE a.memory_id=m.id AND (a.tenant_id<>m.tenant_id OR a.publication_state<>'ready'))")
+	}
+	return q, nil
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +48,11 @@ func (s *MemoryService) filterAccessibleMemories(ctx context.Context, userID str
 		return nil, errors.New("memory SQL unavailable")
 	}
 	var rows []*entity.Memory
-	err := dao.DB.WithContext(ctx).Table("t_ai_memories AS m").Select("m.*").
+	legacy, err := legacyMemoryQuery(dao.DB.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	err = legacy.
 		Joins("JOIN t_ai_users u ON u.id=? AND u.status='1' AND u.is_active=true", userID).
 		Joins("JOIN t_ai_tenants t ON t.id=m.tenant_id AND t.status='1'").
 		Where("m.id IN ?", ids).
@@ -98,6 +103,9 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, userID, memoryID 
 	if !ok || row["memory_id"] != memoryID || memoryMessageKey(row["message_id"]) != strconv.FormatInt(messageID, 10) {
 		return nil, ErrMemoryUnavailable
 	}
+	if err := s.recheckMessageAccess(ctx, userID, []*entity.Memory{memory}); err != nil {
+		return nil, err
+	}
 	return memoryMessageFromChunk(row, memoryMessageSelectFields()), nil
 }
 
@@ -111,6 +119,7 @@ func memorySearchIndexNames(memory *entity.Memory) []string {
 func memoryFusionWeights(keywordWeight float64) string {
 	return fmt.Sprintf("%.6g,%.6g", keywordWeight, 1-keywordWeight)
 }
+
 func (s *MemoryService) SearchMessage(ctx context.Context, userID string, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
 	memoryIDs := splitFilterValues(filterDict["memory_id"])
 	memories, err := s.filterAccessibleMemories(ctx, userID, memoryIDs)
@@ -121,7 +130,16 @@ func (s *MemoryService) SearchMessage(ctx context.Context, userID string, filter
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
 
-	return s.queryMessage(ctx, memories, filterDict, params)
+	if err := validateMemorySearchModels(memories); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	rows, code, err := s.queryMessage(ctx, memories, filterDict, params)
+	if err == nil {
+		if err = s.recheckMessageAccess(ctx, userID, memories); err != nil {
+			return nil, common.CodeServerError, err
+		}
+	}
+	return rows, code, err
 }
 
 func (s *MemoryService) GetMessages(ctx context.Context, memoryIDs []string, userID, agentID, sessionID string, limit int) ([]map[string]interface{}, common.ErrorCode, error) {
@@ -132,7 +150,13 @@ func (s *MemoryService) GetMessages(ctx context.Context, memoryIDs []string, use
 	if len(memories) == 0 {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
-	return s.getRecentMessage(ctx, memories, agentID, sessionID, limit)
+	rows, code, err := s.getRecentMessage(ctx, memories, agentID, sessionID, limit)
+	if err == nil {
+		if err = s.recheckMessageAccess(ctx, userID, memories); err != nil {
+			return nil, common.CodeServerError, err
+		}
+	}
+	return rows, code, err
 }
 
 func splitFilterValues(values interface{}) []string {
@@ -309,6 +333,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 		ExtraOptions:      map[string]interface{}{"similarity": similarityThreshold},
 	}, nil
 }
+
 func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity.Memory, agentID, sessionID string, limit int) ([]map[string]any, common.ErrorCode, error) {
 	if limit <= 0 {
 		limit = defaultMessageLimit
@@ -331,22 +356,26 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	keywordsSimilarityWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)
 	question := strings.TrimSpace(memoryStringParam(params["query"]))
 
-	filter := make(map[string]any)
+	filter := memoryMessageNotForgottenCondition()
 	for _, key := range []string{"agent_id", "session_id", "user_id"} {
 		if value := strings.TrimSpace(memoryStringParam(filterDict[key])); value != "" {
-			filter[key] = value
+			if key == "session_id" {
+				filter[key] = []string{value}
+			} else {
+				filter[key] = value
+			}
 		}
 	}
 	if params["recent"] != true {
 		filter["status"] = 1
 	}
-	filter["must_not"] = map[string]any{"exists": "forget_at"}
+
 	var rows []map[string]any
 	// Pair each memory with its actual tenant, physical table and model binding.
 	// Cross products of authorized IDs and indices can expose a stale foreign row.
 	for _, memory := range memories {
 		filter["memory_id"] = []string{memory.ID}
-		req := &enginetypes.SearchRequest{IndexNames: memorySearchIndexNames(memory), Limit: topN, SelectFields: memoryMessageSelectFields(), Filter: filter}
+		req := &enginetypes.SearchRequest{IndexNames: memorySearchIndexNames(memory), Limit: topN, SelectFields: memoryMessageSelectFields(), Filter: maps.Clone(filter)}
 		if question != "" {
 			dense, err := s.memoryMessageDenseExpr(ctx, question, memory, topN, similarityThreshold)
 			if err != nil {
@@ -385,6 +414,7 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	}
 	return messages, common.CodeSuccess, nil
 }
+
 func (s *MemoryService) GetMemoryMessages(ctx context.Context, userID, memoryID string, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
 	memory, err := s.requireMemoryAccess(ctx, userID, memoryID)
 	if err != nil {
@@ -404,7 +434,7 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, userID, memoryID 
 		if err != nil {
 			return nil, err
 		}
-		tasks, err = s.memoryMessageTasks(ctx, memoryID)
+		tasks, err = s.memoryMessageTasks(ctx, memoryID, rawMessages)
 		if err != nil {
 			return nil, err
 		}
@@ -431,6 +461,9 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, userID, memoryID 
 		}
 	}
 
+	if err := s.recheckMessageAccess(ctx, userID, []*entity.Memory{memory}); err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
 		"messages":     messages,
 		"storage_type": memory.StorageType,
@@ -577,7 +610,11 @@ func (s *MemoryService) memoryMessageAgentNames(ctx context.Context, tenantID st
 	return agentNames, nil
 }
 
-func (s *MemoryService) memoryMessageTasks(ctx context.Context, memoryID string) (map[string]map[string]interface{}, error) {
+func (s *MemoryService) memoryMessageTasks(ctx context.Context, memoryID string, messages []map[string]any) (map[string]map[string]interface{}, error) {
+	digests := make([]string, 0, len(messages))
+	for _, message := range messages {
+		digests = append(digests, memoryMessageKey(message["message_id"]))
+	}
 	var tasks []struct {
 		ID          string  `gorm:"column:id"`
 		DocID       string  `gorm:"column:doc_id"`
@@ -590,7 +627,7 @@ func (s *MemoryService) memoryMessageTasks(ctx context.Context, memoryID string)
 	}
 	if err := dao.DB.WithContext(ctx).Model(&entity.Task{}).
 		Select("id, doc_id, from_page, progress, progress_msg, digest, chunk_ids, create_time").
-		Where("doc_id IN ?", []string{memoryID}).
+		Where("doc_id=? AND digest IN ?", memoryID, digests).
 		Order("create_time ASC").
 		Scan(&tasks).Error; err != nil {
 		return nil, err
@@ -630,4 +667,50 @@ func (s *MemoryService) memoryMessageTasks(ctx context.Context, memoryID string)
 		taskByMessageID[digest] = taskMap
 	}
 	return taskByMessageID, nil
+}
+
+// Re-read the ACL and publication state after remote I/O; no SQL connection
+// needs to be held while a model or search backend processes a read.
+func (s *MemoryService) recheckMessageAccess(ctx context.Context, userID string, memories []*entity.Memory) error {
+	ids := make([]string, len(memories))
+	for i, m := range memories {
+		ids[i] = m.ID
+	}
+	current, err := s.filterAccessibleMemories(ctx, userID, ids)
+	if err != nil {
+		return err
+	}
+	if len(current) != len(memories) {
+		return ErrMemoryUnavailable
+	}
+	for i, m := range current {
+		if m.ID != memories[i].ID || m.TenantID != memories[i].TenantID {
+			return ErrMemoryUnavailable
+		}
+	}
+	return nil
+}
+
+func memoryMessageNotForgottenCondition() map[string]any {
+	return map[string]any{"must_not": map[string]any{"exists": "forget_at"}}
+}
+
+func memorySearchEmbeddingKey(memory *entity.Memory) string {
+	if memory.TenantEmbdID != nil {
+		return fmt.Sprintf("binding:%s:%d", memory.TenantID, *memory.TenantEmbdID)
+	}
+	return "embedding:" + strings.TrimSpace(memory.EmbdID)
+}
+
+func validateMemorySearchModels(memories []*entity.Memory) error {
+	if len(memories) < 2 {
+		return nil
+	}
+	first := memorySearchEmbeddingKey(memories[0])
+	for _, memory := range memories[1:] {
+		if memorySearchEmbeddingKey(memory) != first {
+			return errors.New("memories use different embedding models")
+		}
+	}
+	return nil
 }

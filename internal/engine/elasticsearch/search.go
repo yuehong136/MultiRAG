@@ -109,6 +109,15 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 			filterClauses = append(filterClauses, map[string]interface{}{"terms": map[string]interface{}{"kb_id": req.KbIDs}})
 		}
 	}
+	// A single session keyword is a management substring search. The
+	// retrieval paths send a one-element list for strict session isolation.
+	if memory != "" {
+		if keyword, ok := req.Filter["session_id"].(string); ok && keyword != "" {
+			escaped := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`).Replace(keyword)
+			filterClauses = append(filterClauses, map[string]any{"wildcard": map[string]any{"session_id": "*" + escaped + "*"}})
+			delete(req.Filter, "session_id") // scoped.Filter is a defensive copy.
+		}
+	}
 	if len(req.Filter) > 0 {
 		filterQuery, err := conditionQuery(req.Filter)
 		if err != nil {

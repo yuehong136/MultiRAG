@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -117,6 +118,37 @@ func TestMemoryForgetRejectsMissingStoreWrongIdentityAndUnconfirmedWrites(t *tes
 			}
 			if strings.HasPrefix(mode, "wrong-") && writes != 0 {
 				t.Fatal("identity mismatch wrote to store")
+			}
+		})
+	}
+}
+
+func TestMemoryStatusRequiresIdentityAndReadback(t *testing.T) {
+	for _, mode := range []string{"wrong-identity", "rejected", "unconfirmed"} {
+		t.Run(mode, func(t *testing.T) {
+			var writes atomic.Int64
+			e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					memory := "bank"
+					if mode == "wrong-identity" {
+						memory = "other"
+					}
+					fmt.Fprintf(w, `{"_id":"bank_0","found":true,"_seq_no":7,"_primary_term":1,"_source":{"memory_id":%q,"message_id":0,"status_int":1}}`, memory)
+					return
+				}
+				writes.Add(1)
+				if r.Method != http.MethodPost || r.URL.Query().Get("refresh") != "wait_for" || r.URL.Query().Get("if_seq_no") != "7" || r.URL.Query().Get("if_primary_term") != "1" {
+					t.Error("missing refresh or conflict guard")
+				}
+				if mode == "rejected" {
+					w.WriteHeader(409)
+					return
+				}
+				fmt.Fprint(w, `{"result":"updated"}`)
+			})
+			err := e.UpdateChunks(t.Context(), map[string]any{"id": "bank_0"}, map[string]any{"status": 0}, "memory_owner", "bank")
+			if err == nil || (writes.Load() == 0) != (mode == "wrong-identity") {
+				t.Fatal("status update falsely acknowledged", writes.Load(), err)
 			}
 		})
 	}

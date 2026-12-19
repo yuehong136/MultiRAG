@@ -328,7 +328,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 		uri := "/api/v1/messages/" + memoryID + ":0"
 		recent := "/api/v1/messages?memory_id=" + memoryID
 		search := "/api/v1/messages/search?memory_id=" + memoryID + "&user_id=author&session_id=session"
-		list := "/api/v1/memories/" + memoryID + "?page_size=1&agent_id=" + p + "agent&keywords=session"
+		list := "/api/v1/memories/" + memoryID + "?page_size=1&agent_id=" + p + "agent&keywords=essi"
 		read := func(path, actor string) any {
 			t.Helper()
 			status, _, body := request("GET", path, actor, nil)
@@ -414,6 +414,10 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 				}
 			}
 		}
+		jsonRequest("GET", search+"&memory_id="+neighbor+"&query=lighthouse", member, nil, common.CodeArgumentError, nil)
+		if len(read(recent+"&session_id=essi", owner).([]any)) != 0 {
+			t.Fatal("partial session matched a recent query")
+		}
 		if len(read(search+"&query=lighthouse", member).([]any)) != 1 || calls.Load() != 1 {
 			t.Fatal("model-backed search")
 		}
@@ -440,6 +444,49 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			if (len(read(search, owner).([]any)) == 1) != enabled || len(read(recent+"&session_id=session", owner).([]any)) != 1 {
 				t.Fatal("search vs recent status defaults")
 			}
+		}
+	})
+	t.Run("managed memory is served exclusively by the revision gate", func(t *testing.T) {
+		for _, statement := range []string{
+			"CREATE TABLE t_ai_memory_managed_states(memory_id text PRIMARY KEY)",
+			"CREATE TABLE t_ai_memory_source_states(memory_id text PRIMARY KEY)",
+			"CREATE TABLE t_ai_memory_writer_admissions(memory_id text PRIMARY KEY,tenant_id text NOT NULL,publication_state text NOT NULL)",
+		} {
+			if err := f.DB.Exec(statement).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, table := range []string{"t_ai_memory_managed_states", "t_ai_memory_source_states", "t_ai_memory_writer_admissions"} {
+			row := map[string]any{"memory_id": memoryID}
+			if table == "t_ai_memory_writer_admissions" {
+				row["tenant_id"] = owner
+				row["publication_state"] = "pending"
+			}
+			if err := f.DB.Table(table).Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			jsonRequest("GET", "/api/v1/messages/"+memoryID+":0/content", member, nil, common.CodeNotFound, nil)
+			jsonRequest("GET", "/api/v1/memories/"+memoryID, owner, nil, common.CodeNotFound, nil)
+			jsonRequest("PUT", "/api/v1/messages/"+memoryID+":0", owner, map[string]any{"status": false}, common.CodeNotFound, nil)
+			jsonRequest("DELETE", "/api/v1/messages/"+memoryID+":0", member, nil, common.CodeNotFound, false)
+			status, _, body := request("GET", "/api/v1/messages?memory_id="+memoryID+","+neighbor, member, nil)
+			var recent struct {
+				Code common.ErrorCode `json:"code"`
+				Data []map[string]any `json:"data"`
+			}
+			if status != 200 || json.Unmarshal(body, &recent) != nil || recent.Code != common.CodeSuccess || len(recent.Data) != 1 || recent.Data[0]["memory_id"] != neighbor {
+				t.Fatal("managed or pending memory bypass", table)
+			}
+			if err := f.DB.Table(table).Where("memory_id=?", memoryID).Delete(map[string]any{}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, body := doES(t.Context(), "GET", "/"+index+"/_doc/"+memoryID+"_0", nil)
+		var stored struct {
+			Source map[string]any `json:"_source"`
+		}
+		if json.Unmarshal(body, &stored) != nil || stored.Source["forget_at"] != nil || stored.Source["status_int"] != float64(1) {
+			t.Fatal("blocked memory write reached ES")
 		}
 	})
 	jsonRequest("DELETE", "/api/v1/messages/"+memoryID+":0", owner, nil, common.CodeSuccess, true)
