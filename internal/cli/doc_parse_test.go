@@ -21,7 +21,7 @@ func TestDocParseModelDeclaration(t *testing.T) {
 		{"default zero", "DOC_PARSE;", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cmd, err := NewParser("ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' WITH " + test.options).Parse(false)
+			cmd, err := NewParser("ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' " + test.options).Parse(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +66,7 @@ func TestDocParseModelDeclaration(t *testing.T) {
 		"DOC_PARSE TOKENS -1;", "DOC_PARSE TOKENS 1.5;", "DOC_PARSE TOKENS 0 TOKENS 1;",
 		"DOC_PARSE TOKENS 1; ignored", "DOC_PARSE TOKENS 1",
 	} {
-		if cmd, err := NewParser("ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' WITH " + suffix).Parse(false); err == nil {
+		if cmd, err := NewParser("ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' " + suffix).Parse(false); err == nil {
 			_, _ = client.ExecuteUserCommand(cmd)
 			t.Errorf("invalid document parsing declaration accepted: %s", suffix)
 		}

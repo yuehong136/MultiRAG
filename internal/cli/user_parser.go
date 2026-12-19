@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -375,15 +374,15 @@ func (p *Parser) parseAPICreateCommands() (*Command, error) {
 	case TokenKey:
 		return p.parseAPIKeyCommand("api_create_api_key", false)
 	case TokenChunkStore:
-		return p.parseCreateChunkStore()
+		return p.parseDevCreateChunkStore()
 	case TokenMetadata:
-		return p.parseCreateMetadataStore()
+		return p.parseDevCreateMetadataStore()
 	default:
 		return nil, fmt.Errorf("unknown CREATE target: %s", p.curToken.Value)
 	}
 }
 
-func (p *Parser) parseAddCommand() (*Command, error) {
+func (p *Parser) parseAPIAddCommands() (*Command, error) {
 	p.nextToken() // consume ADD
 	switch p.curToken.Type {
 	case TokenProvider:
@@ -456,67 +455,6 @@ func (p *Parser) parseAPICreateDataset() (*Command, error) {
 	return cmd, p.finishServerCommand()
 }
 
-// parseCreateChunkStore parses: CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;
-func (p *Parser) parseCreateChunkStore() (*Command, error) {
-	p.nextToken() // consume CHUNK STORE
-	for _, expected := range []int{TokenFor, TokenDataset} {
-		if p.curToken.Type != expected {
-			return nil, fmt.Errorf("expected FOR DATASET after CHUNK STORE")
-		}
-		p.nextToken()
-	}
-
-	datasetName, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(datasetName) == "" {
-		return nil, fmt.Errorf("expected dataset name, got %s", p.curToken.Value)
-	}
-
-	p.nextToken()
-	if p.curToken.Type != TokenVector {
-		return nil, fmt.Errorf("expected VECTOR after dataset name, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenSize {
-		return nil, fmt.Errorf("expected SIZE after VECTOR, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	if p.curToken.Type != TokenNumber {
-		return nil, fmt.Errorf("expected vector size number, got %s", p.curToken.Value)
-	}
-	vectorSize, err := strconv.Atoi(p.curToken.Value)
-	if err != nil || vectorSize <= 0 {
-		return nil, fmt.Errorf("invalid vector size: %s", p.curToken.Value)
-	}
-
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("create_chunk_store")
-	cmd.Params["dataset_name"] = datasetName
-	cmd.Params["vector_size"] = vectorSize
-	return cmd, nil
-}
-
-// Internal CLI for GO
-// parseCreateMetadataStore parses: CREATE METADATA STORE;
-func (p *Parser) parseCreateMetadataStore() (*Command, error) {
-	p.nextToken() // consume METADATA
-
-	if p.curToken.Type != TokenStore {
-		return nil, fmt.Errorf("expected STORE after METADATA, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	return NewCommand("create_metadata_store"), nil
-}
-
 // ==================== User DROP ====================
 
 func (p *Parser) parseAPIDropCommands() (*Command, error) {
@@ -537,68 +475,25 @@ func (p *Parser) parseAPIDropCommands() (*Command, error) {
 		cmd.Params[resource+"_name"] = name
 		return cmd, p.finishServerCommand()
 	case TokenChunkStore:
-		return p.parseDropChunkStore()
+		return p.parseDevDropChunkStore()
 	case TokenMetadata:
-		return p.parseDropMetadataStore()
+		return p.parseDevDropMetadataStore()
 	default:
 		return nil, fmt.Errorf("unknown DROP target: %s", p.curToken.Value)
 	}
 }
 
-func (p *Parser) parseDeleteCommand() (*Command, error) {
+func (p *Parser) parseAPIDeleteCommands() (*Command, error) {
 	p.nextToken() // consume DELETE
 
 	switch p.curToken.Type {
 	case TokenProvider:
 		return p.parseAPIDeleteProvider()
 	case TokenMetadata:
-		return p.parseDeleteMeta()
+		return p.parseDevDeleteMeta()
 	default:
 		return nil, fmt.Errorf("unknown DELETE target: %s", p.curToken.Value)
 	}
-}
-
-// Internal CLI for GO
-// parseDropChunkStore parses: DROP CHUNK STORE FOR DATASET 'name';
-func (p *Parser) parseDropChunkStore() (*Command, error) {
-	p.nextToken() // consume CHUNK STORE
-	for _, expected := range []int{TokenFor, TokenDataset} {
-		if p.curToken.Type != expected {
-			return nil, fmt.Errorf("expected FOR DATASET after CHUNK STORE")
-		}
-		p.nextToken()
-	}
-
-	datasetName, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(datasetName) == "" {
-		return nil, fmt.Errorf("expected dataset name, got %s", p.curToken.Value)
-	}
-
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("drop_chunk_store")
-	cmd.Params["dataset_name"] = datasetName
-	return cmd, nil
-}
-
-// Internal CLI for GO
-// parseDropMetadataStore parses: DROP METADATA STORE;
-func (p *Parser) parseDropMetadataStore() (*Command, error) {
-	p.nextToken() // consume METADATA
-
-	if p.curToken.Type != TokenStore {
-		return nil, fmt.Errorf("expected STORE after METADATA, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	return NewCommand("drop_metadata_store"), nil
 }
 
 // ==================== User PROVIDER ====================
@@ -679,8 +574,8 @@ func (p *Parser) parseAPIDeleteProviderInstanceModels(provider, instance string)
 	return cmd, p.finishServerCommand()
 }
 
-// parseUserAlterCommand dispatches user-mode ALTER commands.
-func (p *Parser) parseUserAlterCommand() (*Command, error) {
+// parseAPIAlterCommands dispatches user-mode ALTER commands.
+func (p *Parser) parseAPIAlterCommands() (*Command, error) {
 	p.nextToken() // consume ALTER
 
 	switch p.curToken.Type {
@@ -705,7 +600,7 @@ func (p *Parser) parseAPISetCommands() (*Command, error) {
 		return p.parseSetDefault()
 	}
 	if p.curToken.Type == TokenMetadata {
-		return p.parseSetMeta()
+		return p.parseDevSetMeta()
 	}
 	if p.curToken.Type == TokenLog {
 		return p.parseAPISetLog()
@@ -766,53 +661,6 @@ func (p *Parser) parseAPISetLogLevel() (*Command, error) {
 	if err := p.finishParseCommand(); err != nil {
 		return nil, err
 	}
-	return cmd, nil
-}
-
-// parseSetMeta parses: SET METADATA OF DOCUMENT 'doc_id' TO '{"key": "value"}'
-func (p *Parser) parseSetMeta() (*Command, error) {
-	p.nextToken() // consume METADATA
-
-	// Expect OF
-	if p.curToken.Type != TokenOf {
-		return nil, fmt.Errorf("expected OF after SET METADATA")
-	}
-	p.nextToken()
-
-	// Expect DOCUMENT
-	if p.curToken.Type != TokenDocument {
-		return nil, fmt.Errorf("expected DOCUMENT after SET METADATA OF")
-	}
-	p.nextToken()
-
-	// Parse doc_id
-	docID, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected doc_id: %w", err)
-	}
-	cmd := NewCommand("set_meta")
-	cmd.Params["doc_id"] = docID
-
-	p.nextToken()
-	// Expect TO
-	if p.curToken.Type != TokenTo {
-		return nil, fmt.Errorf("expected TO after doc_id")
-	}
-	p.nextToken()
-
-	// Parse meta JSON
-	meta, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected meta JSON: %w", err)
-	}
-	cmd.Params["meta"] = meta
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-
 	return cmd, nil
 }
 
@@ -1019,84 +867,6 @@ func (p *Parser) parseParseDocs() (*Command, error) {
 }
 
 // ==================== Internal CLI for GO ====================
-
-// parseInsertCommand parses INSERT command and dispatches to specific handler
-func (p *Parser) parseInsertCommand() (*Command, error) {
-	p.nextToken() // consume INSERT
-
-	// Expect CHUNKS or METADATA
-	if p.curToken.Type == TokenChunks {
-		return p.parseInsertChunksFromFile()
-	}
-	if p.curToken.Type == TokenMetadata {
-		return p.parseInsertMetadataFromFile()
-	}
-	return nil, fmt.Errorf("expected CHUNKS or METADATA after INSERT, got %s", p.curToken.Value)
-}
-
-// parseInsertChunksFromFile parses: INSERT CHUNKS FROM FILE "file_path"
-func (p *Parser) parseInsertChunksFromFile() (*Command, error) {
-	p.nextToken() // consume CHUNKS
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Expect FILE
-	if p.curToken.Type != TokenFile {
-		return nil, fmt.Errorf("expected FILE, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Get file path (quoted string)
-	filePath, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("insert_chunks_from_file")
-	cmd.Params["file_path"] = filePath
-
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseInsertMetadataFromFile parses: INSERT METADATA FROM FILE "file_path"
-func (p *Parser) parseInsertMetadataFromFile() (*Command, error) {
-	p.nextToken() // consume METADATA
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Expect FILE
-	if p.curToken.Type != TokenFile {
-		return nil, fmt.Errorf("expected FILE, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Get file path (quoted string)
-	filePath, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("insert_metadata_from_file")
-	cmd.Params["file_path"] = filePath
-
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
 
 func (p *Parser) parseAPICreateProviderInstance(providerName string, create bool) (*Command, error) {
 	p.nextToken()
@@ -1435,180 +1205,18 @@ func (p *Parser) parseCheckCommand() (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
-// parseUpdateCommand shares the dataset/document/chunk identity with GET.
-func (p *Parser) parseUpdateCommand() (*Command, error) {
-	p.nextToken()
-	if p.curToken.Type != TokenChunk {
-		return nil, fmt.Errorf("expected CHUNK after UPDATE")
-	}
-	cmd, err := p.parseChunkIdentity("update_chunk")
-	if err != nil {
-		return nil, err
-	}
-	if p.curToken.Type != TokenSet {
-		return nil, fmt.Errorf("expected SET after document ID")
-	}
-	p.nextToken()
-	body, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Params["json_body"] = body
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseRemoveCommand dispatches REMOVE commands
-func (p *Parser) parseRemoveCommand() (*Command, error) {
+// parseAPIRemoveCommands dispatches REMOVE commands
+func (p *Parser) parseAPIRemoveCommands() (*Command, error) {
 	p.nextToken() // consume REMOVE
 
 	switch p.curToken.Type {
 	case TokenTag:
-		return p.parseRemoveTags()
+		return p.parseDevRemoveTags()
 	case TokenChunks, TokenAll:
-		return p.parseRemoveChunk()
+		return p.parseDevRemoveChunk()
 	default:
 		return nil, fmt.Errorf("unknown REMOVE target: %s", p.curToken.Value)
 	}
-}
-
-// parseRemoveTags parses: REMOVE TAGS 'tag1', 'tag2' FROM DATASET 'dataset_name';
-func (p *Parser) parseRemoveTags() (*Command, error) {
-	p.nextToken() // consume TAGS
-
-	// Parse first tag
-	tag, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected tag: %w", err)
-	}
-	tags := []string{tag}
-
-	// Parse additional tags separated by commas
-	for {
-		p.nextToken()
-		if p.curToken.Type == TokenComma {
-			p.nextToken()
-			tag, err := p.parseQuotedString()
-			if err != nil {
-				return nil, fmt.Errorf("expected tag after comma: %w", err)
-			}
-			tags = append(tags, tag)
-		} else {
-			break
-		}
-	}
-	cmd := NewCommand("rm_tags")
-	cmd.Params["tags"] = tags
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM after tags")
-	}
-	p.nextToken()
-
-	// Expect DATASET
-	if p.curToken.Type != TokenDataset {
-		return nil, fmt.Errorf("expected DATASET after FROM")
-	}
-	p.nextToken()
-
-	// Parse dataset_name
-	datasetName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected dataset_name: %w", err)
-	}
-	cmd.Params["dataset_name"] = datasetName
-
-	p.nextToken()
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	return cmd, nil
-}
-
-// parseRemoveChunk parses:
-//   - REMOVE CHUNKS 'chunk_id1' 'chunk_id2' FROM DOCUMENT 'doc_id';
-//   - REMOVE ALL CHUNKS FROM DOCUMENT 'doc_id';
-func (p *Parser) parseRemoveChunk() (*Command, error) {
-	cmd := NewCommand("remove_chunks")
-
-	// Check if ALL CHUNKS - if we came here from TokenAll case, curToken is already ALL
-	if p.curToken.Type == TokenAll {
-		p.nextToken() // consume ALL
-		if p.curToken.Type != TokenChunks {
-			return nil, fmt.Errorf("expected CHUNKS after ALL")
-		}
-		p.nextToken() // consume CHUNKS
-		cmd.Params["delete_all"] = true
-	} else {
-		// curToken is TokenChunks, consume it first
-		p.nextToken()
-		// Multiple quoted IDs separated by spaces.
-		// Parse first chunk ID
-		chunkID, err := p.parseQuotedString()
-		if err != nil || strings.TrimSpace(chunkID) == "" {
-			return nil, fmt.Errorf("non-empty chunk ID required")
-		}
-		chunkIDs := []string{chunkID}
-
-		p.nextToken()
-		for p.curToken.Type == TokenQuotedString {
-			id, err := p.parseQuotedString()
-			if err != nil || strings.TrimSpace(id) == "" {
-				return nil, fmt.Errorf("non-empty chunk ID required")
-			}
-			for _, existing := range chunkIDs {
-				if existing == id {
-					return nil, fmt.Errorf("duplicate chunk ID")
-				}
-			}
-			chunkIDs = append(chunkIDs, id)
-			p.nextToken()
-		}
-		cmd.Params["chunk_ids"] = chunkIDs
-	}
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM after chunk(s)")
-	}
-	p.nextToken()
-
-	// Expect DOCUMENT
-	if p.curToken.Type != TokenDocument {
-		return nil, fmt.Errorf("expected DOCUMENT after FROM")
-	}
-	p.nextToken()
-
-	// Parse doc_id
-	docID, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(docID) == "" {
-		return nil, fmt.Errorf("non-empty document ID required")
-	}
-	cmd.Params["doc_id"] = docID
-	p.nextToken()
-	for _, expected := range []int{TokenIn, TokenDataset} {
-		if p.curToken.Type != expected {
-			return nil, fmt.Errorf("expected IN DATASET after document")
-		}
-		p.nextToken()
-	}
-	dataset, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(dataset) == "" {
-		return nil, fmt.Errorf("non-empty dataset required")
-	}
-	cmd.Params["dataset_name"] = dataset
-	p.nextToken()
-
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-
-	return cmd, nil
 }
 
 var errDuplicateModelTokenLimit = errors.New("duplicate token limit")
@@ -1622,7 +1230,7 @@ type customModelDeclaration struct {
 	Thinking     *bool    `json:"thinking,omitempty"`
 }
 
-// parseAddModel parses a custom model declaration using the established capability names.
+// parseAPIAddModel parses a custom model declaration using the established capability names.
 func (p *Parser) parseAPIAddModel() (*Command, error) {
 	p.nextToken()
 	rawModelNames, err := p.parseQuotedString()
@@ -1654,10 +1262,6 @@ func (p *Parser) parseAPIAddModel() (*Command, error) {
 	instanceName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
-	}
-	p.nextToken()
-	if p.curToken.Type != TokenWith {
-		return nil, fmt.Errorf("expected WITH")
 	}
 	p.nextToken()
 	cmd := NewCommand("api_add_custom_model")
@@ -2135,7 +1739,7 @@ func (p *Parser) parseAddAdminServer() (*Command, error) {
 	return cmd, p.finishServerCommand()
 }
 
-func (p *Parser) parseDeleteAPIServer() (*Command, error) {
+func (p *Parser) parseAPIDeleteAPIServer() (*Command, error) {
 	p.nextToken() // consume API
 
 	serverName, err := p.parseQuotedString()
@@ -2152,7 +1756,7 @@ func (p *Parser) parseDeleteAPIServer() (*Command, error) {
 	return cmd, p.finishServerCommand()
 }
 
-func (p *Parser) parseDeleteAdminServer() (*Command, error) {
+func (p *Parser) parseAPIDeleteAdminServer() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	cmd := NewCommand("delete_admin_server")

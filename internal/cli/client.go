@@ -233,32 +233,32 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_list_default_models":
 		return c.ListDefaultModels(cmd)
 	// Dataset, metadata commands
-	case "create_chunk_store":
-		return c.CreateChunkStore(cmd)
-	case "drop_chunk_store":
-		return c.DropChunkStore(cmd)
-	case "create_metadata_store":
-		return c.CreateMetadataStore(cmd)
-	case "drop_metadata_store":
-		return c.DropMetadataStore(cmd)
-	case "insert_chunks_from_file":
-		return c.InsertChunksFromFile(cmd)
-	case "insert_metadata_from_file":
-		return c.InsertMetadataFromFile(cmd)
-	case "get_chunk":
-		return c.GetChunk(cmd)
-	case "get_metadata":
-		return c.GetMetadata(cmd)
-	case "update_chunk":
-		return c.UpdateChunk(cmd)
-	case "delete_meta":
-		return c.DeleteMeta(cmd)
-	case "set_meta":
-		return c.SetMeta(cmd)
-	case "rm_tags":
-		return c.RmTags(cmd)
-	case "remove_chunks":
-		return c.RemoveChunks(cmd)
+	case "dev_create_chunk_store":
+		return c.DevCreateChunkStoreCommand(cmd)
+	case "dev_drop_chunk_store":
+		return c.DevDropChunkStoreCommand(cmd)
+	case "dev_create_metadata_store":
+		return c.DevCreateMetadataStoreCommand(cmd)
+	case "dev_drop_metadata_store":
+		return c.DevDropMetadataStoreCommand(cmd)
+	case "dev_insert_chunks_from_file":
+		return c.DevInsertChunksFromFileCommand(cmd)
+	case "dev_insert_metadata_from_file":
+		return c.DevInsertMetadataFromFileCommand(cmd)
+	case "dev_get_chunk":
+		return c.DevGetChunkCommand(cmd)
+	case "dev_get_metadata":
+		return c.DevGetMetadataCommand(cmd)
+	case "dev_update_chunk":
+		return c.DevUpdateChunkCommand(cmd)
+	case "dev_delete_meta":
+		return c.DevDeleteMetaCommand(cmd)
+	case "dev_set_meta":
+		return c.DevSetMetaCommand(cmd)
+	case "dev_rm_tags":
+		return c.DevRmTagsCommand(cmd)
+	case "dev_remove_chunks":
+		return c.DevRemoveChunksCommand(cmd)
 	// TODO: Implement other user commands
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)

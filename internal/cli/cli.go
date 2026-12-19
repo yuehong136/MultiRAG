@@ -583,7 +583,7 @@ func (c *CLI) Run() error {
 		c.appendHistory(input)
 
 		if err := c.execute(input); err != nil {
-			fmt.Printf("Error: %s\n", sanitizeCLIError(err))
+			fmt.Printf("multirag-cli error: %s\n", sanitizeCLIError(err))
 		}
 	}
 
@@ -841,7 +841,7 @@ SQL Commands (User Mode):
   ENABLE MODEL 'model' FROM 'provider' 'instance';       - Enable a model on an instance
   DISABLE MODEL 'model' FROM 'provider' 'instance';      - Disable a model on an instance
   USE MODEL 'model@instance@provider';                   - Set current model for chat
-  ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT TOKENS 0, EMBEDDING;
+  ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' CHAT TOKENS 0, EMBEDDING;
   DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm1 m2';    - Atomic batch deletion
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   RETRIEVE 'query' ON DATASETS 'name' [WITH option value ...];  (alias: SEARCH)

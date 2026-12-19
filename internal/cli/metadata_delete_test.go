@@ -10,13 +10,13 @@ import (
 
 func TestCanonicalStoreAndDeletionGrammar(t *testing.T) {
 	for input, kind := range map[string]string{
-		`CREATE CHUNK STORE FOR DATASET 'a' VECTOR SIZE 2;`: "create_chunk_store",
-		`DROP CHUNK STORE FOR DATASET 'a';`:                 "drop_chunk_store",
-		`CREATE METADATA STORE;`:                            "create_metadata_store",
-		`DROP METADATA STORE;`:                              "drop_metadata_store",
-		`INSERT CHUNKS FROM FILE 'owned.json';`:             "insert_chunks_from_file",
-		`DELETE METADATA OF DOCUMENT 'd';`:                  "delete_meta",
-		`DELETE METADATA OF DOCUMENT 'd' KEYS '["a.b"]';`:   "delete_meta",
+		`CREATE CHUNK STORE FOR DATASET 'a' VECTOR SIZE 2;`: "dev_create_chunk_store",
+		`DROP CHUNK STORE FOR DATASET 'a';`:                 "dev_drop_chunk_store",
+		`CREATE METADATA STORE;`:                            "dev_create_metadata_store",
+		`DROP METADATA STORE;`:                              "dev_drop_metadata_store",
+		`INSERT CHUNKS FROM FILE 'owned.json';`:             "dev_insert_chunks_from_file",
+		`DELETE METADATA OF DOCUMENT 'd';`:                  "dev_delete_meta",
+		`DELETE METADATA OF DOCUMENT 'd' KEYS '["a.b"]';`:   "dev_delete_meta",
 	} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != kind {

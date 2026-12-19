@@ -123,7 +123,7 @@ func TestRegisteredModelDimensionsAndDefaultsHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.HTTPClient.APIKey = "m-owned-cli"
-	cmd, err := cli.NewParser(`ADD MODEL 'm-embed m-limit m-chat' TO PROVIDER 'vllm' INSTANCE 'primary' WITH EMBEDDING 4 2 4, EMBEDDING 3, CHAT TOKENS 15;`).Parse(false)
+	cmd, err := cli.NewParser(`ADD MODEL 'm-embed m-limit m-chat' TO PROVIDER 'vllm' INSTANCE 'primary' EMBEDDING 4 2 4, EMBEDDING 3, CHAT TOKENS 15;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

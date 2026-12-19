@@ -31,15 +31,15 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"code":0}`)
 	})
-	cmd, err := NewParser(`ADD MODEL 'a b c d' TO PROVIDER 'vllm' INSTANCE 'test' WITH EMBEDDING 2048 64 1024 2048, TOKEN 0 EMBEDDING 128, EMBEDDING, TOKENS 1024 CHAT THINK VISION;`).Parse(false)
+	cmd, err := NewParser(`ADD MODEL 'a b c d' TO PROVIDER 'vllm' INSTANCE 'test' EMBEDDING 2048 64 1024 2048, TOKEN 0 EMBEDDING 128, EMBEDDING, TOKENS 1024 CHAT THINK VISION;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.ExecuteUserCommand(cmd); err != nil {
 		t.Fatal(err)
 	}
-	for _, options := range []string{"EMBEDDING 128 64.5", "CHAT 64", "EMBEDDING 128 EMBEDDING 64"} {
-		if _, err := NewParser("ADD MODEL 'a' TO PROVIDER 'vllm' INSTANCE 'test' WITH " + options + ";").Parse(false); err == nil {
+	for _, options := range []string{"WITH CHAT", "EMBEDDING 128 64.5", "CHAT 64", "EMBEDDING 128 EMBEDDING 64"} {
+		if _, err := NewParser("ADD MODEL 'a' TO PROVIDER 'vllm' INSTANCE 'test' " + options + ";").Parse(false); err == nil {
 			t.Fatalf("accepted invalid options %q", options)
 		}
 	}
@@ -64,7 +64,7 @@ func TestParseAddModelOptionErrors(t *testing.T) {
 		{" ", "CHAT;", "between 1 and 100 model names required"},
 	} {
 		t.Run(tc.names+" "+tc.options, func(t *testing.T) {
-			input := fmt.Sprintf("ADD MODEL '%s' TO PROVIDER 'vllm' INSTANCE 'test' WITH %s", tc.names, tc.options)
+			input := fmt.Sprintf("ADD MODEL '%s' TO PROVIDER 'vllm' INSTANCE 'test' %s", tc.names, tc.options)
 			cmd, err := NewParser(input).Parse(false)
 			if err == nil || cmd != nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("parsed %v with error %v, want %q", cmd, err, tc.want)
@@ -75,11 +75,11 @@ func TestParseAddModelOptionErrors(t *testing.T) {
 
 func TestCLIAddModelTokenLimitError(t *testing.T) {
 	cli := &CLI{client: &MultiRAGClient{ServerType: "user"}}
-	err := cli.execute("ADD MODEL 'first second' TO PROVIDER 'vllm' INSTANCE 'test' WITH CHAT, CHAT TOKEN 0 TOKEN 1;")
+	err := cli.execute("ADD MODEL 'first second' TO PROVIDER 'vllm' INSTANCE 'test' CHAT, CHAT TOKEN 0 TOKEN 1;")
 	if err == nil || err.Error() != "duplicate token limit for model second" {
 		t.Fatalf("got %v, want model-specific token limit error", err)
 	}
-	err = cli.execute("ADD MODEL 'first' TO PROVIDER 'vllm' INSTANCE 'test' WITH CHAT TOKEN 'private-value';")
+	err = cli.execute("ADD MODEL 'first' TO PROVIDER 'vllm' INSTANCE 'test' CHAT TOKEN 'private-value';")
 	if err == nil || !strings.HasPrefix(err.Error(), "credential command failed") || strings.Contains(err.Error(), "private-value") {
 		t.Fatalf("potential credential was not redacted: %v", err)
 	}

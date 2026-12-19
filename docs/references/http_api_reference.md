@@ -2037,7 +2037,7 @@ CLI 支持以下声明（旧实例命令的位置式 key 与省略分号仍兼�
 
 ```sql
 CREATE PROVIDER 'vllm' INSTANCE 'local' KEY '' URL 'http://localhost:8000/v1' REGION 'local';
-ADD MODEL 'Qwen/Qwen2-0.5B' TO PROVIDER 'vllm' INSTANCE 'local' WITH TOKENS 131072 CHAT VISION THINK;
+ADD MODEL 'Qwen/Qwen2-0.5B' TO PROVIDER 'vllm' INSTANCE 'local' TOKENS 131072 CHAT VISION THINK;
 DROP MODEL 'Qwen/Qwen2-0.5B' FROM 'vllm' 'local';
 ```
 

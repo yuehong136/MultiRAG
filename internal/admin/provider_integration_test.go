@@ -164,7 +164,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 		run("ADD PROVIDER 'vllm';", true)
 		run("ADD PROVIDER 'vllm';", false)
 		run("ADD PROVIDER 'vllm' INSTANCE 'primary' KEY 'local-canary' URL '"+vendor.URL+"/v1';", true)
-		run("ADD MODEL 'demo' TO PROVIDER 'vllm' INSTANCE 'primary' WITH CHAT TOKENS 64;", true)
+		run("ADD MODEL 'demo' TO PROVIDER 'vllm' INSTANCE 'primary' CHAT TOKENS 64;", true)
 	}
 	client.HTTPClient.LoginToken = member
 	run("LIST PROVIDER 'vllm' INSTANCES;", true)

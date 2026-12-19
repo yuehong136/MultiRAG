@@ -53,7 +53,7 @@ func TestCustomModelBatchParserExecuteHTTP(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"code":0,"message":"created"}`)
 	})
-	cmd, err := NewParser(`ADD MODEL 'a b' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT VISION THINK TOKENS 0, EMBEDDING;`).Parse(false)
+	cmd, err := NewParser(`ADD MODEL 'a b' TO PROVIDER 'p' INSTANCE 'i' CHAT VISION THINK TOKENS 0, EMBEDDING;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCustomModelInvalidBatchHasZeroHTTP(t *testing.T) {
 		`'a' WITH CHAT UNKNOWN`, `'a' WITH CHAT; trailing`,
 	} {
 		parts := strings.SplitN(declaration, " WITH ", 2)
-		syntax := "ADD MODEL " + parts[0] + " TO PROVIDER 'p' INSTANCE 'i' WITH " + parts[1] + ";"
+		syntax := "ADD MODEL " + parts[0] + " TO PROVIDER 'p' INSTANCE 'i' " + parts[1] + ";"
 		cmd, err := NewParser(syntax).Parse(false)
 		if err == nil {
 			_, _ = client.ExecuteUserCommand(cmd)

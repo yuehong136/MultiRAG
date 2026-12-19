@@ -377,7 +377,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 			runCLI("after0fb-b-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.dynamic {
 				record(map[string]any{"action": "intent", "kind": "sql-model", "provider_name": p.name, "instance_name": instance, "model_name": p.chat})
-				runCLI("after0fb-b-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH CHAT TOKENS 2048;`, p.chat, p.name, instance), true, "")
+				runCLI("after0fb-b-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q CHAT TOKENS 2048;`, p.chat, p.name, instance), true, "")
 				var typ, extra string
 				if err := readback.QueryRow(`SELECT m.model_type,m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND m.model_name=$3`, p.name, instance, p.chat).Scan(&typ, &extra); err != nil || typ != "chat" || !strings.Contains(extra, `"max_tokens":2048`) {
 					t.Fatal("model SQL readback", typ, extra, err)

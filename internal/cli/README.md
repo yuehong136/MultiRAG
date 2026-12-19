@@ -255,7 +255,7 @@ For a configured local document-parser provider, model declarations accept
 `DOC_PARSE`. File submission and task polling keep the standard syntax:
 
 ```sql
-ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' WITH DOC_PARSE TOKENS 8192;
+ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' DOC_PARSE TOKENS 8192;
 PARSE WITH 'pipeline@one@mineru_local' FILE './document.pdf';
 SHOW PROVIDER 'mineru_local' INSTANCE 'one' TASK 'task-id';
 ```
@@ -523,13 +523,15 @@ duplicate dataset names fail before lookup. Use `'test1, test2'` or
 Custom models can be added or removed in one atomic request:
 
 ```sql
-ADD MODEL 'chat-model embed-model' TO PROVIDER 'vllm' INSTANCE 'local' WITH CHAT VISION THINK TOKENS 0, EMBEDDING;
+ADD MODEL 'chat-model embed-model' TO PROVIDER 'vllm' INSTANCE 'local' CHAT VISION THINK TOKENS 0, EMBEDDING;
 DELETE PROVIDER 'vllm' INSTANCE 'local' MODELS 'chat-model embed-model';
 EMBED TEXT 'hello' WITH 'embed-model@local@vllm';
 EMBED TEXT 'hello' WITH 'embed-model@local@vllm' DIMENSION 0;
 ```
 
-Each whitespace-separated model name has one comma-separated option group.
+For `ADD MODEL`, put the capabilities directly after the instance name. Keep
+`WITH` only for the initial model declaration in `CREATE PROVIDER`. Each
+whitespace-separated model name has one comma-separated option group.
 `TOKENS` is optional and defaults to explicit `0`; repeated options and duplicate
 names are rejected. Single-model syntax follows the same batch path. Model or instance identifiers used by other commands retain
 their existing numeric and composite selector contracts. Embedding `DIMENSION`

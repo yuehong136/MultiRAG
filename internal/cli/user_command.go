@@ -622,7 +622,7 @@ func (c *MultiRAGClient) APIDeleteAPIKeyCommand(cmd *Command) (ResponseIf, error
 	return &SimpleResponse{Message: "API key deleted"}, nil
 }
 
-func (c *MultiRAGClient) CreateChunkStore(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevCreateChunkStoreCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}
@@ -645,13 +645,13 @@ func (c *MultiRAGClient) CreateChunkStore(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAuthResponse("CreateChunkStore", response); err != nil {
+	if err := checkAuthResponse("DevCreateChunkStoreCommand", response); err != nil {
 		return nil, err
 	}
-	return &SimpleResponse{Message: "CreateChunkStore succeeded"}, nil
+	return &SimpleResponse{Message: "DevCreateChunkStoreCommand succeeded"}, nil
 }
 
-func (c *MultiRAGClient) DropChunkStore(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevDropChunkStoreCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}
@@ -669,13 +669,13 @@ func (c *MultiRAGClient) DropChunkStore(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAuthResponse("DropChunkStore", response); err != nil {
+	if err := checkAuthResponse("DevDropChunkStoreCommand", response); err != nil {
 		return nil, err
 	}
-	return &SimpleResponse{Message: "DropChunkStore succeeded"}, nil
+	return &SimpleResponse{Message: "DevDropChunkStoreCommand succeeded"}, nil
 }
 
-func (c *MultiRAGClient) CreateMetadataStore(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevCreateMetadataStoreCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}
@@ -684,13 +684,13 @@ func (c *MultiRAGClient) CreateMetadataStore(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAuthResponse("CreateMetadataStore", response); err != nil {
+	if err := checkAuthResponse("DevCreateMetadataStoreCommand", response); err != nil {
 		return nil, err
 	}
-	return &SimpleResponse{Message: "CreateMetadataStore succeeded"}, nil
+	return &SimpleResponse{Message: "DevCreateMetadataStoreCommand succeeded"}, nil
 }
 
-func (c *MultiRAGClient) DropMetadataStore(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevDropMetadataStoreCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}
@@ -699,10 +699,10 @@ func (c *MultiRAGClient) DropMetadataStore(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAuthResponse("DropMetadataStore", response); err != nil {
+	if err := checkAuthResponse("DevDropMetadataStoreCommand", response); err != nil {
 		return nil, err
 	}
-	return &SimpleResponse{Message: "DropMetadataStore succeeded"}, nil
+	return &SimpleResponse{Message: "DevDropMetadataStoreCommand succeeded"}, nil
 }
 
 func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error) {
@@ -995,11 +995,11 @@ func (c *MultiRAGClient) ShowCurrentModel(cmd *Command) (ResponseIf, error) {
 
 // Context related commands
 
-func (c *MultiRAGClient) InsertChunksFromFile(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevInsertChunksFromFileCommand(cmd *Command) (ResponseIf, error) {
 	return c.uploadDatasetFile(cmd, false)
 }
 
-func (c *MultiRAGClient) InsertMetadataFromFile(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevInsertMetadataFromFileCommand(cmd *Command) (ResponseIf, error) {
 	return c.uploadDatasetFile(cmd, true)
 }
 
@@ -1027,10 +1027,10 @@ func (c *MultiRAGClient) uploadDatasetFile(cmd *Command, metadata bool) (Respons
 	}
 	payload := map[string]any{"chunks": doc.Chunks}
 	endpoint := "/tenant/insert_metadata_from_file"
-	action := "InsertMetadataFromFile"
+	action := "DevInsertMetadataFromFileCommand"
 	if !metadata {
 		endpoint = "/tenant/insert_chunks_from_file"
-		action = "InsertChunksFromFile"
+		action = "DevInsertChunksFromFileCommand"
 		payload["knowledgebase_id"], payload["index_name"], payload["table_name"] = doc.KnowledgebaseID, doc.IndexName, doc.TableNamePrefix
 	}
 	response, err := c.HTTPClient.RequestBounded("POST", endpoint, "api", nil, payload, 4<<20)
@@ -1043,7 +1043,7 @@ func (c *MultiRAGClient) uploadDatasetFile(cmd *Command, metadata bool) (Respons
 	return &SimpleResponse{Message: action + " succeeded"}, nil
 }
 
-func (c *MultiRAGClient) UpdateChunk(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevUpdateChunkCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
@@ -1073,9 +1073,9 @@ func (c *MultiRAGClient) UpdateChunk(cmd *Command) (ResponseIf, error) {
 	if strings.TrimSpace(docID) == "" {
 		return nil, fmt.Errorf("document ID is required")
 	}
-	getCommand := NewCommand("get_chunk")
+	getCommand := NewCommand("dev_get_chunk")
 	getCommand.Params["chunk_id"], getCommand.Params["doc_id"], getCommand.Params["dataset_name"] = chunkID, docID, datasetID
-	if _, err := c.GetChunk(getCommand); err != nil {
+	if _, err := c.DevGetChunkCommand(getCommand); err != nil {
 		return nil, fmt.Errorf("read chunk before update: %w", err)
 	}
 
@@ -1105,13 +1105,13 @@ func (c *MultiRAGClient) UpdateChunk(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: fmt.Sprintf("Chunk %s updated", chunkID)}, nil
 }
 
-// RmTags removes tags from chunks in a dataset
-func (c *MultiRAGClient) RmTags(cmd *Command) (ResponseIf, error) {
+// DevRmTagsCommand removes tags from chunks in a dataset
+func (c *MultiRAGClient) DevRmTagsCommand(cmd *Command) (ResponseIf, error) {
 	return c.removeDatasetTags(cmd)
 }
 
-// SetMeta sets (merges) metadata for a document
-func (c *MultiRAGClient) SetMeta(cmd *Command) (ResponseIf, error) {
+// DevSetMetaCommand sets (merges) metadata for a document
+func (c *MultiRAGClient) DevSetMetaCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}
@@ -1137,8 +1137,8 @@ func (c *MultiRAGClient) SetMeta(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "Metadata updated for " + doc}, nil
 }
 
-// RemoveChunks removes chunks from a document
-func (c *MultiRAGClient) RemoveChunks(cmd *Command) (ResponseIf, error) {
+// DevRemoveChunksCommand removes chunks from a document
+func (c *MultiRAGClient) DevRemoveChunksCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}

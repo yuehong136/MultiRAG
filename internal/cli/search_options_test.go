@@ -214,7 +214,7 @@ func TestSearchMetadataGrammarFormatAndContextRouting(t *testing.T) {
 		t.Fatal("retired LIST METADATA grammar accepted")
 	}
 	cmd, err := NewParser("GET METADATA OF DATASET 'a' 'b';").Parse(false)
-	if err != nil || cmd.Type != "get_metadata" || !reflect.DeepEqual(cmd.Params["dataset_names"], []string{"a", "b"}) {
+	if err != nil || cmd.Type != "dev_get_metadata" || !reflect.DeepEqual(cmd.Params["dataset_names"], []string{"a", "b"}) {
 		t.Fatal("GET METADATA grammar", cmd, err)
 	}
 	for _, format := range []string{"json", "plain", "table"} {

@@ -435,14 +435,14 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 				success(http.MethodPost, "/api/v1/providers/"+url.PathEscape(provider.name)+"/instances", map[string]any{"instance_name": instance, "api_key": key, "base_url": base, "region": "office"})
 			}
 			if provider.name == "Xinference" {
-				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH TOKENS 2048 CHAT;`, provider.chat, provider.name, instance), true, "")
+				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q TOKENS 2048 CHAT;`, provider.chat, provider.name, instance), true, "")
 				var modelType, modelExtra string
 				if err := readback.QueryRow(`SELECT m.model_type,m.extra FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND m.model_name=$3`, provider.name, instance, provider.chat).Scan(&modelType, &modelExtra); err != nil || modelType != "chat" || !strings.Contains(modelExtra, `"max_tokens":2048`) {
 					t.Fatal("custom keyless model SQL readback failed", err)
 				}
 			}
 			if provider.name == "Replicate" {
-				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH TOKENS 2048 CHAT;`, versionModel, provider.name, instance), true, "")
+				runCLI("afterd7-a-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q TOKENS 2048 CHAT;`, versionModel, provider.name, instance), true, "")
 			}
 			var storedKey, extra string
 			if err := readback.QueryRow(`SELECT i.api_key,i.extra FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND p.tenant_id='afterd7-a-owner-tenant'`, provider.name, instance).Scan(&storedKey, &extra); err != nil || storedKey != key || !strings.Contains(extra, base) {

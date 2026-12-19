@@ -273,7 +273,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		}
 		assertLegacyID()
 	}
-	mutate("afteraab-b-owner", "ADD MODEL 'a-chat b-embedding' TO PROVIDER 'vllm' INSTANCE '0' WITH CHAT VISION THINK TOKENS 0, EMBEDDING;", true)
+	mutate("afteraab-b-owner", "ADD MODEL 'a-chat b-embedding' TO PROVIDER 'vllm' INSTANCE '0' CHAT VISION THINK TOKENS 0, EMBEDDING;", true)
 	rows, err := readback.Query("SELECT model_name, model_type, extra, instance_id FROM tenant_model ORDER BY model_name")
 	if err != nil {
 		t.Fatal(err)
@@ -316,8 +316,8 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 	if !reflect.DeepEqual(dimensions, []any{nil, float64(0), float64(2)}) || vendorCalls.Load() != 3 {
 		t.Fatal("omitted/zero/specified dimension wire contract", dimensions, vendorCalls.Load())
 	}
-	mutate("afteraab-b-owner", "ADD MODEL 'new-first b-embedding' TO PROVIDER 'vllm' INSTANCE '0' WITH CHAT, EMBEDDING;", false)
-	mutate("afteraab-b-other", "ADD MODEL 'foreign-one foreign-two' TO PROVIDER 'vllm' INSTANCE '0' WITH CHAT, EMBEDDING;", false)
+	mutate("afteraab-b-owner", "ADD MODEL 'new-first b-embedding' TO PROVIDER 'vllm' INSTANCE '0' CHAT, EMBEDDING;", false)
+	mutate("afteraab-b-other", "ADD MODEL 'foreign-one foreign-two' TO PROVIDER 'vllm' INSTANCE '0' CHAT, EMBEDDING;", false)
 	mutate("afteraab-b-other", "DELETE PROVIDER 'vllm' INSTANCE '0' MODELS 'a-chat b-embedding';", false)
 	beforeVendor := vendorCalls.Load()
 	execute("afteraab-b-other", "EMBED TEXT 'a' 'b' WITH 'b-embedding@0@vllm';", false)
