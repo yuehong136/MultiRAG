@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -70,14 +71,14 @@ class UserService(CommonService):
         return db.get(cls.model, user_id)
 
     @classmethod
-    def query_user(cls, db: Session, email: str, password: str) -> User | None:
-        user = cls.query_password_user_by_email(db, email)
+    def query_user(cls, db: Session, email: str, password: str, *, lock: bool = False) -> User | None:
+        user = cls.query_password_user_by_email(db, email, lock=lock)
         if user is not None and cls.verify_password(password, user.password):
             return user
         return None
 
     @classmethod
-    def query_password_user_by_email(cls, db: Session, email: str) -> User | None:
+    def query_password_user_by_email(cls, db: Session, email: str, *, lock: bool = False) -> User | None:
         """Return accounts allowed to use password login or password recovery."""
 
         stmt = select(cls.model).where(
@@ -85,6 +86,10 @@ class UserService(CommonService):
             cls.model.status == StatusEnum.VALID.value,
             cls.model.account_kind.in_((UserAccountKind.LOCAL.value, UserAccountKind.HYBRID.value)),
         )
+        if lock:
+            # Re-read the password under the same row lock used by a change
+            # or reset, even when the login route already looked up this email.
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return db.scalars(stmt).first()
 
     @classmethod
@@ -96,7 +101,7 @@ class UserService(CommonService):
     def query_session_user(cls, db: Session, user_id: str) -> User | None:
         """Return the valid account named by a web session subject (``User.id``)."""
 
-        stmt = select(cls.model).where(cls.model.id == user_id, cls.model.status == StatusEnum.VALID.value)
+        stmt = select(cls.model).where(cls.model.id == user_id, cls.model.status == StatusEnum.VALID.value, cls.model.is_active.is_(True))
         return db.scalars(stmt).first()
 
     @classmethod
@@ -180,7 +185,11 @@ class UserService(CommonService):
                 raise ValueError("External-only users cannot reset a local password")
             current_ts = current_timestamp()
             current_date = datetime_format(datetime.now())
-            stmt = update(cls.model).where(cls.model.id == user_id).values(password=cls.hash_password(str(new_password)), update_time=current_ts, update_date=current_date)
+            stmt = (
+                update(cls.model)
+                .where(cls.model.id == user_id)
+                .values(password=cls.hash_password(str(new_password)), access_token=f"INVALID_{secrets.token_hex(16)}", update_time=current_ts, update_date=current_date)
+            )
             db.execute(stmt)
             db.commit()
         except Exception as e:

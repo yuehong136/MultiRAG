@@ -99,7 +99,7 @@ def _store() -> FlowStore:
 
 def _answer(result: WebLoginResult, *, issue_session: bool = True) -> Response:
     if issue_session and result.user is not None:
-        return construct_response(data=result.payload(), auth=create_session_token(result.user.id))
+        return construct_response(data=result.payload(), auth=create_session_token(result.user.id, marker=result.user.access_token))
     return get_json_result(data=result.payload())
 
 

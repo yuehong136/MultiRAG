@@ -111,7 +111,7 @@ def test_query_user_handles_identity_only_record_without_bcrypt(
     monkeypatch.setattr(
         UserService,
         "query_password_user_by_email",
-        classmethod(lambda cls, db, email: external_user),
+        classmethod(lambda cls, db, email, **kwargs: external_user),
     )
 
     assert UserService.query_user(Mock(spec=Session), "external@example.test", "secret") is None

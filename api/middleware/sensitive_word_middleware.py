@@ -15,6 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.db.db_models import SessionLocal
 from api.utils.api_utils import get_json_result, session_subject
+from api.utils.web_session import session_matches
 from common import settings
 from common.constants import RetCode
 
@@ -180,7 +181,7 @@ class SensitiveWordFilterMiddleware(BaseHTTPMiddleware):
                 return True
         return False
 
-    async def _get_user_info(self, request: Request) -> dict | None:
+    async def _get_user_info(self, request: Request) -> dict[str, str | None] | None:
         """获取用户信息"""
         try:
             # 从request.state中获取用户信息（假设认证中间件已经设置）
@@ -207,7 +208,7 @@ class SensitiveWordFilterMiddleware(BaseHTTPMiddleware):
                         db = SessionLocal()
                         try:
                             user = UserService.query_session_user(db, user_id)
-                            if user:
+                            if user and session_matches(user.access_token, payload):
                                 return {"id": user.id, "email": user.email}
                         finally:
                             db.close()

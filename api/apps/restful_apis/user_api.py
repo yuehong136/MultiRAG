@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import secrets
@@ -9,6 +10,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, BeforeValidator, Field
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -27,6 +29,7 @@ from api.utils.password_recovery import check_origin as check_recovery_origin
 from api.utils.password_recovery import clear_token as clear_recovery_token
 from api.utils.password_recovery import request_token as recovery_request_token
 from api.utils.password_recovery import set_token as set_recovery_token
+from api.utils.web_session import new_session_marker
 from api.utils.web_utils import (
     OTP_LENGTH,
     send_email_html,
@@ -181,7 +184,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
     except Exception:
         return get_json_result(data=False, retcode=RetCode.SERVER_ERROR, retmsg="Fail to crypt password")
 
-    user = await db.run_sync(lambda s: UserService.query_user(s, email, password))  # TODO(async-phase4)
+    user = await db.run_sync(lambda s: UserService.query_user(s, email, password, lock=True))  # TODO(async-phase4)
 
     if user and hasattr(user, "is_active") and not user.is_active:
         return get_json_result(
@@ -191,7 +194,8 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
         )
     elif user:
         response_data = user.to_dict(for_self=True)
-        user.access_token = get_uuid()
+        marker = new_session_marker()
+        user.access_token = marker
         user.last_login_time = get_format_time()
         current_ts = current_timestamp()
         current_date = datetime_format(datetime.now())
@@ -201,7 +205,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
         try:
             await db.commit()
             msg = "Welcome back!"
-            jwt_token = create_session_token(user.id)
+            jwt_token = create_session_token(user.id, marker=marker)
             return construct_response(data=response_data, auth=jwt_token, retmsg=msg)
         except Exception as e:
             await db.rollback()
@@ -349,7 +353,7 @@ async def setting_user(
     request: UserUpdateRequest,
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
-):
+) -> JSONResponse:
     """
     **功能描述**:
     此接口用于更新用户的个人信息，如密码、邮箱、状态等字段。用户可以通过此接口更新自身信息，密码更新时需验证旧密码。
@@ -393,15 +397,17 @@ async def setting_user(
     update_dict = {}
     # 使用 exclude_none=True 排除 None 值，避免将未传入的字段设为 NULL
     request_data = request.model_dump(exclude_none=True)
-    if request_data.get("password"):
-        new_password = request_data.get("new_password")
-        current_password = await db.run_sync(  # TODO(async-phase4)
-            lambda s: user_obj.password if (user_obj := UserService.get_by_id(s, user.id)) is not None else None
-        )
-        if current_password is None or not UserService.verify_password(request_data["password"], current_password):
+    if "password" in request_data or "new_password" in request_data:
+        password, new_password = request_data.get("password"), request_data.get("new_password")
+        if not password or not new_password:
+            return get_json_result(data=False, retcode=RetCode.ARGUMENT_ERROR, retmsg="Both current and new passwords are required.")
+        if len(new_password.encode()) > 72:
+            return get_json_result(data=False, retcode=RetCode.ARGUMENT_ERROR, retmsg="New password exceeds 72 bytes.")
+        current_password = await db.scalar(select(User.password).where(User.id == user.id).with_for_update())
+        if not await asyncio.to_thread(UserService.verify_password, password, current_password):
             return get_json_result(data=False, retcode=RetCode.AUTHENTICATION_ERROR, retmsg="Password error!")
-        if new_password:
-            update_dict["password"] = UserService.hash_password(new_password)
+        update_dict["password"] = await asyncio.to_thread(UserService.hash_password, new_password)
+        update_dict["access_token"] = f"INVALID_{secrets.token_hex(16)}"
 
     allowed_fields = ["password", "new_password", "email", "status", "is_superuser", "login_channel", "is_anonymous", "is_active", "is_authenticated", "last_login_time"]
 
@@ -411,10 +417,16 @@ async def setting_user(
         update_dict[field] = value
 
     try:
-        await db.run_sync(lambda s: UserService.update_by_id(s, user.id, update_dict))  # TODO(async-phase4)
+        if "password" in update_dict:
+            # Do not retry a write after losing the lock that protected the password check.
+            await db.execute(update(User).where(User.id == user.id).values(**update_dict, update_time=current_timestamp(), update_date=datetime_format(datetime.now())))
+            await db.commit()
+        elif not await db.run_sync(lambda s: UserService.update_by_id(s, user.id, update_dict)):  # TODO(async-phase4)
+            return get_data_error_result(retmsg="User not found!")
         return get_json_result(data=True)
     except Exception as e:
-        logging.exception(e)
+        await db.rollback()
+        logging.error("Profile update failed: %s", type(e).__name__)
         return get_json_result(data=False, retmsg="Update failure!", retcode=RetCode.EXCEPTION_ERROR)
 
 
@@ -457,7 +469,7 @@ def user_register(db: Session, user_id: str, user: dict[str, Any]) -> list[User]
 
 
 @router.post("/users", summary="注册用户")
-async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_async_db)):
+async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_async_db)) -> Response:
     if not settings.REGISTER_ENABLED:
         return get_json_result(
             data=False,
@@ -482,8 +494,9 @@ async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_asyn
     except Exception:
         return get_json_result(data=False, retcode=RetCode.SERVER_ERROR, retmsg="Fail to decrypt password")
 
+    marker = new_session_marker()
     user_dict = {
-        "access_token": get_uuid(),
+        "access_token": marker,
         "email": email_address,
         "account_kind": UserAccountKind.LOCAL.value,
         "nickname": nickname,
@@ -501,7 +514,7 @@ async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_asyn
         if len(users) > 1:
             raise Exception(f"Same email: {email_address} exists!")
         user = users[0]
-        access_token = create_session_token(user.id)
+        access_token = create_session_token(user.id, marker=marker)
         return construct_response(data=user.to_dict(for_self=True), auth=access_token, retmsg=f"{nickname}, welcome aboard!")
     except Exception as e:
         await db.run_sync(lambda s: rollback_user_registration(s, user_id))  # TODO(async-phase4)

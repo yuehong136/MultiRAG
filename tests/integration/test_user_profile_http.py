@@ -57,7 +57,7 @@ def test_profile_and_registration_nickname_http(runtime_upload_api: dict[str, An
     sa.event.listen(sa.Engine, "before_cursor_execute", observe)
     registration_id = uuid4().hex
     journal.event("reserve-profile-registration", database=env["engine"].url.database, user_id=registration_id)
-    identifiers = iter([uuid4().hex, registration_id])
+    identifiers = iter([registration_id])
     monkeypatch.setattr(user_api, "get_uuid", lambda: next(identifiers))
     email = registration_id + "@nickname.example.test"
     try:
@@ -231,3 +231,45 @@ def test_cli_uses_model_registry_over_authenticated_http(runtime_upload_api: dic
             db.execute(sa.update(Tenant).where(Tenant.id == owner).values(llm_id="", tenant_llm_id=None))
             TenantLLMService.delete_by_tenant_id(db, owner)
             db.commit()
+
+
+def test_password_change_and_repeated_login_revoke_old_sessions(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.user_service import UserService
+    from api.utils.crypt import crypt
+
+    env = runtime_upload_api
+    monkeypatch.setattr(settings, "DISABLE_PASSWORD_LOGIN", False)
+    owner = env["owners"][0]
+    base = env["base"] + "/api/v1"
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(User).where(User.id == owner).values(password=UserService.hash_password("first")))
+        db.commit()
+
+    def login(password: str) -> dict[str, str]:
+        response = requests.post(base + "/auth/login", json={"username": f"{owner}@upload.test", "password": crypt(password)}, timeout=15)
+        assert response.status_code == 200 and response.json()["retcode"] == 0
+        return {"Authorization": "Bearer " + response.headers["Authorization"]}
+
+    def status(headers: dict[str, str]) -> int:
+        return requests.get(base + "/users/me", headers=headers, timeout=15).status_code
+
+    legacy = {"Authorization": "Bearer " + env["jwt"]}
+    assert status(legacy) == 200
+    first = login("first")
+    assert status(legacy) == 401 and status(first) == 200
+    second = login("first")
+    assert status(first) == 401 and status(second) == 200
+    before = profile_state(env)
+    for invalid in [{"password": "bad", "new_password": "second"}, {"new_password": "second"}, {"password": "first", "new_password": ""}, {"password": "first", "new_password": "字" * 25}]:
+        denied = requests.patch(base + "/users/me", headers=second, json=invalid, timeout=15)
+        assert denied.json()["retcode"] != 0 and profile_state(env) == before and status(second) == 200
+
+    changed = requests.patch(base + "/users/me", headers=second, json={"password": "first", "new_password": "second"}, timeout=15)
+    assert changed.json()["data"] is True and "Authorization" not in changed.headers
+    saved = profile_state(env)
+    assert saved["access_token"].startswith("INVALID_") and UserService.verify_password("second", saved["password"])
+    assert not UserService.verify_password("first", saved["password"]) and status(second) == 401
+    current = login("second")
+    assert status(current) == 200
+    assert all(status(old) == 401 for old in (legacy, first, second))
+    env["journal"].event("profile-session-readback", repeated_login_revoked=True, password_invalidated=True, old_sessions_rejected=True)

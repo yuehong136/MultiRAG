@@ -91,30 +91,37 @@ def test_web_session_subject_is_the_user_id_so_email_less_accounts_sign_in(boots
             password=None,
             account_kind=UserAccountKind.EXTERNAL.value,
             login_channel="feishu",
-            access_token="active-session",
+            access_token="session:" + uuid.uuid4().hex,
             status=StatusEnum.VALID.value,
         )
         local = User(
-            id=local_id, nickname="Password user", email=local_email, password="unused", account_kind=UserAccountKind.LOCAL.value, access_token="active-session", status=StatusEnum.VALID.value
+            id=local_id,
+            nickname="Password user",
+            email=local_email,
+            password="unused",
+            account_kind=UserAccountKind.LOCAL.value,
+            access_token="session:" + uuid.uuid4().hex,
+            status=StatusEnum.VALID.value,
         )
         session.add_all([external, local, _tenant(external_id, "External personal"), _tenant(local_id, "Local personal")])
         session.flush()
         session.add_all([_membership(external_id, external_id), _membership(local_id, local_id)])
         session.flush()
 
-        principal = _principal_for_token(session, create_session_token(external_id))
+        principal = _principal_for_token(session, create_session_token(external_id, marker=external.access_token))
         assert principal.id == external_id
         assert principal.authentication.source is AuthenticationSource.WEB_SESSION
-        assert _principal_for_token(session, create_session_token(local_id)).id == local_id
+        assert _principal_for_token(session, create_session_token(local_id, marker=local.access_token)).id == local_id
 
         # An email never names a session, even when it belongs to a live account.
         with pytest.raises(HTTPException):
             _principal_for_token(session, manager.create_access_token(data={"sub": local_email}))
 
+        previous = create_session_token(external_id, marker=external.access_token)
         external.access_token = "INVALID_logged-out"
         session.flush()
         with pytest.raises(HTTPException):
-            _principal_for_token(session, create_session_token(external_id))
+            _principal_for_token(session, previous)
     finally:
         session.close()
         if transaction.is_active:

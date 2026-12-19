@@ -98,7 +98,8 @@ def test_recovery_binding_and_replay(release_api: dict[str, Any], monkeypatch: p
         assert post(env, owner, payload(env)).json()["retcode"] == 0
         changed = state(env)
         assert UserService.verify_password(payload(env)["new_password"], changed["password"])
-        assert changed["access_token"] == before["access_token"] and changed["last_login_time"] == before["last_login_time"]
+        assert changed["access_token"].startswith("INVALID_") and changed["access_token"] != before["access_token"]
+        assert changed["last_login_time"] == before["last_login_time"]
         assert REDIS_CONN.REDIS.get(proof_key) is None and owner.cookies.get(COOKIE) is None
         assert post(env, attacker, payload(env, "replayed"), headers={"Cookie": COOKIE + "=" + token}).json()["retcode"] != 0
         assert state(env) == changed

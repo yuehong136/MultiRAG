@@ -7,13 +7,15 @@
 """
 
 import logging
+import secrets
 
 from sqladmin.authentication import AuthenticationBackend
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
-from api.db.db_models import SessionLocal
+from api.db.db_models import SessionLocal, User
 from api.db.services import UserService
+from api.utils.web_session import new_session_marker, session_id, session_matches
 from common import settings
 
 
@@ -44,7 +46,9 @@ class AdminAuth(AuthenticationBackend):
         db: Session = SessionLocal()
         try:
             # 使用现有的UserService验证用户
-            user = UserService.query_user(db, email, password)
+            if not isinstance(email, str) or not isinstance(password, str):
+                return False
+            user = UserService.query_user(db, email, password, lock=True)
 
             if not user:
                 logging.warning(f"Login failed for {email}: user not found or password incorrect")
@@ -68,7 +72,12 @@ class AdminAuth(AuthenticationBackend):
                 pass
 
             # 登录成功，将用户信息存储到session中
-            request.session.update({"admin_user_id": user.id, "admin_user_email": user.email, "admin_user_name": user.nickname, "admin_is_superuser": user.is_superuser or False})
+            marker = new_session_marker()
+            user.access_token = marker
+            db.commit()
+            request.session.update(
+                {"jti": session_id(marker), "admin_user_id": user.id, "admin_user_email": user.email, "admin_user_name": user.nickname, "admin_is_superuser": user.is_superuser or False}
+            )
 
             logging.info(f"Admin user {user.email} logged in successfully")
             return True
@@ -89,8 +98,16 @@ class AdminAuth(AuthenticationBackend):
         Returns:
             bool: 登出是否成功
         """
-        request.session.clear()
-        return True
+        try:
+            if user_id := request.session.get("admin_user_id"):
+                with SessionLocal() as db:
+                    user = db.get(User, user_id, with_for_update=True)
+                    if user and session_matches(user.access_token, request.session):
+                        user.access_token = f"INVALID_{secrets.token_hex(16)}"
+                        db.commit()
+            return True
+        finally:
+            request.session.clear()
 
     async def authenticate(self, request: Request) -> bool:
         """
@@ -111,11 +128,9 @@ class AdminAuth(AuthenticationBackend):
         # 验证用户状态
         db: Session = SessionLocal()
         try:
-            from api.db.db_models import User
-
             user = db.query(User).filter(User.id == admin_user_id).first()
 
-            if not user or not user.is_active:
+            if not user or not user.is_active or user.status != "1" or not session_matches(user.access_token, request.session):
                 request.session.clear()
                 return False
 
