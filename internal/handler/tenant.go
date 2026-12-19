@@ -255,11 +255,6 @@ func (h *TenantHandler) DeleteMetadataStore(c *gin.Context) {
 	})
 }
 
-// InsertMetadataFromFileRequest represents the request for inserting metadata from a file
-type InsertMetadataFromFileRequest struct {
-	FilePath string `json:"file_path" binding:"required"`
-}
-
 // InsertMetadataFromFile handles inserting document metadata from a JSON file
 // @Summary Insert document metadata from JSON file
 // @Description Internal: Insert metadata into tenant's metadata table from a JSON file
@@ -267,7 +262,7 @@ type InsertMetadataFromFileRequest struct {
 // @Accept json
 // @Produce json
 // @Security ApiKeyAuth
-// @Param request body InsertMetadataFromFileRequest true "insert metadata request"
+// @Param request body common.DatasetImport true "insert metadata request"
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/tenant/insert_metadata_from_file [post]
 func (h *TenantHandler) InsertMetadataFromFile(c *gin.Context) {
@@ -277,16 +272,13 @@ func (h *TenantHandler) InsertMetadataFromFile(c *gin.Context) {
 		return
 	}
 
-	var req InsertMetadataFromFileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	req, err := common.DecodeDatasetImport(c.Request.Body, true)
+	if err != nil {
 		jsonError(c, common.CodeDataError, err.Error())
 		return
 	}
 
-	// Use user.ID as tenant ID (user IS the tenant in user mode)
-	tenantID := user.ID
-
-	result, code, err := h.tenantService.InsertMetadataFromFile(c.Request.Context(), tenantID, req.FilePath)
+	result, code, err := h.tenantService.InsertMetadataFromFile(c.Request.Context(), user.ID, req)
 	if err != nil {
 		jsonError(c, code, err.Error())
 		return

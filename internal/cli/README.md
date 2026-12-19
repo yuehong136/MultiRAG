@@ -209,6 +209,7 @@ DROP CHUNK STORE FOR DATASET 'knowledge';
 CREATE METADATA STORE;
 DROP METADATA STORE;
 INSERT CHUNKS FROM FILE 'chunks.json';
+INSERT METADATA FROM FILE 'metadata.json';
 ```
 
 `GET CHUNK` uses the dataset/document path and includes disabled chunks while
@@ -224,10 +225,13 @@ reading or writing the document store.
 
 Store commands use `/api/v1/tenant/chunk_store` and `metadata_store`. ES chunk
 stores share a tenant index, so dropping one removes only that dataset's chunks.
-Metadata store commands address the authenticated user's own tenant. File imports
-remain local Go management operations: paths are on the server, and every imported
-dataset/document must belong to the authorized namespace. Both `index_name` and
-`table_name` identify the same server-derived base name; neither may override it.
+Metadata store commands address the authenticated user's own tenant. For file imports,
+the CLI reads a regular local JSON file up to 32 MiB and uploads its contents.
+The Go server rejects `file_path` requests. Both forms require a nonempty `chunks`
+array with unique `kb_id` and `id` pairs. For chunks, supply `knowledgebase_id`
+and a `doc_id` per row. The dataset creator or owning tenant can import chunks.
+Optional `index_name` and `table_name` must match the server-derived namespace.
+For metadata, `id` identifies a document within the authenticated user's tenant.
 The old `DATASET TABLE` / `METADATA TABLE` grammar and Go management route names
 have been retired with their CLI consumers. Tag removal uses the dataset
 REST endpoint and validates the full tag list before writing. Store errors are

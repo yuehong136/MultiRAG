@@ -990,47 +990,52 @@ func (c *MultiRAGClient) ShowCurrentModel(cmd *Command) (ResponseIf, error) {
 
 // Context related commands
 
-// CEList handles the ls command - lists nodes using Context Engine
-
-// InsertChunksFromFile inserts dataset chunks from a JSON file (user mode, internal)
 func (c *MultiRAGClient) InsertChunksFromFile(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("USER mode required")
-	}
-	payload := map[string]interface{}{}
-	file, _ := cmd.Params["file_path"].(string)
-	if strings.TrimSpace(file) == "" {
-		return nil, fmt.Errorf("file path required")
-	}
-	payload["file_path"] = file
-	response, err := c.HTTPClient.Request("POST", "/tenant/insert_chunks_from_file", "api", nil, payload)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkAuthResponse("InsertChunksFromFile", response); err != nil {
-		return nil, err
-	}
-	return &SimpleResponse{Message: "InsertChunksFromFile succeeded"}, nil
+	return c.uploadDatasetFile(cmd, false)
 }
 
 func (c *MultiRAGClient) InsertMetadataFromFile(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("USER mode required")
+	return c.uploadDatasetFile(cmd, true)
+}
+
+func (c *MultiRAGClient) uploadDatasetFile(cmd *Command, metadata bool) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
 	}
-	payload := map[string]interface{}{}
-	file, _ := cmd.Params["file_path"].(string)
-	if strings.TrimSpace(file) == "" {
-		return nil, fmt.Errorf("file path required")
+	path, _ := cmd.Params["file_path"].(string)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > common.MaxDatasetImportBytes {
+		return nil, fmt.Errorf("expected a regular JSON file up to 32 MiB")
 	}
-	payload["file_path"] = file
-	response, err := c.HTTPClient.Request("POST", "/tenant/insert_metadata_from_file", "api", nil, payload)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open import file")
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("import file changed")
+	}
+	doc, err := common.DecodeDatasetImport(file, metadata)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkAuthResponse("InsertMetadataFromFile", response); err != nil {
+	payload := map[string]any{"chunks": doc.Chunks}
+	endpoint := "/tenant/insert_metadata_from_file"
+	action := "InsertMetadataFromFile"
+	if !metadata {
+		endpoint = "/tenant/insert_chunks_from_file"
+		action = "InsertChunksFromFile"
+		payload["knowledgebase_id"], payload["index_name"], payload["table_name"] = doc.KnowledgebaseID, doc.IndexName, doc.TableNamePrefix
+	}
+	response, err := c.HTTPClient.RequestBounded("POST", endpoint, "api", nil, payload, 4<<20)
+	if err != nil {
+		return nil, fmt.Errorf("dataset import request failed")
+	}
+	if err := checkResponse(action, response, true); err != nil {
 		return nil, err
 	}
-	return &SimpleResponse{Message: "InsertMetadataFromFile succeeded"}, nil
+	return &SimpleResponse{Message: action + " succeeded"}, nil
 }
 
 func (c *MultiRAGClient) UpdateChunk(cmd *Command) (ResponseIf, error) {

@@ -263,7 +263,7 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(gin.Recovery())
-	router.NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantService(counter), service.NewUserService()), handler.NewDocumentHandler(service.NewDocumentService(counter)), datasets, nil, handler.NewKnowledgebaseHandler(service.NewKnowledgebaseService(counter), service.NewUserService(), nil), chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantService(counter), service.NewUserService()), handler.NewDocumentHandler(service.NewDocumentService(counter)), datasets, nil, handler.NewKnowledgebaseHandler(service.NewKnowledgebaseService(counter), service.NewUserService(), nil), chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.HTTPPort))
 	if err != nil {
 		t.Fatal(err)
@@ -533,12 +533,13 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 		input := map[string]any{"index_name": "multirag_" + cfg.Tenant, "knowledgebase_id": a, "chunks": []map[string]any{{"id": "import-one", "doc_id": "doc-a", "kb_id": a, "content_with_weight": "import marker", "docnm_kwd": "import document", "available_int": 1, "q_2_vec": []float64{0, 1}}}}
 		target := filepath.Join(directory, "chunks-"+kind+".json")
-		write := func() {
+		write := func() string {
 			t.Helper()
 			raw, _ := json.Marshal(input)
 			if err := os.WriteFile(target, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
+			return string(raw)
 		}
 		write()
 		binary := os.Getenv("MULTIRAG_GO_DATASET_CHUNK_CLI")
@@ -559,14 +560,13 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			t.Fatal("retrieval highlight missing", highlighted)
 		}
 
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "outsider", fmt.Sprintf(`{"file_path":%q}`, target), 403)
-		input["index_name"] = "unowned_index_should_never_be_written"
-		write()
+		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "outsider", write(), 403)
 		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", fmt.Sprintf(`{"file_path":%q}`, target), 102)
+		input["index_name"] = "unowned_index_should_never_be_written"
+		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", write(), 102)
 		input["index_name"] = "multirag_" + cfg.Tenant
 		input["chunks"].([]map[string]any)[0]["doc_id"] = "doc-b"
-		write()
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", fmt.Sprintf(`{"file_path":%q}`, target), 102)
+		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", write(), 102)
 		row, err = store.GetChunk(ctx, "multirag_"+cfg.Tenant, "import-one", []string{a})
 		if err != nil || row.(map[string]any)["doc_id"] != "doc-a" {
 			t.Fatal("invalid imports changed original row", row, err)

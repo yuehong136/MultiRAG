@@ -471,11 +471,6 @@ func (h *KnowledgebaseHandler) DeleteChunkStore(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, nil, "success")
 }
 
-// InsertChunksFromFileRequest represents the request for inserting chunks into a dataset from a file
-type InsertChunksFromFileRequest struct {
-	FilePath string `json:"file_path" binding:"required"`
-}
-
 // InsertChunksFromFile handles inserting chunks into a dataset from a JSON file
 // @Summary Insert chunks into dataset from file
 // @Description Internal: Insert into dataset table from a JSON file (table name extracted from file)
@@ -483,7 +478,7 @@ type InsertChunksFromFileRequest struct {
 // @Accept json
 // @Produce json
 // @Security ApiKeyAuth
-// @Param request body InsertChunksFromFileRequest true "insert dataset request"
+// @Param request body common.DatasetImport true "insert dataset request"
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/tenant/insert_chunks_from_file [post]
 func (h *KnowledgebaseHandler) InsertChunksFromFile(c *gin.Context) {
@@ -493,13 +488,13 @@ func (h *KnowledgebaseHandler) InsertChunksFromFile(c *gin.Context) {
 		return
 	}
 
-	var req InsertChunksFromFileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	req, err := common.DecodeDatasetImport(c.Request.Body, false)
+	if err != nil {
 		jsonError(c, common.CodeDataError, err.Error())
 		return
 	}
 
-	result, code, err := h.kbService.InsertChunksFromFile(c.Request.Context(), user.ID, req.FilePath)
+	result, code, err := h.kbService.InsertChunksFromFile(c.Request.Context(), user.ID, req)
 	if err != nil {
 		jsonError(c, code, err.Error())
 		return

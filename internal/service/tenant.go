@@ -18,10 +18,8 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"gorm.io/gorm"
@@ -264,20 +262,8 @@ func (s *TenantService) DeleteMetadataStore(ctx context.Context, tenantID string
 	return common.CodeSuccess, nil
 }
 
-// InsertMetadataFromFile reads a JSON file and inserts the metadata into the tenant's metadata table.
-// The file format is: {"chunks": [...]}
-func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID, filePath string) (interface{}, common.ErrorCode, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, common.CodeDataError, fmt.Errorf("failed to read file: %w", err)
-	}
-
-	var input struct {
-		Chunks []map[string]interface{} `json:"chunks"`
-	}
-	if err := json.Unmarshal(data, &input); err != nil || input.Chunks == nil {
-		return nil, common.CodeDataError, fmt.Errorf(`invalid JSON format: expected {"chunks": [...]}`)
-	}
+// InsertMetadataFromFile validates the entire uploaded batch before writing to the document store.
+func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID string, input common.DatasetImport) (interface{}, common.ErrorCode, error) {
 	if len(input.Chunks) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("no chunks found in file")
 	}
@@ -288,7 +274,7 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID, fi
 		if strings.TrimSpace(kbID) == "" || strings.TrimSpace(docID) == "" {
 			return nil, common.CodeDataError, fmt.Errorf("metadata identities are required")
 		}
-		kb, err := dao.NewKnowledgebaseDAO().GetByIDContext(ctx, kbID)
+		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, kbID, tenantID)
 		if err != nil || kb.TenantID != tenantID {
 			return nil, common.CodeForbidden, fmt.Errorf("metadata dataset must belong to tenant")
 		}

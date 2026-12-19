@@ -18,7 +18,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -28,7 +27,6 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
-	"os"
 	"strings"
 )
 
@@ -159,23 +157,8 @@ func (s *KnowledgebaseService) DeleteChunkStore(ctx context.Context, kbID string
 	return common.CodeSuccess, nil
 }
 
-// InsertChunksFromFile reads a JSON file and inserts the chunks into the dataset table.
-// The file format is: {"table_name": ..., "knowledgebase_id": ..., "chunks": [...]}
-func (s *KnowledgebaseService) InsertChunksFromFile(ctx context.Context, userID, filePath string) (interface{}, common.ErrorCode, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, common.CodeDataError, fmt.Errorf("failed to read file: %w", err)
-	}
-
-	var input struct {
-		IndexName       string                   `json:"index_name"`
-		TableNamePrefix string                   `json:"table_name"`
-		KnowledgebaseID string                   `json:"knowledgebase_id"`
-		Chunks          []map[string]interface{} `json:"chunks"`
-	}
-	if err := json.Unmarshal(data, &input); err != nil || input.Chunks == nil {
-		return nil, common.CodeDataError, fmt.Errorf(`invalid JSON format: expected {"table_name": ..., "knowledgebase_id": ..., "chunks": [...]}`)
-	}
+// InsertChunksFromFile validates the entire uploaded batch before writing to the document store.
+func (s *KnowledgebaseService) InsertChunksFromFile(ctx context.Context, userID string, input common.DatasetImport) (interface{}, common.ErrorCode, error) {
 	if len(input.Chunks) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("no chunks found in file")
 	}
@@ -186,6 +169,9 @@ func (s *KnowledgebaseService) InsertChunksFromFile(ctx context.Context, userID,
 	}
 	if err != nil {
 		return nil, common.CodeServerError, err
+	}
+	if kb.CreatedBy != userID && kb.TenantID != userID {
+		return nil, common.CodeForbidden, ErrDatasetAccessDenied
 	}
 	expected := "multirag_" + kb.TenantID
 	for _, supplied := range []string{input.IndexName, input.TableNamePrefix} {
