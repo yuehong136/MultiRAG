@@ -98,3 +98,12 @@ def test_crlf_fence_retains_offsets_and_outside_table() -> None:
     assert "outside" in tables[0][0][1]
     elements = MarkdownElementExtractor(source).extract_elements("`\n`", include_meta=True)
     assert elements[1] == {"content": fence, "start_line": 1, "end_line": 3}
+
+
+@pytest.mark.parametrize("separator", ["| - | - |", "| :-- | --: |", "| :- | :-: |"])
+def test_custom_delimiter_preserves_short_gfm_table(separator: str) -> None:
+    table = f"| Name | Value |\n{separator}\n| A | 1 |"
+    source = f"Before\n{table}\nAfter"
+    sections, tables = Markdown()("guide.md", binary=source.encode(), separate_tables=False, delimiter="`\n`")
+    assert [item[0] for item in sections] == ["Before", table, "After"]
+    assert not tables

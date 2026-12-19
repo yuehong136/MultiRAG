@@ -286,7 +286,7 @@ class RAGFlowExcelParser:
         df = df.replace(r"^\s*$", "", regex=True)
         return df.to_markdown(index=False)
 
-    def __call__(self, fnm):
+    def __call__(self, fnm: str | bytes) -> list[str]:
         file_like_object = BytesIO(fnm) if not isinstance(fnm, str) else fnm
         wb = RAGFlowExcelParser._load_excel_to_workbook(file_like_object)
 
@@ -304,7 +304,7 @@ class RAGFlowExcelParser:
             for r in list(rows[1:]):
                 fields = []
                 for i, c in enumerate(r):
-                    if not c.value:
+                    if c.value is None or not str(c.value).strip():
                         continue
                     t = str(ti[i].value) if i < len(ti) else ""
                     t += ("：" if t else "") + str(c.value)

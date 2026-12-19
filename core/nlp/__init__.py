@@ -312,7 +312,7 @@ def is_english(texts: object) -> bool:
     pattern = re.compile(r"[`a-zA-Z0-9\s.,':;/\"?<>!\(\)\-]+")
 
     if isinstance(texts, str):
-        texts = list(texts)
+        texts = [texts]
     elif isinstance(texts, list):
         texts = [t for t in texts if isinstance(t, str) and t.strip()]
     else:
@@ -1137,137 +1137,62 @@ def hierarchical_merge(bull, sections, depth):
     return res
 
 
-def naive_merge(sections: str | list, chunk_token_num=128, delimiter="\n。；！？", overlapped_percent=0):
-    from deepdoc.parser.pdf_parser import RAGFlowPdfParser
-
+def naive_merge(sections: str | list, chunk_token_num: int = 128, delimiter: str = "\n。；！？", overlapped_percent: int | float = 0) -> list[str]:
+    if isinstance(sections, str):
+        sections = [sections] if sections else []
     if not sections:
         return []
-    if isinstance(sections, str):
-        sections = [sections]
-    if isinstance(sections[0], str):
-        sections = [(s, "") for s in sections]
-    cks = [""]
-    tk_nums = [0]
-
-    def add_chunk(t, pos):
-        nonlocal cks, tk_nums, delimiter
-        tnum = num_tokens_from_string(t)
-        if not pos:
-            pos = ""
-        if tnum < 8:
-            pos = ""
-        # Ensure that the length of the merged chunk does not exceed chunk_token_num
-        if cks[-1] == "" or tk_nums[-1] > chunk_token_num * (100 - overlapped_percent) / 100.0:
-            if cks:
-                overlapped = RAGFlowPdfParser.remove_tag(cks[-1])
-                t = overlapped[int(len(overlapped) * (100 - overlapped_percent) / 100.0) :] + t
-            if t.find(pos) < 0:
-                t += pos
-            cks.append(t)
-            tk_nums.append(tnum)
-        else:
-            if cks[-1].find(pos) < 0:
-                t += pos
-            cks[-1] += t
-            tk_nums[-1] += tnum
-
-    custom_delimiters = [m.group(1) for m in re.finditer(r"`([^`]+)`", delimiter)]
-    has_custom = bool(custom_delimiters)
-    if has_custom:
-        custom_pattern = "|".join(re.escape(t) for t in sorted(set(custom_delimiters), key=len, reverse=True))
-        cks, tk_nums = [], []
-        for sec, pos in sections:
-            split_sec = re.split(r"(%s)" % custom_pattern, sec, flags=re.DOTALL)
-            for sub_sec in split_sec:
-                if re.fullmatch(custom_pattern, sub_sec or ""):
-                    continue
-                text = "\n" + sub_sec
-                local_pos = pos
-                if num_tokens_from_string(text) < 8:
-                    local_pos = ""
-                if local_pos and text.find(local_pos) < 0:
-                    text += local_pos
-                cks.append(text)
-                tk_nums.append(num_tokens_from_string(text))
-        return cks
-
-    for sec, pos in sections:
-        add_chunk("\n" + sec, pos)
-
-    return cks
+    chunks, _ = naive_merge_with_images(sections, [None] * len(sections), chunk_token_num, delimiter, overlapped_percent)
+    return chunks
 
 
-def naive_merge_with_images(texts, images, chunk_token_num=128, delimiter="\n。；！？", overlapped_percent=0):
+def _sentence_pieces(text: str, delimiters: str, budget: int) -> list[str]:
+    if not delimiters or num_tokens_from_string(text) < budget:
+        return [text]
+    # Keep punctuation attached to its sentence, including runs such as “？！”.
+    return re.split(rf"(?<={delimiters})(?!{delimiters})", text)
+
+
+def naive_merge_with_images(texts: list, images: list, chunk_token_num: int = 128, delimiter: str = "\n。；！？", overlapped_percent: int | float = 0) -> tuple[list[str], list[Any]]:
     from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
     if not texts or len(texts) != len(images):
         return [], []
-    cks = [""]
-    result_images = [None]
-    tk_nums = [0]
-
-    def add_chunk(t, image, pos=""):
-        nonlocal cks, result_images, tk_nums, delimiter
-        tnum = num_tokens_from_string(t)
-        if not pos:
-            pos = ""
-        if tnum < 8:
-            pos = ""
-        # Ensure that the length of the merged chunk does not exceed chunk_token_num
-        if cks[-1] == "" or tk_nums[-1] > chunk_token_num * (100 - overlapped_percent) / 100.0:
-            if cks:
-                overlapped = RAGFlowPdfParser.remove_tag(cks[-1])
-                t = overlapped[int(len(overlapped) * (100 - overlapped_percent) / 100.0) :] + t
-            if t.find(pos) < 0:
-                t += pos
-            cks.append(t)
-            result_images.append(image)
-            tk_nums.append(tnum)
-        else:
-            if cks[-1].find(pos) < 0:
-                t += pos
-            cks[-1] += t
-            if result_images[-1] is None:
-                result_images[-1] = image
-            else:
-                result_images[-1] = concat_img(result_images[-1], image)
-            tk_nums[-1] += tnum
-
-    custom_delimiters = [m.group(1) for m in re.finditer(r"`([^`]+)`", delimiter)]
-    has_custom = bool(custom_delimiters)
-    if has_custom:
-        custom_pattern = "|".join(re.escape(t) for t in sorted(set(custom_delimiters), key=len, reverse=True))
-        cks, result_images, tk_nums = [], [], []
-        for text, image in zip(texts, images):
-            text_str = text[0] if isinstance(text, tuple) else text
-            if text_str is None:
-                text_str = ""
-            text_pos = text[1] if isinstance(text, tuple) and len(text) > 1 else ""
-            split_sec = re.split(r"(%s)" % custom_pattern, text_str)
-            for sub_sec in split_sec:
-                if re.fullmatch(custom_pattern, sub_sec or ""):
-                    continue
-                text_seg = "\n" + sub_sec
-                local_pos = text_pos
-                if num_tokens_from_string(text_seg) < 8:
-                    local_pos = ""
-                if local_pos and text_seg.find(local_pos) < 0:
-                    text_seg += local_pos
-                cks.append(text_seg)
+    custom = set(re.findall(r"`([^`]+)`", delimiter))
+    pattern = "|".join(re.escape(t) for t in sorted(custom, key=len, reverse=True))
+    delimiters = "" if custom else get_delimiters(delimiter)
+    chunks: list[str] = [] if custom else [""]
+    result_images: list[Any] = [] if custom else [None]
+    fraction = (100 - overlapped_percent) / 100.0
+    tokens = 0
+    for entry, image in zip(texts, images, strict=True):
+        text, pos = (entry, "")
+        if isinstance(entry, (tuple, list)):
+            text = entry[0]
+            pos = entry[1] if len(entry) > 1 else ""
+        # Explicit backtick separators define independent chunks regardless of size.
+        pieces = re.split(pattern, text or "") if custom else _sentence_pieces(text or "", delimiters, chunk_token_num)
+        for index, piece in enumerate(pieces):
+            if not custom and not piece and index:
+                continue
+            segment = ("\n" if custom or index == 0 else "") + piece
+            count = num_tokens_from_string(segment)
+            tag = pos if pos and count >= 8 else ""
+            if custom or not chunks[-1] or tokens > chunk_token_num * fraction:
+                if not custom and overlapped_percent:
+                    previous = RAGFlowPdfParser.remove_tag(chunks[-1])
+                    segment = previous[int(len(previous) * fraction) :] + segment
+                    count = num_tokens_from_string(segment)
+                chunks.append(segment if tag in segment else segment + tag)
                 result_images.append(image)
-                tk_nums.append(num_tokens_from_string(text_seg))
-        return cks, result_images
-
-    for text, image in zip(texts, images):
-        # if text is tuple, unpack it
-        if isinstance(text, tuple):
-            text_str = text[0] if text[0] is not None else ""
-            text_pos = text[1] if len(text) > 1 else ""
-            add_chunk("\n" + text_str, image, text_pos)
-        else:
-            add_chunk("\n" + (text or ""), image)
-
-    return cks, result_images
+                tokens = count
+            else:
+                chunks[-1] += segment if tag in chunks[-1] else segment + tag
+                # A section can span chunks. Attach its image once to each chunk.
+                if index == 0 and image is not None:
+                    result_images[-1] = concat_img(result_images[-1], image)
+                tokens += count
+    return chunks, result_images
 
 
 def docx_question_level(p: Any, bull: int = -1) -> tuple[int, str]:
@@ -1285,9 +1210,11 @@ def docx_question_level(p: Any, bull: int = -1) -> tuple[int, str]:
     return len(BULLET_PATTERN[bull]) + 1, txt
 
 
-def concat_img(img1, img2):
+def concat_img(img1: Any, img2: Any) -> Any:
     from core.utils.lazy_image import LazyImage, ensure_pil_image
 
+    if img1 is img2:
+        return img1
     if (img1 is None or isinstance(img1, LazyImage)) and (img2 is None or isinstance(img2, LazyImage)):
         if img1 and not img2:
             return img1

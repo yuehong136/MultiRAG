@@ -67,3 +67,17 @@ def test_real_html_ingestion_consumers_keep_exact_multiple_chunks(monkeypatch: p
     content = "\n".join(chunk["content_with_weight"] for chunk in chunks)
     tables = BeautifulSoup(content, "html.parser").select("table")
     assert [len(table.select("tr")) - 1 for table in tables] == [12, 12]
+
+
+def test_excel_text_keeps_zero_and_false_and_omits_blank_fields() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "Stock"
+    sheet.append(["qty", "flag", "note", "price"])
+    sheet.append([0, False, "  ", 0.0])
+    sheet.append([None, None, "", None])
+    sheet.append([None, False, None, None])
+    data = BytesIO()
+    workbook.save(data)
+    assert RAGFlowExcelParser()(data.getvalue()) == ["qty：0; flag：False; price：0 ——Stock", "flag：False ——Stock"]

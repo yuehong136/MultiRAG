@@ -10,6 +10,8 @@ from core.nlp.search import Dealer
     ("texts", "expected"),
     [
         ("This is English", True),
+        ("I am good", True),
+        ("This is a mostly English phrase 中文", False),
         (["The quick brown fox jumps.", "Hello world today."], True),
         (["This is a normal English answer."], True),
         ("Hello 世界", False),
