@@ -47,6 +47,10 @@
 > - 基于 ragflow 的 73144e27 提交：使用 Docker Compose profiles 机制支持按需启动不同服务组合
 > - 基于 ragflow 的 3fe71ab7 提交：使用数组语法定义 command，避免参数引用问题
 
+### 可选的 DeepDoc 推理服务
+
+构建当前 MultiRAG 镜像后，在本目录用 `docker compose --profile deepdoc up -d --build deepdoc` 单独启动。服务仅在 Compose 网络中提供 `http://deepdoc:9390`，无宿主机端口映射。CPU、GPU 主服务均可独立启动。模型来源、Go 调用和验证见 [DeepDoc 服务](../deepdoc/server/README.md)。
+
 ## 🏗️ 架构设计
 
 ### 文件分层结构

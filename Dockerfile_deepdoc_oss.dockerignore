@@ -1,0 +1,4 @@
+**
+!deepdoc/
+!deepdoc/server/
+!deepdoc/server/**/*.py

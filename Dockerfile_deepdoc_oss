@@ -1,0 +1,10 @@
+# Reuse the MultiRAG runtime and the OCR, layout and table models bundled by Dockerfile.
+ARG MULTIRAG_IMAGE=multirag:latest
+FROM ${MULTIRAG_IMAGE}
+WORKDIR /multirag
+COPY deepdoc/server deepdoc/server
+ENV HF_HUB_OFFLINE=1 MULTIRAG_DEEPDOC__DLA_URL="" PYTHONDONTWRITEBYTECODE=1
+EXPOSE 9390
+HEALTHCHECK --interval=30s --start-period=120s --timeout=5s --retries=3 \
+  CMD ["/multirag/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9390/health', timeout=3).close()"]
+ENTRYPOINT ["/multirag/.venv/bin/python", "-m", "uvicorn", "deepdoc.server.deepdoc_server:app", "--host", "0.0.0.0", "--port", "9390", "--no-access-log", "--limit-concurrency", "16"]

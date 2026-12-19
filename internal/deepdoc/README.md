@@ -17,3 +17,7 @@ tests cover the upstream multipart wire contract using an owned HTTP server.
 No production/real-inference acceptance is implied by those tests. OCR and TSR
 have no verified remote contract in this integration; they explicitly return
 `ErrNoRemoteEndpoint` and do not pretend to run local ONNX inference.
+
+The separate [PDF parser and optional local inference service](../../deepdoc/server/README.md)
+use per-task endpoints for layout, OCR and tables. Pass that service address directly to the
+PDF parser's client. The legacy DLA protocol above is unchanged.

@@ -29,6 +29,18 @@ include:
   - ./docker-compose-base.yml
 
 services:
+  # Optional internal inference endpoint. No dependency from CPU/GPU services.
+  deepdoc:
+    profiles: [deepdoc]
+    image: ${DEEPDOC_IMAGE:-multirag-deepdoc:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile_deepdoc_oss
+      args:
+        MULTIRAG_IMAGE: ${MULTIRAG_IMAGE:-multirag:latest}
+    networks: [multirag]
+    restart: unless-stopped
+
   # ========== MultiRAG 主服务 (CPU 版本) ==========
   multirag-cpu:
     profiles:
