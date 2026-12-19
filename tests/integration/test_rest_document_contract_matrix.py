@@ -526,3 +526,30 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
         return_raw_files=raw,
         partial_confirmation="canonical",
     )
+
+
+def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import File, File2Document, Knowledgebase
+    from api.db.services.file2document_service import File2DocumentService
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    attach = File2DocumentService._attach_created_file
+
+    def fail_one(db: Any, doc: Document, *args: Any, **kwargs: Any) -> File2Document:
+        row = attach(db, doc, *args, **kwargs)
+        if doc.name == "broken.txt":
+            db.flush()
+            raise RuntimeError("controlled attachment failure")
+        return row
+
+    monkeypatch.setattr(File2DocumentService, "_attach_created_file", staticmethod(fail_one))
+    response = call(env, "POST", f"/datasets/{dataset}/documents", files=[("file", (name, b"abc")) for name in ("first.txt", "broken.txt", "last.txt")])
+    result = response.json()
+    assert result["code"] == 500 and result["message"] == "broken.txt: Document creation failed."
+    assert [doc["name"] for doc in result["data"]["uploaded"]] == ["first.txt", "last.txt"]
+    state = snapshot(env)
+    assert len(state["sql"][Document.__tablename__]) == len(state["sql"][File2Document.__tablename__]) == 2
+    assert not any(row["name"] == "broken.txt" for row in state["sql"][File.__tablename__])
+    assert next(row["doc_num"] for row in state["sql"][Knowledgebase.__tablename__] if row["id"] == dataset) == 2
+    assert state["objects"] == {f"{dataset}/first.txt": b"abc", f"{dataset}/last.txt": b"abc"}

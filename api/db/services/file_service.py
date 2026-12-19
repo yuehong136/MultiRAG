@@ -368,9 +368,9 @@ class FileService(CommonService):
         return size
 
     @classmethod
-    def add_file_from_kb(cls, db: Session, doc: dict[str, Any], kb_folder_id: str, tenant_id: str, *, actor_id: str | None = None) -> None:
+    def add_file_from_kb(cls, db: Session, doc: dict[str, Any], kb_folder_id: str, tenant_id: str, *, actor_id: str | None = None, create_document: bool = False) -> None:
         # The omitted actor is reserved for existing owner maintenance calls.
-        File2DocumentService.create_file_for_document(db, doc["id"], kb_folder_id, actor_id=tenant_id if actor_id is None else actor_id)
+        File2DocumentService.create_file_for_document(db, doc["id"], kb_folder_id, actor_id=tenant_id if actor_id is None else actor_id, new_document=doc if create_document else None)
 
     @classmethod
     def move_file(cls, db: Session, file_ids: list[str], folder_id: str):
@@ -445,8 +445,13 @@ class FileService(CommonService):
                         err.append(filename + ": " + str(exc))
                     continue
 
+            doc: dict[str, Any] | None = None
+            allocated: list[str] = []
+            bucket = kb.id
             try:
                 DocumentService.check_doc_health(db, kb.tenant_id, filename)
+                if not db.scalar(select(Knowledgebase.id).where(Knowledgebase.id == bucket).with_for_update()):
+                    raise LookupError("Dataset is unavailable.")
                 filename = duplicate_name(lambda *args, **kwargs: DocumentService.query(db, *args, **kwargs), name=filename, kb_id=kb.id)
 
                 filetype = filename_type(filename)
@@ -461,7 +466,10 @@ class FileService(CommonService):
                 if filetype == FileType.PDF.value:
                     file_blob = read_potential_broken_pdf(file_blob)
 
-                settings.STORAGE_IMPL.put(kb.id, location, file_blob)
+                allocated.append(location)
+                receipt = settings.STORAGE_IMPL.put(bucket, location, file_blob)
+                if receipt is False or (receipt is None and not settings.STORAGE_IMPL.obj_exist(bucket, location)):
+                    raise RuntimeError("Failed to store uploaded file.")
 
                 if file_id is None:
                     file_id = get_uuid()
@@ -470,7 +478,12 @@ class FileService(CommonService):
                 thumbnail_location = ""
                 if img is not None:
                     thumbnail_location = f"thumbnail_{file_id}.png"
-                    settings.STORAGE_IMPL.put(kb.id, thumbnail_location, img)
+                    if settings.STORAGE_IMPL.obj_exist(bucket, thumbnail_location):
+                        raise RuntimeError("Thumbnail location is already in use.")
+                    allocated.append(thumbnail_location)
+                    receipt = settings.STORAGE_IMPL.put(bucket, thumbnail_location, img)
+                    if receipt is False or (receipt is None and not settings.STORAGE_IMPL.obj_exist(bucket, thumbnail_location)):
+                        raise RuntimeError("Failed to store thumbnail.")
 
                 doc = {
                     "id": file_id,
@@ -489,12 +502,42 @@ class FileService(CommonService):
                     "content_hash": getattr(file_obj, "fingerprint", None) or xxhash.xxh128(file_blob).hexdigest(),
                     "auth": json.dumps(labels) if labels else None,  # 将 labels 转换为 JSON 字符串
                 }
-                DocumentService.insert(db, doc)
-
-                cls.add_file_from_kb(db, doc, kb_folder["id"], kb.tenant_id, actor_id=user_id)
-                files_info.append((doc, file_blob))  # 返回文档信息和二进制数据
-            except Exception as e:
-                err.append(f"{filename}: {e!s}")
+                cls.add_file_from_kb(db, doc, kb_folder["id"], kb.tenant_id, actor_id=user_id, create_document=True)
+                files_info.append((doc, file_blob))
+            except Exception as exc:
+                db.rollback()
+                if not allocated:
+                    err.append(f"{filename}: {exc!s}")
+                    continue
+                # A lost commit response must not delete bytes referenced by a committed upload.
+                try:
+                    with db.begin():
+                        # A concurrent upload may have reused a key after rollback.
+                        if not db.scalar(select(Knowledgebase.id).where(Knowledgebase.id == bucket).with_for_update()):
+                            raise UploadInfoCleanupError("Dataset is unavailable.")
+                        committed = db.scalar(select(Document.id).where(Document.kb_id == bucket, Document.location == location))
+                        if doc is not None and committed == file_id and db.scalar(select(File2Document.id).where(File2Document.document_id == file_id)):
+                            files_info.append((doc, file_blob))
+                            continue
+                        failed = False
+                        for key in reversed(allocated):
+                            if db.scalar(select(Document.id).where(Document.kb_id == bucket, or_(Document.location == key, Document.thumbnail == key))):
+                                continue
+                            try:
+                                receipt = settings.STORAGE_IMPL.rm(bucket, key)
+                                if receipt is False or settings.STORAGE_IMPL.obj_exist(bucket, key) is not False:
+                                    failed = True
+                            except Exception:
+                                failed = True
+                                logging.exception("Dataset object cleanup failed")
+                        if failed:
+                            raise UploadInfoCleanupError("Object cleanup could not be confirmed.")
+                except Exception:
+                    db.rollback()
+                    logging.exception("Dataset upload cleanup failed")
+                    err.append(f"{filename}: Upload failed and cleanup could not be confirmed.")
+                else:
+                    err.append(f"{filename}: Document creation failed.")
 
         return err, files_info
 
@@ -543,14 +586,14 @@ class FileService(CommonService):
         return f"\n -----------------\nFile: {filename}\nContent as following: \n" + "\n".join([ck["content_with_weight"] for ck in cks])
 
     @staticmethod
-    def get_parser(doc_type, filename, default):
+    def get_parser(doc_type: str, filename: str, default: str) -> str:
         if doc_type == FileType.VISUAL:
             return ParserType.PICTURE.value
         if doc_type == FileType.AURAL:
             return ParserType.AUDIO.value
-        if re.search(r"\.(ppt|pptx|pages)$", filename):
+        if re.search(r"\.(ppt|pptx|pages)$", filename, re.IGNORECASE):
             return ParserType.PRESENTATION.value
-        if re.search(r"\.(msg|eml)$", filename):
+        if re.search(r"\.(msg|eml)$", filename, re.IGNORECASE):
             return ParserType.EMAIL.value
         return default
 

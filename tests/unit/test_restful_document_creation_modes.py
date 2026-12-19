@@ -89,10 +89,11 @@ def test_empty_mode_creates_virtual_document_and_file_link(db: Session, monkeypa
     monkeypatch.setattr(DocumentService, "query", classmethod(lambda cls, s, **kwargs: []))
     monkeypatch.setattr(FileService, "get_kb_folder", classmethod(lambda cls, s, tenant_id: {"id": "root"}))
     monkeypatch.setattr(FileService, "new_a_file_from_kb", classmethod(lambda cls, s, tenant_id, name, parent_id: {"id": "folder"}))
-    monkeypatch.setattr(DocumentService, "insert", classmethod(lambda cls, s, doc: seen.update(doc=doc.copy())))
+    monkeypatch.setattr(DocumentService, "insert", classmethod(lambda *args: pytest.fail("must not commit before attachment")))
 
-    def capture_link(cls: Any, session: Session, doc: dict[str, Any], folder_id: str, tenant_id: str, *, actor_id: str) -> None:
-        seen.update(link=(doc.copy(), folder_id, tenant_id, actor_id))
+    def capture_link(cls: Any, session: Session, doc: dict[str, Any], folder_id: str, tenant_id: str, *, actor_id: str, create_document: bool) -> None:
+        assert create_document and session is db
+        seen.update(doc=doc.copy(), link=(doc.copy(), folder_id, tenant_id, actor_id))
 
     monkeypatch.setattr(FileService, "add_file_from_kb", classmethod(capture_link))
     monkeypatch.setattr(DocumentService, "get_by_id", classmethod(lambda cls, s, doc_id: SimpleNamespace(id=doc_id)))
@@ -180,3 +181,8 @@ def test_empty_mode_rejects_duplicate_without_creating_file(db, monkeypatch):
 
     with pytest.raises(document_api_service.DocumentCreationError, match="Duplicated document name"):
         document_api_service.create_empty_document(db, "kb1", "member", "blank.txt")
+
+
+@pytest.mark.parametrize(("name", "expected"), [("deck.PPTX", "presentation"), ("message.EmL", "email"), ("note.txt", "manual")])
+def test_upload_parser_suffix_is_case_insensitive(name: str, expected: str) -> None:
+    assert FileService.get_parser("doc", name, "manual") == expected

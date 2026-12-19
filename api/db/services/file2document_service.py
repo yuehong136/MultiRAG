@@ -167,10 +167,16 @@ class File2DocumentService(CommonService):
 
     @classmethod
     @retry_db_operation(max_attempts=3)
-    def create_file_for_document(cls, db: Session, document_id: str, kb_folder_id: str, *, actor_id: str) -> File2Document | None:
-        """Commit a new knowledgebase File and its mapping together."""
+    def create_file_for_document(cls, db: Session, document_id: str, kb_folder_id: str, *, actor_id: str, new_document: dict[str, Any] | None = None) -> File2Document | None:
+        """Commit the file and mapping together, including a new upload and its counter."""
         try:
             with db.no_autoflush:
+                if new_document is not None:
+                    if new_document.get("id") != document_id or new_document.get("created_by") != actor_id:
+                        raise PermissionError("Invalid uploaded document owner.")
+                    pending = Document(**new_document)
+                    db.add(pending)
+                    db.flush([pending])
                 doc_before = cls._snapshot(db, Document, document_id, cls._doc_fields)
                 if doc_before is None:
                     raise LookupError("Document is unavailable.")
@@ -197,11 +203,16 @@ class File2DocumentService(CommonService):
                 db.add(file)
                 db.flush([file])
                 row = cls._attach_created_file(db, doc, kb, file, actor_id=actor_id, identifier=get_uuid())
+                if new_document is not None:
+                    kb.doc_num += 1
+                    kb.update_time = current_timestamp()
+                    kb.update_date = datetime_format(datetime.now())
             db.commit()
         except Exception:
             db.rollback()
             raise
-        db.refresh(row)
+        if new_document is None:
+            db.refresh(row)
         return row
 
     @classmethod
