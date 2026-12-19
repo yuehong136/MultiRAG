@@ -495,6 +495,48 @@ func NewCLIWithArgs(args *ConnectionArgs) (*CLI, error) {
 	return registry, nil
 }
 
+// sanitizeCLIError removes single-quoted values interpolated into CLI errors.
+// Keep an unmatched quote, which may just be part of a word.
+func sanitizeCLIError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var fileErr *os.PathError
+	if errors.As(err, &fileErr) {
+		return "local file operation failed"
+	}
+	isWordLetter := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+	remaining := err.Error()
+	var out strings.Builder
+	for {
+		left := strings.IndexByte(remaining, '\'')
+		// Apostrophes within a word must not consume a later opening quote.
+		if left > 0 && left+1 < len(remaining) && isWordLetter(remaining[left-1]) && isWordLetter(remaining[left+1]) {
+			out.WriteString(remaining[:left+1])
+			remaining = remaining[left+1:]
+			continue
+		}
+		if left < 0 {
+			break
+		}
+		right := strings.IndexByte(remaining[left+1:], '\'')
+		if right < 0 {
+			break
+		}
+		head := strings.TrimRight(remaining[:left], " ")
+		if head != "" {
+			out.WriteString(head)
+			out.WriteByte(' ')
+		}
+		remaining = strings.TrimLeft(remaining[left+right+2:], " ")
+	}
+	out.WriteString(remaining)
+	if safe := strings.TrimSpace(out.String()); safe != "" {
+		return safe
+	}
+	return "command failed"
+}
+
 // Run starts the interactive CLI
 func (c *CLI) Run() error {
 	// When a username was given without a password (admin mode defaults a
@@ -541,7 +583,7 @@ func (c *CLI) Run() error {
 		c.appendHistory(input)
 
 		if err := c.execute(input); err != nil {
-			fmt.Printf("Error: %v\n", err)
+			fmt.Printf("Error: %s\n", sanitizeCLIError(err))
 		}
 	}
 
@@ -896,7 +938,10 @@ func (c *CLI) Cleanup() {
 func (c *CLI) RunSingleCommand(command string) error {
 	// Restore terminal state on exit; the liner was created in NewCLIWithArgs.
 	defer c.Cleanup()
-	return c.execute(command)
+	if err := c.execute(command); err != nil {
+		return &authError{message: sanitizeCLIError(err), cause: err}
+	}
+	return nil
 }
 
 // verifyPassword prompts for the password and verifies it, allowing up to 3

@@ -47,7 +47,7 @@ type HTTPClient struct {
 // NewHTTPClient creates a new HTTP client
 func NewHTTPClient() *HTTPClient {
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return &HTTPClient{
 		Host:           "127.0.0.1",

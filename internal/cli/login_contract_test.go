@@ -116,6 +116,9 @@ func TestHTTPMethodsUseAPIBase(t *testing.T) {
 		t.Fatal(count)
 	}
 	client.VerifySSL = true
+	if client.client.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("HTTPS requests must verify the server certificate")
+	}
 	if client.BuildURL("/probe") != "https://"+parsed.Host+"/api/v1/probe" {
 		t.Fatal("TLS base mismatch")
 	}

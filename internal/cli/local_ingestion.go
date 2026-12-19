@@ -8,6 +8,7 @@ import (
 	"multirag/internal/ingestion/parser"
 	"multirag/internal/utility"
 	"os"
+	"path/filepath"
 )
 
 func readLocalInput(path string, limit int64) ([]byte, error) {
@@ -116,7 +117,7 @@ func (c *MultiRAGClient) UserParseLocalFile(cmd *Command) (ResponseIf, error) {
 		result := officeParser.Result()
 		return &CommonDataResponse{Data: map[string]any{"format": result.Format, "text": result.Text, "markdown": result.Markdown, "backend": result.Backend}}, nil
 	}
-	result := &SimpleResponse{Message: fmt.Sprintf("Success to parse local file %q", filename)}
+	result := &SimpleResponse{Message: fmt.Sprintf("Success to parse local file %q", filepath.Base(filename))}
 	fmt.Println(result.Message)
 	return result, nil
 }
