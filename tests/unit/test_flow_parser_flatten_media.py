@@ -88,8 +88,8 @@ def test_docx_flatten_media_to_text_skips_vision_candidates(monkeypatch: pytest.
     import core.flow.parser.parser as parser_module
 
     class FakeDocxParser:
-        def __call__(self, _name: str, binary: bytes) -> list[tuple[str, object, str]]:
-            return [("figure", object(), "<table><tr><td>value</td></tr></table>")]
+        def parse_sections(self, _name: str, binary: bytes) -> list[dict[str, object]]:
+            return [{"text": "figure", "image": object(), "table": "<table><tr><td>value</td></tr></table>"}]
 
     monkeypatch.setattr(parser_module, "Docx", FakeDocxParser)
     monkeypatch.setattr(parser_module, "extract_word_outlines", lambda *_args, **_kwargs: [])

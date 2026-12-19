@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from docx import Document
+from PIL import Image
 
 from core.flow.parser.header_footer import remove_header_footer_docx_blob
 from core.flow.parser.parser import Parser, ParserParam
@@ -175,3 +176,38 @@ def test_pdf_preserves_metadata_author_abstract_and_table_headers(monkeypatch: p
         assert all(row[PDF_POSITIONS_KEY] == [[3, 10.0, 30.0, 20.0, 40.0]] for row in rows)
         assert next(row for row in rows if row["text"] == "Alice")["author"] is True
         assert next(row for row in rows if row["text"].startswith("body "))["abstract"] is True
+
+
+def test_docx_workflow_preserves_heading_table_and_consecutive_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.app.naive import Docx
+
+    doc = Document()
+    doc.add_heading("Report & figures", level=1)
+    doc.add_paragraph("Body")
+    for color in ("red", "blue"):
+        image = BytesIO()
+        Image.new("RGB", (5, 7), color).save(image, "PNG")
+        doc.add_picture(image)
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = table.cell(0, 1).text = "<value>"
+    table.cell(1, 0).merge(table.cell(1, 1)).text = "a & b"
+    doc.add_paragraph("After")
+    stream = BytesIO()
+    doc.save(stream)
+    data = stream.getvalue()
+    monkeypatch.setattr("core.flow.parser.parser.enhance_media_sections_with_vision", lambda *_a, **_k: None)
+    parser = make_parser("docx", False)
+    parser._param.setups["docx"]["flatten_media_to_text"] = False
+    parser._docx("sample.docx", data)
+    result = parser.output("json")
+    assert [b["layout_type"] for b in result] == ["title", "text", "figure", "figure", "table", "text"]
+    assert [b["doc_type_kwd"] for b in result] == ["text", "text", "image", "image", "table", "text"]
+    assert result[0]["text"] == "Report & figures"
+    assert result[-1]["text"] == "After"
+    html = result[4]["text"]
+    assert html.count("<td>&lt;value&gt;</td>") == 2
+    assert "<td colspan='2'>a &amp; b</td>" in html
+    # The existing ingestion chunker still consumes three values per block.
+    triples = Docx()("sample.docx", data)
+    assert [text for text, _, _ in triples] == ["Report & figures", "Body", "", "", "", "After"]
+    assert triples[4][2] == html

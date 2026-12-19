@@ -19,6 +19,7 @@ import os
 import re
 from collections.abc import Callable, Iterable, Iterator
 from functools import reduce
+from html import escape
 from io import BytesIO
 from timeit import default_timer as timer
 from typing import Any
@@ -503,14 +504,18 @@ class Docx(DocxParser):
 
         return ""
 
-    def __call__(self, filename: Any, binary: Any = None, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> Any:
+    def __call__(self, filename: Any, binary: Any = None, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[tuple[str, Any, str | None]]:
+        return [(line["text"], line["image"], line["table"]) for line in self.parse_sections(filename, binary, from_page, to_page)]
+
+    def parse_sections(self, filename: Any, binary: Any = None, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[dict[str, Any]]:
+        """Keep Word styles until the workflow has classified each section."""
         self.doc = Document(filename) if not binary else Document(BytesIO(binary))
         pn = 0
-        lines = []
+        lines: list[dict[str, Any]] = []
         last_image = None
         table_idx = 0
 
-        def flush_last_image():
+        def flush_last_image() -> None:
             nonlocal last_image, lines
             if last_image is not None:
                 lines.append({"text": "", "image": last_image, "table": None, "style": "Image"})
@@ -542,6 +547,7 @@ class Docx(DocxParser):
                             lines.append(
                                 {
                                     "text": self.__clean(text),
+                                    "style": style_name,
                                     "image": former_image if former_image else None,
                                     "table": None,
                                 }
@@ -552,6 +558,7 @@ class Docx(DocxParser):
                             lines.append(
                                 {
                                     "text": self.__clean(text),
+                                    "style": style_name,
                                     "image": None,
                                     "table": None,
                                 }
@@ -570,6 +577,7 @@ class Docx(DocxParser):
                     else:
                         current_image = self.get_picture(self.doc, p)
                         if current_image is not None:
+                            flush_last_image()
                             last_image = current_image
 
                 for run in p.runs:
@@ -590,22 +598,23 @@ class Docx(DocxParser):
                 title = self.__get_nearest_title(table_idx, filename)
                 html = "<table>"
                 if title:
-                    html += f"<caption>Table Location: {title}</caption>"
+                    html += f"<caption>Table Location: {escape(title)}</caption>"
                 for r in tb.rows:
                     html += "<tr>"
                     col_idx = 0
                     try:
-                        while col_idx < len(r.cells):
+                        cells = r.cells
+                        while col_idx < len(cells):
                             span = 1
-                            c = r.cells[col_idx]
-                            for j in range(col_idx + 1, len(r.cells)):
-                                if c.text == r.cells[j].text:
+                            c = cells[col_idx]
+                            for j in range(col_idx + 1, len(cells)):
+                                if c._tc is cells[j]._tc:
                                     span += 1
                                     col_idx = j
                                 else:
                                     break
                             col_idx += 1
-                            html += f"<td>{c.text}</td>" if span == 1 else f"<td colspan='{span}'>{c.text}</td>"
+                            html += f"<td>{escape(c.text)}</td>" if span == 1 else f"<td colspan='{span}'>{escape(c.text)}</td>"
                     except Exception as e:
                         logging.warning(f"Error parsing table, ignore: {e}")
                     html += "</tr>"
@@ -614,9 +623,7 @@ class Docx(DocxParser):
                 table_idx += 1
 
         flush_last_image()
-        new_line = [(line.get("text"), line.get("image"), line.get("table")) for line in lines]
-
-        return new_line
+        return lines
 
     def to_markdown(self, filename=None, binary=None, inline_images: bool = True):
         """

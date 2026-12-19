@@ -1010,24 +1010,29 @@ class Parser(ProcessBase):
         self.set_output("file", {**kwargs.get("file", {}), "outlines": outlines})
 
         if conf.get("output_format") == "json":
-            main_sections = docx_parser(name, binary=blob)
+            main_sections = docx_parser.parse_sections(name, binary=blob)
             if parser_flag(conf.get("remove_toc")):
                 main_sections = remove_toc_word(main_sections, outlines)
             sections = []
-            for text, image, html in main_sections:
-                sections.append(
-                    {
-                        "text": text,
-                        "image": image,
-                        "doc_type_kwd": "text" if flatten_media_to_text or image is None else "image",
-                    }
-                )
-                if html:
+            for block in main_sections:
+                text, image, table_html = block["text"], block["image"], block["table"]
+                if text or image is not None:
+                    is_heading = block.get("style", "").lower().startswith("heading")
                     sections.append(
                         {
-                            "text": html,
+                            "text": text,
+                            "image": image,
+                            "doc_type_kwd": "text" if flatten_media_to_text or image is None else "image",
+                            "layout_type": "title" if is_heading else "figure" if image is not None else "text",
+                        }
+                    )
+                if table_html:
+                    sections.append(
+                        {
+                            "text": table_html,
                             "image": None,
                             "doc_type_kwd": "text" if flatten_media_to_text else "table",
+                            "layout_type": "table",
                         }
                     )
             enhance_media_sections_with_vision(
