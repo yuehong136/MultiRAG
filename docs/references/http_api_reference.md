@@ -1949,7 +1949,7 @@ SoMark 使用 OCR 自定义模型。填写 `base_url`，将小写 `somark_*` 解
 ## Go Provider API（并行实现）
 
 本节描述 Go `internal/` 的独立实现。Web 模型页使用 Python 的 [模型管理 API](../../api/db/services/MODEL_PROVIDERS.md)。
-Go 提供商管理基础路径为 `/api/v1/providers`。直接调用实例模型的客户端应将 POST 目标从 `/api/v1/chat/completions` 改为 `/api/v1/chat/to_model`，对应 CLI 的 `CHAT TO MODEL`。认证和租户约束不变。
+Go 提供商管理基础路径为 `/api/v1/providers`。直接调用实例模型的客户端应将 POST 目标从 `/api/v1/chat/completions` 改为 `/api/v1/chat/to_model`，对应 CLI 的 `CHAT WITH`。认证和租户约束不变。
 
 `POST /api/v1/chat/completions` 和 CLI 的 `CHAT COMPLETIONS` 用于聊天补全。省略 `chat_id` 时直接提问，指定助手后可创建会话或通过 `session_id` 继续。省略 `stream` 时使用 SSE，显式传 `false` 返回 JSON。生产 Python 的会话入口保持不变，实例直连仍使用提供商下的模型路径。
 
