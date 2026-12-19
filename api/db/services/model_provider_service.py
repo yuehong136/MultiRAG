@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -655,6 +656,23 @@ async def delete_instances(db: AsyncSession, tenant_id: str, provider_name: str,
         await db.delete(instance)
 
 
+async def _default_selection_instance(db: AsyncSession, tenant_id: str, model_provider: str, model_instance: str, model_id: str) -> tuple[TenantModelProvider, TenantModelInstance]:
+    # The legacy admin client expands name@provider to a literal "default".
+    # Resolve its missing alias only during the write. Runtime reads remain ID-only.
+    if model_id or model_instance != "default":
+        return await instance_for_owner(db, tenant_id, model_provider, model_instance)
+    provider = await provider_for_owner(db, tenant_id, model_provider)
+    instances = select(TenantModelInstance).where(TenantModelInstance.provider_id == provider.id)
+    exact = await db.scalar(instances.where(TenantModelInstance.instance_name == "default"))
+    if exact is not None:
+        return provider, exact
+    active = (await db.scalars(instances.where(TenantModelInstance.status == "active").limit(2))).all()
+    if len(active) != 1:
+        raise LookupError("Instance not found")
+    logging.warning("Resolved legacy default to the provider's only active instance")
+    return provider, active[0]
+
+
 async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
     field = DEFAULT_MODEL_FIELDS[model_type]
@@ -663,7 +681,7 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
         if model_id:
             query = query.where(TenantModel.id == model_id)
         if model_provider and model_instance:
-            provider, instance = await instance_for_owner(db, tenant_id, model_provider, model_instance)
+            provider, instance = await _default_selection_instance(db, tenant_id, model_provider, model_instance, model_id)
             query = query.where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id)
         elif model_provider:
             provider = await provider_for_owner(db, tenant_id, model_provider)
