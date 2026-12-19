@@ -58,17 +58,8 @@ func (p *Parser) parseFileCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseShowQuotedStringCommand() (*Command, error) {
-	name, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	parts := strings.Split(name, "@")
-	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		return nil, fmt.Errorf("instance must be instance@provider")
-	}
-	p.nextToken()
-	cmd := NewCommand("show_task_user_command")
+func (p *Parser) parseAPIShowProviderInstanceTask(provider, instance string) (*Command, error) {
+	cmd := NewCommand("api_show_provider_instance_task")
 	if p.curToken.Type != TokenTask {
 		return nil, fmt.Errorf("expected TASK")
 	}
@@ -82,7 +73,7 @@ func (p *Parser) parseShowQuotedStringCommand() (*Command, error) {
 	}
 	cmd.Params["task_id"] = id
 	p.nextToken()
-	cmd.Params["provider_name"], cmd.Params["instance_name"] = parts[1], parts[0]
+	cmd.Params["provider_name"], cmd.Params["instance_name"] = provider, instance
 	if err := p.finishParseCommand(); err != nil {
 		return nil, err
 	}

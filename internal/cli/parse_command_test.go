@@ -17,13 +17,13 @@ func TestParseAndProviderTaskSyntax(t *testing.T) {
 		"PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';": "parse_file_user_command",
 		"PARSE FILE 'document.pdf';":                                            "user_parse_local_file_command",
 		"LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;":                           "api_list_provider_instance_tasks",
-		"SHOW 'one@Gitee' TASK 'job-1';":                                        "show_task_user_command",
+		"SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';":                    "api_show_provider_instance_task",
 	} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != kind {
 			t.Fatalf("%s: %v %v", input, cmd, err)
 		}
-		if kind == "api_list_provider_instance_tasks" || kind == "show_task_user_command" {
+		if kind == "api_list_provider_instance_tasks" || kind == "api_show_provider_instance_task" {
 			if cmd.Params["provider_name"] != "Gitee" || cmd.Params["instance_name"] != "one" {
 				t.Fatal("task composite not resolved")
 			}
@@ -33,7 +33,7 @@ func TestParseAndProviderTaskSyntax(t *testing.T) {
 		"PARSE WITH 'bad' FILE 'a';", "PARSE WITH 'm@@Gitee' FILE 'a';", "PARSE FILE 'a' URL 'https://files.invalid/x';",
 		"PARSE FILE 'a'; ignored", "PARSE FILE 'a'", "PARSE URL 'file:///secret';",
 		"LIST 'one@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE '' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS SYNC;", "LIST 'one' TASKS;", "LIST '@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS; ignored",
-		"SHOW 'one@Gitee' TASK '../secret';", "SHOW 'one@Gitee' TASK 'job-1'; ignored",
+		"SHOW 'one@Gitee' TASK 'job-1';", "SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK '../secret';", "SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1'; ignored",
 	} {
 		if cmd, err := NewParser(input).Parse(false); err == nil {
 			t.Fatal("accepted invalid syntax", input, cmd)
@@ -138,11 +138,14 @@ func TestProviderTaskListAndSelectedKey(t *testing.T) {
 
 func TestServerCommandModes(t *testing.T) {
 	for input, kinds := range map[string][2]string{
-		"LIST API SERVER;":   {"api_list_api_servers", "admin_list_api_servers"},
-		"USE API 'default';": {"use_api_server", "admin_use_api_server"},
-		"USE ADMIN;":         {"use_admin_server", "admin_use_admin_server"},
-		"SHOW VERSION;":      {"api_show_version", "admin_show_version_command"},
-		"SHOW CURRENT;":      {"api_show_current", "admin_show_current"},
+		"LIST API SERVER;":           {"api_list_api_servers", "admin_list_api_servers"},
+		"USE API 'default';":         {"api_use_api_server", "admin_use_api_server"},
+		"SHOW API SERVER 'default';": {"api_show_api_server", "admin_show_api_server"},
+		"SHOW ADMIN SERVER;":         {"api_show_admin_server", "admin_show_admin_server"},
+		"SAVE CONFIG AS 'file';":     {"api_save_config_command", "admin_save_config_command"},
+		"USE ADMIN;":                 {"api_use_admin_server", "admin_use_admin_server"},
+		"SHOW VERSION;":              {"api_show_version", "admin_show_version_command"},
+		"SHOW CURRENT;":              {"api_show_current", "admin_show_current"},
 	} {
 		for index, kind := range kinds {
 			cmd, err := NewParser(input).Parse(index == 1)

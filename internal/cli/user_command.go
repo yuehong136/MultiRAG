@@ -744,7 +744,7 @@ func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
 	}
 	return modelMutationResponse(resp.StatusCode, resp.Body, "delete provider")
 }
-func (c *MultiRAGClient) APIAddProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APICreateProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
@@ -773,10 +773,12 @@ func (c *MultiRAGClient) APIAddProviderInstanceCommand(cmd *Command) (ResponseIf
 	payload := map[string]interface{}{
 		"instance_name": instanceName,
 		"api_key":       apiKey,
-		"base_url":      cmd.Params["base_url"],
-		"region":        cmd.Params["region"],
 	}
-
+	for _, key := range []string{"base_url", "region"} {
+		if value, ok := cmd.Params[key].(string); ok {
+			payload[key] = value
+		}
+	}
 	resp, err := c.HTTPClient.Request("POST", url, "api", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create provider instance")
@@ -935,8 +937,8 @@ func (c *MultiRAGClient) ChatToModel(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-// UseModel sets the current model for chat.
-func (c *MultiRAGClient) UseModel(cmd *Command) (ResponseIf, error) {
+// APIUseModelCommand sets the current model for chat.
+func (c *MultiRAGClient) APIUseModelCommand(cmd *Command) (ResponseIf, error) {
 	if c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("API token not set. Please login first")
 	}

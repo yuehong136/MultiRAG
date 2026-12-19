@@ -68,7 +68,7 @@ func (p *Parser) Parse(adminCommand bool) (*Command, error) {
 	}
 
 	// Common local commands share one grammar in either mode.
-	if cmd, handled, err := p.parseServerCommand(); handled {
+	if cmd, handled, err := p.parseServerCommand(adminCommand); handled {
 		return cmd, err
 	}
 	return p.parseSQLCommand(adminCommand)
@@ -193,7 +193,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenShow:
 		return p.parseAPIShowCommands()
 	case TokenCreate:
-		return p.parseCreateCommand()
+		return p.parseAPICreateCommands()
 	case TokenDrop:
 		return p.parseDropCommand()
 	case TokenAdd:
@@ -239,7 +239,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenOCR:
 		return p.parseMediaCommand("ocr")
 	case TokenUse:
-		return p.parseUseCommand()
+		return p.parseAPIUseCommands()
 	case TokenCheck:
 		return p.parseCheckCommand()
 	case TokenGet:
@@ -406,7 +406,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenShow:
 		return p.parseAPIShowCommands()
 	case TokenCreate:
-		return p.parseCreateCommand()
+		return p.parseAPICreateCommands()
 	case TokenDrop:
 		return p.parseDropCommand()
 	case TokenAlter:

@@ -65,9 +65,9 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return nil, nil
 	case "api_list_api_servers":
 		return c.CommonListAPIServers(cmd)
-	case "use_api_server":
+	case "api_use_api_server":
 		return c.CommonUseAPIServerCommand(cmd)
-	case "use_admin_server":
+	case "api_use_admin_server":
 		return c.CommonUseAdminServerCommand(cmd)
 	case "api_show_current":
 		return c.CommonShowCurrentCommand(cmd)

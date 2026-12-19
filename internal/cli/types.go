@@ -51,6 +51,8 @@ const (
 	TokenIn
 	TokenOf
 	TokenAgents
+	TokenAgent
+	TokenMemory
 	TokenRole
 	TokenRoles
 	TokenDescription

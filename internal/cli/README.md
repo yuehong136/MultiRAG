@@ -135,8 +135,25 @@ installing them or changing defaults.
 
 In user mode, `LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;` lists parse task
 IDs and statuses for the selected instance. Use the catalog name `GiteeAI`
-on the Python server. Unsupported providers return an error. The Go server
-also supports `SHOW 'one@Gitee' TASK 'job-1';` for individual results.
+on the Python server. Unsupported providers return an error. Use `SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';` for individual results.
+
+Create resources in user mode with a quoted name.
+
+```sql
+CREATE PROVIDER 'VLLM' INSTANCE 'local' URL 'http://localhost:8000/v1';
+CREATE AGENT 'Research';
+CREATE CHAT 'Support';
+CREATE SEARCH 'Library';
+CREATE MEMORY 'Notes';
+CREATE DATASET 'Manuals' WITH EMBEDDING 'embed@one@New API' PARSER 'naive';
+```
+
+Agents start with a Begin component. Memory creation uses the enabled chat and
+embedding defaults and stores raw messages. On Python servers a registered
+embedding ID also works directly. Replace `PARSER 'naive'` with `PIPELINE 'name'`
+or a pipeline ID for a dataflow dataset. A name must identify one visible pipeline.
+For providers requiring a credential, place `KEY '…'` before `URL`. The existing
+`ADD PROVIDER … INSTANCE … KEY …` syntax remains available.
 
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and
@@ -223,7 +240,7 @@ For a configured local document-parser provider, model declarations accept
 ```sql
 ADD MODEL 'pipeline' TO PROVIDER 'mineru_local' INSTANCE 'one' WITH DOC_PARSE TOKENS 8192;
 PARSE WITH 'pipeline@one@mineru_local' FILE './document.pdf';
-SHOW 'one@mineru_local' TASK 'task-id';
+SHOW PROVIDER 'mineru_local' INSTANCE 'one' TASK 'task-id';
 ```
 
 The local parser requires a configured instance URL. Submission returns a pending

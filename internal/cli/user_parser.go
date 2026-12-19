@@ -208,8 +208,6 @@ func (p *Parser) parseAPIShowCommands() (*Command, error) {
 	p.nextToken() // consume SHOW
 
 	switch p.curToken.Type {
-	case TokenQuotedString:
-		return p.parseShowQuotedStringCommand()
 	case TokenKey:
 		return p.parseAPIShowKey()
 	case TokenVersion:
@@ -271,6 +269,9 @@ func (p *Parser) parseAPIShowProviderInstance(providerName string) (*Command, er
 	cmd.Params["provider_name"] = providerName
 	if err := p.providerArgument(cmd, TokenInstance, "instance_name"); err != nil {
 		return nil, err
+	}
+	if p.curToken.Type == TokenTask {
+		return p.parseAPIShowProviderInstanceTask(providerName, cmd.Params["instance_name"].(string))
 	}
 	if p.curToken.Type == TokenBalance {
 		return p.parseAPIShowProviderInstanceBalance(providerName, cmd.Params["instance_name"].(string))
@@ -340,14 +341,34 @@ func (p *Parser) parseAPIShowModel() (*Command, error) {
 
 // ==================== User CREATE ====================
 
-func (p *Parser) parseCreateCommand() (*Command, error) {
+func (p *Parser) parseAPICreateCommands() (*Command, error) {
 	p.nextToken() // consume CREATE
 
 	switch p.curToken.Type {
 	case TokenDataset:
-		return p.parseCreateDataset()
-	case TokenChat:
-		return p.parseCreateChat()
+		return p.parseAPICreateDataset()
+	case TokenChat, TokenAgent, TokenMemory, TokenSearch:
+		resource := strings.ToLower(p.curToken.Value)
+		p.nextToken()
+		name, err := p.parseQuotedString()
+		if err != nil || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("expected resource name")
+		}
+		p.nextToken()
+		cmd := NewCommand("api_create_" + resource)
+		cmd.Params[resource+"_name"] = strings.TrimSpace(name)
+		return cmd, p.finishServerCommand()
+	case TokenProvider:
+		p.nextToken()
+		name, err := p.parseQuotedString()
+		if err != nil || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("expected provider name")
+		}
+		p.nextToken()
+		if p.curToken.Type != TokenInstance {
+			return nil, fmt.Errorf("expected INSTANCE")
+		}
+		return p.parseAPICreateProviderInstance(name, true)
 	case TokenKey:
 		return p.parseAPIKeyCommand("api_create_api_key", false)
 	case TokenChunkStore:
@@ -371,7 +392,7 @@ func (p *Parser) parseAddCommand() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseCreateDataset() (*Command, error) {
+func (p *Parser) parseAPICreateDataset() (*Command, error) {
 	p.nextToken() // consume DATASET
 	datasetName, err := p.parseQuotedString()
 	if err != nil {
@@ -394,7 +415,7 @@ func (p *Parser) parseCreateDataset() (*Command, error) {
 	}
 
 	p.nextToken()
-	cmd := NewCommand("create_user_dataset")
+	cmd := NewCommand("api_create_dataset")
 	cmd.Params["dataset_name"] = datasetName
 	cmd.Params["embedding"] = embedding
 
@@ -418,27 +439,12 @@ func (p *Parser) parseCreateDataset() (*Command, error) {
 		return nil, fmt.Errorf("expected PARSER or PIPELINE")
 	}
 
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
+	for _, field := range cmd.Params {
+		if strings.TrimSpace(field.(string)) == "" {
+			return nil, fmt.Errorf("missing dataset argument")
+		}
 	}
-	return cmd, nil
-}
-
-func (p *Parser) parseCreateChat() (*Command, error) {
-	p.nextToken() // consume CHAT
-	chatName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("create_user_chat")
-	cmd.Params["chat_name"] = chatName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
+	return cmd, p.finishServerCommand()
 }
 
 // parseCreateChunkStore parses: CREATE CHUNK STORE FOR DATASET 'name' VECTOR SIZE N;
@@ -629,7 +635,7 @@ func (p *Parser) parseAPIAddProvider() (*Command, error) {
 	}
 	p.nextToken()
 	if p.curToken.Type == TokenInstance {
-		return p.parseAddProviderInstance(provider)
+		return p.parseAPICreateProviderInstance(provider, false)
 	}
 	cmd := NewCommand("api_add_provider")
 	cmd.Params["provider_name"] = provider
@@ -1110,7 +1116,7 @@ func (p *Parser) parseInsertMetadataFromFile() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAddProviderInstance(providerName string) (*Command, error) {
+func (p *Parser) parseAPICreateProviderInstance(providerName string, create bool) (*Command, error) {
 	p.nextToken()
 	instanceName, err := p.parseQuotedString()
 	if err != nil {
@@ -1118,16 +1124,24 @@ func (p *Parser) parseAddProviderInstance(providerName string) (*Command, error)
 	}
 
 	p.nextToken()
-	if strings.TrimSpace(instanceName) == "" || p.curToken.Type != TokenKey {
-		return nil, fmt.Errorf("expected instance name and KEY")
+	if strings.TrimSpace(instanceName) == "" {
+		return nil, fmt.Errorf("expected instance name")
 	}
-	p.nextToken()
-	apiKey, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected API key: %w", err)
+	apiKey := ""
+	if p.curToken.Type == TokenKey {
+		p.nextToken()
+		apiKey, err = p.parseQuotedString()
+		if err != nil || create && strings.TrimSpace(apiKey) == "" {
+			return nil, fmt.Errorf("invalid API key")
+		}
+		p.nextToken()
+	} else if !create {
+		return nil, fmt.Errorf("expected KEY")
 	}
-	p.nextToken()
 	cmd := NewCommand("api_add_provider_instance")
+	if create {
+		cmd.Type = "api_create_provider_instance"
+	}
 	cmd.Params["provider_name"], cmd.Params["instance_name"], cmd.Params["api_key"] = providerName, instanceName, apiKey
 	seen := make(map[int]bool)
 	for p.curToken.Type == TokenURL || p.curToken.Type == TokenRegion {
@@ -1354,19 +1368,19 @@ func (p *Parser) parseStreamCommand() (*Command, error) {
 	return command, nil
 }
 
-func (p *Parser) parseUseCommand() (*Command, error) {
+func (p *Parser) parseAPIUseCommands() (*Command, error) {
 	p.nextToken() // consume USE
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		cmd := NewCommand("use_api_server")
+		cmd := NewCommand("api_use_api_server")
 		if err := p.providerArgument(cmd, TokenAPI, "server_name"); err != nil {
 			return nil, err
 		}
 		return cmd, p.finishServerCommand()
 	case TokenAdmin:
 		p.nextToken()
-		return NewCommand("use_admin_server"), p.finishServerCommand()
+		return NewCommand("api_use_admin_server"), p.finishServerCommand()
 	case TokenModel:
 	default:
 		return nil, fmt.Errorf("expected MODEL, API or ADMIN after USE")

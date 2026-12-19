@@ -267,6 +267,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenDatasets, Value: ident}
 	case "OF":
 		return Token{Type: TokenOf, Value: ident}
+	case "AGENT":
+		return Token{Type: TokenAgent, Value: ident}
+	case "MEMORY":
+		return Token{Type: TokenMemory, Value: ident}
 	case "AGENTS":
 		return Token{Type: TokenAgents, Value: ident}
 	case "ROLE":

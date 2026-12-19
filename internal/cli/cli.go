@@ -786,6 +786,10 @@ SQL Commands (User Mode):
   ADD PROVIDER 'name';                                   - Add a provider without API key
   DELETE PROVIDER 'name';                                - Delete a provider
   LIST PROVIDER 'p' MODELS; SHOW PROVIDER 'p' MODEL 'm';
+  CREATE AGENT 'name'; CREATE CHAT 'name'; CREATE SEARCH 'name'; CREATE MEMORY 'name';
+  CREATE DATASET 'name' WITH EMBEDDING 'model@instance@provider' PARSER 'naive';
+  CREATE PROVIDER 'name' INSTANCE 'instance' [KEY 'api_key'] [URL 'url'] [REGION 'region'];
+  SHOW PROVIDER 'name' INSTANCE 'instance' TASK 'task-id';
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key';  - Create a provider instance
   ALTER PROVIDER 'p' INSTANCE 'i' [NAME 'new'] [KEY 'key'];
   DELETE PROVIDER 'provider' INSTANCE 'name';         - Delete a provider instance

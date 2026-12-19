@@ -214,8 +214,14 @@ func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[strin
 
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
-	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config":
+	kind := cmd.Type
+	if strings.HasPrefix(kind, "admin_") && c.client.ServerType == "admin" {
+		kind = strings.TrimPrefix(kind, "admin_")
+	} else if strings.HasPrefix(kind, "api_") && c.client.ServerType == "user" {
+		kind = strings.TrimPrefix(kind, "api_")
+	}
+	switch kind {
+	case "add_api_server", "delete_api_server", "show_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config_command":
 	default:
 		return nil, false, nil
 	}
@@ -225,7 +231,7 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		}
 	}
 	name, _ := cmd.Params["name"].(string)
-	switch cmd.Type {
+	switch kind {
 	case "show_admin_server":
 		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":
@@ -245,7 +251,7 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	case "delete_admin_server":
 		result, err := c.DeleteAdminServer(cmd)
 		return result, true, err
-	case "save_config":
+	case "save_config_command":
 		path, _ := cmd.Params["path"].(string)
 		if err := c.saveServerConfig(path); err != nil {
 			return nil, true, err

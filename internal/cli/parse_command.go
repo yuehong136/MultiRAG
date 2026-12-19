@@ -47,7 +47,7 @@ func (c *MultiRAGClient) ParseFileCommand(cmd *Command) (ResponseIf, error) {
 	return parseTaskResponse(response, "submit parse task", false)
 }
 
-func (c *MultiRAGClient) ShowTaskUserCommand(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIShowProviderInstanceTaskCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("login in USER mode required")
 	}
@@ -66,7 +66,14 @@ func (c *MultiRAGClient) ShowTaskUserCommand(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseTaskResponse(response, "read parse task", false)
+	result, err := parseTaskResponse(response, "read parse task", false)
+	if err != nil {
+		return nil, err
+	}
+	if result.(*CommonResponse).Data[0]["task_id"] != id {
+		return nil, fmt.Errorf("task ID mismatch")
+	}
+	return result, nil
 }
 
 func parseTaskResponse(response *Response, action string, list bool) (ResponseIf, error) {

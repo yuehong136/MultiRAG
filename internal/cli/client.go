@@ -134,6 +134,16 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.APIUnsetAPIKeyCommand(cmd)
 	case "api_show_api_key":
 		return c.APIShowAPIKeyCommand(cmd)
+	case "api_create_chat":
+		return c.APICreateChatCommand(cmd)
+	case "api_create_agent":
+		return c.APICreateAgentCommand(cmd)
+	case "api_create_memory":
+		return c.APICreateMemoryCommand(cmd)
+	case "api_create_search":
+		return c.APICreateSearchCommand(cmd)
+	case "api_create_dataset":
+		return c.APICreateDatasetCommand(cmd)
 	case "api_create_api_key":
 		return c.APICreateAPIKeyCommand(cmd)
 	case "api_list_api_keys":
@@ -158,8 +168,8 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_delete_provider":
 		return c.APIDeleteProvider(cmd)
 	// Provider instance commands
-	case "api_add_provider_instance":
-		return c.APIAddProviderInstanceCommand(cmd)
+	case "api_create_provider_instance", "api_add_provider_instance":
+		return c.APICreateProviderInstanceCommand(cmd)
 	case "api_list_provider_instances":
 		return c.CommonListProviderInstances(cmd)
 	case "api_show_provider_instance":
@@ -206,12 +216,12 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.ParseFileCommand(cmd)
 	case "api_list_provider_instance_tasks":
 		return c.APIListModelInstanceTasksCommand(cmd)
-	case "show_task_user_command":
-		return c.ShowTaskUserCommand(cmd)
+	case "api_show_provider_instance_task":
+		return c.APIShowProviderInstanceTaskCommand(cmd)
 	case "chat_to_model":
 		return c.ChatToModel(cmd)
 	case "api_use_model":
-		return c.UseModel(cmd)
+		return c.APIUseModelCommand(cmd)
 	case "show_current_model":
 		return c.ShowCurrentModel(cmd)
 	case "set_default_model":

@@ -7,7 +7,11 @@ import (
 
 // parseServerCommand handles local registry commands before either SQL grammar.
 // It does not accept partial commands or silently discard trailing statements.
-func (p *Parser) parseServerCommand() (*Command, bool, error) {
+func (p *Parser) parseServerCommand(admin bool) (*Command, bool, error) {
+	prefix := "api_"
+	if admin {
+		prefix = "admin_"
+	}
 	verb := p.curToken.Type
 	next := p.peekToken.Type
 	if verb == TokenRetrieve {
@@ -26,7 +30,7 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 			return nil, true, err
 		}
 		p.nextToken()
-		cmd := NewCommand("save_config")
+		cmd := NewCommand(prefix + "save_config_command")
 		cmd.Params["path"] = path
 		return cmd, true, p.finishServerCommand()
 	}
@@ -60,7 +64,7 @@ func (p *Parser) parseServerCommand() (*Command, bool, error) {
 		return nil, true, fmt.Errorf("expected SERVER")
 	}
 	p.nextToken()
-	cmd := NewCommand("show_" + kind + "_server")
+	cmd := NewCommand(prefix + "show_" + kind + "_server")
 	if kind == "api" {
 		name, err := p.parseQuotedString()
 		if err != nil {
