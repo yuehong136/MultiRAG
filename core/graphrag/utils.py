@@ -173,26 +173,60 @@ def set_llm_cache(llmnm, txt, v, history, genconf):
     REDIS_CONN.set(k, v.encode("utf-8"), 24 * 3600)
 
 
-def get_embed_cache(llmnm, txt):
-    hasher = xxhash.xxh64()
-    hasher.update(str(llmnm).encode("utf-8"))
-    hasher.update(str(txt).encode("utf-8"))
-
-    k = hasher.hexdigest()
-    bin = REDIS_CONN.get(k)
-    if not bin:
-        return
-    return np.array(json.loads(bin))
+def _embed_cache_key(llmnm: str, txt: str) -> str:
+    return xxhash.xxh64(f"{llmnm}{txt}".encode()).hexdigest()
 
 
-def set_embed_cache(llmnm, txt, arr):
-    hasher = xxhash.xxh64()
-    hasher.update(str(llmnm).encode("utf-8"))
-    hasher.update(str(txt).encode("utf-8"))
+def get_embed_cache(llmnm: str, txt: str) -> np.ndarray | None:
+    value = REDIS_CONN.get(_embed_cache_key(llmnm, txt))
+    return np.array(json.loads(value)) if value else None
 
-    k = hasher.hexdigest()
-    arr = json.dumps(arr.tolist() if isinstance(arr, np.ndarray) else arr)
-    REDIS_CONN.set(k, arr.encode("utf-8"), 24 * 3600)
+
+def set_embed_cache(llmnm: str, txt: str, arr: np.ndarray | list[float]) -> None:
+    encoded = json.dumps(arr.tolist() if isinstance(arr, np.ndarray) else arr)
+    REDIS_CONN.set(_embed_cache_key(llmnm, txt), encoded.encode(), 24 * 3600)
+
+
+def _embedding_fields(value: Any) -> dict[str, list[float]]:
+    vector = np.asarray(value)
+    if vector.ndim != 1 or not vector.size or vector.dtype.kind not in "fiu" or not np.isfinite(vector).all():
+        raise ValueError("Expected a nonempty finite embedding vector")
+    return {f"q_{vector.size}_vec": vector.astype(float).tolist()}
+
+
+def _read_embed_cache_batch(model: str, keys: list[str]) -> list[dict[str, list[float]]]:
+    values = REDIS_CONN.mget([_embed_cache_key(model, key) for key in keys])
+    return [_embedding_fields(json.loads(value)) if value else {} for value in values]
+
+
+def _write_embed_cache_batch(model: str, keys: list[str], embeddings: Any) -> list[dict[str, list[float]]]:
+    if len(keys) != len(embeddings):
+        raise ValueError("Embedding count does not match request size")
+    fields = [_embedding_fields(vector) for vector in embeddings]
+    for key, vector in zip(keys, embeddings, strict=True):
+        set_embed_cache(model, key, vector)
+    return fields
+
+
+async def _batch_embeddings(model: Any, inputs: list[tuple[str, str]]) -> list[dict[str, list[float]]]:
+    """Resolve (cache key, model input) pairs in order without rereading the cache."""
+    if not inputs:
+        return []
+    fields = await settled_io(_read_embed_cache_batch, model.llm_name, [key for key, _ in inputs])
+    if len(fields) != len(inputs):
+        raise ValueError("Embedding cache returned an unexpected number of results")
+    missing = [i for i, value in enumerate(fields) if not value]
+    timeout = 3 if os.environ.get("ENABLE_TIMEOUT_ASSERTION") else 30000000
+    for offset in range(0, len(missing), _INSERT_BULK_SIZE):
+        batch = missing[offset : offset + _INSERT_BULK_SIZE]
+        keys = [inputs[i][0] for i in batch]
+        texts = [inputs[i][1] for i in batch]
+        async with chat_limiter:
+            embeddings, _ = await asyncio.wait_for(settled_io(model.encode, texts), timeout=timeout)
+        results = await settled_io(_write_embed_cache_batch, model.llm_name, keys, embeddings)
+        for i, result in zip(batch, results, strict=True):
+            fields[i] = result
+    return fields
 
 
 def get_tags_from_cache(kb_ids):
@@ -442,7 +476,9 @@ async def get_relation(tenant_id, kb_id, from_ent_name, to_ent_name, size=1):
     return res
 
 
-async def graph_edge_to_chunk(kb_id: str, embd_mdl: Any, from_ent_name: str, to_ent_name: str, meta: dict[str, Any], chunks: list[dict[str, Any]]) -> None:
+async def graph_edge_to_chunk(
+    kb_id: str, embd_mdl: Any, from_ent_name: str, to_ent_name: str, meta: dict[str, Any], chunks: list[dict[str, Any]], existing_vectors: dict[str, list[float]] | None = None
+) -> None:
     enable_timeout_assertion = os.environ.get("ENABLE_TIMEOUT_ASSERTION")
     chunk = {
         "id": relation_chunk_id(kb_id, from_ent_name, to_ent_name),
@@ -458,6 +494,10 @@ async def graph_edge_to_chunk(kb_id: str, embd_mdl: Any, from_ent_name: str, to_
         "available_int": 0,
     }
     chunk["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(chunk["content_ltks"])
+    if existing_vectors:
+        chunk.update(existing_vectors)
+        chunks.append(chunk)
+        return
     txt = f"{from_ent_name}->{to_ent_name}"
     ebd = get_embed_cache(embd_mdl.llm_name, txt)
     if ebd is None:
@@ -597,37 +637,20 @@ async def set_graph(tenant_id: str, kb_id: str, embd_mdl: Any, graph: nx.Graph, 
     node_neighbors = {node: n_neighbor(graph, node) for node in sorted(nodes_to_refresh)}
     previous_entities = {row["pk"]: row for row in previous if row["knowledge_graph_kwd"] == "entity"}
     node_vectors = {node: _stored_entity_vectors(previous_entities.get(entity_chunk_id(kb_id, node)), kb_id, node) for node in nodes_to_refresh - change.added_updated_nodes}
-    tasks = []
-    try:
-        for ii, (node, nhop_neighbors) in enumerate(node_neighbors.items()):
-            node_attrs = graph.nodes[node]
-            tasks.append(asyncio.create_task(graph_node_to_chunk(kb_id, embd_mdl, node, node_attrs, chunks, nhop_neighbors, node_vectors.get(node))))
-            if ii % 100 == 9 and callback:
-                callback(msg=f"Get embedding of nodes: {ii}/{len(nodes_to_refresh)}")
-        await asyncio.gather(*tasks, return_exceptions=False)
-    except BaseException as e:
-        logging.error(f"Error in get_embedding_of_nodes: {e}")
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
+    pending = [node for node in node_neighbors if not node_vectors.get(node)]
+    resolved = await _batch_embeddings(embd_mdl, [(node, node) for node in pending])
+    node_vectors.update(zip(pending, resolved, strict=True))
+    for ii, (node, nhop_neighbors) in enumerate(node_neighbors.items()):
+        await graph_node_to_chunk(kb_id, embd_mdl, node, graph.nodes[node], chunks, nhop_neighbors, node_vectors[node])
+        if ii % 100 == 9 and callback:
+            callback(msg=f"Get embedding of nodes: {ii}/{len(nodes_to_refresh)}")
 
-    tasks = []
-    try:
-        for ii, (from_node, to_node) in enumerate(change.added_updated_edges):
-            edge_attrs = graph.get_edge_data(from_node, to_node)
-            if not edge_attrs:
-                continue
-            tasks.append(asyncio.create_task(graph_edge_to_chunk(kb_id, embd_mdl, from_node, to_node, edge_attrs, chunks)))
-            if ii % 100 == 9 and callback:
-                callback(msg=f"Get embedding of edges: {ii}/{len(change.added_updated_edges)}")
-        await asyncio.gather(*tasks, return_exceptions=False)
-    except BaseException as e:
-        logging.error(f"Error in get_embedding_of_edges: {e}")
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
+    edges = [(src, dst, attrs) for src, dst in sorted(change.added_updated_edges) if (attrs := graph.get_edge_data(src, dst))]
+    edge_vectors = await _batch_embeddings(embd_mdl, [(f"{src}->{dst}", f"{src}->{dst}: {attrs['description']}") for src, dst, attrs in edges])
+    for ii, ((src, dst, attrs), vectors) in enumerate(zip(edges, edge_vectors, strict=True)):
+        await graph_edge_to_chunk(kb_id, embd_mdl, src, dst, attrs, chunks, vectors)
+        if ii % 100 == 9 and callback:
+            callback(msg=f"Get embedding of edges: {ii}/{len(edges)}")
 
     now = asyncio.get_running_loop().time()
     if callback:

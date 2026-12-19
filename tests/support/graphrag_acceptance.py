@@ -134,6 +134,7 @@ def graphrag_api(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     # shared hash keys. Phase markers and the writer lease use real Redis.
     monkeypatch.setattr(extractor, "get_llm_cache", lambda *args: None)
     monkeypatch.setattr(extractor, "set_llm_cache", lambda *args: None)
+    monkeypatch.setattr(utils.REDIS_CONN, "mget", lambda keys: [None] * len(keys))
     monkeypatch.setattr(utils, "get_embed_cache", lambda *args: None)
     monkeypatch.setattr(utils, "set_embed_cache", lambda *args: None)
 

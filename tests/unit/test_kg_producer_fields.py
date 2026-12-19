@@ -53,7 +53,8 @@ def test_isolated_missing_weight_and_insertion_order() -> None:
 
 @pytest.fixture
 def embedding_boundary(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    model = SimpleNamespace(llm_name="kg-producer-unit", encode=Mock(return_value=([[0.25, 0.75]], 0)))
+    model = SimpleNamespace(llm_name="kg-producer-unit", encode=Mock(side_effect=lambda texts: ([[0.25, 0.75] for _ in texts], 0)))
+    monkeypatch.setattr(utils.REDIS_CONN, "mget", lambda keys: [None] * len(keys))
     monkeypatch.setattr(utils, "get_embed_cache", lambda *_: None)
     monkeypatch.setattr(utils, "set_embed_cache", lambda *_: None)
     return model
@@ -185,7 +186,7 @@ async def test_incremental_merge_refreshes_old_entity_rank_paths_without_reembed
     assert json.loads(actual["n_hop_with_weight"]) == [{"path": ["A", "B", "C"], "weights": [3.0, 7.0]}]
     assert actual["q_2_vec"] == old_row["q_2_vec"]
     assert actual["source_id"] == ["document"] and actual["available_int"] == 0
-    encoded = [call.args[0][0] for call in embedding_boundary.encode.call_args_list]
+    encoded = [text for call in embedding_boundary.encode.call_args_list for text in call.args[0]]
     assert "A" not in encoded and sorted(encoded) == ["B", "B->C: B knows C", "C"]
 
 
@@ -253,3 +254,29 @@ async def test_progress_cancellation_drains_all_spawned_tasks_before_checkpoint(
         await utils.set_graph("tenant", "kb", embedding_boundary, graph, utils.GraphChange(added_updated_nodes=set(graph.nodes), added_updated_edges=set(graph.edges)), progress)
     assert producer_store.rows == {} and producer_store.events == []
     assert not any(not task.done() and task is not asyncio.current_task() for task in asyncio.all_tasks())
+
+
+async def test_batch_embeddings_keep_cache_order_and_bound_misses(monkeypatch: pytest.MonkeyPatch, embedding_boundary: SimpleNamespace) -> None:
+    monkeypatch.setattr(utils, "_INSERT_BULK_SIZE", 2)
+    read = Mock(return_value=[None, b"[1, 0]", None, None])
+    write = Mock()
+    monkeypatch.setattr(utils.REDIS_CONN, "mget", read)
+    monkeypatch.setattr(utils, "set_embed_cache", write)
+    assert await utils._batch_embeddings(embedding_boundary, []) == []
+    items = [("A", "A"), ("B", "B"), ("C", "C"), ("C->D", "C->D: knows")]
+    vectors = await utils._batch_embeddings(embedding_boundary, items)
+    read.assert_called_once_with([utils._embed_cache_key(embedding_boundary.llm_name, key) for key, _ in items])
+    assert [item.args[0] for item in embedding_boundary.encode.call_args_list] == [["A", "C"], ["C->D: knows"]]
+    assert [item.args[1] for item in write.call_args_list] == ["A", "C", "C->D"]
+    assert [vector["q_2_vec"] for vector in vectors] == [[0.25, 0.75], [1, 0], [0.25, 0.75], [0.25, 0.75]]
+
+
+@pytest.mark.parametrize("bad", [[[1.0]], [[1.0], [float("nan")]]])
+async def test_invalid_batch_is_not_cached(monkeypatch: pytest.MonkeyPatch, embedding_boundary: SimpleNamespace, bad: list[list[float]]) -> None:
+    write = Mock()
+    monkeypatch.setattr(utils, "set_embed_cache", write)
+    embedding_boundary.encode.side_effect = None
+    embedding_boundary.encode.return_value = (bad, 0)
+    with pytest.raises(ValueError, match=r"Embedding count|finite embedding"):
+        await utils._batch_embeddings(embedding_boundary, [("A", "A"), ("B", "B")])
+    write.assert_not_called()

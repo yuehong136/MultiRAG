@@ -179,6 +179,16 @@ class RedisDB:
             logging.warning("RedisDB.get failed (%s)", type(e).__name__)
             self.__open__()
 
+    def mget(self, keys: list[str]) -> list[bytes | str | None]:
+        """Preserve key order and treat an unavailable cache as all misses."""
+        if keys and self.REDIS:
+            try:
+                return self.REDIS.mget(keys)
+            except redis.RedisError as exc:
+                logging.warning("RedisDB.mget failed (%s)", type(exc).__name__)
+                self.__open__()
+        return [None] * len(keys)
+
     def set_obj(self, k, obj, exp=3600):
         try:
             self.REDIS.set(k, json.dumps(obj, ensure_ascii=False), exp)
