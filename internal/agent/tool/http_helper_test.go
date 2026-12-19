@@ -543,3 +543,49 @@ func generateTestCert(t *testing.T, dnsName string) tls.Certificate {
 		PrivateKey:  priv,
 	}
 }
+
+func TestHTTPHelper_DoPinnedWithProxy(t *testing.T) {
+	const target = "http://93.184.216.34/path"
+	var requests atomic.Int32
+	server := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.RequestURI != target || r.Host != "93.184.216.34" || r.Header.Get("X-Test") != "ok" {
+			t.Errorf("unexpected proxy request: %s %s", r.RequestURI, r.Host)
+		}
+		w.Header().Set("Location", "http://127.0.0.1/never")
+		w.WriteHeader(http.StatusFound)
+		_, _ = io.WriteString(w, "not followed")
+	}))
+	defer server.Close()
+	addr := server.Listener.Addr().(*net.TCPAddr)
+	// Only the controlled transport boundary receives a loopback pin.
+	// The public Invoke entry point rejects loopback proxy addresses.
+	const proxyHost = "proxy.invalid"
+	proxy := "http://" + net.JoinHostPort(proxyHost, fmt.Sprint(addr.Port))
+	h := NewHTTPHelper()
+	for _, tc := range []struct {
+		target, host string
+		pin          net.IP
+	}{
+		{"http://unresolved.invalid/", proxyHost, addr.IP},
+		{"http://127.0.0.1/", proxyHost, addr.IP},
+		{"http://[::1]/", proxyHost, addr.IP},
+		{"http://169.254.169.254/", proxyHost, addr.IP},
+		{"ftp://93.184.216.34/", proxyHost, addr.IP},
+		{target, "other.invalid", addr.IP},
+		{target, proxyHost, nil},
+	} {
+		if _, err := h.DoPinnedWithProxy(context.Background(), http.MethodGet, tc.target, "", "", nil, proxy, tc.host, tc.pin); err == nil {
+			t.Fatalf("accepted unsafe proxy arguments: %+v", tc)
+		}
+	}
+	response, err := h.DoPinnedWithProxy(context.Background(), http.MethodGet, target, "", "", map[string]string{"X-Test": "ok"}, proxy, proxyHost, addr.IP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusFound || string(body) != "not followed" || requests.Load() != 1 {
+		t.Fatalf("unexpected proxy response: %d %s %v, requests=%d", response.StatusCode, body, err, requests.Load())
+	}
+}

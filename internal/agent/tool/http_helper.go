@@ -189,7 +189,7 @@ func (h *HTTPHelper) Do(
 // would re-resolve the hostname, re-opening the rebinding window the
 // SSRF guard just closed — and the pinned dialer would otherwise
 // rewrite the proxy's own dial target to pinnedIP:proxyPort, breaking
-// the connection. Operators who want proxied outbound should use Do.
+// the connection. Use DoPinnedWithProxy for an explicit validated proxy.
 func (h *HTTPHelper) DoPinned(
 	ctx context.Context,
 	method, url, body, contentType string,
@@ -237,19 +237,8 @@ func (h *HTTPHelper) DoPinned(
 //     just closed. The pinned dialer must be the only thing that
 //     decides where the TCP connection goes.
 //
-// Operators who want proxied outbound for pinned traffic should use Do
-// (without pinning) and validate upstream of the proxy themselves.
-//
-// Design note: "pinned + proxy" is intentionally not supported today.
-// A proxy that re-resolves the original hostname would defeat the
-// pinning; only a transparent proxy (one that forwards by IP and does
-// not re-resolve) could coexist with SSRF-pinned traffic, and the
-// Go stdlib's http.Transport.Proxy contract does not give us a
-// reliable way to express that. If a future deployment needs
-// pinned traffic through a specific egress proxy, add a dedicated
-// DoPinnedWithProxy (or an HTTPHelper config option that takes an
-// already-pinned IP) — do not silently re-enable Proxy here without
-// also re-deriving the SSRF guarantee for that path.
+// DoPinnedWithProxy is a separate path that pins the proxy instead
+// and accepts only public IP literals as destinations.
 func (h *HTTPHelper) pinnedClient(pinnedIP net.IP) *http.Client {
 	base := h.baseTransport.Clone()
 	base.Proxy = nil
@@ -265,6 +254,35 @@ func (h *HTTPHelper) pinnedClient(pinnedIP net.IP) *http.Client {
 		Timeout:       h.client.Timeout,
 		Transport:     base,
 	}
+}
+
+// DoPinnedWithProxy dials a proxy previously validated by ResolveAndValidateContext.
+// A forward proxy performs its own DNS lookup, so never pass a hostname as
+// the destination. TLS verification still sees the original proxy hostname.
+func (h *HTTPHelper) DoPinnedWithProxy(
+	ctx context.Context, method, rawURL, body, contentType string, headers map[string]string,
+	proxy, proxyHost string, proxyIP net.IP,
+) (*http.Response, error) {
+	target, err := neturl.Parse(rawURL)
+	if err != nil || target.User != nil || (target.Scheme != "http" && target.Scheme != "https") ||
+		isPrivateOrLoopback(net.ParseIP(target.Hostname())) {
+		return nil, fmt.Errorf("%w: proxied target must be a public HTTP(S) IP literal", ErrSSRFBlocked)
+	}
+	u, err := neturl.Parse(proxy)
+	if err != nil || proxyHost == "" || u.Hostname() != proxyHost || proxyIP == nil ||
+		u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("%w: invalid proxy pin", ErrSSRFBlocked)
+	}
+	if h == nil || h.client == nil || h.baseTransport == nil {
+		h = NewHTTPHelper()
+		defer h.client.CloseIdleConnections()
+	}
+	client := h.pinnedClient(proxyIP)
+	defer client.CloseIdleConnections()
+	// pinnedClient always owns a fresh transport. Keep the direct path and
+	// other requests isolated from this explicit proxy.
+	client.Transport.(*http.Transport).Proxy = http.ProxyURL(u)
+	return h.doRawWithClient(ctx, client, method, rawURL, body, contentType, headers)
 }
 
 // pinnedDialer is a net.Dialer-compatible DialContext that rewrites the

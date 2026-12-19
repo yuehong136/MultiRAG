@@ -21,10 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
-
 	"time"
 
 	"golang.org/x/net/html"
@@ -100,7 +100,18 @@ func validateInvokeOptions(values map[string]any) error {
 		}
 	}
 	if proxy, _ := values["proxy"].(string); proxy != "" {
-		return fmt.Errorf("Invoke proxy: %w", ErrNotImplemented)
+		u, err := url.Parse(proxy)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return &ParamError{Field: "proxy", Reason: "must be an HTTP(S) origin without credentials"}
+		}
+		// Reject unsafe literals when saving. DNS names must be resolved at
+		// execution time so the validated answer is the one actually dialed.
+		if net.ParseIP(u.Hostname()) != nil {
+			if _, _, err := agenttool.ResolveAndValidate(proxy); err != nil {
+				return &ParamError{Field: "proxy", Reason: "must use a public address"}
+			}
+		}
 	}
 	if _, present := values["timeout"]; present {
 		value, ok := floatFrom(values, "timeout")
@@ -186,9 +197,6 @@ func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	if target == "" {
 		return nil, errors.New("Invoke: url is required")
 	}
-	if proxy, _ := inputs["proxy"].(string); proxy != "" {
-		return nil, fmt.Errorf("Invoke proxy: %w", ErrNotImplemented)
-	}
 	timeout := defaultInvokeTimeout
 	if seconds, ok := floatFrom(inputs, "timeout"); ok {
 		if seconds <= 0 || seconds > 30 {
@@ -221,7 +229,18 @@ func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 		headers[key] = resolved
 	}
-	resp, err := executeHTTP(ctx, method, target, body, contentType, headers)
+	var resp *http.Response
+	var err error
+	if proxy, _ := inputs["proxy"].(string); proxy != "" {
+		proxyHost, proxyIP, validationErr := agenttool.ResolveAndValidateContext(ctx, proxy)
+		if validationErr != nil {
+			return nil, fmt.Errorf("Invoke proxy: %w", validationErr)
+		}
+		helper := agenttool.NewHTTPHelper()
+		resp, err = helper.DoPinnedWithProxy(ctx, method, target, body, contentType, headers, proxy, proxyHost, proxyIP)
+	} else {
+		resp, err = executeHTTP(ctx, method, target, body, contentType, headers)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("Invoke: %w", err)
 	}
@@ -273,7 +292,7 @@ func (i *InvokeComponent) Stream(ctx context.Context, inputs map[string]any) (<-
 	return ch, nil
 }
 func (i *InvokeComponent) Inputs() map[string]string {
-	return map[string]string{"method": "GET, POST, PUT or DELETE", "url": "Public HTTP(S) URL; redirects and proxies are disabled", "body": "Request body", "headers": "String request headers", "timeout": "Maximum 30 seconds", "content_type": "Request Content-Type", "clean_html": "Strip markup from the response text", "datatype": "Requested response datatype"}
+	return map[string]string{"method": "GET, POST, PUT or DELETE", "url": "Public HTTP(S) URL; redirects are disabled", "proxy": "Optional public HTTP(S) proxy; destination must be a public IP literal", "body": "Request body", "headers": "String request headers", "timeout": "Maximum 30 seconds", "content_type": "Request Content-Type", "clean_html": "Strip markup from the response text", "datatype": "Requested response datatype"}
 }
 func (i *InvokeComponent) Outputs() map[string]string {
 	return map[string]string{"status": "HTTP status code", "body": "Response body, maximum 8 MiB", "headers": "Response headers", "datatype": "Requested or inferred response datatype"}

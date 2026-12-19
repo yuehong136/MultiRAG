@@ -82,3 +82,25 @@ func TestInvoke_PropagatesHTTPFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInvoke_ExplicitProxyBoundaries(t *testing.T) {
+	for _, proxy := range []string{"http://127.0.0.1", "https://169.254.169.254", "http://[::1]", "socks5://proxy.invalid", "https://proxy.invalid?token=abc", "https://u:p@proxy.invalid"} {
+		if _, err := NewInvokeComponent(map[string]any{"proxy": proxy}); err == nil {
+			t.Errorf("invalid proxy accepted: %q", proxy)
+		}
+	}
+	node, err := NewInvokeComponent(map[string]any{"url": "https://93.184.216.34", "proxy": "https://8.8.8.8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []map[string]any{
+		{"url": "https://example.invalid"},
+		{"url": "http://127.0.0.1"},
+		{"proxy": "http://127.0.0.1:8080"},
+		{"proxy": "https://metadata.google.internal"},
+	} {
+		if out, err := node.Invoke(context.Background(), input); err == nil || out != nil {
+			t.Fatalf("accepted unsafe proxy configuration: %v", input)
+		}
+	}
+}
