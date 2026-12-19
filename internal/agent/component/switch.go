@@ -168,8 +168,8 @@ func evaluateGroup(group map[string]any, state *runtime.CanvasState) (bool, erro
 		return false, fmt.Errorf("unknown logical operator %q", op)
 	}
 	if len(clauses) == 0 {
-		// An empty group is vacuously true (matches).
-		return true, nil
+		// A branch needs at least one usable comparison.
+		return false, nil
 	}
 	for i, raw := range clauses {
 		c, ok := raw.(map[string]any)
@@ -212,6 +212,9 @@ func normalizeLegacyGroup(group map[string]any) (string, []any) {
 			continue
 		}
 		left := legacySwitchLeft(item)
+		if left == "" {
+			continue
+		}
 		operator, _ := item["operator"].(string)
 		clause := map[string]any{
 			"left": left,

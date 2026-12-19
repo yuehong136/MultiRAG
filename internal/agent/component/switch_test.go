@@ -298,3 +298,33 @@ func TestSwitchMissingText(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchEmptyGroupFallsThrough(t *testing.T) {
+	state := canvas.NewCanvasState("run", "task")
+	state.Sys["x"] = "yes"
+	ctx := withStateForTest(context.Background(), state)
+	for _, group := range []map[string]any{
+		{"op": "and", "clauses": []any{}},
+		{"logical_operator": "or", "items": []any{}},
+		{"logical_operator": "and", "items": []any{map[string]any{"cpn_id": "", "operator": "empty"}}},
+	} {
+		sw, err := NewSwitchComponent(map[string]any{
+			"conditions": []any{group, map[string]any{
+				"logical_operator": "and", "to": "valid",
+				"items": []any{map[string]any{"cpn_id": "", "operator": "=", "value": "ignored"}, map[string]any{"cpn_id": "sys.x", "operator": "=", "value": "yes"}},
+			}},
+			"default": "fallback",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := sw.Invoke(ctx, nil)
+		if err != nil || out["_next"] != "valid" {
+			t.Fatalf("group %v should reach later match: %v, %v", group, out, err)
+		}
+		out, err = sw.Invoke(ctx, map[string]any{"conditions": []any{group}})
+		if err != nil || out["_next"] != "fallback" {
+			t.Fatalf("group %v should reach default: %v, %v", group, out, err)
+		}
+	}
+}
