@@ -320,3 +320,14 @@ func (dao *DocumentDAO) GetChunkingConfig(tx *gorm.DB, docID string) (map[string
 	}
 	return config, nil
 }
+
+// ListNamesByKbID returns every document name in a dataset, used to compute a
+// non-colliding upload filename (mirrors Python duplicate_name).
+func (dao *DocumentDAO) ListNamesByKbID(tx *gorm.DB, kbID string) ([]string, error) {
+	var names []string
+	err := tx.Model(&entity.Document{}).Where("kb_id = ? AND name IS NOT NULL", kbID).Pluck("name", &names).Error
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
+}

@@ -2385,3 +2385,22 @@ func (s *DatasetService) SearchDatasets(ctx context.Context, req *SearchDatasets
 	}
 	return &SearchDatasetsResponse{Chunks: result.Chunks, DocAggs: result.DocAggs, Labels: result.Labels, Total: result.Total}, nil
 }
+
+// GetKnowledgebaseByID resolves a dataset entity without applying permission
+// checks. Upload needs the same existence-then-auth ordering as Python.
+func (s *DatasetService) GetKnowledgebaseByID(ctx context.Context, datasetID string) (*entity.Knowledgebase, error) {
+	datasetID = strings.TrimSpace(datasetID)
+	if datasetID == "" {
+		return nil, errors.New("Lack of \"Dataset ID\"")
+	}
+	normalizedID, err := normalizeDatasetID(datasetID)
+	if err != nil {
+		return nil, err
+	}
+	return s.kbDAO.GetByIDContext(ctx, normalizedID)
+}
+
+// CheckKBTeamPermission mirrors Python check_kb_team_permission.
+func (s *DatasetService) CheckKBTeamPermission(ctx context.Context, kb *entity.Knowledgebase, userID string) bool {
+	return hasKBTeamPermission(dao.DB.WithContext(ctx), kb, userID) == nil
+}

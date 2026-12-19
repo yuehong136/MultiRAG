@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/redis/go-redis/v9"
+	"mime/multipart"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -16,8 +18,11 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
+	"multirag/internal/utility"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -441,4 +446,154 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	}
 	read(csv, "0", 0, 0, 0)
 	f.Journal.Event("ingest-queue-readback", map[string]any{"owner": owner, "actor": actor, "kb": kb, "queue": queue, "records": len(messages), "cancelled": pdfTasks, "dataflow": seenFlow})
+}
+
+func makeTestFileHeader(t *testing.T, field, filename string, content []byte) *multipart.FileHeader {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if err := req.ParseMultipartForm(int64(len(content) + 1024)); err != nil {
+		t.Fatalf("parse multipart form: %v", err)
+	}
+	fhs := req.MultipartForm.File[field]
+	if len(fhs) != 1 {
+		t.Fatalf("expected 1 file header, got %d", len(fhs))
+	}
+	return fhs[0]
+}
+
+func TestSelectUploadParser_MirrorsPython(t *testing.T) {
+	tests := []struct {
+		name         string
+		docType      utility.FileType
+		filename     string
+		defaultValue string
+		want         string
+	}{
+		{name: "visual", docType: utility.FileTypeVISUAL, filename: "img.png", defaultValue: "naive", want: "picture"},
+		{name: "aural", docType: utility.FileTypeAURAL, filename: "audio.mp3", defaultValue: "naive", want: "audio"},
+		{name: "presentation by ext", docType: utility.FileTypeDOC, filename: "deck.pptx", defaultValue: "naive", want: "presentation"},
+		{name: "email by ext", docType: utility.FileTypeDOC, filename: "mail.eml", defaultValue: "naive", want: "email"},
+		{name: "fallback default", docType: utility.FileTypeDOC, filename: "notes.txt", defaultValue: "manual", want: "manual"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := selectUploadParser(tt.docType, tt.filename, tt.defaultValue); got != tt.want {
+				t.Fatalf("selectUploadParser(%q)=%q, want %q", tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestContentHashHex_MatchesPythonXXH128(t *testing.T) {
+	tests := []struct {
+		data []byte
+		want string
+	}{
+		{data: []byte("abc"), want: "06b05ab6733a618578af5f94892f3950"},
+		{data: []byte(""), want: "99aa06d3014798d86001c324468d497f"},
+	}
+	for _, tt := range tests {
+		if got := contentHashHex(tt.data); got != tt.want {
+			t.Fatalf("contentHashHex(%q)=%s, want %s", tt.data, got, tt.want)
+		}
+	}
+}
+
+func TestUploadDocumentsScratch(t *testing.T) {
+	f := scratch.New(t)
+	factory := storage.GetStorageFactory()
+	oldStore, oldDB := factory.GetStorage(), dao.DB
+	factory.SetStorage(f.Store)
+	dao.DB = f.DB
+	t.Cleanup(func() { factory.SetStorage(oldStore); dao.DB = oldDB })
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	owner, active := f.Prefix, "1"
+	pipeline := "pipeline"
+	kb := &entity.Knowledgebase{ID: common.GenerateUUID(), TenantID: owner, CreatedBy: owner, Status: &active, Name: "reports", ParserID: "manual", PipelineID: &pipeline, ParserConfig: entity.JSONMap{"extra": "keep"}}
+	for _, row := range []any{&entity.User{ID: owner, Email: owner + "@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: common.GenerateUUID(), UserID: owner, TenantID: owner, Role: "owner", Status: &active}, kb} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewDocumentService()
+	ctx := t.Context()
+	upload := func(name string) ([]map[string]any, []string) {
+		return svc.UploadLocalDocuments(ctx, kb, owner, []*multipart.FileHeader{makeTestFileHeader(t, "file", name, []byte("abc"))}, "nested/path", map[string]any{"table_column_mode": "manual"})
+	}
+	for _, want := range []string{"deck.PPTX", "deck(1).PPTX"} {
+		rows, fail := upload("deck.PPTX")
+		if len(fail) > 0 || len(rows) != 1 {
+			t.Fatal(fail)
+		}
+		doc := rows[0]
+		if doc["parser_id"] != "presentation" || doc["pipeline_id"] != pipeline || doc["name"] != want || doc["size"] != int64(3) || doc["location"] != "nested/path/"+want || doc["content_hash"] != "06b05ab6733a618578af5f94892f3950" || doc["parser_config"].(map[string]any)["extra"] != "keep" || doc["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
+			t.Fatal(doc)
+		}
+		f.ReadObject(t, kb.ID, "nested/path/"+want, []byte("abc"))
+	}
+	if len(kb.ParserConfig) != 1 {
+		t.Fatal("request changed dataset config")
+	}
+	doc, code, err := svc.UploadEmptyDocument(ctx, kb, owner, "virtual")
+	if err != nil || code != 0 || doc["type"] != "virtual" || doc["location"] != "" || doc["parser_id"] != "manual" {
+		t.Fatal(doc, code, err)
+	}
+	if _, code, err = svc.UploadEmptyDocument(ctx, kb, owner, "virtual"); code != common.CodeDataError || err == nil {
+		t.Fatal("duplicate virtual document accepted")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>test</body></html>"))
+	}))
+	defer server.Close()
+	previous := assertURLSafe
+	assertURLSafe = func(ctx context.Context, raw string) (string, string, error) {
+		if raw == server.URL {
+			return "127.0.0.1", "127.0.0.1", nil
+		}
+		return previous(ctx, raw)
+	}
+	t.Cleanup(func() { assertURLSafe = previous })
+	if _, _, err = svc.UploadWebDocument(ctx, kb, owner, "blocked", "http://127.0.0.1/internal"); err == nil {
+		t.Fatal("private address accepted")
+	}
+	web, code, err := svc.UploadWebDocument(ctx, kb, owner, "网页", server.URL)
+	if err != nil || code != 0 || web["source_type"] != "web" || web["name"] != "网页.html" {
+		t.Fatal(web, code, err)
+	}
+	before := f.ObjectKeys(t)
+	f.Store.PutFailure = true
+	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {
+		t.Fatal("lost write ack accepted")
+	}
+	f.Store.PutFailure = false
+	if err := f.DB.Exec("ALTER TABLE t_ai_file2documents ADD CONSTRAINT force_link_failure CHECK (false) NOT VALID").Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {
+		t.Fatal("link failure hidden")
+	}
+	if after := f.ObjectKeys(t); !reflect.DeepEqual(before, after) || len(after) != 3 {
+		t.Fatal(before, after)
+	}
+	var count, docs, linked, files int
+	if err := f.Read.QueryRow(`SELECT doc_num,(SELECT count(*) FROM t_ai_documents),(SELECT count(*) FROM t_ai_documents d JOIN t_ai_file2documents l ON l.document_id=d.id JOIN t_ai_files f ON f.id=l.file_id WHERE d.status='1' AND f.tenant_id=$2 AND f.name=d.name),(SELECT count(*) FROM t_ai_files WHERE type<>'folder') FROM t_ai_knowledgebases WHERE id=$1`, kb.ID, owner).Scan(&count, &docs, &linked, &files); err != nil || count != 4 || docs != count || linked != count || files != count {
+		t.Fatal(err, count, docs, linked, files)
+	}
+	f.Journal.Event("dataset-upload-readback", map[string]any{"documents": docs, "links": linked, "objects": before, "put_and_link_failures_compensated": true})
 }

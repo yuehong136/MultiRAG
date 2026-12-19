@@ -23,8 +23,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"mime/multipart"
+	"multirag/internal/utility"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -2086,4 +2089,358 @@ func (s *DocumentService) ListIngestionTasks(ctx context.Context, userID string,
 		return nil, err
 	}
 	return tasks.ListByUserIDAndDatasetID(userID, *datasetID, page, pageSize)
+}
+
+func normalizeWebDocumentName(name, contentType string, blob []byte) string {
+	filename := filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	if filepath.Ext(filename) != "" {
+		return filename
+	}
+	lowerCT := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch {
+	case lowerCT == "application/pdf" || http.DetectContentType(blob) == "application/pdf" || bytesLooksLikePDF(blob):
+		return filename + ".pdf"
+	case lowerCT == "text/html" || lowerCT == "application/xhtml+xml" || looksLikeHTML(blob):
+		return filename + ".html"
+	default:
+		return filename
+	}
+}
+
+// newDatasetDocument builds a Document row for an upload, deriving parser_id,
+// suffix and content hash. blob may be nil for the empty/virtual document.
+func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
+	docID := common.GenerateUUID()
+	zero, enabled := "0", "1"
+	suffix := ""
+	if i := strings.LastIndex(filename, "."); i >= 0 {
+		suffix = filename[i+1:]
+	}
+	loc := location
+	doc := &entity.Document{
+		ID:           docID,
+		KbID:         kb.ID,
+		ParserID:     selectUploadParser(utility.FileType(filetype), filename, kb.ParserID),
+		PipelineID:   kb.PipelineID,
+		ParserConfig: parserConfig,
+		CreatedBy:    tenantID,
+		Type:         filetype,
+		SourceType:   src,
+		Name:         &filename,
+		Location:     &loc,
+		Size:         size,
+		Suffix:       suffix,
+		Run:          &zero,
+		Status:       &enabled,
+	}
+	if blob != nil {
+		hash := contentHashHex(blob)
+		doc.ContentHash = &hash
+	}
+	return doc
+}
+
+// docToRawMap serialises a freshly created Document into the raw key shape the
+// handler remaps (chunk_num→chunk_count, kb_id→dataset_id, parser_id→chunk_method).
+func docToRawMap(doc *entity.Document) map[string]interface{} {
+	m := map[string]interface{}{
+		"id":            doc.ID,
+		"kb_id":         doc.KbID,
+		"parser_id":     doc.ParserID,
+		"parser_config": map[string]interface{}(doc.ParserConfig),
+		"created_by":    doc.CreatedBy,
+		"type":          doc.Type,
+		"source_type":   doc.SourceType,
+		"size":          doc.Size,
+		"chunk_num":     doc.ChunkNum,
+		"token_num":     doc.TokenNum,
+		"suffix":        doc.Suffix,
+		"run":           "0",
+	}
+	if doc.Name != nil {
+		m["name"] = *doc.Name
+	}
+	if doc.Location != nil {
+		m["location"] = *doc.Location
+	}
+	if doc.PipelineID != nil {
+		m["pipeline_id"] = *doc.PipelineID
+	}
+	if doc.ContentHash != nil {
+		m["content_hash"] = *doc.ContentHash
+	}
+	return m
+}
+
+// uniqueUploadName appends a numeric suffix until the name is free, mirroring
+// Python duplicate_name.
+func uniqueUploadName(name string, taken map[string]bool) string {
+	if !taken[name] {
+		return name
+	}
+	base, ext := name, ""
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		base, ext = name[:i], name[i:]
+	}
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s(%d)%s", base, i, ext)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
+}
+
+// maxUploadDocSize bounds a single uploaded file held in memory, mirroring the
+// Python DOC_MAXIMUM_SIZE default (128 MiB; overridable there via MAX_CONTENT_LENGTH).
+const maxUploadDocSize = 128 * 1024 * 1024
+
+func readFileHeaderBytes(fh *multipart.FileHeader) ([]byte, error) {
+	if fh.Size > maxUploadDocSize {
+		return nil, fmt.Errorf("file exceeds the maximum allowed size of %d bytes", maxUploadDocSize)
+	}
+	src, err := fh.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	blob, err := io.ReadAll(io.LimitReader(src, maxUploadDocSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(blob) > maxUploadDocSize {
+		return nil, fmt.Errorf("file exceeds the maximum allowed size of %d bytes", maxUploadDocSize)
+	}
+	return blob, nil
+}
+
+// UploadLocalDocuments processes files independently so a bad file doesn't
+// discard documents already linked by this request.
+func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, userID string, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+	var results []map[string]interface{}
+	var failures []string
+	parent := strings.Trim(parentPath, "/")
+	for _, fh := range files {
+		if fh == nil {
+			failures = append(failures, "No file selected!")
+			continue
+		}
+		if ctx.Err() != nil {
+			failures = append(failures, "Upload canceled")
+			break
+		}
+		name := fh.Filename
+		typ := utility.FilenameType(name)
+		if typ == string(utility.FileTypeOTHER) {
+			failures = append(failures, name+": This type of file has not been supported yet!")
+			continue
+		}
+		blob, err := readFileHeaderBytes(fh)
+		if err != nil {
+			failures = append(failures, name+": unable to read file or file too large")
+			continue
+		}
+		merged := entity.JSONMap{}
+		for k, v := range kb.ParserConfig {
+			merged[k] = v
+		}
+		for k, v := range parserConfigOverride {
+			if k == "table_column_mode" || k == "table_column_roles" {
+				merged[k] = v
+			}
+		}
+		doc := s.newDatasetDocument(kb, userID, name, parent, typ, merged, "local", int64(len(blob)), blob)
+		if err = s.InsertDocument(ctx, kb, doc, blob); err != nil {
+			failures = append(failures, name+": "+err.Error())
+			continue
+		}
+		results = append(results, docToRawMap(doc))
+	}
+	return results, failures
+}
+
+func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, userID, name string) (map[string]interface{}, common.ErrorCode, error) {
+	doc := s.newDatasetDocument(kb, userID, name, "", "virtual", kb.ParserConfig, "local", 0, nil)
+	if err := s.InsertDocument(ctx, kb, doc, nil); err != nil {
+		if errors.Is(err, errDuplicateDocumentName) {
+			return nil, common.CodeDataError, err
+		}
+		return nil, common.CodeServerError, err
+	}
+	return docToRawMap(doc), common.CodeSuccess, nil
+}
+
+func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, userID, name, url string) (map[string]interface{}, common.ErrorCode, error) {
+	if hasKBTeamPermission(s.db.WithContext(ctx), kb, userID) != nil {
+		return nil, common.CodeAuthenticationError, ErrDatasetAccessDenied
+	}
+	blob, headers, _, err := fetchRemoteFileSafely(ctx, url, maxUploadDocSize)
+	if err != nil {
+		return nil, common.CodeDataError, errors.New("Unable to fetch the web document.")
+	}
+	media := headers.Get("Content-Type")
+	filename := normalizeWebDocumentName(name, media, blob)
+	filename, _, blob = normalizeUploadInfoContent(filename, media, blob)
+	typ := utility.FilenameType(filename)
+	if typ == string(utility.FileTypeOTHER) {
+		return nil, common.CodeDataError, errors.New("This type of file has not been supported yet!")
+	}
+	doc := s.newDatasetDocument(kb, userID, filename, "", typ, kb.ParserConfig, "web", int64(len(blob)), blob)
+	if err := s.InsertDocument(ctx, kb, doc, blob); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	return docToRawMap(doc), common.CodeSuccess, nil
+}
+
+var errDuplicateDocumentName = errors.New("Duplicated document name in the same dataset.")
+
+// InsertDocument locks the dataset during name allocation. Commit the
+// counter, document, folders, file and mapping together. Verify each object
+// write and compensate even when a failed Put has persisted its bytes.
+func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte) error {
+	store := storage.GetStorageFactory().GetStorage()
+	var created []linkObject
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", doc.KbID, kb.TenantID).Take(&current).Error; err != nil {
+			return err
+		}
+		// Serialize first-time folder creation for uploads to different datasets of one tenant.
+		var tenant entity.Tenant
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("id=?", current.TenantID).Take(&tenant).Error; err != nil {
+			return err
+		}
+		if err := hasKBTeamPermission(tx, &current, doc.CreatedBy); err != nil {
+			return err
+		}
+		names, err := s.documentDAO.ListNamesByKbID(tx, current.ID)
+		if err != nil {
+			return err
+		}
+		taken := make(map[string]bool, len(names))
+		for _, name := range names {
+			taken[name] = true
+		}
+		name := *doc.Name
+		if doc.Type == "virtual" && taken[name] {
+			return errDuplicateDocumentName
+		}
+		name = uniqueUploadName(name, taken)
+		if len(name) > 255 || !safeStorageAddress(current.ID, name) || strings.Contains(name, "/") {
+			return errors.New("invalid document name")
+		}
+		doc.Name = &name
+		if doc.ParserConfig == nil {
+			doc.ParserConfig = entity.JSONMap{}
+		}
+		if doc.Type != "virtual" {
+			key := name
+			if *doc.Location != "" {
+				key = *doc.Location + "/" + key
+			}
+			checker, ok := store.(agentUploadObjectChecker)
+			if !ok {
+				return errors.New("object verification unavailable")
+			}
+			for {
+				if len(key) > 255 || !safeStorageAddress(current.ID, key) {
+					return errors.New("invalid document path")
+				}
+				exists, err := checker.ObjectExistsContext(ctx, current.ID, key)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					break
+				}
+				key += "_"
+			}
+			doc.Location = &key
+			if err := copyLinkSource(ctx, store, current.ID, key, blob, &created); err != nil {
+				return err
+			}
+		}
+		if err := tx.Create(doc).Error; err != nil {
+			return err
+		}
+		folder, err := s.ensureKBFolder(tx, &current, current.TenantID)
+		if err != nil {
+			return err
+		}
+		if err := s.addFileFromKB(tx, doc, folder.ID, current.TenantID); err != nil {
+			return err
+		}
+		updated := tx.Model(&entity.Knowledgebase{}).Where("id=?", current.ID).Update("doc_num", gorm.Expr("doc_num + 1"))
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return errors.New("dataset counter was not updated")
+		}
+		return ctx.Err()
+	})
+	if err == nil || errors.Is(err, errDuplicateDocumentName) {
+		return err
+	}
+	if len(created) > 0 {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		// A lost COMMIT response must never cause deletion of a committed document.
+		var count int64
+		if check := s.db.WithContext(cleanup).Model(&entity.Document{}).Where("id=?", doc.ID).Count(&count); check.Error != nil {
+			return errors.New("document commit could not be verified")
+		}
+		if count == 1 {
+			return nil
+		}
+		for _, o := range created {
+			removeErr := store.(documentContextRemover).RemoveContext(cleanup, o.bucket, o.key)
+			present, checkErr := store.(agentUploadObjectChecker).ObjectExistsContext(cleanup, o.bucket, o.key)
+			if removeErr != nil || checkErr != nil || present {
+				return errors.New("document failed and object cleanup could not be confirmed")
+			}
+		}
+	}
+	return errors.New("document creation failed")
+}
+
+const knowledgebaseFolderName = ".knowledgebase"
+
+func (s *DocumentService) ensureKBFolder(tx *gorm.DB, kb *entity.Knowledgebase, tenantID string) (*entity.File, error) {
+	var root entity.File
+	err := dao.ExcludeSkillFiles(tx).Where("tenant_id=? AND parent_id=id AND type=?", tenantID, FileTypeFolder).First(&root).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		id := common.GenerateUUID()
+		root = entity.File{ID: id, ParentID: id, TenantID: tenantID, CreatedBy: tenantID, Name: "/", Type: FileTypeFolder}
+		err = tx.Create(&root).Error
+	}
+	if err != nil {
+		return nil, err
+	}
+	kbRoot, err := s.newAFileFromKB(tx, tenantID, knowledgebaseFolderName, root.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.newAFileFromKB(tx, tenantID, kb.Name, kbRoot.ID)
+}
+
+func (s *DocumentService) newAFileFromKB(tx *gorm.DB, tenantID, name, parentID string) (*entity.File, error) {
+	var folder entity.File
+	err := tx.Where("tenant_id=? AND parent_id=? AND name=? AND type=? AND source_type=?", tenantID, parentID, name, FileTypeFolder, entity.FileSourceKnowledgebase).First(&folder).Error
+	if err == nil {
+		return &folder, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	loc := ""
+	folder = entity.File{ID: common.GenerateUUID(), ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: FileTypeFolder, Location: &loc, SourceType: string(entity.FileSourceKnowledgebase)}
+	return &folder, tx.Create(&folder).Error
+}
+
+func (s *DocumentService) addFileFromKB(tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID string) error {
+	file := entity.File{ID: common.GenerateUUID(), ParentID: kbFolderID, TenantID: tenantID, CreatedBy: doc.CreatedBy, Name: *doc.Name, Type: doc.Type, Size: doc.Size, Location: doc.Location, SourceType: string(entity.FileSourceKnowledgebase)}
+	if err := tx.Create(&file).Error; err != nil {
+		return err
+	}
+	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: common.GenerateUUID(), FileID: &file.ID, DocumentID: &doc.ID})
 }

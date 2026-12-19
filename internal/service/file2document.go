@@ -18,6 +18,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/storage"
+	"multirag/internal/utility"
 )
 
 var (
@@ -87,13 +88,6 @@ func linkAccessError(err error) error {
 	return err
 }
 
-func authorizeLinkKB(tx *gorm.DB, actor string, kb *entity.Knowledgebase) error {
-	if kb.Status == nil || *kb.Status != "1" || (kb.TenantID != actor && kb.Permission != "team") {
-		return ErrLinkUnavailable
-	}
-	return authorizeLinkTenant(tx, actor, kb.TenantID)
-}
-
 func authorizeLinkFile(tx *gorm.DB, actor string, file *entity.File) error {
 	if file.SourceType != "" && file.SourceType != "local" && file.SourceType != "knowledgebase" {
 		return ErrLinkUnavailable
@@ -109,7 +103,7 @@ func authorizeLinkFile(tx *gorm.DB, actor string, file *entity.File) error {
 		return err
 	}
 	for i := range kbs {
-		if err := authorizeLinkKB(tx, actor, &kbs[i]); err == nil {
+		if err := hasKBTeamPermission(tx, &kbs[i], actor); err == nil {
 			return nil
 		} else if !errors.Is(err, ErrLinkUnavailable) {
 			return err
@@ -198,22 +192,6 @@ func collectLinkFiles(tx *gorm.DB, actor string, ids []string) (map[string]entit
 	}
 	sort.Strings(result)
 	return files, result, nil
-}
-
-func fileLinkParser(file entity.File, kb entity.Knowledgebase) string {
-	if file.Type == "visual" {
-		return "picture"
-	}
-	if file.Type == "aural" {
-		return "audio"
-	}
-	switch strings.ToLower(filepath.Ext(file.Name)) {
-	case ".ppt", ".pptx", ".pages":
-		return "presentation"
-	case ".msg", ".eml":
-		return "email"
-	}
-	return kb.ParserID
 }
 
 type linkObject struct{ bucket, key string }
@@ -345,7 +323,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 			if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", id).Take(&kb).Error; err != nil {
 				return linkAccessError(err)
 			}
-			if err = authorizeLinkKB(tx, actor, &kb); err != nil {
+			if err = hasKBTeamPermission(tx, &kb, actor); err != nil {
 				return err
 			}
 			kbs[id] = kb
@@ -481,7 +459,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					parserConfig = entity.JSONMap{}
 				}
 				status, run := "1", "0"
-				doc := entity.Document{ID: docID, KbID: kbID, ParserID: fileLinkParser(file, kb), ParserConfig: parserConfig, PipelineID: kb.PipelineID, CreatedBy: actor, Type: file.Type, Name: &name, Suffix: suffix, Location: &location, Size: file.Size, Status: &status, Run: &run, SourceType: "local"}
+				doc := entity.Document{ID: docID, KbID: kbID, ParserID: selectUploadParser(utility.FileType(file.Type), file.Name, kb.ParserID), ParserConfig: parserConfig, PipelineID: kb.PipelineID, CreatedBy: actor, Type: file.Type, Name: &name, Suffix: suffix, Location: &location, Size: file.Size, Status: &status, Run: &run, SourceType: "local"}
 				if err = tx.Create(&doc).Error; err != nil {
 					return err
 				}

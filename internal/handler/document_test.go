@@ -647,3 +647,72 @@ func TestListIngestionTasksHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadDocumentsHandlerScratch(t *testing.T) {
+	f := scratch.New(t)
+	oldDB := dao.DB
+	dao.DB = f.DB
+	factory := storage.GetStorageFactory()
+	prev := factory.GetStorage()
+	factory.SetStorage(f.Store)
+	t.Cleanup(func() { dao.DB = oldDB; factory.SetStorage(prev) })
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	owner, actor, active, kb := f.Prefix, "actor", "1", patchTestID()
+	for _, row := range []any{&entity.User{ID: actor, Email: "actor@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: patchTestID(), UserID: actor, TenantID: owner, Role: "invite", Status: &active}, &entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Permission: "team", Status: &active, Name: "reports", ParserID: "manual", ParserConfig: entity.JSONMap{"keep": true}}} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := gin.New()
+	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: actor}) })
+	app.POST("/:dataset_id/documents", handler.NewDocumentHandler(service.NewDocumentService()).UploadDocuments)
+	send := func(raw bool, want common.ErrorCode) map[string]any {
+		t.Helper()
+		var buf bytes.Buffer
+		form := multipart.NewWriter(&buf)
+		for _, name := range []string{"doc.txt", "bad.not_supported"} {
+			part, err := form.CreateFormFile("file", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = part.Write([]byte("abc")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := form.WriteField("parser_config", "{broken"); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/"+kb+"/documents?return_raw_files="+strconv.FormatBool(raw), &buf)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		app.ServeHTTP(rec, req)
+		var response map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response["code"] != float64(want) {
+			t.Fatal(rec.Body.String())
+		}
+		return response
+	}
+	send(false, common.CodeAuthenticationError)
+	if len(f.ObjectKeys(t)) != 0 {
+		t.Fatal("unauthorized upload persisted bytes")
+	}
+	if err := f.DB.Model(&entity.UserTenant{}).Where("user_id=?", actor).Update("role", "normal").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []bool{true, false} {
+		response := send(raw, common.CodeServerError)
+		rows, ok := response["data"].([]any)
+		if !ok || len(rows) != 1 || !strings.Contains(response["message"].(string), "bad.not_supported") {
+			t.Fatal(response)
+		}
+		doc := rows[0].(map[string]any)
+		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["chunk_method"] != "manual") || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
+			t.Fatal(doc)
+		}
+	}
+}
