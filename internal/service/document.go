@@ -870,7 +870,9 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 	if present["token_count"] && req.TokenCount != nil && *req.TokenCount != doc.TokenNum {
 		return common.CodeDataError, errors.New("Can't change `token_count`.")
 	}
-	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9 {
+	// Match math.isclose with relative tolerance only. An explicit zero
+	// cannot replace even a very small nonzero progress value.
+	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9*math.Max(math.Abs(*req.Progress), math.Abs(doc.Progress)) {
 		return common.CodeDataError, errors.New("Can't change `progress`.")
 	}
 

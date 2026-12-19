@@ -613,3 +613,30 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	}
 	f.Journal.Event("dataset-upload-readback", map[string]any{"documents": docs, "links": linked, "objects": before, "put_and_link_failures_compensated": true})
 }
+
+func TestUpdateDatasetDocumentImmutableZeroValues(t *testing.T) {
+	var service DocumentService
+	count, progress := int64(0), 0.0
+	req := UpdateDatasetDocumentRequest{ChunkCount: &count, TokenCount: &count, Progress: &progress}
+	present := map[string]bool{"chunk_count": true, "token_count": true, "progress": true}
+	for _, tc := range []struct {
+		chunks, tokens int64
+		progress       float64
+		changed        string
+	}{
+		{10, 100, .5, "chunk_count"}, {0, 100, 0, "token_count"}, {0, 0, .5, "progress"}, {0, 0, 1e-10, "progress"}, {0, 0, 0, ""},
+	} {
+		doc := entity.Document{ChunkNum: tc.chunks, TokenNum: tc.tokens, Progress: tc.progress}
+		code, err := service.validateDatasetDocumentUpdate(nil, &doc, &req, present)
+		if tc.changed == "" {
+			if err != nil || code != common.CodeSuccess {
+				t.Fatal(err, code)
+			}
+		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("Can't change `%s`.", tc.changed) {
+			t.Fatal(tc, err, code)
+		}
+		if code, err := service.validateDatasetDocumentUpdate(nil, &doc, &UpdateDatasetDocumentRequest{}, present); code != common.CodeSuccess || err != nil {
+			t.Fatal(err, code)
+		}
+	}
+}
