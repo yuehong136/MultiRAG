@@ -20,6 +20,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from api.apps.services.document_file_http import DocumentFileRoute, generated_attachment_response
 from api.apps.services.document_image_http import ImageReadRoute
+from api.apps.services.related_question import generate_related_questions
 from api.db.db_models import APIToken, Search, Tenant, TenantModel, TenantModelProvider, User, UserCanvas, db_connection, get_async_db, get_db
 from api.db.joint_services.tenant_model_service import (
     build_bundle_by_id_async,
@@ -28,7 +29,7 @@ from api.db.joint_services.tenant_model_service import (
     get_model_config_by_type_and_name,
     get_tenant_default_model_by_type,
 )
-from api.db.model_contract import ModelID
+from api.db.model_contract import ModelID, parse_model_id
 from api.db.services.api_service import API4ConversationService
 from api.db.services.canvas_service import UserCanvasService, agent_event_error, completion_openai
 from api.db.services.canvas_service import completion as agent_completion
@@ -963,43 +964,38 @@ async def related_questions_embedded(
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_beta_token_required),
 ) -> JSONResponse:
-    req = body.model_dump()
-
-    search_id = req.get("search_id", "")
+    search_id = body.search_id
+    if not body.question.strip() or search_id is None or search_id != search_id.strip():
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid related questions request.")
     search_config = {}
     if search_id:
         try:
             search_app = await db.run_sync(lambda s: _shared_search_detail(s, search_id, tenant_id))  # TODO(async-phase4)
         except PermissionError as error:
             return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg=str(error))
-        search_config = search_app.get("search_config") or {}
-
-    question = req["question"]
-
+        search_config = search_app.get("search_config", {})
+    if not isinstance(search_config, dict):
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search configuration.")
     chat_id = search_config.get("chat_id", "")
-    if chat_id:
-        chat_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)
-    else:
-        chat_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.CHAT))  # TODO(async-phase4)
-    chat_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, chat_config))  # TODO(async-phase4)
-    chat_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
-
     gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
-    prompt = load_prompt("related_question")
-    ans = await chat_mdl.async_chat(
-        prompt,
-        [
-            {
-                "role": "user",
-                "content": f"""
-Keywords: {question}
-Related search terms:
-    """,
-            }
-        ],
-        gen_conf,
-    )
-    return get_json_result(data=[re.sub(r"^[0-9]\. ", "", a) for a in ans.split("\n") if re.match(r"^[0-9]\. ", a)])
+    if (chat_id != "" and parse_model_id(chat_id) is None) or not isinstance(gen_conf, dict):
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search model or generation settings.")
+
+    def build_bundle(s: Session) -> LLMBundle:
+        if chat_id:
+            config = get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_id)
+        else:
+            config = get_tenant_default_model_by_type(s, tenant_id, LLMType.CHAT)
+        bundle = LLMBundle(s, tenant_id, config)
+        bundle.db = None
+        return bundle
+
+    try:
+        chat_mdl = await db.run_sync(build_bundle)  # TODO(async-phase4)
+        return get_json_result(data=await generate_related_questions(chat_mdl.async_chat, body.question, load_prompt("related_question"), gen_conf))
+    except Exception as error:
+        logging.error("Related question generation failed (%s)", type(error).__name__)
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Related questions unavailable.")
 
 
 @router.post("/searches/{search_id}/share", summary="Create or replace a read-only search detail link")
