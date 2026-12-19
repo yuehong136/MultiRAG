@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native
 
-package parser
+package pdf
 
 import (
 	"os"
@@ -17,13 +17,13 @@ import (
 // with the //go:build cgo tag makes them available to all cgo-tagged tests.
 
 // mustConnectInferenceClient requires a reachable OSS service.
-func mustConnectInferenceClient(t *testing.T) *inf.InferenceClient {
+func mustConnectInferenceClient(t *testing.T) *inf.Client {
 	t.Helper()
 	url := os.Getenv("OSSDEEPDOC_URL")
 	if url == "" {
 		url = "http://localhost:9390"
 	}
-	client, err := inf.NewInferenceClient(url)
+	client, err := inf.NewClient(url)
 	if err != nil {
 		t.Fatal(err)
 	}

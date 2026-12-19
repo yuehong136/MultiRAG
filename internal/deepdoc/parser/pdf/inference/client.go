@@ -23,8 +23,8 @@ import (
 	util "multirag/internal/deepdoc/parser/pdf/util"
 )
 
-// InferenceClient wraps the DeepDoc HTTP API.
-type InferenceClient struct {
+// Client wraps the DeepDoc HTTP API.
+type Client struct {
 	baseURL    string
 	httpClient *http.Client
 
@@ -35,11 +35,11 @@ type InferenceClient struct {
 }
 
 // BaseURL returns the configured DeepDoc service URL.
-func (c *InferenceClient) BaseURL() string { return c.baseURL }
+func (c *Client) BaseURL() string { return c.baseURL }
 
-// NewInferenceClient creates a client.  baseURL must be provided by the caller
+// NewClient creates a client.  baseURL must be provided by the caller
 // (e.g. from the DEEPDOC_URL environment variable).  Returns an error if empty.
-func NewInferenceClient(baseURL string) (*InferenceClient, error) {
+func NewClient(baseURL string) (*Client, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return nil, fmt.Errorf("deepdoc client: baseURL is required (set DEEPDOC_URL)")
@@ -48,7 +48,7 @@ func NewInferenceClient(baseURL string) (*InferenceClient, error) {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("deepdoc client: invalid service URL")
 	}
-	return &InferenceClient{
+	return &Client{
 		baseURL:   baseURL,
 		DLALabels: DefaultDLALabels(),
 		TSRLabels: DefaultTSRLabels(),
@@ -84,7 +84,7 @@ type bboxesResponse struct {
 }
 
 // DLA analyzes a full page image and returns labeled regions.
-func (c *InferenceClient) DLA(ctx context.Context, pageImage image.Image) ([]pdf.DLARegion, error) {
+func (c *Client) DLA(ctx context.Context, pageImage image.Image) ([]pdf.DLARegion, error) {
 	data, err := util.EncodeJPEG(pageImage)
 	if err != nil {
 		return nil, fmt.Errorf("dla: encode: %w", err)
@@ -116,7 +116,7 @@ func (c *InferenceClient) DLA(ctx context.Context, pageImage image.Image) ([]pdf
 }
 
 // TSR recognises table structure from a cropped image.
-func (c *InferenceClient) TSR(ctx context.Context, cropped image.Image) ([]pdf.TSRCell, error) {
+func (c *Client) TSR(ctx context.Context, cropped image.Image) ([]pdf.TSRCell, error) {
 	data, err := util.EncodeJPEG(cropped)
 	if err != nil {
 		return nil, fmt.Errorf("tsr: encode: %w", err)
@@ -164,7 +164,7 @@ type ocrRecognizeResponse struct {
 
 // OCRDetect detects text regions (bounding boxes) in an image.
 // DeepDoc /predict/ocr with operator=det returns quad boxes: [[[x0,y0],[x1,y1],[x2,y2],[x3,y3]], ...]
-func (c *InferenceClient) OCRDetect(ctx context.Context, cropped image.Image) ([]pdf.OCRBox, error) {
+func (c *Client) OCRDetect(ctx context.Context, cropped image.Image) ([]pdf.OCRBox, error) {
 	data, err := util.EncodeJPEG(cropped)
 	if err != nil {
 		return nil, fmt.Errorf("ocr detect: encode: %w", err)
@@ -196,7 +196,7 @@ func (c *InferenceClient) OCRDetect(ctx context.Context, cropped image.Image) ([
 
 // OCRRecognize recognizes text in a cropped image region.
 // DeepDoc /predict/ocr with operator=rec returns [[["text", confidence], ...]]
-func (c *InferenceClient) OCRRecognize(ctx context.Context, cropped image.Image) ([]pdf.OCRText, error) {
+func (c *Client) OCRRecognize(ctx context.Context, cropped image.Image) ([]pdf.OCRText, error) {
 	data, err := util.EncodeJPEG(cropped)
 	if err != nil {
 		return nil, fmt.Errorf("ocr rec: encode: %w", err)
@@ -226,7 +226,7 @@ func (c *InferenceClient) OCRRecognize(ctx context.Context, cropped image.Image)
 // OCRRecognizeBatch recognizes text in multiple cropped image regions.
 // Returns a slice of results and a parallel slice of errors (nil on success).
 // A nil cropped image in the input produces nil results and a non-nil error.
-func (c *InferenceClient) OCRRecognizeBatch(ctx context.Context, cropped []image.Image) ([][]pdf.OCRText, []error) {
+func (c *Client) OCRRecognizeBatch(ctx context.Context, cropped []image.Image) ([][]pdf.OCRText, []error) {
 	results := make([][]pdf.OCRText, len(cropped))
 	errs := make([]error, len(cropped))
 
@@ -257,7 +257,7 @@ func (c *InferenceClient) OCRRecognizeBatch(ctx context.Context, cropped []image
 }
 
 // Health checks whether the DeepDoc service is reachable.
-func (c *InferenceClient) Health() bool {
+func (c *Client) Health() bool {
 	resp, err := c.httpClient.Get(c.baseURL + "/health")
 	if err != nil {
 		return false
@@ -266,7 +266,7 @@ func (c *InferenceClient) Health() bool {
 	return resp.StatusCode == 200
 }
 
-func (c *InferenceClient) post(ctx context.Context, endpoint string, imgData []byte, filename string, result interface{}, extraFields ...string) error {
+func (c *Client) post(ctx context.Context, endpoint string, imgData []byte, filename string, result interface{}, extraFields ...string) error {
 	// Build multipart body once — the image data is idempotent.
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)

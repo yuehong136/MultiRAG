@@ -1,6 +1,6 @@
 //go:build manual
 
-package parser
+package pdf
 
 import (
 	"encoding/json"

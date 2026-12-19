@@ -1,4 +1,4 @@
-package parser
+package pdf
 
 import (
 	"context"
@@ -54,9 +54,9 @@ func TestEnrichWithDeepDoc_Noop(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "text"},
 	}
-	eng := &mockEngine{pageCount: 1}
+	eng := &MockEngine{NumPages: 1}
 
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{Healthy: false})
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{Healthy: false})
 	tables, _ := p.enrichWithDeepDoc(context.Background(), nil, eng, boxes, nil)
 	if len(tables) != 0 {
 		t.Error("unhealthy DeepDoc → 0 Tables")
@@ -84,7 +84,7 @@ func TestExtractTableBoxes_Mock(t *testing.T) {
 			{X0: 600, Y0: 410, X1: 1240, Y1: 800, Text: "B2"},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummyImg, 0, 0)
@@ -106,7 +106,7 @@ func TestExtractTableBoxes_Mock(t *testing.T) {
 
 func TestExtractTableBoxes_NoTables(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{}}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
 	if len(tables) != 0 {
@@ -122,7 +122,7 @@ func TestExtractTableBoxes_NonTableRegions(t *testing.T) {
 			{X0: 150, Y0: 600, X1: 1650, Y1: 900, Label: "figure", Confidence: 0.8},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 2000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
 	if len(tables) != 0 {
@@ -140,7 +140,7 @@ func TestExtractTableBoxes_NoOverlap(t *testing.T) {
 			{X0: 150, Y0: 1500, X1: 1500, Y1: 2300, Label: "table", Confidence: 0.95},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummy, 0, 0)
 	if len(tables) != 0 {
@@ -159,7 +159,7 @@ func TestExtractTableBoxes_TSRError(t *testing.T) {
 		},
 		TSRCells: nil, // TSR returns nothing
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, boxes, dummy, 0, 0)
 	if len(tables) != 1 {
@@ -181,7 +181,7 @@ func TestExtractTableBoxes_DLAError(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{
 		{X0: 0, Y0: 0, X1: 100, Y1: 100, Label: "text", Confidence: 0.9},
 	}}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
 	if len(tables) != 0 {
@@ -239,7 +239,7 @@ func TestExtractTableBoxes_InvalidRegion(t *testing.T) {
 			{X0: 500, Y0: 100, X1: 100, Y1: 300, Label: "table", Confidence: 0.9},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(mock)
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
 	tables, _ := p.extractTableBoxesFromImage(context.Background(), nil, nil, dummy, 0, 0)
 	if len(tables) != 0 {
@@ -253,16 +253,16 @@ func TestParse_CollectsFigures(t *testing.T) {
 	// End-to-end: Parse() with mock DeepDoc that labels a box as "figure".
 	// Verify p.Figures is populated.
 
-	eng := &mockEngine{pageCount: 1, chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "chart image"}}}}
+	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "chart image"}}}}
 	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
 			{X0: 50, Y0: 200, X1: 2000, Y1: 1000, Label: "figure", Confidence: 0.85},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -283,15 +283,15 @@ func TestParse_CollectsFigures(t *testing.T) {
 func TestParse_NoFigures(t *testing.T) {
 	// Parse() with no DLA figure regions → p.Figures should be empty.
 
-	eng := &mockEngine{pageCount: 1, chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "just text"}}}}
+	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "just text"}}}}
 	mock := &MockDocAnalyzer{
 		DLARegions: []pdf.DLARegion{
 			{X0: 150, Y0: 300, X1: 1500, Y1: 600, Label: "text", Confidence: 0.8},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -303,10 +303,10 @@ func TestParse_NoFigures(t *testing.T) {
 func TestParse_NoDeepDoc_NoFigures(t *testing.T) {
 	// Parse() with mock DeepDoc → Figures should be empty (no DLA-detected figures).
 
-	eng := &mockEngine{pageCount: 1, chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "text"}}}}
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{Healthy: true})
+	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "text"}}}}
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -320,9 +320,9 @@ func TestParse_NoDeepDoc_NoFigures(t *testing.T) {
 func TestParse_UsesOCRDetectForEmbeddedChars(t *testing.T) {
 	// When DeepDoc is available and the page has embedded chars,
 	// Parse should use ocrMergeChars (detect → merge → recognize).
-	eng := &mockEngine{
-		pageCount: 1,
-		chars: map[int][]pdf.TextChar{0: {
+	eng := &MockEngine{
+		NumPages: 1,
+		Chars: map[int][]pdf.TextChar{0: {
 			{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0},
 		}},
 	}
@@ -332,9 +332,9 @@ func TestParse_UsesOCRDetectForEmbeddedChars(t *testing.T) {
 			{X0: 5, Y0: 5, X1: 50, Y1: 5, X2: 50, Y2: 50, X3: 5, Y3: 50},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -350,15 +350,15 @@ func TestParse_UsesOCRDetectForEmbeddedChars(t *testing.T) {
 
 func TestParse_FallsBackToCharsToBoxes_NoDeepDoc(t *testing.T) {
 	// Without DeepDoc, Parse should use charsToBoxes (unchanged behavior).
-	eng := &mockEngine{
-		pageCount: 1,
-		chars: map[int][]pdf.TextChar{0: {
+	eng := &MockEngine{
+		NumPages: 1,
+		Chars: map[int][]pdf.TextChar{0: {
 			{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0},
 		}},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{Healthy: true})
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -369,9 +369,9 @@ func TestParse_FallsBackToCharsToBoxes_NoDeepDoc(t *testing.T) {
 
 func TestParse_FallsBackToCharsToBoxes_EmptyOCRBoxes(t *testing.T) {
 	// OCRDetect returns no boxes → falls through to charsToBoxes.
-	eng := &mockEngine{
-		pageCount: 1,
-		chars: map[int][]pdf.TextChar{0: {
+	eng := &MockEngine{
+		NumPages: 1,
+		Chars: map[int][]pdf.TextChar{0: {
 			{X0: 10, X1: 30, Top: 10, Bottom: 30, Text: "Hello", PageNumber: 0},
 		}},
 	}
@@ -379,9 +379,9 @@ func TestParse_FallsBackToCharsToBoxes_EmptyOCRBoxes(t *testing.T) {
 		Healthy:  true,
 		OCRBoxes: []pdf.OCRBox{}, // empty detect
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -393,11 +393,11 @@ func TestParse_FallsBackToCharsToBoxes_EmptyOCRBoxes(t *testing.T) {
 // ── Error path coverage ────────────────────────────────────────────────
 
 func TestMockDocAnalyzer_DLAError_DoesNotCrash(t *testing.T) {
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{
 		Healthy: true,
 		DLAErr:  fmt.Errorf("DLA service unavailable"),
 	})
-	eng := &mockEngine{pageCount: 1}
+	eng := &MockEngine{NumPages: 1}
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	pageImages := map[int]image.Image{0: img}
 	boxes := []pdf.TextBox{
@@ -413,14 +413,14 @@ func TestMockDocAnalyzer_DLAError_DoesNotCrash(t *testing.T) {
 func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	// TSR error: DLA succeeds, TSR fails.  The table region is detected
 	// but no cells are returned — the table is skipped gracefully.
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{
+	p := NewParser(pdf.DefaultParserConfig()).withAnalyzer(&MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
 			{X0: 0, Y0: 0, X1: 400, Y1: 400, Label: "table", Confidence: 0.95},
 		},
 		TSRErr: fmt.Errorf("TSR model timeout"),
 	})
-	eng := &mockEngine{pageCount: 1}
+	eng := &MockEngine{NumPages: 1}
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	pageImages := map[int]image.Image{0: img}
 	boxes := []pdf.TextBox{
@@ -441,12 +441,12 @@ func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
 	// OCRDetect failure path: extractPages uses ocrDetectAndRecognize which
 	// calls doc.OCRDetect.  When it fails, the page is skipped gracefully.
 	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
-	eng := &mockEngine{
-		pageCount: 1,
-		chars:     map[int][]pdf.TextChar{}, // empty → triggers OCR path
+	eng := &MockEngine{
+		NumPages: 1,
+		Chars:    map[int][]pdf.TextChar{}, // empty → triggers OCR path
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(pdf.DefaultParserConfig())
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestTSRLabels(t *testing.T) {
 }
 
 func TestParseBatchTableIndicesAndLayout(t *testing.T) {
-	engine := &mockEngine{pageCount: 2, renderW: 400, renderH: 400, chars: map[int][]pdf.TextChar{
+	engine := &MockEngine{NumPages: 2, RenderW: 400, RenderH: 400, Chars: map[int][]pdf.TextChar{
 		0: {{X0: 20, X1: 70, Top: 30, Bottom: 50, Text: "first cell"}},
 		1: {{X0: 20, X1: 70, Top: 30, Bottom: 50, Text: "second cell", PageNumber: 1}},
 	}}
@@ -486,7 +486,7 @@ func TestParseBatchTableIndicesAndLayout(t *testing.T) {
 	cfg := pdf.DefaultParserConfig()
 	cfg.BatchSize = 1
 	cfg.SkipOCR = true
-	result, err := NewParser(cfg, analyzer).Parse(context.Background(), engine)
+	result, err := NewParser(cfg).ParseRaw(context.Background(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,7 @@ func TestParseBatchTableIndicesAndLayout(t *testing.T) {
 func TestParserTableBuilderOrder(t *testing.T) {
 	analyzer := &MockDocAnalyzer{Healthy: true}
 	cfg := pdf.DefaultParserConfig()
-	if builder := NewParser(cfg, analyzer).tableBuilder; builder.Name() != "deepdoc" {
+	if builder := NewParser(cfg).withAnalyzer(analyzer).tableBuilder; builder.Name() != "deepdoc" {
 		t.Fatalf("default builder = %v", builder)
 	}
 	registered := tbl.NewDeepDocTableBuilder(analyzer)
@@ -514,11 +514,11 @@ func TestParserTableBuilderOrder(t *testing.T) {
 		return registered
 	})
 	t.Cleanup(func() { RegisterTableBuilder(nil) })
-	if NewParser(cfg, analyzer).tableBuilder != registered {
+	if NewParser(cfg).withAnalyzer(analyzer).tableBuilder != registered {
 		t.Fatal("registered builder not used")
 	}
 	cfg.TableBuilder = tbl.NewDeepDocTableBuilder(analyzer)
-	if NewParser(cfg, analyzer).tableBuilder != cfg.TableBuilder {
+	if NewParser(cfg).withAnalyzer(analyzer).tableBuilder != cfg.TableBuilder {
 		t.Fatal("explicit builder should take precedence")
 	}
 }

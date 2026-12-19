@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && manual
 
-package parser
+package pdf
 
 import (
 	"context"
@@ -44,8 +44,8 @@ func TestScanAllPDFs(t *testing.T) {
 
 		eng := mustOpenEngine(t, name)
 		cfg := pdf.DefaultParserConfig()
-		p := NewParser(cfg, client)
-		result, err := p.Parse(context.Background(), eng)
+		p := NewParser(cfg)
+		result, err := p.ParseRaw(context.Background(), eng, client)
 		eng.Close()
 		if err != nil {
 			fmt.Printf("  ❌ ERROR: %v\n", err)

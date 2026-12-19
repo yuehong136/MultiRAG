@@ -1,8 +1,9 @@
-package parser
+package pdf
 
 import (
 	"context"
 	"image"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -207,11 +208,11 @@ func TestOCR_FallbackIntegration(t *testing.T) {
 
 func TestOCR_FallbackIntegration_NoDeepDoc(t *testing.T) {
 	chars := garbledSample()
-	mockEng := &mockEngine{chars: map[int][]pdf.TextChar{0: chars}, pageCount: 1}
+	mockEng := &MockEngine{Chars: map[int][]pdf.TextChar{0: chars}, NumPages: 1}
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, &MockDocAnalyzer{Healthy: true})
-	result, err := p.Parse(context.Background(), mockEng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), mockEng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,9 +242,9 @@ func TestNoDeepDoc_PdfOxideUnmapped_KeepsChars(t *testing.T) {
 	chars[28] = pdf.TextChar{Text: "*", FontName: "SimSun", X0: 194, X1: 202, Top: 100, Bottom: 112}
 	chars[29] = pdf.TextChar{Text: "用", FontName: "SimSun", X0: 202, X1: 210, Top: 100, Bottom: 112}
 
-	mockEng := &mockEngine{chars: map[int][]pdf.TextChar{0: chars}, pageCount: 1}
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{Healthy: true})
-	result, err := p.Parse(context.Background(), mockEng)
+	mockEng := &MockEngine{Chars: map[int][]pdf.TextChar{0: chars}, NumPages: 1}
+	p := NewParser(pdf.DefaultParserConfig())
+	result, err := p.ParseRaw(context.Background(), mockEng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,11 +553,11 @@ func TestTableSectionCaptionInHTML(t *testing.T) {
 // text boxes that are mostly OUTSIDE the cell, even with cellIsEmpty=true.
 // The 0.3 threshold should not match a wide box that barely touches a
 // narrow cell — this would cause body text to leak into table cells.
-// TestParser_ConcurrentSafety verifies that Parser.Parse() is safe for
+// TestParser_ConcurrentSafety verifies that Parser.ParseRaw() is safe for
 // concurrent use. 8 goroutines each call Parse 5 times on the same Parser
 // instance. Run with -race.
 func TestParser_ConcurrentSafety(t *testing.T) {
-	p := NewParser(pdf.DefaultParserConfig(), &MockDocAnalyzer{Healthy: false})
+	p := NewParser(pdf.DefaultParserConfig())
 
 	var wg sync.WaitGroup
 	n := 8
@@ -565,10 +566,113 @@ func TestParser_ConcurrentSafety(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 5 {
-				eng := &mockEngine{pageCount: 2}
-				_, _ = p.Parse(context.Background(), eng)
+				eng := &MockEngine{NumPages: 2}
+				if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: false}); err != nil {
+					t.Error(err)
+				}
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+func TestParseRaw_ClampsFromPage(t *testing.T) {
+	// A negative FromPage should be treated as page 0.
+	// Only page 0 has content so we can verify clamping worked.
+	eng := &MockEngine{NumPages: 3, Chars: map[int][]pdf.TextChar{
+		0: {{Text: "page0", X0: 100, X1: 200, Top: 100, Bottom: 120}},
+	}}
+	mockDLA := &MockDocAnalyzer{Healthy: true}
+	cfg := pdf.DefaultParserConfig()
+	cfg.FromPage = -1
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, mockDLA)
+	if err != nil {
+		t.Fatalf("ParseRaw: %v", err)
+	}
+	if len(result.Sections) == 0 {
+		t.Error("expected sections from page 0")
+	}
+}
+
+func TestParseRaw_ZeroZoom_NoNaN(t *testing.T) {
+	// Zoom=0 should not produce NaN coordinates.
+	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{
+		0: {{Text: "test", X0: 100, X1: 200, Top: 100, Bottom: 120}},
+	}}
+	mockDLA := &MockDocAnalyzer{Healthy: true}
+	cfg := pdf.DefaultParserConfig()
+	cfg.Zoom = 0
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, mockDLA)
+	if err != nil {
+		t.Fatalf("ParseRaw: %v", err)
+	}
+	foundPosition := false
+	for _, s := range result.Sections {
+		for _, pos := range s.Positions {
+			foundPosition = true
+			if math.IsNaN(pos.Left) || math.IsNaN(pos.Top) {
+				t.Error("Zoom=0 produced NaN coordinates")
+			}
+		}
+	}
+	if !foundPosition {
+		t.Fatal("expected at least one position to validate")
+	}
+}
+
+func TestMatchTableImage_ByPositions(t *testing.T) {
+	tableByRegion := map[string]string{
+		"0_50.0_500.0_100.0_300.0": "img_base64_positions",
+	}
+	sec := &pdf.Section{
+		LayoutType: pdf.LayoutTypeTable,
+		Positions:  []pdf.Position{{PageNumbers: []int{0}, Left: 50.0, Right: 500.0, Top: 100.0, Bottom: 300.0}},
+	}
+	img, ok := matchTableImage(sec, tableByRegion)
+	if !ok {
+		t.Fatal("expected match by Positions")
+	}
+	if img != "img_base64_positions" {
+		t.Errorf("got %q, want img_base64_positions", img)
+	}
+}
+
+func TestMatchTableImage_FallbackToRegion(t *testing.T) {
+	tableByRegion := map[string]string{
+		"0_80.0_520.0_200.0_400.0": "img_base64_region",
+	}
+	sec := &pdf.Section{
+		LayoutType: pdf.LayoutTypeTable,
+		Positions:  nil,
+		TableItem:  &pdf.TableItem{RegionLeft: 80.0, RegionRight: 520.0, RegionTop: 200.0, RegionBottom: 400.0},
+	}
+	img, ok := matchTableImage(sec, tableByRegion)
+	if !ok {
+		t.Fatal("expected match by Region fallback")
+	}
+	if img != "img_base64_region" {
+		t.Errorf("got %q, want img_base64_region", img)
+	}
+}
+
+func TestMatchTableImage_NoMatch(t *testing.T) {
+	tableByRegion := map[string]string{"0_10.0_20.0_30.0_40.0": "no_chance"}
+	sec := &pdf.Section{
+		LayoutType: pdf.LayoutTypeTable,
+		Positions:  []pdf.Position{{PageNumbers: []int{0}, Left: 100, Right: 200, Top: 300, Bottom: 400}},
+	}
+	_, ok := matchTableImage(sec, tableByRegion)
+	if ok {
+		t.Error("expected no match")
+	}
+}
+
+func TestMatchTableImage_EmptySection(t *testing.T) {
+	sec := &pdf.Section{LayoutType: pdf.LayoutTypeTable}
+	_, ok := matchTableImage(sec, map[string]string{"x": "y"})
+	if ok {
+		t.Error("expected no match for empty section")
+	}
 }

@@ -13,13 +13,13 @@ import (
 	pdf "multirag/internal/deepdoc/parser/pdf/type"
 )
 
-// mustNewInferenceClient wraps NewInferenceClient for test convenience.
+// mustNewClient wraps NewClient for test convenience.
 // Fails the test if the URL is empty.
-func mustNewInferenceClient(t *testing.T, baseURL string) *InferenceClient {
+func mustNewClient(t *testing.T, baseURL string) *Client {
 	t.Helper()
-	client, err := NewInferenceClient(baseURL)
+	client, err := NewClient(baseURL)
 	if err != nil {
-		t.Fatalf("NewInferenceClient(%q): %v", baseURL, err)
+		t.Fatalf("NewClient(%q): %v", baseURL, err)
 	}
 	return client
 }
@@ -67,7 +67,7 @@ func TestDeepDocHTTP_DLA(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	regions, err := client.DLA(context.Background(), testImage())
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestDeepDocHTTP_TSR(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	cells, err := client.TSR(context.Background(), testImage())
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestDeepDocHTTP_OCRDetect(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	boxes, err := client.OCRDetect(context.Background(), testImage())
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestDeepDocHTTP_OCRRecognize(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	texts, err := client.OCRRecognize(context.Background(), testImage())
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestDeepDocHTTP_Health(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	if !client.Health() {
 		t.Error("Health() = false, want true")
 	}
@@ -225,7 +225,7 @@ func TestDeepDocHTTP_Health(t *testing.T) {
 
 func TestDeepDocHTTP_HealthDown(t *testing.T) {
 	// Connection refused — no server running.
-	client := mustNewInferenceClient(t, "http://127.0.0.1:1")
+	client := mustNewClient(t, "http://127.0.0.1:1")
 	if client.Health() {
 		t.Error("Health() = true for unreachable server, want false")
 	}
@@ -238,7 +238,7 @@ func TestDeepDocHTTP_ServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 
 	_, err := client.DLA(context.Background(), testImage())
 	if err == nil {
@@ -260,7 +260,7 @@ func TestDeepDocHTTP_MalformedJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 
 	_, err := client.DLA(context.Background(), testImage())
 	if err == nil {
@@ -279,7 +279,7 @@ func TestDeepDocHTTP_EmptyResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 
 	regions, err := client.DLA(context.Background(), testImage())
 	if err != nil {
@@ -310,7 +310,7 @@ func TestDeepDocHTTP_ShortBBox(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := mustNewInferenceClient(t, srv.URL)
+	client := mustNewClient(t, srv.URL)
 	regions, err := client.DLA(context.Background(), testImage())
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func TestDeepDocMalformedCoordinatesAndEquation(t *testing.T) {
 		w.Write([]byte(`{"bboxes":[[0,0,2,2,0.9,8]]}`))
 	}))
 	defer srv.Close()
-	client := mustNewInferenceClient(t, srv.URL+"/")
+	client := mustNewClient(t, srv.URL+"/")
 
 	if _, err := client.OCRDetect(t.Context(), testImage()); err == nil {
 		t.Fatal("malformed OCR coordinates accepted")
@@ -350,7 +350,7 @@ func TestDeepDocDoesNotRedirectUploads(t *testing.T) {
 		http.Redirect(w, r, second.URL, http.StatusTemporaryRedirect)
 	}))
 	defer first.Close()
-	client := mustNewInferenceClient(t, first.URL)
+	client := mustNewClient(t, first.URL)
 	if _, err := client.DLA(t.Context(), testImage()); err == nil {
 		t.Fatal("expected redirect failure")
 	}

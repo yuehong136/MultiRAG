@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && manual
 
-package parser
+package pdf
 
 import (
 	"context"
@@ -48,8 +48,8 @@ func TestIntegration_NoCrash(t *testing.T) {
 			defer eng.Close()
 
 			cfg := pdf.DefaultParserConfig()
-			p := NewParser(cfg, client)
-			result, err := p.Parse(context.Background(), eng)
+			p := NewParser(cfg)
+			result, err := p.ParseRaw(context.Background(), eng, client)
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
@@ -101,10 +101,10 @@ func TestIntegration_NoCrash(t *testing.T) {
 // figure block regardless of text box positions.  Go leaves the individual
 // text boxes as separate sections — this test FAILS to expose that.
 func TestFigureInsertion_EndToEnd(t *testing.T) {
-	eng := &mockEngine{
-		pageCount: 1,
-		renderW:   1800, renderH: 2400,
-		chars: map[int][]pdf.TextChar{0: {
+	eng := &MockEngine{
+		NumPages: 1,
+		RenderW:  1800, RenderH: 2400,
+		Chars: map[int][]pdf.TextChar{0: {
 			// Two text boxes in the SAME figure DLA region, but far apart.
 			// DLA pixel: X=100-500 Y=80-600 → PDF 33-167 x 27-200.
 			// Box 1 near top, box 2 near bottom.
@@ -119,9 +119,9 @@ func TestFigureInsertion_EndToEnd(t *testing.T) {
 			{X0: 100, Y0: 80, X1: 500, Y1: 600, Label: "figure", Confidence: 0.9},
 		},
 	}
-	p := NewParser(pdf.DefaultParserConfig(), mock)
+	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(context.Background(), eng)
+	result, err := p.ParseRaw(context.Background(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

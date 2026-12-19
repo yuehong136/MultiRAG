@@ -1,4 +1,4 @@
-package parser
+package pdf
 
 import (
 	"context"
@@ -12,10 +12,10 @@ import (
 	util "multirag/internal/deepdoc/parser/pdf/util"
 )
 
-// enrichWithDeepDoc runs DLA+TSR via p.DeepDoc and returns detected tables.
+// enrichWithDeepDoc runs DLA+TSR via p.analyzer and returns detected tables.
 // pageImages optionally provides pre-rendered page images to avoid re-rendering.
-func (p *Parser) enrichWithDeepDoc(ctx context.Context, result *pdf.ParseResult, engine pdf.PDFEngine, boxes []pdf.TextBox, pageImages map[int]image.Image) ([]pdf.TableItem, []pdf.TextBox) {
-	if !p.DeepDoc.Health() {
+func (p *parseRun) enrichWithDeepDoc(ctx context.Context, result *pdf.ParseResult, engine pdf.PDFEngine, boxes []pdf.TextBox, pageImages map[int]image.Image) ([]pdf.TableItem, []pdf.TextBox) {
+	if !p.analyzer.Health() {
 		return nil, boxes
 	}
 	// Group boxes by page for annotation write-back.
@@ -62,11 +62,11 @@ func (p *Parser) enrichWithDeepDoc(ctx context.Context, result *pdf.ParseResult,
 	return tableItems, annotated
 }
 
-func (p *Parser) extractTableBoxes(ctx context.Context, result *pdf.ParseResult, boxes []pdf.TextBox, engine pdf.PDFEngine, pageNum int, pageImages map[int]image.Image, tableBaseIdx int) ([]pdf.TableItem, []pdf.TextBox) {
+func (p *parseRun) extractTableBoxes(ctx context.Context, result *pdf.ParseResult, boxes []pdf.TextBox, engine pdf.PDFEngine, pageNum int, pageImages map[int]image.Image, tableBaseIdx int) ([]pdf.TableItem, []pdf.TextBox) {
 	pageImg, ok := pageImages[pageNum]
 	if !ok {
 		var err error
-		pageImg, err = renderPageToImage(engine, pageNum)
+		pageImg, err = RenderPageToImage(engine, pageNum)
 		if err != nil {
 			slog.Warn("render page for DeepDoc failed", "page", pageNum, "err", err)
 			return nil, boxes
@@ -75,8 +75,8 @@ func (p *Parser) extractTableBoxes(ctx context.Context, result *pdf.ParseResult,
 	return p.extractTableBoxesFromImage(ctx, result, boxes, pageImg, pageNum, tableBaseIdx)
 }
 
-func (p *Parser) extractTableBoxesFromImage(ctx context.Context, result *pdf.ParseResult, boxes []pdf.TextBox, pageImg image.Image, pageNum int, tableBaseIdx int) ([]pdf.TableItem, []pdf.TextBox) {
-	regions, err := p.DeepDoc.DLA(ctx, pageImg)
+func (p *parseRun) extractTableBoxesFromImage(ctx context.Context, result *pdf.ParseResult, boxes []pdf.TextBox, pageImg image.Image, pageNum int, tableBaseIdx int) ([]pdf.TableItem, []pdf.TextBox) {
+	regions, err := p.analyzer.DLA(ctx, pageImg)
 	if err != nil {
 		slog.Warn("DLA failed", "page", pageNum, "err", err)
 		return nil, boxes
@@ -108,7 +108,7 @@ func (p *Parser) extractTableBoxesFromImage(ctx context.Context, result *pdf.Par
 		origW, origH := cropped.Bounds().Dx(), cropped.Bounds().Dy()
 		tsrImg := cropped
 		if autoRotate {
-			angle, rotated, _ := tbl.EvaluateTableOrientation(ctx, cropped, p.DeepDoc)
+			angle, rotated, _ := tbl.EvaluateTableOrientation(ctx, cropped, p.analyzer)
 			bestAngle = angle
 			tsrImg = rotated
 		}
@@ -152,7 +152,7 @@ func (p *Parser) extractTableBoxesFromImage(ctx context.Context, result *pdf.Par
 				// on upright text.  After mapping, cells move to
 				// original crop space where boxInCrop lives.
 				if !p.Config.SkipOCR {
-					ocrTableCells(ctx, cells, tsrImg, p.DeepDoc)
+					ocrTableCells(ctx, cells, tsrImg, p.analyzer)
 				}
 				for i := range cells {
 					cells[i].X0, cells[i].Y0 = util.MapRotatedPointToOriginal(cells[i].X0, cells[i].Y0, bestAngle, origW, origH)
@@ -207,7 +207,7 @@ func (p *Parser) extractTableBoxesFromImage(ctx context.Context, result *pdf.Par
 					}
 				}
 				if bestAngle == 0 && !p.Config.SkipOCR {
-					ocrTableCells(ctx, flat, tsrImg, p.DeepDoc)
+					ocrTableCells(ctx, flat, tsrImg, p.analyzer)
 					idx = 0
 					for ri := range grid {
 						for ci := range grid[ri] {

@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && manual
 
-package parser
+package pdf
 
 import (
 	"context"
@@ -34,7 +34,7 @@ func TestTableRotation_Integration(t *testing.T) {
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}
-	dd, err := inf.NewInferenceClient(baseURL)
+	dd, err := inf.NewClient(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +61,10 @@ func TestTableRotation_Integration(t *testing.T) {
 	cfg.ToPage = pageCount - 1
 	autoRotate := true
 	cfg.AutoRotateTables = &autoRotate
-	_ = NewParser(cfg, dd) // verify construction does not panic
+	_ = NewParser(cfg).withAnalyzer(dd) // verify construction does not panic
 
 	for pg := 0; pg < pageCount; pg++ {
-		pageImg, err := renderPageToImage(eng, pg)
+		pageImg, err := RenderPageToImage(eng, pg)
 		if err != nil {
 			t.Fatalf("render page %d: %v", pg, err)
 		}
@@ -132,7 +132,7 @@ func TestTableRotation_Stability(t *testing.T) {
 	if baseURL == "" {
 		baseURL = "http://localhost:9390"
 	}
-	dd, err := inf.NewInferenceClient(baseURL)
+	dd, err := inf.NewClient(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestTableRotation_Stability(t *testing.T) {
 			continue
 		}
 
-		pageImg, err := renderPageToImage(eng, 0)
+		pageImg, err := RenderPageToImage(eng, 0)
 		eng.Close()
 		if err != nil {
 			continue

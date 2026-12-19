@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native
 
-package parser
+package pdf
 
 import (
 	"image"
@@ -24,8 +24,8 @@ func pdfiumPtSize(eng pdf.PDFEngine, file string, t *testing.T) (w, h float64) {
 	raw := eng.RawData()
 	if raw == nil {
 		// Fallback: use pdf_oxide pre-rotation size.
-		if pe, ok := eng.(*pdfoxideEngine); ok {
-			w, h, _ = pe.inner.PageSize(0)
+		if pe, ok := eng.(*PDFOxideEngine); ok {
+			w, h, _ = pe.Inner.PageSize(0)
 		}
 		return
 	}

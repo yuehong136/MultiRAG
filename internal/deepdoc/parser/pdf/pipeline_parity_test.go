@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && manual
 
-package parser
+package pdf
 
 import (
 	"context"
@@ -54,8 +54,8 @@ func TestPipelineParity(t *testing.T) {
 		// Run Go pipeline (SKIP_OCR — no DeepDoc)
 		cfg := pdf.DefaultParserConfig()
 		cfg.SortByTop = true
-		p := NewParser(cfg, &MockDocAnalyzer{Healthy: true})
-		result, err := p.Parse(context.Background(), engine)
+		p := NewParser(cfg)
+		result, err := p.ParseRaw(context.Background(), engine, &MockDocAnalyzer{Healthy: true})
 		if err != nil {
 			t.Errorf("%s: Parse: %v", name, err)
 			continue

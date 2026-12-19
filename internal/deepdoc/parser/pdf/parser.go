@@ -1,4 +1,4 @@
-package parser
+package pdf
 
 import (
 	"context"
@@ -20,30 +20,31 @@ import (
 type Parser struct {
 	Config pdf.ParserConfig
 
-	// DeepDoc is the required document layout / OCR / table recognition
-	// service. Set at construction time by NewParser.
-	DeepDoc pdf.DocAnalyzer
-
-	// SampleChars samples up to n chars from a page for English detection.
-	// Defaults to random sampling (matching Python's random.choices).
-	// Inject a deterministic sampler for reproducible tests.
+	// SampleChars may be set before sharing this parser between callers.
 	SampleChars pdf.SampleFunc
+}
 
-	// An explicit Config.TableBuilder takes precedence over the registered factory.
+// A parse owns its analyzer and derived builder, even when the parser is shared.
+type parseRun struct {
+	*Parser
+	analyzer     pdf.DocAnalyzer
 	tableBuilder pdf.TableBuilder
 }
 
-// NewParser creates a new Parser with the required DeepDoc service.
-func NewParser(cfg pdf.ParserConfig, doc pdf.DocAnalyzer) *Parser {
-	tb := cfg.TableBuilder
+func NewParser(cfg pdf.ParserConfig) *Parser {
+	if cfg.Zoom <= 0 {
+		cfg.Zoom = pdf.DefaultParserConfig().Zoom
+	}
+	cfg.FromPage = max(0, cfg.FromPage)
+	return &Parser{Config: cfg}
+}
+
+func (p *Parser) withAnalyzer(doc pdf.DocAnalyzer) *parseRun {
+	tb := p.Config.TableBuilder
 	if tb == nil {
 		tb = NewTableBuilderFor(doc)
 	}
-	return &Parser{
-		Config:       cfg,
-		DeepDoc:      doc,
-		tableBuilder: tb,
-	}
+	return &parseRun{Parser: p, analyzer: doc, tableBuilder: tb}
 }
 
 // ── TableBuilder factory ───────────────────────────────────────────────────
@@ -77,7 +78,7 @@ func NewTableBuilderFor(doc pdf.DocAnalyzer) pdf.TableBuilder {
 	return tbl.NewDeepDocTableBuilder(doc)
 }
 
-// Parse runs the full PDF extraction pipeline: chars → boxes →
+// ParseRaw runs the full PDF extraction pipeline: chars → boxes →
 // column assignment → text merge → vertical merge → sections.
 //
 // For documents larger than Config.BatchSize pages, processes in batches
@@ -85,7 +86,11 @@ func NewTableBuilderFor(doc pdf.DocAnalyzer) pdf.TableBuilder {
 //
 // Returns a pdf.ParseResult containing sections, tables, page images, figures,
 // and pipeline stage metrics. Parser itself remains stateless.
-func (p *Parser) Parse(ctx context.Context, engine pdf.PDFEngine) (*pdf.ParseResult, error) {
+func (parser *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAnalyzer pdf.DocAnalyzer) (*pdf.ParseResult, error) {
+	if engine == nil || docAnalyzer == nil {
+		return nil, errors.New("PDF engine and document analyzer are required")
+	}
+	p := parser.withAnalyzer(docAnalyzer)
 	// Normalize page range
 	pageCount, err := engine.PageCount()
 	if err != nil {
@@ -202,7 +207,7 @@ func (p *Parser) Parse(ctx context.Context, engine pdf.PDFEngine) (*pdf.ParseRes
 // any errors encountered.  Partial results are returned even when some
 // pages fail — callers should inspect the error for diagnostics but may
 // still use the returned boxes and chars.
-func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
+func (p *parseRun) extractPages(ctx context.Context, engine pdf.PDFEngine,
 	fromPage, toPage int,
 	prescanChars map[int][]pdf.TextChar,
 	medianHeights, medianWidths map[int]float64,
@@ -237,14 +242,14 @@ func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
 
 		// Fast path: pages with embedded chars → sequential inline (no HTTP OCR).
 		if len(chars) > 0 && !util.IsGarbledPage(chars) {
-			pageImg, renderErr := renderPageToImage(engine, pg)
+			pageImg, renderErr := RenderPageToImage(engine, pg)
 			if renderErr == nil && pageImg != nil {
 				pageImages[pg] = pageImg
 			}
 			var ocrBoxes []pdf.TextBox
 			ocrUsed := false
 			if !p.Config.SkipOCR && renderErr == nil && pageImg != nil {
-				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.DeepDoc, pg)
+				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.analyzer, pg)
 				if ocrBoxes == nil {
 					ocrBoxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
 				} else {
@@ -270,7 +275,7 @@ func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
 			}
 			defer func() { <-sem }()
 
-			pageImg, err := renderPageToImage(engine, pg)
+			pageImg, err := RenderPageToImage(engine, pg)
 			if err != nil {
 				results[i] = pr{pg: pg, err: err}
 				return
@@ -284,7 +289,7 @@ func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
 			var ocrBoxes []pdf.TextBox
 			ocrUsed := false
 			if !p.Config.SkipOCR {
-				ocrBoxes, err = scanPageText(ctx, pageImg, p.DeepDoc, pg)
+				ocrBoxes, err = scanPageText(ctx, pageImg, p.analyzer, pg)
 				if ocrBoxes != nil {
 					for j := range ocrBoxes {
 						for _, r := range ocrBoxes[j].Text {
@@ -297,7 +302,7 @@ func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
 			}
 			// Merged OCR path for pages with both embedded and OCR chars.
 			if !ocrUsed && len(chars) > 0 && !p.Config.SkipOCR {
-				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.DeepDoc, pg)
+				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.analyzer, pg)
 				if ocrBoxes != nil {
 					ocrUsed = true
 				}
@@ -340,7 +345,7 @@ func (p *Parser) extractPages(ctx context.Context, engine pdf.PDFEngine,
 
 // retryScanNoise re-runs OCR on all pages when prescan detects scan noise,
 // overwriting page-level state with fresh detect+recognize results.
-func (p *Parser) retryScanNoise(ctx context.Context, engine pdf.PDFEngine,
+func (p *parseRun) retryScanNoise(ctx context.Context, engine pdf.PDFEngine,
 	fromPage, toPage int,
 	pageImages map[int]image.Image,
 	pageChars map[int][]pdf.TextChar,
@@ -356,14 +361,14 @@ func (p *Parser) retryScanNoise(ctx context.Context, engine pdf.PDFEngine,
 		img := pageImages[pg]
 		if img == nil {
 			var err error
-			img, err = renderPageToImage(engine, pg)
+			img, err = RenderPageToImage(engine, pg)
 			if err != nil {
 				slog.Warn("scan noise: page render failed", "page", pg, "err", err)
 				continue
 			}
 			pageImages[pg] = img
 		}
-		ocrBoxes := ocrDetectAndRecognize(ctx, img, p.DeepDoc, pg, "scan page")
+		ocrBoxes := ocrDetectAndRecognize(ctx, img, p.analyzer, pg, "scan page")
 		if ocrBoxes == nil {
 			slog.Warn("scan noise: page OCR empty", "page", pg)
 			continue
@@ -387,7 +392,7 @@ func (p *Parser) retryScanNoise(ctx context.Context, engine pdf.PDFEngine,
 // retryZoom re-renders pages at higher resolution and re-runs OCR when the
 // initial extraction produced zero boxes.  Box coordinates are scaled back
 // to Config.Zoom space.  Matches Python's __images__ retry.
-func (p *Parser) retryZoom(ctx context.Context, engine pdf.PDFEngine,
+func (p *parseRun) retryZoom(ctx context.Context, engine pdf.PDFEngine,
 	fromPage, toPage int,
 	pageImages map[int]image.Image,
 	boxes []pdf.TextBox, ocrUsedAny bool,
@@ -412,7 +417,7 @@ func (p *Parser) retryZoom(ctx context.Context, engine pdf.PDFEngine,
 				pageImages[pg] = dlaImg
 			}
 		}
-		ocrBoxes := ocrDetectAndRecognize(ctx, img, p.DeepDoc, pg, "zoom retry")
+		ocrBoxes := ocrDetectAndRecognize(ctx, img, p.analyzer, pg, "zoom retry")
 		if ocrBoxes == nil {
 			continue
 		}
@@ -431,7 +436,7 @@ func (p *Parser) retryZoom(ctx context.Context, engine pdf.PDFEngine,
 
 // buildLayout runs the DLA → TSR → Column → TextMerge → VM → pdf.Section
 // pipeline in the order used by Python's _parse_loaded_window_into_bboxes.
-func (p *Parser) buildLayout(ctx context.Context,
+func (p *parseRun) buildLayout(ctx context.Context,
 	result *pdf.ParseResult, engine pdf.PDFEngine,
 	boxes []pdf.TextBox, pageChars map[int][]pdf.TextChar,
 	medianHeights, medianWidths map[int]float64,
@@ -475,7 +480,7 @@ func (p *Parser) buildLayout(ctx context.Context,
 
 // processPages runs the full pipeline on pages [fromPage, toPage].
 // prescanChars provides pre-extracted chars (avoids double extraction).
-func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine,
+func (p *parseRun) processPages(ctx context.Context, engine pdf.PDFEngine,
 	fromPage, toPage int,
 	prescanChars map[int][]pdf.TextChar,
 	medianHeights, medianWidths map[int]float64,
@@ -526,7 +531,7 @@ func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine,
 // page images. Table sections are matched to their TableItem image;
 // figure sections try DLA-aware cropping first, then fall back to
 // position-tag-based cropping.
-func (p *Parser) fillSectionImages(result *pdf.ParseResult) {
+func (p *parseRun) fillSectionImages(result *pdf.ParseResult) {
 	if len(result.PageImages) == 0 {
 		return
 	}
@@ -545,15 +550,8 @@ func (p *Parser) fillSectionImages(result *pdf.ParseResult) {
 		tableImgByRegion[key] = tbl.ImageB64
 	}
 	for i := range result.Sections {
-		if result.Sections[i].LayoutType == pdf.LayoutTypeTable && len(result.Sections[i].Positions) > 0 {
-			pos := result.Sections[i].Positions[0]
-			pg := 0
-			if len(pos.PageNumbers) > 0 {
-				pg = pos.PageNumbers[0]
-			}
-			key := fmt.Sprintf("%d_%.1f_%.1f_%.1f_%.1f",
-				pg, pos.Left, pos.Right, pos.Top, pos.Bottom)
-			if img, ok := tableImgByRegion[key]; ok {
+		if result.Sections[i].LayoutType == pdf.LayoutTypeTable {
+			if img, ok := matchTableImage(&result.Sections[i], tableImgByRegion); ok {
 				result.Sections[i].Image = img
 				continue
 			}
@@ -574,4 +572,31 @@ func (p *Parser) fillSectionImages(result *pdf.ParseResult) {
 				"section", i, "posTag", tag[:min(80, len(tag))])
 		}
 	}
+}
+
+func matchTableImage(sec *pdf.Section, tableImgByRegion map[string]string) (string, bool) {
+	pg := 0
+	if len(sec.Positions) > 0 {
+		pos := sec.Positions[0]
+		if len(pos.PageNumbers) > 0 {
+			pg = pos.PageNumbers[0]
+		}
+		key := fmt.Sprintf("%d_%.1f_%.1f_%.1f_%.1f", pg, pos.Left, pos.Right, pos.Top, pos.Bottom)
+		if img, ok := tableImgByRegion[key]; ok {
+			return img, true
+		}
+		return "", false
+	}
+	if sec.TableItem != nil {
+		if len(sec.TableItem.Positions) > 0 && len(sec.TableItem.Positions[0].PageNumbers) > 0 {
+			pg = sec.TableItem.Positions[0].PageNumbers[0]
+		}
+		key := fmt.Sprintf("%d_%.1f_%.1f_%.1f_%.1f", pg,
+			sec.TableItem.RegionLeft, sec.TableItem.RegionRight,
+			sec.TableItem.RegionTop, sec.TableItem.RegionBottom)
+		if img, ok := tableImgByRegion[key]; ok {
+			return img, true
+		}
+	}
+	return "", false
 }

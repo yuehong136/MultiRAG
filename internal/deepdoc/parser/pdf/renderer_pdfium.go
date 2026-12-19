@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native
 
-package parser
+package pdf
 
 import (
 	"image"

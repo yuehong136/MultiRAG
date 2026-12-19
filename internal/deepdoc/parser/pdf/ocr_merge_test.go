@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && integration
 
-package parser
+package pdf
 
 import (
 	"strings"

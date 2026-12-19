@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && integration
 
-package parser
+package pdf
 
 import (
 	"context"
@@ -20,8 +20,8 @@ func TestIntegration_DeepDoc_TableStructure(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	cfg.TableBuilder = tbl.NewDeepDocTableBuilder(client)
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -56,8 +56,8 @@ func TestIntegration_DeepDoc_TableRows(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	cfg.TableBuilder = tbl.NewDeepDocTableBuilder(client)
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -97,8 +97,8 @@ func TestIntegration_DeepDoc_Idempotency(t *testing.T) {
 
 		cfg := pdf.DefaultParserConfig()
 		cfg.TableBuilder = tbl.NewDeepDocTableBuilder(client)
-		p := NewParser(cfg, client)
-		result, err := p.Parse(context.Background(), eng)
+		p := NewParser(cfg)
+		result, err := p.ParseRaw(context.Background(), eng, client)
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -129,8 +129,8 @@ func TestIntegration_DeepDoc_EmptyPage(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	cfg.TableBuilder = tbl.NewDeepDocTableBuilder(client)
-	p := NewParser(cfg, client)
-	_, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	_, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

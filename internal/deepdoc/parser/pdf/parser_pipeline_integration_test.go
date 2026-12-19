@@ -1,6 +1,6 @@
 //go:build cgo && pdf_native && integration
 
-package parser
+package pdf
 
 import (
 	"bytes"
@@ -99,8 +99,8 @@ func TestIntegration_SectionsText(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -143,8 +143,8 @@ func TestIntegration_SectionsCount(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -170,8 +170,8 @@ func TestIntegration_TableStructure(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -225,8 +225,8 @@ func TestIntegration_TableImageB64(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -265,8 +265,8 @@ func TestIntegration_LayoutTypes(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -535,8 +535,8 @@ func TestIntegration_TableAlign(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -576,8 +576,8 @@ func TestIntegration_GarbageLayout(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -608,8 +608,8 @@ func TestIntegration_MultiChunk(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	cfg.BatchSize = 10 // small batches to force multi-batch path
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -638,8 +638,8 @@ func TestIntegration_NoRegression(t *testing.T) {
 			eng := mustOpenEngine(t, name)
 			defer eng.Close()
 			cfg := pdf.DefaultParserConfig()
-			p := NewParser(cfg, client)
-			result, err := p.Parse(context.Background(), eng)
+			p := NewParser(cfg)
+			result, err := p.ParseRaw(context.Background(), eng, client)
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
@@ -665,8 +665,8 @@ func TestIntegration_TableRotation(t *testing.T) {
 		eng := mustOpenEngine(t, "rotate_0.pdf")
 		defer eng.Close()
 		cfg := pdf.DefaultParserConfig()
-		p := NewParser(cfg, client)
-		result, err := p.Parse(context.Background(), eng)
+		p := NewParser(cfg)
+		result, err := p.ParseRaw(context.Background(), eng, client)
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -685,8 +685,8 @@ func TestIntegration_TableRotation(t *testing.T) {
 		// spaces post-rotation).  Character extraction and rotation are
 		// verified via the charsToBoxes path.
 		cfg.SkipOCR = true
-		p := NewParser(cfg, client)
-		result, err := p.Parse(context.Background(), eng)
+		p := NewParser(cfg)
+		result, err := p.ParseRaw(context.Background(), eng, client)
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -705,8 +705,8 @@ func TestIntegration_WordSpacing(t *testing.T) {
 	defer eng.Close()
 
 	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg, client)
-	result, err := p.Parse(context.Background(), eng)
+	p := NewParser(cfg)
+	result, err := p.ParseRaw(context.Background(), eng, client)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -739,7 +739,7 @@ func TestIntegration_OssDeepDoc_ScannedText(t *testing.T) {
 	if err != nil || len(chars) != 0 {
 		t.Fatalf("fixture has a text layer: %d chars (%v)", len(chars), err)
 	}
-	got, err := NewParser(pdf.DefaultParserConfig(), client).Parse(t.Context(), engine)
+	got, err := NewParser(pdf.DefaultParserConfig()).ParseRaw(t.Context(), engine, client)
 	if err != nil {
 		t.Fatal(err)
 	}
