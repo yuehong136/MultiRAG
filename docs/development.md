@@ -65,6 +65,20 @@ worker 的 `-i` / `--index` 默认值为 `0`；旧位置参数已退出。仅支
 数据库启动引导、schema 升级和备份恢复边界见 [数据库迁移指南](database-migration.md)。
 模型厂商、连接与模型的删除保护和历史保留边界见 [模型配置生命周期](model-provider-lifecycle.md)。
 
+### 解析进度显示 tasks are ahead in the queue
+
+这条消息来自 `document_service.get_queue_length`，表示该优先级的 Redis Stream 消费组尚未投递的消息数（`lag`）。已投递但未确认的任务计入 `pending`。队列长度不能直接换算成等待时间。读不到组信息时该函数也会返回零。
+
+先核对 API 和 `core.svr.task_executor` 使用同一 Redis 实例、逻辑库和队列，再查 worker 日志、心跳与最近异常。用已授权的只读连接查看默认队列。高优先级队列名由 `common.settings.get_svr_queue_name(1)` 生成，默认带 `_1` 后缀。
+
+```text
+XINFO GROUPS multi_rag_svr_queue
+XINFO CONSUMERS multi_rag_svr_queue multi_rag_svr_task_broker
+XPENDING multi_rag_svr_queue multi_rag_svr_task_broker
+```
+
+间隔一段时间比较两次结果。若 `lag` 增长且没有活跃消费者，排查对应优先级的 worker 启动、连接和订阅。若 `pending` 持续增长，检查长任务、下游服务耗时和失败后的认领记录。清库或重建消费组会丢失其他任务状态，不用于排队诊断。
+
 ## Go 并行实现的本地验证
 
 本仓生产后端是 Python/FastAPI；`cmd/`、`internal/` 是停滞的 Go 并行实现。
