@@ -68,3 +68,25 @@ def test_docker_template_keeps_s3_region_environment_contract() -> None:
     assert sections["s3"]["region_name"] == "${S3_REGION:-region}"
     assert "region" not in sections["s3"]
     assert sections["oss"]["region"] == "${OSS_REGION:-cn-hangzhou}"
+
+
+@pytest.mark.parametrize("failure", ["copy", "delete", "same", "none"])
+def test_copy_before_delete_with_physical_address(failure: str) -> None:
+    cls = inspect.getclosurevars(s3_conn.MultiRAGS3).nonlocals["cls"]
+    adapter = cls.__new__(cls)
+    client = MagicMock()
+    adapter.conn, adapter.bucket, adapter.prefix_path = [client], "physical", "files"
+    if failure == "same":
+        adapter.prefix_path = ""
+        assert not adapter.move("src", "key", "dst", "key")
+        client.copy_object.assert_not_called()
+        client.delete_object.assert_not_called()
+        return
+    if failure != "none":
+        getattr(client, failure + "_object").side_effect = OSError
+    assert adapter.move("src", "key", "dst", "target") is (failure == "none")
+    client.copy_object.assert_called_once_with(CopySource={"Bucket": "physical", "Key": "files/src/key"}, Bucket="physical", Key="files/dst/target")
+    if failure == "copy":
+        client.delete_object.assert_not_called()
+    else:
+        client.delete_object.assert_called_once_with(Bucket="physical", Key="files/src/key")

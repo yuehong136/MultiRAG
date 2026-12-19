@@ -201,6 +201,33 @@ class MultiRAGS3:
                 time.sleep(1)
         return None
 
+    def _resolve_path(self, bucket: str, fnm: str) -> tuple[str, str]:
+        return self.bucket or bucket, f"{self.prefix_path}/{bucket}/{fnm}" if self.prefix_path else fnm
+
+    def copy(self, src_bucket: str, src_path: str, dest_bucket: str, dest_path: str) -> bool:
+        bucket, key = self._resolve_path(src_bucket, src_path)
+        dest = self._resolve_path(dest_bucket, dest_path)
+        if (bucket, key) == dest:
+            # Distinct logical folders can resolve to one physical object.
+            return False
+        try:
+            self.conn[0].copy_object(CopySource={"Bucket": bucket, "Key": key}, Bucket=dest[0], Key=dest[1])
+            return True
+        except Exception:
+            logging.exception("S3 object copy failed")
+            return False
+
+    def move(self, src_bucket: str, src_path: str, dest_bucket: str, dest_path: str) -> bool:
+        if not self.copy(src_bucket, src_path, dest_bucket, dest_path):
+            return False
+        bucket, key = self._resolve_path(src_bucket, src_path)
+        try:
+            self.conn[0].delete_object(Bucket=bucket, Key=key)
+            return True
+        except Exception:
+            logging.exception("S3 object copied but source deletion failed")
+            return False
+
     @use_default_bucket
     def rm_bucket(self, bucket, *args, **kwargs):
         for conn in self.conn:

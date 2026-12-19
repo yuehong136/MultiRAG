@@ -118,3 +118,41 @@ def test_folder_move_to_current_parent_allows_explicit_rename(move_tree: dict[st
         assert renamed is not None and leaf is not None and leaf.parent_id == renamed.id
         assert env["storage"].get(leaf.parent_id, leaf.location) == b"nested-file"
     assert env["storage"].get(ids["root"], "sibling") == b"first-in-batch"
+
+
+def test_false_move_does_not_commit_metadata(move_tree: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env, ids = move_tree, move_tree["ids"]
+    before = snapshot(env)
+    monkeypatch.setattr(env["storage"], "move", lambda *_: False)
+    response = env["client"].post(env["base"] + "/api/v1/files/move", json={"src_file_ids": [ids["leaf"]], "dest_file_id": ids["other"]}, timeout=30)
+    assert response.json()["code"] != 0
+    assert snapshot(env) == before
+
+
+def test_s3_copy_move_round_trip(move_tree: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import inspect
+
+    from core.utils.s3_conn import MultiRAGS3
+
+    config = settings.MINIO
+    scheme = "https" if config.get("secure") else "http"
+    monkeypatch.setattr(
+        settings,
+        "S3",
+        {
+            "endpoint_url": f"{scheme}://{config['host']}",
+            "access_key": config["user"],
+            "secret_key": config["password"],
+            "bucket": move_tree["bucket"],
+            "prefix_path": "s3-test",
+            "addressing_style": "path",
+        },
+    )
+    adapter = inspect.getclosurevars(MultiRAGS3).nonlocals["cls"]()
+    objects = move_tree["objects"]
+    adapter.put("one", "a", b"copy me")
+    assert adapter.copy("one", "a", "two", "b")
+    assert adapter.move("two", "b", "three", "c")
+    names = {item.object_name for item in objects.list_objects(move_tree["bucket"], prefix="s3-test/", recursive=True)}
+    assert names == {"s3-test/one/a", "s3-test/three/c"}
+    assert adapter.get("one", "a") == adapter.get("three", "c") == b"copy me"

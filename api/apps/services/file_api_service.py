@@ -411,7 +411,7 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
             while settings.STORAGE_IMPL.obj_exist(dest_folder_entry.id, new_location):
                 new_location += "_"
             try:
-                settings.STORAGE_IMPL.move(
+                moved = settings.STORAGE_IMPL.move(
                     source_file_entry.parent_id,
                     source_file_entry.location,
                     dest_folder_entry.id,
@@ -419,6 +419,8 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
                 )
             except Exception as storage_err:
                 raise RuntimeError(f"Move file failed at storage layer: {storage_err!s}")
+            if moved is False:
+                raise RuntimeError("Move file failed at storage layer")
             updates["parent_id"] = dest_folder_entry.id
             updates["location"] = new_location
 
