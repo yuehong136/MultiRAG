@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · ee45c97b 后二十项本地集成
+
+从 `d6b1c5937bb971e2d15e11697672054854f4cc78` 起核对 20 项、86 条路径变动与 51 个子项。已派与连续本地定向验收末项均为 `ce8941ded48ca8375aa468cf54915845412a6682`。受验后端 `f7415efb544f227505f405ce48ba5a8c7831dc8c`，Web pin `a206d646c84151ebd422aa062ca69c1cf03ff4b9`。Go 功能的生产 Python 适配、会话轮换、文档过滤及 DOCX、Web 引用与导出、复验和韩语基线限制见[逐项账本](batch-after-ee45c97b.md)。下一项 `3e7e5f4f6a55ce7a702dd3c6eba881e6d6bf5711` 增加 Web 变动检测和构建启动步骤。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · d770217b 后二十项本地集成
 
 从 `97a4c64cc807b2513d3e9f936edcb0f2f882f34a` 起核对 20 个提交、146 条路径变动与 43 个子项。已派与连续本地定向验收末项均为 `ee45c97b0b8da635e1659909c67d8aa0a8d9aded`。受验后端 `c929e41877d9792dd9c26e677c4c2d70f60d1433`，Web pin `3f35d0e81d20096fc325d56ada6183919fc5886f`。Go 功能的生产 Python 适配、Web 图片与用量、原生平台及韩语基线限制见[逐项账本](batch-after-d770217b.md)。下一项 `d6b1c5937bb971e2d15e11697672054854f4cc78` 涉及聊天配置的数据集 ID 去重。未推送，远程 CI 待运行。
