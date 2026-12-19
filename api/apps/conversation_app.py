@@ -5,11 +5,11 @@ import re
 from collections.abc import Generator
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Discriminator, Field, field_validator, model_validator
+from pydantic import BaseModel, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -19,7 +19,7 @@ from api.db import UserTenantRole
 from api.db.db_models import APIToken, Dialog, get_async_db, get_db
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.conversation_service import ConversationService, structure_answer
-from api.db.services.dialog_service import DialogService, async_ask, async_chat, gen_mindmap
+from api.db.services.dialog_service import DialogService, async_ask, async_chat
 from api.db.services.file_service import RuntimeUploadCleanupError
 from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
@@ -219,75 +219,6 @@ class AskAboutRequest(BaseModel):
 
     search_id: str | None = ""
     """搜索应用ID，用于读取搜索配置"""
-
-
-class SparseSearchMode(BaseModel):
-    type: Literal["sparse"] = "sparse"
-
-
-class DenseSearchMode(BaseModel):
-    type: Literal["dense"] = "dense"
-
-
-class HybridSearchMode(BaseModel):
-    type: Literal["hybrid"] = "hybrid"
-    weight_dense: float = Field(default=0.7, ge=0.0, le=1.0)
-    weight_sparse: float = Field(default=0.3, ge=0.0, le=1.0)
-
-    @model_validator(mode="after")
-    def validate_weights(self) -> "HybridSearchMode":
-        """确保权重和为1，如果不是则自动调整"""
-        total = self.weight_dense + self.weight_sparse
-        if abs(total - 1.0) > 0.001:
-            # 自动归一化权重
-            self.weight_dense = self.weight_dense / total
-            self.weight_sparse = self.weight_sparse / total
-        return self
-
-
-class FusionSearchMode(BaseModel):
-    type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95")
-
-    @model_validator(mode="after")
-    def validate_weights_format(self) -> "FusionSearchMode":
-        """验证weights格式"""
-        try:
-            parts = self.weights.split(",")
-            if len(parts) != 2:
-                raise ValueError("weights must contain exactly two comma-separated values")
-            float(parts[0].strip())
-            float(parts[1].strip())
-        except (ValueError, AttributeError):
-            raise ValueError("weights must be in format 'float,float' (e.g., '0.05,0.95')")
-        return self
-
-
-# 使用 Discriminator 的高效版本
-SearchModeType = Annotated[SparseSearchMode | DenseSearchMode | HybridSearchMode | FusionSearchMode, Discriminator("type")]
-
-
-class MindmapRequest(BaseModel):
-    question: str
-    """用户提出的问题"""
-
-    kb_ids: list[str]
-    """知识库ID列表"""
-
-    search_id: str | None = ""
-    """搜索应用ID，用于读取搜索配置"""
-
-    search_mode: SearchModeType | None = None
-    """检索模式"""
-
-    def get_search_mode_dict(self) -> dict[str, Any] | None:
-        """将搜索模式转换为字典格式供底层函数使用"""
-        if self.search_mode is None:
-            return None
-
-        mode_data = self.search_mode.model_dump()
-        mode_type = mode_data.pop("type")
-        return {mode_type: mode_data}
 
 
 class RelatedQuestionsRequest(BaseModel):
@@ -857,24 +788,6 @@ async def ask_about(request: AskAboutRequest, db: AsyncSession = Depends(get_asy
 
     headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
     return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
-
-
-@router.post("/mindmap", summary="[Deprecated] 生成思维导图", response_description="返回思维导图", deprecated=True)
-async def mindmap(request: MindmapRequest, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)):
-    req = request.model_dump()
-
-    search_id = req.get("search_id", "")
-
-    search_app = await db.run_sync(lambda s: SearchService.get_detail(s, search_id)) if search_id else {}  # TODO(async-phase4)
-    search_config = search_app.get("search_config", {}) if search_app else {}
-    kb_ids = search_config.get("kb_ids", [])
-    kb_ids.extend(req["kb_ids"])
-    kb_ids = list(set(kb_ids))
-
-    mind_map = await gen_mindmap(db, req["question"], kb_ids, search_app.get("tenant_id", user.id), search_config)
-    if "error" in mind_map:
-        return server_error_response(Exception(mind_map["error"]))
-    return get_json_result(data=mind_map)
 
 
 @router.post("/related_questions", summary="[Deprecated] 生成相关问题", response_description="返回相关问题", deprecated=True)

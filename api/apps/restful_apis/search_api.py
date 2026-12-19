@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -304,6 +305,8 @@ async def completions(
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     """Use saved search settings; only an omitted kb_ids falls back to the body."""
+    if not request.question.strip():
+        return get_error_data_result(retmsg="`question` is required.")
     if not await db.run_sync(lambda s: SearchService.accessible4deletion(s, search_id, tenant_id)):  # TODO(async-phase4)
         return _respond(False, "No authorization.", RetCode.AUTHENTICATION_ERROR)
 
@@ -326,19 +329,14 @@ async def completions(
         if not await db.run_sync(lambda s, _kb_id=kb_id: KnowledgebaseService.accessible(s, kb_id=_kb_id, user_id=tenant_id)):  # TODO(async-phase4)
             return get_error_data_result(retmsg=f"You don't own the dataset {kb_id}")
 
-    async def stream_response():
+    async def stream_response() -> AsyncIterator[str]:
         try:
             async for ans in async_ask(db, request.question, kb_ids, tenant_id, search_config=search_config):
                 yield "data:" + json.dumps({"code": 0, "message": "", "data": ans}, ensure_ascii=False) + "\n\n"
-        except Exception as e:
-            yield (
-                "data:"
-                + json.dumps(
-                    {"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e), "reference": []}},
-                    ensure_ascii=False,
-                )
-                + "\n\n"
-            )
+        except Exception as exc:
+            logger.error("Search completion failed (%s)", type(exc).__name__)
+            yield "data:" + json.dumps({"code": 500, "message": "Search failed.", "data": {"answer": "**ERROR**: Search failed.", "reference": []}}) + "\n\n"
+            return
         yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
 
     resp = StreamingResponse(stream_response(), media_type="text/event-stream")

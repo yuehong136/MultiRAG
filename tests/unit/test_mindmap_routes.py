@@ -1,4 +1,4 @@
-"""gen_mindmap 服务与三条 mindmap 路由契约（§11 Phase 2 任务 5）。
+"""gen_mindmap 服务与两条 mindmap 路由及退役入口契约（§11 Phase 2 任务 5）。
 
 服务层：AsyncSession 化后全部 LLMBundle 经 run_sync 构造并剥离 facade（db is None）；
 路由层：REST 的 code/data 与 legacy retcode/retmsg 两套形状分别钉住。
@@ -94,7 +94,7 @@ def mindmap_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> 
     async def _fake_gen_mindmap(db, question, kb_ids, tenant_id, search_config=None):
         return {"id": "root"}
 
-    for mod_name in ("api.apps.restful_apis.bot", "api.apps.restful_apis.chat", "api.apps.conversation"):
+    for mod_name in ("api.apps.restful_apis.bot", "api.apps.restful_apis.chat"):
         monkeypatch.setattr(_route_module(mod_name), "gen_mindmap", _fake_gen_mindmap)
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, user_id: True))
 
@@ -128,13 +128,31 @@ def test_sdk_searchbot_mindmap_legacy_shape(auth_client, mindmap_route_stubs):
     assert body["data"] == {"id": "root"}
 
 
-def test_conversation_mindmap_legacy_shape(auth_client, mindmap_route_stubs):
-    resp = auth_client.post("/v1/conversation/mindmap", json={"question": "q", "kb_ids": ["k"]})
+def test_conversation_mindmap_retired(auth_client: TestClient) -> None:
+    assert auth_client.post("/v1/conversation/mindmap", json={"question": "q", "kb_ids": ["k"]}).status_code == 404
+    assert "/v1/conversation/mindmap" not in auth_client.get("/openapi.json").json()["paths"]
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["retcode"] == 0
-    assert body["data"] == {"id": "root"}
+
+def test_chat_mindmap_checks_search_and_all_merged_datasets(auth_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from common.constants import RetCode
+
+    module = _route_module("api.apps.restful_apis.chat")
+    generate = AsyncMock(return_value={"id": "root"})
+    monkeypatch.setattr(module, "gen_mindmap", generate)
+    payload = {"question": "q", "kb_ids": ["k", "added"], "search_id": "saved"}
+    monkeypatch.setattr(module.SearchService, "get_detail", classmethod(lambda cls, s, key: {}))
+    assert auth_client.post("/api/v1/chat/mindmap", json=payload).json()["code"] == RetCode.AUTHENTICATION_ERROR
+    config = {"kb_ids": ["saved", "k"]}
+    monkeypatch.setattr(module, "_search_configuration", lambda *_: ("owner", config))
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, key, actor: key != "saved"))
+    assert auth_client.post("/api/v1/chat/mindmap", json=payload).json()["code"] == RetCode.AUTHENTICATION_ERROR
+    generate.assert_not_awaited()
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, key, actor: True))
+    assert auth_client.post("/api/v1/chat/mindmap", json=payload).json()["code"] == 0
+    assert generate.await_args.args[2:4] == (["saved", "k", "added"], "owner")
+    assert config == {"kb_ids": ["saved", "k"]}
 
 
 async def test_mindmap_preserves_loaded_dataset_tenant_name_id_bindings(async_db: AsyncSession, mindmap_service_stubs: type[_FakeBundle], monkeypatch: pytest.MonkeyPatch) -> None:

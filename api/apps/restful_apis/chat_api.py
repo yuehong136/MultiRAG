@@ -45,7 +45,7 @@ from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
-from api.utils.dataset_search import normalize_search_mode, search_mode_response
+from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
@@ -979,33 +979,50 @@ async def transcription(
                 logging.error("Failed to remove temp audio file: %s", str(e))
 
 
+def _search_configuration(s: Session, search_id: str, tenant_id: str) -> tuple[str, dict[str, Any]]:
+    search_app = SearchService.get_detail(s, search_id)
+    owner_id = search_app.get("tenant_id") if search_app else None
+    if not isinstance(owner_id, str) or not owner_id:
+        raise PermissionError("No authorization for the search app.")
+    if TenantService.get_or_none(s, id=owner_id, status=StatusEnum.VALID.value) is None:
+        raise PermissionError("No authorization for the search app.")
+    membership = UserTenantService.get_membership(s, tenant_id=owner_id, user_id=tenant_id)
+    if membership is None or not UserTenantService.can_access_tenant_resources(membership.role):
+        raise PermissionError("No authorization for the search app.")
+    config = search_app.get("search_config", {})
+    if not isinstance(config, dict):
+        raise ValueError("Invalid search configuration.")
+    return owner_id, deepcopy(config)
+
+
 @router.post("/chat/mindmap", summary="Generate mindmap")
 async def mindmap(
     request: MindmapRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
+    if not request.question.strip() or (request.search_id and request.search_id.strip() != request.search_id):
+        return _error("Invalid mind map request.")
     try:
-        req = request.model_dump()
-        search_id = req.get("search_id", "")
-        search_app = await db.run_sync(lambda s: SearchService.get_detail(s, search_id)) if search_id else {}  # TODO(async-phase4)
-        search_config = search_app.get("search_config", {}) if search_app else {}
-        kb_ids = list(search_config.get("kb_ids", []))
-        kb_ids.extend(req["kb_ids"])
-        kb_ids = list(set(kb_ids))
-
-        mind_map = await gen_mindmap(
-            db,
-            req["question"],
-            kb_ids,
-            search_app.get("tenant_id", tenant_id) if search_app else tenant_id,
-            search_config,
-        )
+        owner, config = tenant_id, {}
+        if request.search_id:
+            owner, config = await db.run_sync(_search_configuration, request.search_id, tenant_id)  # TODO(async-phase4)
+        search_config = validate_search_config(config)
+        kb_ids = list(dict.fromkeys([*search_config.get("kb_ids", []), *request.kb_ids]))
+        if not kb_ids or len(kb_ids) > 100 or any(not key or key != key.strip() for key in kb_ids):
+            return _error("Invalid dataset selection.")
+        if not await db.run_sync(lambda s: all(KnowledgebaseService.accessible(s, key, tenant_id) for key in kb_ids)):  # TODO(async-phase4)
+            return _error("No authorization for the selected dataset.", RetCode.AUTHENTICATION_ERROR)
+        mind_map = await gen_mindmap(db, request.question, kb_ids, owner, search_config)
         if "error" in mind_map:
             return _error(mind_map["error"])
         return get_result(data=mind_map)
-    except Exception as e:
-        logger.exception(e)
+    except PermissionError:
+        return _error("No authorization for the search app.", RetCode.AUTHENTICATION_ERROR)
+    except ValueError:
+        return _error("Invalid mind map configuration.")
+    except Exception as exc:
+        logger.error("Mind map generation failed (%s)", type(exc).__name__)
         return _error("Internal server error")
 
 
@@ -1027,23 +1044,7 @@ async def recommendation(
         model_tenant_id = tenant_id
         search_config: dict[str, Any] = {}
         if search_id:
-
-            def search_configuration(s: Session) -> tuple[str, dict[str, Any]]:
-                search_app = SearchService.get_detail(s, search_id)
-                owner_id = search_app.get("tenant_id") if search_app else None
-                if not isinstance(owner_id, str) or not owner_id:
-                    raise PermissionError("No authorization for the search app.")
-                if TenantService.get_or_none(s, id=owner_id, status=StatusEnum.VALID.value) is None:
-                    raise PermissionError("No authorization for the search app.")
-                membership = UserTenantService.get_membership(s, tenant_id=owner_id, user_id=tenant_id)
-                if membership is None or not UserTenantService.can_access_tenant_resources(membership.role):
-                    raise PermissionError("No authorization for the search app.")
-                config = search_app.get("search_config", {})
-                if not isinstance(config, dict):
-                    raise ValueError("Invalid search configuration.")
-                return owner_id, deepcopy(config)
-
-            model_tenant_id, search_config = await db.run_sync(search_configuration)  # TODO(async-phase4)
+            model_tenant_id, search_config = await db.run_sync(_search_configuration, search_id, tenant_id)  # TODO(async-phase4)
 
         chat_id = search_config.get("chat_id", "")
         if chat_id != "" and parse_model_id(chat_id) is None:

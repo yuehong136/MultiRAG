@@ -15,6 +15,7 @@ import types
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.joint_services import tenant_model_service
@@ -253,3 +254,20 @@ async def test_async_ask_denies_selected_dataset_before_model_or_retrieval(async
     with pytest.raises(PermissionError, match="No authorization"):
         _ = [event async for event in async_ask(async_db, "q", ["foreign"], "user")]
     resolve.assert_not_called()
+
+
+def test_search_stream_failure_is_terminal_and_sanitized(auth_client: TestClient, search_app_stubs: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections.abc import AsyncIterator
+
+    async def interrupted(*args: object, **kwargs: object) -> AsyncIterator[dict[str, object]]:
+        yield {"answer": "partial"}
+        raise RuntimeError("private-provider-details")
+
+    monkeypatch.setattr(_route_module("api.apps.restful_apis.search"), "async_ask", interrupted)
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *args, **kwargs: True))
+    path = "/api/v1/searches/s1/completions"
+    assert auth_client.post(path, json={"question": "  "}).json()["code"] != 0
+    result = auth_client.post(path, json={"question": "q"})
+    assert "private-provider-details" not in result.text
+    frames = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith("data:")]
+    assert [frame["code"] for frame in frames] == [0, 500]
