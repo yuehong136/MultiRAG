@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
@@ -104,8 +105,13 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	documents := service.NewDocumentService(nil)
-	if page, code, err := documents.ListDatasetDocuments(t.Context(), id, "dataset-owner", 1, 30, "", true); err != nil || code != 0 || page.Total != 1 || len(page.Docs) != 1 {
+	if page, code, err := documents.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id}, 1, 30); err != nil || code != 0 || page.Total != 1 || len(page.Docs) != 1 {
 		t.Fatal("document listing rejected v4", page, code, err)
+	}
+	failedIndex := &datasetIDStoreProbe{}
+	indexedDocuments := service.NewDocumentService(failedIndex)
+	if page, code, err := indexedDocuments.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id, ForFilter: true}, 1, 30); err == nil || code != common.CodeServerError || page != nil || failedIndex.searches != 1 {
+		t.Fatal("failed index returned partial metadata counts", page, code, err)
 	}
 	store := &datasetIDStoreProbe{}
 	chunks := chunkservice.NewChunkService(store)
@@ -141,7 +147,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	denied("metadata update", code, err)
 	_, code, err = datasets.GetMetadataConfig(t.Context(), id, "dataset-other")
 	denied("metadata GET", code, err)
-	_, code, err = documents.ListDatasetDocuments(t.Context(), id, "dataset-other", 1, 30, "", true)
+	_, code, err = documents.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-other", dao.DocumentListOptions{KbID: id}, 1, 30)
 	denied("document list", code, err)
 	_, code, err = datasets.FlattenMetadata(t.Context(), []string{id}, "dataset-other", store)
 	denied("flatten metadata", code, err)

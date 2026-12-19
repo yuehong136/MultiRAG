@@ -65,24 +65,6 @@ func (h *AgentHandler) GetAgent(c *gin.Context) {
 	}
 	jsonResponse(c, code, row, "success")
 }
-func (h *AgentHandler) UpdateAgent(c *gin.Context) {
-	user, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		jsonError(c, code, message)
-		return
-	}
-	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
-		return
-	}
-	code, err := h.agentService.UpdateAgent(c.Request.Context(), user.ID, c.Param("agent_id"), &req)
-	if err != nil {
-		jsonError(c, code, err.Error())
-		return
-	}
-	jsonResponse(c, code, true, "success")
-}
 func (h *AgentHandler) DeleteAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {

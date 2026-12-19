@@ -15,7 +15,6 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/storage"
-	"net/url"
 	"strings"
 	"unicode"
 )
@@ -25,50 +24,6 @@ var ErrInvalidImage = errors.New("invalid image request or bytes")
 
 func validImageID(id string) bool {
 	return strings.TrimSpace(id) != "" && len(id) <= 1024 && !strings.ContainsFunc(id, func(r rune) bool { return unicode.IsControl(r) })
-}
-
-// GetThumbnails returns SQL-registered thumbnails after fresh active membership checks.
-func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids []string) (map[string]*string, error) {
-	if len(ids) == 0 || len(ids) > 100 {
-		return nil, ErrInvalidImage
-	}
-	for _, id := range ids {
-		if !validImageID(id) {
-			return nil, ErrInvalidImage
-		}
-	}
-	var documents []entity.Document
-	query := s.db.WithContext(ctx).Select("id", "kb_id", "thumbnail").Where("id IN ?", ids)
-	shared := sharedReaderTenant(ctx)
-	if shared != "" {
-		query = query.Where("status='1'")
-	}
-	if err := query.Find(&documents).Error; err != nil {
-		return nil, err
-	}
-	result := map[string]*string{}
-	access := map[string]bool{}
-	for _, doc := range documents {
-		allowed, known := access[doc.KbID]
-		if !known {
-			kb, err := s.kbDAO.GetReadableByID(ctx, doc.KbID, userID)
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			allowed = err == nil && (shared == "" || shared == kb.TenantID)
-			access[doc.KbID] = allowed
-		}
-		if !allowed {
-			continue
-		}
-		value := doc.Thumbnail
-		if value != nil && *value != "" && !strings.HasPrefix(*value, "data:image/") {
-			encoded := "/api/v1/documents/images/" + doc.KbID + "-" + url.PathEscape(*value)
-			value = &encoded
-		}
-		result[doc.ID] = value
-	}
-	return result, nil
 }
 
 // GetDocumentImage authorizes exact SQL/index registration before the object read.

@@ -28,6 +28,7 @@ import (
 	"mime/multipart"
 	"multirag/internal/utility"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -2500,4 +2501,242 @@ func (s *DocumentService) addFileFromKB(tx *gorm.DB, doc *entity.Document, kbFol
 		return err
 	}
 	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: common.GenerateUUID(), FileID: &file.ID, DocumentID: &doc.ID})
+}
+
+// GetThumbnails returns SQL-registered thumbnails after fresh active membership checks.
+func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids []string) (map[string]*string, error) {
+	if len(ids) == 0 || len(ids) > 100 {
+		return nil, ErrInvalidImage
+	}
+	for _, id := range ids {
+		if !validImageID(id) {
+			return nil, ErrInvalidImage
+		}
+	}
+	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, ids, userID, sharedReaderTenant(ctx))
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]*string, len(documents))
+	for _, doc := range documents {
+		value := doc.Thumbnail
+		if value != nil && *value != "" && !strings.HasPrefix(*value, "data:image/") {
+			encoded := "/api/v1/documents/images/" + doc.KbID + "-" + url.PathEscape(*value)
+			value = &encoded
+		}
+		result[doc.ID] = value
+	}
+	return result, nil
+}
+
+// prepareDocumentRerunWithDelete fences only the parsing tasks this run will
+// replace. The enclosing transaction owns counter resets and queue publication.
+func (s *DocumentService) prepareDocumentRerunWithDelete(ctx context.Context, batch *documentRunBatch, op documentRun, stopper *DocumentStopService, receipts *[]documentCancelReceipt) error {
+	kinds := op.replacedTaskTypes()
+	tasks := make([]entity.Task, 0, len(batch.previous))
+	for _, task := range batch.previous {
+		if slices.Contains(kinds, task.TaskType) {
+			tasks = append(tasks, task)
+		}
+	}
+	return (&DocumentDeleteService{redis: stopper.redis}).fenceDocumentTasks(ctx, batch.kb, batch.documents, tasks, receipts)
+}
+
+type DatasetDocuments struct {
+	Filter   map[string]any   `json:"-"`
+	Docs     []map[string]any `json:"docs"`
+	Total    int64            `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"page_size"`
+}
+
+// ListDocumentsByDatasetIDWithOptions authorizes the actor before looking up
+// matches. Metadata is resolved before pagination and reused for the response.
+func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, user string, opts dao.DocumentListOptions, page, pageSize int) (*DatasetDocuments, common.ErrorCode, error) {
+	id, err := normalizeDatasetID(strings.TrimSpace(opts.KbID))
+	if err != nil {
+		return nil, common.CodeBadRequest, err
+	}
+	if page < 1 || pageSize < 1 || pageSize > 100 || page > (math.MaxInt/pageSize) || len(opts.Keywords) > 1024 {
+		return nil, common.CodeBadRequest, fmt.Errorf("invalid document pagination or keywords")
+	}
+	kb, err := s.kbDAO.GetReadableByID(ctx, id, user)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.CodeForbidden, ErrDatasetAccessDenied
+		}
+		return nil, common.CodeServerError, fmt.Errorf("dataset read failed")
+	}
+
+	opts.KbID, opts.Offset, opts.Limit = id, (page-1)*pageSize, pageSize
+	var metadata map[string]map[string]any
+	if opts.ForFilter || len(opts.Metadata) > 0 || opts.EmptyMetadata {
+		candidates, err := s.documentDAO.ListIDsByKBIDWithOptions(s.db.WithContext(ctx), opts, s.docEngine == nil)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("failed to get documents")
+		}
+		matches, fields, err := s.applyDocumentMetadataFilter(ctx, kb, opts, candidates)
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
+		if opts.ForFilter {
+			return s.GetDocumentFiltersByDatasetID(matches, fields), common.CodeSuccess, nil
+		}
+		opts.DocIDFilterApplied = true
+		opts.DocIDs = make([]string, len(matches))
+		for i, doc := range matches {
+			opts.DocIDs[i] = doc.ID
+		}
+		metadata = fields
+	}
+	rows, total, err := s.documentDAO.ListByKBIDWithOptions(s.db.WithContext(ctx), kb.TenantID, opts)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("document list failed")
+	}
+	if metadata == nil {
+		documents := make([]entity.Document, len(rows))
+		for i := range rows {
+			documents[i] = rows[i].Document
+		}
+		metadata, err = s.datasetDocumentMetadata(ctx, kb, documents)
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
+	}
+	result := &DatasetDocuments{Docs: make([]map[string]any, 0, len(rows)), Total: total, Page: page, PageSize: pageSize}
+	for _, doc := range rows {
+		row := mapDocumentListItem(&doc)
+		fields := metadata[doc.ID]
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		row["meta_fields"] = fields
+		result.Docs = append(result.Docs, row)
+	}
+	return result, common.CodeSuccess, nil
+}
+
+// A key can match any requested value. Different keys must all match the
+// same document. Empty metadata is an explicit selection, not a missing filter.
+func (s *DocumentService) applyDocumentMetadataFilter(ctx context.Context, kb *entity.Knowledgebase, opts dao.DocumentListOptions, candidates []entity.Document) ([]entity.Document, map[string]map[string]any, error) {
+	matches := make([]entity.Document, 0, len(candidates))
+	metadata := map[string]map[string]any{}
+	for batch := range slices.Chunk(candidates, 256) {
+		fields, err := s.datasetDocumentMetadata(ctx, kb, batch)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, doc := range batch {
+			current := fields[doc.ID]
+			if opts.EmptyMetadata {
+				if len(current) > 0 {
+					continue
+				}
+			} else {
+				matched := true
+				for key, wanted := range opts.Metadata {
+					values := documentMetadataLabels(current[key])
+					if !slices.ContainsFunc(wanted, func(v string) bool { return values[v] }) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+			matches = append(matches, doc)
+			metadata[doc.ID] = current
+		}
+	}
+	return matches, metadata, nil
+}
+
+func documentMetadataLabels(value any) map[string]bool {
+	labels := map[string]bool{}
+	switch typed := value.(type) {
+	case []any:
+		for _, item := range typed {
+			if item != nil {
+				labels[fmt.Sprint(item)] = true
+			}
+		}
+	case []string:
+		for _, item := range typed {
+			labels[item] = true
+		}
+	case nil:
+	default:
+		labels[fmt.Sprint(typed)] = true
+	}
+	return labels
+}
+
+// GetDocumentFiltersByDatasetID counts each metadata value once per document.
+func (s *DocumentService) GetDocumentFiltersByDatasetID(documents []entity.Document, metadata map[string]map[string]any) *DatasetDocuments {
+	filter := s.documentDAO.GetFilterByKBID(documents)
+	counts := map[string]map[string]int64{"empty_metadata": {"true": 0}}
+	for _, doc := range documents {
+		fields := metadata[doc.ID]
+		if len(fields) == 0 {
+			counts["empty_metadata"]["true"]++
+			continue
+		}
+		for key, value := range fields {
+			if key == "id" || key == "kb_id" || key == "empty_metadata" {
+				continue
+			}
+			for label := range documentMetadataLabels(value) {
+				if counts[key] == nil {
+					counts[key] = map[string]int64{}
+				}
+				counts[key][label]++
+			}
+		}
+	}
+	filter["metadata"] = counts
+	return &DatasetDocuments{Total: int64(len(documents)), Filter: filter}
+}
+
+func (s *DocumentService) datasetDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, documents []entity.Document) (map[string]map[string]any, error) {
+	metadata := make(map[string]map[string]any, len(documents))
+	if len(documents) == 0 {
+		return metadata, nil
+	}
+	if s.docEngine == nil {
+		if s.engineType != server.EngineType("") {
+			return nil, fmt.Errorf("configured document metadata engine is unavailable")
+		}
+		for _, doc := range documents {
+			if doc.MetaFields != nil {
+				metadata[doc.ID] = *doc.MetaFields
+			}
+		}
+		return metadata, nil
+	}
+	ids := make([]string, 0, len(documents))
+	allowed := map[string]bool{}
+	for _, doc := range documents {
+		ids = append(ids, doc.ID)
+		allowed[doc.ID] = true
+	}
+	result, err := s.metadataSvc.SearchMetadataContext(ctx, kb.ID, kb.TenantID, ids, len(ids))
+	if err != nil || result == nil {
+		return nil, fmt.Errorf("document metadata read failed")
+	}
+	for _, chunk := range result.Chunks {
+		id, ok := chunk["id"].(string)
+		if !ok || !allowed[id] || chunk["kb_id"] != kb.ID {
+			return nil, fmt.Errorf("metadata document scope mismatch")
+		}
+		if _, duplicate := metadata[id]; duplicate {
+			return nil, fmt.Errorf("duplicate document metadata")
+		}
+		fields, err := decodeDocumentMetadata(chunk["meta_fields"])
+		if err != nil {
+			return nil, fmt.Errorf("invalid document metadata")
+		}
+		metadata[id] = fields
+	}
+	return metadata, ctx.Err()
 }

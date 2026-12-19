@@ -214,7 +214,7 @@ func (s *AgentService) ListAgents(
 	userID string,
 	keywords string,
 	page, pageSize int,
-	orderby string,
+	orderBy string,
 	desc bool,
 	ownerIDs []string,
 	canvasCategory, canvasType string,
@@ -226,7 +226,7 @@ func (s *AgentService) ListAgents(
 	if page < 0 || pageSize < 0 || pageSize > 1000 || (page == 0) != (pageSize == 0) || (pageSize > 0 && page > math.MaxInt/pageSize) {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid pagination")
 	}
-	switch orderby {
+	switch orderBy {
 	case "create_time", "update_time", "title", "id":
 	default:
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid orderby")
@@ -241,28 +241,28 @@ func (s *AgentService) ListAgents(
 	default:
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
 	}
-	// Build the set of tenant IDs the user is authorised to query.
+	// Build the set of tenant IDs the user is authorized to query.
 	memberships, err := s.userTenantDAO.GetActiveByUserIDWithContext(ctx, userID)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read tenant memberships.")
 	}
-	authorised := make(map[string]struct{}, len(memberships)+1)
+	authorized := make(map[string]struct{}, len(memberships)+1)
 	for _, membership := range memberships {
-		authorised[membership.TenantID] = struct{}{}
+		authorized[membership.TenantID] = struct{}{}
 	}
-	authorised[userID] = struct{}{}
+	authorized[userID] = struct{}{}
 
 	var effectiveOwnerIDs []string
 	if ownerIDs != nil {
 		for _, id := range ownerIDs {
-			if _, ok := authorised[id]; !ok {
+			if _, ok := authorized[id]; !ok {
 				return nil, common.CodeOperatingError, fmt.Errorf("only authorized owner_ids can be queried")
 			}
 		}
 		effectiveOwnerIDs = append([]string{}, ownerIDs...)
 	} else {
-		effectiveOwnerIDs = make([]string, 0, len(authorised))
-		for id := range authorised {
+		effectiveOwnerIDs = make([]string, 0, len(authorized))
+		for id := range authorized {
 			effectiveOwnerIDs = append(effectiveOwnerIDs, id)
 		}
 	}
@@ -274,7 +274,7 @@ func (s *AgentService) ListAgents(
 		userID,
 		page,
 		pageSize,
-		orderby,
+		orderBy,
 		desc,
 		keywords,
 		canvasCategory,
@@ -721,4 +721,60 @@ func (s *AgentService) ListAgentTags(ctx context.Context, userID, category strin
 		return tags[i].Count > tags[j].Count
 	})
 	return tags, common.CodeSuccess, nil
+}
+
+// UpdateAgent changes only the supplied draft fields. Publishing remains a separate operation.
+func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string, req *SaveAgentRequest) (common.ErrorCode, error) {
+	dsl, err := validateAgentSave(req, false)
+	if err != nil {
+		return common.CodeArgumentError, err
+	}
+	return s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
+		updates := map[string]any{}
+		if req.Avatar != nil {
+			updates["avatar"] = *req.Avatar
+		}
+		category := row.CanvasCategory
+		if req.CanvasCategory != nil {
+			category = *req.CanvasCategory
+			updates["canvas_category"] = category
+		}
+		if req.Title != nil {
+			updates["title"] = strings.TrimSpace(*req.Title)
+		}
+		if req.Title != nil || (category != row.CanvasCategory && row.Title != nil) {
+			title := row.Title
+			if req.Title != nil {
+				title = req.Title
+			}
+			var duplicates int64
+			if err := tx.Model(&entity.UserCanvas{}).Where("id <> ? AND user_id = ? AND title = ? AND canvas_category = ?", row.ID, actorID, strings.TrimSpace(*title), category).Count(&duplicates).Error; err != nil {
+				return err
+			}
+			if duplicates > 0 {
+				return errAgentTitleExists
+			}
+		}
+		if req.Description != nil {
+			updates["description"] = *req.Description
+		}
+		if req.CanvasType != nil {
+			updates["canvas_type"] = *req.CanvasType
+		}
+		if req.Permission != nil {
+			updates["permission"] = *req.Permission
+		}
+		if dsl != nil {
+			updates["dsl"] = dsl
+			updates["release"] = false
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		rows, err := s.canvasDAO.UpdateFields(tx, actorID, row.ID, updates)
+		if err == nil && rows != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return err
+	})
 }

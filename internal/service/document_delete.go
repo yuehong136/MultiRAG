@@ -266,6 +266,64 @@ func LockedDeleteDocuments(tx *gorm.DB, datasetID string, ids []string) ([]entit
 	return documents, tasks, nil
 }
 
+// fenceDocumentTasks protects both delete and reparse from workers using stale
+// task IDs. The caller holds the document and task locks and owns compensation.
+func (s *DocumentDeleteService) fenceDocumentTasks(ctx context.Context, kb *entity.Knowledgebase, documents []entity.Document, tasks []entity.Task, receipts *[]documentCancelReceipt) error {
+	byID := make(map[string]entity.Document, len(documents))
+	for _, doc := range documents {
+		byID[doc.ID] = doc
+	}
+	if len(tasks) > 0 && s.redis == nil {
+		return documentDeleteError("task cancellation unavailable", nil)
+	}
+	// Validate every trusted runtime binding before the first Redis write.
+	bindings := make(map[string]string, len(tasks))
+	for _, task := range tasks {
+		raw, binding, err := (&TaskService{redis: s.redis}).readBinding(ctx, task.ID)
+		if err != nil {
+			return documentDeleteError("task runtime unavailable", err)
+		}
+		if binding != nil {
+			doc := byID[task.DocID]
+			if binding.TenantID != kb.TenantID || binding.ResourceID != doc.ID || binding.PrincipalID != doc.CreatedBy {
+				return documentDeleteError("task runtime does not belong to document", nil)
+			}
+			bindings[task.ID] = raw
+		}
+	}
+	for _, task := range tasks {
+		receipt := documentCancelReceipt{taskID: task.ID, token: uuid.NewString(), previousBinding: bindings[task.ID]}
+		// Retain the token even if the acknowledgement is lost; rollback can
+		// inspect/CAS only this attempt without erasing another cancellation.
+		*receipts = append(*receipts, receipt)
+		if receipt.previousBinding != "" {
+			var binding taskBinding
+			if err := json.Unmarshal([]byte(receipt.previousBinding), &binding); err != nil {
+				return err
+			}
+			if binding.State == "active" {
+				written, err := s.redis.Eval(ctx, cancelRuntimeScript, []string{taskRuntimePrefix + task.ID, task.ID + "-cancel"}, receipt.previousBinding, receipt.token, int(taskRuntimeTTL.Seconds())).Int()
+				if err != nil || written != 1 {
+					return documentDeleteError("task cancellation changed; retry", err)
+				}
+			}
+		} else {
+			written, err := s.redis.SetNX(ctx, task.ID+"-cancel", receipt.token, taskRuntimeTTL).Result()
+			if err != nil {
+				return documentDeleteError("task cancellation failed", err)
+			}
+			if !written {
+				value, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
+				if err != nil || value == "" {
+					return documentDeleteError("existing cancellation unavailable", err)
+				}
+			}
+		}
+
+	}
+	return nil
+}
+
 func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, userID string, ids []string) (*documentDeleteSnapshot, error) {
 	snapshot := &documentDeleteSnapshot{}
 	receipts := []documentCancelReceipt{}
@@ -299,56 +357,10 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 		if _, err := readDocumentDeleteFiles(tx, kb.TenantID, ids, true); err != nil {
 			return err
 		}
-		byID := make(map[string]entity.Document, len(documents))
-		for _, doc := range documents {
-			byID[doc.ID] = doc
-		}
-		if len(tasks) > 0 && s.redis == nil {
-			return documentDeleteError("task cancellation unavailable", nil)
-		}
-		// Validate every trusted runtime binding before the first Redis write.
-		bindings := make(map[string]string, len(tasks))
-		for _, task := range tasks {
-			raw, binding, err := (&TaskService{redis: s.redis}).readBinding(ctx, task.ID)
-			if err != nil {
-				return documentDeleteError("task runtime unavailable", err)
-			}
-			if binding != nil {
-				doc := byID[task.DocID]
-				if binding.TenantID != kb.TenantID || binding.ResourceID != doc.ID || binding.PrincipalID != doc.CreatedBy {
-					return documentDeleteError("task runtime does not belong to document", nil)
-				}
-				bindings[task.ID] = raw
-			}
+		if err := s.fenceDocumentTasks(ctx, kb, documents, tasks, &receipts); err != nil {
+			return err
 		}
 		for _, task := range tasks {
-			receipt := documentCancelReceipt{taskID: task.ID, token: uuid.NewString(), previousBinding: bindings[task.ID]}
-			// Retain the token even if the acknowledgement is lost; rollback can
-			// inspect/CAS only this attempt without erasing another cancellation.
-			receipts = append(receipts, receipt)
-			if receipt.previousBinding != "" {
-				var binding taskBinding
-				if err := json.Unmarshal([]byte(receipt.previousBinding), &binding); err != nil {
-					return err
-				}
-				if binding.State == "active" {
-					written, err := s.redis.Eval(ctx, cancelRuntimeScript, []string{taskRuntimePrefix + task.ID, task.ID + "-cancel"}, receipt.previousBinding, receipt.token, int(taskRuntimeTTL.Seconds())).Int()
-					if err != nil || written != 1 {
-						return documentDeleteError("task cancellation changed; retry", err)
-					}
-				}
-			} else {
-				written, err := s.redis.SetNX(ctx, task.ID+"-cancel", receipt.token, taskRuntimeTTL).Result()
-				if err != nil {
-					return documentDeleteError("task cancellation failed", err)
-				}
-				if !written {
-					value, err := s.redis.Get(ctx, task.ID+"-cancel").Result()
-					if err != nil || value == "" {
-						return documentDeleteError("existing cancellation unavailable", err)
-					}
-				}
-			}
 			message := ""
 			if task.ProgressMsg != nil {
 				message = *task.ProgressMsg

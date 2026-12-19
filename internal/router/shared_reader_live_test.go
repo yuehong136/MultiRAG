@@ -36,11 +36,16 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	if err := f.DB.AutoMigrate(&entity.Document{}, &entity.File2Document{}); err != nil {
 		t.Fatal(err)
 	}
-	kb, doc, active, name, key := common.GenerateUUID(), common.GenerateUUID(), "1", "doc.txt", "preview.png"
+	kb, doc, active, name, key := common.GenerateUUID(), common.GenerateUUID(), "1", "doc.txt", "preview-part-no-extension"
+	empty, base64ID, foreignID := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
+	dataURI := "data:image/png;base64,AAAA"
 	bound, source := common.GenerateUUID(), "agent"
 	for _, row := range []any{
 		&entity.Knowledgebase{ID: kb, Name: "example", TenantID: f.owner, Permission: "me", CreatedBy: f.owner, EmbdID: "none", ParserConfig: entity.JSONMap{}, Status: &active},
 		&entity.Document{ID: doc, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Name: &name, Location: &name, Thumbnail: &key, Status: &active},
+		&entity.Document{ID: empty, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Status: &active},
+		&entity.Document{ID: base64ID, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Thumbnail: &dataURI, Status: &active},
+		&entity.Document{ID: foreignID, KbID: common.GenerateUUID(), CreatedBy: "foreign", ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Thumbnail: &key, Status: &active},
 		&entity.APIToken{Token: common.GenerateUUID(), Beta: &bound, TenantID: f.owner, Source: &source, DialogID: &doc},
 	} {
 		if err := f.DB.Create(row).Error; err != nil {
@@ -66,11 +71,18 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 		for _, selection := range []string{`"` + kb + `"`, `["` + kb + `"]`} {
 			call("POST", "searchbots/retrieval_test", auth, `{"question":"q","kb_id":`+selection+`}`, ok)
 		}
-		data := call("GET", "thumbnails?doc_ids="+doc, auth, "", ok)
-		if ok && data.(map[string]any)[doc] != "/api/v1/documents/images/"+kb+"-"+key {
-			t.Fatal("incorrect thumbnail")
+		data := call("GET", "thumbnails?doc_ids=%20"+doc+"%20&doc_ids=&doc_ids="+empty+"&doc_ids="+base64ID+"&doc_ids="+foreignID+"&doc_ids="+base64ID, auth, "", ok)
+		if ok {
+			thumbs := data.(map[string]any)
+			if len(thumbs) != 3 || thumbs[doc] != "/api/v1/documents/images/"+kb+"-"+key || thumbs[base64ID] != dataURI {
+				t.Fatal("incorrect thumbnail scope", thumbs)
+			}
+			if v, exists := thumbs[empty]; !exists || v != nil {
+				t.Fatal("missing empty thumbnail", thumbs)
+			}
 		}
 	}
+	call("GET", "thumbnails?doc_ids=%20&doc_ids=", f.key, "", false)
 	if probe.calls.Load() != 6 {
 		t.Fatal("rejected requests reached retrieval")
 	}
@@ -91,6 +103,9 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		if want != nil && bytes.Equal(want, raster.Bytes()) && res.Header.Get("Content-Type") != "image/png" {
+			t.Fatal("expected PNG from decoded bytes")
+		}
 		data, err := io.ReadAll(res.Body)
 		if err != nil || res.StatusCode != status || want != nil && !bytes.Equal(data, want) {
 			t.Fatalf("%s status %d, bytes %d", path, res.StatusCode, len(data))

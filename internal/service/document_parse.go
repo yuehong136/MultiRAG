@@ -648,6 +648,11 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 					return err
 				}
 			}
+			if op.clear && op.run == "1" {
+				if err := s.prepareDocumentRerunWithDelete(ctx, batch, op, stopper, &receipts); err != nil {
+					return err
+				}
+			}
 			if op.run == "2" {
 				if err := stopper.cancelLocked(ctx, tx, batch.kb, batch.documents, batch.previous, &receipts); err != nil {
 					return err
@@ -687,6 +692,14 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 	}
 	// A COMMIT acknowledgement may be lost after SQL persisted. Never release
 	// cancellation fences or restore deleted history over an accepted reset.
+	if commitAttempted && len(receipts) > 0 && len(publication.tasks) > 0 {
+		// The same SQL transaction inserts every replacement. Only compensate
+		// cancellation when a rollback can be independently established.
+		var count int64
+		if readErr := s.db.WithContext(context.WithoutCancel(ctx)).Model(&entity.Task{}).Where("id=?", publication.tasks[0].ID).Count(&count).Error; readErr != nil || count != 0 {
+			return common.CodeServerError, errors.New("Document reparse commit could not be confirmed")
+		}
+	}
 	if commitAttempted && len(publication.tasks) == 0 {
 		if op.run == "2" {
 			return common.CodeServerError, ErrDocumentStopUncertain
@@ -762,16 +775,12 @@ func (op documentRun) updateDocuments(ctx context.Context, tx *gorm.DB, b *docum
 			values["update_time"] = gorm.Expr("GREATEST(COALESCE(update_time,0)+1,?)", time.Now().UnixMilli())
 		}
 		if op.clear {
-			values["token_num"], values["chunk_num"] = 0, 0
+			values["token_num"], values["chunk_num"], values["process_duration"] = 0, 0, 0
 		}
 		if !op.strictStop && (op.clear || op.run == "1") {
 			// Preserve analysis/index tasks. The older chunks endpoint manages only
 			// ordinary parsing, while ingest can also replace a completed dataflow.
-			kinds := []string{""}
-			if !op.parseChunks {
-				kinds = append(kinds, "dataflow", "dataflow_rerun")
-			}
-			if err := tx.Where("doc_id=? AND task_type IN ?", doc.ID, kinds).Delete(&entity.Task{}).Error; err != nil {
+			if err := tx.Where("doc_id=? AND task_type IN ?", doc.ID, op.replacedTaskTypes()).Delete(&entity.Task{}).Error; err != nil {
 				return err
 			}
 		}
@@ -878,4 +887,11 @@ func (s *DocumentService) restoreRunHistory(ctx context.Context, userID string, 
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (op documentRun) replacedTaskTypes() []string {
+	if op.parseChunks {
+		return []string{""}
+	}
+	return []string{"", "dataflow", "dataflow_rerun"}
 }

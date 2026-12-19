@@ -282,7 +282,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		&entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Status: &active, Name: kb, ParserConfig: entity.JSONMap{"llm_id": "model", "enable_metadata": true, "metadata": map[string]any{"foo": "value"}, "field_map": "old"}, ChunkNum: 1, TokenNum: 7},
 		&entity.Knowledgebase{ID: other, TenantID: "foreign", CreatedBy: "foreign", Status: &active, Name: other, ParserConfig: entity.JSONMap{}},
 		&entity.UserCanvas{ID: flowID, UserID: owner},
-		&entity.Document{ID: pdf, KbID: kb, CreatedBy: owner, Status: &active, Run: &done, ParserID: "naive", Type: "pdf", Location: &pdfName, Name: &pdfName, ChunkNum: 1, TokenNum: 7, ParserConfig: entity.JSONMap{"task_page_size": 2}},
+		&entity.Document{ID: pdf, KbID: kb, CreatedBy: owner, Status: &active, Run: &done, ParserID: "naive", Type: "pdf", Location: &pdfName, Name: &pdfName, ChunkNum: 1, TokenNum: 7, ProcessDuration: 23, ParserConfig: entity.JSONMap{"task_page_size": 2}},
 		&entity.Document{ID: csv, KbID: kb, CreatedBy: owner, Status: &active, Run: &idle, ParserID: "table", Type: "txt", Location: &csvName, Name: &csvName, ParserConfig: entity.JSONMap{}},
 		&entity.Document{ID: pipeline, KbID: kb, CreatedBy: owner, Status: &active, Run: &idle, ParserID: "naive", PipelineID: &flowID, ParserConfig: entity.JSONMap{}},
 		&entity.Document{ID: other, KbID: other, CreatedBy: "foreign", Status: &active, Run: &idle, ParserID: "naive", ParserConfig: entity.JSONMap{}},
@@ -319,12 +319,18 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if f.Config.Elasticsearch.Username != "" {
+			req.SetBasicAuth(f.Config.Elasticsearch.Username, f.Config.Elasticsearch.Password)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Error(err)
 			return
 		}
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Error("owner index delete HTTP status", resp.StatusCode)
+		}
 		exists, err := es.ChunkStoreExists(ctx, base, kb)
 		f.Journal.Event("cleanup-owner-index", map[string]any{"index": base, "confirmed": err == nil && !exists})
 		if err != nil || exists {
@@ -358,6 +364,17 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 			t.Fatal("history", rows, err)
 		}
 	}
+	oldKey := f.Prefix + f.Prefix + "old-cancel"
+	assertRerun := func(wantFlag int64, wantSeconds float64) {
+		t.Helper()
+		if n, err := f.Redis.Exists(ctx, oldKey).Result(); err != nil || n != wantFlag {
+			t.Fatal("stale task cancellation", n, err)
+		}
+		var duration float64
+		if err := f.Read.QueryRow("select process_duration from t_ai_documents where id=$1", pdf).Scan(&duration); err != nil || duration != wantSeconds {
+			t.Fatal(duration, err)
+		}
+	}
 	queue := f.Prefix + "te.0.common"
 	request := &IngestDocumentRequest{DocIDs: []string{pdf, csv, pipeline, pdf}, Run: 1, ApplyKB: true, Delete: true}
 	for _, bad := range []*IngestDocumentRequest{{DocIDs: []string{pdf, other}, Run: "1", Delete: true}, {DocIDs: []string{pdf}, Run: true}, {DocIDs: []string{pdf, "unknown"}, Run: "1"}} {
@@ -373,6 +390,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		t.Fatal(code, err)
 	}
 	read(pdf, done, 1, 1, 7)
+	assertRerun(0, 23)
 	if err := f.Redis.Del(ctx, queue).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +398,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		t.Fatal(code, err)
 	}
 	read(pdf, active, 2, 0, 0)
+	assertRerun(1, 0)
 	read(csv, active, 2, 0, 0)
 	read(pipeline, active, 1, 0, 0)
 	var config, fieldMap bool
@@ -403,6 +422,9 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 			t.Fatal(payload, err)
 		}
 		if payload["doc_id"] == pdf {
+			if n, err := f.Redis.Exists(ctx, f.Prefix+payload["id"].(string)+"-cancel").Result(); err != nil || n != 0 {
+				t.Fatal("replacement task was cancelled", n, err)
+			}
 			pdfTasks = append(pdfTasks, payload["id"].(string))
 		}
 		if payload["doc_id"] == pipeline {

@@ -318,3 +318,24 @@ func TestChatSessionUpdateTimestampsAndScope(t *testing.T) {
 		t.Fatal("wrong tenant accepted")
 	}
 }
+
+func TestGetChatResolvesEachDatasetOnce(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
+	active := "1"
+	if err := db.Create(&entity.UserTenant{ID: "m", TenantID: "user-1", UserID: "user-1", Role: "owner", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		if err := db.Create(&entity.Knowledgebase{ID: id, Name: "kb-" + id, TenantID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&entity.Chat{}).Where("id=?", "chat-1").Update("kb_ids", entity.JSONSlice{"first", "missing", "second"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	chat, err := NewChatService().GetChat("user-1", "chat-1")
+	if err != nil || len(chat.DatasetIDs) != 2 || len(chat.KBNames) != 2 || chat.DatasetIDs[0] != "first" || chat.DatasetIDs[1] != "second" || chat.KBNames[0] != "kb-first" || chat.KBNames[1] != "kb-second" {
+		t.Fatal(chat, err)
+	}
+}
