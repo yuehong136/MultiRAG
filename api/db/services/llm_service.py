@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -24,7 +24,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.image_usage_service import ImageUsageContext, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
-from common.token_utils import num_tokens_from_string
+from common.token_utils import ChatTokens, agent_run_usage, num_tokens_from_string
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
 
 _owned_bundles: ContextVar[list["LLMBundle"] | None] = ContextVar("owned_llm_bundles", default=None)
@@ -227,17 +227,30 @@ class LLMBundle(LLM4Tenant):
 
     def _start_langfuse_observation(self, **kwargs: Any) -> _TraceObservation:
         try:
+            run = agent_run_usage.get()
+            tenant_id = getattr(self, "langfuse_trace_tenant_id", self.tenant_id)
+            if run is not None and run.tenant_id != tenant_id:
+                run = None
             observation = start_langfuse_observation(
                 self.langfuse,
-                tenant_id=getattr(self, "langfuse_trace_tenant_id", self.tenant_id),
-                session_id=getattr(self, "langfuse_session_id", None),
-                user_id=getattr(self, "langfuse_user_id", None),
+                tenant_id=tenant_id,
+                session_id=getattr(self, "langfuse_session_id", None) or (run.session_id if run else None),
+                user_id=getattr(self, "langfuse_user_id", None) or (run.user_id if run else None),
                 **kwargs,
             )
             return _TraceObservation(observation)
         except Exception:
             logging.warning("Langfuse model observation start failed")
             return _TraceObservation()
+
+    @staticmethod
+    def _report_chat_usage(tokens: int) -> dict[str, int]:
+        prompt = tokens.prompt if isinstance(tokens, ChatTokens) else 0
+        completion = tokens.completion if isinstance(tokens, ChatTokens) else 0
+        total = int(tokens or 0)
+        if (run := agent_run_usage.get()) is not None:
+            run.record(prompt, completion, total)
+        return {"input": prompt, "output": completion, "total": total}
 
     def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
         if not self.is_tools:
@@ -604,7 +617,7 @@ class LLMBundle(LLM4Tenant):
         else:
             return {k: v for k, v in kwargs.items() if k in allowed_params}
 
-    def _run_coroutine_sync(self, coro):
+    def _run_coroutine_sync(self, coro: Any) -> Any:
         """在同步上下文中运行协程"""
         try:
             asyncio.get_running_loop()
@@ -613,13 +626,13 @@ class LLMBundle(LLM4Tenant):
 
         result_queue: queue.Queue = queue.Queue()
 
-        def runner():
+        def runner() -> None:
             try:
                 result_queue.put((True, asyncio.run(coro)))
             except Exception as e:
                 result_queue.put((False, e))
 
-        thread = threading.Thread(target=runner, daemon=True)
+        thread = threading.Thread(target=copy_context().run, args=(runner,), daemon=True)
         thread.start()
         thread.join()
 
@@ -645,7 +658,7 @@ class LLMBundle(LLM4Tenant):
             finally:
                 result_queue.put(StopIteration)
 
-        threading.Thread(target=runner, daemon=True).start()
+        threading.Thread(target=copy_context().run, args=(runner,), daemon=True).start()
 
         while True:
             item = result_queue.get()
@@ -743,11 +756,12 @@ class LLMBundle(LLM4Tenant):
             if self.is_tools and getattr(self.mdl, "is_tools", False) and not txt.strip():
                 txt = "**ERROR**: MODEL_ERROR - Model returned an empty final answer without visible content."
 
-            if used_tokens and not await self._record_usage_async(used_tokens):
+            usage = self._report_chat_usage(used_tokens)
+            if used_tokens and not await self._record_usage_async(int(used_tokens)):
                 logging.error("Could not record CHAT usage for %d tokens", used_tokens)
 
             if generation:
-                generation.update(output={"output": txt}, usage_details={"total_tokens": used_tokens})
+                generation.update(output={"output": txt}, usage_details=usage)
 
             return txt
         finally:
@@ -799,11 +813,12 @@ class LLMBundle(LLM4Tenant):
                         generation.update(output={"error": type(e).__name__})
                     raise
 
-                if total_tokens and not await self._record_usage_async(total_tokens):
+                usage = self._report_chat_usage(total_tokens)
+                if total_tokens and not await self._record_usage_async(int(total_tokens)):
                     logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
-                    generation.update(output={"output": ans}, usage_details={"total_tokens": total_tokens})
+                    generation.update(output={"output": ans}, usage_details=usage)
                 return
         finally:
             if self.langfuse:
@@ -853,11 +868,12 @@ class LLMBundle(LLM4Tenant):
                         generation.update(output={"error": type(e).__name__})
                     raise
 
-                if total_tokens and not await self._record_usage_async(total_tokens):
+                usage = self._report_chat_usage(total_tokens)
+                if total_tokens and not await self._record_usage_async(int(total_tokens)):
                     logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
-                    generation.update(output={"output": ans}, usage_details={"total_tokens": total_tokens})
+                    generation.update(output={"output": ans}, usage_details=usage)
                 return
         finally:
             if self.langfuse:

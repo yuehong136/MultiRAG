@@ -23,9 +23,10 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
+from contextvars import copy_context
 from copy import deepcopy
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -40,9 +41,11 @@ from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
+from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
 from common.exceptions import TaskCanceledException
 from common.misc_utils import get_uuid, hash_str2int
+from common.token_utils import AgentRunUsage, agent_run_usage
 from common.variable_utils import get_variable_param_value
 from core.prompts.generator import chunks_format
 from core.utils.redis_conn import REDIS_CONN
@@ -50,6 +53,7 @@ from core.utils.tts_cache import TTSModel, synthesize_with_cache
 
 if TYPE_CHECKING:
     from api.identity.run_context import RunContext
+    from common.mcp_tool_call_conn import MCPToolCallSession
 
 
 _logger = logging.getLogger(__name__)
@@ -381,7 +385,13 @@ class Canvas(Graph):
         self._id = canvas_id
 
     def load(self) -> None:
-        super().load()
+        self._mcp_openers: list[Callable[[list[MCPToolCallSession]], None]] = []
+        # Only components built from this DSL are owned by Canvas.run.
+        self._loading_components = True
+        try:
+            super().load()
+        finally:
+            self._loading_components = False
         self.history = self.dsl.get("history", [])
         if "globals" in self.dsl:
             self.globals = self.dsl["globals"]
@@ -458,7 +468,52 @@ class Canvas(Graph):
                 value = ""
             self.globals[f"env.{key}"] = value
 
+    @asynccontextmanager
+    async def mcp_sessions(self) -> AsyncIterator[None]:
+        """One session per configured server per turn, including nested agents."""
+        sessions: list[MCPToolCallSession] = []
+
+        def open_sessions() -> None:
+            for opener in self._mcp_openers:
+                opener(sessions)
+            for session in sessions:
+                if not session.wait_ready(timeout=20):
+                    _logger.warning("MCP session failed to initialize")
+
+        async def close_session(session: MCPToolCallSession) -> None:
+            try:
+                await session.close()
+            except Exception:
+                _logger.exception("MCP session cleanup failed")
+
+        try:
+            if self._mcp_openers:
+                # A cancelled worker can still acquire sessions. Drain it before cleanup.
+                with CancelScope(shield=True):
+                    await finish_owned_work(asyncio.to_thread(open_sessions))
+            yield
+        finally:
+            if sessions:
+                with CancelScope(shield=True):
+                    await finish_owned_work(asyncio.gather(*(close_session(session) for session in sessions)))
+
     async def run(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        usage = AgentRunUsage(self._tenant_id, self.artifact_session_id or self._id or self.task_id, self.artifact_owner_id)
+        async with self.mcp_sessions(), aclosing(self._run_impl(**kwargs)) as events:
+            while True:
+                # Do not expose this turn's context to the consumer between yields.
+                token = agent_run_usage.set(usage)
+                try:
+                    event = await anext(events, None)
+                finally:
+                    agent_run_usage.reset(token)
+                if event is None:
+                    break
+                if event.get("event") == "workflow_finished":
+                    event["data"]["usage"] = usage.snapshot()
+                yield event
+
+    async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         chat_template_kwargs = kwargs.get("chat_template_kwargs")
         if chat_template_kwargs is not None and not isinstance(chat_template_kwargs, dict):
             raise ValueError("chat_template_kwargs must be a JSON object or null.")
@@ -585,7 +640,7 @@ class Canvas(Graph):
                     if use_async:
                         await cpn_obj.invoke_async(**(call_kwargs or {}))
                         return
-                    await loop.run_in_executor(self._thread_pool, partial(sync_fn, **(call_kwargs or {})))
+                    await loop.run_in_executor(self._thread_pool, copy_context().run, partial(sync_fn, **(call_kwargs or {})))
 
             i = f
             while i < t:
@@ -945,9 +1000,9 @@ class Canvas(Graph):
         tasks = []
         for file in files:
             if file["mime_type"].find("image") >= 0:
-                tasks.append(loop.run_in_executor(self._thread_pool, image_to_base64, file))
+                tasks.append(loop.run_in_executor(self._thread_pool, copy_context().run, image_to_base64, file))
                 continue
-            tasks.append(loop.run_in_executor(self._thread_pool, parse_file, file))
+            tasks.append(loop.run_in_executor(self._thread_pool, copy_context().run, parse_file, file))
         return await asyncio.gather(*tasks)
 
     def get_files(self, files: list[dict] | None, layout_recognize: str | None = None) -> list[str]:

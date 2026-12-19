@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import command
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Tenant, UserTenant
+from api.db.db_models import Tenant, UserCanvas, UserTenant
 from tests.support.agent_tags import read_agent, seed_agent, tags_http_api
 from tests.support.database import _alembic_config, scratch_database
 
@@ -73,6 +73,22 @@ def test_exact_tokens_or_and_existing_list_contract(tags_api: dict[str, Any]) ->
     assert get(env, tags="ml", keywords=keyword, owner_ids=env["owners"][0])["total"] == 1
     denied = env["client"].get(env["base"] + "/api/v1/agents", params={"owner_ids": env["owners"][3], "tags": "ml"}, timeout=30).json()
     assert denied["retcode"] != 0 and denied["data"] is False
+
+
+def test_imported_tag_whitespace_matches_counts_and_type_filter(tags_api: dict[str, Any]) -> None:
+    env = tags_api
+    keyword = uuid4().hex
+    tag = keyword + ".+ [1] %_"
+    match = seed_agent(env, tags=f" first,  {tag}  , last ", title=keyword)
+    other = seed_agent(env, tags=f"first,{tag},last", title=keyword)
+    seed_agent(env, tags=tag + "-more", title=keyword)
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == match).values(canvas_type="Study"))
+        db.commit()
+    assert {"tag": tag, "count": 2} in get(env, "/tags")
+    assert {row["id"] for row in get(env, tags=tag, keywords=keyword)["canvas"]} == {match, other}
+    result = get(env, tags=tag, keywords=keyword, canvas_type="Study")
+    assert result["total"] == 1 and result["canvas"][0]["id"] == match
 
 
 def test_visible_tag_counts_sort_category_and_inactive_membership(tags_api: dict[str, Any]) -> None:

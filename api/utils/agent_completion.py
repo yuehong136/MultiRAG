@@ -41,6 +41,9 @@ def public_agent_event(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("event") in TOOL_EVENTS:
         for field in _BUILDER_ONLY_TOOL_FIELDS:
             data.pop(field, None)
+    elif event.get("event") == "workflow_finished":
+        data.pop("inputs", None)
+        data.pop("outputs", None)
     elif event.get("event") == "node_started":
         # A model step's thoughts quote the prompt it starts from.
         data.pop("thoughts", None)
@@ -87,6 +90,7 @@ class AgentCompletionAccumulator:
         self.trace: list[dict[str, Any]] = []
         self.final: dict[str, Any] = {}
         self.terminal: dict[str, Any] = {}
+        self.usage: dict[str, int] | None = None
         self.has_output = False
 
     def add(self, event: dict[str, Any]) -> None:
@@ -118,6 +122,8 @@ class AgentCompletionAccumulator:
             # the pause. Keep the form as the JSON response's terminal event.
             if kind != "message_end" or self.terminal.get("event") != "user_inputs":
                 self.terminal = copy.deepcopy(event)
+            if kind == "workflow_finished" and isinstance(usage := data.get("usage"), dict):
+                self.usage = {key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens", "calls") if type(usage.get(key)) is int}
             if kind == "workflow_finished" and isinstance(outputs := data.get("outputs"), dict):
                 self.has_output |= any(not key.startswith("_") and value not in (None, "", [], {}) for key, value in outputs.items())
             if kind == "user_inputs":
@@ -137,6 +143,8 @@ class AgentCompletionAccumulator:
         answer = copy.deepcopy(self.terminal or self.final)
         data = answer.setdefault("data", {})
         data.update(content=self.content, reference=copy.deepcopy(self.reference))
+        if self.usage is not None:
+            data["usage"] = self.usage.copy()
         if self.structured:
             data["structured"] = copy.deepcopy(self.structured)
         if self.return_trace:

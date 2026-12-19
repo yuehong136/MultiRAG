@@ -349,6 +349,28 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
     return client
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_published_session_exposes_run_usage_once_without_workflow_payload(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    usage = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6, "calls": 1}
+
+    async def completion(**kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
+        yield {"event": "message", "data": {"content": "hi"}}
+        yield {"event": "workflow_finished", "data": {"usage": usage, "inputs": {"private": "secret-input"}, "outputs": {"private": "secret-output"}}}
+        yield {"event": "message_end", "data": {"reference": {"doc_aggs": [1]}}}
+
+    monkeypatch.setattr(_route_module("api.apps.restful_apis.agent"), "agent_completion", completion)
+    response = agent_route_stubs.post("/api/v1/agents/chat/completions", json={"agent_id": "agent-1", "release": True, "query": "hi", "stream": stream})
+    assert response.status_code == 200
+    assert "secret-" not in response.text and response.text.count('"usage"') == 1
+    if stream:
+        assert _frames(response.text)["workflow_finished"] == {"usage": usage}
+        assert response.text.endswith("data:[DONE]\n\n")
+    else:
+        answer = response.json()["data"]
+        assert answer["event"] == "message_end"
+        assert answer["data"] == {"usage": usage, "content": "hi", "reference": {"doc_aggs": [1]}}
+
+
 def test_restful_agent_completions_stream_frames(agent_route_stubs):
     resp = agent_route_stubs.post(
         "/api/v1/agents/chat/completions",
