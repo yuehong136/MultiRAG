@@ -399,6 +399,35 @@ func (c *MultiRAGClient) ListUserIngestionTasks(cmd *Command) (ResponseIf, error
 	return result, nil
 }
 
+func (c *MultiRAGClient) APIRemoveTaskCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	ids, _ := cmd.Params["tasks"].([]string)
+	if !common.ValidIngestionTaskIDs(ids) {
+		return nil, fmt.Errorf("invalid ingestion task IDs")
+	}
+	resp, err := c.HTTPClient.RequestBounded(http.MethodDelete, "/datasets/ingestion/tasks", "api", nil, map[string]any{"tasks": ids}, 4<<20)
+	if err != nil {
+		return nil, fmt.Errorf("ingestion task removal request failed")
+	}
+	if err := checkResponse("remove ingestion tasks", resp, true); err != nil {
+		return nil, err
+	}
+	var result CommonResponse
+	if json.Unmarshal(resp.Body, &result) != nil || len(result.Data) != len(ids) {
+		return nil, fmt.Errorf("invalid ingestion removal result")
+	}
+	for i, row := range result.Data {
+		if row["task_id"] != ids[i] || row["remove"] != "success" {
+			return nil, fmt.Errorf("ingestion task removal not confirmed")
+		}
+		result.Data[i] = map[string]any{"task_id": ids[i], "remove": "success"}
+	}
+	result.Duration, result.Message = resp.Duration, ""
+	return &result, nil
+}
+
 func (c *MultiRAGClient) getDatasetID(datasetName string) (string, error) {
 	resp, err := c.HTTPClient.Request("GET", "/datasets", "api", nil, nil)
 	if err != nil {
