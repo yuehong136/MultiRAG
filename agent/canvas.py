@@ -467,6 +467,8 @@ class Canvas(Graph):
         self.path = [node for node in self.path if isinstance(node, str) and self.components.get(node) is not None]
         resuming = bool(self.path and self.get_component_type(self.path[0]).lower() == "userfillup" and (not self.history or self.history[-1][0] != "assistant"))
         if not resuming:
+            # A fresh turn must not resend uploads from a restored snapshot.
+            self.globals["sys.files"] = []
             self.globals["sys.query"] = kwargs.get("query") if kwargs.get("query") is not None else ""
         self.add_user_input(kwargs.get("query"))
         # A pause replaces path with the pending nodes; completed outputs are

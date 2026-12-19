@@ -21,13 +21,16 @@ class Model:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.prompts: list[tuple[str, list[dict[str, Any]]]] = []
 
     async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> str:
         self.calls.append(kwargs)
+        self.prompts.append((system, history))
         return '{"answer": 0}'
 
     async def async_chat_streamly_delta(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str]:
         self.calls.append(kwargs)
+        self.prompts.append((system, history))
         yield "answer"
 
 
@@ -185,3 +188,51 @@ async def test_inherited_agent_generation_reads_canvas_options_without_explicit_
     else:
         assert await component._generate_async(messages) == '{"answer": 0}'
     assert model.calls == [{"chat_template_kwargs": {"enable_thinking": False, "limit": 0}}]
+
+
+@pytest.mark.parametrize("mode", ["normal", "stream", "structured"])
+@pytest.mark.parametrize("placement", ["automatic", "system", "prompt"])
+async def test_uploads_reach_current_prompt_once(workflow: tuple[list[Canvas], Model], monkeypatch: pytest.MonkeyPatch, mode: str, placement: str) -> None:
+    canvases, model = workflow
+    canvas = load(canvases, mode)
+    image = "data:image/png;base64,QUJD"
+    node = canvas.get_component_obj("LLM:test")
+    node._param.visual_files_var = "sys.files"
+    if placement == "system":
+        node._param.sys_prompt = "Review {sys.files}"
+    elif placement == "prompt":
+        node._param.prompts = "{sys.query}: {sys.files}"
+
+    async def uploads(self: Canvas, files: list[dict[str, str]], layout: str | None) -> list[str]:
+        return ["first document", image, "second {sys.query}", image]
+
+    monkeypatch.setattr(Canvas, "get_files_async", uploads)
+    canvas.history.append(("user", "unfinished question"))
+    events = [event async for event in canvas.run(query="review", files=[{"id": "upload"}])]
+    assert events[-1]["event"] == "workflow_finished" and not canvas.error
+    assert model.calls == [{"images": [image]}]
+    system, history = model.prompts[0]
+    content = history[-1]["content"]
+    assert "review" in content and "unfinished question" not in content
+    rendered = system + content
+    assert image not in rendered and rendered.count("first document") == rendered.count("second {sys.query}") == 1
+    assert rendered.index("first document") < rendered.index("second")
+    assert ("first document" in system) == (placement == "system")
+    if placement == "automatic":
+        assert content == "review\n\nfirst document\n\nsecond {sys.query}"
+
+    restored = load(canvases, mode, str(canvas))
+    events = [event async for event in restored.run(query="again")]
+    assert events[-1]["event"] == "workflow_finished" and not restored.error
+    assert model.calls[-1] == {} and restored.globals["sys.files"] == []
+    assert "first document" not in str(model.prompts[-1])
+
+
+def test_collector_skips_unparsed_upload_descriptors(workflow: tuple[list[Canvas], Model]) -> None:
+    canvas = load(workflow[0], "normal")
+    node = canvas.get_component_obj("LLM:test")
+    canvas.globals["sys.files"] = [{"id": "secret"}, None, "parsed"]
+    node._param.prompts = "ordinary"
+    assert node._collect_sys_files() == (["parsed"], [])
+    node._param.prompts = "Review {sys.files}"
+    assert node._collect_sys_files() == ([], [])
