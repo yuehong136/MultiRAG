@@ -792,6 +792,8 @@ func (p *Parser) parseAdminShowUsersCommands() (*Command, error) {
 		p.nextToken()
 		cmd := NewCommand("admin_show_users_summary_command")
 		return cmd, nil
+	case TokenPlan:
+		return p.parseAdminShowUsersPlan()
 	case TokenActivity:
 		return p.parseAdminShowUsersActivity()
 	default:
@@ -2187,4 +2189,13 @@ func (p *Parser) parseAdminUseAPIServer() (*Command, error) {
 func (p *Parser) parseAdminUseAdminServer() (*Command, error) {
 	p.nextToken()
 	return NewCommand("admin_use_admin_server"), p.finishServerCommand()
+}
+
+func (p *Parser) parseAdminShowUsersPlan() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenSummary {
+		return nil, fmt.Errorf("expected SUMMARY")
+	}
+	p.nextToken()
+	return NewCommand("admin_show_users_plan_command"), nil
 }

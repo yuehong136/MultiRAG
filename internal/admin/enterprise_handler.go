@@ -1515,3 +1515,12 @@ func (h *Handler) EnableOrDisableModel(c *gin.Context) {
 	}
 	success(c, result, "")
 }
+
+func (h *Handler) ShowUsersPlanSummary(c *gin.Context) {
+	data, err := h.service.ShowUsersPlanSummary()
+	if err != nil {
+		errorResponse(c, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	success(c, data, "")
+}

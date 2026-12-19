@@ -1816,3 +1816,11 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 	result.Duration = resp.Duration
 	return result, nil
 }
+
+func (c *CLI) AdminShowUsersPlanCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/users/plan/summary", "admin", nil, nil)
+	return decodeAdminObject(cmd, resp, err)
+}

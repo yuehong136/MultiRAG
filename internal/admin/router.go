@@ -112,6 +112,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.PUT("/users/:username/role", r.handler.UpdateUserRole)
 			protected.GET("/users/:username/permission", r.handler.ShowUserPermission)
 			protected.GET("/users/summary", r.handler.ShowUsersSummary)
+			protected.GET("/users/plan/summary", r.handler.ShowUsersPlanSummary)
 			protected.GET("/users/activity", r.handler.ShowUsersActivity)
 			protected.GET("/users/reports", r.handler.ListUsersReports)
 			protected.GET("/users/storage", r.handler.ListUsersStorage)

@@ -170,6 +170,8 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminShowUserIndexCommand(cmd)
 	case "admin_show_user_permission_command":
 		return c.AdminShowUserPermissionCommand(cmd)
+	case "admin_show_users_plan_command":
+		return c.AdminShowUsersPlanCommand(cmd)
 	case "admin_show_users_summary_command":
 		return c.AdminShowUsersSummaryCommand(cmd)
 	case "admin_show_users_activity_command":

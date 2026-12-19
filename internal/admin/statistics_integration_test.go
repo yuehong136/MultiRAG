@@ -155,6 +155,12 @@ func TestAdminStatisticsIntegration(t *testing.T) {
 		return s
 	}
 	before := snapshot()
+	f.request(t, "GET", "/users/plan/summary", "", "", 401)
+	f.request(t, "GET", "/users/plan/summary", "", f.userToken, 403)
+	f.request(t, "GET", "/users/plan/summary", "", token, 501)
+	if _, err := f.command(t, "SHOW USERS PLAN SUMMARY;"); err == nil || !strings.Contains(err.Error(), "not implemented") {
+		t.Fatal("plan summary dispatch", err)
+	}
 	resp, err := f.command(t, "LIST USERS;")
 	if err != nil || len(resp.(*cli.CommonResponse).Data) != 2 {
 		t.Fatal(resp, err)

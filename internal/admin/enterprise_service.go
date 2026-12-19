@@ -965,3 +965,7 @@ func (s *Service) ListInstanceModels(userID, providerName, instanceName string) 
 func (s *Service) EnableOrDisableModel(userID, providerName, instanceName, modelName, modelID, status string) (map[string]interface{}, error) {
 	return nil, errEnterpriseModels
 }
+
+func (s *Service) ShowUsersPlanSummary() (map[string]any, error) {
+	return nil, errors.New("user plan summary requires the enterprise edition")
+}

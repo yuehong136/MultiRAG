@@ -877,6 +877,7 @@ SQL Commands (Admin Mode):
   LOGIN ADMIN 'email' [PASSWORD 'password'];          - Login as admin
   LOGOUT;                                                - End the current session
   LIST USERS;                                            - List all users
+  SHOW USERS PLAN SUMMARY;                               - Plan usage (enterprise)
   SHOW USER 'email';                                     - Show user details
   CREATE USER 'email' 'password';                        - Create new user
   DROP USER 'email';                                     - Delete user
