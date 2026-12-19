@@ -81,6 +81,10 @@ func (b *BeginComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		state.SetSys("user_id", uid)
 	}
 
+	if payload, ok := inputs["webhook_payload"].(map[string]any); ok && len(payload) > 0 {
+		state.SetSys("webhook_payload", payload)
+	}
+
 	// Passthrough: a shallow copy keeps the caller's map un-aliased.
 	out := make(map[string]any, len(inputs))
 	mapsCopy(out, inputs)
@@ -105,18 +109,20 @@ func (b *BeginComponent) Stream(ctx context.Context, inputs map[string]any) (<-c
 // strings live on the struct / method above.
 func (b *BeginComponent) Inputs() map[string]string {
 	return map[string]string{
-		"query":   "User query string (the chat input).",
-		"user_id": "Optional user/tenant identifier.",
-		"inputs":  "Optional free-form inputs map; passthrough only.",
+		"query":           "User query string (the chat input).",
+		"user_id":         "Optional user/tenant identifier.",
+		"webhook_payload": "Optional structured webhook request.",
+		"inputs":          "Optional free-form inputs map; passthrough only.",
 	}
 }
 
 // Outputs returns the same keys as Inputs (Begin is a passthrough).
 func (b *BeginComponent) Outputs() map[string]string {
 	return map[string]string{
-		"query":   "Query string (passthrough).",
-		"user_id": "User id, if provided (passthrough).",
-		"inputs":  "Raw inputs map (passthrough).",
+		"query":           "Query string (passthrough).",
+		"webhook_payload": "Structured webhook request.",
+		"user_id":         "User id, if provided (passthrough).",
+		"inputs":          "Raw inputs map (passthrough).",
 	}
 }
 

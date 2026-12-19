@@ -15,6 +15,16 @@ import (
 	"multirag/internal/common"
 )
 
+// RunEvent carries serialized output for webhook replies and trace events.
+type RunEvent struct {
+	Type      string
+	Data      string
+	MessageID string
+	CreatedAt int64
+	TaskID    string
+	SessionID string
+}
+
 // RunResult is the outcome of one invocation. The service stores the
 // outcome before sending it to the caller and owns the Redis run lease.
 type RunResult struct {

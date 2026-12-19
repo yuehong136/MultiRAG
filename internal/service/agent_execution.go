@@ -139,17 +139,18 @@ func browserModelFromBinding(tenantID string, bound *models.ChatModel) (componen
 // AgentRunRequest is the explicit Go execution API, independent of Python sessions.
 // Resume uses the immutable stored DSL and accepts exactly one interrupt target.
 type AgentRunRequest struct {
-	chatSnapshot json.RawMessage
-	pinSnapshot  bool
-	uploads      []map[string]any
-	sessionID    string
-	previousRun  string
-	Query        string         `json:"query,omitempty"`
-	Inputs       map[string]any `json:"inputs,omitempty"`
-	VersionID    string         `json:"version_id,omitempty"`
-	RunID        string         `json:"run_id,omitempty"`
-	InterruptID  string         `json:"interrupt_id,omitempty"`
-	Resume       any            `json:"resume,omitempty"`
+	webhookPayload map[string]any
+	chatSnapshot   json.RawMessage
+	pinSnapshot    bool
+	uploads        []map[string]any
+	sessionID      string
+	previousRun    string
+	Query          string         `json:"query,omitempty"`
+	Inputs         map[string]any `json:"inputs,omitempty"`
+	VersionID      string         `json:"version_id,omitempty"`
+	RunID          string         `json:"run_id,omitempty"`
+	InterruptID    string         `json:"interrupt_id,omitempty"`
+	Resume         any            `json:"resume,omitempty"`
 }
 
 type AgentRunEvent struct {
@@ -270,10 +271,13 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		}
 		input := map[string]any{}
 		for k, v := range req.Inputs {
-			if k == "state" || strings.HasPrefix(k, "__") || k == "user_id" {
+			if k == "state" || strings.HasPrefix(k, "__") || k == "user_id" || k == "webhook_payload" {
 				return nil, common.CodeArgumentError, fmt.Errorf("Reserved input field.")
 			}
 			input[k] = v
+		}
+		if req.webhookPayload != nil {
+			input["webhook_payload"] = req.webhookPayload
 		}
 		input["query"] = req.Query
 		input["user_id"] = actorID

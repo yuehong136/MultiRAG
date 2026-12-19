@@ -34,6 +34,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
+	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/dsl"
 	"multirag/internal/agent/sandbox"
 	agenttool "multirag/internal/agent/tool"
@@ -618,4 +619,47 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, actorID, agen
 		return false, common.CodeServerError, fmt.Errorf("Unable to delete agent session.")
 	}
 	return rows > 0, common.CodeSuccess, nil
+}
+
+func (s *AgentService) LoadCanvasByID(ctx context.Context, userID, canvasID string) (*entity.UserCanvas, error) {
+	row, err := dao.NewUserCanvasVersionDAO().LoadAccessibleCanvas(ctx, userID, canvasID)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(row.DSL))
+	dec.UseNumber()
+	if err = dec.Decode(&row.UserCanvas.DSL); err != nil {
+		return nil, err
+	}
+	return &row.UserCanvas, nil
+}
+
+// RunAgentWithWebhook preserves the triggering user's authority and the exact
+// DSL whose webhook method, authentication and schema were just checked.
+func (s *AgentService) RunAgentWithWebhook(ctx context.Context, userID string, cv *entity.UserCanvas, payload map[string]any) (<-chan canvas.RunEvent, error) {
+	snapshot, err := json.Marshal(cv.DSL)
+	if err != nil {
+		return nil, err
+	}
+	events, _, err := s.RunAgent(ctx, userID, cv.ID, &AgentRunRequest{chatSnapshot: snapshot, webhookPayload: payload})
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan canvas.RunEvent)
+	go func() {
+		defer close(out)
+		for ev := range events {
+			data, err := json.Marshal(ev.Data)
+			if err != nil {
+				data = []byte(`{"message":"Cannot serialize webhook event"}`)
+				ev.Event = "error"
+			}
+			select {
+			case out <- canvas.RunEvent{Type: ev.Event, Data: string(data), MessageID: ev.MessageID, TaskID: ev.TaskID, SessionID: ev.SessionID, CreatedAt: ev.CreatedAt}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
 }

@@ -33,6 +33,7 @@ import (
 
 // AgentHandler agent handler
 type AgentHandler struct {
+	loader       canvasLoader
 	agentService *service.AgentService
 	fileService  *service.FileService
 	loadPrompt   func(string) (string, error)
@@ -40,7 +41,7 @@ type AgentHandler struct {
 
 // NewAgentHandler create agent handler
 func NewAgentHandler(agentService *service.AgentService) *AgentHandler {
-	return &AgentHandler{agentService: agentService, fileService: service.NewFileService()}
+	return &AgentHandler{loader: agentService, agentService: agentService, fileService: service.NewFileService()}
 }
 
 // DownloadAgentFile accepts only runtime upload IDs owned by the authenticated caller.
@@ -245,6 +246,21 @@ func (h *AgentHandler) GetAgentVersion(c *gin.Context) {
 	jsonResponse(c, common.CodeSuccess, row, "")
 }
 
+// ParseQuery reports malformed escapes that URL.Query silently drops.
+func agentUploadURL(u *url.URL) (string, bool) {
+	if u.ForceQuery {
+		return "", false
+	}
+	if u.RawQuery == "" {
+		return "", true
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q) != 1 || len(q["url"]) != 1 || strings.TrimSpace(q.Get("url")) == "" {
+		return "", false
+	}
+	return q.Get("url"), true
+}
+
 // UploadAgentFile accepts repeated multipart file fields for authenticated callers.
 // Public beta uploads continue through the Python gateway and never gain a Go principal.
 func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
@@ -258,10 +274,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		jsonError(c, code, err.Error())
 		return
 	}
-	// URL.Query silently drops malformed escapes. This endpoint accepts no
-	// query component, including an empty '?' marker, before parsing files.
-	if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
-		jsonError(c, common.CodeArgumentError, "Provide multipart file fields only.")
+	rawURL, valid := agentUploadURL(c.Request.URL)
+	if !valid {
+		jsonError(c, common.CodeArgumentError, "Invalid upload parameters.")
 		return
 	}
 	err := c.Request.ParseMultipartForm(32 << 20)
@@ -275,6 +290,15 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 	form := c.Request.MultipartForm
 	if len(form.Value) != 0 || len(form.File) != 1 || len(form.File["file"]) == 0 {
 		jsonError(c, common.CodeArgumentError, "Provide multipart file fields only.")
+		return
+	}
+	if rawURL != "" && len(form.File["file"]) == 1 {
+		result, code, err := h.agentService.UploadURL(c.Request.Context(), user.ID, c.Param("agent_id"), rawURL)
+		if err != nil {
+			jsonError(c, code, err.Error())
+			return
+		}
+		jsonResponse(c, common.CodeSuccess, result, "")
 		return
 	}
 	result, code, err := h.agentService.UploadFiles(c.Request.Context(), user.ID, c.Param("agent_id"), form.File["file"])

@@ -891,3 +891,35 @@ func TestAgentExecutionIntegrationFileDescriptorForm(t *testing.T) {
 	}
 	f.journal.Event("opaque-file-form-resumed", map[string]any{"run_id": runID, "interrupt_id": interrupt, "message": message, "checkpoint_absent": true})
 }
+
+func TestAgentExecutionIntegrationWebhookUsesAuthorizedSnapshot(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	row := f.create(t, svc, f.owner, agentMessageDSL("from webhook"), "team")
+	ctx := t.Context()
+	if _, err := svc.LoadCanvasByID(ctx, f.revoked, row.ID); err == nil {
+		t.Fatal("revoked member saw canvas")
+	}
+	cv, err := svc.LoadCanvasByID(ctx, f.team, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := f.reserveRun(t, svc)
+	events, err := svc.RunAgentWithWebhook(ctx, f.team, cv, map[string]any{"body": map[string]any{"count": 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received bool
+	for ev := range events {
+		if ev.Type == "message" && strings.Contains(ev.Data, "from webhook") {
+			received = true
+		}
+		if ev.Type == "error" {
+			t.Fatal("webhook run failed")
+		}
+	}
+	rec := f.record(t, runID)
+	if !received || rec.ActorID != f.team || rec.Status != "succeeded" || rec.Input["webhook_payload"] == nil || !bytes.Contains(rec.DSL, []byte("9007199254740993")) {
+		t.Fatal("invalid actor, payload, terminal status or rounded DSL")
+	}
+}

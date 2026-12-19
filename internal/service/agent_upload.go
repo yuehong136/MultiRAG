@@ -58,6 +58,31 @@ func (s *AgentService) UploadFiles(ctx context.Context, userID, canvasID string,
 	if _, code, err := s.requireCanvasAccess(ctx, userID, canvasID); err != nil {
 		return nil, code, err
 	}
+	if code, err := checkAgentUploadQuota(ctx, userID); err != nil {
+		return nil, code, err
+	}
+	return uploadAgentFiles(ctx, userID, files, storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage()))
+}
+
+// UploadURL checks the caller's access and quota before fetching any bytes.
+func (s *AgentService) UploadURL(ctx context.Context, userID, canvasID, rawURL string) (*AgentUploadDescriptor, common.ErrorCode, error) {
+	if _, code, err := s.requireCanvasAccess(ctx, userID, canvasID); err != nil {
+		return nil, code, err
+	}
+	if code, err := checkAgentUploadQuota(ctx, userID); err != nil {
+		return nil, code, err
+	}
+	result, err := NewFileService().UploadFromURL(ctx, userID, rawURL)
+	if err != nil {
+		if errors.Is(err, ErrAgentUploadCleanup) {
+			return nil, common.CodeServerError, ErrAgentUploadCleanup
+		}
+		return nil, common.CodeArgumentError, errors.New("Unable to import the requested URL.")
+	}
+	return result, common.CodeSuccess, nil
+}
+
+func checkAgentUploadQuota(ctx context.Context, userID string) (common.ErrorCode, error) {
 	// Match the existing runtime upload document quota without relying on
 	// Document.CreatedBy, which may differ from the knowledgebase tenant.
 	limit, err := strconv.ParseInt(os.Getenv("MAX_FILE_NUM_PER_USER"), 10, 64)
@@ -65,18 +90,18 @@ func (s *AgentService) UploadFiles(ctx context.Context, userID, canvasID string,
 		limit, err = 0, nil
 	}
 	if err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("invalid runtime upload quota configuration")
+		return common.CodeServerError, fmt.Errorf("invalid runtime upload quota configuration")
 	}
 	if limit > 0 {
 		count, err := dao.NewUserCanvasVersionDAO().CountTenantDocuments(ctx, userID)
 		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("unable to check runtime upload quota")
+			return common.CodeServerError, fmt.Errorf("unable to check runtime upload quota")
 		}
 		if count >= limit {
-			return nil, common.CodeOperatingError, fmt.Errorf("Exceed the maximum file number of a free user!")
+			return common.CodeOperatingError, fmt.Errorf("Exceed the maximum file number of a free user!")
 		}
 	}
-	return uploadAgentFiles(ctx, userID, files, storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage()))
+	return common.CodeSuccess, nil
 }
 
 func uploadAgentFiles(ctx context.Context, userID string, files []*multipart.FileHeader, store storage.Storage) (any, common.ErrorCode, error) {
