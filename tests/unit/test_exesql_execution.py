@@ -248,3 +248,27 @@ def test_unknown_rowcount_empty_fetch_keeps_later_statements(monkeypatch: pytest
     tool._invoke(sql="first;empty;last")
     assert tool.output("json") == [[{"value": 1}], {"content": "No record in the database!"}, [{"value": 1}]]
     assert connection.rollbacks == 0 and connection.closed
+
+
+@pytest.mark.parametrize("engine", ["mysql", "mariadb", "oceanbase", "postgres"])
+def test_database_driver_receives_only_validated_address(monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
+    import socket
+
+    tool = SQLTool(engine)
+    tool._param.host = "db.invalid"
+    looked_up: list[str] = []
+    connected: list[str] = []
+
+    def resolve(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        looked_up.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+
+    def connect(**kwargs: Any) -> Connection:
+        connected.append(kwargs["host"])
+        return Connection(tool)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(exesql.psycopg2 if engine == "postgres" else exesql.pymysql, "connect", connect)
+    tool._invoke(sql="first")
+    assert looked_up == ["db.invalid"]
+    assert connected == ["8.8.8.8"] and tool.executed == ["first"]
