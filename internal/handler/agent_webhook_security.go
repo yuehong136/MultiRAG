@@ -53,7 +53,7 @@ func validateWebhookSecurity(
 	canvasID string,
 ) error {
 	if len(securityCfg) == 0 {
-		return nil
+		return fmt.Errorf("webhook security is required")
 	}
 	if err := validateMaxBodySize(c, securityCfg); err != nil {
 		return err
@@ -155,7 +155,7 @@ func validateIPWhitelist(c *gin.Context, cfg map[string]any) error {
 func validateRateLimit(canvasID string, cfg map[string]any) error {
 	rawRL, ok := cfg["rate_limit"].(map[string]any)
 	if !ok || len(rawRL) == 0 {
-		return nil
+		rawRL = map[string]any{"limit": 60, "per": "minute"}
 	}
 	limitF, ok := rawRL["limit"].(float64)
 	if !ok {
@@ -209,8 +209,26 @@ func validateRateLimit(canvasID string, cfg map[string]any) error {
 }
 
 func validateAuth(c *gin.Context, cfg map[string]any) error {
-	authType, _ := cfg["auth_type"].(string)
-	if authType == "" || authType == "none" {
+	authType, configured := cfg["auth_type"]
+	if !configured || authType == "none" {
+		allowed := false
+		switch v := cfg["allow_anonymous"].(type) {
+		case bool:
+			allowed = v
+		case int:
+			allowed = v != 0
+		case json.Number:
+			n, err := v.Int64()
+			allowed = err == nil && n != 0
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1", "true", "yes", "on":
+				allowed = true
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("anonymous webhook access requires allow_anonymous to be true")
+		}
 		return nil
 	}
 	switch authType {
@@ -221,7 +239,7 @@ func validateAuth(c *gin.Context, cfg map[string]any) error {
 	case "jwt":
 		return validateJWTAuth(c, cfg)
 	}
-	return fmt.Errorf("unsupported auth_type: %s", authType)
+	return fmt.Errorf("unsupported auth_type")
 }
 
 func webhookAuthHeader(c *gin.Context, name string) string {

@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"net/http/httptest"
 	"strings"
@@ -108,11 +109,17 @@ func TestValidateIPWhitelist_RejectForeign(t *testing.T) {
 	}
 }
 
-// TestValidateAuth_NoneIsAllow covers the auth_type=="none" no-op.
-func TestValidateAuth_NoneIsAllow(t *testing.T) {
+func TestValidateAuth_ExplicitAnonymous(t *testing.T) {
 	c := securityCtx(t, "1.2.3.4:0", nil)
-	if err := validateAuth(c, map[string]any{"auth_type": "none"}); err != nil {
-		t.Errorf("auth_type=none: err = %v, want nil", err)
+	for _, v := range []any{true, " YeS ", "on", "true", "1", 1, json.Number("1")} {
+		if err := validateAuth(c, map[string]any{"auth_type": "none", "allow_anonymous": v}); err != nil {
+			t.Error(v, err)
+		}
+	}
+	for _, v := range []any{false, nil, "false", "0", 0, json.Number("0"), []string{"true"}} {
+		if validateAuth(c, map[string]any{"auth_type": "none", "allow_anonymous": v}) == nil {
+			t.Errorf("allowed %v", v)
+		}
 	}
 }
 
@@ -280,10 +287,19 @@ func TestValidateJWTAuth_ReservedClaimRejected(t *testing.T) {
 	}
 }
 
-// TestValidateRateLimit_NoConfig covers the no-rate-limit branch.
-func TestValidateRateLimit_NoConfig(t *testing.T) {
+func TestValidateRateLimit_Default(t *testing.T) {
+	r := webhookRedis(t)
 	if err := validateRateLimit("c1", map[string]any{}); err != nil {
-		t.Errorf("no rate_limit: err = %v, want nil", err)
+		t.Fatal(err)
+	}
+	// A 60-per-minute bucket has 59 tokens after one call and a two-window TTL.
+	if r.HGet("rl:tb:c1", "tokens") != "59" || r.TTL("rl:tb:c1") != 2*time.Minute {
+		t.Fatal("unexpected default rate limit")
+	}
+	// Pin the timestamp ahead of the clock to avoid refills at a second boundary.
+	r.HSet("rl:tb:c1", "tokens", "0", "timestamp", "4102444800")
+	if err := validateRateLimit("c1", map[string]any{}); err == nil || !strings.Contains(err.Error(), "too many requests") {
+		t.Fatal(err)
 	}
 }
 

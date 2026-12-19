@@ -78,6 +78,10 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		return
 	}
 
+	if isTest && cv.UserID != user.ID {
+		jsonError(c, common.CodeDataError, "Only the owner of the agent is authorized for this operation.")
+		return
+	}
 	if strings.EqualFold(cv.CanvasCategory, "DataFlow") || strings.EqualFold(cv.CanvasCategory, "dataflow_canvas") {
 		jsonError(c, common.CodeDataError, "Dataflow can not be triggered by webhook.")
 		return

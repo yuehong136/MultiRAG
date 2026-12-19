@@ -21,16 +21,41 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
 	"multirag/internal/common"
+	rediscli "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/server"
 )
+
+func webhookRedis(t *testing.T) *miniredis.Miniredis {
+	t.Helper()
+	if rediscli.Get() != nil {
+		t.Fatal("webhook test requires its own Redis")
+	}
+	r := miniredis.RunT(t)
+	port, err := strconv.Atoi(r.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rediscli.Init(&server.RedisConfig{Host: r.Host(), Port: port}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := rediscli.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return r
+}
 
 // fakeCanvasLoader is a stand-in canvasLoader for webhook tests. It
 // returns the canned canvas/run events configured at construction time
@@ -68,7 +93,8 @@ func makeWebhookCanvas(id, userID, mode string, params map[string]any) *entity.U
 				"obj": map[string]any{
 					"component_name": "Begin",
 					"params": map[string]any{
-						"mode": mode,
+						"mode":     mode,
+						"security": map[string]any{"auth_type": "none", "allow_anonymous": true},
 					},
 				},
 			},
@@ -194,6 +220,7 @@ func TestWebhook_RejectsDisallowedMethod(t *testing.T) {
 
 // TestWebhook_TokenAuthPasses pins the happy path for token auth.
 func TestWebhook_TokenAuthPasses(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
 			"auth_type": "token",
@@ -221,6 +248,7 @@ func TestWebhook_TokenAuthPasses(t *testing.T) {
 
 // TestWebhook_TokenAuthFails: header value mismatch → 102.
 func TestWebhook_TokenAuthFails(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
 			"auth_type": "token",
@@ -249,7 +277,7 @@ func TestWebhook_TokenAuthFails(t *testing.T) {
 func TestWebhook_BodySizeLimit(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
-			"max_body_size": "1kb",
+			"max_body_size": "1kb", "auth_type": "none", "allow_anonymous": true,
 		},
 	})
 	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
@@ -288,6 +316,7 @@ func TestWebhook_BodySizeLimitTooLarge(t *testing.T) {
 // TestWebhook_BasicAuthPasses / TestWebhook_BasicAuthFails exercise the
 // HTTP Basic branch.
 func TestWebhook_BasicAuthPasses(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
 			"auth_type": "basic",
@@ -311,6 +340,7 @@ func TestWebhook_BasicAuthPasses(t *testing.T) {
 }
 
 func TestWebhook_BasicAuthFails(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
 			"auth_type": "basic",
@@ -334,6 +364,7 @@ func TestWebhook_BasicAuthFails(t *testing.T) {
 
 // TestWebhook_SchemaExtractionRequired: missing required field → 102.
 func TestWebhook_SchemaExtractionRequired(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"schema": map[string]any{
 			"query": map[string]any{
@@ -362,6 +393,7 @@ func TestWebhook_SchemaExtractionRequired(t *testing.T) {
 
 // TestWebhook_SchemaExtractionTypeMismatch: non-numeric in number field.
 func TestWebhook_SchemaExtractionTypeMismatch(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"schema": map[string]any{
 			"body": map[string]any{
@@ -392,6 +424,7 @@ func TestWebhook_SchemaExtractionTypeMismatch(t *testing.T) {
 // Immediately mode returns the configured status code and runs the
 // canvas detached.
 func TestWebhook_ImmediatelyReturnsConfiguredStatus(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"execution_mode": "Immediately",
 		"response": map[string]any{
@@ -422,6 +455,7 @@ func TestWebhook_ImmediatelyReturnsConfiguredStatus(t *testing.T) {
 // TestWebhook_DefaultModeAggregatesContent covers the non-Immediately
 // path: streaming message + message_end events get concatenated.
 func TestWebhook_DefaultModeAggregatesContent(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"execution_mode": "Streaming",
 	})
@@ -459,6 +493,7 @@ func TestWebhook_DefaultModeAggregatesContent(t *testing.T) {
 
 // TestWebhook_InvalidResponseStatusRange rejects bad config (status 500).
 func TestWebhook_InvalidResponseStatusRange(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 500},
@@ -496,7 +531,7 @@ func TestWebhook_FindWebhookBegin_NoComponents(t *testing.T) {
 func TestWebhook_BodySizeStreamBounded(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"security": map[string]any{
-			"max_body_size": "1kb",
+			"max_body_size": "1kb", "auth_type": "none", "allow_anonymous": true,
 		},
 	})
 	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
@@ -530,6 +565,7 @@ func TestWebhook_BodySizeStreamBounded(t *testing.T) {
 // saw a confusing schema-validation error instead of the documented
 // "not implemented" envelope.
 func TestWebhook_MultipartReturns501(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
@@ -550,6 +586,7 @@ func TestWebhook_MultipartReturns501(t *testing.T) {
 }
 
 func TestWebhook_ContentTypeMismatchReturns102(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"content_types":  "application/json",
 		"execution_mode": "Immediately",
@@ -574,6 +611,7 @@ func TestWebhook_ContentTypeMismatchReturns102(t *testing.T) {
 }
 
 func TestWebhook_ContentTypesEmptyAllowsAnything(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		// content_types deliberately omitted
 		"execution_mode": "Immediately",
@@ -591,6 +629,7 @@ func TestWebhook_ContentTypesEmptyAllowsAnything(t *testing.T) {
 }
 
 func TestWebhook_ContentTypeMissingHeaderRejected(t *testing.T) {
+	webhookRedis(t)
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"content_types":  "application/json",
 		"execution_mode": "Immediately",
@@ -630,13 +669,14 @@ func (f *recordingWebhookLoader) RunAgentWithWebhook(ctx context.Context, userID
 }
 
 func TestWebhookRejectsTruncatedOrInvalidBody(t *testing.T) {
+	webhookRedis(t)
 	for _, tc := range []struct{ contentType, body string }{
 		{"application/json", strings.Repeat(" ", 1001) + "{}"},
 		{"application/json", "{"},
 		{"application/x-www-form-urlencoded", "field=%ZZ"},
 		{"application/x-www-form-urlencoded", "field=" + strings.Repeat("a", 1000)},
 	} {
-		cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{"security": map[string]any{"max_body_size": "1kb"}, "execution_mode": "Streaming"})
+		cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{"security": map[string]any{"max_body_size": "1kb", "auth_type": "none", "allow_anonymous": true}, "execution_mode": "Streaming"})
 		loader := &recordingWebhookLoader{fakeCanvasLoader: &fakeCanvasLoader{canvas: cv}}
 		c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", tc.body, tc.contentType)
 		c.Request.ContentLength = -1
@@ -649,6 +689,7 @@ func TestWebhookRejectsTruncatedOrInvalidBody(t *testing.T) {
 }
 
 func TestWebhookSeparatesHeadersAndRequiresCompletion(t *testing.T) {
+	webhookRedis(t)
 	for _, event := range []string{"workflow_finished", "error", "waiting_for_user", "cancelled", "message"} {
 		cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{"security": map[string]any{"auth_type": "token", "token": map[string]any{"token_header": "X-Hook", "token_value": "secret"}}, "execution_mode": "Streaming"})
 		loader := &recordingWebhookLoader{fakeCanvasLoader: &fakeCanvasLoader{canvas: cv, events: []canvas.RunEvent{{Type: event}}}}
@@ -686,5 +727,27 @@ func TestWebhookPersistedDSLNumbers(t *testing.T) {
 	}
 	if err = validateRateLimit("test", map[string]any{"rate_limit": map[string]any{"limit": json.Number("3"), "per": "invalid"}}); err == nil || !strings.Contains(err.Error(), "rate_limit.per") {
 		t.Fatal(err)
+	}
+}
+
+func TestWebhookExplicitAccessAndTestOwner(t *testing.T) {
+	webhookRedis(t)
+	for _, test := range []struct {
+		path     string
+		security any
+		message  string
+	}{
+		{"/webhook", nil, "security is required"},
+		{"/webhook", map[string]any{"auth_type": "none"}, "allow_anonymous"},
+		{"/webhook/test", map[string]any{"auth_type": "none", "allow_anonymous": true}, "Only the owner"},
+	} {
+		cv := makeWebhookCanvas("c1", "other", "Webhook", map[string]any{"security": test.security, "execution_mode": "Streaming"})
+		loader := &recordingWebhookLoader{fakeCanvasLoader: &fakeCanvasLoader{canvas: cv}}
+		c, w := webhookCtx("POST", "/api/v1/agents/c1"+test.path, "{}", "application/json")
+		(&AgentHandler{loader: loader}).Webhook(c)
+		code, msg := errBody(t, w.Body.Bytes())
+		if code != int(common.CodeDataError) || !strings.Contains(msg, test.message) || loader.payload != nil {
+			t.Errorf("unexpected webhook outcome %s", w.Body)
+		}
 	}
 }
