@@ -952,7 +952,9 @@ class Canvas(Graph):
                     obj.append({"component_id": agent_ids[0], "trace": [{"path": path, "tool_name": func_name, "arguments": params, "result": result, "elapsed_time": elapsed_time}]})
             else:
                 obj = [{"component_id": agent_ids[0], "trace": [{"path": path, "tool_name": func_name, "arguments": params, "result": result, "elapsed_time": elapsed_time}]}]
-            REDIS_CONN.set_obj(f"{self.task_id}-{self.message_id}-logs", obj, 60 * 10)
+            if REDIS_CONN.set_obj(f"{self.task_id}-{self.message_id}-logs", obj, 60 * 10) and self._id:
+                # Only the server can bind this canvas/message pair to an execution task.
+                REDIS_CONN.set_obj(f"agent-log-task:{self._id}:{self.message_id}", self.task_id, 60 * 10)
         except Exception as e:
             logging.exception(e)
 
