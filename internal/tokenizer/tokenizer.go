@@ -309,6 +309,9 @@ func (p *analyzerPool) shrinkLoop() {
 // shrink removes idle instances that have exceeded the idle timeout
 // while keeping at least MinSize instances
 func (p *analyzerPool) shrink() {
+	// A maintenance tick may overlap Close while retrieval is shutting down.
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if !p.initialized {
 		return
 	}

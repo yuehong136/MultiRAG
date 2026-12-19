@@ -47,6 +47,25 @@ func testDictionaryPath() string {
 	return filepath.Join(utility.GetProjectRoot(), "resource")
 }
 
+func TestCloseDuringShrink(t *testing.T) {
+	// Reproduce the shutdown interleaving when retrieval setup fails after a
+	// maintenance tick, without depending on the 30-second ticker or a backend.
+	p := &analyzerPool{
+		initialized: true,
+		instances:   make(chan *poolInstance, 1),
+		stopCh:      make(chan struct{}),
+	}
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		p.shrink()
+	}()
+	p.Close()
+	if p.initialized {
+		t.Fatal("pool remained active after shutdown")
+	}
+}
+
 // TestConcurrentTokenize tests concurrent tokenization with dynamic pool expansion and shrinking
 func TestConcurrentTokenize(t *testing.T) {
 	// Use small pool to test expansion
