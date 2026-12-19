@@ -199,7 +199,7 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 		if err != nil {
 			return err
 		}
-		if _, err = c.Writer.Write(append(append([]byte("data: "), raw...), []byte("\\n\\n")...)); err != nil {
+		if _, err = c.Writer.Write(append(append([]byte("data: "), raw...), []byte("\n\n")...)); err != nil {
 			return err
 		}
 		return controller.Flush()
@@ -218,7 +218,7 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 				return
 			}
 		}
-		if _, err := c.Writer.Write([]byte("data: [DONE]\\n\\n")); err == nil {
+		if _, err := c.Writer.Write([]byte("data: [DONE]\n\n")); err == nil {
 			_ = controller.Flush()
 		}
 	}

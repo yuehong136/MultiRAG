@@ -27,7 +27,7 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 		writeAgentEventStream(c, events, session)
 		return w.Body.String()
 	}
-	if raw := render("session", false); !strings.Contains(raw, `"session_id":"session"`) || strings.Count(raw, "[DONE]") != 1 {
+	if raw := render("session", false); !strings.Contains(raw, `"session_id":"session"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata: [DONE]\n\n") {
 		t.Fatal(raw)
 	}
 	if raw := render("session", true); raw != "" {
@@ -36,8 +36,11 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 	if raw := render("", false); raw != "" {
 		t.Fatal(raw)
 	}
+	if frame := render("", false, service.AgentRunEvent{Event: "workflow_finished"}); !strings.HasSuffix(frame, "\n\n") || strings.Contains(frame, "[DONE]") {
+		t.Fatal(frame)
+	}
 	raw := render("session", false, service.AgentRunEvent{SessionID: "session", Event: "waiting_for_user", Data: map[string]any{"fn": func() {}, "question": "q"}})
-	if strings.Count(raw, "session_id") != 1 || !strings.Contains(raw, `"fn":null`) || !strings.Contains(raw, `"question":"q"`) || strings.Count(raw, "[DONE]") != 1 {
+	if strings.Count(raw, "session_id") != 1 || !strings.Contains(raw, `"fn":null`) || !strings.Contains(raw, `"question":"q"`) || strings.Count(raw, "[DONE]") != 1 || !strings.HasSuffix(raw, "\n\ndata: [DONE]\n\n") {
 		t.Fatal(raw)
 	}
 }
