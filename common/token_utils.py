@@ -1,12 +1,35 @@
+import hashlib
 import os
+import shutil
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import tiktoken
 
 from common.file_utils import get_project_base_directory
 
-tiktoken_cache_dir = get_project_base_directory()
-os.environ["TIKTOKEN_CACHE_DIR"] = tiktoken_cache_dir
-# encoder = tiktoken.encoding_for_model("gpt-3.5-turbo")
+
+def _ensure_tiktoken_cache() -> str:
+    cache_dir = get_project_base_directory()
+    os.environ["TIKTOKEN_CACHE_DIR"] = cache_dir
+    bundled = Path(cache_dir, "ragflow_deps", "cl100k_base.tiktoken")
+    encoding_url = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
+    cached = Path(cache_dir, hashlib.sha1(encoding_url.encode(), usedforsecurity=False).hexdigest())
+    if bundled.is_file() and not cached.exists():
+        # Concurrent workers must never see a partially copied vocabulary.
+        with bundled.open("rb") as source, NamedTemporaryFile(dir=cache_dir, delete_on_close=False) as tmp:
+            shutil.copyfileobj(source, tmp)
+            tmp.close()
+            try:
+                os.link(tmp.name, cached)
+            except FileExistsError:
+                # Another worker published its complete copy first.
+                if not cached.is_file():
+                    raise
+    return cache_dir
+
+
+tiktoken_cache_dir = _ensure_tiktoken_cache()
 encoder = tiktoken.get_encoding("cl100k_base")
 
 
