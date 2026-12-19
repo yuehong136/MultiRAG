@@ -38,6 +38,7 @@ type Router struct {
 	openaiChatHandler    *handler.OpenAIChatHandler
 	chatHandler          *handler.ChatHandler
 	chatChannelHandler   *handler.ChatChannelHandler
+	langfuseHandler      *handler.LangfuseHandler
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
 	mcpHandler           *handler.MCPHandler
@@ -66,6 +67,7 @@ func NewRouter(
 	chunkHandler *handler.ChunkHandler,
 	chatHandler *handler.ChatHandler,
 	chatChannelHandler *handler.ChatChannelHandler,
+	langfuseHandler *handler.LangfuseHandler,
 	chatSessionHandler *handler.ChatSessionHandler,
 	connectorHandler *handler.ConnectorHandler,
 	searchHandler *handler.SearchHandler,
@@ -87,6 +89,7 @@ func NewRouter(
 		chunkHandler:         chunkHandler,
 		chatHandler:          chatHandler,
 		chatChannelHandler:   chatChannelHandler,
+		langfuseHandler:      langfuseHandler,
 		chatSessionHandler:   chatSessionHandler,
 		connectorHandler:     connectorHandler,
 		searchHandler:        searchHandler,
@@ -200,6 +203,17 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 	}
+	// Process-wide settings require a superuser session, which the user group rejects.
+	adminSystem := engine.Group("/api/v1/system", r.authHandler.SystemAdminMiddleware())
+	{
+		adminSystem.GET("/config/log", r.systemHandler.GetLogLevel)
+		adminSystem.PUT("/config/log", r.systemHandler.SetLogLevel)
+		adminSystem.GET("/variables", r.systemHandler.ListVariables)
+		adminSystem.PUT("/variables", r.systemHandler.SetVariable)
+		adminSystem.GET("/variables/*var_name", r.systemHandler.ShowVariable)
+		adminSystem.GET("/environments", r.systemHandler.ListEnvironments)
+	}
+
 	// Protected routes
 	authorized := engine.Group("")
 	authorized.Use(r.authHandler.AuthMiddleware())
@@ -453,15 +467,19 @@ func (r *Router) Setup(engine *gin.Engine) {
 					system.POST(path, r.systemHandler.CreateKey)
 					system.DELETE(path+"/:key", r.systemHandler.DeleteKey)
 				}
-
-				// Runtime log level: GET reads, PUT updates
-				log := system.Group("/log")
-				{
-					log.GET("", r.systemHandler.GetLogLevel)
-					log.PUT("", r.systemHandler.SetLogLevel)
-				}
 			}
 
+			if r.langfuseHandler != nil {
+				langfuse := v1.Group("/langfuse")
+				langfuse.POST("/api-key", r.langfuseHandler.SetAPIKey)
+				langfuse.PUT("/api-key", r.langfuseHandler.SetAPIKey)
+				langfuse.GET("/api-key", r.langfuseHandler.GetAPIKey)
+				langfuse.DELETE("/api-key", r.langfuseHandler.DeleteAPIKey)
+			}
+
+			v1.GET("/messages", r.memoryHandler.GetMessages)
+			v1.GET("/messages/search", r.memoryHandler.SearchMessage)
+			v1.GET("/messages/:memory_message/content", r.memoryHandler.GetMessageContent)
 			v1.DELETE("/messages/:memory_message", r.memoryHandler.ForgetMessage)
 			v1.PUT("/messages/:memory_message", r.memoryHandler.UpdateMessage)
 		}
