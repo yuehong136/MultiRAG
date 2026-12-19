@@ -17,6 +17,7 @@
 import copy
 import json
 import re
+from threading import Lock
 from typing import Any
 
 import pandas as pd
@@ -27,6 +28,8 @@ from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
 from common.doc_store.infinity_conn_base import InfinityConnectionBase
+
+_PAGERANK_LOCKS = tuple(Lock() for _ in range(64))
 
 
 @singleton
@@ -709,48 +712,40 @@ class InfinityConnection(InfinityConnectionBase):
         row_id: int | None = None,
         max_retries: int = 2,
     ) -> bool:
-        table_name = index_name if not knowledgebase_id else f"{index_name}_{knowledgebase_id}"
+        # A reference's row_id can be stale after a rewrite. A numeric row
+        # position alone may now identify an entirely different chunk.
+        if not index_name or not knowledgebase_id or not chunk_id or not isinstance(delta, int):
+            return False
+        table_name = f"{index_name}_{knowledgebase_id}"
         safe_chunk_id = chunk_id.replace("'", "''")
-        for attempt in range(max_retries + 1):
-            inf_conn = self.connPool.get_conn()
-            try:
-                db_instance = inf_conn.get_database(self.dbName)
-                table_instance = db_instance.get_table(table_name)
-
-                if row_id is None:
-                    df, _ = table_instance.output([PAGERANK_FLD, "row_id()"]).filter(f"id = '{safe_chunk_id}'").to_df()
-                    if df.empty:
-                        self.logger.warning("Chunk %s not found in %s for pagerank adjust", chunk_id, table_name)
+        safe_kb_id = knowledgebase_id.replace("'", "''")
+        scope = f"id = '{safe_chunk_id}' AND kb_id = '{safe_kb_id}'"
+        lock = _PAGERANK_LOCKS[hash((table_name, chunk_id)) % len(_PAGERANK_LOCKS)]
+        with lock:
+            for attempt in range(max_retries + 1):
+                inf_conn = self.connPool.get_conn()
+                submitted = False
+                try:
+                    table = inf_conn.get_database(self.dbName).get_table(table_name)
+                    rows = table.output([PAGERANK_FLD]).filter(scope).limit(2).to_result()[0][PAGERANK_FLD]
+                    if len(rows) != 1:
                         return False
-                    current_weight = int(float(df[PAGERANK_FLD].iloc[0] or 0))
-                    row_column = "row_id" if "row_id" in df.columns else "row_id()"
-                    row_id = int(df[row_column].iloc[0])
-                else:
-                    df, _ = table_instance.output([PAGERANK_FLD]).filter(f"id = '{safe_chunk_id}'").to_df()
-                    if df.empty:
+                    current = int(rows[0])
+                    updated = max(min_weight, min(max_weight, current + delta))
+                    if current == updated:
+                        return True
+                    # Match the original weight as well as the logical key.
+                    # Never replay a submitted vote if its outcome is unknown.
+                    submitted = True
+                    table.update(f"{scope} AND {PAGERANK_FLD} = {current}", {PAGERANK_FLD: updated})
+                    verified = table.output([PAGERANK_FLD]).filter(scope).limit(2).to_result()[0][PAGERANK_FLD]
+                    return len(verified) == 1 and verified[0] == updated
+                except InfinityException:
+                    if submitted or attempt == max_retries:
+                        self.logger.exception("Infinity feedback not confirmed for chunk %s", chunk_id)
                         return False
-                    current_weight = int(float(df[PAGERANK_FLD].iloc[0] or 0))
-
-                new_weight = max(int(min_weight), min(int(max_weight), current_weight + int(delta)))
-                table_instance.update(f"_row_id = {row_id}", {PAGERANK_FLD: new_weight})
-                return True
-            except InfinityException as e:
-                if attempt < max_retries:
-                    self.logger.warning(
-                        "Retrying Infinity pagerank adjust for stale row_id=%s chunk=%s: %s",
-                        row_id,
-                        chunk_id,
-                        e,
-                    )
-                    row_id = None
-                    continue
-                self.logger.error("Infinity pagerank adjust failed for chunk %s: %s", chunk_id, e)
-                return False
-            except Exception as e:
-                self.logger.error("Infinity pagerank adjust error for chunk %s: %s", chunk_id, e)
-                return False
-            finally:
-                self.connPool.release_conn(inf_conn)
+                finally:
+                    self.connPool.release_conn(inf_conn)
         return False
 
     """

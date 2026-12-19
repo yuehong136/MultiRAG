@@ -201,3 +201,35 @@ def test_real_missing_table_and_rpc_failure_release(infinity_metadata: dict[str,
             list(iter_infinity_metadata(env["connector"], env["indexes"][0], env["kb_ids"][:2]))
     finally:
         env["connector"].dbName = env["name"]
+
+
+def test_feedback_scopes_integer_updates_to_the_live_chunk(infinity_metadata: dict[str, Any]) -> None:
+    import logging
+
+    from core.utils.infinity_conn import InfinityConnection
+
+    env = infinity_metadata
+    cls = next(cell.cell_contents for cell in InfinityConnection.__closure__ if isinstance(cell.cell_contents, type))
+    store = object.__new__(cls)
+    store.dbName, store.connPool = env["name"], env["connector"].connPool
+    store.logger = logging.getLogger(__name__)
+    base, kb = "multirag_" + env["owners"][0], env["kb_ids"][0]
+    db = env["reader"].get_database(store.dbName)
+    table = db.create_table(f"{base}_{kb}", {"id": {"type": "varchar"}, "kb_id": {"type": "varchar"}, "pagerank_fea": {"type": "integer", "default": 0}})
+    table.insert([{"id": "a", "kb_id": kb, "pagerank_fea": 4}, {"id": "b", "kb_id": kb, "pagerank_fea": 17}, {"id": "outside", "kb_id": "foreign", "pagerank_fea": 18}])
+
+    def weights() -> dict[str, int]:
+        data = table.output(["id", "pagerank_fea"]).to_result()[0]
+        return dict(zip(data["id"], data["pagerank_fea"], strict=True))
+
+    assert store.adjust_chunk_pagerank_fea("a", base, kb, 1, row_id=1)
+    assert weights() == {"a": 5, "b": 17, "outside": 18}
+    assert not store.adjust_chunk_pagerank_fea("outside", base, kb, 1)
+    assert not store.adjust_chunk_pagerank_fea("missing", base, kb, 1)
+    assert store.adjust_chunk_pagerank_fea("a", base, kb, 120)
+    assert weights()["a"] == 100
+    assert store.adjust_chunk_pagerank_fea("a", base, kb, -140)
+    assert weights() == {"a": 0, "b": 17, "outside": 18}
+    table.insert({"id": "b", "kb_id": kb, "pagerank_fea": 42})
+    assert not store.adjust_chunk_pagerank_fea("b", base, kb, 1)
+    assert sorted(table.output(["pagerank_fea"]).filter("id = 'b'").to_result()[0]["pagerank_fea"]) == [17, 42]
