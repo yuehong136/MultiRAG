@@ -37,9 +37,10 @@ if __name__ == "__main__":
 
 
 def build_javascript_wrapper(code: str, args_json: str) -> str:
+    encoded_args = base64.b64encode(args_json.encode("utf-8")).decode("ascii")
     return f"""{code}
 
-const __ragflowArgs = {args_json};
+const __ragflowArgs = JSON.parse(Buffer.from('{encoded_args}', 'base64').toString('utf8'));
 
 (async () => {{
   const __ragflowMain = typeof main !== 'undefined' ? main : module.exports && module.exports.main;

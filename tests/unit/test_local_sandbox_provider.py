@@ -72,10 +72,11 @@ def test_python_failure_has_no_structured_success(provider: LocalProvider, code:
 @pytest.mark.parametrize("code", ["async function main(args) { return args; }", "module.exports.main = async (args) => args;"])
 def test_javascript_async_and_exported_main(provider: LocalProvider, code: str) -> None:
     assert shutil.which("node"), "Node is required for local provider acceptance"
-    result = run_code(provider, code, "javascript", {"flag": False, "empty": None, "text": "测试"})
+    args = {"flag": False, "empty": None, "text": "测试", "__proto__": {"preserve": True}}
+    result = run_code(provider, code, "javascript", args)
     assert result.exit_code == 0, result.stderr
     assert result.stdout == ""
-    assert result.metadata["result_value"] == {"flag": False, "empty": None, "text": "测试"}
+    assert result.metadata["result_value"] == args
 
 
 @pytest.mark.parametrize(
