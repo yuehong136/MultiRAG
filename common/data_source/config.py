@@ -72,6 +72,7 @@ class DocumentSource(str, Enum):
     BITBUCKET = "bitbucket"
     ZENDESK = "zendesk"
     SEAFILE = "seafile"
+    BIGQUERY = "bigquery"
     MYSQL = "mysql"
     POSTGRESQL = "postgresql"
     MSSQL = "mssql"

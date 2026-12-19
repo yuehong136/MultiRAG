@@ -30,6 +30,7 @@ from common.data_source import (
     AirtableConnector,
     AsanaConnector,
     AzureBlobConnector,
+    BigQueryConnector,
     BlobStorageConnector,
     DingTalkAITableConnector,
     DiscordConnector,
@@ -73,6 +74,7 @@ task_limiter = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 
 DELETED_FILE_SYNC_SOURCES = frozenset(
     {
+        FileSource.BIGQUERY,
         FileSource.MOODLE,
         FileSource.MYSQL,
         FileSource.POSTGRESQL,
@@ -121,7 +123,9 @@ class SyncBase:
             with db_connection() as db:
                 if self._source_task_guard is not None:
                     self._source_task_guard()
-                completion = {"rdbms_state": self._completion_state()} if isinstance(self, _RDBMSBase) and task.get("task_type", ConnectorTaskType.SYNC) == ConnectorTaskType.SYNC else {}
+                completion = (
+                    {"rdbms_state": self._completion_state()} if isinstance(self, _CursorPersistingSyncBase) and task.get("task_type", ConnectorTaskType.SYNC) == ConnectorTaskType.SYNC else {}
+                )
                 SyncLogsService.complete_and_schedule_next(
                     db,
                     task["id"],
@@ -206,7 +210,12 @@ class SyncBase:
         if task["poll_range_start"]:
             next_update = task["poll_range_start"]
 
-        for document_batch in document_batch_generator:
+        batches = iter(document_batch_generator)
+        exhausted = object()
+        while True:
+            document_batch = await asyncio.to_thread(next, batches, exhausted) if self.SOURCE_NAME == FileSource.BIGQUERY else next(batches, exhausted)
+            if document_batch is exhausted:
+                break
             if not document_batch:
                 continue
 
@@ -1629,7 +1638,14 @@ class REST_API(SyncBase):
         return self.connector.poll_source(start.timestamp(), datetime.now(UTC).timestamp())
 
 
-class _RDBMSBase(SyncBase):
+class _CursorPersistingSyncBase(SyncBase):
+    """Persist the per-KB cursor and task completion in the same SQL transaction."""
+
+    def _completion_state(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+
+class _RDBMSBase(_CursorPersistingSyncBase):
     DEFAULT_PORT: int = 0
 
     async def _initialize_connector(self, task: dict[str, Any]) -> None:
@@ -1670,6 +1686,52 @@ class _RDBMSBase(SyncBase):
 
     def _completion_state(self) -> dict[str, Any]:
         return {"source": self.SOURCE_NAME, "scope": self.connector.scope_signature, "cursor": self.connector.serialize_cursor_value(self.connector.pending_cursor)}
+
+
+class BigQuery(_CursorPersistingSyncBase):
+    SOURCE_NAME: str = FileSource.BIGQUERY
+
+    def _get_source_prefix(self) -> str:
+        return "[BigQuery]"
+
+    async def _run_task_logic(self, task: dict[str, Any]) -> datetime | None:
+        try:
+            return await super()._run_task_logic(task)
+        finally:
+            if getattr(self, "connector", None) is not None:
+                self.connector.close()
+
+    async def _initialize_connector(self, task: dict[str, Any]) -> None:
+        self.connector = BigQueryConnector.build_connector(self.conf)
+        self.connector.scope_signature = rdbms_scope_signature(self.conf, self.SOURCE_NAME)
+        scopes = self.conf.get("rdbms_sync_scopes", {})
+        if not isinstance(scopes, dict):
+            raise ValueError("Invalid persisted BigQuery synchronization state")
+        self.saved = scopes.get(task["kb_id"])
+        if self.saved is not None and (task.get("reindex") != "1" or task.get("task_type") == ConnectorTaskType.PRUNE):
+            if not isinstance(self.saved, dict) or self.saved.get("scope") != self.connector.scope_signature or "cursor" not in self.saved or "cursor_id" not in self.saved:
+                raise ValueError("BigQuery query/account/column scope changed; rebuild this knowledge base")
+        await asyncio.to_thread(self.connector.validate_connector_settings)
+
+    async def _generate(self, task: dict[str, Any]) -> GenerateDocumentsOutput:
+        await self._initialize_connector(task)
+        await asyncio.to_thread(self.connector.prepare_sync_state)
+        if not self.connector.timestamp_column or not self.saved or not task.get("poll_range_start") or task.get("reindex") == "1":
+            return self.connector.load_from_state()
+        start = self.connector.deserialize_cursor_value(self.saved["cursor"])
+        last_id = self.connector.deserialize_cursor_value(self.saved["cursor_id"])
+        end = self.connector._pending_sync_cursor_value
+        if start is not None and end is not None and end < start:
+            return self.connector.load_from_state()
+        return self.connector.load_from_cursor_range(start, end, last_id)
+
+    def _completion_state(self) -> dict[str, Any]:
+        return {
+            "source": self.SOURCE_NAME,
+            "scope": self.connector.scope_signature,
+            "cursor": self.connector.serialize_cursor_value(self.connector._pending_sync_cursor_value),
+            "cursor_id": self.connector.serialize_cursor_value(self.connector._pending_sync_cursor_id),
+        }
 
 
 class MySQL(_RDBMSBase):
@@ -1719,6 +1781,7 @@ func_factory = {
     FileSource.GITLAB: Gitlab,
     FileSource.BITBUCKET: Bitbucket,
     FileSource.SEAFILE: SeaFile,
+    FileSource.BIGQUERY: BigQuery,
     FileSource.MYSQL: MySQL,
     FileSource.POSTGRESQL: PostgreSQL,
     FileSource.MSSQL: MSSQL,

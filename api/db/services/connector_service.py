@@ -28,6 +28,7 @@ from api.db.services.document_service import DocumentDeletePrecondition, Documen
 from api.db.services.file_service import FileService
 from api.utils.common import hash128
 from common.constants import ConnectorTaskType, TaskStatus
+from common.data_source.bigquery_connector import BigQueryConnector
 from common.data_source.imap_connector import imap_scope_signature
 from common.data_source.models import SlimDocument
 from common.data_source.rdbms_connector import RDBMSConnector, rdbms_scope_signature
@@ -141,7 +142,7 @@ class ConnectorService(CommonService):
     def stage_rdbms_sync_state(cls, db: Session, connector_id: str, kb_id: str, state: dict[str, Any]) -> None:
         """Stage a per-KB cursor in the task completion transaction, without commit."""
         connector = db.scalar(select(cls.model).where(cls.model.id == connector_id).with_for_update().execution_options(populate_existing=True))
-        if connector is None or connector.source not in {"mysql", "postgresql", "mssql"} or state.get("source") != connector.source:
+        if connector is None or connector.source not in {"mysql", "postgresql", "mssql", "bigquery"} or state.get("source") != connector.source:
             raise RuntimeError("RDBMS connector is unavailable")
         config = connector.config or {}
         signature = rdbms_scope_signature(config, connector.source)
@@ -150,8 +151,11 @@ class ConnectorService(CommonService):
         scopes = config.get("rdbms_sync_scopes", {})
         if not isinstance(scopes, dict):
             raise ValueError("Invalid persisted RDBMS scopes")
-        cursor = RDBMSConnector.serialize_cursor_value(RDBMSConnector.deserialize_cursor_value(state["cursor"]))
-        connector.config = {**config, "rdbms_sync_scopes": {**scopes, kb_id: {"scope": signature, "cursor": cursor}}}
+        codec = BigQueryConnector if connector.source == "bigquery" else RDBMSConnector
+        saved = {"scope": signature, "cursor": codec.serialize_cursor_value(codec.deserialize_cursor_value(state["cursor"]))}
+        if connector.source == "bigquery":
+            saved["cursor_id"] = codec.serialize_cursor_value(codec.deserialize_cursor_value(state["cursor_id"]))
+        connector.config = {**config, "rdbms_sync_scopes": {**scopes, kb_id: saved}}
         db.flush()
 
     @classmethod

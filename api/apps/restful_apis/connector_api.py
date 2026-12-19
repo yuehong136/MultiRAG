@@ -210,7 +210,7 @@ async def get_connector(
         return server_error_response(e)
 
 
-@router.post("/connectors/{connector_id}/test", summary="测试已保存的 REST API、Teams、OneDrive 或 Outlook 连接器")
+@router.post("/connectors/{connector_id}/test", summary="测试已保存的 BigQuery、REST API、Teams、OneDrive 或 Outlook 连接器")
 async def test_connector(
     connector_id: str,
     db: AsyncSession = Depends(get_async_db),
@@ -400,12 +400,14 @@ async def poll_google_web_result(
 async def start_box_web_oauth(
     request: BoxWebOAuthStartRequest,
     user: Principal = Depends(async_current_user),
-):
+) -> JSONResponse:
     """用 Box 应用的 client_id/secret 发起浏览器 OAuth。"""
-    success, result, retcode = connector_oauth_service.start_box_oauth(user.id, request.client_id, request.client_secret, request.redirect_uri)
+    success, result, retcode = await asyncio.to_thread(connector_oauth_service.start_box_oauth, user.id, request.client_id, request.client_secret, request.redirect_uri)
     if not success:
         return get_json_result(retcode=retcode or RetCode.ARGUMENT_ERROR, retmsg=result)
-    return get_json_result(data=result)
+    response = get_json_result(data=result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/connectors/box/oauth/web/callback", summary="Box OAuth 回调", response_class=HTMLResponse)
@@ -414,19 +416,23 @@ async def box_web_oauth_callback(
     code: str | None = Query(None, description="授权码"),
     error: str | None = Query(None, description="错误码"),
     error_description: str | None = Query(None, description="错误描述"),
-):
+) -> HTMLResponse:
     """Box 授权回调，渲染向主窗口 postMessage 的弹窗页。"""
-    flow_id, success, message = connector_oauth_service.handle_box_callback(state, code, error, error_description)
-    return HTMLResponse(content=connector_oauth_service.render_oauth_popup_html(flow_id, success, message, "box"), status_code=200)
+    flow_id, success, message = await asyncio.to_thread(connector_oauth_service.handle_box_callback, state, code, error, error_description)
+    return HTMLResponse(
+        content=connector_oauth_service.render_oauth_popup_html(flow_id, success, message, "box"), status_code=200, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    )
 
 
 @router.post("/connectors/box/oauth/web/result", summary="获取 Box OAuth 结果", response_description="OAuth 凭证")
 async def poll_box_web_result(
     request: BoxWebOAuthResultRequest,
     user: Principal = Depends(async_current_user),
-):
+) -> JSONResponse:
     """轮询 Box 授权结果；未完成返回 RUNNING，完成后返回凭证并清除缓存。"""
-    success, result, retcode = connector_oauth_service.poll_box_result(user.id, request.flow_id)
+    success, result, retcode = await asyncio.to_thread(connector_oauth_service.poll_box_result, user.id, request.flow_id)
     if not success:
         return get_json_result(retcode=retcode or RetCode.ARGUMENT_ERROR, retmsg=result)
-    return get_json_result(data=result)
+    response = get_json_result(data=result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
