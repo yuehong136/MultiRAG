@@ -21,6 +21,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -47,22 +48,34 @@ const (
 	jwtReservedClaims = "exp,sub,aud,iss,nbf,iat"
 )
 
+// Omitted policy and implicit anonymous access have one public failure.
+var errWebhookSecurityRequired = errors.New("webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks.")
+
 func validateWebhookSecurity(
 	securityCfg map[string]any,
 	c *gin.Context,
 	canvasID string,
 ) error {
-	if len(securityCfg) == 0 {
-		return fmt.Errorf("webhook security is required")
-	}
 	if err := validateMaxBodySize(c, securityCfg); err != nil {
 		return err
 	}
 	if err := validateIPWhitelist(c, securityCfg); err != nil {
 		return err
 	}
+	// Reject an implicit anonymous policy before consulting Redis. The
+	// absence of authorization must not depend on the rate limiter.
+	authType, configured := securityCfg["auth_type"]
+	anonymous := !configured || authType == "none"
+	if anonymous {
+		if err := validateAuth(c, securityCfg); err != nil {
+			return err
+		}
+	}
 	if err := validateRateLimit(canvasID, securityCfg); err != nil {
 		return err
+	}
+	if anonymous {
+		return nil
 	}
 	return validateAuth(c, securityCfg)
 }
@@ -227,7 +240,7 @@ func validateAuth(c *gin.Context, cfg map[string]any) error {
 			}
 		}
 		if !allowed {
-			return fmt.Errorf("anonymous webhook access requires allow_anonymous to be true")
+			return errWebhookSecurityRequired
 		}
 		return nil
 	}

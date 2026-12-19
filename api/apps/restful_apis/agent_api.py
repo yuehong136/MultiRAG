@@ -2017,6 +2017,9 @@ def _is_truthy(value: object) -> bool:
     return isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+_WEBHOOK_SECURITY_REQUIRED = "Webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks."
+
+
 def _allow_anonymous_webhook(security_cfg: object) -> bool:
     return isinstance(security_cfg, dict) and _is_truthy(security_cfg.get("allow_anonymous"))
 
@@ -2096,8 +2099,8 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
     # 6. Validate webhook security
     async def validate_webhook_security(security_cfg: dict[str, Any]) -> int:
         """Validate webhook security rules and return the bound on actual received bytes."""
-        if not isinstance(security_cfg, dict) or not security_cfg:
-            raise ValueError("Webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks.")
+        if not isinstance(security_cfg, dict):
+            raise ValueError(_WEBHOOK_SECURITY_REQUIRED)
 
         # 1. Validate max body size
         limit = _validate_max_body_size(security_cfg)
@@ -2105,22 +2108,21 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         # 2. Validate IP whitelist
         _validate_ip_whitelist(security_cfg)
 
+        auth_type = security_cfg.get("auth_type", "none")
+        if auth_type == "none" and not _allow_anonymous_webhook(security_cfg):
+            raise ValueError(_WEBHOOK_SECURITY_REQUIRED)
+
         # 3. Validate rate limiting
         await asyncio.to_thread(_validate_rate_limit, security_cfg)
 
-        # 4. Validate authentication
-        auth_type = security_cfg.get("auth_type", "none")
-
-        if auth_type == "none":
-            if not _allow_anonymous_webhook(security_cfg):
-                raise ValueError("Anonymous webhook access requires allow_anonymous to be true")
-        elif auth_type == "token":
+        # 4. Validate credentials for authenticated webhook policies.
+        if auth_type == "token":
             _validate_token_auth(security_cfg)
         elif auth_type == "basic":
             _validate_basic_auth(security_cfg)
         elif auth_type == "jwt":
             _validate_jwt_auth(security_cfg)
-        else:
+        elif auth_type != "none":
             raise ValueError("Unsupported webhook authentication type")
         return limit
 

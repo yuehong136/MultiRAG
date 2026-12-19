@@ -278,10 +278,14 @@ def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: di
         yield {"event": "workflow_finished", "data": {}}
 
     monkeypatch.setattr(Canvas, "run", run)
+    denials: set[str] = set()
     for policy in (None, {}, {"auth_type": "none"}, {"allow_anonymous": "false"}, {"auth_type": "token", "token": {"token_header": "X-Hook"}}):
         configure(policy)
         response = client.post(url, json={})
         assert response.json()["retcode"] == 400, response.text
+        if (policy or {}).get("auth_type", "none") == "none":
+            denials.add(response.json()["retmsg"])
+    assert len(denials) == 1 and "allow_anonymous" in denials.pop()
     assert not calls
     configure({"auth_type": "none", "allow_anonymous": "YES"})
     assert client.post(url + "/test", json={}).status_code == 401
