@@ -474,14 +474,33 @@ func (e *elasticsearchEngine) InsertMemoryMessage(ctx context.Context, index, me
 // AdjustChunkPagerank atomically adjusts pagerank_fea and clamps it to
 // [minWeight, maxWeight].
 func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
-	if indexName == "" || kbID == "" {
-		return fmt.Errorf("index and dataset are required")
+	if strings.TrimSpace(kbID) == "" || strings.TrimSpace(chunkID) == "" {
+		return fmt.Errorf("dataset and chunk IDs are required")
 	}
-	if chunkID == "" {
-		return fmt.Errorf("chunk id cannot be empty")
+	// Public references identify a chunk by (kb_id, id). Go and Python
+	// writers use different Elasticsearch _ids for this same logical key.
+	matches, err := e.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{kbID},
+		Filter:       map[string]any{"id": chunkID},
+		SelectFields: []string{"id", "kb_id"},
+		Limit:        2,
+	})
+	if err != nil {
+		return fmt.Errorf("resolve feedback chunk: %w", err)
 	}
+	if matches.Total != 1 || len(matches.Chunks) != 1 {
+		return fmt.Errorf("expected one feedback chunk in dataset, found %d", matches.Total)
+	}
+	hit := matches.Chunks[0]
+	physicalID, _ := hit["_id"].(string)
+	if strings.TrimSpace(physicalID) == "" || hit["id"] != chunkID || hit["kb_id"] != kbID {
+		return fmt.Errorf("invalid feedback chunk identity")
+	}
+	// Check both identifiers again in the atomic update in case a writer
+	// replaced the document after the search.
 	script := `
-		if (ctx._source.kb_id == null || !ctx._source.kb_id.equals(params.kb_id)) {
+		if (!params.id.equals(ctx._source.id) || !params.kb_id.equals(ctx._source.kb_id)) {
 			ctx.op = 'noop';
 		} else {
 			double current = 0.0;
@@ -517,6 +536,7 @@ func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName
 			"lang":   "painless",
 			"params": map[string]interface{}{
 				"field":      common.PAGERANK_FLD,
+				"id":         chunkID,
 				"kb_id":      kbID,
 				"delta":      delta,
 				"min_weight": minWeight,
@@ -530,7 +550,7 @@ func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName
 	retryOnConflict := 3
 	req := esapi.UpdateRequest{
 		Index:           indexName,
-		DocumentID:      chunkID,
+		DocumentID:      physicalID,
 		Body:            bytes.NewReader(body),
 		RetryOnConflict: &retryOnConflict,
 	}

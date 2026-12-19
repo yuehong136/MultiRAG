@@ -32,8 +32,22 @@ func TestAdjustChunkPagerankScopedUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			api := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				if r.URL.Path == "/multirag_owner/_search" {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					for _, filter := range []string{`"kb_id":["dataset"]`, `"id":"hit"`, `"_source":["id","kb_id"]`} {
+						if !strings.Contains(string(body), filter) {
+							t.Errorf("missing %s: %s", filter, body)
+						}
+					}
+					_, _ = io.WriteString(w, `{"hits":{"total":{"value":1},"hits":[{"_id":"physical","_source":{"id":"hit","kb_id":"dataset"}}]}}`)
+					return
+				}
 				calls.Add(1)
-				if r.Method != http.MethodPost || r.URL.Path != "/multirag_owner/_update/hit" || r.URL.Query().Get("retry_on_conflict") != "3" {
+				if r.Method != http.MethodPost || r.URL.Path != "/multirag_owner/_update/physical" || r.URL.Query().Get("retry_on_conflict") != "3" {
 					t.Errorf("unexpected update: %s %s", r.Method, r.URL)
 				}
 				var request struct {
@@ -45,16 +59,15 @@ func TestAdjustChunkPagerankScopedUpdate(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Error(err)
 				}
-				want := map[string]any{"field": "pagerank_fea", "kb_id": "dataset", "delta": -0.25, "min_weight": 0.0, "max_weight": 100.0}
+				want := map[string]any{"id": "hit", "field": "pagerank_fea", "kb_id": "dataset", "delta": -0.25, "min_weight": 0.0, "max_weight": 100.0}
 				if request.Script.Lang != "painless" || !reflect.DeepEqual(request.Script.Params, want) {
 					t.Errorf("unexpected script language or params: %s %+v", request.Script.Lang, request.Script.Params)
 				}
-				for _, part := range []string{"ctx._source.kb_id.equals(params.kb_id)", "ctx.op = 'noop'", "params.delta", "params.min_weight", "params.max_weight", "ctx._source.remove(params.field)", "ctx._source[params.field] = next"} {
+				for _, part := range []string{"params.kb_id.equals(ctx._source.kb_id)", "params.id.equals(ctx._source.id)", "ctx.op = 'noop'", "params.delta", "params.min_weight", "params.max_weight", "ctx._source.remove(params.field)", "ctx._source[params.field] = next"} {
 					if !strings.Contains(request.Script.Source, part) {
 						t.Errorf("missing adjustment logic %q", part)
 					}
 				}
-				w.Header().Set("X-Elastic-Product", "Elasticsearch")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.response)
 			}))
@@ -89,5 +102,26 @@ func TestAdjustChunkPagerankRejectsMissingScope(t *testing.T) {
 	cancel()
 	if err := e.AdjustChunkPagerank(ctx, "index", "hit", "dataset", 1, 0, 100); err == nil {
 		t.Fatal("cancelled adjustment succeeded")
+	}
+}
+
+func TestChunkFeedbackRejectsAmbiguousOrForeignHits(t *testing.T) {
+	for _, reply := range []string{
+		`{"hits":{"total":{"value":2},"hits":[{"_id":"a","_source":{"id":"hit","kb_id":"kb"}},{"_id":"b","_source":{"id":"hit","kb_id":"kb"}}]}}`,
+		`{"hits":{"total":{"value":1},"hits":[{"_id":"a","_source":{"id":"other","kb_id":"kb"}}]}}`,
+		`{"hits":{"total":{"value":1},"hits":[{"_id":"a","_source":{"id":"hit","kb_id":"other"}}]}}`,
+		`{"hits":{"total":{"value":1},"hits":[{"_source":{"id":"hit","kb_id":"kb"}}]}}`,
+	} {
+		api := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/multirag_owner/_search" {
+				t.Error("invalid match triggered a write")
+			}
+			w.Header().Set("X-Elastic-Product", "Elasticsearch")
+			_, _ = io.WriteString(w, reply)
+		}))
+		e := newTestEngine(t, api.URL)
+		if err := e.AdjustChunkPagerank(t.Context(), "multirag_owner", "hit", "kb", 1, 0, 100); err == nil {
+			t.Errorf("accepted invalid response %s", reply)
+		}
 	}
 }
