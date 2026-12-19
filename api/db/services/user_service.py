@@ -102,7 +102,7 @@ class UserService(CommonService):
         """Return the valid account named by a web session subject (``User.id``)."""
 
         stmt = select(cls.model).where(cls.model.id == user_id, cls.model.status == StatusEnum.VALID.value, cls.model.is_active.is_(True))
-        return db.scalars(stmt).first()
+        return db.scalars(stmt.execution_options(populate_existing=True)).first()
 
     @classmethod
     def query_user_by_email(cls, db: Session, email: str):

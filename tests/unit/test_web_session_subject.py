@@ -14,7 +14,7 @@ from api.db import UserAccountKind
 from api.db.db_models import User
 from api.db.services.user_service import UserService
 from api.utils.api_utils import SDKAuthError, async_current_tenant_id, async_current_user, current_tenant_id, session_subject
-from api.utils.web_session import new_session_marker, session_id, session_matches
+from api.utils.web_session import SessionLoginManager, new_session_marker, session_id, session_matches
 
 
 def _request(authorization: str) -> Request:
@@ -170,3 +170,13 @@ async def test_sqladmin_logout_can_only_invalidate_the_matching_cookie(monkeypat
     assert await admin.logout(Request({"type": "http", "session": cookie.copy()}))
     assert user.access_token == later_marker
     db.commit.assert_called_once()
+
+
+@pytest.mark.parametrize("claims", [{"sub": "valid"}, {"sub": "valid", "exp": None}, {"sub": "valid", "exp": []}])
+def test_session_requires_a_valid_expiry(claims: dict[str, object]) -> None:
+    import jwt
+
+    secret = "session-expiry-test-only-signing-key"
+    manager = SessionLoginManager(secret, token_url="/auth/token")
+    with pytest.raises(HTTPException):
+        manager._get_payload(jwt.encode(claims, secret, algorithm="HS256"))

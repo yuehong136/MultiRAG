@@ -962,7 +962,7 @@ def test_logout_persists_invalidation_and_commit_failure_rolls_back(owned_engine
     )
     jwt = manager.create_access_token(data={"sub": owner})
 
-    async def invoke(fail: bool = False) -> None:
+    async def invoke(fail: bool = False, marker: str = "old-access") -> None:
         async_engine = create_async_engine(owned_engine.url)
         async with AsyncSession(async_engine, expire_on_commit=False) as db:
             if fail:
@@ -972,7 +972,7 @@ def test_logout_persists_invalidation_and_commit_failure_rolls_back(owned_engine
 
                 monkeypatch.setattr(db, "commit", fail_commit)
             try:
-                await log_out(db, principal)
+                await log_out(db, (principal, marker))
             finally:
                 await db.close()
                 await async_engine.dispose()
@@ -982,7 +982,14 @@ def test_logout_persists_invalidation_and_commit_failure_rolls_back(owned_engine
     with Session(owned_engine) as db:
         assert db.get(User, owner).access_token == "old-access"
         assert load_user(owner, db) is not None
+        # Rotate after authentication but before the first logout is written.
+        later = "session:" + uuid4().hex
+        db.execute(update(User).where(User.id == owner).values(access_token=later))
+        db.commit()
     asyncio.run(invoke())
+    with Session(owned_engine) as db:
+        assert db.get(User, owner).access_token == later
+    asyncio.run(invoke(marker=later))
     with Session(owned_engine) as db:
         assert db.get(User, owner).access_token.startswith("INVALID_")
         assert load_user(manager._get_payload(jwt)["sub"], db) is None

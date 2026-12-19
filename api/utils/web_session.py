@@ -35,6 +35,16 @@ def session_matches(marker: str | None, claims: dict[str, Any]) -> bool:
 class SessionLoginManager(LoginManager):
     """Keep FastAPI-Login's signature, expiry and subject checks before binding."""
 
+    def _get_payload(self, token: str) -> dict[str, Any]:
+        try:
+            payload = super()._get_payload(token)
+        except (TypeError, OverflowError):
+            # A signed but malformed numeric date must fail as unauthenticated.
+            raise self.not_authenticated_exception from None
+        if "exp" not in payload:
+            raise self.not_authenticated_exception
+        return payload
+
     async def _get_current_user(self, payload: dict[str, Any]) -> Any:
         user = await super()._get_current_user(payload)
         if not session_matches(user.access_token, payload):
