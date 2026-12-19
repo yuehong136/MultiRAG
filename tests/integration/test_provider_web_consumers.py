@@ -356,7 +356,7 @@ def test_actual_web_microsoft_connector_contract_and_foreign_denials(
 
 @pytest.fixture
 def provider_form_http() -> Iterator[tuple[str, list[dict[str, Any]]]]:
-    """Serve the actual PaddleOCR and chat SDK wire protocols on one owned port."""
+    """Serve the actual PaddleOCR, SoMark and chat SDK wire protocols on one owned port."""
     journal = ResourceJournal("provider-form-sdk-http")
     calls: list[dict[str, Any]] = []
 
@@ -364,10 +364,24 @@ def provider_form_http() -> Iterator[tuple[str, list[dict[str, Any]]]]:
         def log_message(self, *_args: Any) -> None:
             return
 
+        def do_HEAD(self) -> None:
+            assert self.path == "/somark"
+            self.send_response(200)
+            self.end_headers()
+
         def do_POST(self) -> None:
-            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            payload = {} if self.path.startswith("/somark/") else json.loads(body)
             calls.append({"path": self.path, "model": payload.get("model"), "authSHA256": hashlib.sha256(self.headers.get("Authorization", "").encode()).hexdigest()})
-            if self.path == "/paddle/layout-parsing":
+            if self.path == "/somark/parse/async":
+                assert b"%PDF" in body
+                assert b'name="api_key"' not in body and b"enable_text_cross_page" in body
+                value = {"code": 0, "data": {"task_id": "probe"}}
+            elif self.path == "/somark/parse/async_check":
+                assert body == b"task_id=probe"
+                page = {"page_num": 0, "page_size": {"w": 240, "h": 80}, "blocks": [{"type": "text", "content": "controlled SoMark text", "bbox": [10, 10, 100, 40]}]}
+                value = {"code": 0, "data": {"status": "SUCCESS", "result": {"outputs": {"json": {"pages": [page]}}}}}
+            elif self.path == "/paddle/layout-parsing":
                 value = {
                     "errorCode": 0,
                     "result": {"layoutParsingResults": [{"prunedResult": {"parsing_res_list": [{"block_content": "controlled Paddle text", "block_label": "text", "block_bbox": [10, 10, 100, 40]}]}}]},
@@ -422,6 +436,7 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
     use_owned_provider_probe(monkeypatch, journal)
     checkout, web_sha = _pinned_checkout()
     base, calls = provider_form_http
+    monkeypatch.setenv("SOMARK_BASE_URL", base + "/somark")
     private = tmp_path / "provider-forms-private"
     evidence = journal.path.parent / (journal.run_id + "-form-consumer")
     journal.event("reserve-form-directories", private=str(private), evidence=str(evidence))
@@ -454,6 +469,11 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 "maxTokens": 0,
                 "isTools": False,
             },
+        },
+        {
+            "provider": "SoMark",
+            "instanceName": "form-somark",
+            "values": {"baseUrl": base + "/somark", "modelName": "SoMark"},
         },
         {
             "provider": "PaddleOCR",
@@ -496,7 +516,8 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
         owned.append(paths["readback.json"])
         result = _consumer(checkout, paths["descriptor.json"], "owner", evidence, journal, script)
         assert result["emptyCandidateStatuses"] == [400, 400]
-        assert len(calls) == 8
+        assert len(calls) == 12
+        assert [call["path"] for call in calls if call["path"].startswith("/somark/")] == ["/somark/parse/async", "/somark/parse/async_check"] * 2
         assert len([call for call in calls if call["path"] == "/paddle/layout-parsing"]) == 2
         for lane in ("first", "second"):
             selected = [call for call in calls if call["path"] == f"/{lane}/v3/chat/completions"]
@@ -514,6 +535,11 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 assert model.max_tokens == 0 and model.is_tools is False
                 assert model.model_types == form["candidate"]["custom_model"]["model_types"]
                 assert hashlib.sha256(instance.api_key.encode()).hexdigest() == form["credentialSHA256"]
+                if form["provider"] == "SoMark":
+                    config = get_model_config_by_id(reader, identifier, tenant_id=env["owners"][0], model_type="ocr")
+                    assert config["api_base"] == base + "/somark"
+                    credential = json.loads(instance.api_key)
+                    assert credential["somark_base_url"] == config["api_base"] and not credential.get("somark_api_key")
                 if form["provider"] == "VolcEngine":
                     credential = json.loads(instance.api_key)
                     assert set(credential) == {"api_key", "endpoint_id"} and model.model_name == "shared-display"
@@ -537,7 +563,7 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 assert getattr(owner, "tenant_" + DEFAULT_MODEL_FIELDS[choice["model_type"]]) == choice["model_id"]
         before = snapshot(env)
         foreign = _consumer(checkout, paths["descriptor.json"], "foreign", evidence, journal, script)
-        assert foreign["ownerModelsHidden"] is True and len(foreign["statuses"]) == 16
+        assert foreign["ownerModelsHidden"] is True and len(foreign["statuses"]) == 4 * len(forms)
         assert snapshot(env) == before
         cleanup = _consumer(checkout, paths["descriptor.json"], "cleanup", evidence, journal, script)
         assert cleanup["providersAbsent"] and cleanup["modelsAbsent"]
