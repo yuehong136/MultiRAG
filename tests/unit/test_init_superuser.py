@@ -10,8 +10,8 @@ from api.db.joint_services import user_account_service
 from common.constants import LLMType
 
 
-@pytest.mark.parametrize("chat_model,embedding_model", [("chat-default", "embed-default"), ("", "")])
-def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pytest.MonkeyPatch, chat_model: str, embedding_model: str) -> None:
+@pytest.mark.parametrize("chat_model,embedding_model,fail", [("chat-default", "embed-default", False), ("", "", False), ("chat-default", "embed-default", True)])
+def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, chat_model: str, embedding_model: str, fail: bool) -> None:
     db = Mock(spec=Session)
     tenant = Tenant(id="startup-tenant", llm_id=chat_model, embd_id=embedding_model)
     assert "id" not in tenant.to_dict()
@@ -37,12 +37,12 @@ def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pyte
         async def async_chat(self, **kwargs: Any) -> str:
             assert kwargs["history"] == [{"role": "user", "content": "Hello!"}]
             probes.append(self.model)
-            return "ready"
+            return "ERROR: private provider detail" if fail else "ready"
 
         def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
             assert texts == ["Hello!"]
             probes.append(self.model)
-            return [[0.0, 1.0]], 1
+            return [[0.0, 1.0]], 0 if fail else 1
 
     monkeypatch.setattr(init_data, "get_model_config_by_type_and_name", resolve)
     monkeypatch.setattr(init_data, "LLMBundle", Bundle)
@@ -57,3 +57,9 @@ def test_superuser_model_probes_use_serialized_tenant_identity(monkeypatch: pyte
     assert save.call_args.kwargs["commit"] is False
     db.commit.assert_called_once_with()
     db.rollback.assert_not_called()
+    if fail:
+        assert "Chat model failed initialization probe" in caplog.text
+        assert "Embedding model failed initialization probe" in caplog.text
+        assert all(secret not in caplog.text for secret in (chat_model, embedding_model, "private provider detail"))
+    else:
+        assert "failed initialization probe" not in caplog.text

@@ -81,14 +81,14 @@ def init_superuser(
         chat_mdl = LLMBundle(db, tenant["tenant_id"], chat_config)
         msg = asyncio.run(chat_mdl.async_chat(system="", history=[{"role": "user", "content": "Hello!"}], gen_conf={}))
         if msg.find("ERROR: ") == 0:
-            logging.error("'{}' doesn't work. {}".format(tenant["llm_id"], msg))
+            logging.error("Chat model failed initialization probe")
 
     if tenant["embd_id"]:
         embd_config = get_model_config_by_type_and_name(db, tenant["tenant_id"], LLMType.EMBEDDING.value, tenant["embd_id"])
         embd_mdl = LLMBundle(db, tenant["tenant_id"], embd_config)
         v, c = embd_mdl.encode(["Hello!"])
         if c == 0:
-            logging.error("'{}' doesn't work!".format(tenant["embd_id"]))
+            logging.error("Embedding model failed initialization probe")
 
 
 def init_llm_factory(db: Session) -> None:
