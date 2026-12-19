@@ -109,6 +109,15 @@ func TestValidateIPWhitelist_RejectForeign(t *testing.T) {
 	}
 }
 
+func TestValidateWebhookSecurityRejectsImplicitAccess(t *testing.T) {
+	c := securityCtx(t, "1.2.3.4:0", nil)
+	for _, policy := range []map[string]any{nil, {}, {"auth_type": "none"}, {"allow_anonymous": "false"}} {
+		if err := validateWebhookSecurity(policy, c, "agent"); err != errWebhookSecurityRequired {
+			t.Fatalf("expected the same denial for %v, got %v", policy, err)
+		}
+	}
+}
+
 func TestValidateAuth_ExplicitAnonymous(t *testing.T) {
 	c := securityCtx(t, "1.2.3.4:0", nil)
 	for _, v := range []any{true, " YeS ", "on", "true", "1", 1, json.Number("1")} {

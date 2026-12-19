@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -118,10 +119,13 @@ def test_runtime_failure_keeps_recoverable_session_without_success(release_api: 
     async def faulty_run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         if failure == "empty":
             return
-        async for item in original(self, **kwargs):
-            yield item
-            if failure == "exception" and item.get("event") == "message":
-                raise RuntimeError("controlled failure")
+        # The injected exception can interrupt Canvas.run at a yield. Close
+        # its pending tasks in the request before issuing the retry.
+        async with aclosing(original(self, **kwargs)) as events:
+            async for item in events:
+                yield item
+                if failure == "exception" and item.get("event") == "message":
+                    raise RuntimeError("controlled failure")
         if failure == "event":
             yield {"event": "error", "data": {"error": "controlled error event"}}
         if failure == "sql":
