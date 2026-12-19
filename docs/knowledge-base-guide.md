@@ -4,7 +4,7 @@
 
 ## 先看完整流程
 
-![从文件到可检索知识的五步流程](/Users/xldu/project/multirag/docs/knowledge-base-guide-assets/01-ingest-flow.png)
+![从文件到可检索知识的五步流程](./knowledge-base-guide-assets/01-ingest-flow.png)
 
 图 1：知识库从文件到可检索内容的主线。资料准备和后续应用配置分别位于这条主线的前后。
 
@@ -165,7 +165,7 @@
 | 已完成 | 解析任务结束 | 继续检查切片数量、内容、可用状态和检索结果 |
 | 失败 | 任务报错 | 查看状态详情或日志，按报错修复源文件、模型或解析方法后重试 |
 
-![文档解析验收示意](/Users/xldu/project/multirag/docs/knowledge-base-guide-assets/02-document-check.png)
+![文档解析验收示意](./knowledge-base-guide-assets/02-document-check.png)
 
 *图 2：解析验收示意图，非系统截图。状态“已完成”后，还需核对切片与关键事实。*
 
@@ -204,7 +204,7 @@
 6. **冲突版本问题**：旧版与新版都存在时，只命中当前有效资料。
 7. **无答案问题**：库里确实没有的事实，检查是否出现容易误导的高相关切片；应用是否会编造回答，要到应用侧另测。
 
-![检索结果核对示意](/Users/xldu/project/multirag/docs/knowledge-base-guide-assets/03-retrieval-check.png)
+![检索结果核对示意](./knowledge-base-guide-assets/03-retrieval-check.png)
 
 *图 3：检索结果核对示意图，非系统截图。先看来源和切片内容，再看分数与参数。*
 
