@@ -516,3 +516,31 @@ def test_preflight_uses_executable_replica_resume_and_fillup_snapshot(agent_file
     assert response.json()["code"] != 0, response.text
     assert not env["writes"] and len(env["task_ids"]) == tasks and snapshot(env) == before
     assert not [call for call in env["object_calls"] if call[0] == "get"]
+
+
+@pytest.mark.parametrize("parser_id", ["one", "naive"])
+def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict[str, Any], parser_id: str) -> None:
+    env = agent_files
+    token = f"Bearer {env['beta']['owner']}"
+    files = [upload(env, credential=token, files={"file": (name + ".txt", name.encode(), "text/plain")}).json()["data"] for name in ("first", "second")]
+    dsl = message_dsl("{PipelineChunker:split@chunks} / {PipelineChunker:split@summary}")
+    components = dsl["components"]
+    components["begin"]["downstream"] = ["PipelineChunker:split"]
+    components["Message:answer"]["upstream"] = ["PipelineChunker:split"]
+    components["PipelineChunker:split"] = {
+        "obj": {"component_name": "PipelineChunker", "params": {"inputs": ["{sys.file_refs}"], "parser_id": parser_id}},
+        "upstream": ["begin"],
+        "downstream": ["Message:answer"],
+    }
+    agent_id = env["agents"]["private"]
+    with env["engine"].begin() as db:
+        assert db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent_id).values(dsl=dsl)).rowcount == 1
+    payload = {"query": "split", "files": [{**f, "created_by": env["owners"][1], "name": "forged.pdf"} for f in files], "stream": False}
+    before = snapshot(env)
+    response = env["client"].post(f"{env['base']}/api/v1/agents/chat/completions", json={"agent_id": agent_id, **payload}, timeout=30)
+    assert response.status_code == 200 and response.json()["retcode"] == 0
+    content = response.json()["data"]["data"]["content"]
+    assert content.index("first") < content.index("second") < content.index(f"Parser: {parser_id}")
+    assert "Files: 2 | Chunks: 2" in content and "forged" not in content
+    assert "first.txt: 1 chunks" in content and "second.txt: 1 chunks" in content
+    assert snapshot(env)[1] == before[1]

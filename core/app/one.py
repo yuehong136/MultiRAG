@@ -131,7 +131,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         excel_parser = ExcelParser()
         sections = excel_parser.html(binary, MAXIMUM_TASK_PAGE_NUMBER)
 
-    elif re.search(r"\.(txt|md|markdown|mdx))$", filename, re.IGNORECASE):
+    elif re.search(r"\.(txt|md|markdown|mdx)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         txt = get_text(filename, binary)
         sections = txt.split("\n")

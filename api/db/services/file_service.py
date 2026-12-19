@@ -887,9 +887,10 @@ class FileService(CommonService):
         components = parsed.get("components", {})
         for component in components.values():
             obj = component.get("obj", {})
-            if obj.get("component_name") != "ExcelProcessor":
+            field = {"ExcelProcessor": "input_files", "PipelineChunker": "inputs"}.get(obj.get("component_name"))
+            if not field:
                 continue
-            for expression in obj.get("params", {}).get("input_files", []) or []:
+            for expression in obj.get("params", {}).get(field, []) or []:
                 expression = expression.strip("{").strip("}").strip(" ").strip("{").strip("}")
                 if "@" not in expression:
                     continue
@@ -902,7 +903,11 @@ class FileService(CommonService):
                 if not isinstance(definition, dict):
                     continue
                 value = get_variable_param_value(definition.get("value"), path)
-                FileService.resolve_runtime_file_reference(owner_id, value)
+                if field == "inputs" and isinstance(value, list):
+                    for entry in value:
+                        FileService.resolve_runtime_file_reference(owner_id, entry)
+                else:
+                    FileService.resolve_runtime_file_reference(owner_id, value)
 
     @staticmethod
     async def resolve_agent_runtime_inputs(
