@@ -299,6 +299,16 @@ func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 
 // Parse reparse the datasets' files
 func (h *ChunkHandler) Parse(c *gin.Context) {
+	h.parse(c, false)
+}
+
+// ParseDocuments shares the submission service with /chunks and confirms the
+// count expected by the dataset document API. It does not report job completion.
+func (h *ChunkHandler) ParseDocuments(c *gin.Context) {
+	h.parse(c, true)
+}
+
+func (h *ChunkHandler) parse(c *gin.Context, includeCount bool) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
@@ -343,6 +353,9 @@ func (h *ChunkHandler) Parse(c *gin.Context) {
 		return
 	}
 
+	if includeCount && data == nil {
+		data = map[string]any{"success_count": len(req.DocumentIDs)}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    code,
 		"data":    data,
