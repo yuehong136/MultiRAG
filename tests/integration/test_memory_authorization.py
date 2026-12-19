@@ -3,7 +3,11 @@
 Only the external embedding model is controlled; no authorization/storage stubs.
 """
 
+import json
+import os
+import subprocess
 import threading
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -26,6 +30,7 @@ from memory.services.messages import MessageService, index_name
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_authorization import FixedEmbedding, insert_read_messages
 from tests.support.memory_authorization import memory_api as memory_api
+from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
 
 class FixedContextEmbedding:
@@ -415,3 +420,52 @@ def test_message_attribution_real_auth_storage_queue_and_denials(memory_api: dic
             assert response.json()["retcode"] != 0
         assert snapshot(env) == before
         assert len(calls) == len(cases)
+
+
+@pytest.mark.external_consumer
+def test_web_memory_messages_require_acknowledgement_and_scope(memory_api: dict[str, Any], tmp_path: Path) -> None:
+    checkout, _ = pinned_web_checkout()
+    env, ids = memory_api, memory_api["memories"]
+    script = tmp_path / "memory-messages.mts"
+    script.write_text(
+        """import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const input = JSON.parse(process.env.MEMORY_TEST!)
+const { apiClient } = await import(pathToFileURL(input.checkout + '/src/api/client.ts').href)
+const { createMemoryMessagesAPI } = await import(pathToFileURL(input.checkout + '/src/api/memory-messages.ts').href)
+apiClient.setAuthToken(input.token)
+const messages = createMemoryMessagesAPI(input.base)
+const { team, personal, private: hidden, foreign } = input.ids
+if (input.adopted) {
+  await messages.updateState(team, 900, false)
+} else {
+  const memory_id = [team, personal, hidden, foreign]
+  const visible = [team, personal].sort()
+  const listed = await messages.list({ memory_id })
+  assert.deepEqual(listed.map(row => row.memory_id).sort(), visible)
+  const found = await messages.search({ memory_id, query: 'personal', similarity_threshold: 0 })
+  assert.deepEqual(found.map(row => row.memory_id).sort(), visible)
+  assert.equal((await messages.getContent(team, 900)).content, 'team')
+  await assert.rejects(messages.getContent(hidden, 900))
+  await assert.rejects(messages.updateState(team, 900, false))
+}
+"""
+    )
+    for adopted in (False, True):
+        if adopted:
+            adopt_source_for_management(env, ids["team"])
+        payload = {"checkout": str(checkout), "base": env["base"], "token": env["jwts"][1], "ids": ids, "adopted": adopted}
+        result = subprocess.run(
+            [str(tsx_runner(checkout)), "--tsconfig", str(checkout / "tsconfig.app.json"), str(script)],
+            cwd=checkout,
+            env={**os.environ, "MEMORY_TEST": json.dumps(payload)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        stored = MessageService.get_by_message_id(ids["team"], 900, env["tenants"]["team"])
+        if adopted:
+            assert stored is None
+        else:
+            assert stored["status"]
