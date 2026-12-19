@@ -19,6 +19,7 @@ package handler
 import (
 	"multirag/internal/common"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -197,4 +198,59 @@ func (h *SystemHandler) GetStatus(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, h.systemService.GetStatus(c.Request.Context()), "success")
+}
+
+// ListVariables returns typed settings only through the administrator group.
+func (h *SystemHandler) ListVariables(c *gin.Context) {
+	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
+		jsonError(c, common.CodeBadRequest, "Invalid variable list request")
+		return
+	}
+	rows, err := h.systemService.ListAllVariables()
+	if err != nil {
+		jsonError(c, common.CodeServerError, "Failed to read settings")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, rows, "success")
+}
+
+type SetVariableHTTPRequest struct {
+	VarName  string  `json:"var_name" binding:"required"`
+	VarValue *string `json:"var_value" binding:"required"`
+}
+
+func (h *SystemHandler) SetVariable(c *gin.Context) {
+	var req SetVariableHTTPRequest
+	if err := bindObjectJSON(c, &req); err != nil || req.VarValue == nil || strings.TrimSpace(req.VarName) == "" {
+		jsonError(c, common.CodeBadRequest, "Variable name and value required")
+		return
+	}
+	if err := h.systemService.SetVariable(req.VarName, *req.VarValue); err != nil {
+		jsonError(c, common.CodeDataError, "Failed to set variable")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, nil, "success")
+}
+
+func (h *SystemHandler) ShowVariable(c *gin.Context) {
+	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("var_name"), "/"))
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
+		jsonError(c, common.CodeBadRequest, "Invalid variable selector")
+		return
+	}
+	rows, err := h.systemService.ShowVariable(name)
+	if err != nil {
+		jsonError(c, common.CodeDataError, "Failed to read variable")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, rows, "success")
+}
+
+func (h *SystemHandler) ListEnvironments(c *gin.Context) {
+	rows, err := h.systemService.ListEnvironments()
+	if err != nil {
+		jsonError(c, common.CodeServerError, "Failed to read environments")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, rows, "success")
 }

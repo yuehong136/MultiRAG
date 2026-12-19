@@ -247,6 +247,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 			"max_tokens":    model.MaxTokens,
 			"model_types":   model.ModelTypes,
 			"thinking":      model.Thinking,
+			"tools":         model.Tools,
 		})
 	}
 	return result, nil
@@ -1549,6 +1550,10 @@ func modelInfoWithTenantExtra(definition *modelModule.Model, stored *entity.Tena
 	model.Dimensions = slices.Clone(definition.Dimensions)
 	model.Alias = slices.Clone(definition.Alias)
 	model.ModelTypeMap = maps.Clone(definition.ModelTypeMap)
+	if definition.Tools != nil {
+		tools := *definition.Tools
+		model.Tools = &tools
+	}
 	if definition.Thinking != nil {
 		thinking := *definition.Thinking
 		model.Thinking = &thinking
@@ -1590,24 +1595,41 @@ func modelInfoWithTenantExtra(definition *modelModule.Model, stored *entity.Tena
 
 // ListAllModels returns static metadata and its total, without consulting tenant state.
 // Pages are zero based; size zero requests the complete catalog.
-func (m *ModelProviderService) ListAllModels(page, size int) ([]*modelModule.Model, int, error) {
+func (m *ModelProviderService) ListAllModels(page, size int) ([]map[string]any, int, error) {
 	if page < 0 || size < 0 || (size == 0 && page != 0) || (size > 0 && page > math.MaxInt/size) {
 		return nil, 0, fmt.Errorf("invalid catalog pagination")
 	}
 	if m.providerManager == nil {
 		return nil, 0, fmt.Errorf("model catalog unavailable")
 	}
-	all := m.providerManager.ListAllModels()
+	models := m.providerManager.ListAllModels()
+	all := make([]map[string]any, 0, len(models))
+	for _, model := range models {
+		row := map[string]any{"name": model.Name, "model_types": model.ModelTypes, "max_tokens": model.MaxTokens}
+		if len(model.Alias) > 0 {
+			row["alias"] = model.Alias
+		}
+		if model.MaxDimension != nil {
+			row["max_dimension"] = *model.MaxDimension
+		}
+		if model.Dimensions != nil {
+			row["dimensions"] = model.Dimensions
+		}
+		if model.Thinking != nil {
+			row["thinking"] = "supported"
+		}
+		if model.Tools != nil && model.Tools.Support {
+			row["tools"] = "supported"
+		}
+		all = append(all, row)
+	}
 	total := len(all)
 	if size == 0 {
-		if all == nil {
-			all = []*modelModule.Model{}
-		}
 		return all, total, nil
 	}
 	// Check before multiplication so arbitrarily large pages cannot wrap.
 	if total == 0 || page > (total-1)/size {
-		return []*modelModule.Model{}, total, nil
+		return []map[string]any{}, total, nil
 	}
 	start := page * size
 	end := total

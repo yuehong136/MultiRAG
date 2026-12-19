@@ -174,6 +174,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 			// Variables/Settings
 			protected.GET("/variables", r.handler.ListVariables)
+			protected.GET("/variables/*var_name", r.handler.ShowVariable)
 			protected.PUT("/variables", r.handler.SetVariable)
 
 			// Configs
@@ -199,8 +200,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.POST("/license/config", r.handler.UpdateLicenseConfig)
 			protected.GET("/license", r.handler.ShowLicense)
 			// Log level
-			protected.GET("/log_level", r.handler.GetLogLevel)
-			protected.PUT("/log_level", r.handler.SetLogLevel)
+			protected.GET("/config/log", r.handler.GetLogLevel)
+			protected.PUT("/config/log", r.handler.SetLogLevel)
 			protected.GET("/all-models", r.handler.ListAllModels)
 			protected.GET("/all-models/*model_name", r.handler.ShowModel)
 

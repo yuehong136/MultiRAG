@@ -94,3 +94,33 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// SystemAdminMiddleware protects process-wide settings on the API listener.
+// A tenant API key cannot confer administrative access.
+func (h *AuthHandler) SystemAdminMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		token := c.GetHeader("Authorization")
+		if token == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Authentication required"})
+			return
+		}
+		user, _, err := h.userService.GetUserByToken(token)
+		if err != nil || user == nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Invalid session"})
+			return
+		}
+		if user.IsSuperuser == nil || !*user.IsSuperuser {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": common.CodeForbidden, "message": "Administrator required"})
+			return
+		}
+		if !local.IsAdminAvailable() {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": common.CodeUnauthorized, "message": "Administrator unavailable"})
+			return
+		}
+		c.Set("user", user)
+		c.Set("user_id", user.ID)
+		c.Set("email", user.Email)
+		c.Next()
+	}
+}

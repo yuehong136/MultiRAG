@@ -35,6 +35,7 @@ type ListModelResponse struct {
 	MaxTokens    *int           `json:"max_tokens"`
 	ModelTypes   []string       `json:"model_types"`
 	Thinking     *ModelThinking `json:"thinking"`
+	Tools        *ModelTools    `json:"tools,omitempty"`
 	MaxDimension *int           `json:"max_dimension"`
 	Dimensions   []int          `json:"dimensions"`
 }

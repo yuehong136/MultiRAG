@@ -24,7 +24,7 @@ func (h *ModelHandler) ListAllModels(c *gin.Context) {
 		return
 	}
 	page, size, err := common.CatalogPagination(c.Request.URL.RawQuery)
-	if err != nil {
+	if err != nil || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
 		jsonError(c, common.CodeBadRequest, "Invalid catalog pagination")
 		return
 	}
@@ -43,7 +43,7 @@ func (h *ModelHandler) ShowModel(c *gin.Context) {
 	}
 	// The wildcard includes its leading slash. Strip only that delimiter.
 	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("model_name"), "/"))
-	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" {
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
 		jsonError(c, common.CodeBadRequest, "Model name required")
 		return
 	}

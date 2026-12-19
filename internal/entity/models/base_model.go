@@ -13,7 +13,7 @@ func ParseListModel(api *APIConfig, provider string, names []string, err error) 
 		return rows, nil
 	}
 	for _, model := range api.Catalog.DescribeSupportedModels(provider, names) {
-		row := ListModelResponse{Name: model.Name, MaxTokens: model.MaxTokens, Thinking: model.Thinking, MaxDimension: model.MaxDimension}
+		row := ListModelResponse{Name: model.Name, MaxTokens: model.MaxTokens, Thinking: model.Thinking, Tools: model.Tools, MaxDimension: model.MaxDimension}
 		if model.ModelTypes != nil {
 			row.ModelTypes = *model.ModelTypes
 		}

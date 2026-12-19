@@ -161,6 +161,10 @@ type ModelThinking struct {
 	ClearThinking bool `json:"clear_thinking"`
 }
 
+type ModelTools struct {
+	Support bool `json:"support"`
+}
+
 // Model represents a single LLM model
 type Model struct {
 	Name              string         `json:"name"`
@@ -171,6 +175,7 @@ type Model struct {
 	ModelTypes        []string       `json:"model_types"` // Capabilities, such as chat, embedding and rerank.
 	Features          Features       `json:"features"`
 	Thinking          *ModelThinking `json:"thinking,omitempty"`
+	Tools             *ModelTools    `json:"tools,omitempty"`
 	Class             *string        `json:"class,omitempty"` // Model family, such as gpt or qwen3.
 	ModelTypeMap      map[string]bool
 	maxTokensDeclared bool
@@ -204,6 +209,7 @@ type SupportedModel struct {
 	Dimensions   *[]int         `json:"dimensions,omitempty"`
 	ModelTypes   *[]string      `json:"model_types,omitempty"`
 	Thinking     *ModelThinking `json:"thinking,omitempty"`
+	Tools        *ModelTools    `json:"tools,omitempty"`
 }
 
 // DescribeSupportedModels enriches inventory without changing its IDs, order or
@@ -245,6 +251,7 @@ func (pm *ProviderManager) DescribeSupportedModels(providerName string, names []
 				row.ModelTypes = &model.ModelTypes
 			}
 			row.Thinking = model.Thinking
+			row.Tools = model.Tools
 		}
 		result = append(result, row)
 	}
@@ -447,6 +454,12 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		if model.Dimensions != nil {
 			modelData["dimensions"] = slices.Clone(model.Dimensions)
 		}
+		if model.Thinking != nil {
+			modelData["thinking"] = "supported"
+		}
+		if model.Tools != nil && model.Tools.Support {
+			modelData["tools"] = "supported"
+		}
 		models = append(models, modelData)
 	}
 
@@ -640,6 +653,9 @@ func getFeatureNames(model *Model) []string {
 	if model.Thinking != nil {
 		featureNames = append(featureNames, "thinking")
 	}
+	if model.Tools != nil && model.Tools.Support {
+		featureNames = append(featureNames, "tools")
+	}
 	return featureNames
 }
 
@@ -694,6 +710,9 @@ func getFeaturesMap(model *Model) map[string]interface{} {
 		}
 	}
 
+	if model.Tools != nil && model.Tools.Support {
+		featuresMap["tools"] = map[string]any{"support": true}
+	}
 	return featuresMap
 }
 
@@ -711,6 +730,8 @@ func modelHasFeature(model *Model, featureType string) bool {
 		return features.Reasoning != nil && features.Reasoning.RawType == "budget"
 	case "reasoning_effort":
 		return features.Reasoning != nil && features.Reasoning.RawType == "effort"
+	case "tools":
+		return model.Tools != nil && model.Tools.Support
 	case "thinking":
 		return model.Thinking != nil
 	default:
@@ -808,6 +829,10 @@ func (pm *ProviderManager) GetModelByNameOrAlias(name string) (*Model, error) {
 // cloneCatalogModel prevents consumers from changing catalog identity or metadata.
 func cloneCatalogModel(model *Model) *Model {
 	clone := *model
+	if model.Tools != nil {
+		v := *model.Tools
+		clone.Tools = &v
+	}
 	if model.MaxDimension != nil {
 		v := *model.MaxDimension
 		clone.MaxDimension = &v

@@ -124,8 +124,9 @@ func TestBatchGoAPI(t *testing.T) {
 	}
 	active := "1"
 	tokens := map[string]string{}
-	for _, id := range []string{"g-owner", "g-member", "g-other", "g-invite", "g-inactive"} {
-		row := entity.User{ID: id, Email: id + "@owned.invalid", Nickname: id, Status: &active, IsActive: true, IsAuthenticated: true}
+	for _, id := range []string{"g-owner", "g-member", "g-other", "g-invite", "g-inactive", "g-admin"} {
+		isAdmin := id == "g-admin"
+		row := entity.User{ID: id, IsSuperuser: &isAdmin, Email: id + "@owned.invalid", Nickname: id, Status: &active, IsActive: true, IsAuthenticated: true}
 		if err := dao.DB.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -514,22 +515,26 @@ func TestBatchGoAPI(t *testing.T) {
 				t.Fatal("config exposes secret")
 			}
 		}
-		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"debug","pkg_name":"root"}`, 0)
+		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"debug","pkg_name":"root"}`, 0)
 		if common.GetLevel() != "debug" {
 			t.Fatal("log setter did not apply")
 		}
-		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"warn","pkg_name":"peewee"}`, 0)
+		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"warn","pkg_name":"peewee"}`, 0)
 		if common.GetLevel() != "warn" {
 			t.Fatal("package selector must be ignored when setting the global level")
 		}
-		check("PUT", "/api/v1/system/log", "g-owner", `{"level":"error"}`, 0)
+		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"error"}`, 0)
 		binary := os.Getenv("MULTIRAG_BATCH_G_CLI")
 		if binary == "" {
 			t.Fatal("fresh CLI required")
 		}
 		parsed, _ := url.Parse(api.URL)
 		for _, syntax := range []string{"list configs;", "set log level error;"} {
-			cmd := exec.CommandContext(t.Context(), binary, "-f", filepath.Join(filepath.Dir(config), "cli.json"), "-h", parsed.Host, "-t", tokens["g-owner"], "-o", "json", syntax)
+			actor := "g-owner"
+			if syntax == "set log level error;" {
+				actor = "g-admin"
+			}
+			cmd := exec.CommandContext(t.Context(), binary, "-f", filepath.Join(filepath.Dir(config), "cli.json"), "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
 			output, err := cmd.CombinedOutput()
 			if err != nil || (cfg.Database.Password != "" && bytes.Contains(output, []byte(cfg.Database.Password))) {
 				t.Fatalf("CLI %s failed: %v %s", syntax, err, output)

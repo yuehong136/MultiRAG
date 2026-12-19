@@ -80,7 +80,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if err := reader.QueryRowContext(t.Context(), "SELECT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&absent); err != nil || !absent {
 		t.Fatal("scratch schema precondition")
 	}
-	j.Event("reserve-sql-schema", map[string]any{"endpoint": u.Host, "database": strings.TrimPrefix(u.Path, "/"), "schema": schema, "tables": []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model"}})
+	j.Event("reserve-sql-schema", map[string]any{"endpoint": u.Host, "database": strings.TrimPrefix(u.Path, "/"), "schema": schema, "tables": []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model", "t_ai_system_settings"}})
 	if _, err := reader.ExecContext(t.Context(), `CREATE SCHEMA "`+schema+`"`); err != nil {
 		t.Fatal("create owned schema")
 	}
@@ -112,7 +112,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	oldDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = oldDB })
-	if err := db.AutoMigrate(&entity.User{}, &entity.APIToken{}, &entity.Tenant{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.APIToken{}, &entity.Tenant{}, &entity.TenantModel{}, &entity.SystemSettings{}); err != nil {
 		t.Fatal("minimal scratch schema migration")
 	}
 
@@ -232,7 +232,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	snapshot := func() string {
 		t.Helper()
 		parts := []string{}
-		for _, table := range []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model"} {
+		for _, table := range []string{"t_ai_users", "t_ai_api_tokens", "t_ai_tenants", "tenant_model", "t_ai_system_settings"} {
 			var value string
 			if err := reader.QueryRowContext(t.Context(), `SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]'::jsonb)::text FROM "`+schema+`"."`+table+`" t`).Scan(&value); err != nil {
 				t.Fatal("independent SQL snapshot")
@@ -267,7 +267,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			t.Fatal("bind owned listener")
 		}
 		observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/v1/admin/login" && r.URL.Path != "/api/v1/auth/login" && r.Header.Get("X-Test-Old-Body") == "" && (r.Method != http.MethodGet || r.Body != http.NoBody || r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+			if !strings.Contains(r.URL.Path, "/variables") && r.URL.Path != "/api/v1/admin/login" && r.URL.Path != "/api/v1/auth/login" && r.Header.Get("X-Test-Old-Body") == "" && (r.Method != http.MethodGet || r.Body != http.NoBody || r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
 				t.Error("non-empty catalog request")
 			}
 			if strings.Contains(r.URL.Path, "YWE/YWE+") && r.URL.RawPath != "" && !strings.Contains(r.RequestURI, "YWE%2FYWE") {
@@ -363,6 +363,55 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			}
 			return app
 		}
+		// The API listener accepts only an active superuser session for
+		// settings. A normal catalog login or SDK credential is insufficient.
+		settingsCLI := newCLI(tokens["administrator"])
+		executeSetting := func(app *cli.CLI, syntax string) (cli.ResponseIf, error) {
+			t.Helper()
+			command, err := cli.NewParser(syntax).Parse(isAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return app.ExecuteCommand(command)
+		}
+		set, show := "SET VAR 'owned.enabled' 'false';", "SHOW VAR 'owned.enabled';"
+		if isAdmin {
+			set, show = "SET VAR owned.enabled false;", "SHOW VAR owned.enabled;"
+		}
+		for _, bad := range []string{apiKey, tokens["ordinary"], tokens["inactive"]} {
+			unauthorised := newCLI(bad)
+			for _, syntax := range []string{set, "LIST VARS;", "LIST ENVS;", "SHOW LOG LEVEL;"} {
+				if _, err := executeSetting(unauthorised, syntax); err == nil {
+					t.Fatalf("settings accepted wrong role: %s", syntax)
+				}
+			}
+		}
+		if before != snapshot() {
+			t.Fatal("failed setting request changed SQL")
+		}
+		if _, err := executeSetting(settingsCLI, set); err != nil {
+			t.Fatalf("%s settings write: %v", surface.mode, err)
+		}
+		var value string
+		if err := reader.QueryRowContext(t.Context(), `SELECT value FROM "`+schema+`"."t_ai_system_settings" WHERE name='owned.enabled'`).Scan(&value); err != nil || value != "false" {
+			t.Fatal("independent setting readback failed")
+		}
+		for _, syntax := range []string{show, "LIST VARS;", "LIST ENVS;", "SHOW LOG LEVEL;"} {
+			result, err := executeSetting(settingsCLI, syntax)
+			if err != nil {
+				t.Fatalf("%s %s failed: %v", surface.mode, syntax, err)
+			}
+			if syntax == show {
+				rows := result.(*cli.CommonResponse).Data
+				if len(rows) != 1 || rows[0]["value"] != "false" {
+					t.Fatal("wrong setting")
+				}
+			}
+		}
+		if err := db.Delete(&entity.SystemSettings{}, "name = ?", "owned.enabled").Error; err != nil || before != snapshot() {
+			t.Fatal("settings cleanup failed")
+		}
+		t.Logf("%s settings: admin CLI write, independent SQL, readback, role denial and cleanup verified", surface.mode)
 		credential := tokens[surface.identity]
 		if !isAdmin {
 			credential = apiKey
@@ -429,8 +478,9 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			{"/all-models/MTc=", "", 404, ""},
 			{"/all-models?model_name=canonical", "", 400, ""},
 			{"/all-models?page=-1", "", 400, ""},
-			{"/all-models", `{"model_name":"canonical","page_size":1}`, 0, ""},
-			{"/all-models/V2lzZURpYWctWjEgVGhpbms=", `{"model_name":"canonical"}`, 0, "zzkj-think"},
+			{"/all-models?page=1&page_size=1", "", 0, ""},
+			{"/all-models", `{"model_name":"canonical","page_size":1}`, 400, ""},
+			{"/all-models/V2lzZURpYWctWjEgVGhpbms=", `{"model_name":"canonical"}`, 400, ""},
 		} {
 			req, err := http.NewRequestWithContext(t.Context(), "GET", surface.base+surface.prefix+tc.path, strings.NewReader(tc.body))
 			if err != nil {
@@ -465,8 +515,8 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 			if tc.want != "" && body.Data.(map[string]any)["name"] != tc.want {
 				t.Fatal("body changed lookup")
 			}
-			if tc.path == "/all-models" && (body.Total != 2 || len(body.Data.([]any)) != 2) {
-				t.Fatal("old body changed catalog")
+			if tc.path == "/all-models?page=1&page_size=1" && (body.Total != 2 || len(body.Data.([]any)) != 1) {
+				t.Fatal("incorrect catalog page or total")
 			}
 		}
 		t.Logf("%s: verified CLI list/show/provider, mode denial, IDs, duplicate inventory names, invalid encodings, GET body isolation", surface.mode)
@@ -474,7 +524,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	if after := snapshot(); after != before {
 		t.Fatal("catalog or auth requests wrote SQL")
 	}
-	j.Event("independent-sql-readback", map[string]any{"schema": schema, "unchanged": true, "userCount": len(ids), "catalogCount": 2, "duplicateSQLModels": 2, "apiKeyAuth": true, "oldGETBodiesIgnored": true, "realVendor": false, "actualAuth": true, "actualCLIHTTP": true})
+	j.Event("independent-sql-readback", map[string]any{"schema": schema, "unchanged": true, "userCount": len(ids), "catalogCount": 2, "duplicateSQLModels": 2, "apiKeyAuth": true, "oldGETBodiesRejected": true, "realVendor": false, "actualAuth": true, "actualCLIHTTP": true})
 
 	// Login intentionally updates last-login/session fields. Exercise the
 	// executable separately from the preceding read-only SQL assertions.

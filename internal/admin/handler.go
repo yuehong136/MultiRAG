@@ -599,34 +599,37 @@ func (h *Handler) RestartService(c *gin.Context) {
 	success(c, result, "")
 }
 
-// ListVariables handle get variables
-// Python logic: if request body is empty, list all variables; otherwise get single variable by var_name from body
 func (h *Handler) ListVariables(c *gin.Context) {
-	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 {
-		errorResponse(c, "Use the var_name query parameter", 400)
+	c.Header("Cache-Control", "no-store")
+	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
+		errorResponse(c, "Invalid variable list request", 400)
 		return
 	}
-	varName, specified := c.GetQuery("var_name")
-	var variables []map[string]interface{}
-	var err error
-	if specified {
-		if strings.TrimSpace(varName) == "" {
-			errorResponse(c, "Var name is required", 400)
+	rows, err := h.service.ListAllVariables()
+	if err != nil {
+		errorResponse(c, "Failed to read variables", 500)
+		return
+	}
+	success(c, rows, "")
+}
+
+func (h *Handler) ShowVariable(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("var_name"), "/"))
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
+		errorResponse(c, "Invalid variable selector", 400)
+		return
+	}
+	rows, err := h.service.GetVariable(name)
+	if err != nil {
+		if _, ok := err.(*AdminException); ok {
+			errorResponse(c, "Variable not found", 400)
 			return
 		}
-		variables, err = h.service.GetVariable(varName)
-	} else {
-		variables, err = h.service.ListAllVariables()
-	}
-	if err != nil {
-		if adminErr, ok := err.(*AdminException); ok {
-			errorResponse(c, adminErr.Message, 400)
-		} else {
-			errorResponse(c, "Failed to read variables", 500)
-		}
+		errorResponse(c, "Failed to read variable", 500)
 		return
 	}
-	success(c, variables, "")
+	success(c, rows, "")
 }
 
 // SetVariableHTTPRequest set variable request
@@ -660,7 +663,7 @@ func (h *Handler) SetVariable(c *gin.Context) {
 			errorResponse(c, adminErr.Message, 400)
 			return
 		}
-		errorResponse(c, err.Error(), 500)
+		errorResponse(c, "Failed to set variable", 500)
 		return
 	}
 
@@ -903,7 +906,7 @@ func (h *Handler) HandleNoRoute(c *gin.Context) {
 // GetLogLevel returns the current log level
 func (h *Handler) GetLogLevel(c *gin.Context) {
 	level := common.GetLevel()
-	success(c, gin.H{"level": level}, "")
+	success(c, gin.H{"level": level}, "SUCCESS")
 }
 
 // SetLogLevelRequest set log level request
@@ -924,7 +927,7 @@ func (h *Handler) SetLogLevel(c *gin.Context) {
 		return
 	}
 
-	success(c, gin.H{"level": req.Level}, "Log level updated successfully")
+	success(c, gin.H{"level": req.Level}, "SUCCESS")
 }
 
 // Reports handle heartbeat reports from servers
@@ -1277,7 +1280,7 @@ func (h *Handler) StartService(c *gin.Context) {
 
 func (h *Handler) ListAllModels(c *gin.Context) {
 	page, size, err := common.CatalogPagination(c.Request.URL.RawQuery)
-	if err != nil {
+	if err != nil || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
 		errorResponse(c, "Invalid catalog pagination", 400)
 		return
 	}
@@ -1291,7 +1294,7 @@ func (h *Handler) ListAllModels(c *gin.Context) {
 func (h *Handler) ShowModel(c *gin.Context) {
 	// The wildcard includes its leading slash. Strip only that delimiter.
 	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("model_name"), "/"))
-	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" {
+	if err != nil || strings.TrimSpace(name) == "" || c.Request.URL.RawQuery != "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) != 0 {
 		errorResponse(c, "Model name required", 400)
 		return
 	}

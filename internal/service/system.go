@@ -24,20 +24,24 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
+	"os"
+	"strings"
 	"time"
 )
 
 // SystemService system service
 type SystemService struct {
-	healthChecks map[string]func(context.Context) error
+	systemSettingsDAO *dao.SystemSettingsDAO
+	healthChecks      map[string]func(context.Context) error
 }
 
 // NewSystemService create system service
 func NewSystemService() *SystemService {
-	return &SystemService{}
+	return &SystemService{systemSettingsDAO: dao.NewSystemSettingsDAO()}
 }
 
 // ConfigResponse system configuration response
@@ -175,4 +179,140 @@ func (s *SystemService) GetPublicConfigs() (map[string]any, error) {
 		return nil, errors.New("configuration unavailable")
 	}
 	return map[string]any{"RegisterEnabled": cfg.RegisterEnabled, "Language": cfg.Language, "Log": map[string]any{"Level": common.GetLevel()}, "Database": map[string]any{"Driver": cfg.Database.Driver}, "DocEngine": map[string]any{"Type": cfg.DocEngine.Type}, "StorageEngine": map[string]any{"Type": cfg.StorageEngine.Type}}, nil
+}
+
+// ListAllVariables list all variables
+// Returns all system settings from database
+func (s *SystemService) ListAllVariables() ([]map[string]interface{}, error) {
+	settings, err := s.systemSettingsDAO.GetAll()
+	if err != nil {
+		return nil, err
+	}
+
+	return common.FormatSystemSettings(settings), nil
+}
+
+func (s *SystemService) ShowVariable(varName string) ([]map[string]interface{}, error) {
+	settings, err := s.systemSettingsDAO.GetByName(varName)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(settings) == 0 {
+		settings, err = s.systemSettingsDAO.GetByNamePrefix(varName)
+		if err != nil {
+			return nil, err
+		}
+		if len(settings) == 0 {
+			return nil, fmt.Errorf("can't get setting: %s", varName)
+		}
+	}
+	return common.FormatSystemSettings(settings), nil
+}
+
+// SetVariable set variable
+// Creates or updates a system setting
+// If the setting exists, updates it; otherwise creates a new one
+func (s *SystemService) SetVariable(varName, varValue string) error {
+	if strings.TrimSpace(varName) == "" || len(varName) > 128 {
+		return errors.New("invalid variable name")
+	}
+	settings, err := s.systemSettingsDAO.GetByName(varName)
+	if err != nil {
+		return err
+	}
+
+	if len(settings) == 1 {
+		setting := &settings[0]
+		if err = common.ValidateSystemSettingValue(*setting, varValue); err != nil {
+			return err
+		}
+		setting.Value = varValue
+		return s.systemSettingsDAO.UpdateByName(varName, setting)
+	} else if len(settings) > 1 {
+		return fmt.Errorf("can't update more than 1 setting: %s", varName)
+	}
+
+	dataType := common.InferSystemSettingDataType(varName)
+	newSetting := &entity.SystemSettings{
+		Name:     varName,
+		Value:    varValue,
+		Source:   "admin",
+		DataType: dataType,
+	}
+	if err = common.ValidateSystemSettingValue(*newSetting, varValue); err != nil {
+		return err
+	}
+	return s.systemSettingsDAO.Create(newSetting)
+}
+
+// Config methods
+
+// ListAllConfigs list all configs
+// Returns all service configurations from the config file
+func (s *SystemService) ListAllConfigs() ([]map[string]interface{}, error) {
+	config, err := s.GetPublicConfigs()
+	if err != nil {
+		return nil, err
+	}
+	return []map[string]any{config}, nil
+}
+
+// Environment methods
+
+// ListEnvironments list all environments
+func (s *SystemService) ListEnvironments() ([]map[string]interface{}, error) {
+	result := make([]map[string]interface{}, 0)
+
+	// DOC_ENGINE
+	docEngine := os.Getenv("DOC_ENGINE")
+	if docEngine == "" {
+		docEngine = "elasticsearch"
+	}
+	result = append(result, map[string]interface{}{
+		"env":   "DOC_ENGINE",
+		"value": docEngine,
+	})
+
+	// DEFAULT_SUPERUSER_EMAIL
+	defaultSuperuserEmail := os.Getenv("DEFAULT_SUPERUSER_EMAIL")
+	if defaultSuperuserEmail == "" {
+		defaultSuperuserEmail = "admin@multirag.com"
+	}
+	result = append(result, map[string]interface{}{
+		"env":   "DEFAULT_SUPERUSER_EMAIL",
+		"value": defaultSuperuserEmail,
+	})
+
+	// DB_TYPE
+	dbType := os.Getenv("DB_TYPE")
+	if dbType == "" {
+		dbType = "mysql"
+	}
+	result = append(result, map[string]interface{}{
+		"env":   "DB_TYPE",
+		"value": dbType,
+	})
+
+	// DEVICE
+	device := os.Getenv("DEVICE")
+	if device == "" {
+		device = "cpu"
+	}
+	result = append(result, map[string]interface{}{
+		"env":   "DEVICE",
+		"value": device,
+	})
+
+	// STORAGE_IMPL
+	storageImpl := os.Getenv("STORAGE_IMPL")
+	if storageImpl == "" {
+		storageImpl = "MINIO"
+	}
+	result = append(result, map[string]interface{}{
+		"env":   "STORAGE_IMPL",
+		"value": storageImpl,
+	})
+
+	return result, nil
 }

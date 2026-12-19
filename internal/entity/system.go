@@ -29,3 +29,9 @@ type SystemSettings struct {
 func (SystemSettings) TableName() string {
 	return "t_ai_system_settings"
 }
+
+// SettingFields lets common format and validate each setting without importing
+// entity, whose tests and model implementations themselves depend on common.
+func (s SystemSettings) SettingFields() (name, dataType, value string) {
+	return s.Name, s.DataType, s.Value
+}
