@@ -34,6 +34,19 @@ def test_update_document_req_rejects_invalid_chunk_method_and_enabled():
         UpdateDocumentReq(enabled=2)
 
 
+@pytest.mark.parametrize(
+    ("chunk_num", "token_num", "progress", "changed"),
+    [(10, 100, 0.5, "chunk_count"), (0, 100, 0.0, "token_count"), (0, 0, 0.5, "progress"), (0, 0, 1e-10, "progress"), (0, 0, 0.0, None)],
+)
+def test_immutable_document_zeros_must_match(chunk_num: int, token_num: int, progress: float, changed: str | None) -> None:
+    doc = SimpleNamespace(chunk_num=chunk_num, token_num=token_num, progress=progress)
+    req = UpdateDocumentReq(chunk_count=0, token_count=0, progress=0.0)
+    expected = (f"Can't change `{changed}`.", RetCode.DATA_ERROR) if changed else (None, None)
+    assert validate_immutable_fields(req, doc) == expected
+    assert validate_immutable_fields(UpdateDocumentReq(), doc) == (None, None)
+    assert validate_immutable_fields(UpdateDocumentReq(chunk_count=None, token_count=None, progress=None), doc) == (None, None)
+
+
 def test_validate_immutable_fields_checks_explicit_zero_values():
     doc = SimpleNamespace(chunk_num=3, token_num=100, progress=0.5)
     error_msg, error_code = validate_immutable_fields(UpdateDocumentReq(chunk_count=0), doc)
