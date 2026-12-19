@@ -276,6 +276,11 @@ def build_session_response(session: Any) -> dict[str, Any]:
     return data
 
 
+def _reference_slot(messages: list[dict[str, Any]], answer_index: int) -> int:
+    # A leading assistant greeting has no reference. Empty answer slots still count.
+    return sum(1 for item in messages[1:answer_index] if item.get("role") == "assistant")
+
+
 def apply_feedback_to_session_payload(
     tenant_id: str,
     payload: dict[str, Any],
@@ -284,12 +289,10 @@ def apply_feedback_to_session_payload(
     feedback: str = "",
 ) -> bool:
     """Update message feedback and apply chunk feedback when the state changes."""
-    messages = payload.get("message") or payload.get("messages") or []
-    if not isinstance(messages, list):
-        return False
+    messages = _stored_session_messages(payload.get("message", payload.get("messages")))
 
     for message_index, msg in enumerate(messages):
-        if msg_id != msg.get("id", "") or msg.get("role", "") != "assistant":
+        if not message_index or msg_id != msg.get("id", "") or msg.get("role", "") != "assistant":
             continue
 
         prior_thumb = msg.get("thumbup")
@@ -305,7 +308,7 @@ def apply_feedback_to_session_payload(
 
         if apply_chunk_feedback:
             references = payload.get("reference") or []
-            ref_index = (message_index - 1) // 2
+            ref_index = _reference_slot(messages, message_index)
             if isinstance(references, list) and 0 <= ref_index < len(references):
                 reference = references[ref_index]
                 if isinstance(reference, dict) and reference:
@@ -1297,31 +1300,37 @@ async def delete_session_message(
     msg_id: str,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
     def _delete(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
 
         try:
-            conv = ConversationService.get_by_id(s, session_id)
+            conv = ConversationService.get_for_update(s, session_id)
             if not conv or conv.dialog_id != chat_id:
                 return _error("Session not found!")
 
-            payload = conv.to_dict()
-            messages = payload.get("message") or []
-            references = payload.get("reference") or []
+            payload = deepcopy(conv.to_dict())
+            messages = _stored_session_messages(payload.get("message"))
+            references = payload.get("reference")
+            if references is None:
+                references = []
+            if not isinstance(references, list):
+                return _error("Invalid stored references")
             for index, msg in enumerate(messages):
-                if msg_id != msg.get("id", ""):
+                if not index or msg.get("id") != msg_id or msg.get("role") != "assistant":
                     continue
-                if index + 1 < len(messages) and messages[index + 1].get("id") == msg_id:
-                    messages.pop(index + 1)
-                messages.pop(index)
-                ref_index = max(0, index // 2 - 1)
-                if ref_index < len(references):
-                    references.pop(ref_index)
+                if messages[index - 1].get("role") != "user" or messages[index - 1].get("id") != msg_id:
+                    return _error("Invalid message pair.")
+                slot = _reference_slot(messages, index)
+                del messages[index - 1 : index + 1]
+                if slot < len(references):
+                    references.pop(slot)
                 break
-
-            ConversationService.update_by_id(s, payload["id"], payload)
+            else:
+                return _error("Message not found!")
+            payload["reference"] = references
+            ConversationService.update_by_id(s, payload["id"], {"message": payload["message"], "reference": references})
             return get_result(data=build_session_response(payload))
         except Exception as e:
             logger.exception(e)
@@ -1345,7 +1354,7 @@ async def update_message_feedback(
     def _load_payload(s: Session) -> dict[str, Any] | Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
-        conv = ConversationService.get_by_id(s, session_id)
+        conv = ConversationService.get_for_update(s, session_id)
         if not conv or conv.dialog_id != chat_id:
             return _error("Session not found!")
         # JSON attributes may still alias the ORM instance. Only detached data
@@ -1362,8 +1371,12 @@ async def update_message_feedback(
             return _error("thumbup must be a boolean")
         # Chunk feedback opens its own SQL connection and calls the synchronous
         # document store. run_sync cannot offload either of those operations.
-        await asyncio.to_thread(apply_feedback_to_session_payload, tenant_id, payload, msg_id, thumbup, req.get("feedback", ""))
-        await db.run_sync(lambda s: ConversationService.update_by_id(s, payload["id"], payload))  # TODO(async-phase4)
+        feedback = req.get("feedback", "")
+        if not isinstance(feedback, str):
+            return _error("feedback must be a string")
+        if not await asyncio.to_thread(apply_feedback_to_session_payload, tenant_id, payload, msg_id, thumbup, feedback):
+            return _error("Message not found!")
+        await db.run_sync(lambda s: ConversationService.update_by_id(s, payload["id"], {"message": payload["message"]}))  # TODO(async-phase4)
         return get_result(data=build_session_response(payload))
     except Exception as e:
         logger.exception(e)

@@ -447,3 +447,38 @@ def test_chat_metadata_filter_defaults_and_repair(rest_chat_contract: RestChatCo
     for method, url in [("POST", "/chats"), ("PUT", path), ("PATCH", path)]:
         assert ctx.request(method, url, json={"name": "invalid", "meta_data_filter": []}).json()["code"] != 0
     assert ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("greeting", [False, True])
+def test_turn_feedback_and_delete_preserve_other_references(rest_chat_contract: RestChatContract, greeting: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.chunk_feedback_service import ChunkFeedbackService
+
+    ctx = rest_chat_contract
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(ChunkFeedbackService, "apply_feedback", lambda **kwargs: calls.append(kwargs) or {})
+    chat = ctx.create_chat()
+    sessions = f"/chats/{chat['id']}/sessions"
+    sid = ctx.request("POST", sessions, json={}).json()["data"]["id"]
+    path = f"{sessions}/{sid}/messages"
+    intro = [{"role": "assistant", "content": "welcome"}] if greeting else []
+    turns = [{"role": role, "id": identifier} for identifier in "abc" for role in ["user", "assistant"]]
+    refs = [None, {"chunks": [{"id": "middle"}]}, {"chunks": [{"id": "last"}]}]
+    messages = intro + turns
+    with ctx.runtime["engine"].begin() as conn:
+        conn.execute(sa.update(Conversation).where(Conversation.id == sid).values(message={"messages": messages} if greeting else messages, reference=refs))
+    before = ctx.snapshot()
+    for method, suffix, data in [("DELETE", "missing", None), ("PUT", "missing/feedback", {"thumbup": True}), ("PUT", "b/feedback", {"thumbup": True, "feedback": 1})]:
+        assert ctx.request(method, f"{path}/{suffix}", json=data).json()["code"] != 0
+    assert ctx.request("DELETE", f"{path}/b", credential="api_key").json()["code"] != 0
+    assert ctx.snapshot() == before and not calls
+    for vote in (False, False, True):
+        body = ctx.request("PUT", f"{path}/b/feedback", json={"thumbup": vote, "feedback": "reason"}).json()
+        assert body["code"] == 0 and body["data"]["messages"][-3]["thumbup"] is vote
+    assert "feedback" not in body["data"]["messages"][-3]
+    assert [(call["reference"], call["is_positive"]) for call in calls] == [(refs[1], False), (refs[1], True), (refs[1], True)]
+    result = ctx.request("DELETE", f"{path}/b").json()
+    assert result["code"] == 0 and result["data"]["messages"] == intro + turns[:2] + turns[4:]
+    assert result["data"]["reference"] == ctx.read_session(sid)["reference"] == [None, refs[2]]
+    before = ctx.snapshot()
+    assert ctx.request("DELETE", f"{path}/b").json()["code"] != 0
+    assert ctx.snapshot() == before

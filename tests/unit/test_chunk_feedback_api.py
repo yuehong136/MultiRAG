@@ -20,7 +20,7 @@ def test_feedback_endpoint_rejects_non_boolean_thumbup(client, monkeypatch):
     monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kw: [Obj(id="chat-1")])
     monkeypatch.setattr(
         chat_api.ConversationService,
-        "get_by_id",
+        "get_for_update",
         lambda *_args: Obj(id="session-1", dialog_id="chat-1", message=[], reference=[]),
     )
     update = []
@@ -44,7 +44,7 @@ def test_feedback_endpoint_applies_first_feedback_and_updates_session(client, mo
         ],
         reference=[{"chunks": [{"id": "chunk-1", "dataset_id": "kb-1"}]}],
     )
-    monkeypatch.setattr(chat_api.ConversationService, "get_by_id", lambda *_args: session)
+    monkeypatch.setattr(chat_api.ConversationService, "get_for_update", lambda *_args: session)
     updates = []
     monkeypatch.setattr(chat_api.ConversationService, "update_by_id", lambda *_args: updates.append(_args))
     calls = []

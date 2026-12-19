@@ -22,6 +22,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.uber.org/zap"
+	"math"
+	"multirag/internal/engine"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +44,7 @@ import (
 
 // ChatSessionService chat session (conversation) service
 type ChatSessionService struct {
+	docEngine      engine.DocEngine
 	chatSessionDAO *dao.ChatSessionDAO
 	chatDAO        *dao.ChatDAO
 	userTenantDAO  *dao.UserTenantDAO
@@ -415,14 +420,8 @@ func (s *ChatSessionService) initializeReference(session *entity.ChatSession) ([
 			return nil, errors.New("invalid stored references")
 		}
 	}
-	// Filter out nil entries and append new reference
-	var filtered []interface{}
-	for _, r := range reference {
-		if r != nil {
-			filtered = append(filtered, r)
-		}
-	}
-	filtered = append(filtered, map[string]interface{}{
+	// Preserve placeholder slots so later votes and deletions still address the same answer.
+	filtered := append(reference, map[string]interface{}{
 		"chunks":   []interface{}{},
 		"doc_aggs": []interface{}{},
 	})
@@ -626,16 +625,9 @@ func buildSessionPayload(session *entity.ChatSession, chat *entity.Chat) (*ChatS
 	if err != nil {
 		return nil, err
 	}
-	refs := []any{}
-	if len(session.Reference) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(session.Reference))
-		dec.UseNumber()
-		if err := dec.Decode(&refs); err != nil {
-			return nil, errors.New("invalid stored references")
-		}
-		if refs == nil {
-			refs = []any{}
-		}
+	refs, err := parseReferenceList(session.Reference)
+	if err != nil {
+		return nil, err
 	}
 	for _, item := range refs {
 		if ref, ok := item.(map[string]any); ok {
@@ -975,4 +967,452 @@ func (s *ChatSessionService) removeSessionUploadFiles(tx *gorm.DB, owner string,
 		return ErrAgentUploadCleanup
 	}
 	return compensateAgentUploads(tx.Statement.Context, store, checker, owner+"-downloads", remove, nil)
+}
+
+type chunkPagerankAdjuster interface {
+	AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error
+}
+
+// DeleteSessionMessage removes only an intact turn and the reference slot for its answer.
+func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, userID, chatID, sessionID, msgID string) (*ChatSessionPayload, common.ErrorCode, error) {
+	return s.mutateSessionMessage(ctx, userID, chatID, sessionID, msgID, nil, "")
+}
+
+func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, chatID, sessionID, msgID string, req map[string]any) (*ChatSessionPayload, common.ErrorCode, error) {
+	vote, ok := req["thumbup"].(bool)
+	if !ok {
+		return nil, common.CodeDataError, errors.New("thumbup must be a boolean")
+	}
+	feedback, ok := req["feedback"].(string)
+	if !ok && req["feedback"] != nil {
+		return nil, common.CodeDataError, errors.New("feedback must be a string")
+	}
+	return s.mutateSessionMessage(ctx, userID, chatID, sessionID, msgID, &vote, feedback)
+}
+
+// Lock the same owner and session rows as sessionPayload. The ranking service
+// runs after commit, and only when the persisted vote actually changed.
+func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, chatID, sessionID, msgID string, vote *bool, feedback string) (*ChatSessionPayload, common.ErrorCode, error) {
+	var payload *ChatSessionPayload
+	var reference map[string]any
+	var undo bool
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		if errors.Is(err, ErrChatSessionAccessDenied) {
+			code = common.CodeAuthenticationError
+			return errors.New("No authorization.")
+		}
+		if err != nil {
+			return err
+		}
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx.Clauses(clause.Locking{Strength: "UPDATE"}), sessionID, chatID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			code = common.CodeDataError
+			return errors.New("Session not found!")
+		}
+		if err != nil {
+			return err
+		}
+		messages, err := parseMessages(row.Message)
+		if err != nil {
+			return err
+		}
+		references, err := parseReferenceList(row.Reference)
+		if err != nil {
+			return err
+		}
+		idx, slot := -1, 0
+		for i, m := range messages {
+			if m["role"] != "assistant" || i == 0 {
+				continue
+			}
+			if m["id"] == msgID {
+				idx = i
+				break
+			}
+			slot++
+		}
+		if idx < 0 {
+			code = common.CodeDataError
+			return errors.New("Message not found!")
+		}
+		fields := map[string]any{}
+		if vote == nil {
+			if messages[idx-1]["role"] != "user" || messages[idx-1]["id"] != msgID {
+				code = common.CodeDataError
+				return errors.New("Invalid message pair.")
+			}
+			messages = append(messages[:idx-1], messages[idx+1:]...)
+			if slot < len(references) {
+				references = append(references[:slot], references[slot+1:]...)
+			}
+			row.Reference, err = json.Marshal(references)
+			if err != nil {
+				return err
+			}
+			fields["reference"] = row.Reference
+		} else {
+			answer := messages[idx]
+			prior, known := answer["thumbup"].(bool)
+			if (!known || prior != *vote) && slot < len(references) {
+				reference, _ = references[slot].(map[string]any)
+				undo = known
+			}
+			answer["thumbup"] = *vote
+			if *vote {
+				delete(answer, "feedback")
+			} else if feedback != "" {
+				answer["feedback"] = feedback
+			}
+		}
+		row.Message, err = json.Marshal(messages)
+		if err != nil {
+			return err
+		}
+		fields["message"] = row.Message
+		result := tx.Model(&entity.ChatSession{}).Where("id=? AND dialog_id=?", sessionID, chatID).Updates(fields)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		row, err = s.chatSessionDAO.GetBySessionIDAndChatID(tx, sessionID, chatID)
+		if err != nil {
+			return err
+		}
+		payload, err = buildSessionPayload(row, nil)
+		return err
+	})
+	if err != nil {
+		if code == common.CodeServerError {
+			err = errors.New("Unable to update chat session.")
+		}
+		return nil, code, err
+	}
+	if vote != nil && len(reference) > 0 {
+		if undo {
+			s.applyChunkFeedback(ctx, userID, reference, *vote)
+		}
+		s.applyChunkFeedback(ctx, userID, reference, *vote)
+	}
+	return payload, common.CodeSuccess, nil
+}
+
+const (
+	upvoteWeightIncrement   = 1
+	downvoteWeightDecrement = 1
+	minPagerankWeight       = 0.0
+	maxPagerankWeight       = 100.0
+	chunkFeedbackTimeout    = 30 * time.Second
+)
+
+type feedbackChunkRow struct {
+	chunkID string
+	kbID    string
+	chunk   map[string]interface{}
+}
+
+// applyChunkFeedback records a thumb vote against the chunks that produced a
+// session message. It mirrors Python's ChunkFeedbackService.apply_feedback:
+// feature-flagged by CHUNK_FEEDBACK_ENABLED, split by relevance unless
+// CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the document engine.
+func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error) {
+	if !chunkFeedbackEnabled() {
+		common.Debug("Chunk feedback feature is disabled")
+		return map[string]interface{}{
+			"success_count": 0,
+			"fail_count":    0,
+			"chunk_ids":     []string{},
+			"disabled":      true,
+		}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, chunkFeedbackTimeout)
+		defer cancel()
+	}
+
+	rows := feedbackRowsFromReference(reference)
+	chunkIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		chunkIDs = append(chunkIDs, row.chunkID)
+	}
+	if len(rows) == 0 {
+		common.Debug("No chunk IDs found in reference for feedback")
+		return map[string]interface{}{
+			"success_count": 0,
+			"fail_count":    0,
+			"chunk_ids":     chunkIDs,
+		}, nil
+	}
+
+	signedBudget := float64(upvoteWeightIncrement)
+	if !isPositive {
+		signedBudget = -float64(downvoteWeightDecrement)
+	}
+	deltas := allocateFeedbackDeltas(rows, signedBudget, chunkFeedbackWeighting())
+
+	successCount := 0
+	failCount := 0
+	for _, delta := range deltas {
+		if delta.delta == 0 {
+			continue
+		}
+		if s.updateChunkWeight(ctx, tenantID, delta.chunkID, delta.kbID, delta.delta) {
+			successCount++
+		} else {
+			failCount++
+		}
+	}
+
+	common.Info("Applied chunk feedback",
+		zap.Bool("is_positive", isPositive),
+		zap.String("weighting", chunkFeedbackWeighting()),
+		zap.Int("success_count", successCount),
+		zap.Int("chunk_count", len(chunkIDs)),
+	)
+	return map[string]interface{}{
+		"success_count": successCount,
+		"fail_count":    failCount,
+		"chunk_ids":     chunkIDs,
+	}, nil
+}
+
+type feedbackDelta struct {
+	chunkID string
+	kbID    string
+	delta   float64
+}
+
+func chunkFeedbackEnabled() bool {
+	return strings.ToLower(os.Getenv("CHUNK_FEEDBACK_ENABLED")) == "true"
+}
+
+func chunkFeedbackWeighting() string {
+	weighting := strings.ToLower(strings.TrimSpace(os.Getenv("CHUNK_FEEDBACK_WEIGHTING")))
+	if weighting == "uniform" || weighting == "relevance" {
+		return weighting
+	}
+	return "relevance"
+}
+
+func feedbackRowsFromReference(reference map[string]interface{}) []feedbackChunkRow {
+	if len(reference) == 0 {
+		return nil
+	}
+	rawChunks, ok := reference["chunks"].([]interface{})
+	if !ok {
+		if chunks, ok := reference["chunks"].([]map[string]interface{}); ok {
+			rows := make([]feedbackChunkRow, 0, len(chunks))
+			for _, chunk := range chunks {
+				if row, ok := feedbackRowFromChunk(chunk); ok {
+					rows = append(rows, row)
+				}
+			}
+			return rows
+		}
+		return nil
+	}
+	rows := make([]feedbackChunkRow, 0, len(rawChunks))
+	for _, raw := range rawChunks {
+		chunk, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if row, ok := feedbackRowFromChunk(chunk); ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func feedbackRowFromChunk(chunk map[string]interface{}) (feedbackChunkRow, bool) {
+	chunkID := stringFromValue(chunk["id"])
+	if chunkID == "" {
+		chunkID = stringFromValue(chunk["chunk_id"])
+	}
+	kbID := stringFromValue(chunk["dataset_id"])
+	if kbID == "" {
+		kbID = stringFromValue(chunk["kb_id"])
+	}
+	if chunkID == "" || kbID == "" {
+		return feedbackChunkRow{}, false
+	}
+	return feedbackChunkRow{chunkID: chunkID, kbID: kbID, chunk: chunk}, true
+}
+
+func allocateFeedbackDeltas(rows []feedbackChunkRow, signedBudget float64, weighting string) []feedbackDelta {
+	if len(rows) == 0 {
+		return nil
+	}
+	if weighting == "uniform" {
+		step := signedBudget / float64(len(rows))
+		deltas := make([]feedbackDelta, 0, len(rows))
+		for _, row := range rows {
+			deltas = append(deltas, feedbackDelta{chunkID: row.chunkID, kbID: row.kbID, delta: step})
+		}
+		return deltas
+	}
+
+	magnitudes := make([]float64, 0, len(rows))
+	for _, row := range rows {
+		signal := retrievalSignal(row.chunk)
+		if signal <= 0 {
+			signal = 1
+		}
+		magnitudes = append(magnitudes, signal)
+	}
+	parts := splitFloatBudget(magnitudes, math.Abs(signedBudget))
+	sign := math.Copysign(1, signedBudget)
+	deltas := make([]feedbackDelta, 0, len(rows))
+	for i, row := range rows {
+		deltas = append(deltas, feedbackDelta{chunkID: row.chunkID, kbID: row.kbID, delta: sign * parts[i]})
+	}
+	return deltas
+}
+
+func retrievalSignal(chunk map[string]interface{}) float64 {
+	best := 0.0
+	for _, key := range []string{"similarity", "vector_similarity", "term_similarity"} {
+		val, ok := floatValue(chunk[key])
+		if ok && !math.IsInf(val, 0) && !math.IsNaN(val) && val > best {
+			best = val
+		}
+	}
+	return best
+}
+
+func splitFloatBudget(magnitudes []float64, budget float64) []float64 {
+	n := len(magnitudes)
+	out := make([]float64, n)
+	if n == 0 || budget == 0 {
+		return out
+	}
+	total := 0.0
+	for _, magnitude := range magnitudes {
+		total += magnitude
+	}
+	if total <= 0 {
+		base := budget / float64(n)
+		for i := range out {
+			out[i] = base
+		}
+		return out
+	}
+
+	for i, magnitude := range magnitudes {
+		out[i] = budget * magnitude / total
+	}
+	return out
+}
+
+func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, chunkID, kbID string, delta float64) bool {
+	docEngine := s.docEngine
+	if docEngine == nil {
+		docEngine = engine.Get()
+	}
+	if docEngine == nil {
+		common.Warn("Document engine is not initialized; chunk feedback skipped",
+			zap.String("chunk_id", chunkID),
+			zap.String("kb_id", kbID),
+		)
+		return false
+	}
+
+	indexName := fmt.Sprintf("multirag_%s", tenantID)
+	if adjuster, ok := docEngine.(chunkPagerankAdjuster); ok {
+		if err := adjuster.AdjustChunkPagerank(ctx, indexName, chunkID, kbID, delta, minPagerankWeight, maxPagerankWeight); err != nil {
+			common.Warn("Failed atomic pagerank adjust for chunk",
+				zap.String("chunk_id", chunkID),
+				zap.Error(err),
+			)
+			return false
+		}
+		return true
+	}
+
+	rawChunk, err := docEngine.GetChunk(ctx, indexName, chunkID, []string{kbID})
+	if err != nil {
+		common.Warn("Chunk not found for feedback",
+			zap.String("chunk_id", chunkID),
+			zap.String("index", indexName),
+			zap.Error(err),
+		)
+		return false
+	}
+	chunk, ok := rawChunk.(map[string]interface{})
+	if !ok {
+		common.Warn("Unexpected chunk shape for feedback",
+			zap.String("chunk_id", chunkID),
+			zap.String("kb_id", kbID),
+			zap.String("index", indexName),
+			zap.String("chunk_type", fmt.Sprintf("%T", rawChunk)),
+		)
+		return false
+	}
+
+	currentWeight, _ := floatValue(chunk[common.PAGERANK_FLD])
+	nextWeight := currentWeight + delta
+	if nextWeight < minPagerankWeight {
+		nextWeight = minPagerankWeight
+	}
+	if nextWeight > maxPagerankWeight {
+		nextWeight = maxPagerankWeight
+	}
+
+	newValue := map[string]interface{}{common.PAGERANK_FLD: nextWeight}
+	if typed, ok := docEngine.(interface{ Type() string }); nextWeight <= 0 && ok && typed.Type() == string(engine.EngineElasticsearch) {
+		newValue = map[string]interface{}{"remove": common.PAGERANK_FLD}
+	}
+	if err := docEngine.UpdateChunks(ctx, map[string]interface{}{"id": chunkID}, newValue, indexName, kbID); err != nil {
+		common.Warn("Failed to update chunk pagerank",
+			zap.String("chunk_id", chunkID),
+			zap.Error(err),
+		)
+		return false
+	}
+	return true
+}
+
+func floatValue(value interface{}) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func parseReferenceList(raw json.RawMessage) ([]any, error) {
+	refs := []any{}
+	if len(raw) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&refs); err != nil {
+			return nil, errors.New("invalid stored references")
+		}
+		if refs == nil {
+			refs = []any{}
+		}
+	}
+	return refs, nil
 }

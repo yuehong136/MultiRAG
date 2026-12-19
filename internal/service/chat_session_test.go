@@ -1,8 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"gorm.io/gorm"
+	"math"
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/engine"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
 	"strings"
@@ -80,4 +86,288 @@ func TestChatSessionUploadOwnershipScratch(t *testing.T) {
 		t.Fatal("attachment persisted on dialog")
 	}
 	f.Journal.Event("chat-upload-readback", map[string]any{"actor": actor, "attachment": infos[0].ID, "foreign_rejected": true})
+}
+
+type feedbackContextKey struct{}
+
+type fakeFeedbackDocEngine struct {
+	engine.DocEngine
+	adjustCalls []struct {
+		ctx       context.Context
+		indexName string
+		chunkID   string
+		kbID      string
+		delta     float64
+		minWeight float64
+		maxWeight float64
+	}
+}
+
+func (f *fakeFeedbackDocEngine) Type() string { return "elasticsearch" }
+
+func (f *fakeFeedbackDocEngine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
+	f.adjustCalls = append(f.adjustCalls, struct {
+		ctx       context.Context
+		indexName string
+		chunkID   string
+		kbID      string
+		delta     float64
+		minWeight float64
+		maxWeight float64
+	}{ctx: ctx, indexName: indexName, chunkID: chunkID, kbID: kbID, delta: delta, minWeight: minWeight, maxWeight: maxWeight})
+	return nil
+}
+
+type fakeInfinityFeedbackDocEngine struct {
+	fakeFeedbackDocEngine
+	getChunkCalled bool
+}
+
+func (f *fakeInfinityFeedbackDocEngine) Type() string { return string(engine.EngineInfinity) }
+
+func (f *fakeInfinityFeedbackDocEngine) GetChunk(ctx context.Context, indexName, chunkID string, datasetIDs []string) (interface{}, error) {
+	f.getChunkCalled = true
+	return nil, errors.New("fallback should not be used")
+}
+
+type fakeFallbackFeedbackDocEngine struct {
+	engine.DocEngine
+	chunks      map[string]map[string]interface{}
+	updateCalls []struct {
+		ctx       context.Context
+		condition map[string]interface{}
+		newValue  map[string]interface{}
+		indexName string
+		kbID      string
+	}
+}
+
+func (f *fakeFallbackFeedbackDocEngine) Type() string { return "elasticsearch" }
+
+func (f *fakeFallbackFeedbackDocEngine) GetChunk(ctx context.Context, indexName, chunkID string, datasetIDs []string) (interface{}, error) {
+	chunk, ok := f.chunks[chunkID]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return chunk, nil
+}
+
+func (f *fakeFallbackFeedbackDocEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, indexName string, kbID string) error {
+	f.updateCalls = append(f.updateCalls, struct {
+		ctx       context.Context
+		condition map[string]interface{}
+		newValue  map[string]interface{}
+		indexName string
+		kbID      string
+	}{ctx: ctx, condition: condition, newValue: newValue, indexName: indexName, kbID: kbID})
+	return nil
+}
+
+func requireFloatClose(t *testing.T, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+func TestApplyChunkFeedback_DisabledDoesNotTouchEngine(t *testing.T) {
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "false")
+	docEngine := &fakeFeedbackDocEngine{}
+	svc := &ChatSessionService{docEngine: docEngine}
+
+	result, err := svc.applyChunkFeedback(context.Background(), "tenant-1", map[string]interface{}{
+		"chunks": []interface{}{map[string]interface{}{"id": "chunk-1", "kb_id": "kb-1"}},
+	}, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result["disabled"] != true {
+		t.Fatalf("result=%#v", result)
+	}
+	if len(docEngine.adjustCalls) != 0 {
+		t.Fatalf("adjust calls=%d", len(docEngine.adjustCalls))
+	}
+}
+
+func TestApplyChunkFeedback_UniformSplitsOneVoteAcrossChunks(t *testing.T) {
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "true")
+	t.Setenv("CHUNK_FEEDBACK_WEIGHTING", "uniform")
+
+	docEngine := &fakeFeedbackDocEngine{}
+	svc := &ChatSessionService{docEngine: docEngine}
+
+	result, err := svc.applyChunkFeedback(context.Background(), "tenant-1", map[string]interface{}{
+		"chunks": []interface{}{
+			map[string]interface{}{"id": "chunk-1", "kb_id": "kb-1"},
+			map[string]interface{}{"id": "chunk-2", "kb_id": "kb-1"},
+		},
+	}, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result["success_count"] != 2 {
+		t.Fatalf("result=%#v", result)
+	}
+	if len(docEngine.adjustCalls) != 2 {
+		t.Fatalf("adjust calls=%d", len(docEngine.adjustCalls))
+	}
+	requireFloatClose(t, docEngine.adjustCalls[0].delta, 0.5)
+	requireFloatClose(t, docEngine.adjustCalls[1].delta, 0.5)
+	requireFloatClose(t, docEngine.adjustCalls[0].delta+docEngine.adjustCalls[1].delta, 1)
+}
+
+func TestApplyChunkFeedback_RelevanceDistributesOneVoteBySignals(t *testing.T) {
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "true")
+	t.Setenv("CHUNK_FEEDBACK_WEIGHTING", "relevance")
+
+	docEngine := &fakeFeedbackDocEngine{}
+	svc := &ChatSessionService{docEngine: docEngine}
+
+	result, err := svc.applyChunkFeedback(context.Background(), "tenant-1", map[string]interface{}{
+		"chunks": []interface{}{
+			map[string]interface{}{"id": "chunk-1", "kb_id": "kb-1", "similarity": 2.0},
+			map[string]interface{}{"id": "chunk-2", "kb_id": "kb-1", "vector_similarity": 1.0},
+			map[string]interface{}{"id": "chunk-3", "kb_id": "kb-1"},
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result["success_count"] != 3 {
+		t.Fatalf("result=%#v", result)
+	}
+	if len(docEngine.adjustCalls) != 3 {
+		t.Fatalf("adjust calls=%d", len(docEngine.adjustCalls))
+	}
+	requireFloatClose(t, docEngine.adjustCalls[0].delta, -0.5)
+	requireFloatClose(t, docEngine.adjustCalls[1].delta, -0.25)
+	requireFloatClose(t, docEngine.adjustCalls[2].delta, -0.25)
+	requireFloatClose(t, docEngine.adjustCalls[0].delta+docEngine.adjustCalls[1].delta+docEngine.adjustCalls[2].delta, -1)
+}
+
+func TestUpdateChunkWeight_InfinityUsesAtomicAdjuster(t *testing.T) {
+	docEngine := &fakeInfinityFeedbackDocEngine{}
+	svc := &ChatSessionService{docEngine: docEngine}
+
+	if ok := svc.updateChunkWeight(context.Background(), "tenant-1", "chunk-1", "kb-1", 0.25); !ok {
+		t.Fatal("expected updateChunkWeight to succeed")
+	}
+	if docEngine.getChunkCalled {
+		t.Fatal("expected Infinity adjuster path, got GetChunk fallback")
+	}
+	if len(docEngine.adjustCalls) != 1 {
+		t.Fatalf("adjust calls=%d", len(docEngine.adjustCalls))
+	}
+	call := docEngine.adjustCalls[0]
+	if call.indexName != "multirag_tenant-1" || call.chunkID != "chunk-1" || call.kbID != "kb-1" {
+		t.Fatalf("call=%#v", call)
+	}
+	requireFloatClose(t, call.delta, 0.25)
+}
+
+func TestApplyChunkFeedback_FallbackClampsAndRemovesPagerank(t *testing.T) {
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "true")
+	t.Setenv("CHUNK_FEEDBACK_WEIGHTING", "uniform")
+
+	docEngine := &fakeFallbackFeedbackDocEngine{
+		chunks: map[string]map[string]interface{}{
+			"chunk-1": {common.PAGERANK_FLD: 0},
+		},
+	}
+	svc := &ChatSessionService{docEngine: docEngine}
+
+	result, err := svc.applyChunkFeedback(context.Background(), "tenant-1", map[string]interface{}{
+		"chunks": []interface{}{map[string]interface{}{"id": "chunk-1", "kb_id": "kb-1"}},
+	}, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result["success_count"] != 1 {
+		t.Fatalf("result=%#v", result)
+	}
+	if len(docEngine.updateCalls) != 1 {
+		t.Fatalf("update calls=%d", len(docEngine.updateCalls))
+	}
+	call := docEngine.updateCalls[0]
+	if call.indexName != "multirag_tenant-1" || call.kbID != "kb-1" {
+		t.Fatalf("call=%#v", call)
+	}
+	if call.condition["id"] != "chunk-1" || call.newValue["remove"] != common.PAGERANK_FLD {
+		t.Fatalf("call=%#v", call)
+	}
+}
+
+func TestSessionMessageOwnershipReferencesAndFeedback(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.ChatSession{}); err != nil {
+		t.Fatal(err)
+	}
+	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
+	createChatRESTUpdateServiceTestChat(t, db, "chat-2", "user-1")
+	t.Setenv("CHUNK_FEEDBACK_ENABLED", "true")
+	ctx := context.WithValue(context.Background(), feedbackContextKey{}, "marker")
+	for _, prologue := range []bool{false, true} {
+		name := "with"
+		messages := []map[string]any{{"role": "assistant", "content": "hi"}}
+		if !prologue {
+			name = "without"
+			messages = nil
+		}
+		for _, id := range []string{"one", "two", "three"} {
+			for _, role := range []string{"user", "assistant"} {
+				messages = append(messages, map[string]any{"role": role, "id": id, "content": id})
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"messages": messages})
+		row := entity.ChatSession{ID: name, DialogID: "chat-1", Message: raw, Reference: json.RawMessage(`[null,{"chunks":[{"id":"target","dataset_id":"kb"}]}, {"chunks":[],"doc_aggs":["preserved"]}]`)}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		svc := NewChatSessionService()
+		store := &fakeFeedbackDocEngine{}
+		svc.docEngine = store
+		for _, bad := range [][3]string{{"other", "chat-1", "two"}, {"user-1", "chat-2", "two"}, {"user-1", "chat-1", "missing"}} {
+			if _, _, err := svc.DeleteSessionMessage(ctx, bad[0], bad[1], name, bad[2]); err == nil {
+				t.Fatal("invalid deletion succeeded")
+			}
+			if _, _, err := svc.UpdateMessageFeedback(ctx, bad[0], bad[1], name, bad[2], map[string]any{"thumbup": true}); err == nil {
+				t.Fatal("invalid feedback succeeded")
+			}
+		}
+		if _, _, err := svc.UpdateMessageFeedback(ctx, "user-1", "chat-1", name, "two", map[string]any{"thumbup": "true"}); err == nil {
+			t.Fatal("non-boolean accepted")
+		}
+		if len(store.adjustCalls) > 0 {
+			t.Fatal("denied request changed weight")
+		}
+		for _, vote := range []bool{false, false, true} {
+			got, code, err := svc.UpdateMessageFeedback(ctx, "user-1", "chat-1", name, "two", map[string]any{"thumbup": vote, "feedback": "bad answer"})
+			if err != nil || code != common.CodeSuccess || got.Messages[len(messages)-3]["thumbup"] != vote {
+				t.Fatal(err, code)
+			}
+		}
+		if len(store.adjustCalls) != 3 {
+			t.Fatal("unexpected adjustments", len(store.adjustCalls))
+		}
+		for i, want := range []float64{-1, 1, 1} {
+			c := store.adjustCalls[i]
+			if c.chunkID != "target" || c.indexName != "multirag_user-1" || c.kbID != "kb" || c.delta != want || c.ctx.Value(feedbackContextKey{}) != "marker" {
+				t.Fatal("wrong vote", c)
+			}
+		}
+		if _, code, err := svc.DeleteSessionMessage(ctx, "user-1", "chat-1", name, "two"); err != nil || code != common.CodeSuccess {
+			t.Fatal(err, code)
+		}
+		saved, err := dao.NewChatSessionDAO().GetByID(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remaining, err := parseMessages(saved.Message)
+		if err != nil || len(remaining) != len(messages)-2 || remaining[len(remaining)-1]["id"] != "three" {
+			t.Fatal(remaining, err)
+		}
+		refs, err := parseReferenceList(saved.Reference)
+		if err != nil || len(refs) != 2 || refs[0] != nil || !strings.Contains(string(saved.Reference), "preserved") || strings.Contains(string(saved.Reference), "target") {
+			t.Fatal(refs, err)
+		}
+	}
 }

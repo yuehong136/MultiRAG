@@ -260,6 +260,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.GET("/api/v1/chats/:chat_id/sessions", r.chatSessionHandler.ListChatSessions)
 		authorized.GET("/api/v1/chats/:chat_id/sessions/:session_id", r.chatSessionHandler.GetSession)
 		authorized.PATCH("/api/v1/chats/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
+		authorized.DELETE("/api/v1/chats/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)
+		authorized.PUT("/api/v1/chats/:chat_id/sessions/:session_id/messages/:msg_id/feedback", r.chatSessionHandler.UpdateMessageFeedback)
 		// User info endpoint
 		authorized.GET("/v1/user/info", r.userHandler.Info)
 		// User tenant info endpoint

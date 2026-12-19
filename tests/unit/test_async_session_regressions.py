@@ -62,7 +62,7 @@ async def test_feedback_work_overlaps_without_moving_sql_session(monkeypatch: py
                 probe_samples += int(active > 0)
 
     monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *args: True)
-    monkeypatch.setattr(chat_api.ConversationService, "get_by_id", get)
+    monkeypatch.setattr(chat_api.ConversationService, "get_for_update", get)
     monkeypatch.setattr(chat_api.ConversationService, "update_by_id", save)
     monkeypatch.setattr(chat_api.ChunkFeedbackService, "apply_feedback", slow_feedback)
 
@@ -86,7 +86,7 @@ async def test_rejected_feedback_has_no_external_or_sql_write(monkeypatch: pytes
 
     monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *args: case != "foreign_chat")
     conv = SimpleNamespace(dialog_id="other" if case == "foreign_session" else "chat", to_dict=payload)
-    monkeypatch.setattr(chat_api.ConversationService, "get_by_id", lambda *args: None if case == "missing_session" else conv)
+    monkeypatch.setattr(chat_api.ConversationService, "get_for_update", lambda *args: None if case == "missing_session" else conv)
     monkeypatch.setattr(chat_api.ConversationService, "update_by_id", forbidden)
     monkeypatch.setattr(chat_api.ChunkFeedbackService, "apply_feedback", forbidden)
     async with AsyncSession() as db:
