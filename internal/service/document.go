@@ -2384,23 +2384,50 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 	if len(created) > 0 {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		// A lost COMMIT response must never cause deletion of a committed document.
-		var count int64
-		if check := s.db.WithContext(cleanup).Model(&entity.Document{}).Where("id=?", doc.ID).Count(&count); check.Error != nil {
-			return errors.New("document commit could not be verified")
+		committed, err := s.reconcileUpload(cleanup, store, doc, created)
+		if err != nil {
+			return errors.New("document failed and object cleanup could not be confirmed")
 		}
-		if count == 1 {
+		if committed {
 			return nil
-		}
-		for _, o := range created {
-			removeErr := store.(documentContextRemover).RemoveContext(cleanup, o.bucket, o.key)
-			present, checkErr := store.(agentUploadObjectChecker).ObjectExistsContext(cleanup, o.bucket, o.key)
-			if removeErr != nil || checkErr != nil || present {
-				return errors.New("document failed and object cleanup could not be confirmed")
-			}
 		}
 	}
 	return errors.New("document creation failed")
+}
+
+// Reacquire the same allocation lock after rollback. The original COMMIT may
+// have succeeded, or another writer may now own a previously unoccupied key.
+func (s *DocumentService) reconcileUpload(ctx context.Context, store storage.Storage, doc *entity.Document, created []linkObject) (bool, error) {
+	var committed bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var kb entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", doc.KbID).Take(&kb).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&entity.Document{}).Where("id=? AND kb_id=? AND location=?", doc.ID, kb.ID, doc.Location).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 1 {
+			committed = true
+			return nil
+		}
+		for _, o := range created {
+			if err := tx.Model(&entity.Document{}).Where("kb_id=? AND (location=? OR thumbnail=?)", kb.ID, o.key, o.key).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				continue
+			}
+			removeErr := store.(documentContextRemover).RemoveContext(ctx, o.bucket, o.key)
+			present, checkErr := store.(agentUploadObjectChecker).ObjectExistsContext(ctx, o.bucket, o.key)
+			if removeErr != nil || checkErr != nil || present {
+				return errors.New("unconfirmed object removal")
+			}
+		}
+		return nil
+	})
+	return committed, err
 }
 
 const knowledgebaseFolderName = ".knowledgebase"

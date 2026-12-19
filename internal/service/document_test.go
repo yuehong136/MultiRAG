@@ -546,6 +546,22 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		}
 		f.ReadObject(t, kb.ID, "nested/path/"+want, []byte("abc"))
 	}
+	// A lost acknowledgement and a key reused by another upload must both
+	// preserve the document's object. Only the first case is our own success.
+	var saved entity.Document
+	if err := f.DB.Where("kb_id=? AND name=?", kb.ID, "deck.PPTX").Take(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, own := range []bool{true, false} {
+		if !own {
+			saved.ID = common.GenerateUUID()
+		}
+		committed, err := svc.reconcileUpload(ctx, f.Store, &saved, []linkObject{{bucket: kb.ID, key: *saved.Location}})
+		if err != nil || committed != own {
+			t.Fatal("incorrect upload recovery", own, committed, err)
+		}
+		f.ReadObject(t, kb.ID, *saved.Location, []byte("abc"))
+	}
 	if len(kb.ParserConfig) != 1 {
 		t.Fatal("request changed dataset config")
 	}
