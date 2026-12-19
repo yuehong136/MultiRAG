@@ -225,6 +225,7 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 }
 
 // UpdateMetadata updates or inserts document metadata in tenant's metadata table.
+// The CLI entry point for merging keys is parseDevSetMeta in internal/cli/dev_parser.go.
 // If a row with the given docID and kbID exists, it merges the new metadata with existing
 // (new keys win). If no row exists, it inserts a new row.
 // Table name format: multirag_doc_meta_{tenant_id}

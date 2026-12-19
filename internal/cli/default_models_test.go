@@ -20,8 +20,8 @@ func TestParseSetDefaultModel(t *testing.T) {
 		"model_instance": "ccc",
 		"model_name":     "glm-4.6v-flash",
 	}
-	if cmd.Type != "set_default_model" {
-		t.Fatalf("command type = %q, want set_default_model", cmd.Type)
+	if cmd.Type != "api_set_default_model" {
+		t.Fatalf("command type = %q, want api_set_default_model", cmd.Type)
 	}
 	for key, value := range want {
 		if cmd.Params[key] != value {

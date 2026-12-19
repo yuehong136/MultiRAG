@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-func (c *MultiRAGClient) ParseFileCommand(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIModelParseFileCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("login in USER mode required")
 	}

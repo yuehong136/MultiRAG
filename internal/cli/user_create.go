@@ -65,7 +65,7 @@ func (c *MultiRAGClient) APICreateAgentCommand(cmd *Command) (ResponseIf, error)
 }
 
 func (c *MultiRAGClient) APICreateMemoryCommand(cmd *Command) (ResponseIf, error) {
-	resp, err := c.ListDefaultModels(cmd)
+	resp, err := c.APIListDefaultModelsCommand(cmd)
 	if err != nil {
 		return nil, err
 	}

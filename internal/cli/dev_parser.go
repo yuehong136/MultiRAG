@@ -106,7 +106,7 @@ func (p *Parser) parseInsertMetadataFromFile() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseGetCommand() (*Command, error) {
+func (p *Parser) parseDevGetCommand() (*Command, error) {
 	p.nextToken()
 	if p.curToken.Type == TokenMetadata {
 		return p.parseGetMetadata()

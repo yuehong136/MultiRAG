@@ -17,11 +17,11 @@ func (p *Parser) finishParseCommand() error {
 	return nil
 }
 
-func (p *Parser) parseFileCommand() (*Command, error) {
+func (p *Parser) parseAPIModelParse() (*Command, error) {
 	if p.curToken.Type == TokenFile {
-		return p.parseParseLocalFileCommand()
+		return p.parseAPIParseLocalFile()
 	}
-	cmd := NewCommand("parse_file_user_command")
+	cmd := NewCommand("api_model_parse_file")
 	if p.curToken.Type == TokenWith {
 		p.nextToken()
 		name, err := p.parseQuotedString()

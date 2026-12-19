@@ -12,9 +12,9 @@ func (p *Parser) parseInferenceCommand(rerank bool) (*Command, error) {
 		return nil, fmt.Errorf("expected TEXT or QUERY")
 	}
 	p.nextToken()
-	cmd := NewCommand("embed_user_text")
+	cmd := NewCommand("api_embed_user_text")
 	if rerank {
-		cmd.Type = "rerank_user_document"
+		cmd.Type = "api_rerank_user_document"
 		query, err := p.parseQuotedString()
 		if err != nil {
 			return nil, err

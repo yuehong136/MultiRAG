@@ -175,7 +175,7 @@ func TestProviderKeyExecute(t *testing.T) {
 	}
 	client.HTTPClient.APIKey = "fixture"
 	client.ServerType = "admin"
-	if _, err := client.CommonCheckProviderWithKey(cmd); err == nil {
+	if _, err := client.CommonCheckProviderWithKeyCommand(cmd); err == nil {
 		t.Fatal("probe in admin mode accepted")
 	}
 	client.ServerType = "user"

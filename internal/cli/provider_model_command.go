@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (c *MultiRAGClient) AddCustomModel(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIAddCustomModelCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}

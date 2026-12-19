@@ -26,7 +26,7 @@ func TestParseChatModes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse() error = %v", err)
 			}
-			if cmd.Type != "chat_to_model" || cmd.Params["thinking"] != tt.thinking || cmd.Params["stream"] != tt.stream {
+			if cmd.Type != "api_chat_to_model" || cmd.Params["thinking"] != tt.thinking || cmd.Params["stream"] != tt.stream {
 				t.Fatalf("command = %#v", cmd)
 			}
 		})
@@ -200,13 +200,13 @@ func TestChatCLIContentArray(t *testing.T) {
 	client.CurrentModel = &CurrentModel{Provider: "vllm", Instance: "fixture", Model: "vision"}
 	message := `[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`
 	cmd := &Command{Params: map[string]interface{}{"message": message}}
-	result, err := client.ChatToModel(cmd)
+	result, err := client.APIChatToModelCommand(cmd)
 	if err != nil || result.(*NonStreamResponse).Answer != "image answer" {
 		t.Fatalf("result %v %v", result, err)
 	}
 	for _, input := range []string{`[42]`, `[{"type":"text","text":42}]`} {
 		cmd.Params["message"] = input
-		if _, err := client.ChatToModel(cmd); err == nil {
+		if _, err := client.APIChatToModelCommand(cmd); err == nil {
 			t.Fatalf("accepted %s", input)
 		}
 	}
@@ -234,7 +234,7 @@ func TestChatCLIPreservesBracketText(t *testing.T) {
 	client.HTTPClient.Host = u.Hostname()
 	client.HTTPClient.Port = port
 	client.CurrentModel = &CurrentModel{Provider: "vllm", Instance: "fixture", Model: "test"}
-	if _, err := client.ChatToModel(&Command{Params: map[string]interface{}{"message": "[todo] explain this"}}); err != nil {
+	if _, err := client.APIChatToModelCommand(&Command{Params: map[string]interface{}{"message": "[todo] explain this"}}); err != nil {
 		t.Fatal(err)
 	}
 }

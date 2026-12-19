@@ -64,7 +64,7 @@ func (p *Parser) Parse(adminCommand bool) (*Command, error) {
 	}
 
 	if looksLikeFilesystem(p.lexer.input) {
-		return p.parseFileSystemCommand()
+		return p.parseFileSystemCommands()
 	}
 
 	// Common local commands share one grammar in either mode.
@@ -74,7 +74,7 @@ func (p *Parser) Parse(adminCommand bool) (*Command, error) {
 	return p.parseSQLCommand(adminCommand)
 }
 
-func (p *Parser) parseFileSystemCommand() (*Command, error) {
+func (p *Parser) parseFileSystemCommands() (*Command, error) {
 	cmd := NewCommand("file_system_command")
 	cmd.Params["command"] = p.lexer.input
 	return cmd, nil
@@ -179,7 +179,7 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 func (p *Parser) parseUserCommand() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenChunk, TokenExplain:
-		return p.parseLocalChunkCommand()
+		return p.parseDevChunk()
 	case TokenLogin:
 		return p.parseAPILoginUser()
 	case TokenLogout:
@@ -187,7 +187,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenPing:
 		return p.parseAPIPingServer()
 	case TokenRegister:
-		return p.parseAPIRegisterCommand()
+		return p.parseAPIRegister()
 	case TokenList:
 		return p.parseAPIListCommands()
 	case TokenShow:
@@ -207,27 +207,27 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenReset:
 		return p.parseAPIResetCommands()
 	case TokenImport:
-		return p.parseImportCommand()
+		return p.parseAPIImport()
 	case TokenInsert:
 		return p.parseDevInsertCommand()
 	case TokenSearch:
 		return p.parseSearchCommand()
 	case TokenParse:
-		return p.parseParseCommand()
+		return p.parseParseCommands()
 	case TokenBenchmark:
 		return p.parseBenchmarkCommand(false)
 	case TokenEnable:
-		return p.parseEnableCommand()
+		return p.parseAPIEnable()
 	case TokenDisable:
-		return p.parseDisableCommand()
+		return p.parseAPIDisable()
 	case TokenStream:
-		return p.parseStreamCommand()
+		return p.parseAPIStream()
 	case TokenOpenaiChat:
-		return p.parseOpenaiChatCommand()
+		return p.parseOpenaiChat()
 	case TokenChat:
-		return p.parseChatCommand()
+		return p.parseAPIChat()
 	case TokenThink:
-		return p.parseThinkCommand()
+		return p.parseAPIThink()
 	case TokenEmbed:
 		return p.parseInferenceCommand(false)
 	case TokenReranker:
@@ -241,13 +241,13 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenUse:
 		return p.parseAPIUseCommands()
 	case TokenCheck:
-		return p.parseCheckCommand()
+		return p.parseAPICheck()
 	case TokenGet:
-		return p.parseGetCommand()
+		return p.parseDevGetCommand()
 	case TokenUpdate:
 		return p.parseDevUpdateCommand()
 	case TokenRemove:
-		return p.parseAPIRemoveCommands()
+		return p.parseAPIRemove()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -400,7 +400,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenDelete:
 		return p.parseAPIDeleteCommands()
 	case TokenGet:
-		return p.parseGetCommand()
+		return p.parseDevGetCommand()
 	case TokenPing:
 		return p.parseAPIPingServer()
 	case TokenShow:
@@ -414,9 +414,9 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenList:
 		return p.parseAPIListCommands()
 	case TokenParse:
-		return p.parseParseCommand()
+		return p.parseParseCommands()
 	case TokenImport:
-		return p.parseImportCommand()
+		return p.parseAPIImport()
 	case TokenInsert:
 		return p.parseDevInsertCommand()
 	case TokenSearch:
@@ -424,7 +424,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenUpdate:
 		return p.parseDevUpdateCommand()
 	case TokenRemove:
-		return p.parseAPIRemoveCommands()
+		return p.parseAPIRemove()
 	default:
 		return nil, fmt.Errorf("invalid user statement: %s", p.curToken.Value)
 	}

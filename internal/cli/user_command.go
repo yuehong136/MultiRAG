@@ -365,7 +365,7 @@ func (c *MultiRAGClient) listDatasetDocuments(id, query string) (ResponseIf, err
 	return result, nil
 }
 
-func (c *MultiRAGClient) ListUserIngestionTasks(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIListIngestionTasks(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
@@ -749,8 +749,8 @@ func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error)
 	return HandleSimpleResponse(resp, "add provider")
 }
 
-// APIListProviders lists providers configured in the current user's tenant.
-func (c *MultiRAGClient) APIListProviders(cmd *Command) (ResponseIf, error) {
+// APIListProvidersCommand lists providers configured in the current user's tenant.
+func (c *MultiRAGClient) APIListProvidersCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
@@ -759,7 +759,7 @@ func (c *MultiRAGClient) APIListProviders(cmd *Command) (ResponseIf, error) {
 	})
 }
 
-func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIDeleteProviderCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("user login required")
 	}
@@ -854,7 +854,7 @@ func (c *MultiRAGClient) APIDeleteProviderInstanceCommand(cmd *Command) (Respons
 	return HandleSimpleResponse(resp, "drop instance")
 }
 
-func (c *MultiRAGClient) ChatToModel(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIChatToModelCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("this command is only allowed in USER mode")
 	}
@@ -1215,10 +1215,10 @@ func (c *MultiRAGClient) DevRemoveChunksCommand(cmd *Command) (ResponseIf, error
 	return &SimpleResponse{Message: fmt.Sprintf("%d chunks deleted from %s", *envelope.Data, docID)}, nil
 }
 
-// OpenaiChat dispatches the parsed OPENAI_CHAT command to either a
+// APIOpenaiChatCommand dispatches the parsed OPENAI_CHAT command to either a
 // non-streaming oneshot call or a streaming SSE call, depending on the
 // `stream` option.
-func (c *CLI) OpenaiChat(cmd *Command) (ResponseIf, error) {
+func (c *CLI) APIOpenaiChatCommand(cmd *Command) (ResponseIf, error) {
 	if c.client.ServerType != "user" {
 		return nil, fmt.Errorf("OPENAI_CHAT is only allowed in USER mode")
 	}

@@ -273,7 +273,7 @@ func (c *CLI) CommonShowProviderModelCommand(cmd *Command) (ResponseIf, error) {
 	return &CommonDataResponse{Data: row, Duration: resp.Duration}, nil
 }
 
-func (c *MultiRAGClient) SetDefaultModel(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APISetDefaultModelCommand(cmd *Command) (ResponseIf, error) {
 	modelType, ok := cmd.Params["model_type"].(string)
 	if !ok {
 		return nil, fmt.Errorf("model_type not provided")
@@ -322,7 +322,7 @@ func (c *MultiRAGClient) SetDefaultModel(cmd *Command) (ResponseIf, error) {
 	return &result, nil
 }
 
-func (c *CLI) ResetDefaultModel(cmd *Command) (ResponseIf, error) {
+func (c *CLI) APIResetDefaultModelCommand(cmd *Command) (ResponseIf, error) {
 	kind, _ := cmd.Params["model_type"].(string)
 	if c.client.ServerType != "user" || kind == "" || c.client.HTTPClient.LoginToken == "" && c.client.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("authenticated user and model type required")
@@ -410,7 +410,7 @@ func (c *CLI) systemCommand(cmd *Command, method, suffix string) (ResponseIf, er
 	return &result, nil
 }
 
-func (c *MultiRAGClient) ListDefaultModels(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIListDefaultModelsCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.LoginToken == "" && c.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
@@ -570,7 +570,7 @@ func (c *MultiRAGClient) providerRequest(cmd *Command, method, suffix string, in
 	}
 	return c.HTTPClient.Request(method, path+suffix, auth, nil, nil)
 }
-func (c *MultiRAGClient) CommonListProviderInstances(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonListProviderInstancesCommand(cmd *Command) (ResponseIf, error) {
 	return providerInventory(cmd.Type, "/instances", func(path string) (*Response, error) {
 		return c.providerRequest(cmd, http.MethodGet, path, false, nil)
 	})
@@ -701,7 +701,7 @@ func providerOperation(resp *Response, err error) (ResponseIf, error) {
 	}
 	return HandleSimpleResponse(resp, "provider operation")
 }
-func (c *MultiRAGClient) CommonCheckProviderWithKey(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonCheckProviderWithKeyCommand(cmd *Command) (ResponseIf, error) {
 	payload := make(map[string]interface{})
 	for _, field := range []string{"api_key", "region", "base_url"} {
 		value, present := cmd.Params[field]
@@ -717,7 +717,7 @@ func (c *MultiRAGClient) CommonCheckProviderWithKey(cmd *Command) (ResponseIf, e
 
 	return providerOperation(c.providerRequest(cmd, http.MethodPost, "/connection", false, payload))
 }
-func (c *MultiRAGClient) CommonCheckProviderConnection(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonCheckProviderConnectionCommand(cmd *Command) (ResponseIf, error) {
 	return providerOperation(c.providerRequest(cmd, http.MethodGet, "/connection", true, nil))
 }
 func (c *MultiRAGClient) CommonAlterProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
@@ -736,7 +736,7 @@ func (c *MultiRAGClient) CommonAlterProviderInstanceCommand(cmd *Command) (Respo
 	}
 	return providerOperation(c.providerRequest(cmd, http.MethodPut, "", true, payload))
 }
-func (c *MultiRAGClient) CommonEnableOrDisableModel(cmd *Command, status string) (ResponseIf, error) {
+func (c *MultiRAGClient) CommonEnableOrDisableModelCommand(cmd *Command, status string) (ResponseIf, error) {
 	model, ok := cmd.Params["model_name"].(string)
 	if !ok || strings.TrimSpace(model) == "" || status != "active" && status != "inactive" {
 		return nil, fmt.Errorf("model name and status required")
@@ -744,7 +744,7 @@ func (c *MultiRAGClient) CommonEnableOrDisableModel(cmd *Command, status string)
 	return providerOperation(c.providerRequest(cmd, http.MethodPatch, "/models/"+url.PathEscape(model), true, map[string]any{"status": status}))
 }
 
-func (c *CLI) AddAPIServer(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AddAPIServerCommand(cmd *Command) (ResponseIf, error) {
 	name, _ := cmd.Params["server_name"].(string)
 	if strings.TrimSpace(name) == "" || c.apiServers[name] != nil {
 		return nil, fmt.Errorf("API server name is empty or already exists")
@@ -759,7 +759,7 @@ func (c *CLI) AddAPIServer(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "API server added successfully"}, nil
 }
 
-func (c *CLI) DeleteAPIServer(cmd *Command) (ResponseIf, error) {
+func (c *CLI) DeleteAPIServerCommand(cmd *Command) (ResponseIf, error) {
 	name, _ := cmd.Params["server_name"].(string)
 	if name == c.activeAPI {
 		return nil, fmt.Errorf("cannot delete active API server")
@@ -776,7 +776,7 @@ func (c *CLI) DeleteAPIServer(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "API server deleted successfully"}, nil
 }
 
-func (c *CLI) AddAdminServer(cmd *Command) (ResponseIf, error) {
+func (c *CLI) AddAdminServerCommand(cmd *Command) (ResponseIf, error) {
 	if c.client.ServerType == "admin" {
 		return nil, fmt.Errorf("cannot add admin server in admin mode")
 	}
@@ -796,7 +796,7 @@ func (c *CLI) AddAdminServer(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "Admin server added successfully"}, nil
 }
 
-func (c *CLI) DeleteAdminServer(cmd *Command) (ResponseIf, error) {
+func (c *CLI) DeleteAdminServerCommand(cmd *Command) (ResponseIf, error) {
 	if c.AdminServerClient == nil {
 		return nil, fmt.Errorf("admin server is not configured")
 	}
@@ -889,7 +889,7 @@ func (c *CLI) CommonUseAdminServerCommand(cmd *Command) (ResponseIf, error) {
 	return &SimpleResponse{Message: "Configuration updated"}, nil
 }
 
-func (c *CLI) CommonListAPIServers(cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListAPIServersCommand(cmd *Command) (ResponseIf, error) {
 	if c.apiServers == nil {
 		if err := c.initServers(); err != nil {
 			return nil, err

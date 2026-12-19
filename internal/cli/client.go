@@ -168,22 +168,22 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_add_provider":
 		return c.APIAddProviderCommand(cmd)
 	case "api_list_providers":
-		return c.APIListProviders(cmd)
+		return c.APIListProvidersCommand(cmd)
 	case "api_delete_provider":
-		return c.APIDeleteProvider(cmd)
+		return c.APIDeleteProviderCommand(cmd)
 	// Provider instance commands
 	case "api_create_provider_instance", "api_add_provider_instance":
 		return c.APICreateProviderInstanceCommand(cmd)
 	case "api_list_provider_instances":
-		return c.CommonListProviderInstances(cmd)
+		return c.CommonListProviderInstancesCommand(cmd)
 	case "api_show_provider_instance":
 		return c.CommonShowProviderInstanceCommand(cmd)
 	case "api_show_provider_instance_balance":
 		return c.CommonShowProviderInstanceBalanceCommand(cmd)
 	case "check_provider_connection":
-		return c.CommonCheckProviderConnection(cmd)
+		return c.CommonCheckProviderConnectionCommand(cmd)
 	case "check_provider_with_key":
-		return c.CommonCheckProviderWithKey(cmd)
+		return c.CommonCheckProviderWithKeyCommand(cmd)
 	case "api_alter_provider_instance":
 		return c.CommonAlterProviderInstanceCommand(cmd)
 	case "api_delete_provider_instance_model":
@@ -191,14 +191,14 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_delete_provider_instance":
 		return c.APIDeleteProviderInstanceCommand(cmd)
 	case "enable_model":
-		return c.CommonEnableOrDisableModel(cmd, "active")
+		return c.CommonEnableOrDisableModelCommand(cmd, "active")
 	case "disable_model":
-		return c.CommonEnableOrDisableModel(cmd, "inactive")
+		return c.CommonEnableOrDisableModelCommand(cmd, "inactive")
 	case "api_add_custom_model":
-		return c.AddCustomModel(cmd)
-	case "embed_user_text":
+		return c.APIAddCustomModelCommand(cmd)
+	case "api_embed_user_text":
 		return c.ModelInference(cmd, false)
-	case "rerank_user_document":
+	case "api_rerank_user_document":
 		return c.ModelInference(cmd, true)
 	case "asr_user_command":
 		return c.MediaCommand(cmd, "asr")
@@ -211,29 +211,29 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_remove_task":
 		return c.APIRemoveTaskCommand(cmd)
 	case "api_list_ingestion_tasks":
-		return c.ListUserIngestionTasks(cmd)
+		return c.APIListIngestionTasks(cmd)
 	case "api_list_dataset_documents":
 		return c.APIListDatasetDocumentsCommand(cmd)
-	case "user_chunk_command", "user_explain_chunk_command":
-		return c.LocalChunkCommand(cmd)
+	case "dev_chunk", "dev_explain_chunk":
+		return c.DevChunkCommand(cmd)
 	case "user_parse_local_file_command":
-		return c.UserParseLocalFile(cmd)
-	case "parse_file_user_command":
-		return c.ParseFileCommand(cmd)
+		return c.APIParseLocalFileCommand(cmd)
+	case "api_model_parse_file":
+		return c.APIModelParseFileCommand(cmd)
 	case "api_list_provider_instance_tasks":
 		return c.APIListModelInstanceTasksCommand(cmd)
 	case "api_show_provider_instance_task":
 		return c.APIShowProviderInstanceTaskCommand(cmd)
-	case "chat_to_model":
-		return c.ChatToModel(cmd)
+	case "api_chat_to_model":
+		return c.APIChatToModelCommand(cmd)
 	case "api_use_model":
 		return c.APIUseModelCommand(cmd)
 	case "show_current_model":
 		return c.ShowCurrentModel(cmd)
-	case "set_default_model":
-		return c.SetDefaultModel(cmd)
+	case "api_set_default_model":
+		return c.APISetDefaultModelCommand(cmd)
 	case "api_list_default_models":
-		return c.ListDefaultModels(cmd)
+		return c.APIListDefaultModelsCommand(cmd)
 	// Dataset, metadata commands
 	case "dev_create_chunk_store":
 		return c.DevCreateChunkStoreCommand(cmd)

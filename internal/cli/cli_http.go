@@ -39,7 +39,7 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
 	case "api_reset_default_model":
-		return c.ResetDefaultModel(cmd)
+		return c.APIResetDefaultModelCommand(cmd)
 	case "api_set_variable":
 		return c.APISetVariableCommand(cmd)
 	case "api_show_variable":
@@ -58,13 +58,13 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.CommonShowModelCommand(cmd)
 	case "api_show_provider_model":
 		return c.CommonShowProviderModelCommand(cmd)
-	case "openai_chat":
-		return c.OpenaiChat(cmd)
+	case "api_openai_chat":
+		return c.APIOpenaiChatCommand(cmd)
 	case "openai_chat_help":
 		printOpenaiChatHelp()
 		return nil, nil
 	case "api_list_api_servers":
-		return c.CommonListAPIServers(cmd)
+		return c.CommonListAPIServersCommand(cmd)
 	case "api_use_api_server":
 		return c.CommonUseAPIServerCommand(cmd)
 	case "api_use_admin_server":
@@ -89,7 +89,7 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_show_version_command":
 		return c.AdminShowVersionCommand(cmd)
 	case "admin_list_api_servers":
-		return c.CommonListAPIServers(cmd)
+		return c.CommonListAPIServersCommand(cmd)
 	case "admin_use_api_server":
 		return c.CommonUseAPIServerCommand(cmd)
 	case "admin_use_admin_server":
@@ -137,21 +137,21 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "admin_list_provider_instance_models":
 		return c.client.CommonListInstanceModelsCommand(cmd)
 	case "admin_list_provider_instances":
-		return c.client.CommonListProviderInstances(cmd)
+		return c.client.CommonListProviderInstancesCommand(cmd)
 	case "admin_show_provider_instance":
 		return c.client.CommonShowProviderInstanceCommand(cmd)
 	case "admin_show_provider_instance_balance":
 		return c.client.CommonShowProviderInstanceBalanceCommand(cmd)
 	case "admin_check_provider_instance":
-		return c.client.CommonCheckProviderConnection(cmd)
+		return c.client.CommonCheckProviderConnectionCommand(cmd)
 	case "admin_check_provider_with_key":
-		return c.client.CommonCheckProviderWithKey(cmd)
+		return c.client.CommonCheckProviderWithKeyCommand(cmd)
 	case "admin_alter_provider_instance":
 		return c.client.CommonAlterProviderInstanceCommand(cmd)
 	case "admin_enable_model":
-		return c.client.CommonEnableOrDisableModel(cmd, "active")
+		return c.client.CommonEnableOrDisableModelCommand(cmd, "active")
 	case "admin_disable_model":
-		return c.client.CommonEnableOrDisableModel(cmd, "inactive")
+		return c.client.CommonEnableOrDisableModelCommand(cmd, "inactive")
 	case "admin_show_provider_model":
 		return c.CommonShowProviderModelCommand(cmd)
 	case "admin_show_user":

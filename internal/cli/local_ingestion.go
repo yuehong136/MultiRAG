@@ -26,7 +26,7 @@ func readLocalInput(path string, limit int64) ([]byte, error) {
 	}
 	return data, nil
 }
-func (p *Parser) parseParseLocalFileCommand() (*Command, error) {
+func (p *Parser) parseAPIParseLocalFile() (*Command, error) {
 	p.nextToken()
 	filename, err := p.parseQuotedString()
 	if err != nil || filename == "" {
@@ -49,7 +49,7 @@ func (p *Parser) parseParseLocalFileCommand() (*Command, error) {
 	}
 	return cmd, nil
 }
-func (p *Parser) parseLocalChunkCommand() (*Command, error) {
+func (p *Parser) parseDevChunk() (*Command, error) {
 	explain := p.curToken.Type == TokenExplain
 	p.nextToken()
 	if explain {
@@ -75,15 +75,15 @@ func (p *Parser) parseLocalChunkCommand() (*Command, error) {
 	if err := p.finishParseCommand(); err != nil {
 		return nil, err
 	}
-	kind := "user_chunk_command"
+	kind := "dev_chunk"
 	if explain {
-		kind = "user_explain_chunk_command"
+		kind = "dev_explain_chunk"
 	}
 	cmd := NewCommand(kind)
 	cmd.Params["file"], cmd.Params["dsl"] = filename, dsl
 	return cmd, nil
 }
-func (c *MultiRAGClient) UserParseLocalFile(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIParseLocalFileCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("local parsing requires USER mode")
 	}
@@ -121,7 +121,7 @@ func (c *MultiRAGClient) UserParseLocalFile(cmd *Command) (ResponseIf, error) {
 	fmt.Println(result.Message)
 	return result, nil
 }
-func (c *MultiRAGClient) LocalChunkCommand(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevChunkCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("local chunking requires USER mode")
 	}
@@ -136,7 +136,7 @@ func (c *MultiRAGClient) LocalChunkCommand(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cmd.Type == "user_explain_chunk_command" {
+	if cmd.Type == "dev_explain_chunk" {
 		text, err := engine.Explain(plan)
 		if err != nil {
 			return nil, err

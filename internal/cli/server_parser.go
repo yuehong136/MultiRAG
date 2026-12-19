@@ -51,6 +51,9 @@ func (p *Parser) parseServerCommand(admin bool) (*Command, bool, error) {
 		default:
 			cmd, err = p.parseAPIDeleteAdminServer()
 		}
+		if err == nil {
+			cmd.Type = prefix + strings.TrimPrefix(cmd.Type, "api_")
+		}
 		return cmd, true, err
 	}
 	kind := "api"

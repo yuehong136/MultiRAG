@@ -74,7 +74,7 @@ func (p *Parser) parseAPIPingServer() (*Command, error) {
 
 // ==================== User REGISTER ====================
 
-func (p *Parser) parseAPIRegisterCommand() (*Command, error) {
+func (p *Parser) parseAPIRegister() (*Command, error) {
 	cmd := NewCommand("api_register_user")
 
 	if err := p.expectPeek(TokenUser); err != nil {
@@ -544,7 +544,7 @@ func (p *Parser) parseAPISetCommands() (*Command, error) {
 		return p.parseAPISetAPIKey()
 	}
 	if p.curToken.Type == TokenDefault {
-		return p.parseSetDefault()
+		return p.parseAPISetDefault()
 	}
 	if p.curToken.Type == TokenMetadata {
 		return p.parseDevSetMeta()
@@ -611,7 +611,7 @@ func (p *Parser) parseAPISetLogLevel() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSetDefault() (*Command, error) {
+func (p *Parser) parseAPISetDefault() (*Command, error) {
 	p.nextToken() // consume DEFAULT
 
 	var modelType string
@@ -643,7 +643,7 @@ func (p *Parser) parseSetDefault() (*Command, error) {
 		if _, err := modelSelectionPayload(modelProvider); err != nil {
 			return nil, err
 		}
-		cmd := NewCommand("set_default_model")
+		cmd := NewCommand("api_set_default_model")
 		cmd.Params["model_type"], cmd.Params["model_selector"] = modelType, modelProvider
 		if err := p.expectSemicolon(); err != nil {
 			return nil, err
@@ -660,7 +660,7 @@ func (p *Parser) parseSetDefault() (*Command, error) {
 		return nil, err
 	}
 
-	cmd := NewCommand("set_default_model")
+	cmd := NewCommand("api_set_default_model")
 	cmd.Params["model_type"] = modelType
 	cmd.Params["model_provider"] = modelProvider
 	cmd.Params["model_instance"] = modelInstance
@@ -707,7 +707,7 @@ func (p *Parser) parseAPIResetKey() (*Command, error) {
 
 // ==================== User IMPORT / SEARCH / PARSE ====================
 
-func (p *Parser) parseImportCommand() (*Command, error) {
+func (p *Parser) parseAPIImport() (*Command, error) {
 	p.nextToken() // consume IMPORT
 	documentPaths, err := p.parseQuotedString()
 	if err != nil {
@@ -740,20 +740,20 @@ func (p *Parser) parseImportCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseParseCommand() (*Command, error) {
+func (p *Parser) parseParseCommands() (*Command, error) {
 	p.nextToken() // consume PARSE
 	if p.curToken.Type == TokenWith || p.curToken.Type == TokenFile || p.curToken.Type == TokenURL {
-		return p.parseFileCommand()
+		return p.parseAPIModelParse()
 	}
 
 	if p.curToken.Type == TokenDataset {
-		return p.parseParseDataset()
+		return p.parseAPIParseDataset()
 	}
 
-	return p.parseParseDocs()
+	return p.parseAPIParseDocs()
 }
 
-func (p *Parser) parseParseDataset() (*Command, error) {
+func (p *Parser) parseAPIParseDataset() (*Command, error) {
 	p.nextToken() // consume DATASET
 	datasetName, err := p.parseQuotedString()
 	if err != nil {
@@ -781,7 +781,7 @@ func (p *Parser) parseParseDataset() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseParseDocs() (*Command, error) {
+func (p *Parser) parseAPIParseDocs() (*Command, error) {
 	documentNames, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
@@ -894,7 +894,7 @@ func (p *Parser) parseAPICreateProviderInstance(providerName string, create bool
 	return cmd, nil
 }
 
-func (p *Parser) parseEnableCommand() (*Command, error) {
+func (p *Parser) parseAPIEnable() (*Command, error) {
 	p.nextToken() // consume ENABLE
 
 	if p.curToken.Type != TokenModel {
@@ -931,7 +931,7 @@ func (p *Parser) parseEnableCommand() (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
-func (p *Parser) parseDisableCommand() (*Command, error) {
+func (p *Parser) parseAPIDisable() (*Command, error) {
 	p.nextToken() // consume DISABLE
 
 	if p.curToken.Type != TokenModel {
@@ -968,9 +968,9 @@ func (p *Parser) parseDisableCommand() (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
-func (p *Parser) parseChatCommand() (*Command, error) {
+func (p *Parser) parseAPIChat() (*Command, error) {
 	p.nextToken()
-	cmd := NewCommand("chat_to_model")
+	cmd := NewCommand("api_chat_to_model")
 	cmd.Params["thinking"], cmd.Params["stream"] = false, false
 	cmd.Params["effort"], cmd.Params["verbosity"] = "default", "low"
 	var inputs []chatInput
@@ -1046,12 +1046,12 @@ func (p *Parser) parseChatCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseThinkCommand() (*Command, error) {
+func (p *Parser) parseAPIThink() (*Command, error) {
 	p.nextToken() // consume THINK
 	if p.curToken.Type != TokenChat {
 		return nil, fmt.Errorf("expected CHAT after THINK")
 	}
-	command, err := p.parseChatCommand()
+	command, err := p.parseAPIChat()
 	if err != nil {
 		return nil, err
 	}
@@ -1059,7 +1059,7 @@ func (p *Parser) parseThinkCommand() (*Command, error) {
 	return command, nil
 }
 
-func (p *Parser) parseStreamCommand() (*Command, error) {
+func (p *Parser) parseAPIStream() (*Command, error) {
 	p.nextToken() // consume STREAM
 	var (
 		command *Command
@@ -1067,9 +1067,9 @@ func (p *Parser) parseStreamCommand() (*Command, error) {
 	)
 	switch p.curToken.Type {
 	case TokenChat:
-		command, err = p.parseChatCommand()
+		command, err = p.parseAPIChat()
 	case TokenThink:
-		command, err = p.parseThinkCommand()
+		command, err = p.parseAPIThink()
 	case TokenASR:
 		command, err = p.parseMediaCommand("asr")
 	case TokenTTS:
@@ -1122,7 +1122,7 @@ func (p *Parser) parseAPIUseCommands() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseCheckCommand() (*Command, error) {
+func (p *Parser) parseAPICheck() (*Command, error) {
 	p.nextToken() // consume CHECK
 	if p.curToken.Type == TokenProvider {
 		return p.parseProviderCheck(false)
@@ -1152,8 +1152,8 @@ func (p *Parser) parseCheckCommand() (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
-// parseAPIRemoveCommands dispatches REMOVE commands
-func (p *Parser) parseAPIRemoveCommands() (*Command, error) {
+// parseAPIRemove dispatches REMOVE commands
+func (p *Parser) parseAPIRemove() (*Command, error) {
 	p.nextToken() // consume REMOVE
 
 	switch p.curToken.Type {
@@ -1348,7 +1348,7 @@ func (p *Parser) parseModelDeclarations(cmd *Command, modelNames []string) (*Com
 	return cmd, nil
 }
 
-// parseOpenaiChatCommand parses:
+// parseOpenaiChat parses:
 //
 //	OPENAI_CHAT <chat_id> <message>
 //	              [model <string>] [system <string>]
@@ -1374,7 +1374,7 @@ func (p *Parser) parseModelDeclarations(cmd *Command, modelNames []string) (*Com
 //			reference_metadata { include?: bool, fields?: string[] }
 //			metadata_condition { logic?: "and"|"or", conditions?: [{key, operator, value}] }
 //	 (See user_command.go:allowedExtraBodyKeys for the authoritative set)
-func (p *Parser) parseOpenaiChatCommand() (*Command, error) {
+func (p *Parser) parseOpenaiChat() (*Command, error) {
 	p.nextToken() // consume OPENAI_CHAT
 
 	if p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {
@@ -1396,7 +1396,7 @@ func (p *Parser) parseOpenaiChatCommand() (*Command, error) {
 		return nil, fmt.Errorf("OPENAI_CHAT: only -h/--help takes no args; otherwise expected chat_id and message")
 	}
 
-	cmd := NewCommand("openai_chat")
+	cmd := NewCommand("api_openai_chat")
 
 	// Defaults — match the OpenAI spec / RAGFlow server behavior.
 	cmd.Params["model"] = "model" // placeholder; server resolves to dialog.llm_id
@@ -1675,7 +1675,7 @@ func (p *Parser) parseAddAPIServer() (*Command, error) {
 		return nil, err
 	}
 
-	cmd := NewCommand("add_api_server")
+	cmd := NewCommand("api_add_api_server")
 	cmd.Params["server_name"] = serverName
 	cmd.Params["host"] = host
 	return cmd, p.finishServerCommand()
@@ -1700,7 +1700,7 @@ func (p *Parser) parseAddAdminServer() (*Command, error) {
 		return nil, err
 	}
 
-	cmd := NewCommand("add_admin_server")
+	cmd := NewCommand("api_add_admin_server")
 	cmd.Params["host"] = host
 	return cmd, p.finishServerCommand()
 }
@@ -1717,7 +1717,7 @@ func (p *Parser) parseAPIDeleteAPIServer() (*Command, error) {
 	}
 	p.nextToken() // consume server name
 
-	cmd := NewCommand("delete_api_server")
+	cmd := NewCommand("api_delete_api_server")
 	cmd.Params["server_name"] = serverName
 	return cmd, p.finishServerCommand()
 }
@@ -1725,7 +1725,7 @@ func (p *Parser) parseAPIDeleteAPIServer() (*Command, error) {
 func (p *Parser) parseAPIDeleteAdminServer() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
-	cmd := NewCommand("delete_admin_server")
+	cmd := NewCommand("api_delete_admin_server")
 	return cmd, p.finishServerCommand()
 }
 

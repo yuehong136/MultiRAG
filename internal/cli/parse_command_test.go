@@ -13,8 +13,8 @@ import (
 
 func TestParseAndProviderTaskSyntax(t *testing.T) {
 	for input, kind := range map[string]string{
-		"PARSE WITH 'MinerU2.5@one@Gitee' FILE 'document.pdf';":                 "parse_file_user_command",
-		"PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';": "parse_file_user_command",
+		"PARSE WITH 'MinerU2.5@one@Gitee' FILE 'document.pdf';":                 "api_model_parse_file",
+		"PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';": "api_model_parse_file",
 		"PARSE FILE 'document.pdf';":                                            "user_parse_local_file_command",
 		"LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;":                           "api_list_provider_instance_tasks",
 		"SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';":                    "api_show_provider_instance_task",

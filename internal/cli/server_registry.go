@@ -240,16 +240,16 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 		}
 		return &CommonDataResponse{Data: serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient)}, true, nil
 	case "add_api_server":
-		result, err := c.AddAPIServer(cmd)
+		result, err := c.AddAPIServerCommand(cmd)
 		return result, true, err
 	case "add_admin_server":
-		result, err := c.AddAdminServer(cmd)
+		result, err := c.AddAdminServerCommand(cmd)
 		return result, true, err
 	case "delete_api_server":
-		result, err := c.DeleteAPIServer(cmd)
+		result, err := c.DeleteAPIServerCommand(cmd)
 		return result, true, err
 	case "delete_admin_server":
-		result, err := c.DeleteAdminServer(cmd)
+		result, err := c.DeleteAdminServerCommand(cmd)
 		return result, true, err
 	case "save_config_command":
 		path, _ := cmd.Params["path"].(string)
