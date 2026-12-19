@@ -1,36 +1,20 @@
-//go:build cgo && manual
+//go:build cgo && pdf_native
 
 package parser
 
 import (
 	"math"
-	"os"
-	"path/filepath"
 	"testing"
 
-	"multirag/internal/deepdoc/parser/pdf/pdfoxide"
+	"multirag/internal/deepdoc/parser/pdf/pdfium"
 )
-
-// ── Y-coordinate tests ──────────────────────────────────────────────────
-
-// openTestingPDF opens a real PDF by name from testdata/real_pdfs/.
-// Missing fixtures are skipped (soft) rather than failing — these tests
-// require the "manual" build tag and rely on optional fixture files.
-func openTestingPDF(t *testing.T, name string) (PDFEngine, *pdfoxide.Document) {
-	t.Helper()
-	dir := filepath.Join("testdata", "real_pdfs")
-	if _, err := os.Stat(filepath.Join(dir, name)); os.IsNotExist(err) {
-		t.Skipf("test PDF not found: %s", name)
-	}
-	return openPDF(t, dir, name)
-}
 
 // TestYCoord_SameLineCharsHaveEqualBottom checks that characters on the same
 // PDF text line (same baseline) have identical Bottom values.  Bottom =
 // pageHeight - c.Y is derived from the screen-space baseline, which is the
 // same for all chars on a line regardless of font size or descent.
 func TestYCoord_SameLineCharsHaveEqualBottom(t *testing.T) {
-	eng, _ := openTestingPDF(t, "RAG分词召回分析.pdf")
+	eng, _ := openRotatePDF(t, "03_multipage.pdf")
 
 	chars, err := eng.ExtractChars(0)
 	if err != nil {
@@ -58,7 +42,7 @@ func TestYCoord_SameLineCharsHaveEqualBottom(t *testing.T) {
 // TestYCoord_BottomEqualsTopPlusHeight checks the invariant bottom = top + height
 // for every character.
 func TestYCoord_BottomEqualsTopPlusHeight(t *testing.T) {
-	eng, _ := openTestingPDF(t, "RAG分词召回分析.pdf")
+	eng, _ := openRotatePDF(t, "03_multipage.pdf")
 
 	for pg := 0; pg < 1; pg++ {
 		chars, err := eng.ExtractChars(pg)
@@ -80,7 +64,7 @@ func TestYCoord_BottomEqualsTopPlusHeight(t *testing.T) {
 // TestYCoord_XUnchanged verifies that X0/X1 are not affected by Y-axis
 // coordinate transformations.
 func TestYCoord_XUnchanged(t *testing.T) {
-	eng, doc := openTestingPDF(t, "RAG分词召回分析.pdf")
+	eng, doc := openRotatePDF(t, "03_multipage.pdf")
 
 	pipelineChars, err := eng.ExtractChars(0)
 	if err != nil {
@@ -118,7 +102,7 @@ func TestYCoord_XUnchanged(t *testing.T) {
 // TestYCoord_EmptyPageNoPanic ensures extracting chars from an empty page
 // (out of range) returns an error, not panics.
 func TestYCoord_EmptyPageNoPanic(t *testing.T) {
-	eng, _ := openTestingPDF(t, "RAG分词召回分析.pdf")
+	eng, _ := openRotatePDF(t, "03_multipage.pdf")
 
 	_, err := eng.ExtractChars(9999)
 	if err == nil {
@@ -129,7 +113,7 @@ func TestYCoord_EmptyPageNoPanic(t *testing.T) {
 // TestYCoord_RenderedImageDimensionsMatchPage verifies that rendered page
 // image dimensions are proportional to the page's CropBox.
 func TestYCoord_RenderedImageDimensionsMatchPage(t *testing.T) {
-	eng, _ := openTestingPDF(t, "RAG分词召回分析.pdf")
+	eng, _ := openRotatePDF(t, "03_multipage.pdf")
 
 	img, err := eng.RenderPageImage(0, 72)
 	if err != nil {
@@ -147,14 +131,14 @@ func TestYCoord_RenderedImageDimensionsMatchPage(t *testing.T) {
 // TestYCoord_MultiPageConsistency verifies that chars across pages all have
 // valid Top values within page bounds.
 func TestYCoord_MultiPageConsistency(t *testing.T) {
-	eng, _ := openTestingPDF(t, "20240815-华福证券-海光信息-688041.SH-中报略超预告中值_新增适配AI大模型通义千问_4页_467kb.pdf")
+	eng, _ := openRotatePDF(t, "03_multipage.pdf")
 
 	pageCount, err := eng.PageCount()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pageCount < 2 {
-		t.Skip("need multi-page PDF")
+		t.Fatal("need multi-page PDF")
 	}
 
 	for pg := 0; pg < pageCount; pg++ {
@@ -180,35 +164,20 @@ func TestYCoord_MultiPageConsistency(t *testing.T) {
 // TestYCoord_CropBoxUsedNotMediaBox verifies that chars are positioned using
 // CropBox height, not MediaBox.
 func TestYCoord_CropBoxUsedNotMediaBox(t *testing.T) {
-	eng, doc := openTestingPDF(t, "RAG分词召回分析.pdf")
-
-	info, err := doc.Inner.PageInfo(0)
+	eng, _ := openRotatePDF(t, "cropbox_rotate.pdf")
+	bounds, err := pdfium.PageGeometry(eng.RawData(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if info.CropBox.Height <= 0 {
-		t.Skip("test PDF doesn't have CropBox")
+	if bounds.Left != 30 || bounds.Bottom != 20 || bounds.Right != 575 || bounds.Top != 832 || bounds.Rotation != 90 {
+		t.Fatalf("unexpected visible box %+v", bounds)
 	}
-
 	chars, err := eng.ExtractChars(0)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(chars) == 0 {
+		t.Fatalf("missing crop text: %v", err)
 	}
-	if len(chars) == 0 {
-		t.Fatal("no chars")
-	}
-
-	mediaBoxH := float64(info.Height)
-	cropBoxH := float64(info.CropBox.Height)
-
-	if mediaBoxH == cropBoxH {
-		t.Skip("MediaBox == CropBox, no offset to test")
-	}
-
-	for _, c := range chars {
-		if c.Top >= cropBoxH {
-			t.Errorf("char %q Top=%.2f >= CropBox height %.2f", c.Text, c.Top, cropBoxH)
-		}
+	// A clockwise quarter turn maps the left crop edge to the top.
+	if math.Abs(chars[0].Top-(72-bounds.Left)) > 0.5 {
+		t.Errorf("crop offset lost: first character top %.1f, want 42", chars[0].Top)
 	}
 }

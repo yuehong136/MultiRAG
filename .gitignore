@@ -303,3 +303,8 @@ internal/cpp/cmake-build-debug/
 # Local agent tooling state.
 .omc/
 .marscode/
+
+# Generated Go PDF fixtures and local comparison output. Keep reviewed integration JSON.
+internal/deepdoc/parser/pdf/testdata/*
+!internal/deepdoc/parser/pdf/testdata/integration/
+internal/deepdoc/parser/pdf/tools-py/
