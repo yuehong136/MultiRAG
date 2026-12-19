@@ -594,7 +594,7 @@ def test_weighted_reference_survives_committed_session_and_reopen(rest_chat_cont
     async def controlled_chat(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         yield {"answer": "numeric answer", "reference": {"chunks": [source]}, "final": True}
 
-    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chat_api"], "async_chat", controlled_chat)
+    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chat"], "async_chat", controlled_chat)
     response = ctx.request("POST", "/chat/completions", credential="jwt", json={"chat_id": chat["id"], "question": "Cite this", "stream": stream})
     assert response.status_code == 200
     if stream:
