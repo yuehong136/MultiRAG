@@ -52,4 +52,5 @@ func RegisterAgentbotRoutes(g *gin.RouterGroup, h *handler.BotHandler) {
 	}
 	g.POST("/:agent_id/completions", h.AgentbotCompletion)
 	g.GET("/:agent_id/inputs", h.AgentbotInputs)
+	g.GET("/:agent_id/logs/:message_id", h.GetAgentbotLogs)
 }

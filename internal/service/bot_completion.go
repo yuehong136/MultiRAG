@@ -51,6 +51,8 @@ import (
 // rendered as a python-style {code:500, message:str(e),
 // data:{answer:"**ERROR**..."}} frame.
 type ChatbotSSEFrame struct {
+	Event     string
+	MessageID string
 	Data      string         `json:"-"`
 	Reference map[string]any `json:"-"`
 	SessionID string         `json:"-"`
@@ -94,6 +96,11 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 			},
 		}
 	}
+	if f.Err == nil && f.Event != "" {
+		data := payload["data"].(map[string]any)
+		data["event"] = f.Event
+		data["message_id"] = f.MessageID
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -130,13 +137,16 @@ func WriteDoneFrame(w http.ResponseWriter) error {
 	return nil
 }
 
-// WriteChatbotRunEvent forwards visible answers only. Internal events can carry prompts and credentials.
+// WriteChatbotRunEvent exposes the event type and visible answer, never raw workflow data.
 func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 	switch ev.Event {
 	case "message":
 		content, _ := ev.Data["content"].(string)
-		return WriteAgentbotFrame(w, ChatbotSSEFrame{Data: content, Reference: map[string]any{}, SessionID: ev.SessionID})
+		return WriteAgentbotFrame(w, ChatbotSSEFrame{Event: ev.Event, MessageID: ev.MessageID, Data: content, Reference: map[string]any{}, SessionID: ev.SessionID})
 	case "workflow_finished", "done":
+		if err := WriteAgentbotFrame(w, ChatbotSSEFrame{Event: "workflow_finished", MessageID: ev.MessageID, SessionID: ev.SessionID, Reference: map[string]any{}}); err != nil {
+			return err
+		}
 		return WriteDoneFrame(w)
 	case "error", "cancelled":
 		return WriteAgentbotFrame(w, ChatbotSSEFrame{Err: errors.New("Agent request failed.")})

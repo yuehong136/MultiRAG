@@ -421,6 +421,9 @@ func TestAgentbotCompletion_StreamsSSE(t *testing.T) {
 	if frames[len(frames)-1] != "[DONE]" {
 		t.Errorf("last frame = %q, want [DONE]", frames[len(frames)-1])
 	}
+	if !strings.Contains(frames[0], `"event":"message"`) || !strings.Contains(frames[1], `"event":"workflow_finished"`) {
+		t.Fatal("missing agent event type")
+	}
 	// First frame is the data envelope.
 	var env map[string]any
 	if err := json.Unmarshal([]byte(frames[0]), &env); err != nil {
@@ -847,4 +850,8 @@ func TestAgentbotCompletionInterruptedAndWaiting(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (s *stubBotService) GetAgentbotLogs(context.Context, string, string, string) (any, common.ErrorCode, error) {
+	return nil, common.CodeDataError, errors.New("unexpected tool log request")
 }

@@ -1,12 +1,15 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	redisengine "multirag/internal/engine/redis"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -76,6 +79,52 @@ func TestBotLifecycleScratch(t *testing.T) {
 	f.router.botHandler = handler.NewBotHandler(service.NewBotService(service.NewAgentService(), service.NewChatSessionService()))
 	call := f.serve(t)
 	base := "chatbots/" + id
+	if redisengine.Get() != nil {
+		t.Fatal("expected private Redis client")
+	}
+	if err := redisengine.Init(&f.Config.Redis); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := redisengine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	message, task := common.GenerateUUID(), common.GenerateUUID()
+	logs := "agentbots/" + agent + "/logs/" + message
+	for _, auth := range []string{f.key, f.jwt, beta, f.foreign, ""} {
+		call("GET", logs, auth, "", false)
+	}
+	call("GET", logs, f.beta, "", true)
+	index := "agent-log-task:" + agent + ":" + message
+	trace := task + "-" + message + "-logs"
+	f.Journal.Event("reserve-agent-log", map[string]any{"keys": []string{index, trace}})
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if err := f.Redis.Del(ctx, index, trace).Err(); err != nil {
+			t.Error(err)
+		}
+		n, err := f.Redis.Exists(ctx, index, trace).Result()
+		f.Journal.Event("agent-log-cleanup", map[string]any{"absent": err == nil && n == 0, "keys": []string{index, trace}})
+		if err != nil || n != 0 {
+			t.Error("agent log cleanup failed")
+		}
+	})
+	if err := f.Redis.Set(t.Context(), index, `"`+task+`"`, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Redis.Set(t.Context(), trace, `[{"component_id":"Step","trace":[{"path":"Agent","tool_name":"lookup","elapsed_time":0.1,"arguments":"hidden","result":"hidden"}]}]`, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := json.Marshal(call("GET", logs, f.beta, "", true))
+	if strings.Contains(string(result), "hidden") || !strings.Contains(string(result), "lookup") {
+		t.Fatalf("unsafe tool timeline: %s", result)
+	}
+	if err := f.Redis.Set(t.Context(), trace, "invalid", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", logs, f.beta, "", false)
+	call("GET", "agentbots/"+other+"/logs/"+message, f.beta, "", false)
 	for _, credential := range []string{"", f.key, f.foreign, "invalid"} {
 		call("GET", base+"/info", credential, "", false)
 		call("POST", base+"/completions", credential, `{"stream":false}`, false)

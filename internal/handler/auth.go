@@ -150,6 +150,9 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		u, code, err := h.userService.GetUserByToken(auth)
 		if err != nil || code != common.CodeSuccess {
 			u, code, err = h.userService.GetUserByBotToken(auth, c.Param("dialog_id"), c.Param("agent_id"))
+			if err == nil && code == common.CodeSuccess {
+				c.Set("bot_beta", true)
+			}
 		}
 		if err != nil || code != common.CodeSuccess || u == nil || u.ID == "" || u.IsSuperuser != nil && *u.IsSuperuser {
 			jsonError(c, common.CodeUnauthorized, "Invalid auth credentials")

@@ -38,6 +38,7 @@ type BotHandler struct {
 // botService is the subset of BotService used by these handlers. It
 // is interface-typed so the test suite can inject a stub.
 type botService interface {
+	GetAgentbotLogs(context.Context, string, string, string) (any, common.ErrorCode, error)
 	ChatbotInfo(ctx context.Context, tenantID, dialogID string) (
 		title, avatar, prologue, llmID string, hasTavilyKey bool, ec common.ErrorCode, err error)
 	AgentbotInputs(ctx context.Context, tenantID, agentID string, release bool) (
@@ -182,13 +183,13 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			}
 		case "workflow_finished", "done":
 			if body.Stream {
-				_ = service.WriteDoneFrame(c.Writer)
+				_ = service.WriteChatbotRunEvent(c.Writer, ev)
 			} else {
 				jsonResponse(c, common.CodeSuccess, gin.H{"answer": answer.String(), "session_id": ev.SessionID, "reference": gin.H{}}, "success")
 			}
 			return
-		case "waiting_for_user":
-			data := gin.H{"session_id": ev.SessionID, "waiting_for_user": agentWaitingForUser(ev)}
+		case "waiting_for_user", "user_inputs":
+			data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
 			if body.Stream {
 				c.SSEvent("", gin.H{"code": common.CodeSuccess, "message": "", "data": data})
 				_ = service.WriteDoneFrame(c.Writer)
@@ -291,4 +292,19 @@ func botRelease(c *gin.Context) (bool, bool) {
 	}
 	jsonError(c, common.CodeArgumentError, "release must be true or false")
 	return false, false
+}
+
+func (h *BotHandler) GetAgentbotLogs(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user, code, _ := GetUser(c)
+	if code != common.CodeSuccess || user == nil || !c.GetBool("bot_beta") {
+		jsonError(c, common.CodeUnauthorized, "Invalid share credentials")
+		return
+	}
+	data, code, err := h.botService.GetAgentbotLogs(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("message_id"))
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, data, "success")
 }

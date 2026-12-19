@@ -22,6 +22,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/redis/go-redis/v9"
+
 	"multirag/internal/agent/dsl"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -282,4 +284,52 @@ func WithSharedReader(ctx context.Context, tenantID string) context.Context {
 func sharedReaderTenant(ctx context.Context) string {
 	tenantID, _ := ctx.Value(sharedReaderKey{}).(string)
 	return tenantID
+}
+
+// GetAgentbotLogs reads only the server-created mapping used by Canvas.tool_use_callback.
+// Do not expose raw arguments, results, task IDs or other step fields to a visitor.
+func (s *BotService) GetAgentbotLogs(ctx context.Context, tenantID, agentID, messageID string) (any, common.ErrorCode, error) {
+	if !agentRunIDPattern.MatchString(messageID) {
+		return nil, common.CodeArgumentError, errors.New("Invalid message ID.")
+	}
+	if _, err := s.loadCanvas(ctx, tenantID, agentID, false); err != nil {
+		return nil, common.CodeDataError, err
+	}
+	unavailable := errors.New("Agent log storage is unavailable.")
+	client, err := agentRedisClient()
+	if err != nil {
+		return nil, common.CodeServerError, unavailable
+	}
+	index, err := client.Get(ctx, "agent-log-task:"+agentID+":"+messageID).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return map[string]any{}, common.CodeSuccess, nil
+	}
+	var task string
+	if err != nil || json.Unmarshal(index, &task) != nil || !agentRunIDPattern.MatchString(task) {
+		return nil, common.CodeServerError, unavailable
+	}
+	raw, err := client.Get(ctx, task+"-"+messageID+"-logs").Bytes()
+	if errors.Is(err, redis.Nil) {
+		return map[string]any{}, common.CodeSuccess, nil
+	}
+	var timeline []struct {
+		ComponentID string `json:"component_id"`
+		Trace       []struct {
+			Path     string   `json:"path"`
+			ToolName string   `json:"tool_name"`
+			Elapsed  *float64 `json:"elapsed_time"`
+		} `json:"trace"`
+	}
+	if err != nil || json.Unmarshal(raw, &timeline) != nil || timeline == nil {
+		return nil, common.CodeServerError, unavailable
+	}
+	for _, step := range timeline {
+		if step.ComponentID == "" || step.Trace == nil {
+			return nil, common.CodeServerError, unavailable
+		}
+	}
+	if len(timeline) == 0 {
+		return map[string]any{}, common.CodeSuccess, nil
+	}
+	return timeline, common.CodeSuccess, nil
 }
