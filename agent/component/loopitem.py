@@ -127,7 +127,7 @@ class LoopItem(ComponentBase, ABC):
 
         raise Exception(f"Invalid operator: {operator}")
 
-    def end(self):
+    def end(self) -> bool:
         if self._idx == -1:
             return True
         parent = self.get_parent()
@@ -151,7 +151,8 @@ class LoopItem(ComponentBase, ABC):
         if should_end is None:
             raise ValueError("Invalid logical operator,should be 'and' or 'or'.")
 
-        if should_end:
+        # Without predicates the configured iteration limit is the only stop condition.
+        if conditions and should_end:
             self._idx = -1
             return True
 

@@ -171,6 +171,35 @@ def test_graph_nested_setter_writes_last_key_and_keeps_dict_semantics(path: str,
         assert graph.set_variable_param_value(original, path, 0) == expected
 
 
+@pytest.mark.parametrize("limit", [0, 1, 3])
+async def test_count_only_loop_runs_object_assignments_up_to_limit(limit: int) -> None:
+    initial = {"count": 0, "active": False, "tags": ["outer", 0]}
+    updated = {"count": 1, "active": False, "tags": ["updated", 1]}
+    components = {
+        "begin": _node("Begin", downstream=["Loop:outer"]),
+        "Loop:outer": _node(
+            "Loop",
+            {"loop_variables": [{"variable": "payload", "type": "object", "input_mode": "constant", "value": initial}], "maximum_loop_count": limit, "loop_termination_condition": []},
+            upstream=["begin"],
+            downstream=["Message:done"],
+        ),
+        "LoopItem:inner": _node("LoopItem", parent="Loop:outer", downstream=["VariableAssigner:copy"]),
+        "VariableAssigner:copy": _node(
+            "VariableAssigner",
+            {"variables": [{"variable": "Loop:outer@payload", "operator": "set", "parameter": updated}, {"variable": "env.turns", "operator": "+=", "parameter": 1}]},
+            parent="Loop:outer",
+            upstream=["LoopItem:inner"],
+        ),
+        "Message:done": _node("Message", {"content": ["done"]}, upstream=["Loop:outer"]),
+    }
+    with _canvas(components, {"env.turns": 0}) as canvas:
+        events = [event async for event in canvas.run()]
+        assert not canvas.error and events[-1]["event"] == "workflow_finished"
+        assert canvas.get_variable_value("env.turns") == limit
+        assert canvas.get_variable_value("Loop:outer@payload") == (updated if limit else initial)
+        assert canvas.get_variable_value("Loop:outer@payload.active") is False
+
+
 async def test_real_canvas_loop_assignment_and_serialized_readback() -> None:
     initial = {"nested": {"value": "old", "sibling": "kept"}, "root_sibling": [1]}
     loop_variables = [
