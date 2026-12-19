@@ -277,3 +277,24 @@ func TestSwitch_MultiTargetTo(t *testing.T) {
 		t.Errorf("_next: got %v, want [\"DataOperations:UpdateSample\", \"CodeExec:FunnyBronsShare\"]", targets)
 	}
 }
+
+func TestSwitchMissingText(t *testing.T) {
+	state := canvas.NewCanvasState("run-1", "task-1")
+	for _, tc := range []struct {
+		left, op string
+		right    any
+		want     bool
+	}{
+		{"{{sys.missing}}", "contains", "nil", false},
+		{"{{sys.missing}}", "not contains", "anything", true},
+		{"text", "contains", nil, true},
+		{"text", "start with", nil, true},
+		{"text", "end with", nil, true},
+		{"text", "==", nil, false},
+	} {
+		got, err := evaluateClause(map[string]any{"left": tc.left, "op": tc.op, "right": tc.right}, state)
+		if err != nil || got != tc.want {
+			t.Errorf("%+v: got %v, %v", tc, got, err)
+		}
+	}
+}

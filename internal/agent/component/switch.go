@@ -339,6 +339,16 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 
 	right := clause["right"]
 	lv := leftValue(left, state)
+	// Match the Python Switch: absent text is empty, never the literal "<nil>".
+	switch op {
+	case "contains", "not contains", "start with", "end with":
+		if lv == nil {
+			lv = ""
+		}
+		if right == nil {
+			right = ""
+		}
+	}
 
 	switch op {
 	case "==":
