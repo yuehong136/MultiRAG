@@ -556,8 +556,10 @@ type tsrRawCell struct {
 	TableIndex int     `json:"table_index"`
 	Page       int     `json:"page"`
 	Label      string  `json:"label"`
-	X0, Y0     float64 `json:"x0" y0:"y0"`
-	X1, Y1     float64 `json:"x1" y1:"y1"`
+	X0         float64 `json:"x0"`
+	Y0         float64 `json:"y0"`
+	X1         float64 `json:"x1"`
+	Y1         float64 `json:"y1"`
 	Text       string  `json:"text"`
 }
 
