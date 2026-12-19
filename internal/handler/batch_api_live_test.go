@@ -313,6 +313,24 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("delete readback", n, err)
 		}
 	})
+	t.Run("AgentRerunRetired", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/agents/rerun", "/v1/canvas/rerun"} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, api.URL+path, strings.NewReader(`{"doc_id":"absent"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tokens["g-owner"])
+			req.Header.Set("Content-Type", "application/json")
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusNotFound {
+				t.Fatalf("retired endpoint %s HTTP %d", path, response.StatusCode)
+			}
+		}
+	})
 	t.Run("AgentsVisibilityPagination", func(t *testing.T) {
 		for _, item := range []struct{ id, owner, permission, category string }{{"g-a", "g-owner", "team", "agent_canvas"}, {"g-b", "g-owner", "me", "agent_canvas"}, {"g-c", "g-member", "me", "agent_canvas"}, {"g-d", "g-owner", "team", "dataflow_canvas"}, {"g-e", "g-other", "team", "agent_canvas"}} {
 			title := item.id
