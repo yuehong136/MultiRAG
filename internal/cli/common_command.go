@@ -28,6 +28,7 @@ import (
 
 	"multirag/internal/common"
 
+	"github.com/google/uuid"
 	"golang.org/x/term"
 )
 
@@ -733,4 +734,49 @@ func (c *CLI) DeleteAdminServer(cmd *Command) (ResponseIf, error) {
 	c.AdminServerClient = nil
 	c.adminConfig = nil
 	return &SimpleResponse{Message: "Admin server deleted successfully"}, nil
+}
+
+// A dataset name may itself look like a UUID. Only DOCUMENTS permits an ID.
+func (c *MultiRAGClient) getDatasetIDByName(reference string) (string, error) {
+	match := ""
+	for page := 1; page <= 100; page++ {
+		query := url.Values{"keywords": {reference}, "page": {fmt.Sprint(page)}, "page_size": {"100"}}
+		response, err := c.HTTPClient.RequestBounded("GET", "/datasets?"+query.Encode(), "api", nil, nil, 4*1024*1024)
+		if err != nil {
+			return "", err
+		}
+		if err := checkAuthResponse("resolve dataset", response); err != nil {
+			return "", err
+		}
+		var envelope struct {
+			Data *[]struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"data"`
+			Total *int `json:"total_datasets"`
+		}
+		if err := json.Unmarshal(response.Body, &envelope); err != nil || envelope.Data == nil {
+			return "", fmt.Errorf("invalid dataset list")
+		}
+		for _, dataset := range *envelope.Data {
+			if dataset.Name != reference {
+				continue
+			}
+			if match != "" {
+				return "", fmt.Errorf("dataset name is ambiguous; use its ID")
+			}
+			id, err := uuid.Parse(dataset.ID)
+			if err != nil || id == uuid.Nil {
+				return "", fmt.Errorf("invalid resolved dataset ID")
+			}
+			match = strings.ReplaceAll(id.String(), "-", "")
+		}
+		if len(*envelope.Data) < 100 || envelope.Total != nil && *envelope.Total <= page*100 {
+			if match == "" {
+				return "", fmt.Errorf("dataset name not found")
+			}
+			return match, nil
+		}
+	}
+	return "", fmt.Errorf("dataset name lookup exceeds limit; use its ID")
 }

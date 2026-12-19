@@ -16,6 +16,7 @@ func TestDatasetFilesAndIngestionTasks(t *testing.T) {
 		files  bool
 	}{
 		{"LIST DATASET 'team & east' FILES;", id, true},
+		{"LIST DATASET '00000000000000000000000000000001' FILES;", id, true},
 		{"LIST DATASET 'team & east' INGESTION TASKS;", id, false},
 		{"LIST INGESTION TASKS FROM '" + id + "';", id, false},
 		{"LIST INGESTION TASKS;", nil, false},
@@ -28,10 +29,11 @@ func TestDatasetFilesAndIngestionTasks(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/api/v1/datasets":
-					if r.URL.Query().Get("keywords") != "team & east" {
+					name := r.URL.Query().Get("keywords")
+					if name == "" || !strings.Contains(tc.text, "'"+name+"'") {
 						t.Error("name lookup lost")
 					}
-					fmt.Fprint(w, `{"code":0,"data":[{"name":"team & east","id":"`+id+`"}]}`)
+					fmt.Fprintf(w, `{"code":0,"data":[{"name":%q,"id":"%s"}]}`, name, id)
 				case "/api/v1/datasets/" + id + "/documents":
 					if !tc.files || r.URL.RawQuery != "" {
 						t.Error("unexpected files request")

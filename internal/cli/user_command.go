@@ -330,19 +330,10 @@ func (c *MultiRAGClient) APIListDatasetsCommand(cmd *Command) (ResponseIf, error
 }
 
 func (c *MultiRAGClient) APIListDatasetDocumentsCommand(cmd *Command) (ResponseIf, error) {
-	reference, _ := cmd.Params["dataset_id"].(string)
-	return c.listDatasetDocuments(reference, "?page=1&page_size=10&return_empty_metadata=true")
-}
-
-func (c *MultiRAGClient) APIListDatasetFilesCommand(cmd *Command) (ResponseIf, error) {
-	reference, _ := cmd.Params["dataset_name"].(string)
-	return c.listDatasetDocuments(reference, "")
-}
-
-func (c *MultiRAGClient) listDatasetDocuments(reference, query string) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
+	reference, _ := cmd.Params["dataset_id"].(string)
 	if strings.TrimSpace(reference) == "" {
 		return nil, fmt.Errorf("dataset ID or name required")
 	}
@@ -350,6 +341,25 @@ func (c *MultiRAGClient) listDatasetDocuments(reference, query string) (Response
 	if err != nil {
 		return nil, err
 	}
+	return c.listDatasetDocuments(id, "?page=1&page_size=10&return_empty_metadata=true")
+}
+
+func (c *MultiRAGClient) APIListDatasetFilesCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	name, _ := cmd.Params["dataset_name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("dataset name required")
+	}
+	id, err := c.getDatasetIDByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return c.listDatasetDocuments(id, "")
+}
+
+func (c *MultiRAGClient) listDatasetDocuments(id, query string) (ResponseIf, error) {
 	response, err := c.HTTPClient.RequestBounded(http.MethodGet, "/datasets/"+url.PathEscape(id)+"/documents"+query, "api", nil, nil, 20*1024*1024)
 	if err != nil {
 		return nil, err
