@@ -20,7 +20,8 @@ import (
 	"multirag/internal/testsupport"
 )
 
-func TestMemoryMessageInfinityScratch(t *testing.T) {
+func infinityScratchConfig(t *testing.T) (server.InfinityConfig, string) {
+	t.Helper()
 	path := os.Getenv("MULTIRAG_AFTERDCF_G_INFINITY_CONFIG")
 	if path == "" {
 		if os.Getenv("REQUIRE_SERVICES") == "1" {
@@ -40,6 +41,11 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") || cfg.DBName != "default_db" {
 		t.Fatal("isolated loopback/default_db Infinity required")
 	}
+	return cfg, path
+}
+
+func TestMemoryMessageInfinityScratch(t *testing.T) {
+	cfg, path := infinityScratchConfig(t)
 	j := testsupport.NewCase(t)
 	tenant := "gdcf" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	memoryID := tenant + "memory"

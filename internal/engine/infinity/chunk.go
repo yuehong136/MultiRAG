@@ -19,14 +19,16 @@ package infinity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	infinity "github.com/infiniflow/infinity-go-sdk"
 	"hash/fnv"
-	"multirag/internal/common"
-	"strconv"
+	"math"
 	"strings"
 	"sync"
 
+	infinity "github.com/infiniflow/infinity-go-sdk"
+
+	"multirag/internal/common"
 	"multirag/internal/engine/types"
 )
 
@@ -151,7 +153,7 @@ func (e *infinityEngine) updateSingleMemoryMessage(ctx context.Context, index, m
 	if len(result.Data["status_int"]) != 1 {
 		return fmt.Errorf("ambiguous memory status readback")
 	}
-	if v, ok := memoryInteger(result.Data["status_int"][0]); !ok || v != int64(status) {
+	if v, ok := infinityInteger(result.Data["status_int"][0]); !ok || v != int64(status) {
 		return fmt.Errorf("memory message status could not be verified")
 	}
 	return ctx.Err()
@@ -164,176 +166,114 @@ const (
 
 var pagerankAdjustLocks [pagerankAdjustLockCount]sync.Mutex
 
-// AdjustChunkPagerank adjusts pagerank_fea and clamps it to [minWeight, maxWeight].
+// AdjustChunkPagerank changes the integer pagerank_fea defined by infinity_mapping.json.
+// The service distributes whole points before dispatching an Infinity adjustment.
 func (e *infinityEngine) AdjustChunkPagerank(ctx context.Context, baseName, chunkID, datasetID string, delta, minWeight, maxWeight float64) error {
-	if baseName == "" {
-		return fmt.Errorf("index name cannot be empty")
-	}
-	if chunkID == "" {
-		return fmt.Errorf("chunk id cannot be empty")
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if e.client == nil || e.client.conn == nil {
-		return fmt.Errorf("Infinity client not initialized")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
 	if err := validateChunkScope(baseName, datasetID); err != nil {
 		return err
 	}
+	if strings.TrimSpace(chunkID) == "" {
+		return fmt.Errorf("chunk id cannot be empty")
+	}
+	for _, v := range []float64{delta, minWeight, maxWeight} {
+		if v != math.Trunc(v) || v < math.MinInt32 || v > math.MaxInt32 {
+			return fmt.Errorf("Infinity pagerank requires 32-bit integer weights")
+		}
+	}
+	if minWeight > maxWeight {
+		return fmt.Errorf("invalid pagerank bounds")
+	}
+	filter, err := strictFilterFromCondition(map[string]any{"id": chunkID, "kb_id": datasetID}, nil)
+	if err != nil {
+		return err
+	}
+	if e == nil || e.client == nil || e.client.conn == nil {
+		return fmt.Errorf("Infinity client not initialized")
+	}
+
 	tableName := buildChunkTableName(baseName, datasetID)
 	lock := pagerankAdjustLock(tableName + ":" + chunkID)
 	lock.Lock()
 	defer lock.Unlock()
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
-	if err != nil {
-		return fmt.Errorf("failed to get database: %w", err)
-	}
-	table, err := db.GetTable(tableName)
-	if err != nil {
-		return fmt.Errorf("failed to get table %s: %w", tableName, err)
-	}
-
-	var lastErr error
-	literal, err := filterLiteral(chunkID)
+	conn, err := openPrivateConnection(ctx, e.client.hostURI)
 	if err != nil {
 		return err
 	}
-	filter := "id = " + literal
-	for attempt := 0; attempt <= pagerankAdjustRetryCount; attempt++ {
+	defer conn.Disconnect()
+	db, err := conn.GetDatabase(e.client.dbName)
+	if err != nil {
+		return err
+	}
+	table, err := db.GetTable(tableName)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		result, err := table.Output([]string{common.PAGERANK_FLD, "row_id()"}).Filter(filter).ToResult()
+		current, err := readChunkPagerank(table, filter, chunkID, datasetID)
 		if err != nil {
-			lastErr = err
-			continue
+			return err
 		}
-		qr, ok := result.(*infinity.QueryResult)
-		if !ok {
-			return fmt.Errorf("unexpected query result type: %T", result)
+		next := min(int64(maxWeight), max(int64(minWeight), current+int64(delta)))
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
-		rowID, ok := firstQueryInt64(qr.Data, "ROW_ID", "row_id()", "row_id")
-		if !ok {
-			return fmt.Errorf("chunk not found in dataset: %s", chunkID)
-		}
-
-		currentWeight := 0.0
-		if currentValue, ok := firstQueryValue(qr.Data, common.PAGERANK_FLD); ok {
-			if weight, ok := feedbackWeight(currentValue); ok {
-				currentWeight = weight
-			}
-		}
-		nextWeight := currentWeight + delta
-		if nextWeight < minWeight {
-			nextWeight = minWeight
-		}
-		if nextWeight > maxWeight {
-			nextWeight = maxWeight
-		}
-		if floatsEqual(currentWeight, nextWeight) {
+		if next == current {
 			return nil
 		}
-
-		updateFilter := fmt.Sprintf("_row_id = %d AND %s = %s", rowID, common.PAGERANK_FLD, formatFilterFloat(currentWeight))
-		if _, err := table.Update(updateFilter, map[string]interface{}{common.PAGERANK_FLD: nextWeight}); err != nil {
-			lastErr = err
-			continue
-		}
-		verifyResult, err := table.Output([]string{common.PAGERANK_FLD}).Filter(filter).ToResult()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		verifyQR, ok := verifyResult.(*infinity.QueryResult)
-		if !ok {
-			return fmt.Errorf("unexpected query result type: %T", verifyResult)
-		}
-		if currentValue, ok := firstQueryValue(verifyQR.Data, common.PAGERANK_FLD); ok {
-			if actualWeight, ok := feedbackWeight(currentValue); ok && floatsEqual(actualWeight, nextWeight) {
-				return nil
+		// Update does not resolve the SDK's synthetic _row_id column. Match
+		// both stored identities and the observed integer in a single update.
+		condition := fmt.Sprintf("%s AND %s = %d", filter, common.PAGERANK_FLD, current)
+		if _, err := table.Update(condition, map[string]any{common.PAGERANK_FLD: next}); err != nil {
+			var conflict *infinity.InfinityException
+			if attempt < pagerankAdjustRetryCount && errors.As(err, &conflict) && infinity.ErrorCode(conflict.ErrorCode) == infinity.ErrorCodeTXNConflict {
+				continue
 			}
+			return fmt.Errorf("failed to adjust chunk pagerank: %w", err)
 		}
-		lastErr = fmt.Errorf("pagerank update conflict")
+		// The SDK reports no affected-row count. Never replay an increment
+		// after an ambiguous write or failed readback.
+		got, err := readChunkPagerank(table, filter, chunkID, datasetID)
+		if err != nil {
+			return err
+		}
+		if got != next {
+			return fmt.Errorf("chunk pagerank update could not be verified")
+		}
+		return ctx.Err()
 	}
-	return fmt.Errorf("failed to adjust chunk pagerank: %w", lastErr)
 }
 
-func firstQueryValue(data map[string][]interface{}, columns ...string) (interface{}, bool) {
-	for _, column := range columns {
-		values, ok := data[column]
-		if ok && len(values) > 0 {
-			return values[0], true
-		}
+func readChunkPagerank(table *infinity.Table, filter, chunkID, datasetID string) (int64, error) {
+	result, err := table.Output([]string{"id", "kb_id", common.PAGERANK_FLD}).Filter(filter).Limit(2).ToResult()
+	if err != nil {
+		return 0, err
 	}
-	return nil, false
-}
-
-func firstQueryInt64(data map[string][]interface{}, columns ...string) (int64, bool) {
-	value, ok := firstQueryValue(data, columns...)
-	if !ok {
-		return 0, false
+	rows, ok := result.(*infinity.QueryResult)
+	if !ok || rows == nil || len(rows.Data["id"]) != 1 || len(rows.Data["kb_id"]) != 1 || len(rows.Data[common.PAGERANK_FLD]) != 1 {
+		return 0, fmt.Errorf("expected one chunk with a pagerank value")
 	}
-	switch v := value.(type) {
-	case int:
-		return int64(v), true
-	case int8:
-		return int64(v), true
-	case int16:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case int64:
-		return v, true
-	case uint:
-		if uint64(v) <= ^uint64(0)>>1 {
-			return int64(v), true
-		}
-	case uint8:
-		return int64(v), true
-	case uint16:
-		return int64(v), true
-	case uint32:
-		return int64(v), true
-	case uint64:
-		if v <= ^uint64(0)>>1 {
-			return int64(v), true
-		}
-	case float32:
-		return int64(v), true
-	case float64:
-		return int64(v), true
-	case string:
-		parsed, err := strconv.ParseInt(v, 10, 64)
-		if err == nil {
-			return parsed, true
-		}
+	if rows.Data["id"][0] != chunkID || rows.Data["kb_id"][0] != datasetID {
+		return 0, fmt.Errorf("unexpected chunk identity")
 	}
-	return 0, false
+	weight, ok := infinityInteger(rows.Data[common.PAGERANK_FLD][0])
+	if !ok || weight < math.MinInt32 || weight > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid Infinity pagerank value")
+	}
+	return weight, nil
 }
 
 func pagerankAdjustLock(key string) *sync.Mutex {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(key))
 	return &pagerankAdjustLocks[hash.Sum32()%pagerankAdjustLockCount]
-}
-
-func formatFilterFloat(value float64) string {
-	return strconv.FormatFloat(value, 'f', -1, 64)
-}
-
-func floatsEqual(a, b float64) bool {
-	diff := a - b
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff < 1e-9
-}
-
-func feedbackWeight(value any) (float64, bool) {
-	weight, err := strconv.ParseFloat(fmt.Sprint(value), 64)
-	return weight, err == nil
 }

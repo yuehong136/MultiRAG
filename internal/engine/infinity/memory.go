@@ -47,13 +47,21 @@ func openMemoryConnection(ctx context.Context, cfg *server.InfinityConfig) (*inf
 	if cfg == nil || cfg.DBName == "" {
 		return nil, types.ErrMemoryWriteUnavailable
 	}
-	host, textPort, err := net.SplitHostPort(cfg.URI)
+	return openPrivateConnection(ctx, cfg.URI)
+}
+
+// openPrivateConnection gives each operation its own synchronous Thrift client.
+func openPrivateConnection(ctx context.Context, uri string) (*infinity.InfinityConnection, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	host, textPort, err := net.SplitHostPort(uri)
 	if err != nil || host == "" {
-		return nil, fmt.Errorf("invalid Infinity memory endpoint")
+		return nil, fmt.Errorf("invalid Infinity endpoint")
 	}
 	port, err := strconv.Atoi(textPort)
 	if err != nil || port < 1 || port > 65535 {
-		return nil, fmt.Errorf("invalid Infinity memory port")
+		return nil, fmt.Errorf("invalid Infinity port")
 	}
 	// No shared Thrift client and no 120-second reconnect loop. The current SDK
 	// has no cancellable transport API; every accepted RPC is drained in this
@@ -95,7 +103,7 @@ type infinityMemoryMessage struct {
 	forgottenMillis float64
 }
 
-func memoryInteger(value interface{}) (int64, bool) {
+func infinityInteger(value interface{}) (int64, bool) {
 	switch number := value.(type) {
 	case int64:
 		return number, true
@@ -123,7 +131,7 @@ func readMemoryMessage(table memoryMessageTable, id, memoryID string, messageID 
 			return nil, fmt.Errorf("invalid memory message count")
 		}
 		var valid bool
-		size, valid = memoryInteger(values[0])
+		size, valid = infinityInteger(values[0])
 		if !valid || size < 0 || size > 1 {
 			return nil, fmt.Errorf("ambiguous memory message identity")
 		}
@@ -146,7 +154,7 @@ func readMemoryMessage(table memoryMessageTable, id, memoryID string, messageID 
 	}
 	actualID, validID := result.Data["id"][0].(string)
 	actualMemory, validMemory := result.Data["memory_id"][0].(string)
-	actualMessage, validMessage := memoryInteger(result.Data["message_id"][0])
+	actualMessage, validMessage := infinityInteger(result.Data["message_id"][0])
 	if !validID || !validMemory || !validMessage || actualID != id || actualMemory != memoryID || actualMessage != messageID {
 		return nil, fmt.Errorf("memory message identity changed")
 	}
