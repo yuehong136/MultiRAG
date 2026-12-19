@@ -38,10 +38,13 @@ def _cookie(user_id: str) -> dict[str, str]:
     return {"multirag_session": TimestampSigner(settings.SECRET_KEY).sign(encoded).decode()}
 
 
-def test_file_ancestry_authorization_and_readback(runtime_upload_api: dict[str, Any]) -> None:
+def test_file_ancestry_authorization_and_readback(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.apps import manager
+    from api.apps.services import file_api_service
 
     env = runtime_upload_api
+    # The move worker owns a synchronous session outside the request dependency.
+    monkeypatch.setattr(file_api_service, "db_connection", lambda: Session(env["engine"]))
     owner, other = env["owners"]
     ids = {name: uuid4().hex for name in ("root", "folder", "leaf", "kb", "doc", "link", "membership")}
     tokens = {"owner": env["jwt"], "other": manager.create_access_token(data={"sub": other}), "api-key": env["api_key"]}
@@ -60,7 +63,7 @@ def test_file_ancestry_authorization_and_readback(runtime_upload_api: dict[str, 
             denied_move = requests.post(
                 env["base"] + "/api/v1/files/move", headers={"Authorization": "Bearer " + tokens["owner"]}, json={"src_file_ids": [ids[source]], "dest_file_id": ids[destination]}, timeout=30
             )
-            assert denied_move.status_code == 200 and denied_move.json() == {"code": 102, "message": expected_error}
+            assert denied_move.status_code == 200 and denied_move.json() == {"code": 102, "message": expected_error}, denied_move.text
             assert _files(env["engine"]) == before
         for suffix, key, expected in (("parent", "parent_folder", [ids["folder"]]), ("ancestors", "parent_folders", [ids["leaf"], ids["folder"], ids["root"]])):
             route = f"{env['base']}/api/v1/files/{ids['leaf']}/{suffix}"
