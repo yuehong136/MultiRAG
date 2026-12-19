@@ -1327,7 +1327,7 @@ SQL、队列归属和当前状态协调，后来任务世代的写入不会被�
 
 | 请求 | 返回与授权 |
 |---|---|
-| `GET /api/v1/thumbnails?doc_ids=id1&doc_ids=id2` | HTTP200、`code:0`、`data` 为文档 ID 到缩略图 URL 的映射；最多100个原始 ID，重复也计入上限。过滤不存在、无权读取或知识库停用的文档；保留 inline `data:image/*`、null 和空串。 |
+| `GET /api/v1/thumbnails?doc_ids=id1&doc_ids=id2` | HTTP200、`code:0`、`data` 为文档 ID 到缩略图 URL 的映射；最多100个原始 ID，重复也计入上限。去除两侧空白后忽略空项并去重。过滤不存在、无权读取或知识库停用的文档；保留 inline `data:image/*`、null 和空串。 |
 | `GET /api/v1/documents/images/{image_id}` | 读取可访问知识库中的精确 SQL thumbnail，或由同知识库索引与 Document 登记的图片；禁用文档的登记图片仍可读取。 |
 | `GET /api/v1/documents/runtime/{file_id}/image` | 读取上传时登记在当前认证 owner downloads 空间的运行时附件，校验可信 sidecar 与实际大小；请求中的 owner、created_by、preview_url 不构成授权。 |
 
@@ -1453,24 +1453,26 @@ GET /datasets/{dataset_id}/documents
 每项先去除两侧空白，忽略空项；状态名不区分大小写，数字状态 `0` 也有效。
 任一非法非空状态使请求失败，不会丢弃过滤条件后返回全量；`type=filter` 聚合路径使用相同规则。
 
+列表和 `type=filter` 使用相同的文档范围。单个 `id` 与多值 `ids` 互斥。
+`ids`、`types`、`suffix` 可重复或使用带 `[]` 的参数名。可组合 `keywords`、
+`create_time_from`、`create_time_to` 与元数据条件，例如 `metadata[author][]=Ada`。
+`metadata[empty_metadata]=true` 筛选无元数据的文档。
+
 **响应**
+
+默认返回 `data.total` 和 `data.docs`。聚合查询忽略分页，返回匹配总数和按文档统计的筛选项。
+例如 `?type=filter&types[]=pdf&metadata[author]=Ada` 的响应可以是
 
 ```json
 {
   "code": 0,
   "data": {
-    "total": 5,
-    "items": [
-      {
-        "id": "document-uuid",
-        "name": "document.pdf",
-        "size": 1024000,
-        "status": "done",
-        "chunk_count": 20,
-        "progress": 1.0,
-        "created_at": "2024-01-01T00:00:00Z"
-      }
-    ]
+    "total": 1,
+    "filter": {
+      "suffix": {"pdf": 1},
+      "run_status": {"3": 1},
+      "metadata": {"author": {"Ada": 1}}
+    }
   }
 }
 ```
