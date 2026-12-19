@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-19 · 78db4e94 后二十项本地集成
+
+从 `61ac1c1dff422a0ff955dc339f4203dfa7b7b3ec` 起，20 个提交、198 条路径变动和 36 个子项完成本地定向验收。已派与连续本地验收末项均为 `48b77022f427970591f39bcf9450c1d6a93bc41b`。受验后端 `fa1faa9b5d9c42633865adae4f2ea5745717bec4`，Web pin `dd248fb5b541755e3105375457b53abcbaf0ac0f`。Go 功能在生产 Python 的适配、混合上传回执升级、反馈权重与验证范围见[本批账本](batch-after-78db4e94.md)。下一项 `7c1edca15e4f66503ff062701d71ad591c88a51a` 修正 Go CLI API 命令，未派发。未推送，远程 CI 待运行。
+
 ## 2026-12-19 · 195bfffb 后二十项本地集成
 
 从 `0c3952147c20199cb44e27020f532fcdeaa5d0a2` 起，20 个提交、123 条路径变动和 42 个子项完成本地定向验收。已派与连续本地验收末项均为 `78db4e949b50314ba943bd718efc84df3739020a`。受验后端 `d081ca38a29a182af0fd6f710a99f4a9af614b02`，Web pin `577324ea9a8be921b2fb5862152cdc6d7b1b0a38`。双端适配、旧 Webhook 升级要求、缺失文件恢复的既有失败和验证边界见[本批账本](batch-after-195bfffb.md)。下一项 `61ac1c1dff422a0ff955dc339f4203dfa7b7b3ec` 未派发。未推送，远程 CI 待运行。
