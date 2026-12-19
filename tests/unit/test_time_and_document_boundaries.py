@@ -1,0 +1,39 @@
+import time
+from typing import Any
+
+import pytest
+
+from common import time_utils
+from core.app import qa
+from deepdoc.parser import html_parser
+
+
+def test_milliseconds_and_iso_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time_utils, "current_timestamp", lambda: 1704067200000)
+    for value in (None, ""):
+        assert time_utils.timestamp_to_date(value) == time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1704067200))
+    assert time_utils.timestamp_to_date(0) == time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(0))
+    assert time_utils.format_iso_8601_to_ymd_hms("2024-060T12:30:22Z") == "2024-02-29 12:30:22"
+    assert time_utils.format_iso_8601_to_ymd_hms("bad") == "bad"
+
+
+def test_fragment_without_implicit_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = html_parser.BeautifulSoup
+
+    def fragment(value: str, parser: str) -> Any:
+        return original(value, "html.parser")
+
+    monkeypatch.setattr(html_parser, "BeautifulSoup", fragment)
+    chunks = html_parser.RAGFlowHtmlParser.parser_txt("Lead<h1>Title</h1><script>bad</script><p>Fragment</p>", 512)
+    text = " ".join(chunks)
+    assert "Lead" in text and "# Title" in text and "Fragment" in text and "bad" not in text
+
+
+@pytest.mark.parametrize(("data", "rows"), [(b"Q1,A1\nQ2,A2", [1, 2]), (b'Q1,"a\nb"\ncontinued\nQ2,A2', [3, 4])])
+def test_csv_line_numbers(monkeypatch: pytest.MonkeyPatch, data: bytes, rows: list[int]) -> None:
+    monkeypatch.setattr(qa.rag_tokenizer, "tokenize", str)
+    monkeypatch.setattr(qa.rag_tokenizer, "fine_grained_tokenize", str)
+    chunks = qa.chunk("q.csv", binary=data, lang="English", callback=lambda *args: None)
+    assert [chunk["top_int"][0] for chunk in chunks] == rows
+    if b"continued" in data:
+        assert "a\nb\ncontinued" in chunks[0]["content_with_weight"]

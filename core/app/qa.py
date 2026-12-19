@@ -352,12 +352,15 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         fails = []
         question, answer = "", ""
         res = []
-        reader = csv.reader(lines, delimiter=delimiter)
-
-        for i, row in enumerate(reader):
+        reader = csv.reader((line + "\n" for line in lines), delimiter=delimiter)
+        prev_line_num = 0
+        for row in reader:
+            # A quoted cell may span multiple physical lines.
+            i = prev_line_num
+            prev_line_num = reader.line_num
             if len(row) != 2:
                 if question:
-                    answer += "\n" + lines[i]
+                    answer += "\n" + "\n".join(lines[i : reader.line_num])
                 else:
                     fails.append(str(i + 1))
             elif len(row) == 2:
@@ -368,7 +371,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
                 callback(len(res) * 0.6 / len(lines), (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
 
         if question:
-            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(list(reader))))
+            res.append(beAdoc(deepcopy(doc), question, answer, eng, len(lines)))
 
         callback(0.6, (f"Extract Q&A: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
         return res

@@ -47,7 +47,7 @@ class RAGFlowHtmlParser:
         return self.parser_txt(txt, chunk_token_num)
 
     @classmethod
-    def parser_txt(cls, txt, chunk_token_num):
+    def parser_txt(cls, txt: str, chunk_token_num: int) -> list[str]:
         if not isinstance(txt, str):
             raise TypeError("txt type should be string!")
 
@@ -68,7 +68,7 @@ class RAGFlowHtmlParser:
         for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
             comment.extract()
 
-        cls.read_text_recursively(soup.body, temp_sections, chunk_token_num=chunk_token_num)
+        cls.read_text_recursively(soup.body or soup, temp_sections, chunk_token_num=chunk_token_num)
         block_txt_list, table_list = cls.merge_block_text(temp_sections)
         sections = cls.chunk_block(block_txt_list, chunk_token_num=chunk_token_num)
         for table in table_list:
