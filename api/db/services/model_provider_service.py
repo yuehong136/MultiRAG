@@ -1,10 +1,14 @@
 """Tenant model lifecycle. Callers own the AsyncSession transaction."""
 
+import asyncio
+import json
 import os
+import re
 from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -368,6 +372,62 @@ async def _verify_registration(
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
     return await verify_model(provider_name, key, base, probe)
+
+
+class ProviderTaskError(Exception):
+    """A provider task list could not be fetched or validated."""
+
+
+async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> list[dict[str, str]]:
+    """Read the selected owner's task summaries without exposing raw supplier data."""
+    from core.llm.model_meta import MAX_BODY_BYTES, authorization, endpoint
+
+    provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    owner = await db.get(Tenant, tenant_id)
+    if owner is None or owner.status != "1":
+        raise LookupError("Tenant not found")
+    if provider.status != "active" or instance.status != "active":
+        raise ValueError("Inactive provider instance")
+    # The Python factory corresponding to the Go Gitee driver is GiteeAI.
+    if provider.provider_name != "GiteeAI":
+        raise NotImplementedError
+    base = instance.base_url or next((item["url"] for item in public_factories() if item["name"] == provider.provider_name), "")
+    endpoint(base)
+    headers = authorization(instance.api_key, base)
+    if not headers:
+        raise ValueError("Missing task credential")
+    await db.rollback()
+    try:
+        async with asyncio.timeout(30), httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+            async with client.stream("GET", base.rstrip("/") + "/tasks", headers=headers) as response:
+                if response.status_code != 200:
+                    raise ProviderTaskError
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_BODY_BYTES:
+                        raise ProviderTaskError
+        payload = json.loads(body)
+    except (httpx.HTTPError, ValueError, RecursionError, TimeoutError):
+        raise ProviderTaskError from None
+    if not isinstance(payload, dict) or payload.get("error") is not None or not isinstance(payload.get("items"), list):
+        raise ProviderTaskError
+    code = payload.get("code")
+    if code is not None and (type(code) is not int or code != 0):
+        raise ProviderTaskError
+    tasks = []
+    seen = set()
+    for item in payload["items"]:
+        if not isinstance(item, dict):
+            raise ProviderTaskError
+        task_id, status = item.get("task_id"), item.get("status")
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", task_id) or task_id in seen:
+            raise ProviderTaskError
+        if status not in ("pending", "queued", "running", "processing", "success", "failed", "cancelled"):
+            raise ProviderTaskError
+        seen.add(task_id)
+        tasks.append({"task_id": task_id, "status": status})
+    return tasks
 
 
 async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:

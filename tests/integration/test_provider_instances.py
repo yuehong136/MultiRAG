@@ -2067,3 +2067,70 @@ def test_replaced_provider_cannot_receive_previously_verified_credentials(http: 
         assert db.get(TenantModelProvider, replacement).provider_name == "OpenAI"
         assert db.scalar(select(func.count()).select_from(TenantModelInstance)) == 0
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
+
+
+def test_owned_provider_tasks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    calls: list[tuple[str, bool]] = []
+    task = {"task_id": "job-1", "status": "running"}
+    key = "fixture-task-token"
+    status, payload = 200, {"items": [{**task, "debug": key, "segments": [{"content": "private"}]}]}
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer " + key))
+            self.send_response(status)
+            if status == 302:
+                self.send_header("Location", "/other")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    with registered_provider(Provider, "gitee-owned-tasks") as origin:
+        base = "/api/v1/providers"
+        body = {"instance_name": "one", "api_key": key, "base_url": origin + "/v1/", "model_ids": [], "custom_model": {"model_name": "fixture", "model_types": ["chat"], "max_tokens": 4096}}
+        created = client.post(base + "/GiteeAI/instances", json=body)
+        assert created.status_code == 200, created.text
+        instance = created.json()["data"]
+        assert client.post(base + "/OpenAI/instances", json=body).status_code == 200
+        path = base + "/GiteeAI/instances/one/tasks"
+        by_id = f"{base}/{instance['provider_id']}/instances/{instance['id']}/tasks"
+        with monkeypatch.context() as patch:
+            patch.delitem(client.app.dependency_overrides, async_current_user)
+            assert client.get(path, headers={"Authorization": "Bearer invalid-fixture-token"}).status_code == 401
+            patch.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.get(path).status_code == client.get(by_id).status_code == 404
+        assert client.get(base + "/OpenAI/instances/one/tasks").status_code == 501
+        assert client.get(path.replace("one", "unknown")).status_code == 404
+        assert not calls
+        response = client.get(path)
+        assert response.json() == {"code": 0, "message": "success", "data": [task]}
+        assert response.headers["cache-control"] == "no-store"
+        payload = {"items": []}
+        assert client.get(by_id).json()["data"] == []
+        for status, payload in (
+            (302, {}),
+            (403, {"message": key}),
+            (200, {"items": None}),
+            (200, {"items": [task, task]}),
+            (200, {"items": [{"task_id": "bad/id", "status": "running"}]}),
+            (200, {"items": [{**task, "status": "unknown"}]}),
+            (200, {"items": [], "error": key}),
+            (200, {"code": 1, "items": []}),
+        ):
+            bad = client.get(path)
+            assert bad.status_code == bad.json()["code"] == 502 and key not in bad.text
+        assert calls == [("/v1/tasks", True)] * 10
+        assert client.put(path.removesuffix("/tasks"), json={"status": "inactive"}).status_code == 200
+        assert client.get(path).status_code == 400 and len(calls) == 10
+        with Session(engine) as reader:
+            assert reader.scalar(select(TenantModelProvider.tenant_id).where(TenantModelProvider.id == instance["provider_id"])) == owner
+            assert reader.scalar(select(TenantModelInstance.api_key).where(TenantModelInstance.id == instance["id"])) == key
+            assert reader.scalar(select(func.count()).select_from(TenantModel)) == 2
+        assert key not in caplog.text
