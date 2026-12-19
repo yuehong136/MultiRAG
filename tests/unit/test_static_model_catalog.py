@@ -177,3 +177,23 @@ def test_catalog_requires_authentication(client: TestClient, monkeypatch: pytest
     monkeypatch.delitem(client.app.dependency_overrides, async_current_user)
     for url in (CATALOG, detail("bge-m3"), "/api/v1/providers/OpenRouter/models/google/gemma-4-31b-it"):
         assert client.get(url).status_code == 401
+
+
+def test_explicit_qwen_specs_and_zhipu_tool_presets(client: TestClient) -> None:
+    rows = client.get(CATALOG).json()["data"]
+    public_specs = [entry for entry in json.loads(Path("configs/all_models.json").read_text()) if entry.get("public_spec")]
+    assert len(public_specs) == 22
+    published = {row["name"]: row for row in rows}
+    for spec in public_specs:
+        row = published[spec["name"]]
+        assert row["providers"] == [] and row["alias"] == spec["alias"] and row["model_types"] == spec["model_types"]
+        assert row.get("max_tokens") == spec.get("max_tokens")
+        assert "public_spec" not in row and "api_key" not in row
+    for alias in ("qwen3.5-ocr", "qwen-turbo-0919", "qwen-1.8b-chat", "qwen3.5-plus-2026-04-20"):
+        assert alias in client.get(detail(alias.upper())).json()["data"]["alias"]
+    presets = {model.model_name: model for model in model_provider_service.public_catalog("ZHIPU-AI")}
+    tools = [entry for entry in json.loads(Path("configs/models/zhipu-ai.json").read_text())["models"] if entry.get("tools", {}).get("support")]
+    assert len(tools) == 22
+    for spec in tools:
+        assert presets[spec["name"]].is_tools is True
+    assert not presets["embedding-3"].is_tools and "qwen3.5-ocr" not in presets

@@ -4,8 +4,8 @@ Rows are built from the provider presets, the same lists a provider's own catalo
 shows, so a model any provider lists can be found here. Providers spell one model
 differently (``glm-5.3``, ``zai-org/GLM-5.3``): the rows group spellings that share
 a last path segment, ignoring case, and keep each provider's own entry. The shared
-``configs/all_models.json`` only adds specifications to the models it names; its
-other entries are not listed. Never load tenant bindings here.
+``configs/all_models.json`` adds specifications and may explicitly publish
+read-only entries with no installable preset. Never load tenant bindings here.
 """
 
 from functools import lru_cache
@@ -29,6 +29,10 @@ class Thinking(BaseModel):
     clear_thinking: StrictBool
 
 
+class Tools(BaseModel):
+    support: StrictBool
+
+
 class CatalogEntry(BaseModel):
     # Only public metadata is projected, including inside nested objects.
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -43,6 +47,8 @@ class CatalogEntry(BaseModel):
     max_documents: Limit | None = None
     max_chars: Limit | None = None
     thinking: Thinking | None = None
+    tools: Tools | None = Field(default=None, exclude=True)
+    public_spec: StrictBool = Field(default=False, exclude=True)
 
 
 class ProviderOffer(BaseModel):
@@ -113,6 +119,15 @@ def _catalog() -> list[CatalogModel]:
                 **(spec.model_dump(include=SPEC_FIELDS, exclude_none=True) if spec else {}),
             )
         )
+    # Only explicitly public specifications without a provider preset are
+    # browsable on their own. Never manufacture a registration or a credential.
+    covered = {name.lower() for row in rows for name in (row.name, *row.alias)}
+    for key, spec in specs.items():
+        if not spec.public_spec or key != spec.name.lower():
+            continue
+        if any(name.lower() in covered for name in (spec.name, *spec.alias)):
+            continue
+        rows.append(CatalogModel(**spec.model_dump(), is_tools=bool(spec.tools and spec.tools.support), providers=[]))
     return rows
 
 

@@ -102,10 +102,12 @@ providers → Model catalog. Both `/api/v1` and the separately authenticated
     name, capabilities, `max_tokens` and `is_tools`. The row's `model_types` is
     their union, `max_tokens` the largest and `is_tools` true when any provider
     declares tools.
-  - `configs/all_models.json`, shared with the Go catalog, only adds
+  - `configs/all_models.json`, shared with the Go catalog, adds
     `max_completion_tokens`, dimensions, document and character limits and
-    `thinking` to a row whose spelling it names. Its other entries are not
-    listed.
+    `thinking` to a row whose spelling it names. An explicit `public_spec: true`
+    also makes an unbound specification browsable with `providers: []`.
+    Such entries carry no provider installation or inference entitlement.
+    All other unbound specifications remain private.
 - `/all-models/{selector}` resolves a case-insensitive name or alias of a row.
   Encode the UTF-8 bytes with standard padded Base64 and URL-escape the path
   segment.
