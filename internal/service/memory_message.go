@@ -109,17 +109,23 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, userID, memoryI
 // content-hash and source-scope checks. These optional tables are absent in a
 // Go-only schema. Failure to inspect or read them must not grant access.
 func legacyMemoryQuery(db *gorm.DB) (*gorm.DB, error) {
-	var tables struct{ Managed, Sources, Admissions bool }
+	return scopedLegacyMemoryQuery(db, false)
+}
+
+func scopedLegacyMemoryQuery(db *gorm.DB, deleting bool) (*gorm.DB, error) {
+	var tables struct{ Managed, Sources, Admissions, Fences bool }
 	var probe string
 	switch db.Dialector.Name() {
 	case "postgres":
 		probe = `SELECT to_regclass('t_ai_memory_managed_states') IS NOT NULL AS managed,
  to_regclass('t_ai_memory_source_states') IS NOT NULL AS sources,
- to_regclass('t_ai_memory_writer_admissions') IS NOT NULL AS admissions`
+ to_regclass('t_ai_memory_writer_admissions') IS NOT NULL AS admissions,
+ to_regclass('t_ai_memory_writer_fences') IS NOT NULL AS fences`
 	case "mysql":
 		probe = `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_managed_states') AS managed,
  EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_source_states') AS sources,
- EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_writer_admissions') AS admissions`
+ EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_writer_admissions') AS admissions,
+ EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_ai_memory_writer_fences') AS fences`
 	default:
 		return nil, errors.New("memory policy probe unavailable")
 	}
@@ -135,6 +141,9 @@ func legacyMemoryQuery(db *gorm.DB) (*gorm.DB, error) {
 	}
 	if tables.Admissions {
 		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_writer_admissions a WHERE a.memory_id=m.id AND (a.tenant_id<>m.tenant_id OR a.publication_state<>'ready'))")
+	}
+	if deleting && tables.Fences {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM t_ai_memory_writer_fences f WHERE f.memory_id=m.id)")
 	}
 	return q, nil
 }

@@ -203,6 +203,9 @@ func (c *MultiRAGClient) APICreateDatasetCommand(cmd *Command) (ResponseIf, erro
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("user authentication required")
 	}
+	if _, explicit := cmd.Params["embedding"]; !explicit && len(cmd.Params) == 1 {
+		return c.createResource(cmd, "dataset", map[string]any{})
+	}
 	selector, _ := cmd.Params["embedding"].(string)
 	embedding, err := c.datasetEmbedding(selector)
 	if err != nil {

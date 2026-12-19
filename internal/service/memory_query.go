@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	enginetypes "multirag/internal/engine/types"
@@ -39,25 +40,32 @@ const (
 	maxMessageLimit     = 100
 )
 
+func accessibleMemoryQuery(ctx context.Context, userID string) (*gorm.DB, error) {
+	if dao.DB == nil {
+		return nil, errors.New("memory SQL unavailable")
+	}
+
+	legacy, err := legacyMemoryQuery(dao.DB.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return legacy.
+		Joins("JOIN t_ai_users actor ON actor.id=? AND actor.status='1' AND actor.is_active=true", userID).
+		Joins("JOIN t_ai_tenants t ON t.id=m.tenant_id AND t.status='1'").
+		Where("m.tenant_id=actor.id OR (m.permissions='team' AND EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=m.tenant_id AND ut.user_id=actor.id AND ut.status='1' AND ut.role IN ?))", []string{"owner", "admin", "normal"}), nil
+}
+
 func (s *MemoryService) filterAccessibleMemories(ctx context.Context, userID string, memoryIDs []string) ([]*entity.Memory, error) {
 	ids := splitFilterValues(memoryIDs)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	if dao.DB == nil {
-		return nil, errors.New("memory SQL unavailable")
-	}
-	var rows []*entity.Memory
-	legacy, err := legacyMemoryQuery(dao.DB.WithContext(ctx))
+	scope, err := accessibleMemoryQuery(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	err = legacy.
-		Joins("JOIN t_ai_users u ON u.id=? AND u.status='1' AND u.is_active=true", userID).
-		Joins("JOIN t_ai_tenants t ON t.id=m.tenant_id AND t.status='1'").
-		Where("m.id IN ?", ids).
-		Where("m.tenant_id=u.id OR (m.permissions='team' AND EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=m.tenant_id AND ut.user_id=u.id AND ut.status='1' AND ut.role IN ?))", []string{"owner", "admin", "normal"}).
-		Order("m.id").Find(&rows).Error
+	var rows []*entity.Memory
+	err = scope.Where("m.id IN ?", ids).Order("m.id").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}

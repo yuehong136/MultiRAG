@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 )
@@ -55,25 +53,5 @@ func (c *MultiRAGClient) AddCustomModel(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	return modelMutationResponse(resp.StatusCode, resp.Body, "add custom model")
-}
-
-func modelMutationResponse(status int, body []byte, operation string) (ResponseIf, error) {
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("%s: HTTP %d", operation, status)
-	}
-	var result struct {
-		Code    *int   `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("%s: invalid response", operation)
-	}
-	if result.Code == nil {
-		return nil, fmt.Errorf("%s: missing result code", operation)
-	}
-	if *result.Code != 0 {
-		return nil, fmt.Errorf("%s failed (code %d)", operation, *result.Code)
-	}
-	return &SimpleResponse{Code: *result.Code, Message: result.Message}, nil
+	return HandleSimpleResponse(resp, "add custom model")
 }

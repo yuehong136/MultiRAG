@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -225,21 +226,6 @@ func (dao *MemoryDAO) UpdateByID(id string, updates map[string]interface{}) erro
 	return DB.Model(&entity.Memory{}).Where("id = ?", id).Updates(updates).Error
 }
 
-// DeleteByID deletes a memory by ID
-//
-// Parameters:
-//   - id: Memory ID
-//
-// Returns:
-//   - error: Database operation error
-//
-// Example:
-//
-//	err := dao.DeleteByID("memory123")
-func (dao *MemoryDAO) DeleteByID(id string) error {
-	return DB.Where("id = ?", id).Delete(&entity.Memory{}).Error
-}
-
 // GetWithOwnerNameByID retrieves a memory with owner name by ID
 // Joins with User table to get owner's nickname
 //
@@ -281,95 +267,26 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(id string) (*entity.MemoryListItem, e
 	}, nil
 }
 
-// GetByFilter retrieves memories with optional filters
-// Supports filtering by tenant_id, memory_type, storage_type, and keywords
-// Returns paginated results with owner_name from user table JOIN
-//
-// Parameters:
-//   - tenantIDs: Array of tenant IDs to filter by (empty means all tenants)
-//   - memoryTypes: Array of memory type names to filter by (empty means all types)
-//   - storageType: Storage type to filter by (empty means all types)
-//   - keywords: Keywords to search in memory names (empty means no keyword filter)
-//   - page: Page number (1-based)
-//   - pageSize: Number of items per page
-//
-// Returns:
-//   - []*entity.MemoryListItem: Memory list items with owner name populated
-//   - int64: Total count of matching memories
-//   - error: Database operation error
-//
-// Example:
-//
-//	memories, total, err := dao.GetByFilter([]string{"tenant1"}, []string{"semantic"}, "table", "test", 1, 10)
-func (dao *MemoryDAO) GetByFilter(tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
-	var conditions []string
-	var args []interface{}
-
+// GetByFilter applies the same authorization scope to both count and data.
+func (dao *MemoryDAO) GetByFilter(scope *gorm.DB, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
 	if len(tenantIDs) > 0 {
-		conditions = append(conditions, "m.tenant_id IN ?")
-		args = append(args, tenantIDs)
+		scope = scope.Where("m.tenant_id IN ?", tenantIDs)
 	}
-
 	if len(memoryTypes) > 0 {
-		memoryTypeInt := CalculateMemoryType(memoryTypes)
-		conditions = append(conditions, "m.memory_type & ? > 0")
-		args = append(args, memoryTypeInt)
+		scope = scope.Where("m.memory_type & ? > 0", CalculateMemoryType(memoryTypes))
 	}
-
 	if storageType != "" {
-		conditions = append(conditions, "m.storage_type = ?")
-		args = append(args, storageType)
+		scope = scope.Where("m.storage_type=?", storageType)
 	}
-
 	if keywords != "" {
-		conditions = append(conditions, "m.name LIKE ?")
-		args = append(args, "%"+keywords+"%")
+		scope = scope.Where("m.name LIKE ?", "%"+keywords+"%")
 	}
-
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = "WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM t_ai_memories m %s", whereClause)
 	var total int64
-	if err := DB.Raw(countSQL, args...).Scan(&total).Error; err != nil {
+	if err := scope.Session(&gorm.Session{}).Select("*").Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-
-	offset := (page - 1) * pageSize
-	querySQL := fmt.Sprintf(`
-		SELECT m.id, m.name, m.avatar, m.tenant_id, m.memory_type,
-			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.permissions, m.description, m.memory_size, m.forgetting_policy,
-			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
-			m.update_time, m.update_date,
-			u.nickname as owner_name
-		FROM t_ai_memories m
-		LEFT JOIN t_ai_users u ON m.tenant_id = u.id
-		%s
-		ORDER BY m.update_time DESC
-		LIMIT ? OFFSET ?
-	`, whereClause)
-
-	queryArgs := append(args, pageSize, offset)
-
-	var rawResults []struct {
-		entity.Memory
-		OwnerName *string `gorm:"column:owner_name"`
-	}
-
-	if err := DB.Raw(querySQL, queryArgs...).Scan(&rawResults).Error; err != nil {
-		return nil, 0, err
-	}
-
-	memories := make([]*entity.MemoryListItem, len(rawResults))
-	for i, r := range rawResults {
-		memories[i] = &entity.MemoryListItem{
-			Memory:    r.Memory,
-			OwnerName: r.OwnerName,
-		}
-	}
-
-	return memories, total, nil
+	var records []*entity.MemoryListItem
+	err := scope.Select("m.*, owner.nickname as owner_name").Joins("LEFT JOIN t_ai_users owner ON m.tenant_id=owner.id").
+		Order("m.update_time DESC, m.id").Limit(pageSize).Offset((page - 1) * pageSize).Scan(&records).Error
+	return records, total, err
 }

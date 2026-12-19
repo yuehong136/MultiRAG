@@ -134,6 +134,10 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.APIUnsetAPIKeyCommand(cmd)
 	case "api_show_api_key":
 		return c.APIShowAPIKeyCommand(cmd)
+	case "api_list_memories":
+		return c.APIListMemoriesCommand(cmd)
+	case "api_drop_dataset", "api_drop_chat", "api_drop_agent", "api_drop_memory", "api_drop_search":
+		return c.APIDropResourceCommand(cmd)
 	case "api_create_chat":
 		return c.APICreateChatCommand(cmd)
 	case "api_create_agent":

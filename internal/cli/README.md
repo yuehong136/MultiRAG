@@ -145,8 +145,16 @@ CREATE AGENT 'Research';
 CREATE CHAT 'Support';
 CREATE SEARCH 'Library';
 CREATE MEMORY 'Notes';
-CREATE DATASET 'Manuals' WITH EMBEDDING 'embed@local@New API' PARSER 'naive';
+LIST MEMORIES;
+CREATE DATASET 'Manuals';
+CREATE DATASET 'Custom' WITH EMBEDDING 'embed@local@New API' PARSER 'naive';
 ```
+
+A dataset created by name uses the tenant's default embedding and the naive parser.
+Use `DROP DATASET 'Manuals';`, `DROP CHAT 'Support';`, `DROP AGENT 'Research';`,
+`DROP SEARCH 'Library';` or `DROP MEMORY 'Notes';` to delete a single resource.
+A name must match exactly one visible resource. Listing a shared resource does
+not grant permission to delete it. Use the Python service for managed memories.
 
 On the Python server, New API instances require an initial model declaration.
 List model names separated by spaces and give each a comma-separated configuration

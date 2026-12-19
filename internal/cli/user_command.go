@@ -717,7 +717,7 @@ func (c *MultiRAGClient) APIAddProviderCommand(cmd *Command) (ResponseIf, error)
 	if err != nil {
 		return nil, err
 	}
-	return modelMutationResponse(resp.StatusCode, resp.Body, "add provider")
+	return HandleSimpleResponse(resp, "add provider")
 }
 
 // APIListProviders lists providers configured in the current user's tenant.
@@ -742,7 +742,7 @@ func (c *MultiRAGClient) APIDeleteProvider(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	return modelMutationResponse(resp.StatusCode, resp.Body, "delete provider")
+	return HandleSimpleResponse(resp, "delete provider")
 }
 func (c *MultiRAGClient) APICreateProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
@@ -822,7 +822,7 @@ func (c *MultiRAGClient) APIDeleteProviderInstanceCommand(cmd *Command) (Respons
 		return nil, fmt.Errorf("failed to drop instance: %w", err)
 	}
 
-	return modelMutationResponse(resp.StatusCode, resp.Body, "drop instance")
+	return HandleSimpleResponse(resp, "drop instance")
 }
 
 func (c *MultiRAGClient) ChatToModel(cmd *Command) (ResponseIf, error) {
@@ -1606,7 +1606,7 @@ func (c *MultiRAGClient) APIDeleteProviderInstanceModelCommand(cmd *Command) (Re
 	if err != nil {
 		return nil, err
 	}
-	return modelMutationResponse(resp.StatusCode, resp.Body, "drop instance model")
+	return HandleSimpleResponse(resp, "drop instance model")
 }
 
 // Validate against the selected server without modifying live credentials on failure.
@@ -1740,4 +1740,37 @@ func (c *MultiRAGClient) APIListModelInstanceTasksCommand(cmd *Command) (Respons
 		return nil, err
 	}
 	return parseTaskResponse(response, "list parse tasks", true)
+}
+
+func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("user authentication required")
+	}
+	resp, err := c.HTTPClient.RequestBounded("GET", "/memories", "api", nil, nil, 4<<20)
+	if err != nil {
+		return nil, fmt.Errorf("list memories request failed")
+	}
+	if err := checkResponse("list memories", resp, true); err != nil {
+		return nil, err
+	}
+	rows, count, err := resourceCollections["memory"].decodePage(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	for i, row := range rows {
+		id, _ := row["id"].(string)
+		name, _ := row["name"].(string)
+		if !opaqueResourceID.MatchString(id) || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("invalid memory entry")
+		}
+		item := map[string]any{"id": id, "name": name}
+		for _, k := range []string{"tenant_id", "owner_name", "memory_type", "storage_type", "permissions", "description", "create_date"} {
+			if v, ok := row[k]; ok {
+				item[k] = v
+			}
+		}
+		rows[i] = item
+	}
+	total := int64(count)
+	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: resp.Duration}, nil
 }

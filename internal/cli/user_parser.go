@@ -151,6 +151,9 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListChats()
 	case TokenSearches:
 		return p.parseAPIListSearches()
+	case TokenMemories:
+		p.nextToken()
+		return NewCommand("api_list_memories"), p.finishServerCommand()
 	case TokenDataset:
 		return p.parseAPIListDatasetCommands()
 	case TokenIngestion:
@@ -400,6 +403,14 @@ func (p *Parser) parseAPICreateDataset() (*Command, error) {
 	}
 
 	p.nextToken()
+	if strings.TrimSpace(datasetName) == "" {
+		return nil, fmt.Errorf("expected dataset name")
+	}
+	cmd := NewCommand("api_create_dataset")
+	cmd.Params["dataset_name"] = datasetName
+	if p.curToken.Type == TokenSemicolon {
+		return cmd, p.finishServerCommand()
+	}
 	if p.curToken.Type != TokenWith {
 		return nil, fmt.Errorf("expected WITH")
 	}
@@ -415,8 +426,6 @@ func (p *Parser) parseAPICreateDataset() (*Command, error) {
 	}
 
 	p.nextToken()
-	cmd := NewCommand("api_create_dataset")
-	cmd.Params["dataset_name"] = datasetName
 	cmd.Params["embedding"] = embedding
 
 	if p.curToken.Type == TokenParser {
@@ -510,16 +519,23 @@ func (p *Parser) parseCreateMetadataStore() (*Command, error) {
 
 // ==================== User DROP ====================
 
-func (p *Parser) parseDropCommand() (*Command, error) {
+func (p *Parser) parseAPIDropCommands() (*Command, error) {
 	p.nextToken() // consume DROP
 
 	switch p.curToken.Type {
 	case TokenKey:
 		return p.parseAPIKeyCommand("api_delete_api_key", true)
-	case TokenDataset:
-		return p.parseDropDataset()
-	case TokenChat:
-		return p.parseDropChat()
+	case TokenDataset, TokenChat, TokenAgent, TokenMemory, TokenSearch:
+		resource := strings.ToLower(p.curToken.Value)
+		p.nextToken()
+		name, err := p.parseQuotedString()
+		if err != nil || strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
+			return nil, fmt.Errorf("expected resource name")
+		}
+		p.nextToken()
+		cmd := NewCommand("api_drop_" + resource)
+		cmd.Params[resource+"_name"] = name
+		return cmd, p.finishServerCommand()
 	case TokenChunkStore:
 		return p.parseDropChunkStore()
 	case TokenMetadata:
@@ -583,40 +599,6 @@ func (p *Parser) parseDropMetadataStore() (*Command, error) {
 	}
 
 	return NewCommand("drop_metadata_store"), nil
-}
-
-func (p *Parser) parseDropDataset() (*Command, error) {
-	p.nextToken() // consume DATASET
-	datasetName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("drop_user_dataset")
-	cmd.Params["dataset_name"] = datasetName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseDropChat() (*Command, error) {
-	p.nextToken() // consume CHAT
-	chatName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("drop_user_chat")
-	cmd.Params["chat_name"] = chatName
-
-	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
 }
 
 // ==================== User PROVIDER ====================

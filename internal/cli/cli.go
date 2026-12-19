@@ -809,6 +809,7 @@ SQL Commands (User Mode):
   LIST INGESTION TASKS [FROM 'dataset-id'];              - List your ingestion tasks
   LIST SEARCHES;                                         - List search apps
   LIST AGENTS;                                           - List user agents
+  LIST MEMORIES;                                         - List accessible memories
   LIST CHATS;                                            - List user chats
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   RESET DEFAULT CHAT MODEL;                            - Clear the selected default
@@ -829,6 +830,8 @@ SQL Commands (User Mode):
   DELETE PROVIDER 'name';                                - Delete a provider
   LIST PROVIDER 'p' MODELS; SHOW PROVIDER 'p' MODEL 'm';
   CREATE AGENT 'name'; CREATE CHAT 'name'; CREATE SEARCH 'name'; CREATE MEMORY 'name';
+  CREATE DATASET 'name';                                 - Use configured defaults
+  DROP AGENT 'name'; DROP CHAT 'name'; DROP SEARCH 'name'; DROP MEMORY 'name'; DROP DATASET 'name';
   CREATE DATASET 'name' WITH EMBEDDING 'model@instance@provider' PARSER 'naive';
   CREATE PROVIDER 'name' INSTANCE 'instance' [KEY 'api_key'] [URL 'url'] [REGION 'region'];
   SHOW PROVIDER 'name' INSTANCE 'instance' TASK 'task-id';

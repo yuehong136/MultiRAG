@@ -195,7 +195,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenCreate:
 		return p.parseAPICreateCommands()
 	case TokenDrop:
-		return p.parseDropCommand()
+		return p.parseAPIDropCommands()
 	case TokenAdd:
 		return p.parseAddCommand()
 	case TokenDelete:
@@ -408,7 +408,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenCreate:
 		return p.parseAPICreateCommands()
 	case TokenDrop:
-		return p.parseDropCommand()
+		return p.parseAPIDropCommands()
 	case TokenAlter:
 		return p.parseUserAlterCommand()
 	case TokenList:
