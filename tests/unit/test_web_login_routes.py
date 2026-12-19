@@ -39,7 +39,17 @@ def _routes() -> ModuleType:
 
 
 def _user() -> User:
-    return User(id="a" * 32, nickname="Feishu person", email=None, password=None, account_kind=UserAccountKind.EXTERNAL.value, login_channel="feishu", status="1", is_active=True)
+    return User(
+        id="a" * 32,
+        access_token="session:" + "a" * 32,
+        nickname="Feishu person",
+        email=None,
+        password=None,
+        account_kind=UserAccountKind.EXTERNAL.value,
+        login_channel="feishu",
+        status="1",
+        is_active=True,
+    )
 
 
 def _principal(source: AuthenticationSource) -> Principal:

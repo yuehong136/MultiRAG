@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi_login import LoginManager
 from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException, UserNotFoundError
@@ -15,9 +15,9 @@ from api.db.db_models import SessionLocal, User, get_db
 from api.db.services import UserService
 from api.db.services.user_service import TenantService
 from api.utils.crypt import decrypt
+from api.utils.web_session import SessionLoginManager, new_session_marker, session_id
 from common import settings
 from common.constants import ActiveEnum, StatusEnum
-from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format, get_format_time
 
 security = HTTPBasic()
@@ -35,7 +35,7 @@ if settings.SECRET_KEY is None:
     settings.init_settings()
 
 # 创建 admin 专用的 LoginManager
-admin_manager = LoginManager(settings.SECRET_KEY, token_url="/api/v1/admin/login", default_expiry=timedelta(days=1))
+admin_manager = SessionLoginManager(settings.SECRET_KEY, token_url="/api/v1/admin/login", default_expiry=timedelta(days=1))
 
 
 @admin_manager.user_loader()
@@ -121,7 +121,7 @@ def add_tenant_for_admin(db: Session, user_info: dict[str, Any], role: str | Use
         raise
 
 
-def login_admin(db: Session, email: str, password: str):
+def login_admin(db: Session, email: str, password: str) -> JSONResponse:
     """
     管理员登录
 
@@ -149,7 +149,7 @@ def login_admin(db: Session, email: str, password: str):
 
     # 验证密码
     logging.info(f"Verifying password for {email}")
-    user = UserService.query_user(db, email, plain_password)
+    user = UserService.query_user(db, email, plain_password, lock=True)
     if not user:
         logging.warning(f"Password verification failed for {email}")
         # 检查用户是否存在但密码不匹配
@@ -166,7 +166,8 @@ def login_admin(db: Session, email: str, password: str):
         raise AdminException(f"Admin {email} is inactive", 403)
 
     # 更新 access_token
-    user.access_token = get_uuid()
+    marker = new_session_marker()
+    user.access_token = marker
     user.update_time = current_timestamp()
     user.update_date = datetime_format(datetime.now())
     user.last_login_time = get_format_time()
@@ -174,14 +175,13 @@ def login_admin(db: Session, email: str, password: str):
     db.commit()
 
     # 生成 JWT token
-    jwt_token = admin_manager.create_access_token(data={"sub": user.id})
+    jwt_token = admin_manager.create_access_token(data={"sub": user.id, "jti": session_id(marker)})
 
     resp_data = user.to_dict()
     msg = "Welcome back!"
 
     # 返回标准格式（code/message）并设置 Authorization header
     from fastapi.encoders import jsonable_encoder
-    from fastapi.responses import JSONResponse
 
     response = JSONResponse(
         content=jsonable_encoder(

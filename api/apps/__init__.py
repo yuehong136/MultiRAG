@@ -7,12 +7,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from fastapi_login import LoginManager
 from fastapi_login.exceptions import InvalidCredentialsException
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
@@ -22,11 +22,11 @@ from api.constants import API_VERSION
 from api.db.db_models import APIToken, SessionLocal, User, get_db
 from api.db.services import UserService
 from api.utils.api_utils import BusinessError, SDKAuthError
+from api.utils.web_session import SessionLoginManager, new_session_marker, session_id
 from common import settings
 from common.constants import RetCode
 from common.exceptions import ModelException
 from common.log_ctx import bind_log_context
-from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
 from common.video_protocol import VideoError
 from errors.exceptions import AITranslateException
@@ -311,7 +311,7 @@ def _load_user_by_api_token(token: str):
         return None
 
 
-class _TokenFallbackLoginManager(LoginManager):
+class _TokenFallbackLoginManager(SessionLoginManager):
     """同时接受 web 会话 JWT 与 SDK API token 的 LoginManager。
 
     web JWT 由父类解析；当 JWT 解码/查找失败时，把 Authorization 值当作 SDK API token
@@ -324,7 +324,7 @@ class _TokenFallbackLoginManager(LoginManager):
     而不能只重写 ``get_current_user``。
     """
 
-    async def __call__(self, request: Request, security_scopes=None):
+    async def __call__(self, request: Request, security_scopes: Any = None) -> User:
         try:
             return await super().__call__(request, security_scopes)
         except Exception:
@@ -332,6 +332,8 @@ class _TokenFallbackLoginManager(LoginManager):
             if authorization:
                 parts = authorization.split()
                 token = parts[1] if len(parts) >= 2 else parts[0]
+                if token.count(".") == 2:
+                    raise
                 user = _load_user_by_api_token(token)
                 if user is not None:
                     return user
@@ -341,7 +343,7 @@ class _TokenFallbackLoginManager(LoginManager):
 manager = _TokenFallbackLoginManager(settings.SECRET_KEY, token_url="/auth/token", default_expiry=timedelta(days=1))
 
 
-def create_session_token(user_id: str, *, expires: timedelta | None = None) -> str:
+def create_session_token(user_id: str, *, marker: str | None, expires: timedelta | None = None) -> str:
     """签发 web 会话 JWT，subject 固定为平台 ``User.id``。
 
     邮箱不是身份：external 账号可以没有邮箱，外部身份源也可能改邮箱。
@@ -349,14 +351,14 @@ def create_session_token(user_id: str, *, expires: timedelta | None = None) -> s
     """
     if not user_id:
         raise ValueError("A web session subject needs a user id")
-    return manager.create_access_token(data={"sub": user_id}, expires=expires)
+    return manager.create_access_token(data={"sub": user_id, "jti": session_id(marker)}, expires=expires)
 
 
 @manager.user_loader()
 def load_user(user_id: str, db: Session | None = None) -> User | None:
     """按 JWT subject（``User.id``）加载会话用户。
 
-    数据库的 access_token 只用于会话管理（如 logout 时失效）。
+    会话还须通过调用方的 jti 绑定检查。
     """
     if db is None:
         db = SessionLocal()
@@ -574,7 +576,7 @@ def custom_exception_handler(request: Request, exc: Exception):
 
 # 定义一个用于用户登录的路由，生成和返回访问令牌
 @app.post("/auth/token", summary="获取Access_token")
-def login(data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> dict[str, str]:
     """
     此函数用于处理用户身份验证并生成访问令牌。[目前有效期：1天]
 
@@ -598,14 +600,15 @@ def login(data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
     password = data.password
 
     # 使用UserService查询数据库中是否存在该电子邮件的用户
-    user = UserService.query_user(db, email, password)
+    user = UserService.query_user(db, email, password, lock=True)
 
     # 如果用户不存在，则抛出无效凭证异常
-    if not user:
+    if not user or not user.is_active:
         raise InvalidCredentialsException
 
     # 统一按照Flask思路：更新数据库会话标识（用于load_user验证）
-    user.access_token = get_uuid()
+    marker = new_session_marker()
+    user.access_token = marker
     current_ts = current_timestamp()
     current_date = datetime_format(datetime.now())
     user.update_time = current_ts
@@ -615,7 +618,7 @@ def login(data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
     try:
         db.commit()
         # 生成JWT令牌（用于API请求认证）
-        jwt_token = create_session_token(user.id)
+        jwt_token = create_session_token(user.id, marker=marker)
         # 返回包含JWT令牌和令牌类型的响应
         return {"access_token": jwt_token, "token_type": "bearer"}
     except Exception:

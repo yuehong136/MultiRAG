@@ -190,7 +190,7 @@ async def test_open_registration_builds_one_complete_account_and_signs_back_in(e
         assert reader.get(Tenant, user_id) is not None
         assert reader.scalar(sa.select(UserTenant.role).where(UserTenant.user_id == user_id, UserTenant.tenant_id == user_id)) == UserTenantRole.OWNER.value
         assert reader.scalar(sa.select(sa.func.count()).select_from(File).where(File.tenant_id == user_id, File.name == "/")) == 1
-        principal = _principal_for_token(reader, create_session_token(user_id))
+        principal = _principal_for_token(reader, create_session_token(user_id, marker=user.access_token))
         assert principal.id == user_id
     (identity,) = _identities(env, "ou_open")
     assert (identity.user_id, identity.provider, identity.union_id, identity.tenant_key) == (user_id, "feishu", "on_ou_open", "tk_it")

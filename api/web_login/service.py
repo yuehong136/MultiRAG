@@ -27,6 +27,7 @@ from api.constants import NICKNAME_MAX_LENGTH
 from api.db import UserAccountKind
 from api.db.db_models import ExternalIdentity, IdentityProviderAccount, LoginRegistrationRequest, User, UserLoginIdentity
 from api.utils.nickname_validation import normalize_nickname
+from api.utils.web_session import new_session_marker
 from api.web_login.enterprise import EnterpriseLogin, EnterpriseSignIn, EnterpriseStatus, FeishuSignInProof
 from api.web_login.feishu_oauth import FeishuOAuthClient, FeishuOAuthError, FeishuOAuthFailure, FeishuProfile, authorize_url, new_pkce_pair
 from api.web_login.feishu_settings import FeishuLoginSettings, RegistrationMode, load_feishu_settings
@@ -129,7 +130,7 @@ def _usable(user: User | None) -> bool:
 
 def _mark_signed_in(user: User) -> None:
     # Mirrors password login: a fresh access_token clears a logout marker.
-    user.access_token = get_uuid()
+    user.access_token = new_session_marker()
     user.last_login_time = get_format_time()
 
 
@@ -190,7 +191,7 @@ def create_identity_user(db: Session, account: PendingAccount) -> User:
         db,
         user_id,
         {
-            "access_token": get_uuid(),
+            "access_token": new_session_marker(),
             "email": None,
             "password": None,
             "account_kind": UserAccountKind.EXTERNAL.value,

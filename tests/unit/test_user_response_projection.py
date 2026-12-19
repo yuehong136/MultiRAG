@@ -38,7 +38,7 @@ def test_self_http_responses_keep_email_without_credentials(client: TestClient, 
     monkeypatch.setattr(db, "add", Mock())
     client.app.dependency_overrides[get_async_db] = lambda: db
     monkeypatch.setattr(UserService, "get_by_id", classmethod(lambda *args: user))
-    monkeypatch.setattr(UserService, "query_user", classmethod(lambda *args: user))
+    monkeypatch.setattr(UserService, "query_user", classmethod(lambda *args, **kwargs: user))
     monkeypatch.setattr(UserService, "query", classmethod(lambda *args, **kwargs: [] if path.endswith("/users") else [user]))
     monkeypatch.setattr(module, "user_register", lambda *args: [user])
     monkeypatch.setattr(module.settings, "REGISTER_ENABLED", 1)

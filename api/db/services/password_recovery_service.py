@@ -186,7 +186,9 @@ return redis.call('del',KEYS[1])
 
 async def update_password(db: AsyncSession, user: User, password_hash: str) -> None:
     """Flush in the request transaction; this helper must never commit."""
-    await db.execute(update(User).where(User.id == user.id).values(password=password_hash, update_time=current_timestamp(), update_date=datetime.now()))
+    await db.execute(
+        update(User).where(User.id == user.id).values(password=password_hash, access_token=f"INVALID_{secrets.token_hex(16)}", update_time=current_timestamp(), update_date=datetime.now())
+    )
     await db.flush()
 
 

@@ -20,6 +20,7 @@ from api.db.services.tenant_llm_service import LLMFactoriesService
 from api.identity.document_reader import DocumentReader, SharedDocumentReader
 from api.identity.legacy_owner import principal_from_legacy_owner_context
 from api.identity.principal import AuthenticationSource, Principal
+from api.utils.web_session import session_matches
 from common import settings
 from common.connection_utils import timeout
 from common.constants import RetCode, StatusEnum
@@ -352,6 +353,18 @@ def session_subject(payload: object) -> str | None:
     return subject
 
 
+def _session_user(db: Session, payload: dict[str, Any]) -> Any:
+    from api.apps import load_user
+
+    subject = session_subject(payload)
+    if not subject:
+        return None
+    user = load_user(subject, db)  # type: ignore[operator]  # fastapi-login user_loader decorator
+    if user is None or not session_matches(getattr(user, "access_token", None), payload):
+        return None
+    return user
+
+
 def current_tenant_id(request: Request, db: Session = Depends(get_db)) -> str:
     """统一鉴权依赖：同时接受 web 会话 JWT 与 SDK API-key，返回 tenant_id。
 
@@ -379,17 +392,18 @@ def current_tenant_id(request: Request, db: Session = Depends(get_db)) -> str:
 
     # 1) web 会话 JWT：复用 LoginManager 的解码逻辑与 user_loader
     #    （延迟导入避免与 api.apps 的循环依赖）
-    from api.apps import load_user, manager
+    from api.apps import manager
 
     try:
-        user_id = session_subject(manager._get_payload(token))
-        if user_id:
-            user = load_user(user_id, db)  # type: ignore[operator]  # fastapi-login user_loader 装饰器的标注 artifact，运行时为同步函数
-            if user is not None:
-                return user.id
-    except Exception:
-        # 非 web JWT（如 SDK API-key）会在此抛出，转入 fallback
-        pass
+        payload = manager._get_payload(token)
+    except (HTTPException, ValueError):
+        if token.count(".") == 2:
+            raise SDKAuthError("Authentication error: invalid credentials!") from None
+    else:
+        user = _session_user(db, payload)
+        if user is None:
+            raise SDKAuthError("Authentication error: invalid credentials!")
+        return str(user.id)
 
     # 2) fallback：SDK API-key
     if os.environ.get("DISABLE_SDK"):
@@ -450,17 +464,18 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
     token = parts[1] if len(parts) >= 2 else parts[0]
 
     # 1) web 会话 JWT:复用 LoginManager 的解码与 user_loader(延迟导入避免循环依赖)
-    from api.apps import load_user, manager
+    from api.apps import manager
 
-    subject: str | None = None
     try:
-        subject = session_subject(manager._get_payload(token))
-    except Exception:
-        subject = None  # 非 web JWT(如 SDK API-key),转入 fallback
-    if subject:
-        user_id = await db.run_sync(lambda s: getattr(load_user(subject, s), "id", None))  # type: ignore[operator]  # TODO(async-phase4)；fastapi-login user_loader 标注 artifact，运行时为同步函数
-        if user_id:
-            return str(user_id)
+        payload = manager._get_payload(token)
+    except (HTTPException, ValueError):
+        if token.count(".") == 2:
+            raise SDKAuthError("Authentication error: invalid credentials!") from None
+    else:
+        user_id = await db.run_sync(lambda s: getattr(_session_user(s, payload), "id", None))  # TODO(async-phase4)
+        if not user_id:
+            raise SDKAuthError("Authentication error: invalid credentials!")
+        return str(user_id)
 
     # 2) fallback:SDK API-key
     if os.environ.get("DISABLE_SDK"):
@@ -478,7 +493,7 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
 
 def _principal_for_token(db: Session, token: str) -> Principal:
     """Resolve JWT or one API token without changing trust after valid JWT denial."""
-    from api.apps import load_user, manager
+    from api.apps import manager
     from api.db.services.user_service import UserService
 
     try:
@@ -498,10 +513,7 @@ def _principal_for_token(db: Session, token: str) -> Principal:
         if principal is None:
             raise
         return principal
-    user_id = session_subject(payload)
-    principal = None
-    if user_id:
-        principal = principal_from_legacy_owner_context(db, load_user(user_id, db), AuthenticationSource.WEB_SESSION)  # type: ignore[operator]
+    principal = principal_from_legacy_owner_context(db, _session_user(db, payload), AuthenticationSource.WEB_SESSION)
     if principal is None:
         raise manager.not_authenticated_exception
     return principal
