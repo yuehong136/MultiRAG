@@ -805,6 +805,15 @@ async def completion(
             yield failure_frame(str(canvas.error))
             return
 
+        if prepared_run is not None and not aggregate.final and not (query or files or inputs or a2ui_messages or metadata or canvas.run_files):
+            # Empty polls recover the authorized session without writing a
+            # synthetic answer, advancing the turn counter or changing the DSL.
+            finish_attempted = True
+            await asyncio.to_thread(require_runtime_finish, canvas.task_id)
+            round_persisted = True
+            yield "data:" + json.dumps({"session_id": session_id, "data": {}}) + "\n\n"
+            return
+
         # Resolve the lifecycle race before any successful append. A cancelled
         # winner follows the failure path once, without an extra session round.
         aggregate.finish()

@@ -256,3 +256,44 @@ def test_real_web_draft_log_and_resume(release_api: dict[str, Any]) -> None:
         conversation = db.get(API4Conversation, result["session_id"])
         assert conversation is not None and conversation.round == 2
         assert [item["content"] for item in conversation.message if item["role"] == "user"] == ["Web draft first", "Web draft continued"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("published", [False, True])
+def test_idle_canvas_recovers_without_fabricating_an_answer(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool, published: bool) -> None:
+    env = release_api
+    agent_id = create_draft(env)
+    if published:
+        update(env, agent_id, {"dsl": message_dsl("published snapshot"), "release": True})
+    endpoint = f"{env['base']}/api/v1/agents/chat/completions"
+    payload: dict[str, Any] = {"agent_id": agent_id, "stream": stream, "query": "", "release": published}
+    original = Canvas.run
+
+    async def idle(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        if kwargs["query"]:
+            async for event in original(self, **kwargs):
+                yield event
+
+    monkeypatch.setattr(Canvas, "run", idle)
+    for _ in range(2):
+        response = env["client"].post(endpoint, json=payload, timeout=30)
+        assert response.status_code == 200, response.text
+        if stream:
+            events = sse_events(response.text)
+            identifier = events[0]["session_id"]
+            assert events == [{"session_id": identifier, "data": {}}]
+            assert response.text.endswith("data:[DONE]\n\n")
+        else:
+            assert response.json()["retcode"] == 0, response.text
+            identifier = response.json()["data"]["session_id"]
+            assert response.json()["data"] == {"session_id": identifier}
+        assert identifier and payload.setdefault("session_id", identifier) == identifier
+        with Session(env["engine"]) as db:
+            row = db.get(API4Conversation, identifier)
+            assert row is not None and not row.errors and not row.reference and not row.round
+            assert row.message == []
+            assert db.get(AgentExecutionOrigin, identifier).platform_user_id == env["owners"][0]
+    monkeypatch.setattr(Canvas, "run", original)
+    result = env["client"].post(endpoint, json={**payload, "stream": False, "query": "continue"}, timeout=30).json()
+    assert result["retcode"] == 0 and result["data"]["session_id"] == identifier
+    assert result["data"]["data"]["content"] == ("published snapshot" if published else "runtime snapshot")
