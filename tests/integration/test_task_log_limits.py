@@ -137,3 +137,44 @@ def test_receipt_and_multi_task_document_projection_share_capacity(bootstrapped_
             db.execute(sa.delete(Knowledgebase).where(Knowledgebase.id == kb))
             db.execute(sa.delete(Tenant).where(Tenant.id == tenant))
             db.commit()
+
+
+def test_failure_projection_is_atomic_and_respects_cancel(bootstrapped_engine: sa.Engine) -> None:
+    tenant, kb, doc, task = (uuid4().hex for _ in range(4))
+    with Session(bootstrapped_engine) as db:
+        db.add(Tenant(id=tenant, name="failure", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
+        db.add(Knowledgebase(id=kb, tenant_id=tenant, created_by=tenant, name="failure", embd_id="controlled"))
+        db.add(Document(id=doc, kb_id=kb, created_by=tenant, name="failed.txt", type="doc", parser_id="naive", run=TaskStatus.RUNNING.value, progress=0.1))
+        db.add(Task(id=task, doc_id=doc, progress=0.1, progress_msg="start"))
+        db.commit()
+    try:
+        for commit in (False, True):
+            with Session(bootstrapped_engine) as db:
+                TaskService.update_progress(db, task, {"progress": -1, "progress_msg": "embedding unavailable"})
+                if commit:
+                    db.commit()
+                else:
+                    db.rollback()
+            with Session(bootstrapped_engine) as db:
+                row = db.get(Document, doc)
+                assert row.run == (TaskStatus.FAIL.value if commit else TaskStatus.RUNNING.value)
+                assert row.progress == db.get(Task, task).progress == (-1 if commit else 0.1)
+                if commit:
+                    assert row.progress_msg == "start\nembedding unavailable"
+        for state in (TaskStatus.CANCEL, TaskStatus.RUNNING):
+            with Session(bootstrapped_engine) as db:
+                db.execute(sa.update(Task).where(Task.id == task).values(retry_count=3, progress=0))
+                db.execute(sa.update(Document).where(Document.id == doc).values(run=state.value, progress=0))
+                db.commit()
+                assert TaskService.get_task(db, task) is None
+            with Session(bootstrapped_engine) as db:
+                row = db.get(Document, doc)
+                if state == TaskStatus.CANCEL:
+                    assert row.run == TaskStatus.CANCEL.value and row.progress == 0
+                else:
+                    assert row.run == TaskStatus.FAIL.value and row.progress == -1 and "abandoned" in row.progress_msg
+    finally:
+        with Session(bootstrapped_engine) as db:
+            for model, key in ((Task, task), (Document, doc), (Knowledgebase, kb), (Tenant, tenant)):
+                db.execute(sa.delete(model).where(model.id == key))
+            db.commit()

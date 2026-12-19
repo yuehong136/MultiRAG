@@ -28,7 +28,7 @@ from api.utils.db_utils import bulk_insert_into_db
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, StatusEnum, TaskStatus
 from common.misc_utils import get_uuid
-from common.time_utils import current_timestamp
+from common.time_utils import current_timestamp, get_format_time
 from core.nlp import search
 from core.utils.redis_conn import REDIS_CONN
 from core.utils.task_runtime import TASK_CANCEL_MARKER, read_binding
@@ -208,6 +208,12 @@ class TaskService(CommonService):
         progress_msg = trim_header_by_lines((locked_task.progress_msg or "") + msg, TASK_MAX_LOG_LENGTH)
         stmt = update(cls.model).where(cls.model.id == task["id"], ~func.coalesce(cls.model.progress_msg, "").contains(TASK_CANCEL_MARKER)).values(progress_msg=progress_msg, progress=prog)
         written = db.execute(stmt).rowcount
+        if written and prog == -1:
+            db.execute(
+                update(Document)
+                .where(Document.id == locked_task.doc_id, Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value)))
+                .values(progress=-1, run=TaskStatus.FAIL.value, progress_msg=progress_msg, update_time=current_timestamp(), update_date=get_format_time())
+            )
 
         db.commit()
 
@@ -367,7 +373,13 @@ class TaskService(CommonService):
                     progress_filters.append(cls.model.progress != -1)
                     if prog != -1:
                         progress_filters.append(cls.model.progress < prog)
-                db.execute(update(cls.model).where(*progress_filters).values(progress=prog))
+                written = db.execute(update(cls.model).where(*progress_filters).values(progress=prog)).rowcount
+                if written and prog == -1:
+                    # Project only a failure accepted by the task cancellation guard.
+                    failure: dict[str, Any] = {"progress": -1, "run": TaskStatus.FAIL.value, "update_time": current_timestamp(), "update_date": get_format_time()}
+                    if info.get("progress_msg"):
+                        failure["progress_msg"] = progress_msg
+                    db.execute(update(Document).where(Document.id == task.doc_id, Document.run.not_in((TaskStatus.CANCEL.value, TaskStatus.DONE.value))).values(**failure))
 
             # Update process_duration after progress updates.
             begin_at = cls._coerce_begin_at(task.begin_at)
