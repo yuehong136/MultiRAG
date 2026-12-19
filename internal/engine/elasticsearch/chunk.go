@@ -551,8 +551,12 @@ func (e *elasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName
 	if err := json.NewDecoder(res.Body).Decode(&updateResp); err != nil {
 		return fmt.Errorf("failed to decode pagerank adjust response: %w", err)
 	}
-	if updateResp.Result == "noop" {
+	switch updateResp.Result {
+	case "updated":
+		return nil
+	case "noop":
 		return fmt.Errorf("chunk %s does not belong to dataset %s", chunkID, kbID)
+	default:
+		return fmt.Errorf("unexpected result in pagerank adjust response")
 	}
-	return nil
 }
