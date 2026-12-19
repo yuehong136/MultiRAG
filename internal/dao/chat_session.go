@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"multirag/internal/common"
 	"multirag/internal/entity"
 
 	"gorm.io/gorm"
@@ -81,7 +82,7 @@ func (dao *ChatSessionDAO) ListByDialogID(dialogID string) ([]*entity.ChatSessio
 func (dao *ChatSessionDAO) CheckDialogExists(tenantID, dialogID string) (bool, error) {
 	var count int64
 	err := DB.Model(&entity.Chat{}).
-		Where("tenant_id = ? AND id = ? AND status = ?", tenantID, dialogID, "1").
+		Where("tenant_id = ? AND id = ? AND status = ?", tenantID, dialogID, common.StatusDialogValid).
 		Count(&count).Error
 	if err != nil {
 		return false, err
@@ -92,7 +93,18 @@ func (dao *ChatSessionDAO) CheckDialogExists(tenantID, dialogID string) (bool, e
 // GetDialogByID gets dialog by ID
 func (dao *ChatSessionDAO) GetDialogByID(dialogID string) (*entity.Chat, error) {
 	var dialog entity.Chat
-	err := DB.Where("id = ? AND status = ?", dialogID, "1").First(&dialog).Error
+	err := DB.Where("id = ? AND status = ?", dialogID, common.StatusDialogValid).First(&dialog).Error
+	if err != nil {
+		return nil, err
+	}
+	return &dialog, nil
+}
+
+// GetBotDialog verifies tenant status for both JWT and beta requests.
+func (dao *ChatSessionDAO) GetBotDialog(ctx context.Context, tenantID, dialogID string) (*entity.Chat, error) {
+	var dialog entity.Chat
+	active := DB.Model(&entity.Tenant{}).Select("id").Where("id=? AND status=?", tenantID, "1")
+	err := DB.WithContext(ctx).Where("id=? AND tenant_id IN (?) AND status=?", dialogID, active, common.StatusDialogValid).Take(&dialog).Error
 	if err != nil {
 		return nil, err
 	}

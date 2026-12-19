@@ -1,0 +1,294 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
+	"multirag/internal/service"
+)
+
+// BotHandler is the handler for the public chatbot/agentbot
+// endpoints mounted on /api/v1/chatbots/* and /api/v1/agentbots/*.
+// The two route groups share BetaAuthMiddleware (set up at
+// registration time via g.Use(mw)) and share the same handler
+// struct because they are wired to the same BotService.
+type BotHandler struct {
+	botService botService
+}
+
+// botService is the subset of BotService used by these handlers. It
+// is interface-typed so the test suite can inject a stub.
+type botService interface {
+	ChatbotInfo(ctx context.Context, tenantID, dialogID string) (
+		title, avatar, prologue, llmID string, hasTavilyKey bool, ec common.ErrorCode, err error)
+	AgentbotInputs(ctx context.Context, tenantID, agentID string, release bool) (
+		title, avatar, prologue, mode string, inputs map[string]any,
+		ec common.ErrorCode, err error)
+	AgentbotCompletion(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (
+		<-chan service.AgentRunEvent, common.ErrorCode, error)
+	ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (
+		<-chan service.ChatbotSSEFrame, common.ErrorCode, error)
+}
+
+// NewBotHandler wires a BotHandler with the production BotService.
+func NewBotHandler(svc *service.BotService) *BotHandler {
+	return &BotHandler{botService: svc}
+}
+
+// ChatbotInfo GET /api/v1/chatbots/<dialog_id>/info
+//
+// Mirrors python bot_api.py:126-154. Returns the public metadata of
+// a chatbot dialog (title, avatar, prologue, tavily key flag, llm_id).
+func (h *BotHandler) ChatbotInfo(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	dialogID := c.Param("dialog_id")
+	if dialogID == "" {
+		jsonError(c, common.CodeArgumentError, "`dialog_id` is required.")
+		return
+	}
+	title, avatar, prologue, llmID, hasTavily, ec, err := h.botService.ChatbotInfo(
+		c.Request.Context(), user.ID, dialogID)
+	if err != nil {
+		jsonError(c, ec, err.Error())
+		return
+	}
+	c.JSON(200, gin.H{
+		"code": common.CodeSuccess,
+		"data": gin.H{
+			"title":          title,
+			"avatar":         avatar,
+			"prologue":       prologue,
+			"has_tavily_key": hasTavily,
+			"llm_id":         llmID,
+		},
+		"message": "success",
+	})
+}
+
+// AgentbotInputs GET /api/v1/agentbots/<agent_id>/inputs
+//
+// Mirrors python bot_api.py:239-250. Returns the public metadata of
+// an agentbot canvas (title, avatar, inputs, prologue, mode).
+func (h *BotHandler) AgentbotInputs(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	agentID := c.Param("agent_id")
+	if agentID == "" {
+		jsonError(c, common.CodeArgumentError, "`agent_id` is required.")
+		return
+	}
+	release, ok := botRelease(c)
+	if !ok {
+		return
+	}
+	title, avatar, prologue, mode, inputs, ec, err := h.botService.AgentbotInputs(
+		c.Request.Context(), user.ID, agentID, release)
+	if err != nil {
+		jsonError(c, ec, err.Error())
+		return
+	}
+	c.JSON(200, gin.H{
+		"code": common.CodeSuccess,
+		"data": gin.H{
+			"title":    title,
+			"avatar":   avatar,
+			"inputs":   inputs,
+			"prologue": prologue,
+			"mode":     mode,
+		},
+		"message": "success",
+	})
+}
+
+// AgentbotCompletion POST /api/v1/agentbots/<agent_id>/completions
+//
+// Mirrors python bot_api.py:157 (canvas_service.completion wrapper).
+// Streams SSE frames in the Python envelope shape. The URL-bound
+// agent_id is authoritative — the body must NOT override it.
+//
+// Emit a success marker only after the durable workflow completion event.
+func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	agentID := c.Param("agent_id")
+	if agentID == "" {
+		jsonError(c, common.CodeArgumentError, "`agent_id` is required.")
+		return
+	}
+	release, ok := botRelease(c)
+	if !ok {
+		return
+	}
+	body := service.AgentbotCompletionRequest{Stream: true, Release: release}
+	// ContentLength != 0 (not > 0) so chunked requests carrying a
+	// valid JSON body with ContentLength == -1 still bind. The old
+	// `> 0` guard silently dropped those payloads and the canvas
+	// then ran with empty inputs.
+	if c.Request.ContentLength != 0 {
+		if err := bindObjectJSONNullable(c, &body, map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "files": true}); err != nil {
+			jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+			return
+		}
+	}
+	events, ec, err := h.botService.AgentbotCompletion(
+		c.Request.Context(), user.ID, agentID, body)
+	if err != nil {
+		jsonError(c, ec, err.Error())
+		return
+	}
+	if body.Stream {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("X-Accel-Buffering", "no")
+	}
+	var answer strings.Builder
+
+	for ev := range events {
+		switch ev.Event {
+		case "message":
+			content, _ := ev.Data["content"].(string)
+			answer.WriteString(content)
+
+			if body.Stream && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+				return
+			}
+		case "workflow_finished", "done":
+			if body.Stream {
+				_ = service.WriteDoneFrame(c.Writer)
+			} else {
+				jsonResponse(c, common.CodeSuccess, gin.H{"answer": answer.String(), "session_id": ev.SessionID, "reference": gin.H{}}, "success")
+			}
+			return
+		case "waiting_for_user":
+			data := gin.H{"session_id": ev.SessionID, "waiting_for_user": agentWaitingForUser(ev)}
+			if body.Stream {
+				c.SSEvent("", gin.H{"code": common.CodeSuccess, "message": "", "data": data})
+				_ = service.WriteDoneFrame(c.Writer)
+			} else {
+				jsonResponse(c, common.CodeSuccess, data, "success")
+			}
+			return
+		case "error", "cancelled":
+			botCompletionError(c, body.Stream)
+			return
+		}
+	}
+	botCompletionError(c, body.Stream)
+}
+
+func botCompletionError(c *gin.Context, stream bool) {
+	if stream {
+		_ = service.WriteChatbotFrame(c.Writer, service.ChatbotSSEFrame{Err: errors.New("Completion failed.")})
+		return
+	}
+	jsonError(c, common.CodeServerError, "Completion failed.")
+}
+
+// ChatbotCompletion POST /api/v1/chatbots/<dialog_id>/completions
+//
+// Mirrors python bot_api.py:55 (async_iframe_completion). Streams
+// SSE frames in the Python envelope shape. The streaming helper
+// lives in service/bot_completion.go.
+func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	dialogID := c.Param("dialog_id")
+	if dialogID == "" {
+		jsonError(c, common.CodeArgumentError, "`dialog_id` is required.")
+		return
+	}
+	body := service.ChatbotCompletionRequest{Stream: true}
+	// ContentLength != 0 (not > 0) so chunked requests carrying a
+	// valid JSON body with ContentLength == -1 still bind. The old
+	// `> 0` guard silently dropped those payloads and the chatbot
+	// then ran with empty session_id/question.
+	if c.Request.ContentLength != 0 {
+		if err := bindObjectJSONNullable(c, &body, map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "files": true}); err != nil {
+			jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+			return
+		}
+	}
+	frames, ec, err := h.botService.ChatbotCompletion(
+		c.Request.Context(), user.ID, dialogID, body)
+	if err != nil {
+		jsonError(c, ec, err.Error())
+		return
+	}
+	if !body.Stream {
+		var result *service.ChatbotSSEFrame
+		for frame := range frames {
+			if frame.Err != nil {
+				break
+			}
+			if frame.Done && result != nil {
+				jsonResponse(c, common.CodeSuccess, gin.H{"answer": result.Data, "session_id": result.SessionID, "reference": result.Reference, "audio_binary": nil, "id": nil}, "success")
+				return
+			}
+			result = &frame
+		}
+		botCompletionError(c, false)
+		return
+	}
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-store")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	for f := range frames {
+		if f.Done {
+			if err := service.WriteDoneFrame(c.Writer); err != nil {
+				return
+			}
+			continue
+		}
+		if err := service.WriteChatbotFrame(c.Writer, f); err != nil {
+			return
+		}
+	}
+}
+
+func botRelease(c *gin.Context) (bool, bool) {
+	values, ok := c.GetQueryArray("release")
+	if !ok {
+		return false, true
+	}
+	if len(values) == 1 {
+		switch strings.ToLower(strings.TrimSpace(values[0])) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	jsonError(c, common.CodeArgumentError, "release must be true or false")
+	return false, false
+}

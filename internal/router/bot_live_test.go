@@ -1,0 +1,130 @@
+package router
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/handler"
+	"multirag/internal/service"
+	"multirag/internal/testsupport"
+)
+
+func TestBotLifecycleScratch(t *testing.T) {
+	f := newChatRESTFixture(t)
+	if err := f.DB.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.TenantLLM{}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	model := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Messages []map[string]any
+			Model    string
+		}
+		if r.URL.Path != "/chat/completions" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) == 0 || body.Model != "kimi-k2.5" {
+			t.Error("invalid model binding")
+			http.Error(w, "bad request", 400)
+			return
+		}
+		switch body.Messages[len(body.Messages)-1]["content"] {
+		case "fail":
+			http.Error(w, "upstream-private-message", 400)
+			return
+		case "second":
+			if len(body.Messages) < 4 || body.Messages[len(body.Messages)-2]["content"] != "answer" {
+				t.Error("session lost prior turns")
+			}
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
+	}))
+	provider := dao.GetModelProviderManager().FindProvider("Moonshot")
+	if provider == nil {
+		t.Fatal("missing provider")
+	}
+	original := provider.URL["default"]
+	provider.URL["default"] = model.URL
+	t.Cleanup(func() { provider.URL["default"] = original })
+	id, other, agent := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
+	active, title, beta, source := "1", "Scoped Bot", common.GenerateUUID(), "dialog"
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: f.Prefix, TenantID: f.owner, ProviderName: "Moonshot"},
+		&entity.TenantModelInstance{ID: f.Prefix + "instance", ProviderID: f.Prefix, InstanceName: "default", APIKey: common.GenerateUUID(), Extra: "{}"},
+		&entity.APIToken{Token: common.GenerateUUID(), Beta: &beta, TenantID: f.owner, Source: &source, DialogID: &id},
+		&entity.Chat{ID: id, TenantID: f.owner, Name: &title, LLMID: "kimi-k2.5@default@Moonshot", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "rules", "prologue": "welcome", "tavily_api_key": "not-for-readback"}, KBIDs: entity.JSONSlice{}, Status: &active},
+		&entity.Chat{ID: other, TenantID: f.owner, LLMID: "chat", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &active},
+	} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	dsl := func(text string) entity.JSONMap {
+		return entity.JSONMap{"components": map[string]any{"hello": map[string]any{"obj": map[string]any{"component_name": "Begin", "input_form": map[string]any{"question": "value"}, "prologue": text, "mode": "Agent"}}}}
+	}
+	if err := f.DB.Create(&entity.UserCanvas{ID: agent, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("draft")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.UserCanvasVersion{ID: common.GenerateUUID(), UserCanvasID: agent, Release: true, DSL: dsl("published")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.router.botHandler = handler.NewBotHandler(service.NewBotService(service.NewAgentService(), service.NewChatSessionService()))
+	call := f.serve(t)
+	base := "chatbots/" + id
+	for _, credential := range []string{"", f.key, f.foreign, "invalid"} {
+		call("GET", base+"/info", credential, "", false)
+		call("POST", base+"/completions", credential, `{"stream":false}`, false)
+	}
+	call("GET", "chatbots/"+other+"/info", beta, "", false)
+	call("GET", "agentbots/"+agent+"/inputs", beta, "", false)
+	call("GET", "agentbots/"+agent+"/inputs", f.foreign, "", false)
+	call("POST", "agentbots/"+agent+"/completions", f.foreign, `{"stream":false}`, false)
+	for _, release := range []bool{true, false} {
+		item := call("GET", fmt.Sprintf("agentbots/%s/inputs?release=%t", agent, release), f.beta, "", true).(map[string]any)
+		if item["prologue"] != map[bool]string{true: "published", false: "draft"}[release] || item["inputs"].(map[string]any)["question"] != "value" {
+			t.Fatal("wrong release inputs")
+		}
+	}
+	for _, auth := range []string{beta, f.jwt, f.beta} {
+		info := call("GET", base+"/info", auth, "", true).(map[string]any)
+		raw, _ := json.Marshal(info)
+		if info["has_tavily_key"] != true || info["title"] != title || strings.Contains(string(raw), "not-for-readback") {
+			t.Fatal("unsafe info projection")
+		}
+	}
+	sid := call("POST", base+"/completions", beta, `{"stream":false}`, true).(map[string]any)["session_id"].(string)
+	if len(sid) != 32 {
+		t.Fatal("session ID exceeds Python schema")
+	}
+	ask := func(question string) string {
+		return `{"stream":false,"session_id":"` + sid + `","question":"` + question + `"}`
+	}
+	call("POST", "chatbots/"+other+"/completions", f.beta, ask("blocked"), false)
+	call("POST", base+"/completions", f.foreign, ask("blocked"), false)
+	if calls.Load() != 0 {
+		t.Fatal("denied request reached provider")
+	}
+	for _, question := range []string{"first", "second"} {
+		if got := call("POST", base+"/completions", beta, ask(question), true).(map[string]any); got["answer"] != "answer" || got["session_id"] != sid {
+			t.Fatal("bot history response")
+		}
+	}
+	call("POST", base+"/completions", beta, ask("fail"), false)
+	var turns []byte
+	if err := f.Read.QueryRow("SELECT message FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3", sid, id, f.owner).Scan(&turns); err != nil {
+		t.Fatal(err)
+	}
+	var messages []map[string]any
+	if json.Unmarshal(turns, &messages) != nil || len(messages) != 5 || messages[4]["content"] != "answer" || messages[3]["content"] != "second" {
+		t.Fatal("session mutation outside successful turns")
+	}
+	if err := f.DB.Model(&entity.Chat{}).Where("id=?", id).Update("status", "0").Error; err != nil {
+		t.Fatal(err)
+	}
+	call("POST", base+"/completions", beta, ask("blocked"), false)
+}

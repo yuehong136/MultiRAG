@@ -19,6 +19,7 @@ package handler
 import (
 	"fmt"
 	"multirag/internal/common"
+	"multirag/internal/entity"
 	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"net/http"
@@ -28,7 +29,7 @@ import (
 
 // AuthHandler auth handler
 type AuthHandler struct {
-	userService *service.UserService
+	userService userTokenResolver
 }
 
 // NewAuthHandler create auth handler
@@ -53,8 +54,10 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		}
 
 		// Get user by access token; fall back to API token authentication
+		authViaAPIToken := false
 		user, code, err := h.userService.GetUserByToken(token)
 		if err != nil {
+			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
 			if err != nil {
 				c.JSON(http.StatusUnauthorized, gin.H{
@@ -91,6 +94,7 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		c.Set("user", user)
 		c.Set("user_id", user.ID)
 		c.Set("email", user.Email)
+		c.Set("auth_via_api_token", authViaAPIToken)
 		c.Next()
 	}
 }
@@ -121,6 +125,38 @@ func (h *AuthHandler) SystemAdminMiddleware() gin.HandlerFunc {
 		c.Set("user", user)
 		c.Set("user_id", user.ID)
 		c.Set("email", user.Email)
+		c.Next()
+	}
+}
+
+type userTokenResolver interface {
+	GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error)
+	GetUserByAPIToken(authorization string) (*entity.User, common.ErrorCode, error)
+	GetUserByBotToken(authorization, dialogID, agentID string) (*entity.User, common.ErrorCode, error)
+}
+
+// BetaAuthMiddleware accepts a signed user session or the bot's beta credential.
+// Regular SDK keys and search-only links cannot grant access to shared bots.
+func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		auth := c.GetHeader("Authorization")
+		if auth == "" || len(c.Request.Header.Values("Authorization")) != 1 {
+			jsonError(c, common.CodeUnauthorized, "Authorization required")
+			c.Abort()
+			return
+		}
+		u, code, err := h.userService.GetUserByToken(auth)
+		if err != nil || code != common.CodeSuccess {
+			u, code, err = h.userService.GetUserByBotToken(auth, c.Param("dialog_id"), c.Param("agent_id"))
+		}
+		if err != nil || code != common.CodeSuccess || u == nil || u.ID == "" || u.IsSuperuser != nil && *u.IsSuperuser {
+			jsonError(c, common.CodeUnauthorized, "Invalid auth credentials")
+			c.Abort()
+			return
+		}
+		c.Set("user", u)
+		c.Set("user_id", u.ID)
 		c.Next()
 	}
 }

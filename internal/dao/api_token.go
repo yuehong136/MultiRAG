@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"multirag/internal/common"
 	"multirag/internal/entity"
 	"os"
 	"strings"
@@ -217,4 +218,42 @@ func (d *API4ConversationDAO) DeleteAgentSessionsOwned(ctx context.Context, acto
 		return 0, nil, err
 	}
 	return count, missing, nil
+}
+
+// GetBotSession isolates iframe sessions from agent runs even when a dialog
+// and a canvas happen to share an ID. Legacy iframe sessions have null source.
+func (d *API4ConversationDAO) GetBotSession(ctx context.Context, tenantID, dialogID, sessionID string) (*entity.API4Conversation, error) {
+	var row entity.API4Conversation
+	err := DB.WithContext(ctx).Where("id=? AND user_id=? AND dialog_id=? AND (source IS NULL OR source IN ?)", sessionID, tenantID, dialogID, []string{"dialog", "", "none"}).Take(&row).Error
+	return &row, err
+}
+
+func (d *API4ConversationDAO) Create(ctx context.Context, conv *entity.API4Conversation) error {
+	return d.writeBotSession(ctx, conv, true)
+}
+
+// Update requires the same round that supplied the model history. A later
+// generation must never replace a turn that committed concurrently.
+func (d *API4ConversationDAO) Update(ctx context.Context, conv *entity.API4Conversation) error {
+	return d.writeBotSession(ctx, conv, false)
+}
+
+func (d *API4ConversationDAO) writeBotSession(ctx context.Context, conv *entity.API4Conversation, create bool) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var chat entity.Chat
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=? AND tenant_id=? AND status=?", conv.DialogID, conv.UserID, common.StatusDialogValid).Take(&chat).Error; err != nil {
+			return err
+		}
+		if create {
+			return tx.Create(conv).Error
+		}
+		result := tx.Model(&entity.API4Conversation{}).Where("id=? AND user_id=? AND dialog_id=? AND round=? AND (source IS NULL OR source IN ?)", conv.ID, conv.UserID, conv.DialogID, conv.Round, []string{"dialog", "", "none"}).Updates(map[string]any{"message": conv.Message, "reference": conv.Reference, "round": conv.Round + 1})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
