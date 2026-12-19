@@ -1,9 +1,8 @@
 # 数据库 schema、升级与恢复
 
-本指南说明 MultiRAG Python 后端的 PostgreSQL 升级入口和恢复边界。2026-10-02
-核对基于已提交代码 `2f46a4407e04862555ba0fb20914761fc3fb6497`；并行开发中的新模型能力
-不作为这里的已交付能力。实际操作应重新核对目标 checkout、镜像和迁移文件。
-本文提供演练和操作准备依据；生产停写、迁移或恢复需要针对具体环境另行安排。
+本指南说明 MultiRAG Python 后端的 schema 升级、数据库服务换版和恢复边界。
+实际操作前应核对目标 checkout、镜像、迁移文件和应用连接。生产停写、迁移或恢复
+需针对具体环境安排。Docker 存量部署请先看[双服务升级步骤](#升级到-postgresql-19-和-valkey-922)。
 
 ## 三类不同的工作
 
@@ -11,7 +10,7 @@
 |---|---|---|
 | schema 升级 | 表、列、类型、索引、约束及迁移版本 | [模型与升级函数](../api/db/db_models.py)、[Alembic 配置](../alembic.ini)、[迁移目录](../configs/alembic/versions/)；只执行已编写的迁移 |
 | 业务数据迁移 | ID、模型引用、默认值及历史业务记录转换 | 部分 Alembic revision 和 [数据初始化](../api/db/init_data.py) 包含数据写入；没有覆盖全部历史版本和业务数据的统一迁移工具 |
-| 备份与恢复 | SQL、文件对象、索引、队列及解密所需材料 | [卷归档脚本](../docker/migration.sh) 只覆盖六个固定卷；其他存储及配置、密钥需要另行纳入恢复方案 |
+| 备份与恢复 | SQL、文件对象、索引、队列及解密所需材料 | [迁移脚本](../docker/migration.sh) 提供 PostgreSQL 与 Valkey 迁移、同版本六卷归档两种路径。其他存储、配置和密钥需要独立备份 |
 
 软件版本、Git SHA、Alembic revision 和实际 schema 应分别记录。达到迁移 `head`
 不代表数据已全部转换、索引与对象一致或生产业务已经验收。
@@ -125,52 +124,144 @@ SQL 会话与 Alembic 必须确认是同一库，不能用另一实例的检查�
   Channel 主密钥的分发及丢失后果见 [Docker 文档](../docker/README.md)；其他密钥按实际
   加密配置另行核对。凭据材料不能入库或写入公开报告。
 
-当前 `docker/migration.sh` 按 `-p` 拼接卷名，默认项目名为 `docker`，不读取 Compose
-profile、实际挂载或应用配置。仅归档以下对象：
+## 升级到 PostgreSQL 19 和 Valkey 9.2.2
+
+[基础 Compose](../docker/docker-compose-base.yml) 使用 `postgres:19.0-alpine` 和
+`valkey/valkey:9.2.2`，服务名仍为 `postgres`、`redis`。新安装可直接启动。
+**存量环境先迁移再启动新版**。直接 `up` 会创建空卷，应用可能在空库初始化。
+
+| 服务 | 旧卷后缀与挂载点 | 新卷后缀与挂载点 |
+|---|---|---|
+| PostgreSQL | `postgres_data` → `/var/lib/postgresql/data` | `postgres19_data` → `/var/lib/postgresql` |
+| Valkey | `redis_data` → `/data` | `valkey9_data` → `/data` |
+
+[官方镜像](https://hub.docker.com/_/postgres)在 PostgreSQL 18 起改变目录布局。
+19 的默认 `PGDATA` 是 `/var/lib/postgresql/19/docker`。按
+[PostgreSQL 跨大版本升级说明](https://www.postgresql.org/docs/19/upgrading.html)
+进行逻辑导出和恢复，旧物理卷、旧 tar 均不能直接挂到 19。
+
+### 确认范围和停写
+
+1. 核对当前 Compose 项目、实际容器、挂载、镜像 ID、端口和应用生效的数据库连接。
+   从应用连接读回 `current_database()`、`current_user`、`version()`、revision 和关键表计数。
+   宿主机可能同时运行 PostgreSQL 和空的 Docker 数据库。记录 Valkey 的逻辑库、键数、
+   TTL、流长度、消费组进度、待确认消息和内存占用。新实例仍采用 128 MB 和
+   `allkeys-lru`，预先确认容量足够，避免载入或写入时淘汰任务。
+2. 此流程适用于单个已有 `usr_ai.alembic_version` 的 MultiRAG 库和独立 Valkey 8/9.2
+   主节点。恢复使用 `--no-owner --no-acl`，对象归目标 `POSTGRES_USER` 所有。
+   多库、多角色、自定义权限、表空间、额外扩展、复制、集群或 AOF 需要另行设计和验证。
+   自行备份数据库角色和授权。仅恢复来源可信的归档。
+3. 保留旧镜像、旧版 Docker 目录、环境覆盖、应用配置与密钥。确认磁盘可同时容纳新旧卷和备份。
+   先在隔离项目演练，显式覆盖固定容器名、端口、网络和外部配置。使用 Python 3、Docker Compose v2，
+   从仓库根目录执行。所有命令使用同一项目名。若有本地覆盖，向迁移脚本和新版 Compose
+   导出同一组目标变量，特别是 `POSTGRES_USER`、`POSTGRES_DBNAME` 和 `POSTGRES_PASSWORD`。
+4. 停止收新请求，排空任务并暂停所有 API、执行器、网关、调度和其他写入者。确认无在途写入。
+   此时先保持旧数据库和 Valkey 在线。两个快照按顺序生成，脚本无法替你停写。
+
+### 导出、恢复和切换
+
+以下 Bash 示例要求 `old_docker` 指向保留的旧版 Docker 目录，含旧 `.env` 和
+`postgres/init.sql`。在维护窗口前获取镜像，记录旧镜像 ID，避免浮动标签被替换。
+`backup` 指向私有父目录下尚未创建的子目录。若新旧版本使用不同环境覆盖，分别在
+`old`、`new` 中显式指定；不要让目标环境变量覆盖旧配置。
+
+```bash
+set -euo pipefail
+umask 077
+: "${project:?设置已核对的 Compose 项目名}"
+: "${old_docker:?设置旧版 docker 目录的绝对路径}"
+: "${backup:?设置本次备份目录的绝对路径}"
+export COMPOSE_REMOVE_ORPHANS=0
+old=(docker compose -p "$project" --env-file "$old_docker/.env" -f "$old_docker/docker-compose-base.yml")
+new=(docker compose -p "$project" -f docker/docker-compose-base.yml)
+"${new[@]}" pull postgres redis
+
+# 停写后只执行一种导出。默认使用旧 Compose postgres 容器中的 POSTGRES_DB。
+# 外部库先用相应版本的 pg_dump -Fc -w -f /private/app.dump 备份实际业务库，
+# 再设置 postgres_dump=/private/app.dump。凭据由连接环境或密码文件提供。
+export_cmd=(bash docker/migration.sh -p "$project" export-stores "$backup")
+if [ -n "${postgres_dump:-}" ]; then
+  export_cmd+=(--postgres-dump "$postgres_dump")
+fi
+"${export_cmd[@]}"
+bash docker/migration.sh -p "$project" prepare-stores "$backup"
+
+# 确认输出的数据库版本和源 revision 正确，原写入者仍已停止。
+"${old[@]}" stop postgres redis
+"${new[@]}" up -d --no-deps --no-build --pull never --wait postgres redis
+"${new[@]}" exec -T postgres sh -ec 'psql -XAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version; SHOW data_directory; SELECT version_num FROM usr_ai.alembic_version"'
+"${new[@]}" exec -T redis sh -ec '
+  if [ -n "$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$REDIS_PASSWORD"; fi
+  valkey-cli INFO server | grep "^valkey_version:"
+  valkey-cli INFO keyspace
+'
+```
+
+- `export-stores` 按项目和服务标签定位正在运行的旧容器。它导出一个 custom 格式
+  `postgres.dump`，执行阻塞式 `SAVE` 并复制 `/data/dump.rdb` 为 `valkey.rdb`，生成
+  `SHA256.json`。另存一份校验清单并保护备份目录。失败后使用新目录重新导出。
+- `prepare-stores` 校验摘要和文件头，拒绝复用任一目标卷。在无网络的临时容器内用
+  `valkey-check-rdb` 检查 RDB，用 `pg_restore --single-transaction --exit-on-error`
+  恢复到新集群，读取版本和 revision，执行 `ANALYZE` 并正常关闭。它不会启动业务或替你
+  执行 Alembic。若曾误启动新版，先保全并检查已有卷，另选干净的演练目标。
+- 宿主机已有 PostgreSQL 时，可设置 `EXPOSE_POSTGRES_PORT=127.0.0.1:55432`，
+  同步调整宿主机应用的 `postgresql.port`、用户、密码、库名。容器间仍走
+  `postgres:5432` 和 `redis:6379`。把本地变量保存在未跟踪的受限文件中，后续每次
+  Compose 操作都传入同样的覆盖，例如 `--env-file docker/.env --env-file docker/.env.local`。
+- **恢复写入前**，逐表比对行数、内容摘要、序列、索引有效性，核对每个逻辑库的值、
+  到期时间、消费组、待确认消息和淘汰计数。允许有证据的自然过期。按下节核实应用
+  连接并执行 schema 升级，再检查 revision 和受影响数据。只启一个 API 实例，检查
+  `/api/v1/system/healthz`、匿名鉴权、实际数据库连接及执行器心跳，再逐步恢复业务。
+
+### 回滚到旧服务
+
+若尚未切换，保留原服务和旧连接配置即可。若已切换且**尚未接受新写入**，保持应用停写，
+先保存失败现场，复核旧卷仍在，确认旧配置指向原来的端口和镜像。使用前述 Bash 变量：
+
+```bash
+docker volume inspect "${project}_postgres_data" "${project}_redis_data" >/dev/null
+"${new[@]}" stop postgres redis
+# 在此恢复原环境覆盖和旧应用连接配置，确认 old 使用旧版镜像。
+"${old[@]}" up -d --no-deps --no-build --pull never --wait postgres redis
+```
+
+原库为外部 PostgreSQL 时恢复到原连接，旧项目未运行 `postgres` 时只检查旧 Valkey 卷、
+拉起旧 `redis`。复核版本、源 revision、表数据、队列进度和身份鉴权，恢复匹配的旧应用。
+不要运行 `down -v`、删除旧卷、将新卷挂给旧镜像或将新版快照直接交给旧 Valkey。
+[Valkey 9.2.2](https://github.com/valkey-io/valkey/blob/9.2.2/src/rdb.h)
+写出的 `VALKEY081` 在 8.1.5 的回退演练中无法载入，回退必须保留旧 RDB 或旧卷。
+
+**已有新写入时**，重新停写并保存新库、队列和外部存储的同一时间点副本。先核对增量、
+任务重放和幂等性，演练数据补偿或向前修复。直接恢复旧卷会丢失新数据，也可能重复执行任务。
+
+## 同版本离线整卷备份
+
+`backup` / `restore` 仅用于同布局、同服务版本的离线恢复。脚本按 `-p` 拼接卷名，
+默认项目名为 `docker`，不解析 profile 或实际挂载。完整清单如下。
 
 | 卷名后缀 | 归档文件 |
 |---|---|
-| `postgres_data` | `postgres_backup.tar.gz` |
+| `postgres19_data` | `postgres19_backup.tar.gz` |
 | `minio_data` | `minio_backup.tar.gz` |
-| `redis_data` | `redis_backup.tar.gz` |
+| `valkey9_data` | `valkey9_backup.tar.gz` |
 | `milvus_etcd_data` | `milvus_etcd_backup.tar.gz` |
 | `milvus_minio_data` | `milvus_minio_backup.tar.gz` |
 | `milvus_data` | `milvus_backup.tar.gz` |
 
-它检查正在运行且挂载这些卷的 Docker 容器并拒绝继续，但不会主动停写、停止容器或阻止
-外部写入者。tar 归档不提供跨库、对象、索引和队列的在线一致性快照。使用前必须将相关
-数据服务和所有写入者停到一致的状态，或采用另行验证的备份协调机制。
-
-脚本对缺失卷只告警并跳过，仍可能输出成功；restore 则要求六个归档全部存在。
-因此未启用 Milvus 的部署也不能假定能用此脚本直接完整恢复，不要制造空归档绕过检查。
-[Compose 定义](../docker/docker-compose-base.yml) 中的 `esdata01`、`osdata01`、
-`infinity_data`、`ob_data`，以及 SeekDB 实际使用的 `./seekdb` bind mount，均不在这六卷
-覆盖范围内；`seekdb_data` 仅声明为卷，并非 SeekDB 当前实际挂载。外部数据库、远程对象
-存储、其他 bind mount 和配置/密钥也需独立备份。
-
-restore 在现有卷上直接解压，会覆盖同名文件却保留归档外的旧文件；它不清空目标、
-校验归档完整性或执行业务对账。应先在干净且独立的目标卷演练。PostgreSQL 卷是物理
-数据目录，跨数据库服务版本的升级兼容性需单独验证；此脚本不提供 PostgreSQL 版本转换，
-也不是 `pg_dump`/`pg_restore` 逻辑备份工具。
-
-以下是仓库根目录下的脚本调用形式。项目名必须对应已核对的真实卷，目录参数使用当前
-目录下的相对目录。每次使用全新且为空的备份目录；脚本不会清理旧包，缺卷时可能
-混入旧时点的归档。仅在覆盖清单完整、已停写且准备好独立恢复目标的演练中执行：
+停止所有相关写入者和数据服务。脚本拒绝正在使用的目标卷，备份要求六卷齐全且目录为空，
+恢复要求六份归档均可列出、目标卷均不存在。恢复前确认本机有 `tar` 和 `alpine` 镜像，
+独立验证归档校验和，失败后保留现场。旧版六卷归档先按旧版脚本在隔离环境恢复，再逻辑迁移。
+仅使用两种服务时用上文的 `export-stores` / `prepare-stores`。
 
 ```bash
 bash docker/migration.sh help
-# 先通过受控操作设置 migration_project、migration_backup_dir、migration_restore_project。
-# migration_restore_project 应是与源环境隔离的演练目标。
-: "${migration_project:?请先设置源项目名}"
-: "${migration_backup_dir:?请先设置相对备份目录}"
-: "${migration_restore_project:?请先设置独立恢复项目名}"
-bash docker/migration.sh -p "$migration_project" backup "$migration_backup_dir"
-bash docker/migration.sh -p "$migration_restore_project" restore "$migration_backup_dir"
+bash docker/migration.sh -p "${migration_project:?设置源项目名}" backup "${migration_backup_dir:?设置空目录}"
+bash docker/migration.sh -p "${migration_restore_project:?设置全新恢复项目名}" restore "$migration_backup_dir"
 ```
 
-`help` 也会先检查 Docker 可访问性。备份后应独立核对每个预期归档是否生成、校验摘要与
-可解包性，并保存一致性时点和对应服务版本；恢复演练成功才构成可恢复证据。不同
-Compose project 名不自动消除固定 `container_name`、端口或外部存储配置冲突。
+[Compose 定义](../docker/docker-compose-base.yml) 中的 `esdata01`、`osdata01`、
+`infinity_data`、`ob_data`，以及 SeekDB 实际使用的 `./seekdb` bind mount，均不在这六卷
+覆盖范围内。外部数据库、远程对象存储、其他 bind mount 和配置/密钥也需独立备份。
 
 ## 在隔离副本中演练升级
 

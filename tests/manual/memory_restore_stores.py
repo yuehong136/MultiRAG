@@ -34,7 +34,7 @@ from tests.support.resource_journal import ResourceJournal
 
 _ROOT = Path(__file__).resolve().parents[2]
 _BASE_COMPOSE = _ROOT / "docker/docker-compose-milvus-rehearsal.yml"
-_IMAGES = {"postgresql": "postgres:16-alpine", "redis": "valkey/valkey:8", "standalone": "milvusdb/milvus:v3.0.6"}
+_IMAGES = {"postgresql": "postgres:19.0-alpine", "redis": "valkey/valkey:9.2.2", "standalone": "milvusdb/milvus:v3.0.6"}
 _PORTS = {"postgresql": (5432,), "redis": (6379,), "minio": (9000,), "standalone": (19530, 9091)}
 _USER = "memory_restore"
 _BUCKET = "a-bucket"
@@ -420,7 +420,7 @@ class RestoreStores:
         if set(archives) != {"postgresql", "milvus", "redis"} or any(not path.is_file() or path.is_symlink() for path in archives.values()):
             raise ValueError("Restore requires a complete, externally validated archive set")
         with archives["postgresql"].open("rb") as pg, archives["redis"].open("rb") as valkey:
-            if pg.read(5) != b"PGDMP" or valkey.read(5) != b"REDIS":
+            if pg.read(5) != b"PGDMP" or valkey.read(9) not in (b"REDIS0011", b"VALKEY081"):
                 raise ValueError("Unexpected PostgreSQL or Valkey archive format")
         if _output(self._postgres("psql", "-XAt", "--command", "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")) != "0":
             raise ValueError("PostgreSQL restore target is not empty")
@@ -471,7 +471,7 @@ def isolated_stores(work: Path, journal: ResourceJournal, *, name: str, cold_mil
     services["postgresql"] = {
         "image": _IMAGES["postgresql"],
         "environment": {"POSTGRES_USER": _USER, "POSTGRES_PASSWORD": password, "POSTGRES_DB": database},
-        "volumes": ["postgresql_data:/var/lib/postgresql/data"],
+        "volumes": ["postgresql_data:/var/lib/postgresql"],
         "mem_limit": "256m",
     }
     services["redis"] = {

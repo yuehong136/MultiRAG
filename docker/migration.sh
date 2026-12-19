@@ -1,18 +1,19 @@
 #!/bin/bash
 
 # MultiRAG Data Migration Script
-# Usage: ./migration.sh [-p project_name] [backup|restore] [backup_folder]
+# Usage: ./migration.sh [-p project_name] [backup|restore|export-stores|prepare-stores] [backup_folder]
 #
 # This script helps you backup and restore MultiRAG Docker volumes
-# including PostgreSQL, MinIO, Redis, and Milvus data.
+# including PostgreSQL, MinIO, Valkey, and Milvus data.
 
-set -e  # Exit on any error
+set -eo pipefail
+umask 077
 
 # Default values
 DEFAULT_BACKUP_FOLDER="backup"
 DEFAULT_PROJECT_NAME="docker"
-VOLUME_BASES=("postgres_data" "minio_data" "redis_data" "milvus_etcd_data" "milvus_minio_data" "milvus_data")
-BACKUP_FILES=("postgres_backup.tar.gz" "minio_backup.tar.gz" "redis_backup.tar.gz" "milvus_etcd_backup.tar.gz" "milvus_minio_backup.tar.gz" "milvus_backup.tar.gz")
+VOLUME_BASES=("postgres19_data" "minio_data" "valkey9_data" "milvus_etcd_data" "milvus_minio_data" "milvus_data")
+BACKUP_FILES=("postgres19_backup.tar.gz" "minio_backup.tar.gz" "valkey9_backup.tar.gz" "milvus_etcd_backup.tar.gz" "milvus_minio_backup.tar.gz" "milvus_backup.tar.gz")
 
 # Build volume names from project name and base names
 build_volume_names() {
@@ -30,7 +31,9 @@ show_help() {
     echo "  $0 [-p project_name] <operation> [backup_folder]"
     echo ""
     echo "OPERATIONS:"
-    echo "  backup   - Create backup of all MultiRAG data volumes"
+    echo "  export-stores DIR [--postgres-dump FILE] - Export one database and a Valkey RDB with writers stopped"
+    echo "  prepare-stores DIR - Verify and restore into fresh PostgreSQL 19 and Valkey 9 volumes"
+    echo "  backup   - Archive stopped volumes for same-version recovery"
     echo "  restore  - Restore MultiRAG data volumes from backup"
     echo "  help     - Show this help message"
     echo ""
@@ -50,9 +53,9 @@ show_help() {
     echo "  $0 -p multirag restore my_backup   # Restore volumes for project 'multirag'"
     echo ""
     echo "DOCKER VOLUMES (with default project name '$DEFAULT_PROJECT_NAME'):"
-    echo "  - ${DEFAULT_PROJECT_NAME}_postgres_data       (PostgreSQL database)"
+    echo "  - ${DEFAULT_PROJECT_NAME}_postgres19_data       (PostgreSQL database)"
     echo "  - ${DEFAULT_PROJECT_NAME}_minio_data          (MinIO object storage)"
-    echo "  - ${DEFAULT_PROJECT_NAME}_redis_data          (Redis cache)"
+    echo "  - ${DEFAULT_PROJECT_NAME}_valkey9_data          (Valkey cache)"
     echo "  - ${DEFAULT_PROJECT_NAME}_milvus_etcd_data    (Milvus etcd metadata)"
     echo "  - ${DEFAULT_PROJECT_NAME}_milvus_minio_data   (Milvus MinIO storage)"
     echo "  - ${DEFAULT_PROJECT_NAME}_milvus_data         (Milvus vector data)"
@@ -78,75 +81,16 @@ volume_exists() {
     docker volume inspect "$volume_name" >/dev/null 2>&1
 }
 
-# Function to check if any containers are using the target volumes
+# Stop if a running container has an exact target mount, even in another project.
 check_containers_using_volumes() {
-    echo "🔍 Checking for running containers that might be using target volumes..."
-
-    # Get all running containers
-    local running_containers=$(docker ps --format "{{.Names}}")
-
-    if [ -z "$running_containers" ]; then
-        echo "✅ No running containers found"
-        return 0
-    fi
-
-    # Check each running container for volume usage
-    local containers_using_volumes=()
-    local volume_usage_details=()
-
-    for container in $running_containers; do
-        # Get container's mount information
-        local mounts=$(docker inspect "$container" --format '{{range .Mounts}}{{.Source}}{{"|"}}{{end}}' 2>/dev/null || echo "")
-
-        # Check if any of our target volumes are used by this container
-        for volume in "${VOLUMES[@]}"; do
-            if echo "$mounts" | grep -q "$volume"; then
-                containers_using_volumes+=("$container")
-                volume_usage_details+=("$container -> $volume")
-                break
-            fi
-        done
-    done
-
-    # If any containers are using our volumes, show error and exit
-    if [ ${#containers_using_volumes[@]} -gt 0 ]; then
-        echo ""
-        echo "❌ ERROR: Found running containers using target volumes!"
-        echo ""
-        echo "📋 Running containers status:"
-        docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
-        echo ""
-        echo "🔗 Volume usage details:"
-        for detail in "${volume_usage_details[@]}"; do
-            echo "  - $detail"
-        done
-        echo ""
-        if [ "$PROJECT_NAME" = "$DEFAULT_PROJECT_NAME" ]; then
-            echo "🛑 SOLUTION: Stop the containers before performing backup/restore operations:"
-            echo "   docker compose -f docker/docker-compose-base.yml down"
-        else
-            echo "🛑 SOLUTION: Stop the containers before performing backup/restore operations:"
-            echo "   docker compose -p $PROJECT_NAME -f docker/docker-compose-base.yml down"
+    local volume containers
+    for volume in "${VOLUMES[@]}"; do
+        containers=$(docker ps --filter "volume=$volume" --format '{{.Names}}')
+        if [ -n "$containers" ]; then
+            echo "Stop writers and containers using $volume before backup or restore: $containers" >&2
+            exit 1
         fi
-        echo ""
-        echo "💡 After backup/restore, you can restart with the corresponding 'up -d' command."
-        echo ""
-        exit 1
-    fi
-
-    echo "✅ No containers are using target volumes, safe to proceed"
-    return 0
-}
-
-# Function to confirm user action
-confirm_action() {
-    local message=$1
-    echo -n "$message (y/N): "
-    read -r response
-    case "$response" in
-        [yY]|[yY][eE][sS]) return 0 ;;
-        *) return 1 ;;
-    esac
+    done
 }
 
 # Function to perform backup
@@ -161,8 +105,18 @@ perform_backup() {
     # Check if any containers are using the volumes
     check_containers_using_volumes
 
-    # Create backup folder if it doesn't exist
+    for volume in "${VOLUMES[@]}"; do
+        if ! volume_exists "$volume"; then
+            echo "Missing volume $volume. For a two-service migration use export-stores." >&2
+            exit 1
+        fi
+    done
     mkdir -p "$backup_folder"
+    backup_folder=$(cd "$backup_folder" && pwd)
+    if [ -n "$(ls -A "$backup_folder")" ]; then
+        echo "Use a new, empty backup directory." >&2
+        exit 1
+    fi
 
     local total=${#VOLUMES[@]}
 
@@ -174,20 +128,16 @@ perform_backup() {
 
         echo "📦 Step $step/$total: Backing up $volume..."
 
-        if volume_exists "$volume"; then
-            docker run --rm \
-                -v "$volume":/source \
-                -v "$(pwd)/$backup_folder":/backup \
-                alpine tar czf "/backup/$backup_file" -C /source .
-            echo "✅ Successfully backed up $volume to $backup_folder/$backup_file"
-        else
-            echo "⚠️  Warning: Volume $volume does not exist, skipping..."
-        fi
+        docker run --rm --network none \
+            -v "$volume":/source:ro \
+            -v "$backup_folder":/backup \
+            alpine tar czf "/backup/$backup_file" -C /source .
+        echo "✅ Successfully backed up $volume to $backup_folder/$backup_file"
         echo ""
     done
 
     echo "🎉 Backup completed successfully!"
-    echo "📍 Backup location: $(pwd)/$backup_folder"
+    echo "📍 Backup location: $backup_folder"
 
     # List backup files with sizes
     echo ""
@@ -218,6 +168,8 @@ perform_restore() {
         exit 1
     fi
 
+    backup_folder=$(cd "$backup_folder" && pwd)
+
     # Check if all backup files exist
     local missing_files=()
     for backup_file in "${BACKUP_FILES[@]}"; do
@@ -235,30 +187,16 @@ perform_restore() {
         exit 1
     fi
 
-    # Check for existing volumes and warn user
-    local existing_volumes=()
+    # Never mix a stopped server's existing files with an archive.
     for volume in "${VOLUMES[@]}"; do
         if volume_exists "$volume"; then
-            existing_volumes+=("$volume")
+            echo "Use a fresh restore project. Target volume exists: $volume" >&2
+            exit 1
         fi
     done
-
-    if [ ${#existing_volumes[@]} -gt 0 ]; then
-        echo "⚠️  WARNING: The following Docker volumes already exist:"
-        for volume in "${existing_volumes[@]}"; do
-            echo "  - $volume"
-        done
-        echo ""
-        echo "🔴 IMPORTANT: Restoring will OVERWRITE existing data!"
-        echo "💡 Recommendation: Create a backup of your current data first:"
-        echo "   $0 -p $PROJECT_NAME backup current_backup_$(date +%Y%m%d_%H%M%S)"
-        echo ""
-
-        if ! confirm_action "Do you want to continue with the restore operation?"; then
-            echo "❌ Restore operation cancelled by user"
-            exit 0
-        fi
-    fi
+    for backup_file in "${BACKUP_FILES[@]}"; do
+        tar tzf "$backup_folder/$backup_file" >/dev/null
+    done
 
     local total=${#VOLUMES[@]}
 
@@ -270,19 +208,14 @@ perform_restore() {
 
         echo "🔧 Step $step/$total: Restoring $volume..."
 
-        # Create volume if it doesn't exist
-        if ! volume_exists "$volume"; then
-            echo "  📋 Creating Docker volume: $volume"
-            docker volume create "$volume"
-        else
-            echo "  📋 Using existing Docker volume: $volume"
-        fi
+        docker volume create --label "com.docker.compose.project=$PROJECT_NAME" \
+            --label "com.docker.compose.volume=${VOLUME_BASES[$i]}" "$volume"
 
         # Restore data
         echo "  📥 Restoring data from $backup_file..."
-        docker run --rm \
+        docker run --rm --network none \
             -v "$volume":/target \
-            -v "$(pwd)/$backup_folder":/backup \
+            -v "$backup_folder":/backup:ro \
             alpine tar xzf "/backup/$backup_file" -C /target
 
         echo "✅ Successfully restored $volume"
@@ -295,9 +228,6 @@ perform_restore() {
 
 # Main script logic
 main() {
-    # Check if Docker is available
-    check_docker
-
     # Parse -p flag
     PROJECT_NAME="$DEFAULT_PROJECT_NAME"
     while [ $# -gt 0 ]; do
@@ -316,6 +246,11 @@ main() {
         esac
     done
 
+    if [[ ! "$PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+        echo "Invalid Compose project name: $PROJECT_NAME" >&2
+        exit 1
+    fi
+
     # Build volume names based on project name
     build_volume_names
 
@@ -327,6 +262,12 @@ main() {
     if [ -z "$operation" ] || [ "$operation" = "help" ] || [ "$operation" = "-h" ] || [ "$operation" = "--help" ]; then
         show_help
         exit 0
+    fi
+
+    check_docker
+    # Logical migration never unpacks old server data directories into new volumes.
+    if [ "$operation" = "export-stores" ] || [ "$operation" = "prepare-stores" ]; then
+        exec python3 "$(dirname "$0")/migrate_stores.py" "$PROJECT_NAME" "$@"
     fi
 
     # Validate operation

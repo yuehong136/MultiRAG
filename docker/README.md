@@ -17,6 +17,11 @@
 
 ## 🐳 Docker Compose
 
+> [!IMPORTANT]
+> 基础服务使用 PostgreSQL 19.0 和 Valkey 9.2.2，沿用服务名 `postgres`、`redis`。
+> **已有部署先按[升级和回滚步骤](../docs/database-migration.md#升级到-postgresql-19-和-valkey-922)迁移，再启动新版。**
+> 新卷 `postgres19_data`、`valkey9_data` 不会自动继承旧数据。直接启动可能初始化空库。
+
 外部 S3 兼容对象存储（含 Tigris）的字段、桶路径和切换边界见
 [S3 兼容对象存储](../docs/s3-storage.md)。
 

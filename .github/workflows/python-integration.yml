@@ -26,18 +26,21 @@ jobs:
       MULTIRAG_AFTER1E_WEB_EVIDENCE: ${{ github.workspace }}/.test-results/after1e-metadata-web
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:19.0-alpine
         env:
           POSTGRES_USER: usr_ai
           POSTGRES_PASSWORD: '123456'
           POSTGRES_DB: postgres
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U usr_ai" --health-interval 5s
+          --health-cmd "pg_isready -h 127.0.0.1 -U usr_ai -d postgres" --health-interval 5s
           --health-timeout 5s --health-retries 20
       redis:
-        image: valkey/valkey:8
+        image: valkey/valkey:9.2.2
         ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
         with:

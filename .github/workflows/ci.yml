@@ -242,7 +242,7 @@ jobs:
       GOFLAGS: -mod=readonly
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:19.0-alpine
         env:
           POSTGRES_USER: ci_go
           POSTGRES_PASSWORD: '123456'
@@ -250,11 +250,11 @@ jobs:
         # The owned AfterFF admin fixture requires the exact local port 5432.
         ports: ['127.0.0.1:5432:5432/tcp']
         options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=536870912
-          --health-cmd "pg_isready -U ci_go -d multirag_go_models_a_skills_ci"
+          --tmpfs /var/lib/postgresql:rw,size=536870912
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci_go -d multirag_go_models_a_skills_ci"
           --health-interval 5s --health-timeout 5s --health-retries 20
       redis:
-        image: valkey/valkey:8
+        image: valkey/valkey:9.2.2
         ports: ['6379/tcp']
         options: >-
           --health-cmd "valkey-cli ping"
