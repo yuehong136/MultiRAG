@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from api.db.services.langfuse_service import TenantLangfuseService
 from api.utils.web_utils import validate_outbound_url
 from common.app_config import get_app_config
+from common.ssrf_guard import assert_host_is_safe
 
 
 class LangfuseKeys(TypedDict):
@@ -49,7 +50,7 @@ def _credential_payload(tenant_id: str, secret_key: str, public_key: str, host: 
     }
 
 
-def _validate_host(host: str) -> None:
+def _validate_host(host: str) -> tuple[httpx.URL, dict[str, str], dict[str, str]]:
     try:
         parsed = urlsplit(host)
         allowed_hosts = get_app_config().observability.langfuse_allowed_hosts
@@ -57,26 +58,40 @@ def _validate_host(host: str) -> None:
             raise ValueError
         if parsed.scheme != "https" and not allowed_hosts:
             raise ValueError
-        validate_outbound_url(host, allowed_hosts)
-    except ValueError as exc:
+        target = httpx.URL(host.rstrip("/") + "/api/public/projects")
+        if not parsed.hostname or target.host != parsed.hostname:
+            raise ValueError
+        headers = {"Host": target.netloc.decode("ascii"), "Accept-Encoding": "identity"}
+        if allowed_hosts:
+            # Explicitly configured self-hosted services may use private DNS.
+            validate_outbound_url(host, allowed_hosts)
+            return target, headers, {}
+        # Connect to exactly the checked IP, retaining the hostname for TLS.
+        hostname = target.raw_host.decode("ascii")
+        address = assert_host_is_safe(hostname)
+        return target.copy_with(host=address), headers, {"sni_hostname": hostname}
+    except (ValueError, httpx.InvalidURL) as exc:
         raise LangfuseCredentialError("Invalid Langfuse host") from exc
 
 
 def _load_credentials_info(credentials: LangfuseKeys) -> dict[str, str]:
     host, public, secret = credentials["host"], credentials["public_key"], credentials["secret_key"]
-    _validate_host(host)
     basic = base64.b64encode(f"{public}:{secret}".encode()).decode("ascii")
     if not public or not secret or any(key in host for key in (secret, public, basic)):
         raise LangfuseCredentialError("Invalid Langfuse keys loaded")
+
+    target, headers, extensions = _validate_host(host)
 
     # The tracing SDK caches clients by public key. Verify each submitted
     # key pair directly so a rotation cannot re-use a previous secret.
     try:
         with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
-            with client.stream("GET", host.rstrip("/") + "/api/public/projects", auth=(public, secret)) as response:
+            with client.stream("GET", target, headers=headers, extensions=extensions, auth=(public, secret)) as response:
                 if response.status_code in (401, 403):
                     raise LangfuseCredentialError("Invalid Langfuse keys loaded")
                 response.raise_for_status()
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise LangfuseRemoteError("Invalid Langfuse project response")
                 body = bytearray()
                 for part in response.iter_bytes(chunk_size=65536):
                     body.extend(part)

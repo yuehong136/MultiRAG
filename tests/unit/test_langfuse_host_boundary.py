@@ -164,3 +164,22 @@ def test_get_api_key_blocks_stored_private_host(client, monkeypatch):
     body = resp.json()
     assert body["code"] != 0
     assert "Invalid Langfuse host" in body["message"]
+
+
+def test_public_probe_pins_checked_address_and_preserves_tls_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(langfuse_api_service, "get_app_config", lambda: SimpleNamespace(observability=SimpleNamespace(langfuse_allowed_hosts=[])))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://93.184.216.34:8443/base/api/public/projects"
+        assert request.headers["Host"] == "langfuse.example:8443"
+        assert request.extensions["sni_hostname"] == "langfuse.example"
+        return httpx.Response(200, json={"data": [{"id": "p1", "name": "project"}]})
+
+    client_type = httpx.Client
+    monkeypatch.setattr(langfuse_api_service.httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(serve), **kwargs))
+    project = langfuse_api_service._load_credentials_info({"tenant_id": "actor", "public_key": "pub-test", "secret_key": "sec-test", "host": "https://langfuse.example:8443/base"})
+    assert project["host"] == "https://langfuse.example:8443/base"
+    assert project["project_id"] == "p1"
