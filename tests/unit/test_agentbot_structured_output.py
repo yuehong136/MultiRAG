@@ -4,9 +4,11 @@ import json
 import sys
 from collections.abc import AsyncGenerator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.utils.agent_completion import parse_agent_completion_chunk
 from api.utils.api_utils import async_beta_token_required
@@ -33,6 +35,7 @@ def _source(client: TestClient, monkeypatch: pytest.MonkeyPatch, chunks: list[An
             state["closed"] = True
 
     client.app.dependency_overrides[async_beta_token_required] = lambda: "tenant-unit"
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value="tenant-unit"))
     monkeypatch.setattr(sys.modules["api.apps.restful_apis.bot"], "agent_completion", completion)
     return state
 

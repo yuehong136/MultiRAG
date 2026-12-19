@@ -187,3 +187,45 @@ def test_beta_http_auth_and_foreign_owner_denial_have_no_session_writes(release_
         assert db.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id)) == len(before["versions"])
     assert not env["task_ids"] and read_state(env, agent_id) == before
+
+
+def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]]) -> None:
+    env = release_api
+    agent_id, headers = _agent(env, resource_ledger)
+    message_id, task_id, foreign_beta = uuid4().hex, uuid4().hex, uuid4().hex
+    canvas = Canvas(json.dumps(message_dsl("hello")), env["owners"][0], task_id=task_id, canvas_id=agent_id)
+    canvas.message_id = message_id
+    log_key, index_key = f"{task_id}-{message_id}-logs", f"agent-log-task:{agent_id}:{message_id}"
+    url = f"{env['base']}/api/v1/agentbots/{agent_id}/logs/{message_id}"
+    client = env["client"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][1]).values(beta=foreign_beta))
+        db.commit()
+    try:
+        assert client.get(url, headers=headers, timeout=15).json() == {"code": 0, "data": {}}
+        canvas.tool_use_callback("Message:answer", "lookup", {"secret": "private input"}, "private output", 0.3)
+        response = client.get(url, headers=headers, timeout=15)
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        step = response.json()["data"][0]
+        assert step["component_id"] == "Message:answer" and step["trace"] == [{"tool_name": "lookup", "path": canvas.get_component_name("Message:answer"), "elapsed_time": 0.3}]
+        assert "private" not in response.text
+        builder = client.get(url.replace("/agentbots/", "/agents/"), timeout=15)
+        assert builder.json()["data"][0]["trace"][0]["result"] == "private output"
+        for credential in ("invalid", env["jwts"][0], env["keys"][0]):
+            assert client.get(url, headers={"Authorization": f"Bearer {credential}"}, timeout=15).status_code == 401
+        foreign = {"Authorization": f"Bearer {foreign_beta}"}
+        for endpoint in (url, f"{env['base']}/api/v1/agentbots/{agent_id}/inputs"):
+            assert client.get(endpoint, headers=foreign, timeout=15).json() == {"code": 102, "message": "Agent not found."}
+        for stream in (True, False):
+            denied = client.post(f"{env['base']}/api/v1/agentbots/{agent_id}/completions", json={"stream": stream}, headers=foreign, timeout=15)
+            assert denied.json() == {"code": 102, "message": "Agent not found."}
+            assert "text/event-stream" not in denied.headers["Content-Type"]
+        with Session(env["engine"]) as db:
+            assert db.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
+            db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][0]).values(source="agent", dialog_id=uuid4().hex))
+            db.commit()
+        assert client.get(url, headers=headers, timeout=15).status_code == 401
+    finally:
+        REDIS_CONN.delete(log_key)
+        REDIS_CONN.delete(index_key)
+        canvas._thread_pool.shutdown()

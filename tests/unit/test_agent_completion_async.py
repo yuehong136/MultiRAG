@@ -13,6 +13,7 @@ import threading
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -344,6 +345,7 @@ def agent_route_stubs(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> Te
 
     client.app.dependency_overrides[async_token_required] = lambda: "tenant-unit"
     client.app.dependency_overrides[async_beta_token_required] = lambda: "tenant-unit"
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value="tenant-unit"))
     return client
 
 

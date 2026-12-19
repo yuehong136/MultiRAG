@@ -1722,7 +1722,11 @@ async def trace(
         redis = REDIS_CONN.REDIS
         if redis is None:
             raise RuntimeError("Agent log storage is unavailable.")
-        binary = await asyncio.to_thread(redis.get, f"{canvas_id}-{message_id}-logs")
+        # Dataflow logs use canvas/message keys. Individual tool executions
+        # have distinct task IDs, and their arguments belong to the builder.
+        index = await asyncio.to_thread(redis.get, f"agent-log-task:{canvas_id}:{message_id}") if canvas.user_id == user.id else None
+        key = f"{json.loads(index) if index else canvas_id}-{message_id}-logs"
+        binary = await asyncio.to_thread(redis.get, key)
         if not binary:
             return get_json_result(data={})
         return get_json_result(data=json.loads(binary))
