@@ -2229,3 +2229,36 @@ def test_provider_case_fallback_preserves_explicit_identity(http: tuple[Any, ...
         assert reader.get(TenantModelProvider, legacy) is None
         assert reader.get(TenantModelProvider, registered).provider_name == "OpenAI"
     assert client.delete(root + "/openai").status_code == 200
+
+
+def test_empty_catalog_registration_is_not_verification(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _ = http
+    name = "OpenAI-API-Compatible"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [*settings.FACTORY_LLM_INFOS, {"name": name, "llm": []}])
+    calls: list[str] = []
+
+    async def reject(_provider: str, _key: str, _base: str, model: ModelRegistration) -> dict[str, Any]:
+        calls.append(model.model_name)
+        raise ValueError("controlled verification failure")
+
+    monkeypatch.setattr(provider_verification, "verify_model", reject)
+    endpoint = f"/api/v1/providers/{name}"
+    payload = {"base_url": "https://provider.invalid/v1", "api_key": "fixture-credential"}
+    assert client.post(endpoint + "/connection", json=payload).status_code == 400
+    for provider in (name, "OpenAI"):
+        assert client.post(f"/api/v1/providers/{provider}/instances", json={**payload, "instance_name": "invalid", "model_ids": []}).status_code == 400
+    created = client.post(endpoint + "/instances", json={**payload, "instance_name": "empty"})
+    assert created.status_code == 200 and payload["api_key"] not in created.text
+    assert not created.json()["data"].get("verified")
+    assert client.get(endpoint + "/instances/empty/connection").status_code == 400
+    assert calls == []
+    declaration = {"model_name": "declared", "model_types": ["chat"], "max_tokens": 1024}
+    assert client.post(endpoint + "/instances", json={**payload, "instance_name": "probe", "custom_model": declaration}).status_code == 400
+    assert calls == ["declared"]
+    with Session(engine) as db:
+        provider = db.scalar(select(TenantModelProvider).where(TenantModelProvider.tenant_id == owner))
+        assert provider.provider_name == name
+        assert db.scalars(select(TenantModelInstance.instance_name).where(TenantModelInstance.provider_id == provider.id)).all() == ["empty"]
+        assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
+    assert client.post(endpoint + "/instances/empty/models", json={"model_name": "later", "model_type": ["chat"], "max_tokens": 1024}).status_code == 200
+    assert [item["name"] for item in client.get(endpoint + "/instances/empty/models").json()["data"]["items"]] == ["later"]
