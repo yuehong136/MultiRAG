@@ -234,7 +234,7 @@ def _model_to_dict(chat: Any) -> dict[str, Any]:
 def _resolve_kb_names(db: Session, kb_ids: list[str] | None) -> tuple[list[str], list[str]]:
     ids: list[str] = []
     names: list[str] = []
-    for kb_id in kb_ids or []:
+    for kb_id in dict.fromkeys(item for item in kb_ids or [] if isinstance(item, str) and item):
         kb = KnowledgebaseService.get_by_id(db, kb_id)
         if not kb or kb.status != StatusEnum.VALID.value:
             continue

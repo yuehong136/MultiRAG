@@ -52,6 +52,16 @@ def test_file_ancestry_authorization_and_readback(runtime_upload_api: dict[str, 
                 db.add(File(id=ids[name], parent_id=ids[parent], tenant_id=owner, created_by=owner, name="secret-" + name, type="doc" if name == "leaf" else "folder"))
             db.commit()
         before = _files(env["engine"])
+        for source, destination, expected_error in (
+            ("folder", "folder", "Cannot move a folder to itself."),
+            ("root", "folder", "Cannot move a folder into its own subfolder."),
+            ("folder", "leaf", "Destination is not a folder."),
+        ):
+            denied_move = requests.post(
+                env["base"] + "/api/v1/files/move", headers={"Authorization": "Bearer " + tokens["owner"]}, json={"src_file_ids": [ids[source]], "dest_file_id": ids[destination]}, timeout=30
+            )
+            assert denied_move.status_code == 200 and denied_move.json() == {"code": 102, "message": expected_error}
+            assert _files(env["engine"]) == before
         for suffix, key, expected in (("parent", "parent_folder", [ids["folder"]]), ("ancestors", "parent_folders", [ids["leaf"], ids["folder"], ids["root"]])):
             route = f"{env['base']}/api/v1/files/{ids['leaf']}/{suffix}"
             allowed = requests.get(route, headers={"Authorization": "Bearer " + tokens["owner"]}, cookies=_cookie(other), timeout=30)

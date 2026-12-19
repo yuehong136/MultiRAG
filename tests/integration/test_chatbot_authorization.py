@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -134,6 +134,7 @@ def test_owned_chatbot_info_creation_and_resume_readback(bots: dict[str, Any]) -
         assert response.status_code == 200
         prologue = frames(response.text if stream else response.json()["data"])[0]
         session_id = prologue["data"]["session_id"]
+        assert UUID(session_id).hex == session_id and len(session_id) == 32
         with Session(env["engine"]) as db:
             session = db.get(API4Conversation, session_id)
             assert session is not None and session.user_id == env["owners"][0] and session.dialog_id == env["dialogs"]["owned"]

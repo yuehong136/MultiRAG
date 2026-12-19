@@ -132,9 +132,11 @@ async def _readable_dataset(db: AsyncSession, principal: DocumentReader, kb_id: 
 
 
 async def list_thumbnails(db: AsyncSession, principal: DocumentReader, doc_ids: list[str]) -> dict[str, str | None]:
-    if not isinstance(doc_ids, list) or not doc_ids or len(doc_ids) > 100 or any(not _valid_id(doc_id) for doc_id in doc_ids):
+    if not isinstance(doc_ids, list) or len(doc_ids) > 100 or any(not isinstance(doc_id, str) for doc_id in doc_ids):
         raise InvalidImageInput()
-    ids = list(dict.fromkeys(doc_ids))
+    ids = list(dict.fromkeys(doc_id.strip() for doc_id in doc_ids if doc_id.strip()))
+    if not ids or any(not _valid_id(doc_id) for doc_id in ids):
+        raise InvalidImageInput()
     selection = select(Document.id, Document.kb_id, Document.thumbnail).where(Document.id.in_(ids))
     if isinstance(principal, SharedDocumentReader):
         selection = selection.where(Document.status == "1")

@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 import api.apps.services.file_api_service as svc
+from api.db.db_models import File
 
 
 @pytest.fixture(autouse=True)
@@ -380,3 +381,26 @@ def test_ancestry_rejects_empty_actor(monkeypatch: pytest.MonkeyPatch, db: Sessi
     monkeypatch.setattr(svc.FileService, "get_parent_folder", lambda *args: pytest.fail("unauthorized ancestry traversal"))
     monkeypatch.setattr(svc.FileService, "get_all_parent_folders", lambda *args: pytest.fail("unauthorized ancestry traversal"))
     assert lookup(db, "f1", user_id="") == (False, "No authorization.")
+
+
+@pytest.mark.parametrize(
+    "target,expected",
+    [
+        ("self", "Cannot move a folder to itself."),
+        ("child", "Cannot move a folder into its own subfolder."),
+        ("doc", "Destination is not a folder."),
+        ("foreign", "Parent folder not found!"),
+        ("cycle", "Invalid destination folder ancestry."),
+    ],
+)
+def test_move_folder_rejects_invalid_destination_before_mutation(db: Session, monkeypatch: pytest.MonkeyPatch, target: str, expected: str) -> None:
+    folders = {
+        key: File(id=key, parent_id=parent, type=svc.FileType.FOLDER.value, tenant_id="foreign" if key == "foreign" else "t1")
+        for key, parent in [("self", "root"), ("root", "root"), ("child", "self"), ("foreign", "root"), ("cycle", "second"), ("second", "cycle")]
+    }
+    folders["doc"] = File(id="doc", type="doc", tenant_id="t1")
+    monkeypatch.setattr(svc.FileService, "get_by_ids", lambda *_: [folders["self"]])
+    monkeypatch.setattr(svc.FileService, "get_by_id", lambda _db, fid: folders[fid])
+    monkeypatch.setattr(svc, "check_file_team_permission", lambda _db, file, uid: file.tenant_id == uid)
+    monkeypatch.setattr(svc.FileService, "query", lambda *_a, **_kw: pytest.fail("unexpected recursive move"))
+    assert svc.move_files(db, "t1", ["self"], dest_file_id=target) == (False, expected)

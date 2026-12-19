@@ -328,6 +328,8 @@ def test_http_keep_clear_apply_reset_cancel_and_canonical_contracts(ingest_api: 
     assert post(env, [env["a"]], 2)["code"] == 102
     assert post(env, [env["a"]], 0)["code"] == 0
     assert snapshot(env)["index"] == before["index"]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Document).where(Document.id == env["a"]).values(process_duration=42))
     assert post(env, [env["a"]], 1, delete=True, apply_kb=True)["code"] == 0
     queued = tasks(env, env["a"])
     assert len(queued) == 1 and queued[0]["progress"] == 0
@@ -336,6 +338,10 @@ def test_http_keep_clear_apply_reset_cancel_and_canonical_contracts(ingest_api: 
         doc, kb = db.get(Document, env["a"]), db.get(Knowledgebase, env["kb"])
         assert doc is not None and kb is not None
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num, doc.status) == (0, 0, 0, 0, "0")
+        assert doc.process_duration == 0
+        chunking = DocumentService.get_chunking_config(db, doc.id)
+        assert chunking is not None and chunking["parser_config"] == doc.parser_config
+        assert chunking["kb_parser_config"] == kb.parser_config and (chunking["tenant_id"], chunking["embd_id"]) == (kb.tenant_id, kb.embd_id)
         assert doc.parser_config == {
             **before["sql"][Document.__tablename__][0]["parser_config"],
             "llm_id": "kb-chat",

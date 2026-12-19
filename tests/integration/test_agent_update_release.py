@@ -84,8 +84,11 @@ def test_http_agent_publish_draft_and_readback(release_api: dict[str, Any], monk
     assert published["release"] is True and published["versions"][0]["release"] is True
     update(env, agent_id, {"dsl": message_dsl("published-v1"), "release": True})
     assert read_state(env, agent_id) == published
-    update(env, agent_id, {"title": " renamed ", "release": None})
+    update(env, agent_id, {"title": " renamed ", "description": "Updated description", "release": None})
     metadata = read_state(env, agent_id)
+    assert metadata["dsl"] == published["dsl"]
+    with Session(env["engine"]) as reader:
+        assert reader.get(UserCanvas, agent_id).description == "Updated description"
     assert metadata["title"] == "renamed" and metadata["release"] is True and metadata["versions"] == published["versions"]
     update(env, agent_id, {"release": "false"})
     draft = read_state(env, agent_id)

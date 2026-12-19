@@ -83,7 +83,7 @@ async def test_thumbnail_filter_order_inline_empty_and_urls(async_db: Any, monke
         return SimpleNamespace(id=kb) if kb == "kb" else None
 
     monkeypatch.setattr(service, "_readable_dataset", permitted)
-    result = await service.list_thumbnails(async_db, principal(), ["empty", "url", "url", "missing", "inline", "foreign", "none"])
+    result = await service.list_thumbnails(async_db, principal(), ["", "empty ", " url ", "url", "missing", "inline", "foreign", "none"])
     assert result == {"empty": "", "url": "/api/v1/documents/images/kb-a-b.png", "inline": "data:image/png;base64,xx", "none": None}
     assert list(result) == ["empty", "url", "inline", "none"] and calls == ["kb", "foreignkb"]
 

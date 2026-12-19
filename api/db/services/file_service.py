@@ -312,8 +312,12 @@ class FileService(CommonService):
     @classmethod
     def get_all_parent_folders(cls, db: Session, start_id: str) -> list[File]:
         parent_folders = []
+        seen: set[str] = set()
         current_id = start_id
         while current_id:
+            if current_id in seen:
+                raise ValueError("File ancestry contains a cycle")
+            seen.add(current_id)
             file = cls.get_by_id(db, current_id)
             if file and file.parent_id != file.id:
                 parent_folders.append(file)

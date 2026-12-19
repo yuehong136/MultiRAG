@@ -349,8 +349,12 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
     dest_folder = None
     if dest_file_id:
         dest_folder = FileService.get_by_id(db, dest_file_id)
-        if not dest_folder:
+        if not dest_folder or not check_file_team_permission(db, dest_folder, uid):
             return False, "Parent folder not found!"
+        if dest_folder.type != FileType.FOLDER.value:
+            return False, "Destination is not a folder."
+        if any(file.tenant_id != dest_folder.tenant_id for file in files):
+            return False, "Cannot move files across tenants."
 
     if new_name:
         file = files_dict[src_file_ids[0]]
@@ -369,7 +373,10 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
         if not new_name and any(file.parent_id == dest_folder.id for file in source_folders):
             return False, "Cannot move a folder to its current location."
         if source_folder_ids:
-            dest_ancestor_ids = {folder.id for folder in FileService.get_all_parent_folders(db, dest_folder.id)}
+            try:
+                dest_ancestor_ids = {folder.id for folder in FileService.get_all_parent_folders(db, dest_folder.id)}
+            except ValueError:
+                return False, "Invalid destination folder ancestry."
             if source_folder_ids & dest_ancestor_ids:
                 return False, "Cannot move a folder into its own subfolder."
 

@@ -178,17 +178,17 @@ def test_typed_falsy_filters_do_not_expand_the_document_scope(management_api: di
             assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_(file_ids))) == 0
 
 
-def test_filter_aggregates_all_linked_documents_and_ignores_metadata_pagination(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_filter_aggregates_matching_documents_and_ignores_pagination(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = management_api
     dataset, first, second = env["datasets"][0], env["documents"][0], env["documents"][1]
     monkeypatch.setattr(DocMetadataService, "_store", staticmethod(SqlMetadataStore))
     files, links = [uuid4().hex for _ in range(3)], [uuid4().hex for _ in range(3)]
     with env["engine"].begin() as db:
-        db.execute(sa.update(Document).where(Document.id == first).values(type="pdf", suffix="pdf", run="3"))
-        db.execute(sa.update(Document).where(Document.id == second).values(kb_id=dataset, type="txt", suffix="txt", run="0"))
+        db.execute(sa.update(Document).where(Document.id == first).values(type="pdf", suffix="pdf", run="3", name="Quarterly Report.pdf", create_time=100))
+        db.execute(sa.update(Document).where(Document.id == second).values(kb_id=dataset, type="txt", suffix="txt", run="0", create_time=200))
         db.execute(sa.insert(File), [{"id": identifier, "parent_id": "", "tenant_id": env["users"][0], "created_by": env["users"][0], "name": "facet", "type": "txt"} for identifier in files])
         db.execute(sa.insert(File2Document), [{"id": identifier, "file_id": file_id, "document_id": doc} for identifier, file_id, doc in zip(links, files, [first, first, second], strict=True)])
-        db.execute(sa.insert(DocumentMetadata), [{"id": first, "kb_id": dataset, "tenant_id": env["users"][0], "meta_fields": {"author": "Ada"}}])
+        db.execute(sa.insert(DocumentMetadata), [{"id": first, "kb_id": dataset, "tenant_id": env["users"][0], "meta_fields": {"author": ["Ada", "Ada"]}}])
     try:
         before = sql_state(env)
         response = request_api(
@@ -196,14 +196,28 @@ def test_filter_aggregates_all_linked_documents_and_ignores_metadata_pagination(
             "GET",
             f"/datasets/{dataset}/documents",
             credential=env["jwt"][0],
-            params={"type": "filter", "page": 999, "page_size": 1, "metadata": "invalid JSON", "metadata_condition": "invalid JSON", "id": "ignored", "ids": "also-ignored"},
+            params={"type": "filter", "page": 999, "page_size": 1},
         )
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert response.json()["data"] == {"total": 2, "filter": {"suffix": {"pdf": 1, "txt": 1}, "run_status": {"0": 1, "3": 1}, "metadata": {"author": {"Ada": 1}, "empty_metadata": {"true": 1}}}}
         response = request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["keys"][0], params={"type": "filter", "run": "DONE", "types": "pdf", "suffix": "pdf"})
         assert response.json()["data"]["total"] == 1, response.text
         assert response.json()["data"]["filter"]["suffix"] == {"pdf": 1}
-        for query in [{"type": "filter", "run": "bogus"}, {"type": "filter", "types": "exe"}]:
+        for filters, expected in [
+            ({"create_time_to": 100, "orderby": "unknown", "page_size": 1}, [first]),
+            ({"create_time_from": 200}, [second]),
+            ({"return_empty_metadata": "true"}, [second]),
+            ({"metadata[empty_metadata]": "true"}, [second]),
+            ({"ids[]": second, "metadata[author][]": "Ada"}, []),
+            ({"keywords": " report ", "types[]": "pdf", "suffix[]": "pdf", "run_status[]": "DONE", "metadata[author]": "Ada", "ids[]": first}, [first]),
+        ]:
+            listed = request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["jwt"][0], params=filters).json()
+            assert listed["code"] == 0 and listed["data"]["total"] == len(expected), listed
+            assert [row["id"] for row in listed["data"]["docs"]] == expected
+            summary = request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["keys"][0], params={"type": "filter", "page": 999, **filters}).json()
+            assert summary["code"] == 0 and summary["data"]["total"] == len(expected), summary
+            assert summary["data"]["filter"]["suffix"] == ({"pdf": 1} if expected == [first] else {"txt": 1} if expected else {})
+        for query in [{"type": "filter", "run": "bogus"}, {"type": "filter", "types": "exe"}, {"type": "filter", "metadata": "invalid JSON"}, {"type": "filter", "id": first, "ids": second}]:
             assert request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["keys"][0], params=query).json()["code"] == 102
         assert request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["keys"][1], params={"type": "filter"}).json()["code"] == 102
         assert sql_state(env) == before

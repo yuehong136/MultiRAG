@@ -302,6 +302,67 @@ class DocumentService(CommonService):
         return True
 
     @classmethod
+    def _document_filters(
+        cls,
+        db: Session,
+        kb_id: str,
+        keywords: str | None,
+        run_status: list[str] | None,
+        types: list[str] | None,
+        suffix: list[str] | None,
+        name: str | None,
+        doc_ids: list[str] | None,
+        return_empty_metadata: bool,
+        create_time_from: int,
+        create_time_to: int,
+    ) -> list[Any]:
+        """Apply the same document scope before counting, paging or aggregating."""
+        filters = [cls.model.kb_id == kb_id]
+        if keywords:
+            filters.append(func.lower(cls.model.name).contains(keywords.lower()))
+
+        if run_status:
+            filters.append(cls.model.run.in_(run_status))
+
+        if types:
+            filters.append(cls.model.type.in_(types))
+
+        if suffix:
+            filters.append(cls.model.suffix.in_(suffix))
+
+        if name:
+            filters.append(cls.model.name == name)
+
+        if doc_ids is not None:
+            filters.append(cls.model.id.in_(doc_ids))
+
+        if create_time_from > 0:
+            filters.append(cls.model.create_time >= create_time_from)
+        if create_time_to > 0:
+            filters.append(cls.model.create_time <= create_time_to)
+
+        if return_empty_metadata:
+            if settings.DOC_ENGINE.lower() == "milvus":
+                from api.db.db_models import DocumentMetadata
+
+                meta_subq = select(DocumentMetadata.id).where(
+                    DocumentMetadata.kb_id == kb_id,
+                    DocumentMetadata.meta_fields != {},
+                )
+                filters.append(~cls.model.id.in_(meta_subq))
+            else:
+                # ES/Infinity: fetch doc_ids with metadata from engine store
+                docs_with_meta = DocMetadataService.get_flatted_meta_by_kbs(db, [kb_id])
+                doc_ids_with_meta = set()
+                for _field, val_map in docs_with_meta.items():
+                    for _val, ids in val_map.items():
+                        doc_ids_with_meta.update(ids)
+                if doc_ids_with_meta:
+                    filters.append(~cls.model.id.in_(doc_ids_with_meta))
+
+        return filters
+
+    @classmethod
     def get_by_kb_id(
         cls,
         db: Session,
@@ -313,15 +374,16 @@ class DocumentService(CommonService):
         keywords: str | None,
         run_status: list | None = None,
         types: list | None = None,
-        suffix: list = None,
+        suffix: list[str] | None = None,
         name: str | None = None,
         doc_ids: list | None = None,
         return_empty_metadata: bool = False,
+        create_time_from: int = 0,
+        create_time_to: int = 0,
     ) -> tuple[list[dict], int]:
         if doc_ids == []:
             return [], 0
-        if suffix is None:
-            suffix = []
+        filters = cls._document_filters(db, kb_id, keywords, run_status, types, suffix, name, doc_ids, return_empty_metadata, create_time_from, create_time_to)
         fields = cls.get_cls_model_fields()
 
         # Source File links are optional and may be shared; list each SQL
@@ -331,55 +393,14 @@ class DocumentService(CommonService):
             .select_from(cls.model)
             .outerjoin(UserCanvas, cls.model.pipeline_id == UserCanvas.id)
             .outerjoin(User, cls.model.created_by == User.id)
-            .where(cls.model.kb_id == kb_id)
+            .where(*filters)
         )
-
-        if keywords:
-            base = base.where(func.lower(cls.model.name).contains(keywords.lower()))
-
-        if run_status:
-            base = base.where(cls.model.run.in_(run_status))
-
-        if types:
-            base = base.where(cls.model.type.in_(types))
-
-        if suffix:
-            base = base.where(cls.model.suffix.in_(suffix))
-
-        if name:
-            base = base.where(cls.model.name == name)
-
-        if doc_ids is not None:
-            base = base.where(cls.model.id.in_(doc_ids))
-
-        if return_empty_metadata:
-            if settings.DOC_ENGINE.lower() == "milvus":
-                from api.db.db_models import DocumentMetadata
-
-                meta_subq = select(DocumentMetadata.id).where(
-                    DocumentMetadata.kb_id == kb_id,
-                    DocumentMetadata.meta_fields != {},
-                )
-                base = base.where(~cls.model.id.in_(meta_subq))
-            else:
-                # ES/Infinity: fetch doc_ids with metadata from engine store
-                docs_with_meta = DocMetadataService.get_flatted_meta_by_kbs(db, [kb_id])
-                doc_ids_with_meta = set()
-                for _field, val_map in docs_with_meta.items():
-                    for _val, ids in val_map.items():
-                        doc_ids_with_meta.update(ids)
-                if doc_ids_with_meta:
-                    base = base.where(~cls.model.id.in_(doc_ids_with_meta))
 
         # 计算总数
         count = db.execute(select(func.count()).select_from(base.subquery())).scalar_one()
 
-        # 排序
-        order_col = getattr(cls.model, orderby)
-        if desc:
-            base = base.order_by(sa_desc(order_col))
-        else:
-            base = base.order_by(asc(order_col))
+        order_col = cls.model.__table__.columns.get(orderby, cls.model.create_time)
+        base = base.order_by(sa_desc(order_col) if desc else asc(order_col), cls.model.id)
 
         # 分页
         if page_number and items_per_page:
@@ -397,7 +418,21 @@ class DocumentService(CommonService):
         ), count
 
     @classmethod
-    def get_filter_by_kb_id(cls, db: Session, kb_id: str, keywords: str, run_status: list[str], types: list[str], suffix: list[str]) -> tuple[dict, int]:
+    def get_filter_by_kb_id(
+        cls,
+        db: Session,
+        kb_id: str,
+        keywords: str,
+        run_status: list[str],
+        types: list[str],
+        suffix: list[str],
+        *,
+        name: str | None = None,
+        doc_ids: list[str] | None = None,
+        return_empty_metadata: bool = False,
+        create_time_from: int = 0,
+        create_time_to: int = 0,
+    ) -> tuple[dict, int]:
         """
         优化版本：使用数据库聚合查询提高性能
 
@@ -424,24 +459,7 @@ class DocumentService(CommonService):
         }, total
         where "1" => RUNNING, "2" => CANCEL
         """
-        # 构建基础查询条件
-        filters = [cls.model.kb_id == kb_id]
-
-        # 添加关键词过滤
-        if keywords:
-            filters.append(func.lower(cls.model.name).contains(keywords.lower()))
-
-        # 添加运行状态过滤
-        if run_status:
-            filters.append(cls.model.run.in_(run_status))
-
-        # 添加类型过滤
-        if types:
-            filters.append(cls.model.type.in_(types))
-
-        # 添加后缀过滤
-        if suffix:
-            filters.append(cls.model.suffix.in_(suffix))
+        filters = cls._document_filters(db, kb_id, keywords, run_status, types, suffix, name, doc_ids, return_empty_metadata, create_time_from, create_time_to)
 
         # 2) total：按文档去重计数，避免一文档多文件被重复计算
         total_stmt = select(func.count(func.distinct(cls.model.id))).select_from(cls.model).where(*filters)
@@ -471,16 +489,12 @@ class DocumentService(CommonService):
                 continue
             has_valid_meta = False
             for key, value in meta_fields.items():
+                if key in {"id", "kb_id", "empty_metadata"}:
+                    continue
                 values = value if isinstance(value, list) else [value]
-                for vv in values:
-                    if vv is None:
-                        continue
-                    if isinstance(vv, str) and not vv.strip():
-                        continue
-                    sv = str(vv)
-                    if key not in metadata_counter:
-                        metadata_counter[key] = {}
-                    metadata_counter[key][sv] = metadata_counter[key].get(sv, 0) + 1
+                for label in {str(v) for v in values if v is not None and str(v).strip()}:
+                    counts = metadata_counter.setdefault(key, {})
+                    counts[label] = counts.get(label, 0) + 1
                     has_valid_meta = True
             if not has_valid_meta:
                 empty_metadata_count += 1
