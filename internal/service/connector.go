@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -120,7 +121,12 @@ func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, r
 	if refresh < 0 || prune < 0 || timeout <= 0 {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid connector interval or timeout")
 	}
-	connector := &entity.Connector{ID: common.GenerateUUID(), TenantID: userID, Name: req.Name, Source: req.Source, Config: req.Config, InputType: "poll", RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: "0"}
+	config := req.Config
+	if req.Source == "bigquery" {
+		config = maps.Clone(req.Config)
+		delete(config, "rdbms_sync_scopes")
+	}
+	connector := &entity.Connector{ID: common.GenerateUUID(), TenantID: userID, Name: req.Name, Source: req.Source, Config: config, InputType: "poll", RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: "0"}
 	if err := dao.DB.WithContext(ctx).Create(connector).Error; err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to create connector.")
 	}

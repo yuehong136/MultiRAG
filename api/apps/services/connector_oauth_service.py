@@ -83,10 +83,10 @@ def render_oauth_popup_html(flow_id: str, success: bool, message: str, source: s
         }
     )
     return WEB_OAUTH_POPUP_TEMPLATE.format(
-        title=f"Google {source.capitalize()} Authorization",
+        title="Box Authorization" if source == "box" else f"Google {source.capitalize()} Authorization",
         heading="Authorization complete" if success else "Authorization failed",
         message=escape(message),
-        payload_json=payload_json,
+        payload_json=payload_json.replace("<", r"\u003c"),
         auto_close=auto_close,
     )
 
@@ -229,76 +229,76 @@ def poll_google_result(user_id: str, source: str, flow_id: str) -> tuple[bool, A
 
 
 def start_box_oauth(user_id: str, client_id: str, client_secret: str, redirect_uri: str | None) -> tuple[bool, Any, RetCode | None]:
+    client_id, client_secret = client_id.strip(), client_secret.strip()
     if not client_id or not client_secret:
         return False, "Box client_id and client_secret are required.", RetCode.ARGUMENT_ERROR
-
-    redirect_uri = redirect_uri or BOX_WEB_OAUTH_REDIRECT_URI
+    if redirect_uri and redirect_uri.strip() != BOX_WEB_OAUTH_REDIRECT_URI:
+        return False, "Box redirect_uri must match the server callback.", RetCode.ARGUMENT_ERROR
+    if not BOX_WEB_OAUTH_REDIRECT_URI:
+        return False, "Box OAuth redirect URI is not configured.", RetCode.SERVER_ERROR
     flow_id = str(uuid.uuid4())
     box_auth = BoxOAuth(OAuthConfig(client_id=client_id, client_secret=client_secret))
-    auth_url = box_auth.get_authorize_url(options=GetAuthorizeUrlOptions(redirect_uri=redirect_uri, state=flow_id))
-
-    REDIS_CONN.set_obj(
+    auth_url = box_auth.get_authorize_url(options=GetAuthorizeUrlOptions(redirect_uri=BOX_WEB_OAUTH_REDIRECT_URI, state=flow_id))
+    if not REDIS_CONN.set_obj(
         web_state_cache_key(flow_id, "box"),
-        {
-            "user_id": user_id,
-            "auth_url": auth_url,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "created_at": int(time.time()),
-        },
+        {"user_id": user_id, "auth_url": auth_url, "client_id": client_id, "client_secret": client_secret, "created_at": int(time.time())},
         WEB_FLOW_TTL_SECS,
-    )
+    ):
+        return False, "Unable to initialize Box OAuth.", RetCode.SERVER_ERROR
     return True, {"flow_id": flow_id, "authorization_url": auth_url, "expires_in": WEB_FLOW_TTL_SECS}, None
 
 
 def handle_box_callback(state: str | None, code: str | None, error: str | None, error_description: str | None) -> tuple[str, bool, str]:
-    flow_id = state or ""
+    flow_id = (state or "").strip()
     if not flow_id:
         return "", False, "Missing OAuth parameters."
-    if not code:
+    state_key = web_state_cache_key(flow_id, "box")
+    state_cache = REDIS_CONN.get(state_key)
+    if not state_cache:
+        return "", False, "Box OAuth session expired or invalid."
+    if not error and not (code or "").strip():
         return flow_id, False, "Missing authorization code from Box."
 
-    state_cache = REDIS_CONN.get(web_state_cache_key(flow_id, "box"))
-    if not state_cache:
-        return flow_id, False, "Box OAuth session expired or invalid."
-
-    cache_payload = json.loads(state_cache)
-    err_desc = error_description or error
-    if error:
-        REDIS_CONN.delete(web_state_cache_key(flow_id, "box"))
-        return flow_id, False, err_desc or "Authorization failed."
-
     try:
-        auth = BoxOAuth(OAuthConfig(client_id=cache_payload.get("client_id"), client_secret=cache_payload.get("client_secret")))
-        auth.get_tokens_authorization_code_grant(code)
-        token = auth.retrieve_token()
-        REDIS_CONN.set_obj(
+        # Only one callback may exchange a code, including concurrent retries.
+        if not REDIS_CONN.delete_if_equal(state_key, state_cache):
+            return flow_id, False, "Box OAuth session expired or invalid."
+        if error:
+            return flow_id, False, "Box authorization was declined."
+        payload = json.loads(state_cache)
+        auth = BoxOAuth(OAuthConfig(client_id=payload["client_id"], client_secret=payload["client_secret"]))
+        token = auth.get_tokens_authorization_code_grant(code)
+        if not token.access_token or not token.refresh_token:
+            return flow_id, False, "Incomplete Box credentials."
+        saved = REDIS_CONN.set_obj(
             web_result_cache_key(flow_id, "box"),
             {
-                "user_id": cache_payload.get("user_id"),
-                "client_id": cache_payload.get("client_id"),
-                "client_secret": cache_payload.get("client_secret"),
+                "user_id": payload["user_id"],
+                "client_id": payload["client_id"],
+                "client_secret": payload["client_secret"],
                 "access_token": token.access_token,
                 "refresh_token": token.refresh_token,
             },
             WEB_FLOW_TTL_SECS,
         )
-        REDIS_CONN.delete(web_state_cache_key(flow_id, "box"))
+        if not saved:
+            return flow_id, False, "Unable to save Box credentials."
         return flow_id, True, "Authorization completed successfully."
     except Exception as exc:
-        logger.exception("Failed to exchange Box OAuth code: %s", exc)
-        REDIS_CONN.delete(web_state_cache_key(flow_id, "box"))
+        logger.warning("Box OAuth exchange failed (%s)", type(exc).__name__)
         return flow_id, False, "Failed to exchange tokens with Box. Please retry."
 
 
 def poll_box_result(user_id: str, flow_id: str) -> tuple[bool, Any, RetCode | None]:
-    cache_blob = REDIS_CONN.get(web_result_cache_key(flow_id, "box"))
+    if not flow_id.strip():
+        return False, "Box OAuth flow_id is required.", RetCode.ARGUMENT_ERROR
+    key = web_result_cache_key(flow_id.strip(), "box")
+    cache_blob = REDIS_CONN.get(key)
     if not cache_blob:
         return False, "Authorization is still pending.", RetCode.RUNNING
-
-    cache_raw = json.loads(cache_blob)
-    if cache_raw.get("user_id") != user_id:
+    result = json.loads(cache_blob)
+    if result.pop("user_id", None) != user_id:
         return False, "You are not allowed to access this authorization result.", RetCode.PERMISSION_ERROR
-
-    REDIS_CONN.delete(web_result_cache_key(flow_id, "box"))
-    return True, {"credentials": cache_raw}, None
+    if not REDIS_CONN.delete_if_equal(key, cache_blob):
+        return False, "Authorization is still pending.", RetCode.RUNNING
+    return True, {"credentials": result}, None

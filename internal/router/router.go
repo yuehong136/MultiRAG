@@ -218,6 +218,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
+		public.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
+		engine.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
 	}
 	// Process-wide settings require a superuser session, which the user group rejects.
 	adminSystem := engine.Group("/api/v1/system", r.authHandler.SystemAdminMiddleware())
@@ -256,6 +258,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.GET("/api/v1/tenant/list", r.tenantHandler.TenantList)
 		authorized.POST("/api/v1/connectors/google/oauth/web/start", r.connectorHandler.StartGoogleWebOAuth)
 		authorized.POST("/api/v1/connectors/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
+		authorized.POST("/api/v1/connectors/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
+		authorized.POST("/api/v1/connectors/box/oauth/web/result", r.connectorHandler.PollBoxWebOAuthResult)
 		authorized.GET("/api/v1/connectors/", r.connectorHandler.ListConnectors)
 		authorized.POST("/api/v1/connectors/", r.connectorHandler.CreateConnector)
 		authorized.PATCH("/api/v1/connectors/:connector_id", r.connectorHandler.UpdateConnector)

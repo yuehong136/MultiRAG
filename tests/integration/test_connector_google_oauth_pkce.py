@@ -165,3 +165,82 @@ def test_real_http_google_callback_failure_cleanup(oauth_api: dict[str, Any], so
         assert response.status_code == 200 and '"status": "error"' in response.text
         assert not any(cache.exists(key) for key in keys)
         assert len(env["exchanges"]) == before + (1 if failure == "token" else 0)
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/connectors", "/v1/connector"])
+def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from api import apps
+
+    env = oauth_api
+    base = env["base"] + prefix + "/box/oauth/web"
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    client = {"client_id": "scratch-client", "client_secret": "scratch-secret"}
+    cache = oauth.REDIS_CONN.REDIS
+    exchanges: list[str] = []
+
+    def exchange(self: Any, code: str) -> SimpleNamespace:
+        exchanges.append(code)
+        if code != "scratch-code":
+            raise ValueError("scratch-private-failure")
+        return SimpleNamespace(access_token="scratch-access", refresh_token="scratch-refresh")
+
+    monkeypatch.setattr(oauth.BoxOAuth, "get_tokens_authorization_code_grant", exchange)
+    monkeypatch.setattr(oauth, "BOX_WEB_OAUTH_REDIRECT_URI", base + "/callback")
+    assert requests.post(base + "/start", json=client, timeout=10).status_code == 401
+    assert requests.post(base + "/result", json={"flow_id": "not-logged-in"}, timeout=10).status_code == 401
+    for bad in ({"client_id": " "}, {"client_secret": " "}, {"redirect_uri": "https://other.invalid"}):
+        response = requests.post(base + "/start", headers=headers, json=client | bad, timeout=10)
+        assert response.json()["retcode"] == RetCode.ARGUMENT_ERROR and "scratch-secret" not in response.text
+
+    def start() -> tuple[str, str, str]:
+        response = requests.post(base + "/start", headers=headers, json=client, timeout=10)
+        assert response.json()["retcode"] == 0 and "scratch-secret" not in response.text
+        data = response.json()["data"]
+        state = data["flow_id"]
+        state_key, result_key = oauth.web_state_cache_key(state, "box"), oauth.web_result_cache_key(state, "box")
+        env["oauth_keys"].extend([state_key, result_key])
+        assert 0 < cache.ttl(state_key) <= oauth.WEB_FLOW_TTL_SECS
+        url = urlsplit(data["authorization_url"])
+        assert (url.scheme, url.netloc, url.path) == ("https", "account.box.com", "/api/oauth2/authorize")
+        assert parse_qs(url.query) == {"state": [state], "client_id": [client["client_id"]], "response_type": ["code"], "redirect_uri": [base + "/callback"]}
+        return state, state_key, result_key
+
+    for denied in ({"error": "declined", "error_description": "scratch-private-failure"}, {"code": "refused"}):
+        state, state_key, result_key = start()
+        failed = requests.get(base + "/callback", params={"state": state} | denied, timeout=10)
+        assert '"status": "error"' in failed.text and "scratch-private-failure" not in failed.text
+        assert not cache.exists(state_key, result_key)
+    assert exchanges == ["refused"]
+
+    state, state_key, result_key = start()
+
+    def callback() -> str:
+        result = requests.get(base + "/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
+        assert result.headers["Cache-Control"] == "no-store" and result.headers["Referrer-Policy"] == "no-referrer"
+        assert "Box Authorization" in result.text and "multirag-box-oauth" in result.text and "scratch-" not in result.text
+        return result.text
+
+    def poll() -> dict[str, Any]:
+        result = requests.post(base + "/result", headers=headers, json={"flow_id": state}, timeout=10)
+        assert result.status_code == 200 and "user_id" not in result.text
+        if result.json()["retcode"] == 0:
+            assert result.headers["Cache-Control"] == "no-store"
+        return result.json()
+
+    assert poll()["retcode"] == RetCode.RUNNING
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        callbacks = [pool.submit(callback) for _ in range(2)]
+        assert sum('"status": "success"' in item.result() for item in callbacks) == 1
+        assert exchanges == ["refused", "scratch-code"] and not cache.exists(state_key)
+        assert 0 < cache.ttl(result_key) <= oauth.WEB_FLOW_TTL_SECS
+        other_token = apps.manager.create_access_token(data={"sub": env["owners"][1]})
+        foreign = requests.post(base + "/result", headers={"Authorization": "Bearer " + other_token}, json={"flow_id": state}, timeout=10)
+        assert foreign.json()["retcode"] == RetCode.PERMISSION_ERROR and cache.exists(result_key)
+        polls = [pool.submit(poll) for _ in range(2)]
+        results = [item.result() for item in polls]
+    assert sorted(item["retcode"] for item in results) == sorted([RetCode.RUNNING, RetCode.SUCCESS])
+    assert next(item["data"] for item in results if item["retcode"] == 0) == {"credentials": client | {"access_token": "scratch-access", "refresh_token": "scratch-refresh"}}
+    assert not cache.exists(state_key, result_key)

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 
 	"gorm.io/gorm"
@@ -66,6 +67,22 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, id, userID strin
 		}
 		if active == 0 {
 			return errConnectorDenied
+		}
+		if req.Config != nil && (row.Source == "box" || row.Source == "bigquery") {
+			// Public connector reads omit credentials. Restore them only under the row lock.
+			req.Config = maps.Clone(req.Config)
+			if _, supplied := req.Config["credentials"]; !supplied {
+				if prior, ok := row.Config["credentials"]; ok {
+					req.Config["credentials"] = prior
+				}
+			}
+			if row.Source == "bigquery" {
+				delete(req.Config, "rdbms_sync_scopes")
+				if scopes, ok := row.Config["rdbms_sync_scopes"]; ok {
+					req.Config["rdbms_sync_scopes"] = scopes
+				}
+			}
+			updates["config"] = req.Config
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(row).Updates(updates).Error; err != nil {
