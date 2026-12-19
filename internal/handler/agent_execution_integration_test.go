@@ -281,9 +281,17 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatalf("create HTTP: %s", raw)
 	}
 	id := created.Data.ID
-	var stored string
-	if err := read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1 AND user_id=$2", id, owner).Scan(&stored); err != nil || stored != "wire" {
+	var stored, storedDSL string
+	if err := read.QueryRow("SELECT title, dsl::text FROM t_ai_user_canvases WHERE id=$1 AND user_id=$2", id, owner).Scan(&stored, &storedDSL); err != nil || stored != "wire" || !strings.Contains(storedDSL, "Echo") {
 		t.Fatal("independent HTTP create readback", err)
+	}
+	_, raw = request("PUT", "/agents/"+id, `{"description":"metadata only"}`)
+	if !bytes.Contains(raw, []byte(`"code":0`)) {
+		t.Fatalf("update metadata: %s", raw)
+	}
+	var preserved bool
+	if err := read.QueryRow("SELECT dsl::jsonb = $1::jsonb AND description = $2 FROM t_ai_user_canvases WHERE id = $3", storedDSL, "metadata only", id).Scan(&preserved); err != nil || !preserved {
+		t.Fatal("metadata update changed the stored workflow", err)
 	}
 	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
 	var runID string
