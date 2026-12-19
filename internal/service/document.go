@@ -2528,3 +2528,16 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 	}
 	return result, nil
 }
+
+// prepareDocumentRerunWithDelete fences only the parsing tasks this run will
+// replace. The enclosing transaction owns counter resets and queue publication.
+func (s *DocumentService) prepareDocumentRerunWithDelete(ctx context.Context, batch *documentRunBatch, op documentRun, stopper *DocumentStopService, receipts *[]documentCancelReceipt) error {
+	kinds := op.replacedTaskTypes()
+	tasks := make([]entity.Task, 0, len(batch.previous))
+	for _, task := range batch.previous {
+		if slices.Contains(kinds, task.TaskType) {
+			tasks = append(tasks, task)
+		}
+	}
+	return (&DocumentDeleteService{redis: stopper.redis}).fenceDocumentTasks(ctx, batch.kb, batch.documents, tasks, receipts)
+}
