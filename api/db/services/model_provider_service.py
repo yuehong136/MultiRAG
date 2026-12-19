@@ -401,12 +401,11 @@ async def instance_balance(db: AsyncSession, tenant_id: str, provider_name: str,
 
 
 class ProviderTaskError(Exception):
-    """A provider task list could not be fetched or validated."""
+    """A provider task or inventory could not be fetched or validated."""
 
 
-async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> list[dict[str, str]]:
-    """Read the selected owner's task summaries without exposing raw supplier data."""
-    from core.llm.model_meta import MAX_BODY_BYTES, authorization, endpoint
+async def _task_access(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> tuple[str, dict[str, str]]:
+    from core.llm.model_meta import authorization, endpoint
 
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     owner = await db.get(Tenant, tenant_id)
@@ -423,9 +422,15 @@ async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: s
     if not headers:
         raise ValueError("Missing task credential")
     await db.rollback()
+    return base.rstrip("/") + "/tasks", headers
+
+
+async def _task_response(url: str, headers: dict[str, str]) -> dict[str, Any]:
+    from core.llm.model_meta import MAX_BODY_BYTES
+
     try:
         async with asyncio.timeout(30), httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
-            async with client.stream("GET", base.rstrip("/") + "/tasks", headers=headers) as response:
+            async with client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
                     raise ProviderTaskError
                 body = bytearray()
@@ -436,10 +441,51 @@ async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: s
         payload = json.loads(body)
     except (httpx.HTTPError, ValueError, RecursionError, TimeoutError):
         raise ProviderTaskError from None
-    if not isinstance(payload, dict) or payload.get("error") is not None or not isinstance(payload.get("items"), list):
+    if not isinstance(payload, dict) or payload.get("error") is not None:
         raise ProviderTaskError
     code = payload.get("code")
     if code is not None and (type(code) is not int or code != 0):
+        raise ProviderTaskError
+    return payload
+
+
+async def provider_task(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, task_id: str) -> dict[str, Any]:
+    """Read one owned task and expose only validated, ordered parse segments."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", task_id):
+        raise ValueError("Invalid task ID")
+    url, headers = await _task_access(db, tenant_id, provider_name, instance_name)
+    secret = headers["Authorization"].removeprefix("Bearer ")
+    if task_id == secret:
+        raise ProviderTaskError
+    url += "/" + task_id
+    state = await _task_response(url + "/status", headers)
+    status = state.get("status")
+    if state.get("task_id", task_id) != task_id or status not in ("pending", "queued", "running", "processing", "success"):
+        raise ProviderTaskError
+    task: dict[str, Any] = {"task_id": task_id, "status": status}
+    if status != "success":
+        return task
+    output = await _task_response(url + "/get", headers)
+    segments = output.get("segments")
+    if output.get("task_id", task_id) != task_id or not isinstance(segments, list) or not segments:
+        raise ProviderTaskError
+    parts: dict[int, str] = {}
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise ProviderTaskError
+        index, content = segment.get("index"), segment.get("content")
+        if type(index) is not int or not 0 <= index <= 2**53 - 1 or index in parts or not isinstance(content, str) or not content.strip() or secret in content:
+            raise ProviderTaskError
+        parts[index] = content
+    task["segments"] = [{"index": i, "content": parts[i]} for i in sorted(parts)]
+    return task
+
+
+async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> list[dict[str, str]]:
+    """Read the selected owner's task summaries without exposing raw supplier data."""
+    url, headers = await _task_access(db, tenant_id, provider_name, instance_name)
+    payload = await _task_response(url, headers)
+    if not isinstance(payload.get("items"), list):
         raise ProviderTaskError
     tasks = []
     seen = set()
