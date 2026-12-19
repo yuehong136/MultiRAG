@@ -130,7 +130,7 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 	}
 
 	userID := utility.GenerateToken()
-	accessToken := utility.GenerateToken()
+	accessToken := utility.NewSessionToken()
 	status := "1"
 	loginChannel := "password"
 	isSuperuser := false
@@ -261,15 +261,25 @@ func (s *UserService) Login(req *LoginRequest) (*entity.User, common.ErrorCode, 
 		return nil, common.CodeForbidden, fmt.Errorf("user is disabled")
 	}
 
-	// Generate new access token
-	token := utility.GenerateToken()
-	user.AccessToken = &token
-	now := time.Now().Truncate(time.Second)
-	user.LastLoginTime = &now
-	if err := s.userDAO.Update(user); err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to update user: %w", err)
-	}
+	return s.startSession(user)
+}
 
+// Only rotate credentials if the password we verified is still current.
+// Saving the whole login snapshot could undo a concurrent password reset.
+func (s *UserService) startSession(user *entity.User) (*entity.User, common.ErrorCode, error) {
+	token := utility.NewSessionToken()
+	now := time.Now().Truncate(time.Second)
+	result := dao.DB.Model(&entity.User{}).
+		Where("id = ? AND password = ? AND status = ? AND is_active AND is_authenticated AND NOT is_anonymous", user.ID, *user.Password, "1").
+		Updates(map[string]any{"access_token": token, "last_login_time": now})
+	if result.Error != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to start user session: %w", result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return nil, common.CodeAuthenticationError, fmt.Errorf("login credentials changed")
+	}
+	user.AccessToken = &token
+	user.LastLoginTime = &now
 	return user, common.CodeSuccess, nil
 }
 
@@ -303,17 +313,7 @@ func (s *UserService) LoginByEmail(req *EmailLoginRequest) (*entity.User, common
 		return nil, common.CodeForbidden, fmt.Errorf("This account has been disabled, please contact the administrator!")
 	}
 
-	// Generate new access token
-	token := utility.GenerateToken()
-	user.AccessToken = &token
-	now := time.Now().Truncate(time.Second)
-	user.LastLoginTime = &now
-
-	if err := s.userDAO.Update(user); err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to update user: %w", err)
-	}
-
-	return user, common.CodeSuccess, nil
+	return s.startSession(user)
 }
 
 // GetUserByID get user by ID
@@ -374,8 +374,11 @@ func (s *UserService) GetUserByToken(authorization string) (*entity.User, common
 	}
 	var user *entity.User
 	var err error
-	if userID, jwtErr := utility.UserJWTSubject(authorization, secret); jwtErr == nil {
-		user, err = s.userDAO.GetByUserID(userID)
+	if claims, jwtErr := utility.ParseUserJWT(authorization, secret); jwtErr == nil {
+		user, err = s.userDAO.GetByUserID(claims.Subject)
+		if err == nil && (user == nil || !utility.MatchesUserSession(claims.ID, user.AccessToken)) {
+			return nil, common.CodeUnauthorized, fmt.Errorf("invalid user session")
+		}
 	} else {
 		// Existing CLI sessions may still hold a previously issued signed token.
 		accessToken, decodeErr := utility.ExtractAccessToken(authorization, secret)
@@ -524,6 +527,7 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 				return common.CodeServerError, fmt.Errorf("Unable to update password.")
 			}
 			updates["password"] = hash
+			updates["access_token"] = "INVALID_" + utility.GenerateToken()
 		}
 	}
 	for key, value := range map[string]*string{"nickname": req.Nickname, "avatar": req.Avatar, "language": req.Language, "color_schema": req.ColorSchema, "timezone": req.Timezone} {
@@ -532,7 +536,12 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 		}
 	}
 	if len(updates) > 0 {
-		if err := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
+		query := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID)
+		if req.NewPassword != nil {
+			query = query.Where("password = ?", *user.Password)
+		}
+		result := query.Updates(updates)
+		if result.Error != nil || result.RowsAffected != 1 {
 			return common.CodeServerError, fmt.Errorf("Unable to update settings.")
 		}
 	}
@@ -541,25 +550,20 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 
 // ChangePassword changes user password
 func (s *UserService) ChangePassword(user *entity.User, req *ChangePasswordRequest) (common.ErrorCode, error) {
-	// If password is provided, verify current password
-	if req.Password != nil {
-		if user.Password == nil || !common.VerifyPassword(*req.Password, *user.Password) {
-			return common.CodeBadRequest, fmt.Errorf("current password is incorrect")
-		}
+	if user == nil || req == nil || req.Password == nil || user.Password == nil || !common.VerifyPassword(*req.Password, *user.Password) {
+		return common.CodeBadRequest, fmt.Errorf("current password is incorrect")
 	}
-
-	// If new password is provided, update password
-	if req.NewPassword != nil {
-		hashedPassword, err := common.HashPassword(*req.NewPassword)
-		if err != nil {
-			return common.CodeServerError, fmt.Errorf("failed to hash new password: %w", err)
-		}
-		user.Password = &hashedPassword
+	if req.NewPassword == nil || len(*req.NewPassword) < 6 || len(*req.NewPassword) > 72 {
+		return common.CodeArgumentError, fmt.Errorf("invalid new password")
 	}
-
-	// Save updated user
-	if err := s.userDAO.Update(user); err != nil {
-		return common.CodeServerError, err
+	hash, err := common.HashPassword(*req.NewPassword)
+	if err != nil {
+		return common.CodeServerError, fmt.Errorf("failed to hash new password: %w", err)
+	}
+	result := dao.DB.Model(&entity.User{}).Where("id = ? AND password = ?", user.ID, *user.Password).
+		Updates(map[string]any{"password": hash, "access_token": "INVALID_" + utility.GenerateToken()})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return common.CodeServerError, fmt.Errorf("unable to update password")
 	}
 	return common.CodeSuccess, nil
 }

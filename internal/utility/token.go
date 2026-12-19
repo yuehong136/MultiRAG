@@ -19,6 +19,7 @@ package utility
 import (
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -170,21 +171,52 @@ func GenerateBetaAPIToken(accessKey string) string {
 	return withoutPrefix
 }
 
-// SignUserJWT signs a web session in the main Python API's HS256 contract.
-// The subject is the platform user id (User.id), never an email: accounts
-// that sign in through Feishu or another external identity may have none.
-func SignUserJWT(userID, secret string) (string, error) {
+// NewSessionToken creates an account session generation shared with the Python API.
+func NewSessionToken() string {
+	return "session:" + GenerateToken()
+}
+
+// The generation stays in SQL. The signed session carries only its identifier.
+func sessionID(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+// MatchesUserSession checks the current account generation after JWT verification.
+// Only accounts that have not logged in since the switch can use an unbound JWT.
+func MatchesUserSession(id string, stored *string) bool {
+	if stored == nil {
+		return id == ""
+	}
+	if strings.HasPrefix(*stored, "INVALID_") {
+		return false
+	}
+	if !strings.HasPrefix(*stored, "session:") {
+		return id == ""
+	}
+	return id == sessionID(*stored)
+}
+
+// SignUserJWT signs a web session using the platform user ID, including for
+// accounts without an email. Omit the generation only for legacy session fixtures.
+func SignUserJWT(userID, secret string, generation ...*string) (string, error) {
 	if userID == "" || secret == "" {
 		return "", errors.New("missing JWT subject or signing key")
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: userID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour))}).SignedString([]byte(secret))
+	claims := jwt.RegisteredClaims{Subject: userID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour))}
+	if len(generation) != 0 {
+		if len(generation) != 1 || generation[0] == nil || !strings.HasPrefix(*generation[0], "session:") {
+			return "", errors.New("missing login session")
+		}
+		claims.ID = sessionID(*generation[0])
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
 
-// UserJWTSubject verifies a web session JWT and returns its subject, the
-// platform user id. Callers look the account up by id only.
-func UserJWTSubject(authorization, secret string) (string, error) {
+// ParseUserJWT verifies the signed claims. Callers must also match the account session.
+func ParseUserJWT(authorization, secret string) (*jwt.RegisteredClaims, error) {
 	if secret == "" {
-		return "", errors.New("signing key unavailable")
+		return nil, errors.New("signing key unavailable")
 	}
 	claims := &jwt.RegisteredClaims{}
 	token, err := jwt.ParseWithClaims(strings.TrimPrefix(authorization, "Bearer "), claims, func(token *jwt.Token) (interface{}, error) {
@@ -194,7 +226,7 @@ func UserJWTSubject(authorization, secret string) (string, error) {
 		return []byte(secret), nil
 	})
 	if err != nil || !token.Valid || claims.Subject == "" || claims.ExpiresAt == nil {
-		return "", errors.New("invalid JWT")
+		return nil, errors.New("invalid JWT")
 	}
-	return claims.Subject, nil
+	return claims, nil
 }

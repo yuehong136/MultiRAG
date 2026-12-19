@@ -1,56 +1,30 @@
 package handler
 
 import (
-	"fmt"
+	"net/http"
+	"strings"
+
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v4"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/server"
 	"multirag/internal/server/local"
-	"net/http"
-	"strings"
 )
 
 // DocumentStatusAuthMiddleware accepts the current Python web JWT as well as
-// existing Go login/API tokens. The JWT subject is resolved from signed email;
-// no tenant/user supplied by the status request is trusted.
+// existing Go login/API tokens. The signed subject and current session identify the user.
+// No tenant/user supplied by the status request is trusted.
 func (h *AuthHandler) DocumentStatusAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
 		var user *entity.User
 		var err error
-		webJWT := false
 		if strings.Count(raw, ".") == 2 {
-			claims := &jwt.RegisteredClaims{}
-			token, verifyErr := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (interface{}, error) {
-				if token.Method != jwt.SigningMethodHS256 {
-					return nil, fmt.Errorf("invalid signing method")
-				}
-				return []byte(server.GetSecretKey()), nil
-			})
-			if verifyErr == nil && token.Valid && claims.ExpiresAt != nil && claims.Subject != "" {
-				webJWT = true
-				user, err = dao.NewUserDAO().GetByUserID(claims.Subject)
-			} else {
-				var code common.ErrorCode
-				user, code, err = h.userService.GetUserByToken(c.GetHeader("Authorization"))
-				_ = code
-				if err != nil {
-					user, code, err = h.userService.GetUserByAPIToken(c.GetHeader("Authorization"))
-				}
-			}
+			user, _, err = h.userService.GetUserByToken(c.GetHeader("Authorization"))
 		} else {
-			var code common.ErrorCode
-			user, code, err = h.userService.GetUserByAPIToken(c.GetHeader("Authorization"))
-			_ = code
+			user, _, err = h.userService.GetUserByAPIToken(c.GetHeader("Authorization"))
 		}
-
-		valid := err == nil && user != nil && user.Status != nil && *user.Status == "1" && user.IsActive && user.IsAuthenticated && !user.IsAnonymous
-		if valid && webJWT && user.AccessToken != nil && strings.HasPrefix(*user.AccessToken, "INVALID_") {
-			valid = false
-		}
+		valid := err == nil && user.CanSignIn()
 		if valid {
 			var memberships int64
 			err = dao.DB.Table("t_ai_user_tenants AS membership").

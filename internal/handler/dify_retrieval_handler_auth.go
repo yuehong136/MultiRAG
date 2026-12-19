@@ -67,16 +67,16 @@ func resolveDifyCredential(ctx context.Context, authorization []string, secret s
 	var user entity.User
 	tokenTenant := ""
 	if strings.Count(raw, ".") == 2 {
-		userID, err := utility.UserJWTSubject("Bearer "+raw, secret)
+		claims, err := utility.ParseUserJWT("Bearer "+raw, secret)
 		if err != nil {
 			return nil, "", fmt.Errorf("invalid credential")
 		}
 		var matches []entity.User
-		if err := dao.DB.WithContext(ctx).Where("id = ?", userID).Limit(2).Find(&matches).Error; err != nil || len(matches) != 1 {
+		if err := dao.DB.WithContext(ctx).Where("id = ?", claims.Subject).Limit(2).Find(&matches).Error; err != nil || len(matches) != 1 {
 			return nil, "", fmt.Errorf("credential user unavailable")
 		}
 		user = matches[0]
-		if user.SignedOut() {
+		if !utility.MatchesUserSession(claims.ID, user.AccessToken) {
 			return nil, "", fmt.Errorf("credential session invalidated")
 		}
 	} else {

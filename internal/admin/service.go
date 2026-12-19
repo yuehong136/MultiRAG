@@ -734,10 +734,9 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	user.Password = &hashedPassword
-
-	if err := s.userDAO.Update(user); err != nil {
-		return fmt.Errorf("failed to update user: %w", err)
+	result := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID).Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return fmt.Errorf("unable to update password")
 	}
 
 	return nil

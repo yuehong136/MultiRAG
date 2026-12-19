@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v4"
+
 	"multirag/internal/entity"
 	"multirag/internal/utility"
 )
@@ -30,21 +30,12 @@ func (s *Service) Authenticate(ctx context.Context, authorization, secret string
 		token = parts[1]
 	}
 	if secret != "" {
-		claims := jwt.MapClaims{}
-		parsed, e := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
-			if t.Method != jwt.SigningMethodHS256 {
-				return nil, fault(401, "UNAUTHORIZED")
+		if claims, err := utility.ParseUserJWT(token, secret); err == nil {
+			var user entity.User
+			if s.DB.WithContext(ctx).Where("id = ?", claims.Subject).First(&user).Error == nil && user.CanSignIn() && utility.MatchesUserSession(claims.ID, user.AccessToken) {
+				return user.ID, nil
 			}
-			return []byte(secret), nil
-		}, jwt.WithValidMethods([]string{"HS256"}))
-		if e == nil && parsed.Valid {
-			userID, _ := claims["sub"].(string)
-			if userID != "" {
-				var user entity.User
-				if s.DB.WithContext(ctx).Where("id = ?", userID).First(&user).Error == nil && user.CanSignIn() && !user.SignedOut() {
-					return user.ID, nil
-				}
-			}
+			return "", fault(401, "UNAUTHORIZED")
 		}
 		access, e := utility.ExtractAccessToken(authorization, secret)
 		if e == nil && len(access) >= 32 {

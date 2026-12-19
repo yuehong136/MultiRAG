@@ -12,7 +12,7 @@ func TestMainAPIJWTRequiresHS256SubjectAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if subject, err := UserJWTSubject("Bearer "+token, key); err != nil || subject != "a1b2c3d4e5f60718293a4b5c6d7e8f90" {
+	if claims, err := ParseUserJWT("Bearer "+token, key); err != nil || claims.Subject != "a1b2c3d4e5f60718293a4b5c6d7e8f90" {
 		t.Fatal("JWT roundtrip", err)
 	}
 	for _, claims := range []jwt.RegisteredClaims{
@@ -22,15 +22,40 @@ func TestMainAPIJWTRequiresHS256SubjectAndExpiry(t *testing.T) {
 	} {
 		for _, algorithm := range []*jwt.SigningMethodHMAC{jwt.SigningMethodHS256, jwt.SigningMethodHS384} {
 			invalid, _ := jwt.NewWithClaims(algorithm, claims).SignedString([]byte(key))
-			if _, err := UserJWTSubject(invalid, key); err == nil {
+			if _, err := ParseUserJWT(invalid, key); err == nil {
 				t.Fatal("invalid JWT accepted")
 			}
 		}
 	}
-	if _, err := UserJWTSubject(token, key+"wrong"); err == nil {
+	if _, err := ParseUserJWT(token, key+"wrong"); err == nil {
 		t.Fatal("wrong key accepted")
 	}
 	if _, err := SignUserJWT("a1b2c3d4e5f60718293a4b5c6d7e8f90", ""); err == nil {
 		t.Fatal("missing key accepted")
+	}
+}
+
+func TestUserSessionBinding(t *testing.T) {
+	const key = "test-session-key-for-interoperability"
+	first, second := NewSessionToken(), NewSessionToken()
+	invalid, legacy := "INVALID_"+GenerateToken(), GenerateToken()
+	raw, err := SignUserJWT("u", key, &first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := ParseUserJWT(raw, key)
+	if err != nil || claims.Subject != "u" || len(claims.ID) != 64 || !MatchesUserSession(claims.ID, &first) {
+		t.Fatal("current session rejected", err)
+	}
+	for _, stored := range []*string{&second, &invalid, &legacy, nil} {
+		if MatchesUserSession(claims.ID, stored) {
+			t.Fatal("rotated session accepted")
+		}
+	}
+	if MatchesUserSession("", &first) || MatchesUserSession("", &invalid) || !MatchesUserSession("", &legacy) {
+		t.Fatal("unbound JWT must only match a legacy session")
+	}
+	if _, err := SignUserJWT("u", key, &invalid); err == nil {
+		t.Fatal("signed an invalidated session")
 	}
 }

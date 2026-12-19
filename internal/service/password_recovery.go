@@ -385,7 +385,7 @@ func (s *PasswordRecoveryService) ResetPassword(ctx context.Context, req ForgotR
 		if err != nil {
 			return err
 		}
-		result := tx.Model(&entity.User{}).Where("id=?", user.ID).Update("password", hash)
+		result := tx.Model(&entity.User{}).Where("id=?", user.ID).Updates(map[string]any{"password": hash, "access_token": "INVALID_" + utility.GenerateToken()})
 		if result.Error != nil {
 			return result.Error
 		}

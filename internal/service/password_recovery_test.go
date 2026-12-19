@@ -194,8 +194,8 @@ func TestForgotPasswordScratch(t *testing.T) {
 	}
 	var actualToken string
 	var actualLogin time.Time
-	if err = f.Read.QueryRow("SELECT access_token,last_login_time FROM t_ai_users WHERE id=$1", p+"user").Scan(&actualToken, &actualLogin); err != nil || actualToken != token || !actualLogin.Equal(login) {
-		t.Fatal("password reset changed login/session state")
+	if err = f.Read.QueryRow("SELECT access_token,last_login_time FROM t_ai_users WHERE id=$1", p+"user").Scan(&actualToken, &actualLogin); err != nil || actualToken == token || !strings.HasPrefix(actualToken, "INVALID_") || !actualLogin.Equal(login) {
+		t.Fatal("password reset must revoke the session without logging in")
 	}
 	if exists, _ := f.Redis.Exists(t.Context(), keys[5], keys[7]).Result(); exists != 0 {
 		t.Fatal("verification/claim remained after reset")

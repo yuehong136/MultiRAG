@@ -120,3 +120,36 @@ func TestAccessTokensNameUsersWhoCanStillSignIn(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRotationRejectsOldAndUnboundJWT(t *testing.T) {
+	const userID = "abc123"
+	current := utility.NewSessionToken()
+	old := utility.NewSessionToken()
+	user := validAuthUser
+	user.accessToken = current
+	service, mock := authService(t)
+	for _, session := range []*string{&current, &old, nil} {
+		var signed string
+		var err error
+		if session == nil {
+			signed, err = utility.SignUserJWT(userID, authTestSecret)
+		} else {
+			signed, err = utility.SignUserJWT(userID, authTestSecret, session)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		mock.ExpectQuery(`FROM "t_ai_users" WHERE id = \$1`).WithArgs(userID, 1).WillReturnRows(user.rows(userID))
+		got, err := service.Authenticate(t.Context(), "Bearer "+signed, authTestSecret)
+		if session == &current {
+			if err != nil || got != userID {
+				t.Fatal("current session rejected", err)
+			}
+		} else {
+			assertUnauthorized(t, got, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
