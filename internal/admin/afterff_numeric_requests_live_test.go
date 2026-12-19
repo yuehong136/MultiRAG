@@ -60,7 +60,7 @@ func afterFFCheckNumericModelRequests(t *testing.T, tenantID string, embedID int
 	// their separate configured credentials and endpoints.
 	run("UPDATE t_ai_tenant_llms SET api_base=?, api_key=? WHERE tenant_id=? AND mdl_type IN ('chat','embedding')", endpoint.URL+"/numeric", key, tenantID)
 	searchbot := service.NewSearchbotService(service.NewModelProviderService())
-	questions, err := searchbot.RelatedQuestions(t.Context(), tenantID, "question", "")
+	questions, err := searchbot.GenerateRelatedQuestions(t.Context(), tenantID, "question", "")
 	if err != nil || !slices.Equal(questions, []string{"Follow up"}) {
 		t.Fatalf("searchbot numeric chat: %v, %v", questions, err)
 	}

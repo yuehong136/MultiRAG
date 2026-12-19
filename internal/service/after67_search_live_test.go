@@ -127,7 +127,7 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	}
 	foreignID := numeric(foreign, "foreign", chat, active)
 	disabledID := numeric(owner, "disabled", chat, inactive)
-	wrongType := numeric(owner, "embedding", embed, active)
+	embeddingID := numeric(owner, "embedding", embed, active)
 	if err := db.Model(&entity.Tenant{}).Where("id = ?", owner).Update("tenant_llm_id", legacy.ID).Error; err != nil {
 		t.Fatal("default model update failed")
 	}
@@ -138,7 +138,7 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	for _, m := range []struct{ user, role, status string }{{owner, "owner", active}, {"s-member", "normal", active}, {"s-invite", "invite", active}, {"s-unknown", "unknown", active}, {"s-inactive", "normal", inactive}} {
 		create(&entity.UserTenant{ID: m.user, UserID: m.user, TenantID: owner, Role: m.role, Status: &m.status})
 	}
-	create(&entity.Knowledgebase{ID: "s-kb", TenantID: owner, CreatedBy: owner, Permission: "team", Status: &active})
+	create(&entity.Knowledgebase{ID: "s-kb", TenantID: owner, TenantEmbdID: &embeddingID, CreatedBy: owner, Permission: "team", Status: &active})
 	saved := &entity.Search{ID: "s-search", TenantID: owner, CreatedBy: owner, Name: "owned", Status: &active, SearchConfig: entity.JSONMap{"chat_id": legacy.ID, "llm_setting": map[string]any{"temperature": 0}}}
 	create(saved)
 	create(&entity.Search{ID: "s-foreign-search", TenantID: foreign, CreatedBy: foreign, Status: &active, SearchConfig: entity.JSONMap{}})
@@ -147,11 +147,11 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	if err := read.QueryRow("SELECT id FROM t_ai_tenant_llms WHERE tenant_id=$1 AND llm_factory=$2 AND llm_name=$3", owner, "OpenAI", name).Scan(&storedID); err != nil || storedID != legacy.ID || storedID <= 0 {
 		t.Fatal("numeric identity independent readback failed")
 	}
-	journal.Event("model-ID-independent-readback", map[string]any{"tenant": owner, "model_id": storedID, "foreign_model_id": foreignID, "disabled_model_id": disabledID, "wrong_type_model_id": wrongType})
+	journal.Event("model-ID-independent-readback", map[string]any{"tenant": owner, "model_id": storedID, "foreign_model_id": foreignID, "disabled_model_id": disabledID, "wrong_type_model_id": embeddingID})
 	factory := &after67CountingFactory{}
 	service := NewSearchbotService(NewModelProviderServiceWithCatalog(catalog, factory))
 	for _, actor := range []string{owner, "s-member"} {
-		got, err := service.RelatedQuestions(context.Background(), actor, "question", "s-search")
+		got, err := service.GenerateRelatedQuestions(context.Background(), actor, "question", "s-search")
 		if err != nil || !reflect.DeepEqual(got, []string{"First question", "Tenth question"}) {
 			t.Fatalf("authorized suggestions failed: %v", err)
 		}
@@ -162,7 +162,7 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 		if err := db.Table(table).Where("id = ?", owner).Update("status", "0").Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.RelatedQuestions(context.Background(), "s-member", "q", saved.ID); !errors.Is(err, ErrSearchbotAccessDenied) {
+		if _, err := service.GenerateRelatedQuestions(context.Background(), "s-member", "q", saved.ID); !errors.Is(err, ErrSearchbotAccessDenied) {
 			t.Fatal("inactive search owner was readable")
 		}
 		if _, err := service.chatModel(context.Background(), owner, strconv.FormatInt(legacy.ID, 10)); err == nil {
@@ -178,7 +178,7 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	}
 	before := calls.Load()
 	for _, tc := range []struct{ actor, id string }{{"s-member", "s-foreign-search"}, {owner, "missing"}, {owner, "s-deleted"}, {"s-invite", "s-search"}, {"s-unknown", "s-search"}, {"s-inactive", "s-search"}} {
-		if _, err := service.RelatedQuestions(context.Background(), tc.actor, "question", tc.id); !errors.Is(err, ErrSearchbotAccessDenied) {
+		if _, err := service.GenerateRelatedQuestions(context.Background(), tc.actor, "question", tc.id); !errors.Is(err, ErrSearchbotAccessDenied) {
 			t.Fatalf("inaccessible search accepted: %s %s", tc.actor, tc.id)
 		}
 	}
@@ -188,18 +188,18 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	if err := db.Model(&entity.UserTenant{}).Where("id = ?", owner).Update("status", "0").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.RelatedQuestions(context.Background(), owner, "q", saved.ID); !errors.Is(err, ErrSearchbotAccessDenied) || calls.Load() != before {
+	if _, err := service.GenerateRelatedQuestions(context.Background(), owner, "q", saved.ID); !errors.Is(err, ErrSearchbotAccessDenied) || calls.Load() != before {
 		t.Fatal("revoked owner membership reached model")
 	}
 	if err := db.Model(&entity.UserTenant{}).Where("id = ?", owner).Update("status", "1").Error; err != nil {
 		t.Fatal(err)
 	}
 
-	for _, bad := range []int64{foreignID, disabledID, wrongType, 999999} {
+	for _, bad := range []int64{foreignID, disabledID, embeddingID, 999999} {
 		if err := db.Model(&entity.Search{}).Where("id = ?", saved.ID).Update("search_config", entity.JSONMap{"chat_id": bad, "llm_setting": map[string]any{"temperature": 0}}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.RelatedQuestions(context.Background(), owner, "question", saved.ID); err == nil {
+		if _, err := service.GenerateRelatedQuestions(context.Background(), owner, "question", saved.ID); err == nil {
 			t.Fatal("unavailable numeric model accepted")
 		}
 	}
@@ -210,19 +210,19 @@ func TestAfter67SearchScopeSQLHTTP(t *testing.T) {
 	if err := db.Model(&entity.Search{}).Where("id = ?", saved.ID).Update("search_config", entity.JSONMap{"llm_setting": map[string]any{"temperature": 0}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.RelatedQuestions(context.Background(), owner, "question", saved.ID); err != nil {
+	if _, err := service.GenerateRelatedQuestions(context.Background(), owner, "question", saved.ID); err != nil {
 		t.Fatal("numeric tenant default failed")
 	}
 	before = calls.Load()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := service.RelatedQuestions(ctx, owner, "question", saved.ID); !errors.Is(err, context.Canceled) || calls.Load() != before {
+	if _, err := service.GenerateRelatedQuestions(ctx, owner, "question", saved.ID); !errors.Is(err, context.Canceled) || calls.Load() != before {
 		t.Fatal("pre-canceled request performed provider work")
 	}
 	slow.Store(true)
 	ctx, cancel = context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := service.RelatedQuestions(ctx, owner, "question", saved.ID); done <- err }()
+	go func() { _, err := service.GenerateRelatedQuestions(ctx, owner, "question", saved.ID); done <- err }()
 	select {
 	case <-entered:
 		cancel()

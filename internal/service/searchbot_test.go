@@ -62,7 +62,7 @@ func TestSearchbotGenerationRejectsBeforeModel(t *testing.T) {
 		}
 		calls := 0
 		s.bindModel = func(context.Context, string, any) (*models.ChatModel, error) { calls++; return nil, nil }
-		if _, err := s.RelatedQuestions(context.Background(), "member", "question", "search"); !errors.Is(err, ErrSearchbotArgument) || calls != 0 {
+		if _, err := s.GenerateRelatedQuestions(context.Background(), "member", "question", "search"); !errors.Is(err, ErrSearchbotArgument) || calls != 0 {
 			t.Fatalf("invalid setting %v: err=%v model calls=%d", setting, err, calls)
 		}
 	}
@@ -79,7 +79,7 @@ func TestSearchbotExplicitNullModelDoesNotUseDefault(t *testing.T) {
 			calls++
 			return nil, nil
 		}
-		if _, err := s.RelatedQuestions(context.Background(), "member", "question", "search"); !errors.Is(err, ErrSearchbotArgument) || calls != 0 {
+		if _, err := s.GenerateRelatedQuestions(context.Background(), "member", "question", "search"); !errors.Is(err, ErrSearchbotArgument) || calls != 0 {
 			t.Fatalf("null search configuration used default model: error=%v calls=%d", err, calls)
 		}
 	}
@@ -105,7 +105,7 @@ func TestSearchbotRelatedQuestionsTenantAndZeroConfig(t *testing.T) {
 		if name != "selected" || api.Context != ctx || cfg.Temperature == nil || *cfg.Temperature != 0 || cfg.TopP == nil || *cfg.TopP != 0 || cfg.MaxTokens == nil || *cfg.MaxTokens != 0 || cfg.Thinking == nil || *cfg.Thinking {
 			t.Fatal("tenant/model/request context or explicit zero configuration lost")
 		}
-		if len(messages) != 2 || messages[0].Content != "shared prompt" || messages[1].Content != "Keywords: question\nRelated search terms:\n" {
+		if len(messages) != 2 || messages[0].Content != "shared prompt" || messages[1].Content != "\nKeywords: question\nRelated search terms:\n    " {
 			t.Fatal("wrong messages")
 		}
 		answer := "<think>\n1. private reasoning\n</think>\n1. first\n10. tenth\nno list"
@@ -120,7 +120,7 @@ func TestSearchbotRelatedQuestionsTenantAndZeroConfig(t *testing.T) {
 		}
 		return bound, nil
 	}
-	got, err := s.RelatedQuestions(ctx, "member", "question", "search")
+	got, err := s.GenerateRelatedQuestions(ctx, "member", "question", "search")
 	if err != nil || !reflect.DeepEqual(got, []string{"first", "tenth"}) {
 		t.Fatalf("questions=%v error=%v", got, err)
 	}
@@ -147,7 +147,7 @@ func TestSearchbotRejectsWithoutModel(t *testing.T) {
 		modelCalls := 0
 		s.loadSearch = func(context.Context, string, string) (*entity.Search, error) { return nil, ErrSearchbotAccessDenied }
 		s.bindModel = func(context.Context, string, any) (*models.ChatModel, error) { modelCalls++; return nil, nil }
-		if _, err := s.RelatedQuestions(test.ctx, test.user, test.question, test.search); !errors.Is(err, test.want) || modelCalls != 0 {
+		if _, err := s.GenerateRelatedQuestions(test.ctx, test.user, test.question, test.search); !errors.Is(err, test.want) || modelCalls != 0 {
 			t.Fatalf("err=%v calls=%d want=%v", err, modelCalls, test.want)
 		}
 	}
@@ -203,23 +203,8 @@ func TestSearchbotCancellationAfterDriver(t *testing.T) {
 	s.bindModel = func(context.Context, string, any) (*models.ChatModel, error) {
 		return models.NewChatModel(driver, &name, nil), nil
 	}
-	if _, err := s.RelatedQuestions(ctx, "owner", "question", ""); !errors.Is(err, context.Canceled) {
+	if _, err := s.GenerateRelatedQuestions(ctx, "owner", "question", ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("late response accepted: %v", err)
-	}
-}
-
-func TestSearchbotParseQuestions(t *testing.T) {
-	for _, test := range []struct {
-		input string
-		want  []string
-	}{
-		{"", []string{}}, {"no suggestions", []string{}},
-		{"  1. first  \n10. tenth\nnot numbered\n2. ", []string{"first", "tenth"}},
-		{"<think>\n1. hidden forever", []string{}},
-	} {
-		if got := parseSearchbotQuestions(test.input); !reflect.DeepEqual(got, test.want) {
-			t.Errorf("parse %q = %v, want %v", test.input, got, test.want)
-		}
 	}
 }
 

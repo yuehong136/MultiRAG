@@ -128,7 +128,7 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 		return err
 	}
 	options.chatID = selector
-	settings, err := searchbotGeneration(entity.JSONMap(config))
+	settings, err := relatedQuestionsConfig(entity.JSONMap(config))
 	if err != nil {
 		return err
 	}
@@ -223,17 +223,13 @@ func streamVisibleAnswer(ctx context.Context, model *models.ChatModel, history [
 	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
 		return "", "", fmt.Errorf("chat model unavailable")
 	}
-	local, api := *model, models.APIConfig{}
-	if model.APIConfig != nil {
-		api = *model.APIConfig
-	}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
-	api.Context, local.APIConfig = child, &api
+
 	var parser ThinkStreamState
 	var answer, reasoning strings.Builder
 	var firstError error
-	err := local.ChatStreamlyWithSender(history, settings, func(content, thought *string) error {
+	err := chatStreamWithContext(child, model, history, settings, func(content, thought *string) error {
 		if firstError != nil {
 			return firstError
 		}

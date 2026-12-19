@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
@@ -39,10 +40,14 @@ func (p *searchRuntime) RetrievalTest(ctx context.Context, req *service.Retrieva
 func (p *searchRuntime) FetchChunkVectors(context.Context, *service.ChunkVectorRequest, string) (*service.ChunkVectorResult, error) {
 	return nil, errors.New("unexpected vector lookup")
 }
-func (p *searchRuntime) RelatedQuestions(context.Context, string, string, string) ([]string, error) {
+func (p *searchRuntime) GenerateRelatedQuestions(ctx context.Context, userID, question, searchID string) ([]string, error) {
+	if ctx.Err() == nil && userID == p.owner && question == "what" && searchID == "target" {
+		return []string{"first", "tenth"}, nil
+	}
 	return nil, errors.New("unexpected related questions")
 }
-func (p *searchRuntime) Chat(ctx context.Context, owner string, selector any, prompt string) (string, error) {
+func (p *searchRuntime) Chat(ctx context.Context, owner string, selector any, messages []models.Message, config map[string]interface{}) (string, error) {
+	prompt, _ := messages[0].Content.(string)
 	if ctx.Err() != nil || owner != p.owner || selector != "saved-chat@OpenAI" || !strings.Contains(prompt, "evidence") {
 		return "", errors.New("incorrect model context")
 	}
@@ -97,6 +102,14 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 		}
 		if json.Unmarshal([]byte(result), &envelope) != nil || envelope.Code == nil || *envelope.Code == 0 {
 			t.Fatalf("denial required, got %s", result)
+		}
+	}
+	for path, token := range map[string]string{"chat/recommendation": f.jwt, "searchbots/related_questions": f.beta} {
+		const req = `{"question":"what","search_id":"target"}`
+		denied(send(path, "", req))
+		denied(send(path, token, `{"question":" "}`))
+		if result := send(path, token, req); !strings.Contains(result, `"data":["first","tenth"]`) {
+			t.Fatalf("%s: %s", path, result)
 		}
 	}
 	base := "searches/" + id + "/completions"

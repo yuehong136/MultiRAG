@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
+
 	"strconv"
 	"strings"
 
@@ -18,8 +18,6 @@ import (
 var (
 	ErrSearchbotArgument     = errors.New("invalid related questions request")
 	ErrSearchbotAccessDenied = errors.New("search app is not accessible")
-	searchbotQuestionRE      = regexp.MustCompile(`^\s*[0-9]+\.\s+(.+?)\s*$`)
-	searchbotThinkRE         = regexp.MustCompile(`(?s)<think>.*?(?:</think>|$)`)
 )
 
 // SearchbotService generates suggestions using the authorized search tenant's model.
@@ -36,67 +34,6 @@ func NewSearchbotService(provider *ModelProviderService) *SearchbotService {
 	s := &SearchbotService{provider: provider, loadSearch: readableSearch, loadTenant: searchbotTenant, loadLegacy: searchbotLegacy, loadPrompt: LoadPrompt}
 	s.bindModel = s.chatModel
 	return s
-}
-
-// RelatedQuestions rejects invalid and inaccessible requests before model resolution.
-func (s *SearchbotService) RelatedQuestions(ctx context.Context, userID, question, searchID string) ([]string, error) {
-	if ctx == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(question) == "" || searchID != strings.TrimSpace(searchID) || len(searchID) > 128 {
-		return nil, ErrSearchbotArgument
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	tenantID := userID
-	config := entity.JSONMap{}
-	if searchID != "" {
-		search, err := s.loadSearch(ctx, userID, searchID)
-		if err != nil {
-			return nil, err
-		}
-		if search == nil || strings.TrimSpace(search.TenantID) == "" {
-			return nil, ErrSearchbotAccessDenied
-		}
-		if search.SearchConfig == nil {
-			return nil, ErrSearchbotArgument
-		}
-		tenantID, config = search.TenantID, search.SearchConfig
-	}
-	if value, exists := config["chat_id"]; exists && value == nil {
-		return nil, ErrSearchbotArgument
-	}
-	selector, err := searchbotSelector(config["chat_id"])
-	if err != nil {
-		return nil, err
-	}
-	generation, err := searchbotGeneration(config)
-	if err != nil {
-		return nil, err
-	}
-	prompt, err := s.loadPrompt("related_question")
-	if err != nil {
-		return nil, err
-	}
-	model, err := s.bindModel(ctx, tenantID, selector)
-	if err != nil {
-		return nil, err
-	}
-	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
-		return nil, errors.New("related questions model is unavailable")
-	}
-	// Bind the context to a copy; callers may reuse a model without context races.
-	local, api := *model, models.APIConfig{}
-	if model.APIConfig != nil {
-		api = *model.APIConfig
-	}
-	api.Context, local.APIConfig = ctx, &api
-	response, err := local.ChatWithMessages([]models.Message{
-		{Role: "system", Content: prompt},
-		{Role: "user", Content: "Keywords: " + question + "\nRelated search terms:\n"},
-	}, generation)
-	if err != nil {
-		return nil, err
-	}
-	return parseSearchbotQuestions(*response.Answer), nil
 }
 
 // readableSearch never reads an inaccessible search configuration into the caller.
@@ -183,7 +120,7 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 		}
 		return s.legacyChatModel(ctx, tenantID, id, row)
 	}
-	model, err := s.provider.GetChatModel(tenantID, reference)
+	model, err := s.provider.GetChatModelWithContext(ctx, tenantID, reference)
 	if err != nil {
 		return nil, err
 	}
@@ -283,80 +220,4 @@ func searchbotSelector(value any) (string, error) {
 		return "", ErrSearchbotArgument
 	}
 	return reference, nil
-}
-
-func searchbotGeneration(config entity.JSONMap) (map[string]interface{}, error) {
-	raw, exists := config["llm_setting"]
-	if !exists {
-		return map[string]interface{}{"temperature": 0.9}, nil
-	}
-	settings, ok := raw.(map[string]interface{})
-	if !ok {
-		if typed, valid := raw.(entity.JSONMap); valid {
-			settings, ok = map[string]interface{}(typed), true
-		}
-	}
-	if !ok {
-		return nil, ErrSearchbotArgument
-	}
-	data, err := json.Marshal(settings)
-	if err != nil {
-		return nil, ErrSearchbotArgument
-	}
-	var parsed struct {
-		Temperature *float64  `json:"temperature"`
-		TopP        *float64  `json:"top_p"`
-		MaxTokens   *int      `json:"max_tokens"`
-		Vision      *bool     `json:"vision"`
-		Thinking    *bool     `json:"thinking"`
-		Stream      *bool     `json:"stream"`
-		DoSample    *bool     `json:"do_sample"`
-		Stop        *[]string `json:"stop"`
-		Effort      *string   `json:"reasoning_effort"`
-		EffortAlias *string   `json:"effort"`
-		Verbosity   *string   `json:"verbosity"`
-	}
-	if err := json.Unmarshal(data, &parsed); err != nil || parsed.Temperature != nil && (*parsed.Temperature < 0 || *parsed.Temperature > 2) || parsed.TopP != nil && (*parsed.TopP < 0 || *parsed.TopP > 1) || parsed.MaxTokens != nil && *parsed.MaxTokens < 0 {
-		return nil, ErrSearchbotArgument
-	}
-	result := make(map[string]interface{}, len(settings))
-	for key, value := range settings {
-		if key != "parameter" {
-			result[key] = value
-		}
-	}
-	return result, nil
-}
-
-func parseSearchbotQuestions(answer string) []string {
-	questions := make([]string, 0)
-	for _, line := range strings.Split(searchbotThinkRE.ReplaceAllString(answer, ""), "\n") {
-		if match := searchbotQuestionRE.FindStringSubmatch(line); len(match) == 2 {
-			if question := strings.TrimSpace(match[1]); question != "" {
-				questions = append(questions, question)
-			}
-		}
-	}
-	return questions
-}
-
-// Chat uses the same live model owner, numeric bindings and cancellation as related questions.
-func (s *SearchbotService) Chat(ctx context.Context, tenantID string, selector any, prompt string) (string, error) {
-	model, err := s.bindModel(ctx, tenantID, selector)
-	if err != nil {
-		return "", err
-	}
-	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
-		return "", errors.New("mind map model unavailable")
-	}
-	local, api := *model, models.APIConfig{}
-	if model.APIConfig != nil {
-		api = *model.APIConfig
-	}
-	api.Context, local.APIConfig = ctx, &api
-	response, err := local.ChatWithMessages([]models.Message{{Role: "user", Content: prompt}, {Role: "user", Content: "Output:"}}, map[string]interface{}{"thinking": false})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(searchbotThinkRE.ReplaceAllString(*response.Answer, "")), nil
 }

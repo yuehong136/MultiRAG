@@ -15,16 +15,6 @@ import (
 	"multirag/internal/service"
 )
 
-type relatedQuestionsService interface {
-	RelatedQuestions(context.Context, string, string, string) ([]string, error)
-}
-
-// SearchbotRequest contains the caller's question and optional saved search.
-type SearchbotRequest struct {
-	Question string `json:"question"`
-	SearchID string `json:"search_id,omitempty"`
-}
-
 type chunkRetriever interface {
 	RetrievalTest(context.Context, *service.RetrievalTestRequest, string) (*service.RetrievalTestResponse, error)
 }
@@ -89,40 +79,7 @@ func NewSearchbotHandler(svc relatedQuestionsService, retrievers ...chunkRetriev
 }
 
 func (h *SearchbotHandler) Handle(c *gin.Context) {
-	user, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		jsonError(c, code, message)
-		return
-	}
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
-		return
-	}
-	var req SearchbotRequest
-	if err := bindObjectJSON(c, &req); err != nil || strings.TrimSpace(req.Question) == "" || req.SearchID != strings.TrimSpace(req.SearchID) {
-		jsonError(c, common.CodeArgumentError, "Invalid related questions request")
-		return
-	}
-	if h.service == nil {
-		jsonError(c, common.CodeOperatingError, "Related questions are unavailable")
-		return
-	}
-	questions, err := h.service.RelatedQuestions(c.Request.Context(), user.ID, req.Question, req.SearchID)
-	if err != nil {
-		switch {
-		case errors.Is(err, service.ErrSearchbotArgument):
-			jsonError(c, common.CodeArgumentError, "Invalid related questions request")
-		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			jsonError(c, common.CodeAuthenticationError, "No authorization for the selected search")
-		default:
-			jsonError(c, common.CodeOperatingError, "Related questions are unavailable")
-		}
-		return
-	}
-	if questions == nil {
-		questions = []string{}
-	}
-	jsonResponse(c, common.CodeSuccess, questions, "")
+	runRecommendation(c, h.service)
 }
 
 // RetrievalTest handles POST /api/v1/searchbots/retrieval_test through the same

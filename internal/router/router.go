@@ -294,6 +294,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
 			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
 			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)

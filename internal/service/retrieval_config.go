@@ -22,7 +22,7 @@ func savedRetrievalRequest(req *RetrievalTestRequest, config map[string]interfac
 	fields := map[string]interface{}{}
 	for _, key := range []string{"similarity_threshold", "vector_similarity_weight", "top_k", "use_kg", "cross_languages", "rerank_id", "tenant_rerank_id", "keyword", "doc_ids", "meta_data_filter"} {
 		if value, ok := config[key]; ok {
-			if value == nil && (key == "similarity_threshold" || key == "vector_similarity_weight" || key == "top_k" || key == "use_kg" || key == "keyword") {
+			if value == nil && (key == "similarity_threshold" || key == "vector_similarity_weight" || key == "top_k" || key == "use_kg" || key == "keyword" || key == "meta_data_filter") {
 				return nil, fmt.Errorf("%w: saved %s cannot be null", ErrRetrievalArgument, key)
 			}
 			fields[key] = value

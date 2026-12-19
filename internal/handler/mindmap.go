@@ -28,11 +28,13 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/service"
 )
 
 type chatLLM interface {
-	Chat(context.Context, string, any, string) (string, error)
+	relatedQuestionsService
+	Chat(context.Context, string, any, []models.Message, map[string]interface{}) (string, error)
 }
 
 type mindMapRunConfig struct {
@@ -106,7 +108,7 @@ func runMindMap(c *gin.Context, searchSvc *service.SearchService, chunks chunkRe
 		jsonResponse(c, common.CodeSuccess, mindMapNode{ID: "root", Children: []mindMapNode{}}, "success")
 		return
 	}
-	answer, err := llm.Chat(ctx, owner, cfg["chat_id"], mindMapPrompt(strings.Join(sections, "\n")))
+	answer, err := llm.Chat(ctx, owner, cfg["chat_id"], []models.Message{{Role: "user", Content: mindMapPrompt(strings.Join(sections, "\n"))}, {Role: "user", Content: "Output:"}}, map[string]interface{}{"thinking": false})
 	if err != nil || strings.TrimSpace(answer) == "" {
 		fail(err)
 		return
