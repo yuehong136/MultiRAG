@@ -195,13 +195,13 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenCreate:
 		return p.parseAPICreateCommands()
 	case TokenDrop:
-		return p.parseDropCommand()
+		return p.parseAPIDropCommands()
 	case TokenAdd:
-		return p.parseAddCommand()
+		return p.parseAPIAddCommands()
 	case TokenDelete:
-		return p.parseDeleteCommand()
+		return p.parseAPIDeleteCommands()
 	case TokenAlter:
-		return p.parseUserAlterCommand()
+		return p.parseAPIAlterCommands()
 	case TokenSet:
 		return p.parseAPISetCommands()
 	case TokenReset:
@@ -209,7 +209,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenImport:
 		return p.parseImportCommand()
 	case TokenInsert:
-		return p.parseInsertCommand()
+		return p.parseDevInsertCommand()
 	case TokenSearch:
 		return p.parseSearchCommand()
 	case TokenParse:
@@ -245,9 +245,9 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenGet:
 		return p.parseGetCommand()
 	case TokenUpdate:
-		return p.parseUpdateCommand()
+		return p.parseDevUpdateCommand()
 	case TokenRemove:
-		return p.parseRemoveCommand()
+		return p.parseAPIRemoveCommands()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -398,7 +398,7 @@ func (p *Parser) parseBenchmarkCommand(admin bool) (*Command, error) {
 func (p *Parser) parseUserStatement() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenDelete:
-		return p.parseDeleteCommand()
+		return p.parseAPIDeleteCommands()
 	case TokenGet:
 		return p.parseGetCommand()
 	case TokenPing:
@@ -408,9 +408,9 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenCreate:
 		return p.parseAPICreateCommands()
 	case TokenDrop:
-		return p.parseDropCommand()
+		return p.parseAPIDropCommands()
 	case TokenAlter:
-		return p.parseUserAlterCommand()
+		return p.parseAPIAlterCommands()
 	case TokenList:
 		return p.parseAPIListCommands()
 	case TokenParse:
@@ -418,13 +418,13 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenImport:
 		return p.parseImportCommand()
 	case TokenInsert:
-		return p.parseInsertCommand()
+		return p.parseDevInsertCommand()
 	case TokenSearch:
 		return p.parseSearchCommand()
 	case TokenUpdate:
-		return p.parseUpdateCommand()
+		return p.parseDevUpdateCommand()
 	case TokenRemove:
-		return p.parseRemoveCommand()
+		return p.parseAPIRemoveCommands()
 	default:
 		return nil, fmt.Errorf("invalid user statement: %s", p.curToken.Value)
 	}

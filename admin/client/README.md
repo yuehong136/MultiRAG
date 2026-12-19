@@ -46,10 +46,14 @@ It consists of a server-side Service and a command-line client (CLI), both imple
 ### Using the MultiRAG CLI
 
 1.  Ensure the Admin Service is running.
-2.  Install multirag-cli.
+2.  From the repository root, install the Python admin client in an isolated tool environment.
+
     ```bash
-    pip install multirag-cli==0.9.9
+    uv tool install ./admin/client
     ```
+
+    You can also use `pipx install ./admin/client`. The [Go client](../../internal/cli/README.md)
+    has the same executable name. Use `./bin/multirag-cli` to select the Go build.
 3.  Launch the CLI client:
     ```bash
     multirag-cli -h 127.0.0.1 -p 8130

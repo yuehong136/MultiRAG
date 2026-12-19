@@ -12,7 +12,7 @@ import (
 )
 
 func TestProviderMutationsAuthenticateAndReturnNilOnFailure(t *testing.T) {
-	commands := []string{`CREATE PROVIDER 'VLLM' INSTANCE 'one' URL 'http://localhost:8000/v1';`, `CREATE PROVIDER 'New API' INSTANCE 'one' KEY 'fixture' URL 'https://owned.invalid/v1';`, `ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`}
+	commands := []string{`CREATE PROVIDER 'VLLM' INSTANCE 'one' URL 'http://localhost:8000/v1';`, `CREATE PROVIDER 'New API' INSTANCE 'one' KEY 'fixture' URL 'https://owned.invalid/v1';`, `ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`}
 	for _, credential := range []string{"api", "login"} {
 		for i, syntax := range commands {
 			for _, reply := range []struct {
@@ -69,7 +69,7 @@ func TestProviderMutationsRejectMissingCredentialsBeforeHTTP(t *testing.T) {
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.Host = host
 	client.HTTPClient.Port = number
-	for _, syntax := range []string{`CREATE PROVIDER 'VLLM' INSTANCE 'one' URL 'http://localhost:8000/v1';`, `CREATE PROVIDER 'New API' INSTANCE 'one' KEY 'fixture' URL 'https://owned.invalid/v1';`, `ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' WITH TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`} {
+	for _, syntax := range []string{`CREATE PROVIDER 'VLLM' INSTANCE 'one' URL 'http://localhost:8000/v1';`, `CREATE PROVIDER 'New API' INSTANCE 'one' KEY 'fixture' URL 'https://owned.invalid/v1';`, `ADD PROVIDER 'Xinference';`, `DELETE PROVIDER 'Xinference';`, `ADD PROVIDER 'Xinference' INSTANCE 'one' KEY '' URL 'http://localhost:9997';`, `ADD MODEL 'version' TO PROVIDER 'Replicate' INSTANCE 'one' TOKENS 2048 CHAT;`, `DELETE PROVIDER 'Replicate' INSTANCE 'one' MODELS 'version';`, `DELETE PROVIDER 'Replicate' INSTANCE 'one';`} {
 		cmd, err := NewParser(syntax).Parse(false)
 		if err != nil {
 			t.Fatal(err)

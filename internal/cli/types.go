@@ -53,6 +53,7 @@ const (
 	TokenAgents
 	TokenAgent
 	TokenMemory
+	TokenMemories
 	TokenRole
 	TokenRoles
 	TokenDescription

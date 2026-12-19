@@ -2206,3 +2206,26 @@ async def test_vllm_without_key_discovery_probe_create_and_runtime(http: tuple[A
             await adapter.async_client.close()
             adapter.client.close()
         assert calls == [("/v1/models", True)] + [("/v1/chat/completions", True)] * 5
+
+
+def test_provider_case_fallback_preserves_explicit_identity(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    root = "/api/v1/providers"
+    created = client.put(root, json={"provider_name": " oPeNaI "})
+    assert created.status_code == 200 and created.json()["data"]["name"] == "OpenAI"
+    registered = created.json()["data"]["id"]
+    assert client.put(root, json={"provider_name": "OPENAI"}).status_code == 409
+    assert client.get(root + "/openai/instances").json()["data"]["items"] == []
+    assert client.get(root + "/openai").json()["data"]["name"] == "OpenAI"
+    legacy = uuid4().hex
+    with Session(engine) as db:
+        db.add(TenantModelProvider(id=legacy, tenant_id=owner, provider_name="OPENAI", status="active"))
+        db.commit()
+    assert client.delete(root + "/openai").status_code == 404
+    with Session(engine) as reader:
+        assert reader.get(TenantModelProvider, legacy) and reader.get(TenantModelProvider, registered)
+    assert client.delete(root + "/OPENAI").status_code == 200
+    with Session(engine) as reader:
+        assert reader.get(TenantModelProvider, legacy) is None
+        assert reader.get(TenantModelProvider, registered).provider_name == "OpenAI"
+    assert client.delete(root + "/openai").status_code == 200

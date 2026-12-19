@@ -18,6 +18,7 @@ MultiRAG_SERVER_BINARY="$PROJECT_ROOT/bin/server_main"
 ADMIN_SERVER_BINARY="$PROJECT_ROOT/bin/admin_server"
 INGESTOR_BINARY="$PROJECT_ROOT/bin/ingestor"
 MULTIRAG_CLI_BINARY="$PROJECT_ROOT/bin/multirag-cli"
+STRIP_SYMBOLS=""
 
 echo -e "${GREEN}=== MultiRAG Go Server Build Script ===${NC}"
 
@@ -159,12 +160,16 @@ build_go() {
         exit 1
     fi
     
+    local strip_flags=()
+    if [ -n "$STRIP_SYMBOLS" ]; then
+        strip_flags=(-ldflags="-s -w")
+    fi
     mkdir -p "$PROJECT_ROOT/bin"
     echo "Building Go binaries: $MultiRAG_SERVER_BINARY, $ADMIN_SERVER_BINARY, $INGESTOR_BINARY, and $MULTIRAG_CLI_BINARY"
-    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
-    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
-    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
-    go build -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MultiRAG_SERVER_BINARY" ./cmd/server_main.go
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$ADMIN_SERVER_BINARY" ./cmd/admin_server.go
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$INGESTOR_BINARY" ./cmd/ingestor.go
+    go build "${strip_flags[@]}" -tags "$MULTIRAG_GO_BUILD_TAGS" -o "$MULTIRAG_CLI_BINARY" ./cmd/multirag-cli.go
 
     if [ ! -f "$MultiRAG_SERVER_BINARY" ]; then
         echo -e "${RED}Error: Failed to build MultiRAG server binary${NC}"
@@ -279,6 +284,7 @@ OPTIONS:
     --cpp, -c       Build only C++ static library
     --cpp-test      Build the C++ analyzer test executable
     --go, -g        Build Go services and CLI (requires C++ library to be built)
+    --strip, -s     Strip debug symbols from Go binaries (off by default)
     --test, -t      Run Go tests. Forward go test flags and packages after --.
     --clean, -C     Clean all build artifacts
     --run, -r       Build and run the Go services [--config PATH]
@@ -305,6 +311,23 @@ EOF
 
 # Main function
 main() {
+    local args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --strip|-s) STRIP_SYMBOLS=1 ;;
+            --) args+=("$@"); break ;;
+            --config)
+                args+=("$1")
+                if [ "$#" -gt 1 ]; then
+                    shift
+                    args+=("$1")
+                fi
+                ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    set -- "${args[@]}"
     case "${1:-}" in
         --cpp|-c)
             check_cpp_deps

@@ -215,6 +215,9 @@ func (c *MultiRAGClient) showProviderObject(cmd *Command, suffix string, instanc
 	if err != nil {
 		return nil, fmt.Errorf("provider request failed")
 	}
+	if resp.StatusCode == http.StatusNotImplemented {
+		return nil, fmt.Errorf("provider operation not implemented in the open-source edition")
+	}
 	if err := checkResponse(cmd.Type, resp, true); err != nil {
 		return nil, err
 	}
@@ -696,11 +699,7 @@ func providerOperation(resp *Response, err error) (ResponseIf, error) {
 	if resp.StatusCode == http.StatusNotImplemented {
 		return nil, fmt.Errorf("provider operation not implemented in the open-source edition")
 	}
-	if _, err := modelMutationResponse(resp.StatusCode, resp.Body, "provider operation"); err != nil {
-		return nil, err
-	}
-	// A remote message or data field can contain a credential.
-	return &SimpleResponse{Message: "success"}, nil
+	return HandleSimpleResponse(resp, "provider operation")
 }
 func (c *MultiRAGClient) CommonCheckProviderWithKey(cmd *Command) (ResponseIf, error) {
 	payload := make(map[string]interface{})

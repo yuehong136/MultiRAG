@@ -97,11 +97,11 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	if m.providerManager == nil {
 		return common.CodeServerError, errors.New("provider catalog unavailable")
 	}
-	providerName = strings.TrimSpace(providerName)
-	_, err := m.providerManager.GetProviderByName(providerName)
-	if err != nil {
-		return common.CodeNotFound, err
+	catalog := m.providerManager.FindProvider(strings.TrimSpace(providerName))
+	if catalog == nil {
+		return common.CodeNotFound, errors.New("provider not found")
 	}
+	providerName = catalog.Name
 
 	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
 	if err != nil {
@@ -133,14 +133,12 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 		if err := tx.Where("tenant_id = ? AND user_id = ? AND role = ? AND status = ?", tenantID, userID, "owner", "1").Take(&owner).Error; err != nil {
 			return err
 		}
-		if providerName == "SILICONFLOW" {
-			var existing int64
-			if err := dao.TenantProviderByName(tx, tenantID, providerName).Model(&entity.TenantModelProvider{}).Count(&existing).Error; err != nil {
-				return err
-			}
-			if existing != 0 {
-				return gorm.ErrDuplicatedKey
-			}
+		var existing int64
+		if err := tx.Model(&entity.TenantModelProvider{}).Where("tenant_id=? AND lower(provider_name)=?", tenantID, strings.ToLower(providerName)).Count(&existing).Error; err != nil {
+			return err
+		}
+		if existing != 0 {
+			return gorm.ErrDuplicatedKey
 		}
 		return tx.Create(tenantModelProvider).Error
 	})
@@ -238,7 +236,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	if err := dao.DB.WithContext(ctx).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
 		return nil, err
 	}
-	providerInfo := m.providerManager.FindProvider(providerName)
+	providerInfo := m.providerManager.FindProvider(provider.ProviderName)
 	if providerInfo == nil {
 		return nil, fmt.Errorf("provider %s not found", providerName)
 	}
@@ -274,6 +272,7 @@ func (m *ModelProviderService) CreateProviderInstance(providerName, instanceName
 	if strings.TrimSpace(instanceName) == "" || strings.Contains(instanceName, "@") {
 		return common.CodeBadRequest, fmt.Errorf("invalid instance name")
 	}
+	providerName = strings.TrimSpace(providerName)
 	if strings.TrimSpace(apiKey) == "" && !providerAllowsEmptyModelKey(providerName) {
 		return common.CodeBadRequest, fmt.Errorf("API key is required")
 	}

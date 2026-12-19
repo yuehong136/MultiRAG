@@ -439,7 +439,7 @@ func TestAfter2836ModelsHTTPCLIAndSQL(t *testing.T) {
 			runCLI("after2836-f-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			for _, declaration := range []struct{ name, kind string }{{p.chat, "CHAT"}, {p.embed, "EMBEDDING"}, {p.rerank, "RERANKER"}, {p.parse, "DOC_PARSE"}} {
 				if p.dynamic && declaration.name != "" {
-					runCLI("after2836-f-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH %s TOKENS 2048;`, declaration.name, p.name, instance, declaration.kind), true, "")
+					runCLI("after2836-f-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q %s TOKENS 2048;`, declaration.name, p.name, instance, declaration.kind), true, "")
 					var typ, extra string
 					wantType := strings.ToLower(declaration.kind)
 					if wantType == "reranker" {

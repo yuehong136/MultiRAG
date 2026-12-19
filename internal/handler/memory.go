@@ -290,46 +290,20 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 //   - Deletes the specified memory record
 //   - Also deletes associated message data
 func (h *MemoryHandler) DeleteMemory(c *gin.Context) {
-	// Get memory_id from URL path
-	memoryID := c.Param("memory_id")
-	if memoryID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "memory_id is required",
-			"data":    nil,
-		})
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
 		return
 	}
-
-	// Call service layer to delete memory
-	err := h.memoryService.DeleteMemory(memoryID)
-	if err != nil {
-		errMsg := err.Error()
-		// Check if it's a "not found" error
-		if strings.Contains(errMsg, "not found") {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": errMsg,
-				"data":    nil,
-			})
-			return
+	if err := h.memoryService.DeleteMemory(c.Request.Context(), user.ID, c.Param("memory_id")); err != nil {
+		if errors.Is(err, service.ErrMemoryUnavailable) {
+			jsonError(c, common.CodeNotFound, "memory unavailable")
+		} else {
+			jsonError(c, common.CodeServerError, "failed to delete memory")
 		}
-
-		// Other errors return server error
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": errMsg,
-			"data":    nil,
-		})
 		return
 	}
-
-	// Return success response
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    nil,
-	})
+	jsonResponse(c, common.CodeSuccess, true, "success")
 }
 
 // ListMemories handles GET request for listing Memories
@@ -397,16 +371,11 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	}
 
 	// Call service layer to get memory list
-	result, err := h.memoryService.ListMemories(user.ID, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
+	result, err := h.memoryService.ListMemories(c.Request.Context(), user.ID, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": err.Error(),
-			"data":    nil,
-		})
+		jsonError(c, common.CodeServerError, "failed to list memories")
 		return
 	}
-
 	// Return success response
 	c.JSON(http.StatusOK, gin.H{
 		"code":    common.CodeSuccess,

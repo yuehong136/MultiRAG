@@ -21,77 +21,7 @@ func (p *Parser) finishDatasetCommand() error {
 	return nil
 }
 
-func (p *Parser) parseGetCommand() (*Command, error) {
-	p.nextToken()
-	if p.curToken.Type == TokenMetadata {
-		return p.parseGetMetadata()
-	}
-	if p.curToken.Type != TokenChunk {
-		return nil, fmt.Errorf("expected CHUNK after GET")
-	}
-	cmd, err := p.parseChunkIdentity("get_chunk")
-	if err != nil {
-		return nil, err
-	}
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// parseChunkIdentity consumes CHUNK 'id' OF DOCUMENT 'id' IN DATASET 'reference'.
-func (p *Parser) parseChunkIdentity(kind string) (*Command, error) {
-	p.nextToken()
-	cmd := NewCommand(kind)
-	for i, field := range []string{"chunk_id", "doc_id", "dataset_name"} {
-		value, err := p.parseQuotedString()
-		if err != nil || strings.TrimSpace(value) == "" {
-			return nil, fmt.Errorf("non-empty %s required", field)
-		}
-		cmd.Params[field] = value
-		p.nextToken()
-		expected := [][]int{{TokenOf, TokenDocument}, {TokenIn, TokenDataset}, {}}[i]
-		for _, token := range expected {
-			if p.curToken.Type != token {
-				return nil, fmt.Errorf("unexpected chunk identity token: %s", p.curToken.Value)
-			}
-			p.nextToken()
-		}
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseGetMetadata() (*Command, error) {
-	p.nextToken()
-	for _, token := range []int{TokenOf, TokenDataset} {
-		if p.curToken.Type != token {
-			return nil, fmt.Errorf("expected OF DATASET after METADATA")
-		}
-		p.nextToken()
-	}
-	names := []string{}
-	seen := map[string]bool{}
-	for p.curToken.Type == TokenQuotedString {
-		name, err := p.parseQuotedString()
-		if err != nil || strings.TrimSpace(name) == "" || seen[name] {
-			return nil, fmt.Errorf("distinct non-empty dataset names required")
-		}
-		seen[name] = true
-		names = append(names, name)
-		p.nextToken()
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("dataset names required")
-	}
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	cmd := NewCommand("get_metadata")
-	cmd.Params["dataset_names"] = names
-	return cmd, nil
-}
-
-func (c *MultiRAGClient) GetChunk(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevGetChunkCommand(cmd *Command) (ResponseIf, error) {
 	started := time.Now()
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
@@ -123,7 +53,7 @@ func (c *MultiRAGClient) GetChunk(cmd *Command) (ResponseIf, error) {
 	return &CommonDataResponse{Data: data, Duration: time.Since(started).Seconds()}, nil
 }
 
-func (c *MultiRAGClient) GetMetadata(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevGetMetadataCommand(cmd *Command) (ResponseIf, error) {
 	started := time.Now()
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")

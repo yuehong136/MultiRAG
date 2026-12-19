@@ -419,13 +419,13 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 			record(map[string]any{"action": "intent", "kind": "sql-instance", "case": activeCase, "run_id": caseID, "tenant": "after0fb-d-owner-tenant", "provider": p.name, "instance": instance})
 			runCLI("after0fb-d-owner", fmt.Sprintf(`ADD PROVIDER %q INSTANCE %q KEY %q URL %q REGION 'office';`, p.name, instance, key, base), true, "")
 			if p.name == "TokenHub" {
-				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q WITH EMBEDDING TOKENS 2048;`, p.embed, p.name, instance), true, "")
+				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL %q TO PROVIDER %q INSTANCE %q EMBEDDING TOKENS 2048;`, p.embed, p.name, instance), true, "")
 			}
 			if p.name == "mineru_local" {
-				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL 'pipeline' TO PROVIDER %q INSTANCE %q WITH DOC_PARSE TOKENS 2048;`, p.name, instance), true, "")
+				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL 'pipeline' TO PROVIDER %q INSTANCE %q DOC_PARSE TOKENS 2048;`, p.name, instance), true, "")
 			}
 			if p.name == "xAI" {
-				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL 'stt' TO PROVIDER 'xAI' INSTANCE %q WITH ASR TOKENS 2048;`, instance), true, "")
+				runCLI("after0fb-d-owner", fmt.Sprintf(`ADD MODEL 'stt' TO PROVIDER 'xAI' INSTANCE %q ASR TOKENS 2048;`, instance), true, "")
 			}
 			var storedKey, extra, id string
 			if err := readback.QueryRow(`SELECT i.id,i.api_key,i.extra FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.provider_name=$1 AND i.instance_name=$2 AND p.tenant_id='after0fb-d-owner-tenant'`, p.name, instance).Scan(&id, &storedKey, &extra); err != nil || storedKey != key || !strings.Contains(extra, base) || !strings.Contains(extra, "office") {

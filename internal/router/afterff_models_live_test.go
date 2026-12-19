@@ -490,7 +490,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	if err := read.QueryRow("SELECT count(*) FROM tenant_model_instance WHERE provider_id=$1 AND instance_name=$2", providerID, duplicateInstance).Scan(&stored); err != nil || stored != 1 {
 		t.Fatal("duplicate instance SQL rows")
 	}
-	command, err := cli.NewParser("ADD MODEL 'cli-zero' TO PROVIDER 'vllm' INSTANCE '" + instanceName + "' WITH TOKENS 0 CHAT VISION;").Parse(false)
+	command, err := cli.NewParser("ADD MODEL 'cli-zero' TO PROVIDER 'vllm' INSTANCE '" + instanceName + "' TOKENS 0 CHAT VISION;").Parse(false)
 	if err != nil {
 		t.Fatal("CLI zero declaration parse failed")
 	}

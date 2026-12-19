@@ -583,7 +583,7 @@ func (c *CLI) Run() error {
 		c.appendHistory(input)
 
 		if err := c.execute(input); err != nil {
-			fmt.Printf("Error: %s\n", sanitizeCLIError(err))
+			fmt.Printf("multirag-cli error: %s\n", sanitizeCLIError(err))
 		}
 	}
 
@@ -809,6 +809,7 @@ SQL Commands (User Mode):
   LIST INGESTION TASKS [FROM 'dataset-id'];              - List your ingestion tasks
   LIST SEARCHES;                                         - List search apps
   LIST AGENTS;                                           - List user agents
+  LIST MEMORIES;                                         - List accessible memories
   LIST CHATS;                                            - List user chats
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
   RESET DEFAULT CHAT MODEL;                            - Clear the selected default
@@ -829,6 +830,8 @@ SQL Commands (User Mode):
   DELETE PROVIDER 'name';                                - Delete a provider
   LIST PROVIDER 'p' MODELS; SHOW PROVIDER 'p' MODEL 'm';
   CREATE AGENT 'name'; CREATE CHAT 'name'; CREATE SEARCH 'name'; CREATE MEMORY 'name';
+  CREATE DATASET 'name';                                 - Use configured defaults
+  DROP AGENT 'name'; DROP CHAT 'name'; DROP SEARCH 'name'; DROP MEMORY 'name'; DROP DATASET 'name';
   CREATE DATASET 'name' WITH EMBEDDING 'model@instance@provider' PARSER 'naive';
   CREATE PROVIDER 'name' INSTANCE 'instance' [KEY 'api_key'] [URL 'url'] [REGION 'region'];
   SHOW PROVIDER 'name' INSTANCE 'instance' TASK 'task-id';
@@ -838,7 +841,7 @@ SQL Commands (User Mode):
   ENABLE MODEL 'model' FROM 'provider' 'instance';       - Enable a model on an instance
   DISABLE MODEL 'model' FROM 'provider' 'instance';      - Disable a model on an instance
   USE MODEL 'model@instance@provider';                   - Set current model for chat
-  ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' WITH CHAT TOKENS 0, EMBEDDING;
+  ADD MODEL 'm1 m2' TO PROVIDER 'p' INSTANCE 'i' CHAT TOKENS 0, EMBEDDING;
   DELETE PROVIDER 'p' INSTANCE 'i' MODELS 'm1 m2';    - Atomic batch deletion
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   RETRIEVE 'query' ON DATASETS 'name' [WITH option value ...];  (alias: SEARCH)

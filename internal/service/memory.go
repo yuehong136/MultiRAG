@@ -650,65 +650,51 @@ func (s *MemoryService) UpdateMemory(tenantID string, memoryID string, req *Upda
 	return formatRetDataFromMemory(updatedMemory), nil
 }
 
-// DeleteMemory deletes a memory by ID
-// It also deletes associated message indexes before removing the memory record
-//
-// Parameters:
-//   - memoryID: The ID of the memory to delete
-//
-// Returns:
-//   - error: Error if memory not found or deletion fails
-func (s *MemoryService) DeleteMemory(memoryID string) error {
-	_, err := s.memoryDAO.GetByID(memoryID)
-	if err != nil {
-		return fmt.Errorf("memory '%s' not found", memoryID)
+// DeleteMemory removes an owned legacy SQL memory. Managed memories and
+// writer-fenced records require the Python revision lifecycle.
+func (s *MemoryService) DeleteMemory(ctx context.Context, userID, memoryID string) error {
+	if dao.DB == nil {
+		return errors.New("memory SQL unavailable")
 	}
-
-	// TODO: Delete associated message index - Implementation pending MessageService
-	// messageService := NewMessageService()
-	// hasIndex, _ := messageService.HasIndex(memory.TenantID, memoryID)
-	// if hasIndex {
-	//     messageService.DeleteMessage(nil, memory.TenantID, memoryID)
-	// }
-
-	// Delete memory record
-	if err := s.memoryDAO.DeleteByID(memoryID); err != nil {
-		return errors.New("failed to delete memory")
+	if _, _, err := enginetypes.MemoryMessageAddress(userID, memoryID, 0); err != nil {
+		return ErrMemoryUnavailable
 	}
-
-	return nil
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		legacy, err := scopedLegacyMemoryQuery(tx, true)
+		if err != nil {
+			return err
+		}
+		var memory entity.Memory
+		if err := legacy.Clauses(clause.Locking{Strength: "UPDATE"}).Where("m.id=? AND m.tenant_id=?", memoryID, userID).Take(&memory).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMemoryUnavailable
+			}
+			return err
+		}
+		if err := authorizeLinkTenant(tx, userID, userID); err != nil {
+			if errors.Is(err, ErrLinkUnavailable) {
+				return ErrMemoryUnavailable
+			}
+			return err
+		}
+		result := tx.Where("id=? AND tenant_id=?", memoryID, userID).Delete(&entity.Memory{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrMemoryUnavailable
+		}
+		return nil
+	})
 }
 
-// ListMemories retrieves a paginated list of memories with optional filters
-// When tenantIDs is empty, it retrieves all tenants associated with the user
-//
-// Parameters:
-//   - userID: The user ID for tenant filtering when tenantIDs is empty
-//   - tenantIDs: Array of tenant IDs to filter by (empty means all user's tenants)
-//   - memoryTypes: Array of memory type names to filter by (empty means all types)
-//   - storageType: Storage type to filter by (empty means all types)
-//   - keywords: Keywords to search in memory names (empty means no keyword filter)
-//   - page: Page number (1-based)
-//   - pageSize: Number of items per page
-//
-// Returns:
-//   - *ListMemoryResponse: Contains memory list and total count
-//   - error: Error if query fails
-func (s *MemoryService) ListMemories(userID string, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) (*ListMemoryResponse, error) {
-	// If tenantIDs is empty, get all tenants associated with the user
-	if len(tenantIDs) == 0 {
-		userTenantService := NewUserTenantService()
-		userTenants, err := userTenantService.GetUserTenantRelationByUserID(userID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get user tenants: %w", err)
-		}
-		tenantIDs = make([]string, len(userTenants))
-		for i, tenant := range userTenants {
-			tenantIDs[i] = tenant.TenantID
-		}
+// ListMemories restricts tenant filters to active, accessible legacy memories.
+func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) (*ListMemoryResponse, error) {
+	scope, err := accessibleMemoryQuery(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
-
-	memories, total, err := s.memoryDAO.GetByFilter(tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
+	memories, total, err := s.memoryDAO.GetByFilter(scope, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
 		return nil, err
 	}

@@ -32,7 +32,7 @@ func TestDropInstanceModelGrammarAndMode(t *testing.T) {
 	if _, err := NewParser(`DROP MODEL PROVIDER 'p';`).Parse(true); err == nil {
 		t.Fatal("dead admin command still parses")
 	}
-	cmd, err := NewParser(`ADD MODEL 'm' TO PROVIDER 'vllm' INSTANCE 'local' WITH TOKENS 1024 VISION CHAT EMBEDDING THINK;`).Parse(false)
+	cmd, err := NewParser(`ADD MODEL 'm' TO PROVIDER 'vllm' INSTANCE 'local' TOKENS 1024 VISION CHAT EMBEDDING THINK;`).Parse(false)
 	if err != nil || !reflect.DeepEqual(cmd.Params["models"].([]customModelDeclaration)[0].Types, []string{"image2text", "chat", "embedding"}) {
 		t.Fatalf("%v %v", cmd, err)
 	}

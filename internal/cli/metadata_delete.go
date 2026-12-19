@@ -7,44 +7,7 @@ import (
 	"strings"
 )
 
-func (p *Parser) parseDeleteMeta() (*Command, error) {
-	p.nextToken()
-	for _, expected := range []int{TokenOf, TokenDocument} {
-		if p.curToken.Type != expected {
-			return nil, fmt.Errorf("expected OF DOCUMENT after DELETE METADATA")
-		}
-		p.nextToken()
-	}
-	doc, err := p.parseQuotedString()
-	if err != nil || strings.TrimSpace(doc) == "" {
-		return nil, fmt.Errorf("non-empty document required")
-	}
-	cmd := NewCommand("delete_meta")
-	cmd.Params["doc_id"] = doc
-	p.nextToken()
-	if p.curToken.Type == TokenKeys {
-		p.nextToken()
-		encoded, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		var keys []string
-		if err := json.Unmarshal([]byte(encoded), &keys); err != nil {
-			return nil, err
-		}
-		if err := types.ValidateMetadataKeys(keys); err != nil {
-			return nil, err
-		}
-		cmd.Params["keys"] = encoded
-		p.nextToken()
-	}
-	if err := p.finishDatasetCommand(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-func (c *MultiRAGClient) DeleteMeta(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) DevDeleteMetaCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")
 	}

@@ -714,3 +714,52 @@ func (r *OrderedCommonDataResponse) PrintOut() {
 	}
 	r.CommonDataResponse.PrintOut()
 }
+
+type ListMemoriesResponse struct {
+	MemoryList   []map[string]any `json:"memory_list"`
+	TotalCount   *int64           `json:"total_count"`
+	Duration     float64          `json:"-"`
+	OutputFormat OutputFormat     `json:"-"`
+}
+
+func (r *ListMemoriesResponse) Type() string                   { return "list_memories" }
+func (r *ListMemoriesResponse) TimeCost() float64              { return r.Duration }
+func (r *ListMemoriesResponse) SetOutputFormat(f OutputFormat) { r.OutputFormat = f }
+func (r *ListMemoriesResponse) PrintOut() {
+	if r.OutputFormat == OutputFormatJSON {
+		raw, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("Total: %d\n", *r.TotalCount)
+	PrintTableSimpleByFormat(r.MemoryList, r.OutputFormat)
+}
+
+// HandleSimpleResponse checks both HTTP and business status without echoing sensitive bodies.
+func HandleSimpleResponse(response *Response, command string) (ResponseIf, error) {
+	if err := checkResponse(command, response, true); err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(response.Body, &result) != nil || string(result.Data) == "false" {
+		return nil, fmt.Errorf("%s failed", command)
+	}
+	if strings.HasPrefix(command, "api_drop_") {
+		if command == "api_drop_dataset" {
+			var deleted struct {
+				Count  int      `json:"success_count"`
+				Errors []string `json:"errors"`
+			}
+			// Python omits data on full success. Native returns the count,
+			// and partial success on either server must never appear successful.
+			if len(result.Data) != 0 && (json.Unmarshal(result.Data, &deleted) != nil || deleted.Count != 1 || len(deleted.Errors) != 0) {
+				return nil, fmt.Errorf("dataset deletion not confirmed")
+			}
+		} else if string(result.Data) != "true" {
+			return nil, fmt.Errorf("deletion not confirmed")
+		}
+	}
+	return &SimpleResponse{Message: "success", Duration: response.Duration}, nil
+}

@@ -47,9 +47,9 @@ func (p *Parser) parseServerCommand(admin bool) (*Command, bool, error) {
 		case verb == TokenAdd:
 			cmd, err = p.parseAddAdminServer()
 		case next == TokenAPI:
-			cmd, err = p.parseDeleteAPIServer()
+			cmd, err = p.parseAPIDeleteAPIServer()
 		default:
-			cmd, err = p.parseDeleteAdminServer()
+			cmd, err = p.parseAPIDeleteAdminServer()
 		}
 		return cmd, true, err
 	}

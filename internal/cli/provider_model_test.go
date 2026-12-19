@@ -45,13 +45,13 @@ func TestProviderInstanceWithoutSemicolon(t *testing.T) {
 }
 func TestCustomModelGrammarAndCapabilities(t *testing.T) {
 	for option, typ := range map[string]string{"chat think": "chat", "vision think": "image2text", "asr": "speech2text", "ocr": "ocr", "embedding": "embedding", "rerank": "rerank", "tts": "tts"} {
-		cmd, err := NewParser(`ADD MODEL 'Qwen/Qwen2-0.5B' TO PROVIDER 'vllm' INSTANCE 'local' WITH TOKENS 131072 ` + option + `;`).Parse(false)
+		cmd, err := NewParser(`ADD MODEL 'Qwen/Qwen2-0.5B' TO PROVIDER 'vllm' INSTANCE 'local' TOKENS 131072 ` + option + `;`).Parse(false)
 		if err != nil || cmd.Type != "api_add_custom_model" || cmd.Params["models"].([]customModelDeclaration)[0].Types[0] != typ || cmd.Params["models"].([]customModelDeclaration)[0].MaxTokens != 131072 {
 			t.Fatalf("%s: %v %v", option, cmd, err)
 		}
 	}
 	for _, option := range []string{"tokens 1 chat chat", "tokens 1 embedding think", "tokens 1 tokens 2 chat", "tokens -1 chat", "tokens 0 tokens 1 chat", "tokens 1.5 chat", "tokens 1 chat garbage", "tokens 1 chat think think"} {
-		if _, err := NewParser(`ADD MODEL 'm' TO PROVIDER 'vllm' INSTANCE 'i' WITH ` + option + `;`).Parse(false); err == nil {
+		if _, err := NewParser(`ADD MODEL 'm' TO PROVIDER 'vllm' INSTANCE 'i' ` + option + `;`).Parse(false); err == nil {
 			t.Fatalf("accepted %s", option)
 		}
 	}
@@ -87,7 +87,7 @@ func TestCustomModelClientPayloadAndBusinessError(t *testing.T) {
 	client.HTTPClient.Host = u.Hostname()
 	client.HTTPClient.Port = port
 	client.HTTPClient.LoginToken = "fixture"
-	cmd, err := NewParser(`ADD MODEL 'Qwen/test' TO PROVIDER 'vllm' INSTANCE 'local' WITH TOKENS 1024 CHAT VISION THINK;`).Parse(false)
+	cmd, err := NewParser(`ADD MODEL 'Qwen/test' TO PROVIDER 'vllm' INSTANCE 'local' TOKENS 1024 CHAT VISION THINK;`).Parse(false)
 	if err != nil {
 		t.Fatal(err)
 	}

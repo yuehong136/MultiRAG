@@ -44,3 +44,22 @@ func TestSupportedSiliconFlowOwnerSuffixMetadata(t *testing.T) {
 		t.Fatal("owner fallback escaped SiliconFlow")
 	}
 }
+
+func TestSiliconFlowProviderConfigLoadsLatestProModels(t *testing.T) {
+	pm, err := NewProviderManager("../../../configs/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := pm.FindProvider("SiliconFlow")
+	if provider == nil || len(provider.Models) != 13 {
+		t.Fatal("expected the 13 SiliconFlow catalog entries")
+	}
+	model, err := pm.GetModelByName("SILICONFLOW", "BAAI/bge-m3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.Name != "BAAI/bge-m3" || model.MaxTokens != 8192 || !model.ModelTypeMap["embedding"] ||
+		model.MaxDimension == nil || *model.MaxDimension != 1024 || !reflect.DeepEqual(model.Dimensions, []int{}) {
+		t.Fatalf("unexpected bge-m3 definition: %+v", model)
+	}
+}

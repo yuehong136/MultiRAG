@@ -14,12 +14,12 @@ import (
 
 func TestDatasetChunkAndMetadataSyntax(t *testing.T) {
 	for input, kind := range map[string]string{
-		"GET CHUNK 'c' OF DOCUMENT 'd' IN DATASET 'a name';":                     "get_chunk",
-		"GET METADATA OF DATASET 'a name' 'b';":                                  "get_metadata",
-		"REMOVE CHUNKS 'c1' 'c2' FROM DOCUMENT 'd' IN DATASET 'a';":              "remove_chunks",
-		"REMOVE ALL CHUNKS FROM DOCUMENT 'd' IN DATASET 'a';":                    "remove_chunks",
-		"REMOVE TAGS 'one', 'two' FROM DATASET 'a';":                             "rm_tags",
-		`UPDATE CHUNK 'c' OF DOCUMENT 'd' IN DATASET 'a' SET '{"content":"x"}';`: "update_chunk",
+		"GET CHUNK 'c' OF DOCUMENT 'd' IN DATASET 'a name';":                     "dev_get_chunk",
+		"GET METADATA OF DATASET 'a name' 'b';":                                  "dev_get_metadata",
+		"REMOVE CHUNKS 'c1' 'c2' FROM DOCUMENT 'd' IN DATASET 'a';":              "dev_remove_chunks",
+		"REMOVE ALL CHUNKS FROM DOCUMENT 'd' IN DATASET 'a';":                    "dev_remove_chunks",
+		"REMOVE TAGS 'one', 'two' FROM DATASET 'a';":                             "dev_rm_tags",
+		`UPDATE CHUNK 'c' OF DOCUMENT 'd' IN DATASET 'a' SET '{"content":"x"}';`: "dev_update_chunk",
 	} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != kind {
