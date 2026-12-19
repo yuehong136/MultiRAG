@@ -23,7 +23,7 @@ func TestChatEOFAndTimeoutFeedbackHTTP(t *testing.T) {
 				server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.Copy(io.Discard, r.Body)
 					_ = r.Body.Close()
-					if r.URL.Path != "/api/v1/chat/completions" {
+					if r.URL.Path != "/api/v1/chat/to_model" {
 						t.Error("wrong chat route")
 					}
 					switch mode {

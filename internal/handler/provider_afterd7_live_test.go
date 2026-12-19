@@ -467,7 +467,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 						runCLI("afterd7-a-owner", fmt.Sprintf(`CHAT WITH %q MESSAGE 'poll';`, model), true, "answer-Replicate-")
 						runCLI("afterd7-a-owner", fmt.Sprintf(`STREAM CHAT WITH %q MESSAGE 'sse';`, model), true, "answer-Replicate-")
 						runCLI("afterd7-a-owner", fmt.Sprintf(`STREAM CHAT WITH %q MESSAGE 'cancel';`, model), false, "")
-						_, _, raw := request(http.MethodPost, "/api/v1/chat/completions", "afterd7-a-owner", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "cancel-sse", "stream": true})
+						_, _, raw := request(http.MethodPost, "/api/v1/chat/to_model", "afterd7-a-owner", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "cancel-sse", "stream": true})
 						if bytes.Contains(raw, []byte("[DONE]")) || !bytes.Contains(raw, []byte("error")) {
 							t.Fatal("cancelled Replicate SSE reported success", string(raw))
 						}
@@ -478,7 +478,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 					}
 					n := providerCalls.Load()
 					runCLI("afterd7-a-other", fmt.Sprintf(`CHAT WITH %q MESSAGE 'q';`, model), false, "")
-					status, envelope, _ := request(http.MethodPost, "/api/v1/chat/completions", "", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "q"})
+					status, envelope, _ := request(http.MethodPost, "/api/v1/chat/to_model", "", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "q"})
 					if status != http.StatusUnauthorized || envelope["code"] == float64(0) || providerCalls.Load() != n {
 						t.Fatal("chat denial reached provider")
 					}

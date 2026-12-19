@@ -27,7 +27,7 @@ type fakeRelatedQuestions struct {
 	err                        error
 }
 
-func (f *fakeRelatedQuestions) RelatedQuestions(ctx context.Context, userID, question, searchID string) ([]string, error) {
+func (f *fakeRelatedQuestions) GenerateRelatedQuestions(ctx context.Context, userID, question, searchID string) ([]string, error) {
 	f.calls++
 	f.ctx, f.userID, f.question, f.searchID = ctx, userID, question, searchID
 	return f.result, f.err

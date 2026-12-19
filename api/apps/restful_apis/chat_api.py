@@ -29,6 +29,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from api.apps.restful_apis._generation_params import GenerationParameters, GenerationValidationRoute, merge_generation_config, pop_generation_config
 from api.apps.services.app_list_scope import resolve_list_owner_ids
+from api.apps.services.related_question import generate_related_questions
 from api.db.db_models import Dialog, get_async_db
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.model_contract import parse_model_id
@@ -1049,10 +1050,9 @@ async def recommendation(
         chat_id = search_config.get("chat_id", "")
         if chat_id != "" and parse_model_id(chat_id) is None:
             return _error("Invalid search model reference.")
-        gen_conf = deepcopy(search_config.get("llm_setting", {"temperature": 0.9}))
+        gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
         if not isinstance(gen_conf, dict):
             return _error("Invalid search generation configuration.")
-        gen_conf.pop("parameter", None)
         if chat_id:
             chat_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, model_tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)
         else:
@@ -1066,17 +1066,7 @@ async def recommendation(
         chat_mdl = await db.run_sync(build_bundle)  # TODO(async-phase4)
 
         prompt = load_prompt("related_question")
-        ans = await chat_mdl.async_chat(
-            prompt,
-            [
-                {
-                    "role": "user",
-                    "content": f"\nKeywords: {question}\nRelated search terms:\n    ",
-                }
-            ],
-            gen_conf,
-        )
-        related_terms = [match.group(1).strip() for item in ans.splitlines() if (match := re.match(r"^\s*\d+\.\s+(.+?)\s*$", item)) and match.group(1).strip()]
+        related_terms = await generate_related_questions(chat_mdl.async_chat, question, prompt, gen_conf)
         return get_result(data=related_terms)
     except PermissionError as error:
         return _error(str(error), RetCode.AUTHENTICATION_ERROR)

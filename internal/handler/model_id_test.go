@@ -210,7 +210,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	router.POST("/api/v1/chat/completions", h.ChatToModel)
+	router.POST("/api/v1/chat/to_model", h.ChatToModel)
 	router.POST("/api/v1/embeddings", h.EmbedText)
 	router.POST("/api/v1/rerank", h.RerankDocument)
 	router.POST("/api/v1/audio/speech", h.AudioSpeech)
@@ -249,7 +249,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	}
 	for _, id := range []int{0, -1, 102, 103, 104, 999} {
 		before := calls.Load()
-		_, data := request("POST", "/api/v1/chat/completions", fmt.Sprintf(`{"model_id":%d,"message":"hello","stream":true}`, id), "owner")
+		_, data := request("POST", "/api/v1/chat/to_model", fmt.Sprintf(`{"model_id":%d,"message":"hello","stream":true}`, id), "owner")
 		if strings.Contains(data, "event:") || strings.Contains(data, `"code":0`) || calls.Load() != before {
 			t.Fatalf("invalid ID crossed provider or SSE boundary: %d %s", id, data)
 		}
@@ -263,16 +263,16 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	}
 	for _, body := range []string{`{"model_id":101,"provider_name":"OpenAI","message":"hi"}`, `{"model_id":"101","message":"hi"}`, `{"model_id":101.5,"message":"hi"}`, `{"model_id":9223372036854775808,"message":"hi"}`} {
 		before := calls.Load()
-		status, _ := request("POST", "/api/v1/chat/completions", body, "owner")
+		status, _ := request("POST", "/api/v1/chat/to_model", body, "owner")
 		if status != 400 || calls.Load() != before {
 			t.Fatal("ambiguous numeric selector accepted")
 		}
 	}
-	_, data := request("POST", "/api/v1/chat/completions", `{"model_id":101,"messages":[{"role":"system","content":"system"},{"role":"user","content":"hello"}]}`, "owner")
+	_, data := request("POST", "/api/v1/chat/to_model", `{"model_id":101,"messages":[{"role":"system","content":"system"},{"role":"user","content":"hello"}]}`, "owner")
 	if !strings.Contains(data, `"answer":"answer"`) {
 		t.Fatal(data)
 	}
-	_, data = request("POST", "/api/v1/chat/completions", `{"model_id":101,"message":"hello","stream":true}`, "owner")
+	_, data = request("POST", "/api/v1/chat/to_model", `{"model_id":101,"message":"hello","stream":true}`, "owner")
 	if !strings.Contains(data, "[MESSAGE]answer") || !strings.Contains(data, "[DONE]") {
 		t.Fatal(data)
 	}

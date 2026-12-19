@@ -427,3 +427,51 @@ func TestParseCollectionsDistinguishNullAndCorruptData(t *testing.T) {
 		}
 	}
 }
+
+func TestChunksFormatWeightedContentAndFiniteScores(t *testing.T) {
+	raw := map[string]any{"chunk_id": "raw", "content": "fallback", "content_with_weight": "weighted", "docnm_kwd": "document", "kb_id": "kb", "doc_id": "doc", "similarity": math.NaN(), "term_similarity": math.Inf(1), "vector_similarity": float32(math.Inf(-1)), "vector": []float64{42}}
+	public := map[string]any{"id": "public", "content": "plain", "dataset_id": "kb", "document_id": "doc", "document_name": "document", "similarity": 0.0, "term_similarity": 0.25, "vector_similarity": 1.0}
+	for _, rows := range []any{[]any{nil, "ignored", raw, public}, []map[string]any{raw, public}} {
+		chunks := formatReferenceChunks(map[string]any{"chunks": rows})
+		if len(chunks) != 2 || chunks[0]["content"] != "weighted" || chunks[0]["id"] != "raw" || chunks[1]["content"] != "plain" || chunks[1]["id"] != "public" {
+			t.Fatal(chunks)
+		}
+		for _, key := range []string{"similarity", "term_similarity", "vector_similarity"} {
+			if chunks[0][key] != nil || chunks[1][key] != public[key] {
+				t.Fatal(key, chunks)
+			}
+		}
+		for _, chunk := range chunks {
+			if chunk["dataset_id"] != "kb" || chunk["document_name"] != "document" || chunk["document_id"] != "doc" || chunk["vector"] != nil {
+				t.Fatal(chunk)
+			}
+		}
+		if _, err := json.Marshal(chunks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []any{nil, 3, []any{}, []any{true}} {
+		if got := formatReferenceChunks(map[string]any{"chunks": v}); got == nil || len(got) != 0 {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestChatSessionRejectsConflictingAttachments(t *testing.T) {
+	svc := ChatSessionService{}
+	file := map[string]any{"id": "document"}
+	for _, files := range [][]any{{}, {file}} {
+		message := map[string]any{"role": "user", "content": "q", "files": files}
+		_, _, err := svc.normalizeCompletionMessages([]map[string]any{message}, "", files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := []any{file}
+		if len(files) > 0 {
+			other = []any{}
+		}
+		if _, _, err := svc.normalizeCompletionMessages([]map[string]any{message}, "", other); !errors.Is(err, ErrRetrievalArgument) {
+			t.Fatal("conflicting files accepted", err)
+		}
+	}
+}

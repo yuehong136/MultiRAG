@@ -849,6 +849,7 @@ SQL Commands (User Mode):
   EMBED TEXT 'text' WITH 'model@instance@provider' [DIMENSION N];
   RETRIEVE 'query' ON DATASETS 'name' [WITH option value ...];  (alias: SEARCH)
   GET METADATA OF DATASET 'name' 'another name';
+  CHAT COMPLETIONS 'question' [options];                - Chat with optional saved history (CHAT COMPLETIONS -h for options)
   OPENAI_CHAT 'chat_id' 'message' [options];             - Chat with a dialog (OPENAI_CHAT -h for options)
   CHAT 'message';                                        - Chat using current model
   CHAT 'model@instance@provider' 'message';              - Chat with specified model
@@ -1022,6 +1023,7 @@ func printOpenaiChatHelp() {
 	help := `OPENAI_CHAT — hit POST /api/v1/openai/<chat_id>/chat/completions
 
 Syntax:
+  CHAT COMPLETIONS 'question' [options];                - Chat with optional saved history (CHAT COMPLETIONS -h for options)
   OPENAI_CHAT 'chat_id' 'message'
        [system "..."]
        [history "user:...;assistant:...;user:..."]
@@ -1081,4 +1083,50 @@ func decodeConnectionConfig(data []byte) (*ConfigFile, error) {
 		return nil, fmt.Errorf("invalid connection configuration (use api_key and key_file)")
 	}
 	return &config, nil
+}
+
+// printChatCompletionsHelp prints help for the CHAT COMPLETIONS command.
+func printChatCompletionsHelp() {
+	help := `CHAT COMPLETIONS — hit POST /api/v1/chat/completions
+
+Syntax:
+  CHAT COMPLETIONS 'question'
+       [chat_id '...']
+       [session "..."] [llm "..."]
+       [system "..."] [history "..."] [history_delimiter "<char>"]
+       [temperature <float>] [max_tokens <int>] [stream <bool>]
+       [top_p <float>] [frequency_penalty <float>] [presence_penalty <float>]
+       [pass_all_history <bool>] [legacy <bool>] ;
+
+Required positional:
+  'question'  the user question
+
+Named options (any order; all optional with defaults):
+  chat_id           '...'  the dialog id (optional)
+  session           '...'  existing session/conversation id
+  llm               '...'  override the dialog's LLM
+  system            '...'  history context (server controls the system prompt)
+  history           '...'  prior turns: user:...;assistant:...;user:...
+  history_delimiter '...'  turn separator for history (default ';')
+  temperature       <float>  0..2  (default from model)
+  max_tokens        <int>    (omit to inherit model limit)
+  stream            <bool>   true|false  (default false)
+  top_p             <float>  0..1
+  frequency_penalty <float>  -2..2
+  presence_penalty  <float>  -2..2
+  pass_all_history  <bool>   pass all history messages
+  legacy            <bool>   use legacy SSE format
+
+Defaults:
+  stream            false
+  history_delimiter ';'
+
+Examples:
+  CHAT COMPLETIONS 'Hello, how are you?' chat_id 'cid';
+  CHAT COMPLETIONS 'Explain quantum computing' chat_id 'cid' stream true;
+  CHAT COMPLETIONS 'Next question' chat_id 'cid' session 'sess-abc123';
+  CHAT COMPLETIONS 'What about X?' chat_id 'cid' pass_all_history true history 'user:Tell me about Y;assistant:Y is...';
+  CHAT COMPLETIONS 'Summarize' chat_id 'cid' llm 'Qwen/Qwen3-8B@ling@SILICONFLOW' temperature 0.7 max_tokens 512;
+`
+	fmt.Println(help)
 }

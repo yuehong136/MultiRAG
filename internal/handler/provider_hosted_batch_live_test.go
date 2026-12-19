@@ -150,7 +150,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 		}
 		c.Next()
 	})
-	router.POST("/api/v1/chat/completions", h.ChatToModel)
+	router.POST("/api/v1/chat/to_model", h.ChatToModel)
 	router.POST("/api/v1/embeddings", h.EmbedText)
 	router.POST("/api/v1/rerank", h.RerankDocument)
 	api := listen(router)
@@ -215,9 +215,9 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 				}
 			} else {
 				body := map[string]any{"provider_name": p, "instance_name": fmt.Sprint(i), "model_name": manager.FindProvider(p).Models[0].Name, "message": "q"}
-				request("/api/v1/chat/completions", "hosted-owner", body, true)
+				request("/api/v1/chat/to_model", "hosted-owner", body, true)
 				body["stream"] = true
-				request("/api/v1/chat/completions", "hosted-owner", body, true)
+				request("/api/v1/chat/to_model", "hosted-owner", body, true)
 			}
 		}
 	}
@@ -233,7 +233,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 	for _, id := range []string{"", "hosted-other", "hosted-owner"} {
 		request("/api/v1/embeddings", id, map[string]any{"provider_name": "Mistral", "instance_name": "0", "model_name": "mistral-large-latest", "texts": []string{"q"}}, false)
 	}
-	request("/api/v1/chat/completions", "hosted-owner", map[string]any{"provider_name": "Jina", "instance_name": "0", "model_name": "jina-embeddings-v3", "message": "q"}, false)
+	request("/api/v1/chat/to_model", "hosted-owner", map[string]any{"provider_name": "Jina", "instance_name": "0", "model_name": "jina-embeddings-v3", "message": "q"}, false)
 	if snapshot() != before || calls.Load() != n {
 		t.Fatal("HTTP denial changed SQL or contacted supplier")
 	}

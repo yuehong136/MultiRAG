@@ -457,7 +457,7 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				n := providerCalls.Load()
 				runCLI(t, "after775-d-other", fmt.Sprintf(`CHAT WITH %q MESSAGE 'q';`, composite(p.chat)), false, "")
-				_, e, _ := request(http.MethodPost, "/api/v1/chat/completions", "", map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.chat, "message": "q"})
+				_, e, _ := request(http.MethodPost, "/api/v1/chat/to_model", "", map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.chat, "message": "q"})
 				if e["code"] == float64(0) || providerCalls.Load() != n || snapshot() != before {
 					t.Fatal("auth denial side effects")
 				}

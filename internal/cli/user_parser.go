@@ -973,6 +973,10 @@ func (p *Parser) parseAPIDisable() (*Command, error) {
 
 func (p *Parser) parseAPIChat() (*Command, error) {
 	p.nextToken()
+	if p.curToken.Type == TokenIdentifier && strings.EqualFold(p.curToken.Value, "completions") {
+		p.nextToken()
+		return p.parseChatCompletionsBody()
+	}
 	cmd := NewCommand("api_chat_to_model")
 	cmd.Params["thinking"], cmd.Params["stream"] = false, false
 	cmd.Params["effort"], cmd.Params["verbosity"] = "default", "low"
@@ -1846,4 +1850,142 @@ func (p *Parser) parseAPIShowVersion() (*Command, error) {
 
 func (p *Parser) parseAPIShowKey() (*Command, error) {
 	return p.parseAPIKeyCommand("api_show_api_key", false)
+}
+
+// parseChatCompletionsBody parses the question and options of a CHAT COMPLETIONS
+// command. The leading keyword(s) must already have been consumed by the caller.
+func (p *Parser) parseChatCompletionsBody() (*Command, error) {
+
+	if p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {
+		p.nextToken()
+		if p.curToken.Type == TokenIllegal && p.curToken.Value == "-" {
+			p.nextToken()
+		}
+		if strings.EqualFold(p.curToken.Value, "h") || strings.EqualFold(p.curToken.Value, "help") {
+			p.nextToken()
+			if p.curToken.Type == TokenEOF {
+				return NewCommand("chat completions help"), nil
+			}
+			return NewCommand("chat completions help"), p.finishServerCommand()
+		}
+		return nil, fmt.Errorf("CHAT COMPLETIONS: expected question or --help")
+	}
+	cmd := NewCommand("chat completions")
+
+	// Defaults
+	cmd.Params["chat_id"] = ""
+	cmd.Params["temperature"] = 0.0
+	cmd.Params["max_tokens"] = 0
+	cmd.Params["stream"] = false
+
+	// Track which options were explicitly set (distinguishes from defaults).
+	cmd.Params["_set"] = map[string]bool{}
+
+	// Required positional: <question>
+	question, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("CHAT COMPLETIONS: expected question: %w", err)
+	}
+	if strings.TrimSpace(question) == "" {
+		return nil, fmt.Errorf("CHAT COMPLETIONS: nonempty question required")
+	}
+	cmd.Params["question"] = question
+	p.nextToken()
+
+	// Optional named options
+	handleOption := func(name string) error {
+		if isSet(cmd, name) {
+			return fmt.Errorf("CHAT COMPLETIONS: duplicate %s", name)
+		}
+		markSet(cmd, name)
+		switch name {
+		case "chat_id", "session", "llm", "system":
+			v, err := p.parseQuotedString()
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS %s: expected quoted string, got %s", name, p.curToken.Value)
+			}
+			cmd.Params[name] = v
+			p.nextToken()
+		case "temperature", "top_p", "frequency_penalty", "presence_penalty":
+			negative := p.curToken.Type == TokenIllegal && p.curToken.Value == "-"
+			if negative {
+				p.nextToken()
+			}
+			v, err := p.parseFloat()
+			if negative {
+				v = -v
+			}
+			if v > 2 || v < -2 || (name == "temperature" && v < 0) || (name == "top_p" && (v < 0 || v > 1)) {
+				return fmt.Errorf("invalid %s", name)
+			}
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS %s: expected number, got %s", name, p.curToken.Value)
+			}
+			cmd.Params[name] = v
+			p.nextToken()
+		case "max_tokens":
+			v, err := p.parseNumber()
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS max_tokens: expected integer, got %s", p.curToken.Value)
+			}
+			cmd.Params["max_tokens"] = v
+			p.nextToken()
+		case "stream", "pass_all_history", "legacy":
+			v, err := p.parseBool()
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS %s: expected true|false, got %s", name, p.curToken.Value)
+			}
+			cmd.Params[name] = v
+		case "history":
+			raw, err := p.parseQuotedString()
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS history: expected quoted string, got %s", p.curToken.Value)
+			}
+			cmd.Params["history_raw"] = raw
+			p.nextToken()
+		case "history_delimiter":
+			v, err := p.parseQuotedString()
+			if err != nil {
+				return fmt.Errorf("CHAT COMPLETIONS history_delimiter: expected quoted string, got %s", p.curToken.Value)
+			}
+			cmd.Params["history_delimiter"] = v
+			p.nextToken()
+		default:
+			return fmt.Errorf("CHAT COMPLETIONS: unknown option %q (valid: chat_id, session, llm, system, history, history_delimiter, temperature, max_tokens, stream, top_p, frequency_penalty, presence_penalty, pass_all_history, legacy)", name)
+		}
+		return nil
+	}
+
+	for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+		if p.curToken.Type != TokenIdentifier && !isKeyword(p.curToken.Type) && p.curToken.Type != TokenQuotedString {
+			return nil, fmt.Errorf("CHAT COMPLETIONS: expected option name")
+		}
+		name := strings.ToLower(p.curToken.Value)
+		p.nextToken()
+		if err := handleOption(name); err != nil {
+			return nil, err
+		}
+	}
+	if isSet(cmd, "session") && (cmd.Params["chat_id"] == "" || cmd.Params["session"] == "") {
+		return nil, fmt.Errorf("CHAT COMPLETIONS: session requires a chat_id and a session ID")
+	}
+	if isSet(cmd, "history_delimiter") && !isSet(cmd, "history") {
+		return nil, fmt.Errorf("CHAT COMPLETIONS: history_delimiter requires history")
+	}
+	if p.curToken.Type == TokenEOF {
+		return cmd, nil
+	}
+	return cmd, p.finishServerCommand()
+}
+func markSet(cmd *Command, name string) {
+	if s, ok := cmd.Params["_set"].(map[string]bool); ok {
+		s[name] = true
+	}
+}
+
+func isSet(cmd *Command, name string) bool {
+	if s, ok := cmd.Params["_set"].(map[string]bool); ok {
+		return s[name]
+	}
+	return false
 }

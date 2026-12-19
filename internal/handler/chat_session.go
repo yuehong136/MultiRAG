@@ -17,7 +17,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -44,116 +43,15 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-// SetChatSession create or update a chat session
-// @Summary Set chat session
-// @Description Create or update a chat session. If is_new is true, creates new chat session; otherwise updates existing one.
-// @Tags chat_session
-// @Accept json
-// @Produce json
-// @Param request body service.SetChatSessionRequest true "chat session configuration"
-// @Success 200 {object} service.SetChatSessionResponse
-// @Router /v1/conversation/set [post]
-func (h *ChatSessionHandler) SetChatSession(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
-		return
-	}
-	userID := user.ID
-
-	// Parse request body
-	var req service.SetChatSessionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Call service to set chat session
-	result, err := h.chatSessionService.SetChatSession(userID, &req)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    result,
-		"message": "success",
-	})
-}
-
-// RemoveChatSessionsRequest remove chat sessions request
-type RemoveChatSessionsRequest struct {
-	ConversationIDs []string `json:"conversation_ids" binding:"required"`
-}
-
-// RemoveChatSessions remove/delete chat sessions
-// @Summary Remove Chat Sessions
-// @Description Remove chat sessions by their IDs. Only the owner of the chat session can perform this operation.
-// @Tags chat_session
-// @Accept json
-// @Produce json
-// @Param request body RemoveChatSessionsRequest true "chat session IDs to remove"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/conversation/rm [post]
-func (h *ChatSessionHandler) RemoveChatSessions(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
-		return
-	}
-	userID := user.ID
-
-	// Parse request body
-	var req RemoveChatSessionsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Call service to remove chat sessions
-	if err := h.chatSessionService.RemoveChatSessions(userID, req.ConversationIDs); err != nil {
-		// Check if it's an authorization error
-		if err.Error() == "Only owner of chat session authorized for this operation" {
-			c.JSON(http.StatusForbidden, gin.H{
-				"code":    403,
-				"data":    false,
-				"message": err.Error(),
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    true,
-		"message": "success",
-	})
-}
-
 // ListChatSessions list chat sessions for a dialog
 // @Summary List Chat Sessions
 // @Description Get list of chat sessions for a specific dialog
 // @Tags chat_session
 // @Accept json
 // @Produce json
-// @Param dialog_id query string true "dialog ID"
+// @Param chat_id path string true "dialog ID"
 // @Success 200 {object} service.ListChatSessionsResponse
-// @Router /v1/conversation/list [get]
+// @Router /api/v1/chats/{chat_id}/sessions [get]
 func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
@@ -162,19 +60,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	}
 	userID := user.ID
 
-	// Get dialog_id from query parameter
 	dialogID := c.Param("chat_id")
-	if dialogID == "" {
-		dialogID = c.Query("dialog_id")
-	}
-	if dialogID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "dialog_id is required",
-		})
-		return
-	}
-
 	// Call service to list chat sessions
 	result, err := h.chatSessionService.ListChatSessions(userID, dialogID)
 	if err != nil {
@@ -194,119 +80,96 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 		return
 	}
 
-	if c.Param("chat_id") != "" {
-		payloads, err := result.Payloads()
-		if err != nil {
-			jsonError(c, common.CodeServerError, "Invalid session history")
-			return
-		}
-		jsonResponse(c, common.CodeSuccess, payloads, "success")
+	payloads, err := result.Payloads()
+	if err != nil {
+		jsonError(c, common.CodeServerError, "Invalid session history")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    result.Sessions,
-		"message": "success",
-	})
+	jsonResponse(c, common.CodeSuccess, payloads, "success")
 }
 
-// CompletionRequest completion request
-type CompletionRequest struct {
-	Knowledge        *string                  `json:"knowledge"`
-	Internet         any                      `json:"internet"`
-	ConversationID   string                   `json:"conversation_id" binding:"required"`
-	Messages         []map[string]interface{} `json:"messages" binding:"required"`
-	LLMID            string                   `json:"llm_id,omitempty"`
-	Stream           *bool                    `json:"stream,omitempty"`
-	Thinking         *bool                    `json:"thinking,omitempty"`
-	Temperature      *float64                 `json:"temperature,omitempty"`
-	TopP             *float64                 `json:"top_p,omitempty"`
-	FrequencyPenalty *float64                 `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64                 `json:"presence_penalty,omitempty"`
-	MaxTokens        *int                     `json:"max_tokens,omitempty"`
+type ChatCompletionsRequest struct {
+	Knowledge         *string        `json:"knowledge,omitempty"`
+	Thinking          *bool          `json:"thinking,omitempty"`
+	Internet          any            `json:"internet,omitempty"`
+	MetadataCondition map[string]any `json:"metadata_condition,omitempty"`
+
+	ChatID                 string                   `json:"chat_id,omitempty"`
+	SessionID              string                   `json:"session_id,omitempty"`
+	ConversationID         string                   `json:"conversation_id,omitempty"`
+	Messages               []map[string]interface{} `json:"messages,omitempty"`
+	Question               string                   `json:"question,omitempty"`
+	Files                  []interface{}            `json:"files,omitempty"`
+	LLMID                  string                   `json:"llm_id,omitempty"`
+	PassAllHistoryMessages *bool                    `json:"pass_all_history_messages,omitempty"`
+	PassAllHistory         *bool                    `json:"pass_all_history,omitempty"`
+	Legacy                 bool                     `json:"legacy,omitempty"`
+	Stream                 *bool                    `json:"stream"`
+	Temperature            *float64                 `json:"temperature,omitempty"`
+	TopP                   *float64                 `json:"top_p,omitempty"`
+	FrequencyPenalty       *float64                 `json:"frequency_penalty,omitempty"`
+	PresencePenalty        *float64                 `json:"presence_penalty,omitempty"`
+	MaxTokens              *int                     `json:"max_tokens,omitempty"`
 }
 
-// Completion chat completion
-// @Summary Chat Completion
-// @Description Send messages to the chat model and get a response. Supports streaming and non-streaming modes.
-// @Tags chat_session
-// @Accept json
-// @Produce json
-// @Param request body CompletionRequest true "completion request"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/conversation/completion [post]
-func (h *ChatSessionHandler) Completion(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+// ChatCompletions handles POST /api/v1/chat/completions.
+func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
 		return
 	}
-	userID := user.ID
-
-	// Parse request body
-	var req CompletionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
+	if user == nil || !validActor(user.ID) {
+		jsonError(c, common.CodeUnauthorized, "User not found")
 		return
 	}
-
-	// Build chat model config
-	chatModelConfig := make(map[string]interface{})
+	var req ChatCompletionsRequest
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"session_id": true, "conversation_id": true, "chat_id": true, "llm_id": true, "temperature": true, "top_p": true, "max_tokens": true, "frequency_penalty": true, "presence_penalty": true}); err != nil || req.SessionID != "" && req.ConversationID != "" && req.SessionID != req.ConversationID {
+		jsonError(c, common.CodeArgumentError, "Invalid completion request")
+		return
+	}
+	if req.SessionID == "" {
+		req.SessionID = req.ConversationID
+	}
+	config := map[string]any{}
 	if req.Knowledge != nil {
-		chatModelConfig["knowledge"] = *req.Knowledge
+		config["knowledge"] = *req.Knowledge
 	}
 	if req.Internet != nil {
-		chatModelConfig["internet"] = req.Internet
-	}
-	if req.Temperature != nil {
-		chatModelConfig["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		chatModelConfig["top_p"] = *req.TopP
-	}
-	if req.FrequencyPenalty != nil {
-		chatModelConfig["frequency_penalty"] = *req.FrequencyPenalty
-	}
-	if req.PresencePenalty != nil {
-		chatModelConfig["presence_penalty"] = *req.PresencePenalty
-	}
-	if req.MaxTokens != nil {
-		chatModelConfig["max_tokens"] = *req.MaxTokens
-	}
-
-	if req.Stream != nil {
-		chatModelConfig["stream"] = *req.Stream
+		config["internet"] = req.Internet
 	}
 	if req.Thinking != nil {
-		chatModelConfig["thinking"] = *req.Thinking
+		config["thinking"] = *req.Thinking
 	}
-
-	// The configured system prompt is authoritative; preserve all conversation turns.
-	var processedMessages []map[string]interface{}
-	for _, m := range req.Messages {
-		role, _ := m["role"].(string)
-		if role == "system" {
+	if req.MetadataCondition != nil {
+		config["metadata_condition"] = req.MetadataCondition
+	}
+	for key, value := range map[string]*float64{"temperature": req.Temperature, "top_p": req.TopP, "frequency_penalty": req.FrequencyPenalty, "presence_penalty": req.PresencePenalty} {
+		if value == nil {
 			continue
 		}
-		processedMessages = append(processedMessages, m)
-	}
-
-	// Get last message ID if present
-	var messageID string
-	if len(processedMessages) > 0 {
-		if id, ok := processedMessages[len(processedMessages)-1]["id"].(string); ok {
-			messageID = id
+		if *value < -2 || *value > 2 || (key == "temperature" && *value < 0) || (key == "top_p" && (*value < 0 || *value > 1)) {
+			jsonError(c, common.CodeArgumentError, "Invalid generation settings")
+			return
 		}
+		config[key] = *value
 	}
-
-	// Call service
-	if req.Stream != nil && *req.Stream {
-		// Streaming response
+	if req.MaxTokens != nil {
+		if *req.MaxTokens < 0 {
+			jsonError(c, common.CodeArgumentError, "Invalid token limit")
+			return
+		}
+		config["max_tokens"] = *req.MaxTokens
+	}
+	passAll := req.PassAllHistory != nil && *req.PassAllHistory
+	if req.PassAllHistoryMessages != nil {
+		passAll = *req.PassAllHistoryMessages
+	}
+	var sender func(string) error
+	config["stream"] = req.Stream == nil || *req.Stream
+	if req.Stream == nil || *req.Stream {
 		disableWriteDeadlineForSSE(c)
-		sender := func(data string) error {
+		sender = func(data string) error {
 			if err := c.Request.Context().Err(); err != nil {
 				return err
 			}
@@ -319,39 +182,33 @@ func (h *ChatSessionHandler) Completion(c *gin.Context) {
 			c.Writer.Flush()
 			return c.Request.Context().Err()
 		}
-		err := h.chatSessionService.CompletionStream(c.Request.Context(), userID, req.ConversationID, processedMessages, req.LLMID, chatModelConfig, messageID, sender)
-		if err != nil && c.Request.Context().Err() == nil {
-			if !c.Writer.Written() && (errors.Is(err, service.ErrChatSessionAccessDenied) || errors.Is(err, service.ErrDatasetAccessDenied)) {
-				jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
-				return
-			}
-			data, _ := json.Marshal(gin.H{"code": common.CodeServerError, "message": "Model stream failed", "data": gin.H{"answer": "**ERROR**: Model stream failed", "reference": []interface{}{}}})
-			_ = sender("data: " + string(data) + "\n\n")
-		}
-
-	} else {
-		// Non-streaming response
-		result, err := h.chatSessionService.Completion(c.Request.Context(), userID, req.ConversationID, processedMessages, req.LLMID, chatModelConfig, messageID)
-		if err != nil {
-			if errors.Is(err, service.ErrChatSessionAccessDenied) || errors.Is(err, service.ErrDatasetAccessDenied) {
-				jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
-				return
-			}
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code":    500,
-				"message": "Model request failed",
-			})
+	}
+	result, err := h.chatSessionService.ChatCompletions(c.Request.Context(), user.ID, req.ChatID, req.SessionID, req.Messages, req.Question, req.Files, req.LLMID, config, passAll, req.Legacy, sender)
+	if err != nil {
+		if c.Request.Context().Err() != nil {
 			return
 		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"code":    0,
-			"data":    result,
-			"message": "",
-		})
+		if !c.Writer.Written() {
+			switch {
+			case errors.Is(err, service.ErrChatSessionAccessDenied), errors.Is(err, service.ErrDatasetAccessDenied), errors.Is(err, service.ErrAgentFileUnavailable):
+				jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
+				return
+			case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
+				jsonError(c, common.CodeArgumentError, "Invalid completion request")
+				return
+			}
+		}
+		if sender != nil {
+			_ = sender("data: {\"code\":500,\"message\":\"Model stream failed\",\"data\":{\"answer\":\"**ERROR**: Model stream failed\",\"reference\":[]}}\n\n")
+		} else {
+			jsonError(c, common.CodeServerError, "Model request failed")
+		}
+		return
+	}
+	if sender == nil {
+		jsonResponse(c, common.CodeSuccess, result, "")
 	}
 }
-
 func (h *ChatSessionHandler) GetSession(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {

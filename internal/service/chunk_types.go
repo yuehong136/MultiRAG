@@ -704,7 +704,7 @@ func answerString(row map[string]interface{}, keys ...string) string {
 func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 	result := make([]map[string]interface{}, 0, len(chunks))
 	for _, chunk := range chunks {
-		result = append(result, map[string]interface{}{"id": chunk.ID, "row_id": chunk.RowID, "content": chunk.Content, "document_id": chunk.DocID, "document_name": chunk.DocName, "dataset_id": chunk.DatasetID, "image_id": chunk.ImageID, "positions": chunk.Positions, "url": chunk.URL, "similarity": chunk.Similarity, "vector_similarity": chunk.VectorSimilarity, "term_similarity": chunk.TermSimilarity, "doc_type": chunk.DocType, "document_metadata": chunk.DocumentMetadata})
+		result = append(result, map[string]interface{}{"id": chunk.ID, "row_id": chunk.RowID, "content": chunk.Content, "document_id": chunk.DocID, "document_name": chunk.DocName, "dataset_id": chunk.DatasetID, "image_id": chunk.ImageID, "positions": chunk.Positions, "url": chunk.URL, "similarity": sanitizeJSONFloats(chunk.Similarity), "vector_similarity": sanitizeJSONFloats(chunk.VectorSimilarity), "term_similarity": sanitizeJSONFloats(chunk.TermSimilarity), "doc_type": chunk.DocType, "document_metadata": chunk.DocumentMetadata})
 	}
 	return result
 }

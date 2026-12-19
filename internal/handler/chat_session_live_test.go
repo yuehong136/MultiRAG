@@ -45,6 +45,9 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	if err := dao.InitDB(); err != nil {
 		t.Fatal("initialize scratch DB failed")
 	}
+	if err := dao.DB.AutoMigrate(&entity.Chat{}, &entity.ChatSession{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Tenant{}, &entity.User{}, &entity.UserTenant{}); err != nil {
+		t.Fatal(err)
+	}
 	pool, err := dao.DB.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +78,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if len(body.Messages) != 5 || body.Messages[0]["role"] != "system" || body.Messages[0]["content"] != "rules" || body.Messages[1]["content"] != "prologue" || body.Messages[3]["role"] != "assistant" || body.Messages[3]["content"] != "previous" || body.Model != "kimi-k2.5" {
+		if len(body.Messages) != 4 || body.Messages[0]["role"] != "system" || body.Messages[0]["content"] != "rules" || body.Messages[1]["content"] != "old" || body.Messages[2]["role"] != "assistant" || body.Messages[2]["content"] != "previous" || body.Model != "kimi-k2.5" {
 			t.Errorf("roles/history/model lost %#v", body)
 		}
 		message := body.Messages[len(body.Messages)-1]["content"]
@@ -122,12 +125,23 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "session-instance", ProviderID: "session-provider", InstanceName: "default", APIKey: "session-fixture-key", Extra: `{}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	active := "1"
+	active, actor := "1", "session-user"
+	for _, row := range []any{
+		&entity.User{ID: actor, Email: "member@test.invalid", Status: &active},
+		&entity.User{ID: "session-tenant", Email: "owner@test.invalid", Status: &active},
+		&entity.Tenant{ID: "session-tenant", Status: &active},
+		&entity.UserTenant{ID: "member", UserID: actor, TenantID: "session-tenant", Role: "normal", Status: &active},
+	} {
+		if err := dao.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if err := dao.DB.Create(&entity.Chat{ID: "session-dialog", TenantID: "session-tenant", LLMID: "kimi-k2.5@default@Moonshot", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "rules"}, KBIDs: entity.JSONSlice{}, Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"default", "off", "stream", "error", "cancel"} {
-		if err := dao.DB.Create(&entity.ChatSession{ID: id, DialogID: "session-dialog", Message: json.RawMessage(`{"messages":[]}`), Reference: json.RawMessage(`[]`)}).Error; err != nil {
+		if err := dao.DB.Create(&entity.ChatSession{ID: id, DialogID: "session-dialog", UserID: &actor, Message: json.RawMessage(`{"messages":[]}`), Reference: json.RawMessage(`[]`)}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -140,11 +154,11 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	router.POST("/v1/conversation/completion", h.Completion)
+	router.POST("/api/v1/chat/completions", h.ChatCompletions)
 	api := httptest.NewServer(router)
 	defer api.Close()
 	bodyFor := func(id, message string, flags map[string]interface{}) []byte {
-		body := map[string]interface{}{"conversation_id": id, "messages": []map[string]interface{}{{"role": "system", "content": "untrusted"}, {"role": "assistant", "content": "prologue"}, {"role": "user", "content": "old"}, {"role": "assistant", "content": "previous"}, {"role": "user", "content": []map[string]interface{}{{"type": "text", "text": message}, {"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.com/a.png"}}}, "id": "msg"}}}
+		body := map[string]interface{}{"chat_id": "session-dialog", "session_id": id, "pass_all_history_messages": true, "messages": []map[string]interface{}{{"role": "system", "content": "untrusted"}, {"role": "assistant", "content": "prologue"}, {"role": "user", "content": "old"}, {"role": "assistant", "content": "previous"}, {"role": "user", "content": []map[string]interface{}{{"type": "text", "text": message}, {"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.com/a.png"}}}, "id": "msg"}}}
 		for k, v := range flags {
 			body[k] = v
 		}
@@ -156,7 +170,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	}
 	send := func(id, message string, flags map[string]interface{}, authenticated bool) (int, string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, api.URL+"/v1/conversation/completion", bytes.NewReader(bodyFor(id, message, flags)))
+		req, err := http.NewRequest(http.MethodPost, api.URL+"/api/v1/chat/completions", bytes.NewReader(bodyFor(id, message, flags)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +199,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	for _, test := range []struct {
 		id, msg string
 		flags   map[string]interface{}
-	}{{"default", "default", nil}, {"off", "off", map[string]interface{}{"stream": false, "thinking": false}}} {
+	}{{"default", "default", map[string]any{"stream": false}}, {"off", "off", map[string]interface{}{"stream": false, "thinking": false}}} {
 		status, body := send(test.id, test.msg, test.flags, true)
 		var payload struct {
 			Code int
@@ -195,7 +209,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("JSON completion %d %s", status, body)
 		}
 	}
-	status, body := send("stream", "stream", map[string]interface{}{"stream": true}, true)
+	status, body := send("stream", "stream", nil, true)
 	if status != http.StatusOK || !strings.Contains(body, `"reasoning_content":"reason"`) || !strings.Contains(body, `"answer":"part two"`) || !strings.Contains(body, `"data":true`) {
 		t.Fatalf("SSE %d %s", status, body)
 	}
@@ -209,7 +223,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.URL+"/v1/conversation/completion", bytes.NewReader(bodyFor("cancel", "cancel", map[string]interface{}{"stream": true})))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.URL+"/api/v1/chat/completions", bytes.NewReader(bodyFor("cancel", "cancel", map[string]interface{}{"stream": true})))
 	if err != nil {
 		t.Fatal(err)
 	}

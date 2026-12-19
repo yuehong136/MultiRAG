@@ -58,6 +58,11 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.CommonShowModelCommand(cmd)
 	case "api_show_provider_model":
 		return c.CommonShowProviderModelCommand(cmd)
+	case "chat completions":
+		return c.ChatCompletions(cmd)
+	case "chat completions help":
+		printChatCompletionsHelp()
+		return nil, nil
 	case "api_openai_chat":
 		return c.APIOpenaiChatCommand(cmd)
 	case "openai_chat_help":

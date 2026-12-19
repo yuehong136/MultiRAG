@@ -450,7 +450,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 					runCLI(t, "afterf9-i-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 					b := identity(p.chat)
 					b["messages"] = []map[string]any{{"role": "user", "content": "q"}}
-					success(http.MethodPost, "/api/v1/chat/completions", b)
+					success(http.MethodPost, "/api/v1/chat/to_model", b)
 					// The public diagnostic chat route exposes thinking/stream, not numeric
 					// generation fields. Exercise numeric zeros through its real SQL-bound facade.
 					zero := 0.0
@@ -459,8 +459,8 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("SQL-bound zero generation failed", err)
 					}
 
-					deny("/api/v1/chat/completions", b, "afterf9-i-other")
-					deny("/api/v1/chat/completions", b, "")
+					deny("/api/v1/chat/to_model", b, "afterf9-i-other")
+					deny("/api/v1/chat/to_model", b, "")
 				}
 				if p.embedding != "" {
 					raw := runCLI(t, "afterf9-i-owner", fmt.Sprintf(`EMBED TEXT 'a' 'b' WITH %q DIMENSION 2;`, composite(p.embedding)), true, "")

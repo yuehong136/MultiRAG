@@ -106,3 +106,26 @@ def test_related_questions_bundles_strip_facade(auth_client, rq_stubs):
 
     assert len(rq_stubs.instances) == 4
     assert all(bundle.db is None for bundle in rq_stubs.instances)
+
+
+@pytest.mark.parametrize(("path", "code"), [("chat/recommendation", "code"), ("searchbots/related_questions", "retcode")])
+def test_recommendations_share_generation_without_private_thoughts(auth_client: TestClient, rq_stubs: type[_FakeBundle], monkeypatch: pytest.MonkeyPatch, path: str, code: str) -> None:
+    settings = {"temperature": 0, "parameter": {"ignored": True}}
+    monkeypatch.setattr(SearchService, "get_detail", classmethod(lambda *_: {"tenant_id": "tenant-unit", "search_config": {"llm_setting": settings}}))
+
+    async def generate(self: _FakeBundle, prompt: str, messages: list[dict[str, str]], gen_conf: dict[str, object]) -> str:
+        assert self.db is None
+        assert gen_conf == {"temperature": 0}
+        assert messages == [{"role": "user", "content": "\nKeywords: trees\nRelated search terms:\n    "}]
+        gen_conf.clear()
+        return "<think>\n1. hidden\n<think>nested</think>\n2. still hidden\n</think>\n 10. first\n12. next\n13.   \n<think>\n14. secret"
+
+    monkeypatch.setattr(rq_stubs, "async_chat", generate)
+    for question in ["", "  "]:
+        response = auth_client.post("/api/v1/" + path, json={"question": question})
+        assert response.json()[code] != 0
+    assert not rq_stubs.instances
+    response = auth_client.post("/api/v1/" + path, json={"question": "trees", "search_id": "s1"})
+    assert response.json()[code] == 0
+    assert response.json()["data"] == ["first", "next"]
+    assert settings == {"temperature": 0, "parameter": {"ignored": True}}

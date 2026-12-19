@@ -9,19 +9,23 @@ import (
 
 func TestChatTopKSettings(t *testing.T) {
 	for _, invalid := range []string{"null", "true", "false", "0", "-1", "1.5", "1.0", "10001", `"1"`} {
-		var form SetDialogRequest
+		var form struct {
+			TopK ChatTopK `json:"top_k"`
+		}
 		if err := json.Unmarshal([]byte(`{"top_k":`+invalid+`}`), &form); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}
 	}
-	var form SetDialogRequest
+	var form struct {
+		TopK ChatTopK `json:"top_k"`
+	}
 	if err := json.Unmarshal([]byte(`{}`), &form); err != nil || form.TopK != 0 {
 		t.Fatal("missing setting must be distinguishable from an invalid explicit zero")
 	}
 	if err := json.Unmarshal([]byte(`{"top_k":3000}`), &form); err != nil || form.TopK != 3000 {
-		t.Fatal("legacy value must reach the service for comparison with the saved chat")
+		t.Fatal("stored value must remain readable")
 	}
-	if _, err := NewChatService().SetDialog("owner", &form); err != ErrInvalidChatTopK {
+	if err := normalizeRESTChatFields(map[string]any{"top_k": form.TopK}); err != ErrInvalidChatTopK {
 		t.Fatal("new chats cannot use legacy values")
 	}
 }
