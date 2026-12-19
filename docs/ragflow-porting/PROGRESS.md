@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-19 · 2667995b 后二十项本地集成
+
+从 `8081a77c7c770cd44e6e1d16516bfdf51a3dd9a9` 起，20 个提交、286 条路径变动、48 项分工完成定向验收。已派和连续本地验收末项均为 `195bfffb5e9da56ee3b071b2ccc8c826c7cfe9f7`。受验后端 `268d26e5306763577b342b6e3c892f3a2680c771`，Web pin `11bda6aab87ca71875fc004fe64570c86fcd5d16`。逐项处置、导入协议变化、旧会话测试基线失败和验收范围见[本批账本](batch-after-2667995b.md)。下一项 `0c3952147c20199cb44e27020f532fcdeaa5d0a2` 未派发。未推送，远程 CI 待运行。
+
 ## 2026-12-19 · 49312cac 后二十项本地集成
 
 从 `74597b86831dc8b3bf4aa9b1a69cfe59296aea91` 起，20 个提交、178 条路径变动、38 项分工完成定向验收。已派和连续本地验收末项均为 `2667995b257691c6e33ca2f84c06c2de19cbf18f`。受验后端 `3cfc33ad69f5f7db3ddbd76d2defeb2f8d962c34`，Web pin `5420e1f47a3d59977744fe88d9e22f2f6608c494`。逐项结论、提前采用的后修、双端差异和分版本证据见[本批账本](batch-after-49312cac.md)。下一项 `8081a77c7c770cd44e6e1d16516bfdf51a3dd9a9` 为 Python S3 存储补齐移动和复制，未派发。远程 `ci-required` 待运行。
