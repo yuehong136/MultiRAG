@@ -52,8 +52,8 @@ func (LLM) TableName() string {
 // TenantLangfuse tenant langfuse model
 type TenantLangfuse struct {
 	TenantID  string `gorm:"column:tenant_id;primaryKey;size:32" json:"tenant_id"`
-	SecretKey string `gorm:"column:secret_key;size:2048;not null" json:"secret_key"`
-	PublicKey string `gorm:"column:public_key;size:2048;not null" json:"public_key"`
+	SecretKey string `gorm:"column:secret_key;size:2048;not null" json:"-"`
+	PublicKey string `gorm:"column:public_key;size:2048;not null" json:"-"`
 	Host      string `gorm:"column:host;size:128;not null;index" json:"host"`
 	BaseModel
 }
@@ -61,6 +61,14 @@ type TenantLangfuse struct {
 // TableName specify table name
 func (TenantLangfuse) TableName() string {
 	return "t_ai_tenant_langfuse"
+}
+
+// LangfuseInfoResponse exposes the verified project, never its credentials.
+type LangfuseInfoResponse struct {
+	TenantID    string `json:"tenant_id"`
+	Host        string `json:"host"`
+	ProjectID   string `json:"project_id"`
+	ProjectName string `json:"project_name"`
 }
 
 // MyLLM represents LLM information for a tenant with factory details

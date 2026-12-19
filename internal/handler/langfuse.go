@@ -1,0 +1,131 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"multirag/internal/common"
+	"multirag/internal/entity"
+	"multirag/internal/service"
+)
+
+// LangfuseService is the behaviour the handler depends on (interface enables
+// mocking in tests).
+type LangfuseService interface {
+	SetAPIKey(ctx context.Context, tenantID, secretKey, publicKey, host string) (*entity.TenantLangfuse, common.ErrorCode, error)
+	GetAPIKey(ctx context.Context, tenantID string) (*entity.LangfuseInfoResponse, common.ErrorCode, string, error)
+	DeleteAPIKey(ctx context.Context, tenantID string) (bool, common.ErrorCode, string, error)
+}
+
+// LangfuseHandler handles /langfuse/api-key HTTP requests.
+type LangfuseHandler struct {
+	langfuseService LangfuseService
+}
+
+// NewLangfuseHandler creates a new Langfuse handler.
+func NewLangfuseHandler(langfuseService LangfuseService) *LangfuseHandler {
+	return &LangfuseHandler{langfuseService: langfuseService}
+}
+
+// NewLangfuse keeps a zero-arg constructor consistent with other handlers.
+func NewLangfuse() *LangfuseHandler {
+	return NewLangfuseHandler(service.NewLangfuseService())
+}
+
+// SetLangfuseRequest is the POST/PUT body. Empty-value validation happens in
+// the service layer to reproduce the Python "Missing required fields" message.
+type SetLangfuseRequest struct {
+	SecretKey string `json:"secret_key"`
+	PublicKey string `json:"public_key"`
+	Host      string `json:"host"`
+}
+
+// SetAPIKey handles POST/PUT /langfuse/api-key.
+func (h *LangfuseHandler) SetAPIKey(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	var req SetLangfuseRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF {
+		jsonError(c, common.CodeDataError, "Invalid request")
+		return
+	}
+
+	row, code, err := h.langfuseService.SetAPIKey(c.Request.Context(), user.ID, req.SecretKey, req.PublicKey, req.Host)
+	if err != nil {
+		if code == common.CodeDataError {
+			jsonError(c, code, err.Error())
+		} else {
+			jsonError(c, code, "Unable to update Langfuse credentials")
+		}
+		return
+	}
+
+	// Return the destination only. The stored credentials are write-only.
+	jsonResponse(c, common.CodeSuccess, gin.H{
+		"tenant_id": row.TenantID,
+		"host":      row.Host,
+	}, "success")
+}
+
+// GetAPIKey handles GET /langfuse/api-key.
+func (h *LangfuseHandler) GetAPIKey(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	data, code, message, err := h.langfuseService.GetAPIKey(c.Request.Context(), user.ID)
+	if err != nil {
+		jsonError(c, code, message)
+		return
+	}
+	jsonResponse(c, code, data, message)
+}
+
+// DeleteAPIKey handles DELETE /langfuse/api-key.
+func (h *LangfuseHandler) DeleteAPIKey(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	ok, code, message, err := h.langfuseService.DeleteAPIKey(c.Request.Context(), user.ID)
+	if err != nil {
+		jsonError(c, code, message)
+		return
+	}
+	// No record: mirror get_json_result(message=...) with data=nil.
+	if message != "" {
+		jsonResponse(c, common.CodeSuccess, nil, message)
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, ok, "success")
+}
