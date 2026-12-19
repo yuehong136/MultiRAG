@@ -1,0 +1,145 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"multirag/internal/common"
+	"multirag/internal/entity"
+	"multirag/internal/handler"
+	"multirag/internal/service"
+	"multirag/internal/testsupport"
+)
+
+type searchRuntime struct {
+	owner, dataset string
+	calls          atomic.Int32
+}
+
+func (p *searchRuntime) RetrievalTest(ctx context.Context, req *service.RetrievalTestRequest, actor string) (*service.RetrievalTestResponse, error) {
+	if ctx.Err() != nil || actor != p.owner || len(req.DatasetIDs) != 1 || req.DatasetIDs[0] != p.dataset {
+		return nil, service.ErrDatasetAccessDenied
+	}
+	p.calls.Add(1)
+	if req.Question == "map" {
+		if req.TopK == nil || *req.TopK != 5 || req.VectorSimilarityWeight == nil || *req.VectorSimilarityWeight != 0 {
+			return nil, errors.New("missing saved settings")
+		}
+		return &service.RetrievalTestResponse{Chunks: []map[string]any{{"content_with_weight": "evidence"}}}, nil
+	}
+	return &service.RetrievalTestResponse{}, nil
+}
+func (p *searchRuntime) FetchChunkVectors(context.Context, *service.ChunkVectorRequest, string) (*service.ChunkVectorResult, error) {
+	return nil, errors.New("unexpected vector lookup")
+}
+func (p *searchRuntime) RelatedQuestions(context.Context, string, string, string) ([]string, error) {
+	return nil, errors.New("unexpected related questions")
+}
+func (p *searchRuntime) Chat(ctx context.Context, owner string, selector any, prompt string) (string, error) {
+	if ctx.Err() != nil || owner != p.owner || selector != "saved-chat@OpenAI" || !strings.Contains(prompt, "evidence") {
+		return "", errors.New("incorrect model context")
+	}
+	return "# Title\n## Branch\n- Leaf\n  - **Detail**", nil
+}
+
+func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
+	f := newChatRESTFixture(t)
+	if err := f.DB.AutoMigrate(&entity.Search{}); err != nil {
+		t.Fatal(err)
+	}
+	live := "1"
+	id, kb := common.GenerateUUID(), common.GenerateUUID()
+	row := &entity.Search{ID: id, CreatedBy: f.owner, TenantID: f.owner, Name: "saved", Status: &live, SearchConfig: entity.JSONMap{"kb_ids": []string{kb}, "chat_id": "saved-chat@OpenAI", "top_k": 5, "vector_similarity_weight": 0}}
+	if err := f.DB.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	probe := &searchRuntime{owner: f.owner, dataset: kb}
+	svc := service.NewSearchService()
+	f.router.searchHandler = handler.NewSearchHandler(svc, service.NewUserService())
+	f.router.searchHandler.SetCompletionDependencies(service.NewAskService(probe, service.NewModelProviderService()))
+	f.router.chatHandler.SetMindMapDependencies(svc, probe, probe)
+	f.router.SetSearchbotHandler(handler.NewSearchbotHandler(probe, probe))
+	app := gin.New()
+	f.router.Setup(app)
+	srv := testsupport.NewHTTP(t, app)
+	send := func(path, token, body string) string {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), "POST", srv.URL+"/api/v1/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	denied := func(result string) {
+		t.Helper()
+		var envelope struct {
+			Code *int `json:"code"`
+		}
+		if json.Unmarshal([]byte(result), &envelope) != nil || envelope.Code == nil || *envelope.Code == 0 {
+			t.Fatalf("denial required, got %s", result)
+		}
+	}
+	base := "searches/" + id + "/completions"
+	body := `{"question":"q","kb_ids":["ignored"]}`
+	for _, token := range []string{"", f.foreign, f.beta} {
+		denied(send(base, token, body))
+	}
+	denied(send(base, f.jwt, `{"question":" "}`))
+	denied(send(base, f.jwt, `{"question":"x","question":"q"}`))
+	maps := `{"question":"map","search_id":"` + id + `","kb_ids":["` + kb + `"]}`
+	for _, path := range []string{"chat/mindmap", "searchbots/mindmap"} {
+		denied(send(path, f.foreign, maps))
+		denied(send(path, "", maps))
+		denied(send(path, f.jwt, strings.Replace(maps, kb, "not-readable", 1)))
+	}
+	if probe.calls.Load() != 0 {
+		t.Fatal("denied request reached search")
+	}
+	for _, path := range []string{base, strings.TrimSuffix(base, "s")} {
+		result := send(path, f.key, body)
+		if !strings.Contains(result, `"final":true`) || strings.Count(result, `"data":true`) != 1 {
+			t.Fatalf("expected SSE completion, got %s", result)
+		}
+	}
+	for path, token := range map[string]string{"chat/mindmap": f.jwt, "searchbots/mindmap": f.beta} {
+		result := send(path, token, maps)
+		if !strings.Contains(result, `"id":"Title","children":[{"id":"Branch","children":[{"id":"Leaf","children":[{"id":"Detail"`) {
+			t.Fatalf("unexpected mind map %s", result)
+		}
+	}
+	if probe.calls.Load() != 4 {
+		t.Fatal("incorrect retrieval count")
+	}
+	for _, conf := range []entity.JSONMap{{"kb_ids": []string{}}, {"kb_ids": nil}, {"kb_ids": []string{"foreign"}}} {
+		if err := f.DB.Model(row).Update("search_config", conf).Error; err != nil {
+			t.Fatal(err)
+		}
+		denied(send(base, f.jwt, `{"question":"fallback","kb_ids":["`+kb+`"]}`))
+	}
+	if err := f.DB.Model(row).Update("search_config", entity.JSONMap{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result := send(base, f.jwt, `{"question":"fallback","kb_ids":["`+kb+`"]}`); !strings.Contains(result, `"data":true`) {
+		t.Fatalf("missing body fallback: %s", result)
+	}
+}

@@ -17,6 +17,7 @@ var ErrNoVisibleAnswer = errors.New("model returned no visible answer")
 
 // AskRequest is distinct from retrieval_test's established kb_id contract.
 type AskRequest struct {
+	prepared *answerRetrievalOptions
 	Question string   `json:"question"`
 	KBIDs    []string `json:"kb_ids"`
 	SearchID string   `json:"search_id,omitempty"`
@@ -89,13 +90,23 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 	page, size, top, threshold, weight := 1, 12, 1024, 0.1, 0.3
 	retrieval := &RetrievalTestRequest{DatasetIDs: append([]string{}, req.KBIDs...), Question: req.Question, Page: &page, Size: &size, TopK: &top, SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, answer: options}
 	if req.SearchID != "" {
-		search, saved, err := readableRetrievalConfig(ctx, actor, req.SearchID)
-		if err != nil {
-			return err
+		var search *entity.Search
+		var saved map[string]interface{}
+		if req.prepared != nil {
+			search, saved = req.prepared.search, req.prepared.config
+			if search == nil || search.ID != req.SearchID || search.CreatedBy != actor {
+				return ErrSearchbotAccessDenied
+			}
+		} else {
+			var err error
+			search, saved, err = readableRetrievalConfig(ctx, actor, req.SearchID)
+			if err != nil {
+				return err
+			}
 		}
 		owner, config = search.TenantID, saved
 		options.chatTenantID, options.search, options.config = owner, search, saved
-		if ids, exists := saved["kb_ids"]; exists {
+		if ids, exists := saved["kb_ids"]; exists && req.prepared == nil {
 			data, err := json.Marshal(ids)
 			if err != nil || string(data) == "null" {
 				return ErrRetrievalArgument
@@ -103,6 +114,9 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 			if err := json.Unmarshal(data, &retrieval.DatasetIDs); err != nil || len(retrieval.DatasetIDs) == 0 {
 				return ErrRetrievalArgument
 			}
+		}
+		if ValidateAskRequest(&AskRequest{Question: req.Question, KBIDs: retrieval.DatasetIDs, SearchID: req.SearchID}) != nil {
+			return ErrRetrievalArgument
 		}
 		retrieval.SearchID = &req.SearchID
 	}

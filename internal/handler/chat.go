@@ -32,6 +32,9 @@ import (
 
 // ChatHandler chat handler
 type ChatHandler struct {
+	searchSvc   *service.SearchService
+	chunkSvc    chunkRetriever
+	llm         chatLLM
 	chatService *service.ChatService
 	userService *service.UserService
 }
@@ -441,4 +444,12 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	}
 
 	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+func (h *ChatHandler) SetMindMapDependencies(search *service.SearchService, chunks chunkRetriever, llm chatLLM) {
+	h.searchSvc, h.chunkSvc, h.llm = search, chunks, llm
+}
+
+func (h *ChatHandler) MindMap(c *gin.Context) {
+	runMindMap(c, h.searchSvc, h.chunkSvc, h.llm, true)
 }

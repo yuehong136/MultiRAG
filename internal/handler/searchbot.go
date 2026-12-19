@@ -60,6 +60,7 @@ func (r *SearchbotRetrievalTestRequest) UnmarshalJSON(raw []byte) error {
 
 // SearchbotHandler serves retrieval and related questions for authenticated users.
 type SearchbotHandler struct {
+	llm       chatLLM
 	searchSvc *service.SearchService
 	service   relatedQuestionsService
 	retriever chunkRetriever
@@ -73,11 +74,14 @@ type askService interface {
 // NewSearchbotHandlerWithAsk uses one authorized retrieval/model stack for all
 // searchbot consumers. Share detail authenticates a separate beta credential.
 func NewSearchbotHandlerWithAsk(svc relatedQuestionsService, retriever chunkRetriever, asker askService) *SearchbotHandler {
-	return &SearchbotHandler{searchSvc: service.NewSearchService(), service: svc, retriever: retriever, asker: asker}
+	h := NewSearchbotHandler(svc, retriever)
+	h.asker = asker
+	return h
 }
 
 func NewSearchbotHandler(svc relatedQuestionsService, retrievers ...chunkRetriever) *SearchbotHandler {
 	h := &SearchbotHandler{searchSvc: service.NewSearchService(), service: svc}
+	h.llm, _ = svc.(chatLLM)
 	if len(retrievers) > 0 {
 		h.retriever = retrievers[0]
 	}
@@ -231,6 +235,10 @@ func (h *SearchbotHandler) Ask(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": common.CodeOperatingError, "data": nil, "message": "Ask is unavailable"})
 		return
 	}
+	streamAsk(c, h.asker, user.ID, &req)
+}
+
+func streamAsk(c *gin.Context, asker askService, actor string, req *service.AskRequest) {
 	disableWriteDeadlineForSSE(c)
 	ctx := c.Request.Context()
 	write := func(value any, code common.ErrorCode, message string) error {
@@ -250,7 +258,7 @@ func (h *SearchbotHandler) Ask(c *gin.Context) {
 		c.Writer.Flush()
 		return ctx.Err()
 	}
-	err := h.asker.Stream(ctx, user.ID, &req, func(frame service.AnswerFrame) error {
+	err := asker.Stream(ctx, actor, req, func(frame service.AnswerFrame) error {
 		return write(frame, common.CodeSuccess, "")
 	})
 	if err != nil {
@@ -315,4 +323,8 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, detail, "success")
+}
+
+func (h *SearchbotHandler) MindMap(c *gin.Context) {
+	runMindMap(c, h.searchSvc, h.retriever, h.llm, false)
 }

@@ -202,6 +202,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		shared.POST("/searchbots/related_questions", r.searchbotHandler.Handle)
 		shared.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
 		shared.POST("/searchbots/ask", r.searchbotHandler.Ask)
+		shared.POST("/searchbots/mindmap", r.searchbotHandler.MindMap)
 		if r.botHandler != nil {
 			beta := public.Group("", r.authHandler.BetaAuthMiddleware())
 			RegisterChatbotRoutes(beta.Group("/chatbots"), r.botHandler)
@@ -289,6 +290,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
 			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)
 			v1.PATCH("/tasks/:task_id", r.taskHandler.Update)
@@ -469,6 +471,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				searches.GET("", r.searchHandler.ListSearches)
 				searches.POST("", r.searchHandler.CreateSearch)
+				searches.POST("/:search_id/completion", r.searchHandler.Completion)
+				searches.POST("/:search_id/completions", r.searchHandler.Completion)
 				searches.GET("/:search_id", r.searchHandler.GetSearch)
 				searches.PUT("/:search_id", r.searchHandler.UpdateSearch)
 				searches.DELETE("/:search_id", r.searchHandler.DeleteSearch)

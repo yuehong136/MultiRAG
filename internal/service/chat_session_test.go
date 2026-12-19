@@ -411,3 +411,19 @@ func TestApplyChunkFeedbackInfinityIntegerAllocation(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCollectionsDistinguishNullAndCorruptData(t *testing.T) {
+	for _, raw := range []string{"", "null", "[]", `{"messages":null}`, `{"messages":[]}`} {
+		if got, err := parseMessages([]byte(raw)); err != nil || got == nil || len(got) != 0 {
+			t.Errorf("expected empty messages for %q", raw)
+		}
+	}
+	for _, raw := range []string{"not-json", "[] []", `{"unexpected":[]}`} {
+		if _, err := parseMessages([]byte(raw)); err == nil {
+			t.Errorf("accepted messages %q", raw)
+		}
+		if _, err := parseReferenceList([]byte(raw)); err == nil {
+			t.Errorf("accepted references %q", raw)
+		}
+	}
+}

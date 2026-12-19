@@ -609,7 +609,13 @@ func parseMessages(raw json.RawMessage) ([]map[string]any, error) {
 		if err := json.Unmarshal(raw, &wrapped); err != nil || len(wrapped.Messages) == 0 {
 			return nil, errors.New("invalid stored conversation messages")
 		}
-		raw = wrapped.Messages
+		raw = bytes.TrimSpace(wrapped.Messages)
+		if bytes.Equal(raw, []byte("null")) {
+			return []map[string]any{}, nil
+		}
+	}
+	if !json.Valid(raw) {
+		return nil, errors.New("invalid stored conversation messages")
 	}
 	var messages []map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -1433,6 +1439,9 @@ func floatValue(value interface{}) (float64, bool) {
 func parseReferenceList(raw json.RawMessage) ([]any, error) {
 	refs := []any{}
 	if len(raw) > 0 {
+		if !json.Valid(raw) {
+			return nil, errors.New("invalid stored references")
+		}
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if err := dec.Decode(&refs); err != nil {

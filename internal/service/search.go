@@ -17,10 +17,13 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"strings"
 )
 
 // SearchService search service
@@ -406,4 +409,62 @@ func (s *SearchService) GetDetail(searchID string) (map[string]interface{}, erro
 	}
 
 	return result, nil
+}
+
+// SearchCompletionsRequest takes its search ID exclusively from the route.
+type SearchCompletionsRequest struct {
+	Question          string          `json:"question"`
+	KBIDs             []string        `json:"kb_ids,omitempty"`
+	ReferenceMetadata json.RawMessage `json:"reference_metadata,omitempty"`
+}
+
+// SearchCompletionPlan keeps the authorized configuration together with the
+// selected datasets, including an explicitly empty saved selection.
+type SearchCompletionPlan struct {
+	UserID  string
+	Request AskRequest
+}
+
+func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID string, req *SearchCompletionsRequest) (*SearchCompletionPlan, error) {
+	if req == nil || strings.TrimSpace(req.Question) == "" || searchID == "" || searchID != strings.TrimSpace(searchID) {
+		return nil, ErrRetrievalArgument
+	}
+	search, config, err := readableRetrievalConfig(ctx, userID, searchID)
+	if err != nil {
+		return nil, err
+	}
+	if search.CreatedBy != userID {
+		return nil, ErrSearchbotAccessDenied
+	}
+	ids := req.KBIDs
+	if saved, ok := config["kb_ids"]; ok {
+		raw, err := json.Marshal(saved)
+		if err != nil || json.Unmarshal(raw, &ids) != nil {
+			return nil, ErrRetrievalArgument
+		}
+	}
+	plan := &SearchCompletionPlan{UserID: userID, Request: AskRequest{Question: strings.TrimSpace(req.Question), KBIDs: ids, SearchID: searchID,
+		prepared: &answerRetrievalOptions{search: search, config: config}}}
+	if err := ValidateAskRequest(&plan.Request); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// MindMapConfig checks current membership before selecting the model owner.
+func (s *SearchService) MindMapConfig(ctx context.Context, actor, id string) (string, map[string]any, error) {
+	if id == "" {
+		return actor, map[string]any{}, nil
+	}
+	row, cfg, err := readableRetrievalConfig(ctx, actor, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if value, exists := cfg["chat_id"]; exists && value == nil {
+		return "", nil, ErrSearchbotArgument
+	}
+	if _, err := searchbotSelector(cfg["chat_id"]); err != nil {
+		return "", nil, err
+	}
+	return row.TenantID, cfg, nil
 }

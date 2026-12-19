@@ -17,8 +17,9 @@
 package handler
 
 import (
-	"net/http"
+	"errors"
 	"multirag/internal/common"
+	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -28,6 +29,7 @@ import (
 
 // SearchHandler search handler
 type SearchHandler struct {
+	askService    askService
 	searchService *service.SearchService
 	userService   *service.UserService
 }
@@ -420,4 +422,44 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		"data":    result,
 		"message": "success",
 	})
+}
+
+func (h *SearchHandler) SetCompletionDependencies(asker askService) {
+	h.askService = asker
+}
+
+// Completion reuses the authenticated retrieval and citation stream. Do not
+// commit an SSE response until both search and dataset authorization succeed.
+func (h *SearchHandler) Completion(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	if user == nil || !validActor(user.ID) {
+		jsonError(c, common.CodeUnauthorized, "User not found")
+		return
+	}
+	var req service.SearchCompletionsRequest
+	if bindObjectJSONNullable(c, &req, map[string]bool{"kb_ids": true, "reference_metadata": true}) != nil {
+		jsonError(c, common.CodeArgumentError, "Invalid completion request")
+		return
+	}
+	if h.askService == nil || h.searchService == nil {
+		jsonError(c, common.CodeOperatingError, "Search is unavailable")
+		return
+	}
+	plan, err := h.searchService.PrepareCompletion(c.Request.Context(), user.ID, c.Param("search_id"), &req)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrSearchbotAccessDenied):
+			jsonError(c, common.CodeAuthenticationError, "No authorization.")
+		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
+			jsonError(c, common.CodeArgumentError, "Invalid search configuration or request")
+		default:
+			jsonError(c, common.CodeServerError, "Search is unavailable")
+		}
+		return
+	}
+	streamAsk(c, h.askService, plan.UserID, &plan.Request)
 }

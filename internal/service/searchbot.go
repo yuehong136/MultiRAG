@@ -339,3 +339,24 @@ func parseSearchbotQuestions(answer string) []string {
 	}
 	return questions
 }
+
+// Chat uses the same live model owner, numeric bindings and cancellation as related questions.
+func (s *SearchbotService) Chat(ctx context.Context, tenantID string, selector any, prompt string) (string, error) {
+	model, err := s.bindModel(ctx, tenantID, selector)
+	if err != nil {
+		return "", err
+	}
+	if model == nil || model.ModelDriver == nil || model.ModelName == nil {
+		return "", errors.New("mind map model unavailable")
+	}
+	local, api := *model, models.APIConfig{}
+	if model.APIConfig != nil {
+		api = *model.APIConfig
+	}
+	api.Context, local.APIConfig = ctx, &api
+	response, err := local.ChatWithMessages([]models.Message{{Role: "user", Content: prompt}, {Role: "user", Content: "Output:"}}, map[string]interface{}{"thinking": false})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(searchbotThinkRE.ReplaceAllString(*response.Answer, "")), nil
+}
