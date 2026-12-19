@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/text/cases"
@@ -189,7 +190,7 @@ func (s *AgentService) ListAgents(
 	orderby string,
 	desc bool,
 	ownerIDs []string,
-	canvasCategory string,
+	canvasCategory, canvasType string,
 ) (*ListAgentsResponse, common.ErrorCode, error) {
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
@@ -201,6 +202,9 @@ func (s *AgentService) ListAgents(
 	case "create_time", "update_time", "title", "id":
 	default:
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid orderby")
+	}
+	if utf8.RuneCountInString(canvasType) > 32 {
+		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_type")
 	}
 	switch canvasCategory {
 	case "":
@@ -246,6 +250,7 @@ func (s *AgentService) ListAgents(
 		desc,
 		keywords,
 		canvasCategory,
+		canvasType,
 	)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agents.")

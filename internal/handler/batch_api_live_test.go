@@ -325,6 +325,16 @@ func TestBatchGoAPI(t *testing.T) {
 		if data["total"] != float64(2) || len(data["canvas"].([]any)) != 1 {
 			t.Fatal("wrong list total/page", data)
 		}
+		execSQL("UPDATE t_ai_user_canvases SET canvas_type = 'Finance' WHERE id <> 'g-c'")
+		for _, category := range []string{"agent_canvas", "dataflow_canvas"} {
+			result := check("GET", "/api/v1/agents?canvas_category="+category+"&canvas_type=Finance&page=1&page_size=1", "g-member", "", 0)["data"].(map[string]any)
+			if result["total"] != float64(1) || result["canvas"].([]any)[0].(map[string]any)["canvas_type"] != "Finance" {
+				t.Fatal("canvas label filter or projection", result)
+			}
+		}
+		if result := check("GET", "/api/v1/agents?canvas_type=fin", "g-member", "", 0)["data"].(map[string]any); result["total"] != float64(0) {
+			t.Fatal("label filter requires exact match", result)
+		}
 		value = check("GET", "/api/v1/agents?owner_ids=g-owner", "g-member", "", 0)
 		if value["data"].(map[string]any)["total"] != float64(1) {
 			t.Fatal("owner filter includes own canvas")
@@ -339,7 +349,7 @@ func TestBatchGoAPI(t *testing.T) {
 				t.Fatal("inactive invitation reads agents")
 			}
 		}
-		for _, query := range []string{"page=abc", "page=-1&page_size=1", "page=1", "page=1&page=2", "page_size=999999999999999999999", "page=9223372036854775807&page_size=2", "desc=no", "orderby=id%3BDROP%20TABLE%20x", "owner_ids=g-owner,g-owner", "owner_ids=g-owner,", "canvas_category=bad"} {
+		for _, query := range []string{"page=abc", "page=-1&page_size=1", "page=1", "page=1&page=2", "page_size=999999999999999999999", "page=9223372036854775807&page_size=2", "desc=no", "orderby=id%3BDROP%20TABLE%20x", "owner_ids=g-owner,g-owner", "owner_ids=g-owner,", "canvas_category=bad", "canvas_type=a&canvas_type=b", "canvas_type=" + strings.Repeat("x", 33)} {
 			_, value, _ = request("GET", "/api/v1/agents?"+query, "g-member", "")
 			if value["code"] == float64(0) {
 				t.Fatal("invalid query accepted", query)

@@ -136,6 +136,7 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 // @Param desc query bool false "Descending order (default: true)"
 // @Param owner_ids query string false "Comma-separated owner IDs to filter (default: all authorised tenants)"
 // @Param canvas_category query string false "Canvas category (default: agent_canvas)"
+// @Param canvas_type query string false "Exact canvas type label"
 // @Success 200 {object} service.ListAgentsResponse
 // @Router /api/v1/agents [get]
 func (h *AgentHandler) ListAgents(c *gin.Context) {
@@ -145,8 +146,8 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		return
 	}
 
-	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "keywords"} {
-		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "keywords" && strings.TrimSpace(values[0]) == "")) {
+	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords"} {
+		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "keywords" && key != "canvas_type" && strings.TrimSpace(values[0]) == "")) {
 			jsonError(c, common.CodeArgumentError, "invalid query parameter")
 			return
 		}
@@ -199,6 +200,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		desc,
 		ownerIDs,
 		canvasCategory,
+		c.Query("canvas_type"),
 	)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
