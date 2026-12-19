@@ -71,6 +71,14 @@ async def test_artifact_is_bound_before_assistant_message_is_saved(bootstrapped_
                 assert not await _artifact_accessible(db, stolen_filename, owner_id, run_id, session_id)
                 assert not await _artifact_accessible(db, stolen_filename, owner_id, None, None)
 
+                # A canvas can remain visible while the session no longer belongs to this account.
+                conversation.user_id = other_id
+                await db.flush()
+                assert not await _artifact_accessible(db, filename, owner_id, run_id, session_id)
+                conversation.exp_user_id = owner_id
+                await db.flush()
+                assert await _artifact_accessible(db, filename, owner_id, run_id, session_id)
+
                 await db.delete(conversation)
                 await db.flush()
                 assert not await _artifact_accessible(db, filename, owner_id, run_id, session_id)

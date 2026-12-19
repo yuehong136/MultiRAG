@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import API4Conversation
@@ -53,7 +53,13 @@ async def _artifact_accessible(db: AsyncSession, filename: str, user_id: str, ru
         # Debug runs have no saved conversation; the exact object/run/owner
         # binding is their authorization record until the storage TTL expires.
         return True
-    dialog_id = await db.scalar(select(API4Conversation.dialog_id).where(API4Conversation.id == session_id, API4Conversation.source == "agent"))
+    dialog_id = await db.scalar(
+        select(API4Conversation.dialog_id).where(
+            API4Conversation.id == session_id,
+            API4Conversation.source == "agent",
+            or_(API4Conversation.user_id == user_id, API4Conversation.exp_user_id == user_id),
+        )
+    )
     if not dialog_id:
         return False
     return bool(await db.run_sync(lambda session: UserCanvasService.accessible(session, dialog_id, user_id)))  # TODO(async-phase4)
