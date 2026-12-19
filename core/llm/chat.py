@@ -101,7 +101,7 @@ ALLOWED_GEN_CONF_KEYS = frozenset(
         "extra_headers",
     }
 )
-LITELLM_ALLOWED_GEN_CONF_KEYS = ALLOWED_GEN_CONF_KEYS | frozenset({"thinking", "reasoning_effort", "extra_body", "extra_query"})
+LITELLM_ALLOWED_GEN_CONF_KEYS = ALLOWED_GEN_CONF_KEYS | frozenset({"thinking", "enable_thinking", "reasoning_effort", "extra_body", "extra_query"})
 
 
 def _apply_model_family_policies(
@@ -116,9 +116,33 @@ def _apply_model_family_policies(
     sanitized_gen_conf = deepcopy(gen_conf) if gen_conf else {}
     sanitized_kwargs = dict(request_kwargs) if request_kwargs else {}
 
-    # SiliconFlow applies this default after merging explicit options for all request modes.
+    def _thinking_type() -> str | None:
+        value = sanitized_gen_conf.get("thinking")
+        if isinstance(value, dict):
+            value = value.get("type")
+        if value in ("enabled", "disabled"):
+            return str(value)
+        enabled = sanitized_gen_conf.get("enable_thinking")
+        if isinstance(enabled, bool):
+            return "enabled" if enabled else "disabled"
+        return None
+
+    def _pop_thinking_controls() -> None:
+        sanitized_gen_conf.pop("thinking", None)
+        sanitized_gen_conf.pop("enable_thinking", None)
+
+    thinking_type = _thinking_type()
     if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
-        sanitized_kwargs["extra_body"] = {"enable_thinking": False}
+        _pop_thinking_controls()
+        enabled = thinking_type == "enabled"
+        if backend == "litellm" and provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
+            sanitized_gen_conf["enable_thinking"] = enabled
+        else:
+            target = sanitized_gen_conf if backend == "litellm" else sanitized_kwargs
+            body = dict(target.get("extra_body") or {})
+            if thinking_type or "enable_thinking" not in body:
+                body["enable_thinking"] = enabled
+            target["extra_body"] = body
 
     if backend == "base":
         return sanitized_gen_conf, sanitized_kwargs
@@ -141,25 +165,51 @@ def _apply_model_family_policies(
         if provider == SupportedLiteLLMProvider.HunYuan:
             for key in ("presence_penalty", "frequency_penalty"):
                 sanitized_gen_conf.pop(key, None)
-        elif "kimi-k2.5" in model_name_lower or "kimi-k2.6" in model_name_lower:
-            reasoning = sanitized_gen_conf.pop("reasoning", None)
-            thinking = {"type": "enabled"}
-            if reasoning is not None:
-                thinking = {"type": "enabled"} if reasoning else {"type": "disabled"}
-            elif not isinstance(thinking, dict) or thinking.get("type") not in {"enabled", "disabled"}:
-                thinking = {"type": "disabled"}
-            sanitized_gen_conf["thinking"] = thinking
-
-            thinking_enabled = thinking.get("type") == "enabled"
-            sanitized_gen_conf["temperature"] = 1.0 if thinking_enabled else 0.6
-            sanitized_gen_conf["top_p"] = 0.95
-            sanitized_gen_conf["n"] = 1
-            sanitized_gen_conf["presence_penalty"] = 0.0
-            sanitized_gen_conf["frequency_penalty"] = 0.0
+        elif provider == SupportedLiteLLMProvider.Moonshot:
+            # Explicit legacy reasoning callers already depend on the Kimi sampling pair.
+            legacy = sanitized_gen_conf.pop("reasoning", None) if not thinking_type else None
+            if isinstance(legacy, bool):
+                thinking_type = "enabled" if legacy else "disabled"
+            if thinking_type:
+                _pop_thinking_controls()
+                sanitized_gen_conf["thinking"] = {"type": thinking_type}
+            if thinking_type or "kimi-k2.5" in model_name_lower or "kimi-k2.6" in model_name_lower:
+                if isinstance(legacy, bool):
+                    sanitized_gen_conf["temperature"] = 1.0 if legacy else 0.6
+                else:
+                    sanitized_gen_conf.pop("temperature", None)
+                sanitized_gen_conf.update(top_p=0.95, n=1, presence_penalty=0.0, frequency_penalty=0.0)
+        elif provider == SupportedLiteLLMProvider.ZHIPU_AI and "glm" in model_name_lower and thinking_type:
+            _pop_thinking_controls()
+            sanitized_gen_conf["thinking"] = {"type": thinking_type}
+        elif provider == SupportedLiteLLMProvider.SILICONFLOW:
+            if "kimi-k2.5" in model_name_lower or "kimi-k2.6" in model_name_lower:
+                thinking_type = thinking_type or ("enabled" if sanitized_gen_conf.pop("reasoning", True) else "disabled")
+                sanitized_gen_conf.update(temperature=1.0 if thinking_type == "enabled" else 0.6, top_p=0.95, n=1, presence_penalty=0.0, frequency_penalty=0.0)
+            if thinking_type:
+                _pop_thinking_controls()
+                sanitized_gen_conf["thinking"] = {"type": thinking_type}
+        elif isinstance(sanitized_gen_conf.get("thinking"), str):
+            # The Agent selector is not a generic provider parameter. Native
+            # structured thinking options (e.g. Anthropic budgets) are separate.
+            sanitized_gen_conf.pop("thinking")
 
         return sanitized_gen_conf, sanitized_kwargs
 
     return sanitized_gen_conf, sanitized_kwargs
+
+
+def _move_litellm_provider_body_fields(provider: SupportedLiteLLMProvider | str | None, completion_args: dict[str, Any]) -> dict[str, Any]:
+    """Keep provider extensions through LiteLLM drop_params without mutating caller-owned bodies."""
+    key = {
+        SupportedLiteLLMProvider.Tongyi_Qianwen: "enable_thinking",
+        SupportedLiteLLMProvider.Dashscope: "enable_thinking",
+        SupportedLiteLLMProvider.Moonshot: "thinking",
+        SupportedLiteLLMProvider.ZHIPU_AI: "thinking",
+    }.get(provider)
+    if key and key in completion_args:
+        completion_args["extra_body"] = {**(completion_args.get("extra_body") or {}), key: completion_args.pop(key)}
+    return completion_args
 
 
 def _parse_tool_arguments(name: str, raw: str) -> dict[str, Any]:
@@ -222,7 +272,7 @@ class Base(ToolHistoryMixin, ABC):
         return LLMErrorCode.ERROR_GENERIC
 
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
-        gen_conf, _ = _apply_model_family_policies(
+        gen_conf, request_options = _apply_model_family_policies(
             self.model_name,
             backend="base",
             gen_conf=gen_conf,
@@ -232,7 +282,7 @@ class Base(ToolHistoryMixin, ABC):
             del gen_conf["max_tokens"]
 
         gen_conf = {k: v for k, v in gen_conf.items() if k in ALLOWED_GEN_CONF_KEYS}
-        return gen_conf
+        return {**gen_conf, **request_options}
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -605,14 +655,10 @@ class Base(ToolHistoryMixin, ABC):
 
             return final_ans.strip(), tol_token
 
-        _, kwargs = _apply_model_family_policies(
-            self.model_name,
-            backend="base",
-            request_kwargs=kwargs,
-        )
-
-        kwargs = _chat_template_request_options(kwargs)
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **gen_conf, **kwargs)
+        if "extra_body" in gen_conf and "extra_body" in kwargs:
+            kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
+        request_options = _chat_template_request_options({**gen_conf, **kwargs})
+        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
 
         if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
             return "", 0
@@ -1520,6 +1566,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
         SDK default_query would rename repeated keys and drop empty values.
         """
         if self.provider != SupportedLiteLLMProvider.MiniMax:
+            completion_args = _move_litellm_provider_body_fields(self.provider, dict(completion_args))
             yield await litellm.acompletion(**completion_args, drop_params=True, timeout=self.timeout)
             return
         options = dict(completion_args)
@@ -1541,17 +1588,11 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
 
         logging.info("[HISTORY]" + json.dumps(hist, ensure_ascii=False, indent=2))
         modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and any(family in self.model_name.lower() for family in ("gpt-5", "gpt-6"))
-        if not modern_openai_limit:
-            gen_conf = self._clean_conf(gen_conf)
-        policy_conf, kwargs = _apply_model_family_policies(
-            self.model_name,
-            backend="litellm",
-            provider=self.provider,
-            gen_conf=gen_conf if modern_openai_limit else None,
-            request_kwargs=kwargs,
-        )
         if modern_openai_limit:
-            gen_conf = self._clean_conf(policy_conf)
+            gen_conf, kwargs = _apply_model_family_policies(self.model_name, backend="litellm", provider=self.provider, gen_conf=gen_conf, request_kwargs=kwargs)
+        gen_conf = self._clean_conf(gen_conf)
+        if "extra_body" in gen_conf and "extra_body" in kwargs:
+            kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
 
         completion_args = self._construct_completion_args(history=hist, stream=False, tools=False, **{**gen_conf, **kwargs})
 
@@ -1960,7 +2001,7 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
                         return [str(s).strip() for s in x if str(s).strip()]
                     return []
 
-                extra_body = {}
+                extra_body = dict(completion_args.get("extra_body") or {})
                 provider_cfg = {}
                 provider_order = _to_order_list(self.provider_order)
                 provider_cfg["order"] = provider_order

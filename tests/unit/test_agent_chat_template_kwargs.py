@@ -113,7 +113,11 @@ def bundle(model: Any) -> LLMBundle:
 @pytest.mark.parametrize("backend", ["base", "litellm"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("value", [{}, {"enable_thinking": False, "limit": 0}])
-async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch: pytest.MonkeyPatch, backend: str, stream: bool, tools: bool, value: dict[str, Any]) -> None:
+@pytest.mark.parametrize("mode", [None, "default", "enabled", "disabled"])
+async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch: pytest.MonkeyPatch, backend: str, stream: bool, tools: bool, value: dict[str, Any], mode: str | None) -> None:
+    param = llm.LLMParam()
+    if mode is not None:
+        param.update({"thinking": mode})
     calls: list[dict[str, Any]] = []
 
     class Response:
@@ -138,10 +142,10 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
 
     if backend == "base":
         model = object.__new__(Base)
-        model.model_name, model.max_retries = "fixture", 0
+        model.model_name, model.max_retries = "qwen3" if mode else "fixture", 0
         model.async_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     else:
-        model = LiteLLMBase("fixture", "fixture", provider="OpenAI", max_retries=0)
+        model = LiteLLMBase("fixture", "qwen3" if mode else "fixture", provider="Tongyi-Qianwen" if mode else "OpenAI", max_retries=0)
         monkeypatch.setattr("core.llm.chat.litellm.acompletion", create)
     monkeypatch.setattr("core.llm.chat.total_token_count_from_response", lambda _: 0)
     monkeypatch.setattr("core.llm.chat.num_tokens_from_string", lambda _: 0)
@@ -150,10 +154,13 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     model.tools = [{"type": "function", "function": {"name": "unused"}}]
     facade.is_tools = model.is_tools = tools
     if stream:
-        assert [part async for part in facade.async_chat_streamly_delta("system", [{"role": "user", "content": "query"}], {}, chat_template_kwargs=value)] == ["answer"]
+        assert [part async for part in facade.async_chat_streamly_delta("system", [{"role": "user", "content": "query"}], param.gen_conf(), chat_template_kwargs=value)] == ["answer"]
     else:
-        assert await facade.async_chat("system", [{"role": "user", "content": "query"}], {}, chat_template_kwargs=value) == "answer"
+        assert await facade.async_chat("system", [{"role": "user", "content": "query"}], param.gen_conf(), chat_template_kwargs=value) == "answer"
     assert len(calls) == 1
+    if mode:
+        assert calls[0]["extra_body"]["enable_thinking"] is (mode == "enabled")
+        assert "thinking" not in calls[0] and "enable_thinking" not in calls[0]
     assert calls[0]["extra_body"]["chat_template_kwargs"] == value
     assert "chat_template_kwargs" not in calls[0]
 

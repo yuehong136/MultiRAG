@@ -41,7 +41,7 @@ class LLMParam(ComponentParamBase):
     Define the LLM component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.llm_id = ""
         self.sys_prompt = ""
@@ -54,6 +54,7 @@ class LLMParam(ComponentParamBase):
         self.output_structure = None
         self.cite = True
         self.visual_files_var = None
+        self.thinking = ""
 
     def check(self):
         self.check_decimal_float(float(self.temperature), "[Agent] Temperature")
@@ -64,10 +65,10 @@ class LLMParam(ComponentParamBase):
         self.check_empty(self.llm_id, "[Agent] LLM")
         self.check_empty(self.prompts, "[Agent] User prompt")
 
-    def gen_conf(self):
-        conf = {}
+    def gen_conf(self) -> dict[str, Any]:
+        conf: dict[str, Any] = {}
 
-        def get_attr(nm):
+        def get_attr(nm: str) -> Any:
             try:
                 return getattr(self, nm)
             except Exception:
@@ -83,6 +84,8 @@ class LLMParam(ComponentParamBase):
             conf["presence_penalty"] = float(self.presence_penalty)
         if float(self.frequency_penalty) > 0 and get_attr("frequencyPenaltyEnabled"):
             conf["frequency_penalty"] = float(self.frequency_penalty)
+        if self.thinking in ("enabled", "disabled"):
+            conf["thinking"] = self.thinking
         return conf
 
 
