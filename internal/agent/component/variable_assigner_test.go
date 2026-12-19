@@ -245,3 +245,35 @@ func TestVariableAssigner_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want VariableAssigner", c.Name())
 	}
 }
+
+func TestVariableAssignerParameterPresence(t *testing.T) {
+	for _, tc := range []struct {
+		op                  string
+		before, value, want any
+		reject              bool
+	}{
+		{"clear", "text", nil, "", false},
+		{"remove_first", []any{1, 2}, nil, []any{2}, false},
+		{"remove_last", []any{1, 2}, nil, []any{1}, false},
+		{"set", 42, 0, 0, false},
+		{"set", true, false, false, false},
+		{"set", "text", "", "", false},
+		{"set", "unchanged", nil, "unchanged", true},
+		{"append", []any{}, nil, []any{}, true},
+	} {
+		state := canvas.NewCanvasState("run", "task")
+		state.Outputs["cpn_0"] = map[string]any{"value": tc.before}
+		item := map[string]any{"variable": "cpn_0@value", "operator": tc.op}
+		if tc.value != nil || tc.op == "append" {
+			item["parameter"] = tc.value
+		}
+		c, err := NewVariableAssignerComponent(map[string]any{"variables": []any{item}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Invoke(canvas.WithState(context.Background(), state), nil)
+		if got := state.Outputs["cpn_0"]["value"]; (err != nil) != tc.reject || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s(%v) gave %v, %v", tc.op, tc.value, got, err)
+		}
+	}
+}

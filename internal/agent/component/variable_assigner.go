@@ -171,6 +171,9 @@ func (v *VariableAssignerComponent) Invoke(ctx context.Context, inputs map[strin
 				Reason: "variable and operator must be non-empty",
 			}
 		}
+		if param == nil && op != "clear" && op != "remove_first" && op != "remove_last" {
+			return nil, &ParamError{Field: fmt.Sprintf("variables[%d].parameter", i), Reason: "parameter is required for this operator"}
+		}
 		oldVal, err := state.GetVar(ref)
 		if err != nil {
 			// bad ref shape — surface as an error rather than silently skip
