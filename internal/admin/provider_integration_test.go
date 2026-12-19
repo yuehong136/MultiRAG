@@ -148,7 +148,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 		t.Fatal("API key missing after creation")
 	}
 	run("LIST KEYS;", true)
-	run("UNSET KEY;", true)
+	run("RESET KEY;", true)
 	run("SET KEY '"+key+"';", true)
 	run("SET KEY 'rejected-canary';", false)
 	if client.HTTPClient.APIKey != key {

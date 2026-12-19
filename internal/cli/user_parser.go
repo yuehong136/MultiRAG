@@ -125,6 +125,10 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 	p.nextToken() // consume LIST
 
 	switch p.curToken.Type {
+	case TokenVars:
+		return p.parseAPIListVariables()
+	case TokenEnvs:
+		return p.parseAPIListEnvironments()
 	case TokenDatasets:
 		return p.parseAPIListDatasets()
 	case TokenAgents:
@@ -211,32 +215,114 @@ func (p *Parser) parseAPIShowCommands() (*Command, error) {
 	case TokenVersion:
 		return p.parseAPIShowVersion()
 	case TokenCurrent:
-		p.nextToken()
-		if p.curToken.Type == TokenSemicolon || p.curToken.Type == TokenEOF {
-			return NewCommand("show_current"), p.finishServerCommand()
-		}
-		if p.curToken.Type == TokenUser {
-			p.nextToken()
-			if err := p.expectSemicolon(); err != nil {
-				return nil, err
-			}
-			return NewCommand("show_current_user"), nil
-		} else if p.curToken.Type == TokenModel {
-			p.nextToken()
-			if err := p.expectSemicolon(); err != nil {
-				return nil, err
-			}
-			return NewCommand("show_current_model"), nil
-		} else {
-			return nil, fmt.Errorf("expected USER or MODEL after CURRENT")
-		}
+		return p.parseAPIShowCurrent()
+	case TokenVar:
+		return p.parseAPIShowVariable()
+	case TokenLog:
+		return p.parseAPIShowLogCommands()
 	case TokenProvider:
-		return p.parseProviderShow("api_")
+		return p.parseAPIShowProviderCommands()
 	case TokenModel:
 		return p.parseAPIShowModel()
 	default:
 		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
 	}
+}
+
+func (p *Parser) parseAPIShowCurrent() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type == TokenSemicolon || p.curToken.Type == TokenEOF {
+		return NewCommand("api_show_current"), p.finishServerCommand()
+	}
+	if p.curToken.Type == TokenUser {
+		p.nextToken()
+		if err := p.expectSemicolon(); err != nil {
+			return nil, err
+		}
+		return NewCommand("show_current_user"), nil
+	} else if p.curToken.Type == TokenModel {
+		p.nextToken()
+		if err := p.expectSemicolon(); err != nil {
+			return nil, err
+		}
+		return NewCommand("show_current_model"), nil
+	} else {
+		return nil, fmt.Errorf("expected USER or MODEL after CURRENT")
+	}
+}
+
+func (p *Parser) parseAPIShowProviderCommands() (*Command, error) {
+	cmd := NewCommand("api_show_provider")
+	if err := p.providerArgument(cmd, TokenProvider, "provider_name"); err != nil {
+		return nil, err
+	}
+	provider := cmd.Params["provider_name"].(string)
+	switch p.curToken.Type {
+	case TokenInstance:
+		return p.parseAPIShowProviderInstance(provider)
+	case TokenModel:
+		return p.parseAPIShowProviderModel(provider)
+	}
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseAPIShowProviderInstance(providerName string) (*Command, error) {
+	cmd := NewCommand("api_show_provider_instance")
+	cmd.Params["provider_name"] = providerName
+	if err := p.providerArgument(cmd, TokenInstance, "instance_name"); err != nil {
+		return nil, err
+	}
+	if p.curToken.Type == TokenBalance {
+		return p.parseAPIShowProviderInstanceBalance(providerName, cmd.Params["instance_name"].(string))
+	}
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseAPIShowProviderInstanceBalance(providerName, instanceName string) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("api_show_provider_instance_balance")
+	cmd.Params["provider_name"], cmd.Params["instance_name"] = providerName, instanceName
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseAPIShowProviderModel(providerName string) (*Command, error) {
+	cmd := NewCommand("api_show_provider_model")
+	cmd.Params["provider_name"] = providerName
+	if err := p.providerArgument(cmd, TokenModel, "model_name"); err != nil {
+		return nil, err
+	}
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseAPIListEnvironments() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_environments"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListVariables() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_list_variables"), p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIShowVariable() (*Command, error) {
+	cmd := NewCommand("api_show_variable")
+	if err := p.providerArgument(cmd, TokenVar, "var_name"); err != nil {
+		return nil, err
+	}
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIShowLogCommands() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenLevel {
+		return nil, fmt.Errorf("expected LEVEL")
+	}
+	return p.parseShowLogLevel()
+}
+
+func (p *Parser) parseShowLogLevel() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_show_log_level"), p.finishParseCommand()
 }
 
 func (p *Parser) parseAPIListAllModels() (*Command, error) {
@@ -621,6 +707,9 @@ func (p *Parser) parseUserAlterCommand() (*Command, error) {
 
 func (p *Parser) parseAPISetCommands() (*Command, error) {
 	p.nextToken() // consume SET
+	if p.curToken.Type == TokenVar {
+		return p.parseAPISetVariable()
+	}
 	if p.curToken.Type == TokenKey {
 		return p.parseAPISetAPIKey()
 	}
@@ -631,29 +720,43 @@ func (p *Parser) parseAPISetCommands() (*Command, error) {
 		return p.parseSetMeta()
 	}
 	if p.curToken.Type == TokenLog {
-		return p.parseSetLog()
+		return p.parseAPISetLog()
 	}
 
 	return nil, fmt.Errorf("unknown SET target: %s", p.curToken.Value)
 }
 
-// parseSetLog parses: SET LOG LEVEL <debug|info|warn|error|fatal|panic>;
-func (p *Parser) parseSetLog() (*Command, error) {
+func (p *Parser) parseAPISetVariable() (*Command, error) {
+	cmd := NewCommand("api_set_variable")
+	if err := p.providerArgument(cmd, TokenVar, "var_name"); err != nil {
+		return nil, err
+	}
+	value, err := p.parseVariableValue()
+	if err != nil {
+		return nil, fmt.Errorf("invalid variable value")
+	}
+	cmd.Params["var_value"] = value
+	p.nextToken()
+	return cmd, p.finishParseCommand()
+}
+
+// parseAPISetLog parses: SET LOG LEVEL <debug|info|warn|error|fatal|panic>;
+func (p *Parser) parseAPISetLog() (*Command, error) {
 	p.nextToken() // consume LOG
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseSetLogLevel()
+		return p.parseAPISetLogLevel()
 	default:
 		return nil, fmt.Errorf("unknown LOG target: %s", p.curToken.Value)
 	}
 }
 
-// parseSetLogLevel parses: SET LOG LEVEL <level>;
-func (p *Parser) parseSetLogLevel() (*Command, error) {
+// parseAPISetLogLevel parses: SET LOG LEVEL <level>;
+func (p *Parser) parseAPISetLogLevel() (*Command, error) {
 	p.nextToken() // consume LEVEL
 
-	cmd := NewCommand("set_log_level")
+	cmd := NewCommand("api_set_log_level")
 	switch p.curToken.Type {
 	case TokenDebug:
 		cmd.Params["level"] = "debug"
@@ -672,7 +775,7 @@ func (p *Parser) parseSetLogLevel() (*Command, error) {
 	}
 	p.nextToken() // consume level token
 
-	if err := p.expectSemicolon(); err != nil {
+	if err := p.finishParseCommand(); err != nil {
 		return nil, err
 	}
 	return cmd, nil
@@ -787,40 +890,36 @@ func (p *Parser) parseSetDefault() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseResetCommand() (*Command, error) {
-	p.nextToken() // consume RESET
-
-	if p.curToken.Type != TokenDefault {
-		return nil, fmt.Errorf("expected DEFAULT")
-	}
+func (p *Parser) parseAPIResetCommands() (*Command, error) {
 	p.nextToken()
-
-	var modelType string
 	switch p.curToken.Type {
-	case TokenLLM:
-		modelType = "llm_id"
-	case TokenVLM:
-		modelType = "img2txt_id"
-	case TokenEmbedding:
-		modelType = "embd_id"
-	case TokenReranker:
-		modelType = "reranker_id"
-	case TokenASR:
-		modelType = "asr_id"
-	case TokenTTS:
-		modelType = "tts_id"
+	case TokenKey:
+		return p.parseAPIResetKey()
+	case TokenDefault:
+		return p.parseAPIResetDefaultModel()
 	default:
-		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
+		return nil, fmt.Errorf("expected KEY or DEFAULT")
 	}
+}
 
-	cmd := NewCommand("reset_default_model")
-	cmd.Params["model_type"] = modelType
-
+func (p *Parser) parseAPIResetDefaultModel() (*Command, error) {
 	p.nextToken()
-	if err := p.expectSemicolon(); err != nil {
-		return nil, err
+	modelType := map[int]string{TokenChat: "chat", TokenVLM: "image2text", TokenEmbedding: "embedding", TokenReranker: "rerank", TokenASR: "speech2text", TokenTTS: "tts", TokenOCR: "ocr"}[p.curToken.Type]
+	if modelType == "" {
+		return nil, fmt.Errorf("expected a supported model type")
 	}
-	return cmd, nil
+	p.nextToken()
+	if p.curToken.Type != TokenModel {
+		return nil, fmt.Errorf("expected MODEL")
+	}
+	p.nextToken()
+	cmd := NewCommand("api_reset_default_model")
+	cmd.Params["model_type"] = modelType
+	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIResetKey() (*Command, error) {
+	return p.parseAPIKeyCommand("api_unset_api_key", false)
 }
 
 // ==================== User IMPORT / SEARCH / PARSE ====================
@@ -1938,13 +2037,6 @@ func parseModelNames(raw string) ([]string, error) {
 
 func (p *Parser) parseAPISetAPIKey() (*Command, error) {
 	return p.parseAPIKeyCommand("api_set_api_key", true)
-}
-func (p *Parser) parseAPIUnsetAPIKey() (*Command, error) {
-	p.nextToken()
-	if p.curToken.Type != TokenKey {
-		return nil, fmt.Errorf("expected KEY")
-	}
-	return p.parseAPIKeyCommand("api_unset_api_key", false)
 }
 func (p *Parser) parseAPIKeyCommand(kind string, withValue bool) (*Command, error) {
 	p.nextToken()

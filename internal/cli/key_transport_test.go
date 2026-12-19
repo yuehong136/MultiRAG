@@ -87,7 +87,7 @@ func TestEndpointOverrideSeparatesCredentials(t *testing.T) {
 			}
 		}
 	}
-	for _, stmt := range []string{"BENCHMARK 1 1 SET KEY 'x';", "BENCHMARK 1 1 UNSET KEY;"} {
+	for _, stmt := range []string{"BENCHMARK 1 1 SET KEY 'x';", "BENCHMARK 1 1 RESET KEY;"} {
 		if _, err := NewParser(stmt).Parse(false); err == nil {
 			t.Fatal("key mutation accepted as benchmark")
 		}

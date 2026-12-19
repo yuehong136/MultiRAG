@@ -150,6 +150,8 @@ func (p *Parser) parseAdminShowCommands() (*Command, error) {
 		return p.parseAdminShowTasks()
 	case TokenRole:
 		return p.parseAdminShowRole()
+	case TokenLog:
+		return p.parseAdminShowLogCommands()
 	case TokenVar:
 		return p.parseAdminShowVariable()
 	case TokenService:
@@ -534,6 +536,9 @@ func (p *Parser) parseAdminSetCommand() (*Command, error) {
 	if p.curToken.Type == TokenLicense {
 		return p.parseAdminSetLicense()
 	}
+	if p.curToken.Type == TokenLog {
+		return p.parseAdminSetLog()
+	}
 	if p.curToken.Type == TokenVar {
 		return p.parseSetVariable()
 	}
@@ -554,7 +559,7 @@ func (p *Parser) parseSetVariable() (*Command, error) {
 		return nil, err
 	}
 
-	cmd := NewCommand("set_variable")
+	cmd := NewCommand("admin_set_variable")
 	cmd.Params["var_name"] = varName
 	cmd.Params["var_value"] = varValue
 
@@ -563,6 +568,60 @@ func (p *Parser) parseSetVariable() (*Command, error) {
 		return nil, err
 	}
 	return cmd, nil
+}
+
+// parseAdminSetLog parses: SET LOG LEVEL <debug|info|warn|error|fatal|panic>;
+func (p *Parser) parseAdminSetLog() (*Command, error) {
+	p.nextToken() // consume LOG
+
+	switch p.curToken.Type {
+	case TokenLevel:
+		return p.parseAdminSetLogLevel()
+	default:
+		return nil, fmt.Errorf("unknown LOG target: %s", p.curToken.Value)
+	}
+}
+
+// parseAdminSetLogLevel parses: SET LOG LEVEL <level>;
+func (p *Parser) parseAdminSetLogLevel() (*Command, error) {
+	p.nextToken() // consume LEVEL
+
+	cmd := NewCommand("admin_set_log_level")
+	switch p.curToken.Type {
+	case TokenDebug:
+		cmd.Params["level"] = "debug"
+	case TokenInfo:
+		cmd.Params["level"] = "info"
+	case TokenWarn:
+		cmd.Params["level"] = "warn"
+	case TokenError:
+		cmd.Params["level"] = "error"
+	case TokenFatal:
+		cmd.Params["level"] = "fatal"
+	case TokenPanic:
+		cmd.Params["level"] = "panic"
+	default:
+		return nil, fmt.Errorf("unknown log level: %s", p.curToken.Value)
+	}
+	p.nextToken() // consume level token
+
+	if err := p.finishParseCommand(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminShowLogCommands() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenLevel {
+		return nil, fmt.Errorf("expected LEVEL")
+	}
+	return p.parseAdminShowLogLevel()
+}
+
+func (p *Parser) parseAdminShowLogLevel() (*Command, error) {
+	p.nextToken()
+	return NewCommand("admin_show_log_level"), p.finishParseCommand()
 }
 
 // SHOW VERSION;
@@ -1405,7 +1464,7 @@ func (p *Parser) parseAdminSetLicense() (*Command, error) {
 	if p.curToken.Type == TokenConfig {
 		p.nextToken() // consume CONFIG
 		// SET LICENSE CONFIG <number1> <number2>
-		cmd := NewCommand("admin_set_license_config_command")
+		cmd := NewCommand("admin_set_license_config")
 		number1, err := p.parseNumber()
 		if err != nil {
 			return nil, err
@@ -1427,7 +1486,7 @@ func (p *Parser) parseAdminSetLicense() (*Command, error) {
 	}
 	p.nextToken()
 
-	cmd := NewCommand("admin_set_license_command")
+	cmd := NewCommand("admin_set_license")
 	cmd.Params["license"] = license
 
 	// Semicolon is optional

@@ -104,7 +104,7 @@ func (p *Parser) parseSQLCommand(adminCommand bool) (*Command, error) {
 
 	if adminCommand {
 		cmd, err := p.parseAdminCommand()
-		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_current" || cmd.Type == "show_role" || cmd.Type == "list_admin_ingestion_tasks") {
+		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_role" || cmd.Type == "list_admin_ingestion_tasks") {
 			if p.curToken.Type == TokenSemicolon {
 				p.nextToken()
 			}
@@ -204,10 +204,8 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 		return p.parseUserAlterCommand()
 	case TokenSet:
 		return p.parseAPISetCommands()
-	case TokenUnset:
-		return p.parseAPIUnsetAPIKey()
 	case TokenReset:
-		return p.parseResetCommand()
+		return p.parseAPIResetCommands()
 	case TokenImport:
 		return p.parseImportCommand()
 	case TokenInsert:
@@ -309,7 +307,7 @@ func (p *Parser) parseVariableValue() (string, error) {
 		value := sign + p.curToken.Value
 		return value, nil
 	default:
-		return "", fmt.Errorf("expected variable value, got %s", p.curToken.Value)
+		return "", fmt.Errorf("expected variable value")
 	}
 }
 
@@ -413,8 +411,6 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 		return p.parseDropCommand()
 	case TokenAlter:
 		return p.parseUserAlterCommand()
-	case TokenReset:
-		return p.parseResetCommand()
 	case TokenList:
 		return p.parseAPIListCommands()
 	case TokenParse:

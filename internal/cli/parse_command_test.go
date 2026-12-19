@@ -118,7 +118,7 @@ func TestProviderTaskListAndSelectedKey(t *testing.T) {
 			}
 		}
 	}
-	if _, err := registryCommand(t, app, "UNSET KEY;"); err != nil {
+	if _, err := registryCommand(t, app, "RESET KEY;"); err != nil {
 		t.Fatal(err)
 	}
 	for _, input := range []string{stmt, "SHOW KEY;", "SHOW TOKEN;", "SHOW VERSION; trailing", "SHOW KEY; trailing"} {
@@ -142,7 +142,7 @@ func TestServerCommandModes(t *testing.T) {
 		"USE API 'default';": {"use_api_server", "admin_use_api_server"},
 		"USE ADMIN;":         {"use_admin_server", "admin_use_admin_server"},
 		"SHOW VERSION;":      {"api_show_version", "admin_show_version_command"},
-		"SHOW CURRENT;":      {"show_current", "admin_show_current"},
+		"SHOW CURRENT;":      {"api_show_current", "admin_show_current"},
 	} {
 		for index, kind := range kinds {
 			cmd, err := NewParser(input).Parse(index == 1)

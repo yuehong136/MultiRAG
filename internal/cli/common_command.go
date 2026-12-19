@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"multirag/internal/common"
+	"multirag/internal/entity"
 
 	"github.com/google/uuid"
 	"golang.org/x/term"
@@ -206,36 +207,23 @@ func (c *MultiRAGClient) CommonAvailableProvidersCommand(cmd *Command) (Response
 }
 
 func (c *MultiRAGClient) CommonShowProviderCommand(cmd *Command) (ResponseIf, error) {
-	providerName, ok := cmd.Params["provider_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("provider_name not provided")
-	}
+	return c.showProviderObject(cmd, "", false)
+}
 
-	endPoint := fmt.Sprintf("/providers/%s", url.PathEscape(providerName))
-	auth := "api"
-	if c.ServerType == "admin" {
-		auth = "admin"
-		endPoint = fmt.Sprintf("/admin/providers/%s", url.PathEscape(providerName))
-	}
-
-	resp, err := c.HTTPClient.Request("GET", endPoint, auth, nil, nil)
+func (c *MultiRAGClient) showProviderObject(cmd *Command, suffix string, instance bool) (ResponseIf, error) {
+	resp, err := c.providerRequest(cmd, http.MethodGet, suffix, instance, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to show provider: %w", err)
+		return nil, fmt.Errorf("provider request failed")
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to show provider: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse(cmd.Type, resp, true); err != nil {
+		return nil, err
 	}
-
 	var result CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to show provider: invalid JSON (%w)", err)
+	if json.Unmarshal(resp.Body, &result) != nil || result.Data == nil || result.Data["error"] != nil {
+		return nil, fmt.Errorf("invalid provider response")
 	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-	result.Duration = 0
+	result.Duration = resp.Duration
+	result.Message = ""
 	return &result, nil
 }
 
@@ -328,6 +316,94 @@ func (c *MultiRAGClient) SetDefaultModel(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("%s", result.Message)
 	}
 	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) ResetDefaultModel(cmd *Command) (ResponseIf, error) {
+	kind, _ := cmd.Params["model_type"].(string)
+	if c.client.ServerType != "user" || kind == "" || c.client.HTTPClient.LoginToken == "" && c.client.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("authenticated user and model type required")
+	}
+	resp, err := c.client.HTTPClient.Request("PATCH", "/models/default", "api", nil, map[string]any{"model_type": kind})
+	if err != nil {
+		return nil, fmt.Errorf("default model reset failed")
+	}
+	if err := checkResponse(cmd.Type, resp, true); err != nil {
+		return nil, err
+	}
+	return &SimpleResponse{Duration: resp.Duration}, nil
+}
+
+// systemCommand selects the listener and enforces its authentication scheme.
+// The API listener uses Bearer sessions. Admin profiles hold a separate token.
+func (c *CLI) systemCommand(cmd *Command, method, suffix string) (ResponseIf, error) {
+	client := c.client.HTTPClient
+	prefix, auth := "/system", "api"
+	if c.client.ServerType == "admin" && strings.HasPrefix(cmd.Type, "admin_") && c.hasAdminSession() {
+		client, prefix, auth = c.AdminServerClient, "/admin", "admin"
+	} else if c.client.ServerType != "user" || !strings.HasPrefix(cmd.Type, "api_") || client.LoginToken == "" && client.APIKey == "" {
+		return nil, fmt.Errorf("administrator session required")
+	}
+	var payload map[string]any
+	if method == "PUT" {
+		switch suffix {
+		case "/config/log":
+			level, _ := cmd.Params["level"].(string)
+			if level == "" {
+				return nil, fmt.Errorf("log level required")
+			}
+			payload = map[string]any{"level": level}
+		case "/variables":
+			name, _ := cmd.Params["var_name"].(string)
+			value, ok := cmd.Params["var_value"].(string)
+			if strings.TrimSpace(name) == "" || !ok {
+				return nil, fmt.Errorf("variable name and value required")
+			}
+			payload = map[string]any{"var_name": name, "var_value": value}
+		}
+	}
+	resp, err := client.RequestBounded(method, prefix+suffix, auth, nil, payload, 4<<20)
+	if err != nil {
+		return nil, fmt.Errorf("system request failed")
+	}
+	if err := checkResponse(cmd.Type, resp, true); err != nil {
+		return nil, err
+	}
+	if method == "PUT" {
+		return &MessageResponse{Message: "success"}, nil
+	}
+	if suffix == "/config/log" {
+		var result CommonDataResponse
+		if json.Unmarshal(resp.Body, &result) != nil || result.Data == nil {
+			return nil, fmt.Errorf("invalid log response")
+		}
+		result.Duration = resp.Duration
+		return &result, nil
+	}
+	var result CommonResponse
+	if json.Unmarshal(resp.Body, &result) != nil || result.Data == nil {
+		return nil, fmt.Errorf("invalid settings response")
+	}
+	for i, row := range result.Data {
+		if suffix == "/environments" {
+			name, _ := row["env"].(string)
+			switch name {
+			case "DOC_ENGINE", "DEFAULT_SUPERUSER_EMAIL", "DB_TYPE", "DEVICE", "STORAGE_IMPL":
+				result.Data[i] = map[string]any{"env": name, "value": row["value"]}
+			default:
+				return nil, fmt.Errorf("unrecognized environment")
+			}
+			continue
+		}
+		name, _ := row["name"].(string)
+		kind, _ := row["data_type"].(string)
+		value, ok := row["value"].(string)
+		if name == "" || kind == "" || !ok {
+			return nil, fmt.Errorf("invalid variable")
+		}
+		result.Data[i] = common.FormatSystemSetting(entity.SystemSettings{Name: name, DataType: kind, Value: value})
+	}
+	result.Duration = resp.Duration
 	return &result, nil
 }
 
@@ -497,12 +573,10 @@ func (c *MultiRAGClient) CommonListProviderInstances(cmd *Command) (ResponseIf, 
 	})
 }
 func (c *MultiRAGClient) CommonShowProviderInstanceCommand(cmd *Command) (ResponseIf, error) {
-	resp, err := c.providerRequest(cmd, http.MethodGet, "", true, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.showProviderObject(cmd, "", true)
 }
 func (c *MultiRAGClient) CommonShowProviderInstanceBalanceCommand(cmd *Command) (ResponseIf, error) {
-	resp, err := c.providerRequest(cmd, http.MethodGet, "/balance", true, nil)
-	return decodeAdminObject(cmd, resp, err)
+	return c.showProviderObject(cmd, "/balance", true)
 }
 func (c *MultiRAGClient) CommonListInstanceModelsCommand(cmd *Command) (ResponseIf, error) {
 	return providerInventory(cmd.Type, "/models", func(path string) (*Response, error) {

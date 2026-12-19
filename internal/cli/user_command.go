@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"multirag/internal/common"
 	"multirag/internal/entity/models"
 	"net/http"
 	"net/url"
@@ -263,37 +264,32 @@ func GetHost(config *map[string]interface{}, section, hostKey, portKey string) s
 	return ""
 }
 
-// SetLogLevel changes the server log level at runtime (user mode).
-func (c *MultiRAGClient) SetLogLevel(cmd *Command) (ResponseIf, error) {
-	if c.ServerType != "user" {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
-	}
+func (c *CLI) APISetLogLevelCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "PUT", "/config/log")
+}
 
-	logLevel, ok := cmd.Params["level"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no log level")
-	}
+func (c *CLI) APIShowLogLevelCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/config/log")
+}
 
-	payload := map[string]interface{}{
-		"level": logLevel,
-	}
+func (c *CLI) APISetVariableCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "PUT", "/variables")
+}
 
-	resp, err := c.HTTPClient.Request("PUT", "/system/log", "web", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to change log level: %w", err)
+func (c *CLI) APIShowVariableCommand(cmd *Command) (ResponseIf, error) {
+	name, _ := cmd.Params["var_name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("variable name required")
 	}
+	return c.systemCommand(cmd, "GET", "/variables/"+url.PathEscape(common.EncodeToBase64(name)))
+}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to change log level: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
+func (c *CLI) APIListVariablesCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/variables")
+}
 
-	var result SimpleResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("change log level failed: invalid JSON (%w)", err)
-	}
-	result.Code = 0
-	result.Duration = 0
-	return &result, nil
+func (c *CLI) APIListEnvironmentsCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/environments")
 }
 
 // APIListDatasetsCommand lists datasets for the selected API connection.
@@ -1602,7 +1598,7 @@ func (c *MultiRAGClient) APIDeleteProviderInstanceModelCommand(cmd *Command) (Re
 }
 
 // Validate against the selected server without modifying live credentials on failure.
-func (c *MultiRAGClient) APISetAPIKey(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APISetAPIKeyCommand(cmd *Command) (ResponseIf, error) {
 	key, ok := cmd.Params["api_key"].(string)
 	if c.ServerType != "user" || !ok || strings.TrimSpace(key) == "" {
 		return nil, fmt.Errorf("API key required for a user server")

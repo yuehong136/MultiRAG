@@ -557,7 +557,7 @@ func credentialInput(input string) bool {
 	lexer := NewLexer(input)
 	previous := TokenEOF
 	for token := lexer.NextToken(); token.Type != TokenEOF; token = lexer.NextToken() {
-		if previous == TokenCreate && token.Type == TokenUser || token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
+		if previous == TokenSet && token.Type == TokenVar || previous == TokenCreate && token.Type == TokenUser || token.Type == TokenToken || token.Type == TokenPassword || token.Type == TokenKey || (previous == TokenCheck || previous == TokenAdd || previous == TokenCreate || previous == TokenAlter) && token.Type == TokenProvider {
 			return true
 		}
 		previous = token.Type
@@ -769,10 +769,13 @@ SQL Commands (User Mode):
   LIST AGENTS;                                           - List user agents
   LIST CHATS;                                            - List user chats
   LIST MODELS;  SHOW MODEL 'name';                       - Global model catalog
+  RESET DEFAULT CHAT MODEL;                            - Clear the selected default
+  LIST ENVS; LIST VARS; SHOW VAR 'name'; SET VAR 'name' 'value';  - Administrator session
+  SHOW LOG LEVEL; SET LOG LEVEL INFO;                    - Administrator session
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
   CREATE KEY; LIST KEYS; DROP KEY 'api-key';
-  SET KEY 'api-key'; SHOW KEY; UNSET KEY;                          - Active API server only
+  SET KEY 'api-key'; SHOW KEY; RESET KEY;                          - Active API server only
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
   LIST PROVIDER 'name' INSTANCES;                        - List provider instances
   LIST PROVIDER 'p' INSTANCE 'i' MODELS [SYNC];          - Stored or supported models

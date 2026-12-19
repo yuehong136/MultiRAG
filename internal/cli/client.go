@@ -113,8 +113,6 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	// Configuration commands
 	case "api_list_configs":
 		return c.ListConfigs(cmd)
-	case "set_log_level":
-		return c.SetLogLevel(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
 	case "api_list_datasets":
@@ -131,7 +129,7 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		printSearchHelp()
 		return nil, nil
 	case "api_set_api_key":
-		return c.APISetAPIKey(cmd)
+		return c.APISetAPIKeyCommand(cmd)
 	case "api_unset_api_key":
 		return c.APIUnsetAPIKeyCommand(cmd)
 	case "api_show_api_key":

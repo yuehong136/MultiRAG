@@ -1457,12 +1457,32 @@ func (c *CLI) AdminListConfigsCommand(cmd *Command) (ResponseIf, error) {
 	return decodeAdminRows(cmd, resp, err)
 }
 
-func (c *CLI) AdminListEnvironmentsCommand(cmd *Command) (ResponseIf, error) {
-	if !c.hasAdminSession() {
-		return nil, fmt.Errorf("an admin session is required")
+func (c *CLI) AdminSetLogLevelCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "PUT", "/config/log")
+}
+
+func (c *CLI) AdminShowLogLevelCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/config/log")
+}
+
+func (c *CLI) AdminSetVariableCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "PUT", "/variables")
+}
+
+func (c *CLI) AdminShowVariable(cmd *Command) (ResponseIf, error) {
+	name, _ := cmd.Params["var_name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("variable name required")
 	}
-	resp, err := c.AdminServerClient.Request("GET", "/admin/environments", "admin", nil, nil)
-	return decodeAdminRows(cmd, resp, err)
+	return c.systemCommand(cmd, "GET", "/variables/"+url.PathEscape(common.EncodeToBase64(name)))
+}
+
+func (c *CLI) AdminListVariablesCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/variables")
+}
+
+func (c *CLI) AdminListEnvironmentsCommand(cmd *Command) (ResponseIf, error) {
+	return c.systemCommand(cmd, "GET", "/environments")
 }
 
 func (c *CLI) AdminStartServiceCommand(cmd *Command) (ResponseIf, error) {

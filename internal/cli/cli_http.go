@@ -38,6 +38,20 @@ func (c *CLI) ExecuteCommand(cmd *Command) (ResponseIf, error) {
 
 func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
+	case "api_reset_default_model":
+		return c.ResetDefaultModel(cmd)
+	case "api_set_variable":
+		return c.APISetVariableCommand(cmd)
+	case "api_show_variable":
+		return c.APIShowVariableCommand(cmd)
+	case "api_list_variables":
+		return c.APIListVariablesCommand(cmd)
+	case "api_list_environments":
+		return c.APIListEnvironmentsCommand(cmd)
+	case "api_set_log_level":
+		return c.APISetLogLevelCommand(cmd)
+	case "api_show_log_level":
+		return c.APIShowLogLevelCommand(cmd)
 	case "api_list_all_models":
 		return c.CommonListAllModels(cmd)
 	case "api_show_model":
@@ -55,7 +69,7 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.CommonUseAPIServerCommand(cmd)
 	case "use_admin_server":
 		return c.CommonUseAdminServerCommand(cmd)
-	case "show_current":
+	case "api_show_current":
 		return c.CommonShowCurrentCommand(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
@@ -89,11 +103,15 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 	case "list_admin_tasks":
 		return c.client.ListAdminTasks(cmd)
 	case "admin_list_variables":
-		return c.client.AdminListVariablesCommand(cmd)
+		return c.AdminListVariablesCommand(cmd)
 	case "admin_show_variable":
-		return c.client.AdminShowVariable(cmd)
-	case "set_variable":
-		return c.client.SetVariable(cmd)
+		return c.AdminShowVariable(cmd)
+	case "admin_set_variable":
+		return c.AdminSetVariableCommand(cmd)
+	case "admin_set_log_level":
+		return c.AdminSetLogLevelCommand(cmd)
+	case "admin_show_log_level":
+		return c.AdminShowLogLevelCommand(cmd)
 	case "admin_grant_user_admin":
 		return c.client.AdminGrantUserAdminCommand(cmd)
 	case "admin_revoke_user_admin":
@@ -251,9 +269,9 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminShowLicenseCommand(cmd)
 	case "admin_list_user_keys":
 		return c.AdminListUserKeysCommand(cmd)
-	case "admin_set_license_config_command":
+	case "admin_set_license_config":
 		return c.AdminSetLicenseConfigCommand(cmd)
-	case "admin_set_license_command":
+	case "admin_set_license":
 		return c.AdminSetLicenseCommand(cmd)
 	case "user_list_message_queue_command":
 		return c.UserListMessageQueueCommand(cmd)

@@ -110,7 +110,7 @@ Switch profiles to change an authenticated connection in the REPL.
 
 For bearer authentication use `-t` or `api_key`. In the user REPL,
 `SET KEY 'value';` validates the credential against the current server before
-changing it. `SHOW KEY;` reports a masked token for the active API server. It fails if no API key is selected. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
+changing it. `SHOW KEY;` reports a masked token for the active API server. It fails if no API key is selected. `RESET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
 contain credentials and should be kept private.
 
 ### Provider instances and defaults
@@ -567,13 +567,25 @@ frames, cancellation and failed senders remain errors. These adapters were verif
 with controlled provider HTTP, not real supplier credentials.
 
 
-### Admin system variables
+### System variables and log levels
+
+An active administrator session is required in either mode. Tenant API keys
+cannot read or change global settings. In user mode, quote the name and value,
+for example `SHOW VAR 'mail.';` and `SET VAR 'mail.port' '0';`.
+Both modes support `LIST VARS;`, `LIST ENVS;`, `SHOW LOG LEVEL;` and
+`SET LOG LEVEL ERROR;`. The Go process has one log level. The Python process
+defaults to its root logger. The API routes use `/system` and the admin routes
+use `/admin`, followed by `/variables`, `/environments` or `/config/log`.
 
 In `--admin` mode, use `LIST VARS;`, `SHOW VAR mail.;`, and
 `SET VAR mail.port 0;`. `SET VAR mail.use_tls false;` preserves false, and
 `SET VAR mail.password '';` writes an explicit empty string. `SHOW VAR` sends
-`var_name` as a GET query parameter and uses exact-name priority before literal
+the escaped Base64 name as a GET path segment and uses exact-name priority before literal
 prefix matching. Invalid values and denied requests return a nonzero process exit.
+`RESET DEFAULT CHAT MODEL;` clears your default for this capability.
+Other supported selectors are `VISION`, `EMBEDDING`, `RERANK`, `ASR`, `TTS`
+and `OCR`.
+
 The [variable types and examples](../../admin/client/README.md#系统变量admin)
 apply to both CLI implementations.
 

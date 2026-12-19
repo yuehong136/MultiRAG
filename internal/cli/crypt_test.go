@@ -94,7 +94,7 @@ func TestSetAPIKeyIsValidatedAndIsolated(t *testing.T) {
 	})
 	client := &MultiRAGClient{HTTPClient: httpClient, ServerType: "user"}
 	httpClient.LoginToken = "session"
-	for i, syntax := range []string{"SET KEY 'valid-canary';", "SET KEY 'bad-canary';", "UNSET KEY;", "UNSET KEY;"} {
+	for i, syntax := range []string{"SET KEY 'valid-canary';", "SET KEY 'bad-canary';", "RESET KEY;", "RESET KEY;"} {
 		cmd, err := NewParser(syntax).Parse(false)
 		if err != nil || !credentialInput(syntax) {
 			t.Fatal("key grammar or history protection")
@@ -110,7 +110,7 @@ func TestSetAPIKeyIsValidatedAndIsolated(t *testing.T) {
 			t.Fatal("user key command in admin mode")
 		}
 	}
-	for _, syntax := range []string{"SET TOKEN 'a';", "UNSET TOKEN;", "SET KEY '';", "SET KEY 'a'; trailing", "UNSET KEY;;"} {
+	for _, syntax := range []string{"SET TOKEN 'a';", "UNSET TOKEN;", "SET KEY '';", "SET KEY 'a'; trailing", "RESET KEY;;"} {
 		if _, err := NewParser(syntax).Parse(false); err == nil {
 			t.Fatal("invalid key syntax accepted")
 		}
