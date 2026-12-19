@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import ipaddress
 import json
 import logging
 import os
@@ -21,12 +22,20 @@ import time
 from abc import ABC
 from functools import partial
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from common.connection_utils import timeout
+from common.ssrf_guard import assert_url_is_safe, pin_dns
 from deepdoc.parser import HtmlParser
+
+_MAX_RESPONSE_BYTES = 8 << 20
+
+
+class _ResponseTooLarge(Exception):
+    """The decoded response cannot be retained in a canvas result."""
 
 
 class InvokeParam(ComponentParamBase):
@@ -68,12 +77,10 @@ class Invoke(ComponentBase, ABC):
                     key,
                     type(value).__name__,
                 )
-            except json.JSONDecodeError as exc:
+            except json.JSONDecodeError:
                 logging.info(
-                    "Invoke JSON arg coercion skipped; value is not valid JSON. key=%s raw=%r error=%s",
+                    "Invoke JSON arg coercion skipped; value is not valid JSON. key=%s",
                     key,
-                    raw_value,
-                    exc,
                 )
                 return raw_value
 
@@ -81,11 +88,9 @@ class Invoke(ComponentBase, ABC):
             json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as exc:
             logging.warning(
-                "Invoke JSON arg is not JSON-serializable. key=%s value_type=%s value=%r error=%s",
+                "Invoke JSON arg is not JSON-serializable. key=%s value_type=%s",
                 key,
                 type(value).__name__,
-                value,
-                exc,
             )
             raise ValueError(f"Invoke JSON argument '{key}' is not JSON-serializable.") from exc
 
@@ -178,11 +183,19 @@ class Invoke(ComponentBase, ABC):
                 self.set_input_value(para["ref"], value)
         return args
 
-    def _build_url(self, kwargs: dict[str, Any]) -> str:
-        url = self._resolve_template_text(self._param.url.strip(), kwargs)
-        if not url.startswith(("http://", "https://")):
+    def _build_url(self, kwargs: dict[str, Any]) -> tuple[str, str, str]:
+        url = self._resolve_template_text(self._param.url.strip(), kwargs).strip()
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
             url = "http://" + url
-        return url
+        # Validate the IDNA/escaped authority Requests will actually use. Keep
+        # the pin local to this attempt, including concurrent canvas executions.
+        prepared = requests.Request(self._param.method, url).prepare().url
+        if not prepared or urlsplit(prepared).username is not None:
+            raise ValueError("Invalid Invoke URL")
+        hostname, ip = assert_url_is_safe(prepared)
+        if ipaddress.ip_address(ip).is_multicast:
+            raise ValueError("Invalid Invoke URL")
+        return prepared, hostname, ip
 
     def _build_headers(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         if not self._param.headers:
@@ -194,11 +207,37 @@ class Invoke(ComponentBase, ABC):
 
         return {key: self._resolve_header_text(value, kwargs) if isinstance(value, str) else value for key, value in headers.items()}
 
+    def _normalize_proxy_url(self) -> str | None:
+        proxy = (self._param.proxy or "").strip()
+        if not proxy:
+            return None
+        if "://" not in proxy:
+            proxy = "http://" + proxy
+        prepared = requests.Request("GET", proxy).prepare().url
+        if not prepared:
+            raise ValueError("Invalid Invoke proxy")
+        parsed = urlsplit(prepared)
+        if parsed.username is not None or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("Invalid Invoke proxy")
+        return prepared.rstrip("/")
+
     def _build_proxies(self) -> dict[str, str] | None:
-        proxy = self._param.proxy or ""
-        if not re.sub(r"https?:?/?/?", "", proxy):
+        proxy = self._normalize_proxy_url()
+        if proxy is None:
             return None
         return {"http": proxy, "https": proxy}
+
+    @staticmethod
+    def _read_response(response: requests.Response, **_kwargs: Any) -> None:
+        # Read before Requests computes Response.next. Even with redirects
+        # disabled that step can otherwise buffer an unbounded redirect body.
+        with response:
+            body = bytearray()
+            for chunk in response.iter_content(65536):
+                if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
+                    raise _ResponseTooLarge
+                body.extend(chunk)
+            response._content = bytes(body)
 
     def _send_request(
         self,
@@ -208,21 +247,25 @@ class Invoke(ComponentBase, ABC):
         proxies: dict[str, str] | None,
     ) -> requests.Response:
         method = self._param.method.lower()
-        request = getattr(requests, method)
         request_kwargs: dict[str, Any] = {
             "url": url,
             "headers": headers,
             "proxies": proxies,
             "timeout": self._param.timeout,
+            "allow_redirects": False,
+            "stream": True,
+            "hooks": {"response": self._read_response},
         }
 
         if method == "get":
             request_kwargs["params"] = args
-            return request(**request_kwargs)
-
-        body_key = "json" if self._is_json_mode() else "data"
-        request_kwargs[body_key] = args
-        return request(**request_kwargs)
+        else:
+            body_key = "json" if self._is_json_mode() else "data"
+            request_kwargs[body_key] = args
+        with requests.Session() as session:
+            # Neither ambient proxies nor .netrc may override canvas settings.
+            session.trust_env = False
+            return session.request(method, **request_kwargs)
 
     def _format_response(self, response: requests.Response) -> str:
         if not self._param.clean_html:
@@ -237,31 +280,52 @@ class Invoke(ComponentBase, ABC):
             return
 
         args = self._build_request_args(kwargs)
-        url = self._build_url(kwargs)
         headers = self._build_headers(kwargs)
-        proxies = self._build_proxies()
 
-        last_error: Exception | None = None
-        for _ in range(self._param.max_retries + 1):
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("Invoke processing"):
                 return
 
             try:
-                response = self._send_request(url, args, headers, proxies)
+                url, hostname, ip = self._build_url(kwargs)
+                proxies = self._build_proxies()
+                if proxies:
+                    proxy_hostname, proxy_ip = assert_url_is_safe(proxies["http"])
+                    # A forward proxy resolves a hostname itself, outside our
+                    # local DNS pin. Only literal public IPs can be forwarded.
+                    if ipaddress.ip_address(proxy_ip).is_multicast or ipaddress.ip_address(hostname) != ipaddress.ip_address(ip):
+                        raise ValueError("Invalid proxy destination")
+                    if any(key.lower() == "host" for key in headers):
+                        raise ValueError("Cannot override the proxy destination")
+            except (ValueError, requests.RequestException):
+                logging.warning("Invoke blocked an invalid or unsafe destination or proxy")
+                self.set_output("_ERROR", "URL not valid")
+                return "Http request error: URL not valid"
+
+            try:
+                with pin_dns(hostname, ip):
+                    if proxies:
+                        with pin_dns(proxy_hostname, proxy_ip):
+                            response = self._send_request(url, args, headers, proxies)
+                    else:
+                        response = self._send_request(url, args, headers, proxies)
                 result = self._format_response(response)
                 self.set_output("result", result)
                 return result
+            except _ResponseTooLarge:
+                self.set_output("_ERROR", "Response exceeds 8 MiB")
+                return "Http request error: Response exceeds 8 MiB"
             except Exception as e:
                 if self.check_if_canceled("Invoke processing"):
                     return
 
-                last_error = e
-                logging.exception(f"Http request error: {e}")
-                time.sleep(self._param.delay_after_error)
+                # Requests errors may contain the query string or credentials.
+                logging.warning("Invoke request failed (%s)", type(e).__name__)
+                if attempt < self._param.max_retries:
+                    time.sleep(self._param.delay_after_error)
 
-        if last_error:
-            self.set_output("_ERROR", str(last_error))
-            return f"Http request error: {last_error}"
+        self.set_output("_ERROR", "Request failed")
+        return "Http request error: Request failed"
 
     def thoughts(self) -> str:
         return "Waiting for the server respond..."
