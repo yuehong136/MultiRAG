@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-19 · 195bfffb 后二十项本地集成
+
+从 `0c3952147c20199cb44e27020f532fcdeaa5d0a2` 起，20 个提交、123 条路径变动和 42 个子项完成本地定向验收。已派与连续本地验收末项均为 `78db4e949b50314ba943bd718efc84df3739020a`。受验后端 `d081ca38a29a182af0fd6f710a99f4a9af614b02`，Web pin `577324ea9a8be921b2fb5862152cdc6d7b1b0a38`。双端适配、旧 Webhook 升级要求、缺失文件恢复的既有失败和验证边界见[本批账本](batch-after-195bfffb.md)。下一项 `61ac1c1dff422a0ff955dc339f4203dfa7b7b3ec` 未派发。未推送，远程 CI 待运行。
+
 ## 2026-12-19 · 2667995b 后二十项本地集成
 
 从 `8081a77c7c770cd44e6e1d16516bfdf51a3dd9a9` 起，20 个提交、286 条路径变动、48 项分工完成定向验收。已派和连续本地验收末项均为 `195bfffb5e9da56ee3b071b2ccc8c826c7cfe9f7`。受验后端 `268d26e5306763577b342b6e3c892f3a2680c771`，Web pin `11bda6aab87ca71875fc004fe64570c86fcd5d16`。逐项处置、导入协议变化、旧会话测试基线失败和验收范围见[本批账本](batch-after-2667995b.md)。下一项 `0c3952147c20199cb44e27020f532fcdeaa5d0a2` 未派发。未推送，远程 CI 待运行。
