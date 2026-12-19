@@ -90,9 +90,9 @@ func TestAgentDBProbeValidationBeforeResolveOrOpen(t *testing.T) {
 	for _, host := range []string{"http://database.invalid", "database.invalid:3306", "user@database.invalid", "database.invalid/path", "database.invalid?x=y", "database.invalid#fragment", "[::1]", "fe80::1%en0", " database.invalid", "例子.example", "database.invalid\\path"} {
 		req := probeRequest()
 		req.Host = host
-		code, err := probeDatabase(t.Context(), req, func(context.Context, string) (string, string, error) {
+		code, err := probeDatabase(t.Context(), req, func(context.Context, string) (string, error) {
 			t.Fatal("validation performed DNS")
-			return "", "", nil
+			return "", nil
 		}, func(*mysql.Config) (*sql.DB, error) { t.Fatal("validation opened driver"); return nil, nil })
 		if err == nil || code != common.CodeArgumentError {
 			t.Fatal(host, code, err)
@@ -112,14 +112,14 @@ func TestAgentDBProbePolicyAndCancellationBeforeOpen(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.1", "192.0.2.1", "64:ff9b::7f00:1", "2001:db8::1"} {
 		req := probeRequest()
 		req.Host = host
-		code, err := probeDatabase(t.Context(), req, utility.AssertURLSafe, func(*mysql.Config) (*sql.DB, error) { t.Fatal("unsafe host opened driver"); return nil, nil })
+		code, err := probeDatabase(t.Context(), req, AssertHostIsSafe, func(*mysql.Config) (*sql.DB, error) { t.Fatal("unsafe host opened driver"); return nil, nil })
 		if err == nil || code != common.CodeDataError {
 			t.Fatal(host, code, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	code, err := probeDatabase(ctx, probeRequest(), func(ctx context.Context, _ string) (string, string, error) { return "", "", ctx.Err() }, func(*mysql.Config) (*sql.DB, error) { t.Fatal("cancelled resolve opened driver"); return nil, nil })
+	code, err := probeDatabase(ctx, probeRequest(), func(ctx context.Context, _ string) (string, error) { return "", ctx.Err() }, func(*mysql.Config) (*sql.DB, error) { t.Fatal("cancelled resolve opened driver"); return nil, nil })
 	if err == nil || code != common.CodeDataError {
 		t.Fatal(code, err)
 	}
@@ -141,15 +141,15 @@ func TestAgentDBProbePinReadOnlyAndLifecycle(t *testing.T) {
 			defer cancel()
 			req := probeRequest()
 			req.DBType = "oceanbase"
-			code, err := probeDatabase(ctx, req, func(ctx context.Context, endpoint string) (string, string, error) {
-				if endpoint != "http://database.invalid:3306" {
+			code, err := probeDatabase(ctx, req, func(ctx context.Context, endpoint string) (string, error) {
+				if endpoint != "database.invalid" {
 					t.Fatal(endpoint)
 				}
 				deadline, ok := ctx.Deadline()
 				if !ok || time.Until(deadline) > databaseProbeTimeout {
 					t.Fatal("unbounded DNS")
 				}
-				return "database.invalid", "8.8.8.8", nil
+				return "8.8.8.8", nil
 			}, func(cfg *mysql.Config) (*sql.DB, error) {
 				if cfg.Addr != "8.8.8.8:3306" || cfg.Net != "tcp" || cfg.User != req.Username || cfg.Passwd != req.Password || cfg.DBName != req.Database || cfg.MultiStatements || cfg.AllowAllFiles || cfg.Params["charset"] != "utf8mb4" || cfg.Timeout != databaseProbeTimeout || cfg.ReadTimeout != databaseProbeTimeout || cfg.WriteTimeout != databaseProbeTimeout {
 					t.Fatal("unsafe driver configuration")
@@ -168,8 +168,33 @@ func TestAgentDBProbePinReadOnlyAndLifecycle(t *testing.T) {
 			}
 		})
 	}
-	code, err := probeDatabase(t.Context(), probeRequest(), func(context.Context, string) (string, string, error) { return "database.invalid", "8.8.8.8", nil }, func(*mysql.Config) (*sql.DB, error) { return nil, errors.New("private-driver-marker") })
+	code, err := probeDatabase(t.Context(), probeRequest(), func(context.Context, string) (string, error) { return "8.8.8.8", nil }, func(*mysql.Config) (*sql.DB, error) { return nil, errors.New("private-driver-marker") })
 	if err == nil || code != common.CodeExceptionError || strings.Contains(err.Error(), "private-driver-marker") {
 		t.Fatal(code, err)
+	}
+}
+
+func TestAgentDBProbeDevelopmentOptIn(t *testing.T) {
+	for _, pair := range [][2]string{{"", "1"}, {"production", "true"}, {"development", ""}, {"development", "0"}, {"development", "unsupported"}, {"dev", "on"}} {
+		t.Setenv("MULTIRAG_ENV", pair[0])
+		t.Setenv("ALLOW_ANY_HOST", pair[1])
+		if _, err := AssertHostIsSafe(t.Context(), "127.0.0.1"); err == nil {
+			t.Fatal("unsafe opt in", pair)
+		}
+	}
+	t.Setenv("MULTIRAG_ENV", "development")
+	t.Setenv("ALLOW_ANY_HOST", " YeS ")
+	for _, host := range []string{"127.0.0.1", "::1", "192.168.0.5", "10.0.0.2", "172.18.0.25", "fd12::1"} {
+		if pin, err := AssertHostIsSafe(t.Context(), host); err != nil || pin != host {
+			t.Fatal(host, pin, err)
+		}
+	}
+	for _, host := range []string{"", "127.0.0.1:33", "169.254.169.254", "fd00:ec2::254", "168.63.129.16", "100.100.100.200", "fe80::1", "0.0.0.0", "224.0.0.1", "64:ff9b::7f00:1", "::ffff:127.0.0.1"} {
+		if _, err := AssertHostIsSafe(t.Context(), host); err == nil {
+			t.Fatal("allowed special host", host)
+		}
+	}
+	if _, _, err := utility.AssertURLSafe(t.Context(), "http://127.0.0.1"); err == nil {
+		t.Fatal("probe setting relaxed MCP URLs")
 	}
 }

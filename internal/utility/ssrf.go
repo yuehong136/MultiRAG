@@ -53,7 +53,7 @@ func assertURLSafe(ctx context.Context, rawURL string, lookup func(context.Conte
 	first := ""
 	for _, answer := range answers {
 		ip, err := netip.ParseAddr(answer)
-		if err != nil || !isPublicMCPAddress(ip) {
+		if err != nil || !IsPublicAddress(ip) {
 			return "", "", errUnsafeMCPURL
 		}
 		if first == "" {
@@ -63,7 +63,8 @@ func assertURLSafe(ctx context.Context, rawURL string, lookup func(context.Conte
 	return host, first, nil
 }
 
-func isPublicMCPAddress(ip netip.Addr) bool {
+// IsPublicAddress applies the shared public-only policy for outbound connections.
+func IsPublicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false

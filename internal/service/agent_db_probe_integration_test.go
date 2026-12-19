@@ -20,7 +20,7 @@ import (
 )
 
 // The real MySQL connector talks to a registered controlled wire server. Only
-// DNS policy resolution is replaced here; production policy is tested separately.
+// the supplier is controlled. The probe validates and pins the loopback destination.
 func TestAfter10bbeDBProbeMySQLProtocol(t *testing.T) {
 	path := os.Getenv("MULTIRAG_AFTER10BBE_G_CONFIG")
 	var cfg struct {
@@ -143,7 +143,10 @@ func TestAfter10bbeDBProbeMySQLProtocol(t *testing.T) {
 				ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
 				defer cancel()
 			}
-			code, err := probeDatabase(ctx, req, func(context.Context, string) (string, string, error) { return "database.invalid", "127.0.0.1", nil }, openDatabaseProbe)
+			t.Setenv("ALLOW_ANY_HOST", "1")
+			t.Setenv("MULTIRAG_ENV", "development")
+			req.Host = "127.0.0.1"
+			code, err := new(AgentService).TestDBConnection(ctx, "fixture-actor", req)
 			if scenario == "success" {
 				if err != nil || code != common.CodeSuccess {
 					t.Fatal(code, err)

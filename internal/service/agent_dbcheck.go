@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/go-sql-driver/mysql"
+	"go.uber.org/zap"
 	"multirag/internal/common"
 	"multirag/internal/utility"
 )
@@ -26,6 +29,55 @@ type TestDBConnectionRequest struct {
 }
 
 const databaseProbeTimeout = 5 * time.Second
+
+func allowAnyHost() bool {
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("MULTIRAG_ENV")), "development") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ALLOW_ANY_HOST"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func validDatabaseHost(host string) bool {
+	if host == "" || strings.HasSuffix(host, ".") || strings.ContainsAny(host, "/\\@?#%[];{}") {
+		return false
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return r > 127 || unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	return !strings.Contains(host, ":") || net.ParseIP(host) != nil
+}
+
+// AssertHostIsSafe resolves every answer before returning a single dial IP.
+// Only this development probe can additionally reach private or loopback IPs.
+func AssertHostIsSafe(ctx context.Context, host string) (string, error) {
+	if !validDatabaseHost(host) {
+		return "", errors.New("Invalid database host.")
+	}
+	allowLocal := allowAnyHost()
+	if allowLocal {
+		zap.L().Warn("Development database probe permits loopback and private addresses")
+	}
+	answers, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil || len(answers) == 0 {
+		return "", errors.New("Could not resolve database host.")
+	}
+	pin := ""
+	for _, answer := range answers {
+		ip, err := netip.ParseAddr(answer)
+		local := allowLocal && !ip.Is4In6() && (ip.IsPrivate() || ip.IsLoopback())
+		if err != nil || ip.Zone() != "" || ip.Unmap().String() == "168.63.129.16" || ip.String() == "fd00:ec2::254" || (!local && !utility.IsPublicAddress(ip)) {
+			return "", errors.New("Disallowed database address.")
+		}
+		if pin == "" {
+			pin = ip.Unmap().String()
+		}
+	}
+	return pin, nil
+}
 
 func databaseProbePort(raw json.RawMessage) (string, error) {
 	value := string(raw)
@@ -58,10 +110,10 @@ func (s *AgentService) TestDBConnection(ctx context.Context, actorID string, req
 	if actorID == "" {
 		return common.CodeAuthenticationError, errors.New("No authorization.")
 	}
-	return probeDatabase(ctx, req, utility.AssertURLSafe, openDatabaseProbe)
+	return probeDatabase(ctx, req, AssertHostIsSafe, openDatabaseProbe)
 }
 
-func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve func(context.Context, string) (string, string, error), open func(*mysql.Config) (*sql.DB, error)) (code common.ErrorCode, err error) {
+func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve func(context.Context, string) (string, error), open func(*mysql.Config) (*sql.DB, error)) (code common.ErrorCode, err error) {
 	if req.DBType != "mysql" && req.DBType != "mariadb" && req.DBType != "oceanbase" {
 		return common.CodeArgumentError, errors.New("Unsupported database type.")
 	}
@@ -72,16 +124,12 @@ func probeDatabase(ctx context.Context, req TestDBConnectionRequest, resolve fun
 	if err != nil {
 		return common.CodeArgumentError, err
 	}
-	// A bare ASCII host is the only accepted destination syntax. Constructing a
-	// URL from it reuses the shared all-answers public-IP policy without accepting
-	// an arbitrary user URL, path, userinfo, zone, port or query.
-	host := req.Host
-	if strings.ContainsAny(host, "/\\@?#%[]") || strings.ContainsFunc(host, func(r rune) bool { return r > 127 || unicode.IsSpace(r) || unicode.IsControl(r) }) || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+	if !validDatabaseHost(req.Host) {
 		return common.CodeArgumentError, errors.New("Invalid database host.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseProbeTimeout)
 	defer cancel()
-	_, pin, err := resolve(ctx, "http://"+net.JoinHostPort(host, port))
+	pin, err := resolve(ctx, req.Host)
 	if err != nil || ctx.Err() != nil || net.ParseIP(pin) == nil {
 		return common.CodeDataError, errors.New("Database host must resolve only to public addresses.")
 	}
