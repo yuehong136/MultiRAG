@@ -12,9 +12,11 @@
 import argparse
 import hashlib
 import os
+import tarfile
 import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import nltk
 from huggingface_hub import snapshot_download
@@ -42,6 +44,47 @@ NLTK_RESOURCES = {
     "punkt": Path("tokenizers/punkt.zip"),
     "punkt_tab": Path("tokenizers/punkt_tab.zip"),
 }
+
+
+GO_NATIVE_LINUX_AMD64 = {
+    "pdfium-static": (
+        "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-linux-x64-static.tgz",
+        "13908bb2d40a6e017c4c5a6a7baecc6efd7b1c30392c8a79e80072d2b48b18eb",
+        ("lib/libpdfium.a", "lib/libc++.a", "lib/libc++abi.a"),
+    ),
+    "pdf_oxide": (
+        "https://github.com/yfedoseev/pdf_oxide/releases/download/v0.3.67/pdf_oxide-go-ffi-linux-amd64.tar.gz",
+        "b58fe1f8e6d0cc440c31e30d17fe56c5ee140742ab127f864f6e2c79837f65d3",
+        ("lib/linux_amd64/libpdf_oxide.a",),
+    ),
+    "office_oxide": (
+        "https://github.com/yfedoseev/office_oxide/releases/download/v0.1.2/native-linux-x86_64.tar.gz",
+        "43d2c392a95fc02e0980c4d96532ad48123fe6d14b7f3b2108aba8376537629a",
+        ("lib/liboffice_oxide.a", "include/office_oxide_c/office_oxide.h"),
+    ),
+}
+
+
+def download_go_native(directory: Path) -> None:
+    """Populate a Linux amd64 build cache without replacing an existing installation."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (url, digest, required) in GO_NATIVE_LINUX_AMD64.items():
+        target = directory / name
+        if target.exists():
+            if all((target / path).is_file() for path in required):
+                continue
+            raise RuntimeError(f"Incomplete native installation at {target}")
+        with TemporaryDirectory(dir=directory) as tmp:
+            archive = Path(tmp) / "download.tar.gz"
+            urllib.request.urlretrieve(url, archive)
+            if calculate_sha256(archive) != digest:
+                raise RuntimeError(f"SHA256 mismatch for {name}")
+            staging = Path(tmp) / "unpacked"
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(staging, filter="data")
+            if not all((staging / path).is_file() for path in required):
+                raise RuntimeError(f"Incomplete native archive for {name}")
+            staging.rename(target)
 
 
 def get_urls(use_china_mirrors: bool = False) -> list[str | list[str]]:
@@ -169,7 +212,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip build dependencies and only populate --runtime-model-dir",
     )
+    parser.add_argument("--go-native-linux-amd64", type=Path, metavar="DIR", help="Only prepare Linux amd64 static archives for the optional Go build tags")
     args = parser.parse_args(argv)
+    if args.go_native_linux_amd64 is not None and (args.china_mirrors or args.runtime_model_dir is not None or args.runtime_models_only):
+        parser.error("--go-native-linux-amd64 is a standalone download mode")
     if args.runtime_models_only and args.runtime_model_dir is None:
         parser.error("--runtime-models-only requires --runtime-model-dir")
     return args
@@ -177,6 +223,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.go_native_linux_amd64 is not None:
+        download_go_native(args.go_native_linux_amd64.expanduser().resolve())
+        return
     runtime_dir = args.runtime_model_dir.expanduser().resolve() if args.runtime_model_dir is not None else None
     os.chdir(Path(__file__).resolve().parent)
 

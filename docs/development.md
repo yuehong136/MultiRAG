@@ -122,6 +122,9 @@ Linux 也支持已有的 `.so` 安装。macOS 的 0.1.2 动态库带有构建机
 `PDFIUM_STATIC_PREFIX` 下需有 `lib/libpdfium.a`，Linux 另需同目录的 `libc++.a`、
 `libc++abi.a` 和 PATH 中的 `ld.lld`。`PDF_OXIDE_PREFIX` 下需有
 `lib/<GOOS>_<GOARCH>/libpdf_oxide.a`。两个构建标签可用逗号组合。
+Linux x86-64 可运行
+`uv run --no-sync python ragflow_deps/download_deps.py --go-native-linux-amd64 ~/multirag-native-libs`
+单独准备这三组依赖。下载器核验发布包 SHA-256，复用已备齐的目录，遇到不完整的目录会停止并报出路径。
 未指定 prefix 时，构建脚本依次从 `/opt/multirag-native-libs/` 和
 `~/multirag-native-libs/` 读取对应的 `office_oxide`、`pdfium-static` 和
 `pdf_oxide` 目录。缺失所需资源会报错。独立的原生回归脚本

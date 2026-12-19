@@ -69,3 +69,35 @@ def test_model_dir_stays_relative_to_caller(monkeypatch: pytest.MonkeyPatch, tmp
     download_deps.main(["--runtime-models-only", "--runtime-model-dir", "models"])
 
     assert downloads == [tmp_path / "models"]
+
+
+def test_native_only_keeps_prepared_libraries_and_rejects_bad_archives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tarfile
+
+    library = tmp_path / "lib.a"
+    library.write_bytes(b"archive fixture")
+    archive = tmp_path / "test.tar"
+    with tarfile.open(archive, "w") as bundle:
+        bundle.add(library, arcname="lib/lib.a")
+    cache = tmp_path / "native"
+    calls: list[str] = []
+
+    def retrieve(url: str, target: Path) -> None:
+        calls.append(url)
+        target.write_bytes(archive.read_bytes())
+
+    monkeypatch.setattr(download_deps.urllib.request, "urlretrieve", retrieve)
+    url = "https://example.test/archive"
+    monkeypatch.setattr(download_deps, "GO_NATIVE_LINUX_AMD64", {"test": (url, "invalid", ("lib/lib.a",))})
+    command = ["--go-native-linux-amd64", str(cache)]
+    with pytest.raises(RuntimeError, match="SHA256 mismatch"):
+        download_deps.main(command)
+    assert not list(cache.iterdir())
+    monkeypatch.setattr(download_deps, "GO_NATIVE_LINUX_AMD64", {"test": (url, download_deps.calculate_sha256(archive), ("lib/lib.a",))})
+    download_deps.main(command)
+    download_deps.main(command)
+    assert calls == [url, url]
+    assert (cache / "test/lib/lib.a").read_bytes() == library.read_bytes()
+    (cache / "test/lib/lib.a").unlink()
+    with pytest.raises(RuntimeError, match="Incomplete native installation"):
+        download_deps.main(command)
