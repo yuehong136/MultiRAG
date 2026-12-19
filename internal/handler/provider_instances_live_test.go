@@ -131,7 +131,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	router.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", h.AddModel)
 	router.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", h.AlterModel)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", h.ListInstanceModels)
-	router.POST("/api/v1/chat/completions", h.ChatToModel)
+	router.POST("/api/v1/chat/to_model", h.ChatToModel)
 	router.DELETE("/api/v1/providers/:provider_name/instances/:instance_name/models", h.DropInstanceModels)
 	router.DELETE("/api/v1/providers/:provider_name/instances", h.DropProviderInstance)
 	api := httptest.NewServer(router)
@@ -218,13 +218,13 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("stored instance probe: %v", probe)
 		}
 		body := map[string]interface{}{"provider_name": "vllm", "instance_name": instance, "model_name": "Qwen/custom", "message": "q", "thinking": false}
-		_, result = request("POST", "/api/v1/chat/completions", "owner", body)
+		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
 			t.Fatalf("chat %v", result)
 		}
 
 		body = map[string]interface{}{"model_id": modelID, "message": "q", "thinking": false}
-		_, result = request("POST", "/api/v1/chat/completions", "owner", body)
+		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
 		if result["code"] != float64(0) || result["answer"] != fmt.Sprintf("answer-%d", i) {
 			t.Fatalf("registered chat %v", result)
 		}
@@ -232,7 +232,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		multimodal := []map[string]interface{}{{"role": "system", "content": "rules"}, {"role": "assistant", "content": "previous", "reasoning_content": "thought"}, {"role": "user", "content": []interface{}{map[string]interface{}{"type": "text", "text": "describe"}, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.com/a.png"}}}}}
 		delete(body, "message")
 		body["messages"] = multimodal
-		_, result = request("POST", "/api/v1/chat/completions", "owner", body)
+		_, result = request("POST", "/api/v1/chat/to_model", "owner", body)
 		encoded, _ := json.Marshal(multimodal)
 		var expected interface{}
 		json.Unmarshal(encoded, &expected)
@@ -241,7 +241,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		}
 		body["stream"] = true
 		raw, _ := json.Marshal(body)
-		streamRequest, _ := http.NewRequest("POST", api.URL+"/api/v1/chat/completions", bytes.NewReader(raw))
+		streamRequest, _ := http.NewRequest("POST", api.URL+"/api/v1/chat/to_model", bytes.NewReader(raw))
 		streamRequest.Header.Set("Content-Type", "application/json")
 		streamRequest.Header.Set("X-Fixture-User", "owner")
 		streamResponse, err := http.DefaultClient.Do(streamRequest)
@@ -259,7 +259,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("stream history lost: %s %v", streamBody, received[i].Load())
 		}
 		body["stream"] = false
-		_, result = request("POST", "/api/v1/chat/completions", "other", body)
+		_, result = request("POST", "/api/v1/chat/to_model", "other", body)
 		if result["code"] == float64(0) {
 			t.Fatal("cross-tenant chat allowed")
 		}

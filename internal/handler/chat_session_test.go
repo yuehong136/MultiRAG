@@ -141,11 +141,11 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 	if err := f.Read.QueryRow("select name=$1 and user_id=$2 and dialog_id='one' and message=$3::jsonb and reference=$4::jsonb from t_ai_conversations where id='legacy'", strings.Repeat("字", 255), actor, string(wrapped), string(refs)).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatal("unexpected rename side effect", err)
 	}
-	if _, err := svc.SetChatSession(member, &service.SetChatSessionRequest{SessionID: "legacy", Name: "stolen"}); err == nil {
-		t.Fatal("legacy rename bypassed ownership")
+	if _, _, err := svc.UpdateSession(t.Context(), member, "one", "legacy", map[string]any{"name": "stolen"}); err == nil {
+		t.Fatal("rename bypassed ownership")
 	}
-	created, err := svc.SetChatSession(actor, &service.SetChatSessionRequest{DialogID: "one", Name: "new", IsNew: true})
-	if err != nil || !strings.HasPrefix(string(created.Message), "[") {
+	created, code, err := svc.CreateSession(t.Context(), actor, "one", map[string]any{"name": "new"})
+	if err != nil || code != common.CodeSuccess || len(created.Messages) != 1 {
 		t.Fatal(created, err)
 	}
 	reopened := send(actor, "GET", "/chats/one/sessions/"+created.ID, "", 0).(map[string]any)

@@ -170,17 +170,17 @@ func TestChatSessionSSEDeadlineScratchPostgres(t *testing.T) {
 			c.Set("user", &entity.User{ID: actor})
 		}
 	})
-	router.POST("/v1/conversation/completion", func(c *gin.Context) {
+	router.POST("/api/v1/chat/completions", func(c *gin.Context) {
 		if c.GetHeader("X-Fixture-Session") == "cancel" {
 			defer close(handlerStopped)
 		}
-		h.Completion(c)
+		h.ChatCompletions(c)
 	})
 	api := streamingHTTPServer(t, router, 40*time.Millisecond)
 	post := func(ctx context.Context, id, message, auth string) *http.Response {
 		t.Helper()
-		body := fmt.Sprintf(`{"conversation_id":%q,"messages":[{"role":"user","content":%q,"id":"msg"}],"stream":true}`, id, message)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.URL+"/v1/conversation/completion", strings.NewReader(body))
+		body := fmt.Sprintf(`{"chat_id":"dialog","conversation_id":%q,"messages":[{"role":"user","content":%q,"id":"msg"}],"stream":true}`, id, message)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.URL+"/api/v1/chat/completions", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -294,6 +294,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			v1.POST("/chat/completions", r.chatSessionHandler.ChatCompletions)
 			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
 			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
 			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
@@ -409,7 +410,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				provider.PATCH("/:provider_name/instances/:instance_name/models/*model_name", r.providerHandler.AlterModel)
 				provider.POST("/:provider_name/instances/:instance_name/models", r.providerHandler.AddModel)
 				provider.DELETE("/:provider_name/instances/:instance_name/models", r.providerHandler.DropInstanceModels)
-				v1.POST("/chat/completions", r.providerHandler.ChatToModel)
+				v1.POST("/chat/to_model", r.providerHandler.ChatToModel)
 				v1.POST("/embeddings", r.providerHandler.EmbedText)
 				v1.POST("/rerank", r.providerHandler.RerankDocument)
 				v1.POST("/audio/transcriptions", r.providerHandler.TranscribeAudio)
@@ -546,12 +547,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			authorized.POST("/api/v1/document/delete_meta", r.documentHandler.DeleteMeta)
 		}
 
-		// Chat routes
-		chat := authorized.Group("/v1/dialog")
-		{
-			chat.POST("/set", r.chatHandler.SetDialog)
-		}
-
 		// Chat channel management
 		channels := v1.Group("/chat-channels")
 		{
@@ -560,15 +555,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			channels.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
 			channels.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
 			channels.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
-		}
-
-		// Chat session (conversation) routes
-		session := authorized.Group("/v1/conversation")
-		{
-			session.POST("/set", r.chatSessionHandler.SetChatSession)
-			session.POST("/rm", r.chatSessionHandler.RemoveChatSessions)
-			session.GET("/list", r.chatSessionHandler.ListChatSessions)
-			session.POST("/completion", r.chatSessionHandler.Completion)
 		}
 
 		// Connector routes

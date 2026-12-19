@@ -880,7 +880,7 @@ func (c *MultiRAGClient) APIChatToModelCommand(cmd *Command) (ResponseIf, error)
 	if err := models.ValidateMessages(messages); err != nil {
 		return nil, err
 	}
-	url := "/chat/completions"
+	url := "/chat/to_model"
 	payload["messages"], payload["stream"], payload["thinking"] = messages, stream, thinking
 
 	if thinking {
@@ -1798,4 +1798,182 @@ func (c *MultiRAGClient) APIListMemoriesCommand(cmd *Command) (ResponseIf, error
 	}
 	total := int64(count)
 	return &ListMemoriesResponse{MemoryList: rows, TotalCount: &total, Duration: resp.Duration}, nil
+}
+
+// ChatCompletions dispatches the parsed CHAT COMPLETIONS command to
+// POST /api/v1/chat/completions.
+func (c *CLI) ChatCompletions(cmd *Command) (ResponseIf, error) {
+	if c.client.ServerType != "user" {
+		return nil, fmt.Errorf("CHAT COMPLETIONS is only allowed in USER mode")
+	}
+	httpClient := c.client.HTTPClient
+	if httpClient.APIKey == "" && httpClient.LoginToken == "" {
+		return nil, fmt.Errorf("API token not set. Please login first")
+	}
+
+	body, err := buildChatCompletionsRequestBody(cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	url := "/chat/completions"
+
+	stream, _ := cmd.Params["stream"].(bool)
+	if stream {
+		return c.streamChatCompletions(url, body)
+	}
+	return c.oneshotChatCompletions(url, body)
+}
+
+// buildChatCompletionsRequestBody assembles the JSON payload for
+// POST /api/v1/chat/completions.
+//
+// When system or history is provided, a `messages` array is built;
+// otherwise just `question` is sent and the server normalizes it.
+func buildChatCompletionsRequestBody(cmd *Command) (map[string]interface{}, error) {
+	chatID, _ := cmd.Params["chat_id"].(string)
+	question, _ := cmd.Params["question"].(string)
+	stream, _ := cmd.Params["stream"].(bool)
+
+	body := map[string]interface{}{
+		"chat_id": chatID,
+		"stream":  stream,
+	}
+
+	// Optional session_id
+	if v, ok := cmd.Params["session"].(string); ok && v != "" {
+		body["session_id"] = v
+	}
+
+	// Optional llm_id
+	if v, ok := cmd.Params["llm"].(string); ok && v != "" {
+		body["llm_id"] = v
+	}
+
+	// Build messages from system + history when provided; otherwise send question.
+	system, hasSystem := cmd.Params["system"].(string)
+	historyRaw, hasHistory := cmd.Params["history_raw"].(string)
+
+	if hasSystem || hasHistory {
+		messages := make([]map[string]interface{}, 0, 4)
+		if hasSystem && system != "" {
+			messages = append(messages, map[string]interface{}{"role": "system", "content": system})
+		}
+		if hasHistory && historyRaw != "" {
+			delimiter, _ := cmd.Params["history_delimiter"].(string)
+			turns, err := parseHistory(historyRaw, delimiter)
+			if err != nil {
+				return nil, fmt.Errorf("CHAT COMPLETIONS history: %w", err)
+			}
+			for _, t := range turns {
+				messages = append(messages, map[string]interface{}{
+					"role":    t["role"],
+					"content": t["content"],
+				})
+			}
+		}
+		messages = append(messages, map[string]interface{}{"role": "user", "content": question})
+		body["messages"] = messages
+	} else {
+		body["question"] = question
+	}
+
+	// Carry explicit values, including zeros and false, without resetting omitted settings.
+	for _, key := range []string{"pass_all_history", "legacy", "temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty"} {
+		if isSet(cmd, key) {
+			field := key
+			if key == "pass_all_history" {
+				field = "pass_all_history_messages"
+			}
+			body[field] = cmd.Params[key]
+		}
+	}
+	return body, nil
+}
+
+func (c *CLI) oneshotChatCompletions(path string, body map[string]interface{}) (ResponseIf, error) {
+	resp, err := c.client.HTTPClient.Request("POST", path, "api", nil, body)
+	if err != nil {
+		return nil, chatRequestError(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("chat completions: HTTP %d", resp.StatusCode)
+	}
+	var envelope struct {
+		Code *int                `json:"code"`
+		Data *chatCompletionData `json:"data"`
+	}
+	if json.Unmarshal(resp.Body, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || envelope.Data == nil || strings.TrimSpace(envelope.Data.Answer) == "" {
+		return nil, fmt.Errorf("chat completions: missing or unsuccessful response")
+	}
+	return &ChatCompletionsResponse{Data: envelope.Data, Duration: resp.Duration, raw: resp.Body}, nil
+}
+
+func (c *CLI) streamChatCompletions(path string, body map[string]interface{}) (ResponseIf, error) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	start := time.Now()
+	reader, err := c.client.HTTPClient.requestStreamContext(ctx, "POST", path, "api", nil, body)
+	if err != nil {
+		return nil, chatRequestError(err)
+	}
+	defer reader.Close()
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	legacy, _ := body["legacy"].(bool)
+	var full strings.Builder
+	var data chatCompletionData
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		payload, ok := strings.CutPrefix(line, "data:")
+		var chunk struct {
+			Code *int            `json:"code"`
+			Data json.RawMessage `json:"data"`
+		}
+		if !ok || json.Unmarshal([]byte(payload), &chunk) != nil || chunk.Code == nil || *chunk.Code != 0 {
+			return nil, fmt.Errorf("chat completions: invalid or unsuccessful SSE frame")
+		}
+		if string(chunk.Data) == "true" {
+			if strings.TrimSpace(full.String()) == "" {
+				return nil, fmt.Errorf("chat completions: empty stream")
+			}
+			data.Answer = full.String()
+			out := &ChatCompletionsResponse{Duration: time.Since(start).Seconds(), Data: &data}
+			out.raw, err = json.Marshal(out)
+			return out, err
+		}
+		var delta chatCompletionData
+		if len(chunk.Data) == 0 || chunk.Data[0] != '{' || json.Unmarshal(chunk.Data, &delta) != nil {
+			return nil, fmt.Errorf("chat completions: invalid SSE data")
+		}
+		if delta.ChatID != "" {
+			data.ChatID = delta.ChatID
+		}
+		if delta.SessionID != "" {
+			data.SessionID = delta.SessionID
+		}
+		if delta.ID != "" {
+			data.ID = delta.ID
+		}
+		if len(delta.Reference) > 0 && string(delta.Reference) != "null" {
+			data.Reference = delta.Reference
+		}
+		if delta.StartToThink {
+			full.WriteString("<think>")
+		} else if delta.EndToThink {
+			full.WriteString("</think>")
+		} else if delta.Answer != "" {
+			if legacy || delta.Final {
+				full.Reset()
+			}
+			full.WriteString(delta.Answer)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("chat completions: stream ended without success")
 }

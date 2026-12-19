@@ -23,15 +23,16 @@ import (
 	"errors"
 	"fmt"
 	"go.uber.org/zap"
+	"maps"
 	"math"
 	"multirag/internal/engine"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -67,148 +68,6 @@ func NewChatSessionServiceWithModels(provider *ModelProviderService, chunks *Chu
 	}
 }
 
-// SetChatSessionRequest set chat session request
-type SetChatSessionRequest struct {
-	SessionID string `json:"conversation_id,omitempty"`
-	DialogID  string `json:"dialog_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	IsNew     bool   `json:"is_new"`
-}
-
-// SetChatSessionResponse set chat session response
-type SetChatSessionResponse struct {
-	*entity.ChatSession
-}
-
-// SetChatSession create or update a chat session
-func (s *ChatSessionService) SetChatSession(userID string, req *SetChatSessionRequest) (*SetChatSessionResponse, error) {
-	name := req.Name
-	if name == "" {
-		name = "New chat session"
-	}
-	// Limit name length to 255 characters
-	name = truncateSessionName(name)
-
-	if !req.IsNew {
-		// The legacy caller may omit dialog_id. Resolve it server-side but
-		// never let a rename transfer the session to the requesting user.
-		session, err := s.chatSessionDAO.GetByID(req.SessionID)
-		if err != nil || req.DialogID != "" && req.DialogID != session.DialogID {
-			return nil, errors.New("Chat session not found")
-		}
-		payload, _, err := s.UpdateSession(context.Background(), userID, session.DialogID, session.ID, map[string]any{"name": name})
-		if err != nil {
-			return nil, err
-		}
-		session.Name, session.UpdateTime, session.UpdateDate = payload.Name, payload.UpdateTime, payload.UpdateDate
-		return &SetChatSessionResponse{ChatSession: session}, nil
-	}
-
-	// Create new chat session
-	// Check if dialog exists
-	dialog, err := s.ensureOwnedChat(dao.DB, userID, req.DialogID)
-	if err != nil {
-		return nil, errors.New("Dialog not found")
-	}
-
-	// Generate UUID for new chat session
-	newID := uuid.New().String()
-	newID = strings.ReplaceAll(newID, "-", "")
-	if len(newID) > 32 {
-		newID = newID[:32]
-	}
-
-	// Get prologue from dialog's prompt_config
-	prologue := "Hi! I'm your assistant. What can I do for you?"
-	if dialog.PromptConfig != nil {
-		if p, ok := dialog.PromptConfig["prologue"].(string); ok && p != "" {
-			prologue = p
-		}
-	}
-
-	messagesJSON, err := json.Marshal([]map[string]any{{"role": "assistant", "content": prologue}})
-	if err != nil {
-		return nil, err
-	}
-	// Create reference - store as JSON array
-	referenceJSON, _ := json.Marshal([]interface{}{})
-
-	// Create chat session
-	session := &entity.ChatSession{
-		ID:        newID,
-		DialogID:  req.DialogID,
-		Name:      &name,
-		Message:   messagesJSON,
-		UserID:    &userID,
-		Reference: referenceJSON,
-	}
-
-	if err := s.chatSessionDAO.Create(session); err != nil {
-		return nil, errors.New("Fail to create a chat session")
-	}
-
-	return &SetChatSessionResponse{ChatSession: session}, nil
-}
-
-// RemoveChatSessionRequest remove chat sessions request
-type RemoveChatSessionRequest struct {
-	ChatSessions []string `json:"conversation_ids" binding:"required"`
-}
-
-// RemoveChatSessions removes chat sessions (hard delete)
-func (s *ChatSessionService) RemoveChatSessions(userID string, chatSessions []string) error {
-	// Get user's tenants
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
-	if err != nil {
-		return err
-	}
-
-	// Build a set of user's tenant IDs for quick lookup
-	tenantIDSet := make(map[string]bool)
-	for _, tid := range tenantIDs {
-		tenantIDSet[tid] = true
-	}
-	tenantIDSet[userID] = true
-
-	// Check each chat session
-	for _, convID := range chatSessions {
-		// Get the chat session
-		session, err := s.chatSessionDAO.GetByID(convID)
-		if err != nil {
-			return fmt.Errorf("Chat session not found: %s", convID)
-		}
-
-		// Check if user is the owner by checking dialog ownership
-		isOwner := false
-		for tenantID := range tenantIDSet {
-			exists, err := s.chatSessionDAO.CheckDialogExists(tenantID, session.DialogID)
-			if err != nil {
-				return err
-			}
-			if exists {
-				isOwner = true
-				break
-			}
-		}
-
-		if !isOwner {
-			return errors.New("Only owner of chat session authorized for this operation")
-		}
-
-		// Delete the chat session
-		if err := s.chatSessionDAO.DeleteByID(convID); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// ListChatSessionsRequest list chat sessions request
-type ListChatSessionsRequest struct {
-	DialogID string `json:"dialog_id" binding:"required"`
-}
-
 // ListChatSessionsResponse list chat sessions response
 type ListChatSessionsResponse struct {
 	Sessions []*entity.ChatSession
@@ -235,36 +94,114 @@ func (s *ChatSessionService) ListChatSessions(userID string, dialogID string) (*
 	return &ListChatSessionsResponse{Sessions: sessions}, nil
 }
 
-// prepareCompletion binds the actual actor to both the conversation and dialog
-// before any model resolution, retrieval, or write. No tenant fallback is used.
-func (s *ChatSessionService) prepareCompletion(ctx context.Context, actor, conversationID string, messages []map[string]interface{}, llmID string) (*entity.ChatSession, *entity.Chat, []interface{}, error) {
-	if ctx == nil || !exactVectorID(actor) || !exactVectorID(conversationID) {
-		return nil, nil, nil, ErrChatSessionAccessDenied
+// ChatCompletions runs direct, first-turn and continuation requests through
+// one pipeline. A nil sender selects JSON. A stream is successful only after
+// persistence and the final data:true frame.
+func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, legacy bool, sender func(string) error) (map[string]any, error) {
+	if ctx == nil || !exactVectorID(userID) {
+		return nil, ErrChatSessionAccessDenied
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	if len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
-		return nil, nil, nil, ErrRetrievalArgument
+	incoming, messageID, err := s.normalizeCompletionMessages(messages, question, files)
+	if err != nil {
+		return nil, err
 	}
-	if dao.DB == nil {
-		return nil, nil, nil, errors.New("chat database unavailable")
+	if sessionID != "" && chatID == "" {
+		return nil, ErrRetrievalArgument
 	}
-	var session entity.ChatSession
-	if err := authorizedChatSessionQuery(ctx, actor).Where("id = ?", conversationID).First(&session).Error; err != nil {
-		return nil, nil, nil, chatSessionReadError(err)
-	}
-	var dialog entity.Chat
-	if err := dao.DB.WithContext(ctx).Where("id = ? AND status = ?", session.DialogID, "1").First(&dialog).Error; err != nil {
-		return nil, nil, nil, chatSessionReadError(err)
-	}
-	if err := loadExactDialogConfig(ctx, &dialog); err != nil {
-		return nil, nil, nil, err
+	var session *entity.ChatSession
+	var references []any
+	var dialog *entity.Chat
+	newSession := chatID != "" && sessionID == ""
+	history := incoming
+	if chatID == "" {
+		dialog = s.buildDefaultCompletionDialog(userID)
+	} else {
+		dialog, err = readCompletionDialog(ctx, userID, chatID)
+		if err != nil {
+			return nil, err
+		}
+		if newSession {
+			if dialog.TenantID != userID {
+				return nil, ErrChatSessionAccessDenied
+			}
+			session, err = s.createSessionForCompletion(chatID, dialog, userID)
+			if err != nil {
+				return nil, err
+			}
+			sessionID = session.ID
+		} else {
+			session = &entity.ChatSession{}
+			if err := authorizedChatSessionQuery(ctx, userID).Where("id = ? AND dialog_id = ?", sessionID, chatID).First(session).Error; err != nil {
+				return nil, chatSessionReadError(err)
+			}
+		}
+		references, err = s.initializeReference(session)
+		if err != nil {
+			return nil, err
+		}
+		if passAllHistory {
+			stored, err := parseMessages(session.Message)
+			if err != nil {
+				return nil, err
+			}
+			// A supplied branch cannot inject a citation or inherit references from
+			// an unrelated answer with the same client-selected message ID.
+			type key struct{ id, text string }
+			known := map[key]any{}
+			index := 0
+			for _, msg := range s.filterSystemAndLeadingAssistant(stored) {
+				if msg["role"] != "assistant" {
+					continue
+				}
+				id, _ := msg["id"].(string)
+				text, _ := msg["content"].(string)
+				if id != "" && index < len(references)-1 {
+					known[key{id, text}] = references[index]
+				}
+				index++
+			}
+			references = nil
+			for _, msg := range s.filterSystemAndLeadingAssistant(incoming) {
+				if msg["role"] != "assistant" {
+					continue
+				}
+				id, _ := msg["id"].(string)
+				text, _ := msg["content"].(string)
+				ref, ok := known[key{id, text}]
+				if !ok {
+					ref = answerReference(nil)
+				}
+				delete(known, key{id, text})
+				references = append(references, ref)
+			}
+			references = append(references, answerReference(nil))
+			history, err = s.buildSessionMessages(session, incoming)
+		} else {
+			history, err = completionMessages(session, incoming[len(incoming)-1:])
+			if err == nil {
+				// A retry using the same user turn ID replaces that branch and its citations.
+				answers := 0
+				for _, m := range s.filterSystemAndLeadingAssistant(history) {
+					if m["role"] == "assistant" {
+						answers++
+					}
+				}
+				if len(references) > answers+1 {
+					references = references[:answers+1]
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if llmID != "" {
 		selector, err := searchbotSelector(llmID)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 		if id, err := strconv.ParseInt(selector, 10, 64); err == nil {
 			dialog.TenantLLMID = &id
@@ -273,59 +210,11 @@ func (s *ChatSessionService) prepareCompletion(ctx context.Context, actor, conve
 			dialog.TenantLLMID = nil
 		}
 	}
-	reference, err := s.initializeReference(&session)
-	return &session, &dialog, reference, err
-}
-
-// Completion uses authorized retrieval, complete history and the same visible
-// answer/reference projection as streaming before committing a successful turn.
-func (s *ChatSessionService) Completion(ctx context.Context, userID string, conversationID string, messages []map[string]interface{}, llmID string, config map[string]interface{}, messageID string) (map[string]interface{}, error) {
-	session, dialog, reference, err := s.prepareCompletion(ctx, userID, conversationID, messages, llmID)
-	if err != nil {
-		return nil, err
-	}
-	messages, err = completionMessages(session, messages)
-	if err != nil {
-		return nil, err
-	}
-	frame, err := s.AsyncChat(ctx, userID, dialog, messages, config, nil)
-	if err != nil {
-		return nil, err
-	}
-	answer, reasoning, refs := frame.Answer, frame.ReasoningContent, frame.Reference
-	reference[len(reference)-1] = refs
-	if llmID == "" {
-		if err := s.persistCompletion(ctx, userID, session, messages, answer, messageID, reference); err != nil {
-			return nil, err
-		}
-	}
-	data := map[string]interface{}{"answer": answer, "reasoning_content": reasoning, "reference": refs, "final": true, "id": messageID, "session_id": session.ID}
-	if frame.Audio != nil {
-		data["audio_binary"] = frame.Audio
-	}
-	return data, nil
-}
-
-// CompletionStream keeps all provider and sender calls synchronous. A failed
-// data send or cancellation before persistence leaves SQL unchanged. Once SQL
-// commits, delivery of the terminal frame cannot be atomic with that commit.
-func (s *ChatSessionService) CompletionStream(ctx context.Context, userID string, conversationID string, messages []map[string]interface{}, llmID string, config map[string]interface{}, messageID string, sender func(string) error) error {
-	if sender == nil {
-		return errors.New("completion sender is required")
-	}
-	session, dialog, reference, err := s.prepareCompletion(ctx, userID, conversationID, messages, llmID)
-	if err != nil {
-		return err
-	}
-	messages, err = completionMessages(session, messages)
-	if err != nil {
-		return err
-	}
-	sendData := func(data interface{}) error {
+	sendData := func(data any) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(map[string]interface{}{"code": 0, "message": "", "data": data})
+		raw, err := json.Marshal(map[string]any{"code": 0, "message": "", "data": data})
 		if err != nil {
 			return err
 		}
@@ -334,43 +223,198 @@ func (s *ChatSessionService) CompletionStream(ctx context.Context, userID string
 		}
 		return ctx.Err()
 	}
-	sendFrame := func(frame AnswerFrame) error {
-		data := map[string]interface{}{"answer": frame.Answer, "reasoning_content": frame.ReasoningContent, "reference": frame.Reference, "final": frame.Final, "conversation_id": session.ID, "message_id": messageID}
+	structureAnswer := func(frame AnswerFrame) map[string]any {
+		data := map[string]any{"answer": frame.Answer, "reference": frame.Reference, "id": messageID, "session_id": sessionID, "final": frame.Final}
+		if chatID != "" {
+			data["chat_id"] = chatID
+		}
 		if frame.Audio != nil {
 			data["audio_binary"] = frame.Audio
 		}
-		return sendData(data)
+		return data
 	}
-	frame, err := s.AsyncChat(ctx, userID, dialog, messages, config, sendFrame)
+	var emit func(AnswerFrame) error
+	var state ThinkStreamState
+	var snapshot strings.Builder
+	var finishing bool
+	if sender != nil {
+		emit = func(frame AnswerFrame) error {
+			deltas := NextThinkDelta(&state, frame, 16)
+			if finishing {
+				deltas = append(deltas, FlushRemaining(&state)...)
+			}
+			for _, d := range deltas {
+				data := structureAnswer(frame)
+				if legacy {
+					snapshot.WriteString(d.Value)
+					data["answer"] = snapshot.String()
+				} else if d.Kind == ThinkDeltaMarker {
+					data["answer"] = ""
+					if d.Value == thinkOpen {
+						data["start_to_think"] = true
+					} else {
+						data["end_to_think"] = true
+					}
+				} else {
+					data["answer"] = d.Value
+				}
+				if err := sendData(data); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	frame, err := s.AsyncChat(ctx, userID, dialog, s.filterSystemAndLeadingAssistant(history), config, emit)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	answer, refs := frame.Answer, frame.Reference
-	if err := sendFrame(frame); err != nil {
-		return err
-	}
-	reference[len(reference)-1] = refs
-	if llmID == "" {
-		if err := s.persistCompletion(ctx, userID, session, messages, answer, messageID, reference); err != nil {
-			return err
+	if sender != nil {
+		finishing = true
+		if err := emit(frame); err != nil {
+			return nil, err
 		}
 	}
 	frame.Final = true
-	if err := sendFrame(frame); err != nil {
-		return err
+	result := structureAnswer(frame)
+	if frame.ReasoningContent != "" {
+		result["reasoning_content"] = frame.ReasoningContent
 	}
-	return sendData(true)
+	if session != nil {
+		references[len(references)-1] = frame.Reference
+		if err := s.persistCompletion(ctx, userID, session, history, frame.Answer, messageID, references, newSession); err != nil {
+			return nil, err
+		}
+	}
+	if sender == nil {
+		return result, nil
+	}
+	if legacy && frame.ReasoningContent != "" {
+		result["answer"] = "<think>" + frame.ReasoningContent + "</think>" + frame.Answer
+	}
+	if err := sendData(result); err != nil {
+		return nil, err
+	}
+	return nil, sendData(true)
 }
 
-func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, reference []interface{}) error {
+func (s *ChatSessionService) normalizeCompletionMessages(messages []map[string]any, question string, files []any) ([]map[string]any, string, error) {
+	if messages == nil {
+		messages = []map[string]any{{"role": "user", "content": question}}
+	}
+	if len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
+		return nil, "", ErrRetrievalArgument
+	}
+	request := make([]map[string]any, 0, len(messages))
+	for _, msg := range messages {
+		if msg["role"] != "user" && msg["role"] != "assistant" && msg["role"] != "system" {
+			return nil, "", ErrRetrievalArgument
+		}
+		item := maps.Clone(msg)
+		delete(item, "generated_files")
+		if _, ok := item["id"]; ok {
+			if id, valid := item["id"].(string); !valid || !exactVectorID(id) {
+				return nil, "", ErrRetrievalArgument
+			}
+		}
+		if _, ok := item["content"].(string); !ok {
+			if _, ok := item["content"].([]any); !ok {
+				if _, ok := item["content"].([]map[string]any); !ok {
+					return nil, "", ErrRetrievalArgument
+				}
+			}
+		}
+		if _, ok := item["files"]; ok {
+			if entries, ok := item["files"].([]any); ok && len(entries) == 0 {
+				delete(item, "files")
+			} else if _, ok := parseFileDicts(item["files"]); !ok {
+				return nil, "", ErrRetrievalArgument
+			}
+		}
+		request = append(request, item)
+	}
+	last := request[len(request)-1]
+	if existing, set := messages[len(messages)-1]["files"]; files != nil && set && !reflect.DeepEqual(existing, files) {
+		return nil, "", ErrRetrievalArgument
+	}
+	if len(files) > 0 {
+		if _, ok := parseFileDicts(files); !ok {
+			return nil, "", ErrRetrievalArgument
+		}
+		last["files"] = files
+	}
+	if text, ok := last["content"].(string); ok && strings.TrimSpace(text) == "" {
+		return nil, "", ErrRetrievalArgument
+	}
+	id, _ := last["id"].(string)
+	if id == "" {
+		id = common.GenerateUUID()
+		last["id"] = id
+	}
+	return request, id, nil
+}
+
+func (s *ChatSessionService) filterSystemAndLeadingAssistant(messages []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(messages))
+	for _, msg := range messages {
+		if msg["role"] == "system" || len(out) == 0 && msg["role"] == "assistant" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *entity.Chat {
+	return &entity.Chat{
+		TenantID:               tenantID,
+		LLMID:                  "",
+		LLMSetting:             entity.JSONMap{},
+		PromptConfig:           entity.JSONMap{},
+		KBIDs:                  entity.JSONSlice{},
+		TopN:                   6,
+		TopK:                   1024,
+		RerankID:               "",
+		SimilarityThreshold:    0.1,
+		VectorSimilarityWeight: 0.3,
+	}
+}
+
+// createSessionForCompletion mirrors Python _create_session_for_completion.
+func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string) (*entity.ChatSession, error) {
+	newID := common.GenerateUUID()
+	name := "New session"
+
+	prologue := "Hi! I'm your assistant. What can I do for you?"
+	if dialog.PromptConfig != nil {
+		if p, ok := dialog.PromptConfig["prologue"].(string); ok && p != "" {
+			prologue = p
+		}
+	}
+
+	msg := []map[string]interface{}{
+		{"role": "assistant", "content": prologue},
+	}
+	msgJSON, _ := json.Marshal(msg)
+	refJSON, _ := json.Marshal([]interface{}{})
+
+	session := &entity.ChatSession{
+		ID:        newID,
+		DialogID:  chatID,
+		Name:      &name,
+		Message:   msgJSON,
+		UserID:    &userID,
+		Reference: refJSON,
+	}
+	return session, nil
+}
+
+// persistCompletion commits the answer and its citations together after successful generation.
+func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, reference []interface{}, newSession bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stored, err := s.buildSessionMessages(session, messages)
-	if err != nil {
-		return err
-	}
-	stored = append(stored, map[string]interface{}{"role": "assistant", "content": answer, "id": messageID, "created_at": time.Now().Unix()})
+	stored := append(messages, map[string]any{"role": "assistant", "content": answer, "id": messageID, "created_at": time.Now().Unix()})
 	raw, err := json.Marshal(stored)
 	if err != nil {
 		return err
@@ -379,9 +423,23 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 	if err != nil {
 		return err
 	}
+	if newSession {
+		session.Message, session.Reference = raw, refs
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if _, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), actor, session.DialogID); err != nil {
+				return err
+			}
+			return tx.Create(session).Error
+		})
+	}
 	// Recheck scope at the write and use the original snapshot to reject concurrent
 	// completions instead of silently losing an already committed conversation turn.
 	query := authorizedChatSessionQuery(ctx, actor).Where("id = ? AND dialog_id = ?", session.ID, session.DialogID)
+	if len(session.Reference) > 0 {
+		query = query.Where("reference = ?", session.Reference)
+	} else {
+		query = query.Where("reference IS NULL")
+	}
 	if len(session.Message) > 0 {
 		query = query.Where("message = ?", session.Message)
 	} else {
@@ -655,13 +713,19 @@ func buildSessionPayload(session *entity.ChatSession, chat *entity.Chat) (*ChatS
 // spelling. Expose only the public citation fields and never stored vectors.
 func formatReferenceChunks(ref map[string]any) []map[string]any {
 	rows, _ := ref["chunks"].([]any)
+	if typed, ok := ref["chunks"].([]map[string]any); ok {
+		rows = make([]any, len(typed))
+		for i, row := range typed {
+			rows[i] = row
+		}
+	}
 	chunks := make([]SourcedChunk, 0, len(rows))
 	for _, raw := range rows {
 		row, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		chunk := SourcedChunk{ID: answerString(row, "chunk_id", "id"), Content: answerString(row, "content", "text", "content_with_weight"), DocID: answerString(row, "doc_id", "document_id"), DocName: answerString(row, "docnm_kwd", "document_name"), DatasetID: referenceKBID(row["kb_id"]), ImageID: answerString(row, "image_id", "img_id"), Positions: row["positions"], URL: answerString(row, "url"), Similarity: row["similarity"], VectorSimilarity: row["vector_similarity"], TermSimilarity: row["term_similarity"], RowID: row["row_id"], DocType: row["doc_type_kwd"], DocumentMetadata: row["document_metadata"]}
+		chunk := SourcedChunk{ID: answerString(row, "chunk_id", "id"), Content: answerString(row, "content_with_weight", "content", "text"), DocID: answerString(row, "doc_id", "document_id"), DocName: answerString(row, "docnm_kwd", "document_name"), DatasetID: referenceKBID(row["kb_id"]), ImageID: answerString(row, "image_id", "img_id"), Positions: row["positions"], URL: answerString(row, "url"), Similarity: row["similarity"], VectorSimilarity: row["vector_similarity"], TermSimilarity: row["term_similarity"], RowID: row["row_id"], DocType: row["doc_type_kwd"], DocumentMetadata: row["document_metadata"]}
 		if chunk.DatasetID == "" {
 			chunk.DatasetID = answerString(row, "dataset_id")
 		}
@@ -1452,4 +1516,18 @@ func parseReferenceList(raw json.RawMessage) ([]any, error) {
 		}
 	}
 	return refs, nil
+}
+
+func sanitizeJSONFloats(value any) any {
+	switch v := value.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil
+		}
+	case float32:
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return nil
+		}
+	}
+	return value
 }

@@ -104,7 +104,7 @@ func TestProviderCommandsIntegration(t *testing.T) {
 	inst.PATCH("/models/*model_name", h.AlterModel)
 	inst.GET("/models", h.ListInstanceModels)
 	inst.DELETE("/models", h.DropInstanceModels)
-	app.POST("/api/v1/chat/completions", h.ChatToModel)
+	app.POST("/api/v1/chat/to_model", h.ChatToModel)
 	system := handler.NewSystemHandler(service.NewSystemService())
 	app.GET("/api/v1/system/keys", system.ListAPIKeys)
 	app.POST("/api/v1/system/keys", system.CreateKey)

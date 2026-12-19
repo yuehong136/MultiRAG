@@ -408,7 +408,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				n = calls.Load()
 				runCLI("a-other", fmt.Sprintf(`CHAT WITH %q MESSAGE "q";`, composite), false, "")
-				status, denied, _ := call("POST", "/api/v1/chat/completions", "", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "q"})
+				status, denied, _ := call("POST", "/api/v1/chat/to_model", "", map[string]any{"provider_name": provider.name, "instance_name": instance, "model_name": provider.chat, "message": "q"})
 				if status != http.StatusUnauthorized || denied["code"] == float64(0) || calls.Load() != n || snapshot() != before {
 					t.Fatal("denial side effects")
 				}

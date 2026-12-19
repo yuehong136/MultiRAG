@@ -128,11 +128,11 @@ func TestServerSwitchRoutesAuthContextAndInference(t *testing.T) {
 				}
 				w.Header().Set("Authorization", name+"-session")
 				fmt.Fprint(w, `{"code":0}`)
-			case "/api/v1/datasets", "/api/v1/chat/completions":
+			case "/api/v1/datasets", "/api/v1/chat/to_model":
 				if name == "admin" || r.Header.Get("Authorization") != map[string]string{"default": "default-session", "named": "named-session"}[name] && r.Header.Get("Authorization") != "Bearer "+name+"-session" {
 					t.Error("request used another profile's authentication")
 				}
-				if r.URL.Path == "/api/v1/chat/completions" {
+				if r.URL.Path == "/api/v1/chat/to_model" {
 					var body map[string]any
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model_name"] != name+"-model" {
 						t.Error("inference used another profile's model")

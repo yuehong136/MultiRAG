@@ -82,7 +82,7 @@ func TestParseCheckProviderConnection(t *testing.T) {
 func TestNonStreamChatUsesThinkingPayload(t *testing.T) {
 	var body map[string]interface{}
 	server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/chat/completions" {
+		if r.URL.Path != "/api/v1/chat/to_model" {
 			t.Errorf("path = %q", r.URL.Path)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -134,7 +134,7 @@ func TestStreamChatCompletionAndFailure(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture-login" {
+				if r.URL.Path != "/api/v1/chat/to_model" || r.Header.Get("Authorization") != "Bearer fixture-login" {
 					t.Errorf("route/auth = %s %q", r.URL.Path, r.Header.Get("Authorization"))
 				}
 				var body map[string]interface{}
@@ -276,7 +276,7 @@ func TestChatUsesAPITokenWithoutLogin(t *testing.T) {
 func TestParseChatMessageUsesCurrentModel(t *testing.T) {
 	requests := make(chan map[string]any, 5)
 	server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/v1/chat/completions" {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/chat/to_model" {
 			t.Error(r.Method, r.URL.Path)
 		}
 		var body map[string]any

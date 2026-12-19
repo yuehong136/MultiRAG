@@ -118,7 +118,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 		c.Set("user", &entity.User{ID: "class-user"})
 		c.Next()
 	})
-	router.POST("/api/v1/chat/completions", h.ChatToModel)
+	router.POST("/api/v1/chat/to_model", h.ChatToModel)
 	apiServer := httptest.NewServer(router)
 	defer apiServer.Close()
 	for _, test := range []struct{ provider, model, class, answer, reasoning string }{
@@ -131,7 +131,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req, err := http.NewRequest(http.MethodPost, apiServer.URL+"/api/v1/chat/completions", bytes.NewReader(data))
+			req, err := http.NewRequest(http.MethodPost, apiServer.URL+"/api/v1/chat/to_model", bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}

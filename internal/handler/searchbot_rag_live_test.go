@@ -28,6 +28,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine/elasticsearch"
@@ -278,6 +279,15 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 				return
 			}
 			msgs, _ := body["messages"].([]interface{})
+			if current == "direct" {
+				if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" || msgs[0].(map[string]any)["content"] != "direct question" {
+					t.Error("direct request changed history")
+					w.WriteHeader(400)
+					return
+				}
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"direct reply"}}]}`)
+				return
+			}
 			if len(msgs) < 2 {
 				t.Error("chat history missing")
 				w.WriteHeader(400)
@@ -286,7 +296,10 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			system := fmt.Sprint(msgs[0].(map[string]interface{})["content"])
 			validSystem := strings.Contains(system, "Grounded manual passage") && strings.Contains(system, "s-chunk") && !strings.Contains(system, "{knowledge}")
 			if current == "solo" {
-				validSystem = system == "Solo rules" && len(msgs) == 3 && msgs[1].(map[string]interface{})["content"] == "prologue"
+				validSystem = system == "Solo rules" && len(msgs) == 2 && msgs[1].(map[string]interface{})["role"] == "user" && msgs[1].(map[string]interface{})["content"] == "solo question"
+			}
+			if current == "continue" {
+				validSystem = system == "Solo rules" && len(msgs) == 4 && msgs[1].(map[string]any)["content"] == "solo question" && msgs[2].(map[string]any)["content"] == "Grounded fact from manual." && msgs[3].(map[string]any)["content"] == "next question"
 			}
 			if !validSystem {
 				t.Error("retrieved knowledge not injected", system)
@@ -521,7 +534,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		return map[string]interface{}{"question": "manual question", "kb_ids": kbs, "search_id": search}
 	}
 	completionBody := func(id string, stream bool) map[string]interface{} {
-		return map[string]interface{}{"conversation_id": id, "stream": stream, "temperature": 0, "top_p": 0, "thinking": false, "messages": []map[string]interface{}{{"role": "user", "content": "previous question"}, {"role": "assistant", "content": "previous answer"}, {"role": "user", "content": "manual question", "id": "message"}}}
+		return map[string]interface{}{"chat_id": "s-dialog", "session_id": id, "pass_all_history_messages": true, "stream": stream, "temperature": 0, "top_p": 0, "thinking": false, "messages": []map[string]interface{}{{"role": "user", "content": "previous question"}, {"role": "assistant", "content": "previous answer"}, {"role": "user", "content": "manual question", "id": "message"}}}
 	}
 	finalAnswer := func(t *testing.T, raw string) map[string]interface{} {
 		t.Helper()
@@ -601,7 +614,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		for _, actor := range []string{"", "s-inactive", "s-member", "s-other-member", "s-foreign"} {
 			before := counts()
-			_, raw := do(t, "/v1/conversation/completion", completionBody("s-auth-session", false), actor)
+			_, raw := do(t, "/api/v1/chat/completions", completionBody("s-auth-session", false), actor)
 			wantCode := 403
 			if actor == "" || actor == "s-inactive" {
 				wantCode = 401
@@ -632,7 +645,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}()
 		for _, stream := range []bool{false, true} {
 			before := counts()
-			_, raw := do(t, "/v1/conversation/completion", completionBody("s-kb-denied", stream), "s-member")
+			_, raw := do(t, "/api/v1/chat/completions", completionBody("s-kb-denied", stream), "s-member")
 			if !strings.Contains(raw, `"code":403`) || strings.HasPrefix(raw, "data: ") || finalAnswer(t, raw) != nil {
 				t.Fatal("KB denial started model stream or returned wrong error", raw)
 			}
@@ -671,7 +684,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		body := completionBody("s-sync", false)
 		messages := body["messages"].([]map[string]interface{})
 		messages[2]["content"] = []interface{}{map[string]interface{}{"type": "text", "text": "manual question"}, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.invalid/image.png"}}}
-		status, raw := do(t, "/v1/conversation/completion", body, "s-member")
+		status, raw := do(t, "/api/v1/chat/completions", body, "s-member")
 		if status != 200 {
 			t.Fatal(status, raw)
 		}
@@ -684,7 +697,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	})
 	t.Run("Chat-stream-final-and-SQL", func(t *testing.T) {
 		session(t, "s-stream", "s-dialog", "s-member")
-		_, raw := do(t, "/v1/conversation/completion", completionBody("s-stream", true), "s-member")
+		_, raw := do(t, "/api/v1/chat/completions", completionBody("s-stream", true), "s-member")
 		assertAnswer(t, raw)
 		if !strings.Contains(raw, `"data":true`) || !strings.Contains(readSession(t, "s-stream"), "Grounded fact from manual. [ID:s-chunk]") {
 			t.Fatal("stream or SQL mismatch", raw)
@@ -708,7 +721,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			id := "s-" + setting
 			session(t, id, "s-dialog", "s-member")
 			beforeEmbed, beforeHydrate := embedCalls.Load(), hydrateCalls.Load()
-			_, raw := do(t, "/v1/conversation/completion", completionBody(id, true), "s-member")
+			_, raw := do(t, "/api/v1/chat/completions", completionBody(id, true), "s-member")
 			final := finalAnswer(t, raw)
 			want := "Grounded fact from manual."
 			if setting == "configured-no-answer" {
@@ -734,7 +747,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			id := "s-fail-" + failure
 			session(t, id, "s-dialog", "s-member")
 			before := readSession(t, id)
-			_, raw := do(t, "/v1/conversation/completion", completionBody(id, true), "s-member")
+			_, raw := do(t, "/api/v1/chat/completions", completionBody(id, true), "s-member")
 			if strings.Contains(raw, `"final":true`) || strings.Contains(raw, `"data":true`) || readSession(t, id) != before || strings.Contains(raw, "private provider failure") {
 				t.Fatal("failed generation persisted or succeeded", failure, raw)
 			}
@@ -742,13 +755,25 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		mode.Store("success")
 	})
+	t.Run("empty-metadata-filter-skips-directory", func(t *testing.T) {
+		if err := db.Model(&entity.Chat{}).Where("id = ?", "s-dialog").Update("meta_data_filter", entity.JSONMap{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		before := metaCalls.Load()
+		session(t, "s-empty-filter", "s-dialog", "s-member")
+		_, raw := do(t, "/api/v1/chat/completions", completionBody("s-empty-filter", false), "s-member")
+		assertAnswer(t, raw)
+		if metaCalls.Load() != before || pits.Load() != 0 {
+			t.Fatal("empty filter crossed metadata boundary")
+		}
+	})
 	t.Run("metadata-exact-values-empty-and-failure", func(t *testing.T) {
 		filter := entity.JSONMap{"method": "manual", "logic": "and", "manual": []interface{}{map[string]interface{}{"key": "revision", "op": "=", "value": json.Number("9007199254740993")}, map[string]interface{}{"key": "approved", "op": "=", "value": false}, map[string]interface{}{"key": "zero", "op": "=", "value": 0}}}
 		if err := db.Model(&entity.Chat{}).Where("id = ?", "s-dialog").Update("meta_data_filter", filter).Error; err != nil {
 			t.Fatal(err)
 		}
 		session(t, "s-filter", "s-dialog", "s-member")
-		_, raw := do(t, "/v1/conversation/completion", completionBody("s-filter", false), "s-member")
+		_, raw := do(t, "/api/v1/chat/completions", completionBody("s-filter", false), "s-member")
 		assertAnswer(t, raw)
 		filter["manual"] = []interface{}{map[string]interface{}{"key": "revision", "op": "=", "value": json.Number("9007199254740993")}}
 		if err := db.Model(&entity.Chat{}).Where("id = ?", "s-dialog").Update("meta_data_filter", filter).Error; err != nil {
@@ -758,7 +783,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		body := completionBody("s-zero-selection", false)
 		body["messages"].([]map[string]interface{})[2]["doc_ids"] = []string{}
 		beforeCalls := embedCalls.Load() + chatCalls.Load() + rerankCalls.Load() + searchCalls.Load()
-		_, raw = do(t, "/v1/conversation/completion", body, "s-member")
+		_, raw = do(t, "/api/v1/chat/completions", body, "s-member")
 		if !strings.Contains(raw, "No matching knowledge.") || embedCalls.Load()+chatCalls.Load()+rerankCalls.Load()+searchCalls.Load() != beforeCalls {
 			t.Fatal("explicit [] broadened retrieval", raw)
 		}
@@ -768,14 +793,14 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		session(t, "s-no-match", "s-dialog", "s-member")
 		beforeCalls = embedCalls.Load() + chatCalls.Load() + rerankCalls.Load() + searchCalls.Load()
-		_, raw = do(t, "/v1/conversation/completion", completionBody("s-no-match", false), "s-member")
+		_, raw = do(t, "/api/v1/chat/completions", completionBody("s-no-match", false), "s-member")
 		if !strings.Contains(raw, "No matching knowledge.") || embedCalls.Load()+chatCalls.Load()+rerankCalls.Load()+searchCalls.Load() != beforeCalls {
 			t.Fatal("numeric metadata no-match broadened", raw)
 		}
 		mode.Store("filter-failure")
 		session(t, "s-filter-failure", "s-dialog", "s-member")
 		before := readSession(t, "s-filter-failure")
-		_, raw = do(t, "/v1/conversation/completion", completionBody("s-filter-failure", true), "s-member")
+		_, raw = do(t, "/api/v1/chat/completions", completionBody("s-filter-failure", true), "s-member")
 		if strings.Contains(raw, `"data":true`) || readSession(t, "s-filter-failure") != before {
 			t.Fatal("filter failure broadened/persisted", raw)
 		}
@@ -798,8 +823,10 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			id := fmt.Sprintf("s-solo-%v", stream)
 			session(t, id, "s-solo-dialog", "s-member")
 			body := completionBody(id, stream)
+			body["chat_id"] = "s-solo-dialog"
+			body["pass_all_history_messages"] = false // append to the stored prologue, which must stay out of the provider prompt
 			body["messages"] = []map[string]interface{}{{"role": "user", "content": "solo question", "id": "solo-message"}}
-			_, raw := do(t, "/v1/conversation/completion", body, "s-member")
+			_, raw := do(t, "/api/v1/chat/completions", body, "s-member")
 			final := finalAnswer(t, raw)
 			if final == nil || final["answer"] != "Grounded fact from manual." || strings.Contains(raw, "[ID:") || !strings.Contains(readSession(t, id), "prologue") {
 				t.Fatal("solo behavior regressed", raw)
@@ -809,6 +836,74 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			t.Fatal("no-KB consumer invoked retrieval")
 		}
 		j.Event("solo-consumer-independent-readback", map[string]any{"retrieval_calls": 0, "sync_and_stream": true, "stored_history_preserved": true})
+	})
+	t.Run("direct-new-and-continued-cli", func(t *testing.T) {
+		defer mode.Store("success")
+		count := func() int {
+			var total int
+			if err := reader.QueryRow("SELECT count(*) FROM t_ai_conversations").Scan(&total); err != nil {
+				t.Fatal(err)
+			}
+			return total
+		}
+		initial := count()
+		mode.Store("direct")
+		_, raw := do(t, "/api/v1/chat/completions", map[string]any{"question": "direct question", "files": []any{}, "stream": false}, "s-owner")
+		if data := finalAnswer(t, raw); data["answer"] != "direct reply" || data["session_id"] != "" || count() != initial {
+			t.Fatal("direct completion", raw)
+		}
+		mode.Store("solo")
+		before := counts()
+		for _, bad := range []map[string]any{
+			{"question": "q", "session_id": "orphan"},
+			{"messages": []any{}, "question": "q"},
+			{"chat_id": "s-solo-dialog", "session_id": "s-solo-true", "conversation_id": "another", "question": "q"},
+			{"question": "q", "temperature": 5},
+		} {
+			_, raw = do(t, "/api/v1/chat/completions", bad, "s-owner")
+			if strings.Contains(raw, `"code":0`) {
+				t.Fatal("invalid request accepted", raw)
+			}
+		}
+		zeroCalls(t, before)
+		_, raw = do(t, "/api/v1/chat/completions", map[string]any{"chat_id": "s-solo-dialog", "question": "solo question", "stream": false}, "s-owner")
+		data := finalAnswer(t, raw)
+		sid, _ := data["session_id"].(string)
+		if sid == "" || data["chat_id"] != "s-solo-dialog" || data["answer"] != "Grounded fact from manual." || count() != initial+1 {
+			t.Fatal("new session", raw)
+		}
+		j.Event("created-by-completion", map[string]any{"conversation": sid, "database": database})
+		stored := readSession(t, sid)
+		if !strings.Contains(stored, "solo question") || !strings.Contains(stored, "Grounded fact from manual.") || strings.Contains(stored, "private") {
+			t.Fatal("new session SQL", stored)
+		}
+		mode.Store("continue")
+		endpoint, _ := url.Parse(base)
+		port, err := strconv.Atoi(endpoint.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		app, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{Host: endpoint.Hostname(), Port: port, IsSQLMode: true, APIKey: tokens["s-owner"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Cleanup()
+		cmd, err := cli.NewParser(fmt.Sprintf("CHAT COMPLETIONS 'next question' CHAT_ID 's-solo-dialog' SESSION '%s' stream true legacy true;", sid)).Parse(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := app.ExecuteCommand(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, ok := response.(*cli.ChatCompletionsResponse)
+		if !ok || actual.Data.SessionID != sid || actual.Data.ChatID != "s-solo-dialog" || actual.Data.Answer != "<think>typed private inline private</think>Grounded fact from manual." {
+			t.Fatal("CLI legacy stream", response)
+		}
+		stored = readSession(t, sid)
+		if count() != initial+1 || strings.Count(stored, "Grounded fact from manual.") != 2 || !strings.Contains(stored, "solo question") || !strings.Contains(stored, "next question") || strings.Contains(stored, "private") {
+			t.Fatal("CLI continuation SQL", stored)
+		}
 	})
 	t.Run("cross-KB-resolved-identity", func(t *testing.T) {
 		before := embedCalls.Load() + chatCalls.Load() + rerankCalls.Load() + searchCalls.Load()
@@ -827,7 +922,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			session(t, id, "s-dialog", "s-member")
 			before := readSession(t, id)
 			failure := errors.New("controlled sender failure")
-			err := chat.CompletionStream(context.Background(), "s-member", id, messages, "", nil, "msg", func(frame string) error {
+			_, err := chat.ChatCompletions(context.Background(), "s-member", "s-dialog", id, messages, "", nil, "", nil, false, false, func(frame string) error {
 				if terminal {
 					if strings.Contains(frame, `"final":true`) {
 						return failure
@@ -853,7 +948,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		before := readSession(t, "s-cancel")
 		body, _ := json.Marshal(completionBody("s-cancel", true))
 		ctx, cancel := context.WithCancel(context.Background())
-		req, _ := http.NewRequestWithContext(ctx, "POST", base+"/v1/conversation/completion", bytes.NewReader(body))
+		req, _ := http.NewRequestWithContext(ctx, "POST", base+"/api/v1/chat/completions", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+tokens["s-member"])
 		resp, err := client.Do(req)
