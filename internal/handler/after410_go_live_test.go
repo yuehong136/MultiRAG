@@ -537,15 +537,15 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		}
 		runCLI("PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';", true)
 		runCLI("LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;", true)
-		if out := runCLI("SHOW 'one@Gitee' TASK 'job-1';", true); !strings.Contains(out, "pending") {
+		if out := runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "pending") {
 			t.Fatal(out)
 		}
 		state.Store("success")
-		if out := runCLI("SHOW 'one@Gitee' TASK 'job-1';", true); !strings.Contains(out, "page two") {
+		if out := runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", true); !strings.Contains(out, "page two") {
 			t.Fatal(out)
 		}
 		state.Store("failed")
-		runCLI("SHOW 'one@Gitee' TASK 'job-1';", false)
+		runCLI("SHOW PROVIDER 'Gitee' INSTANCE 'one' TASK 'job-1';", false)
 		count := calls.Load()
 		payload := func(name, instance string) map[string]any {
 			return map[string]any{"provider_name": "Gitee", "instance_name": instance, "model_name": name, "content": base64.StdEncoding.EncodeToString([]byte("document bytes"))}
