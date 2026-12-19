@@ -26,8 +26,10 @@ from collections.abc import Iterator
 from contextlib import closing
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from api.db.db_models import Document, Knowledgebase
 from api.db.services.metadata_store import MetadataStore
 from common import settings
 
@@ -298,11 +300,53 @@ class EngineMetadataStore(MetadataStore):
         self._delete_from_store(index_name, doc_id, kb_id)
         return self._insert(index_name, doc_id, kb_id, meta_fields)
 
+    def patch(self, db: Session, doc_id: str, tenant_id: str, kb_id: str, changes: dict[str, Any], removed: list[str]) -> bool:
+        index = self._index_name(tenant_id)
+        if not settings.DOC_ENGINE_INFINITY and not settings.DOC_ENGINE_OCEANBASE:
+            return self._ensure_index(index) and settings.docStoreConn.patch_meta_fields(index, doc_id, kb_id, changes, removed)
+
+        # These engines expose whole JSON cells. Serialize batch writers on the
+        # owning document and re-read the cell under the lock before editing it.
+        try:
+            owner = db.scalar(
+                select(Document.id)
+                .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+                .where(Document.id == doc_id, Document.kb_id == kb_id, Knowledgebase.tenant_id == tenant_id)
+                .with_for_update(of=Document)
+            )
+            if owner != doc_id or not self._ensure_index(index):
+                raise RuntimeError("Metadata patch target unavailable.")
+            connector = settings.docStoreConn
+            row = connector.get(doc_id, index, [kb_id])
+            if row is None:
+                if not changes or not self._insert(index, doc_id, kb_id, changes):
+                    raise RuntimeError("Metadata insert failed.")
+            else:
+                if row.get("id") != doc_id or row.get("kb_id") != kb_id:
+                    raise RuntimeError("Metadata patch scope mismatch.")
+                fields = row["meta_fields"]
+                current = json.loads(fields) if isinstance(fields, str) else dict(fields)
+                for key in removed:
+                    current.pop(key, None)
+                current.update(changes)
+                condition = {"id": doc_id, "kb_id": kb_id}
+                if current:
+                    if connector.update(condition, {"meta_fields": current}, index, "") is not True:
+                        raise RuntimeError("Metadata update failed.")
+                elif connector.delete(condition, index, "") != 1:
+                    raise RuntimeError("Metadata delete failed.")
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            logger.exception("Metadata patch failed: %s/%s", index, doc_id)
+            return False
+
     def _insert(self, index_name: str, doc_id: str, kb_id: str, meta_fields: dict) -> bool:
         if not self._ensure_index(index_name):
             return False
         doc_meta = {"id": doc_id, "kb_id": kb_id, "meta_fields": meta_fields or {}}
-        err = settings.docStoreConn.insert([doc_meta], index_name, kb_id)
+        err = settings.docStoreConn.insert([doc_meta], index_name, "" if settings.DOC_ENGINE_INFINITY else kb_id)
         if err:
             logger.error("Failed to insert metadata for doc %s: %s", doc_id, err)
             return False
@@ -336,9 +380,6 @@ class EngineMetadataStore(MetadataStore):
         if not doc_ids:
             return {}
 
-        from sqlalchemy import select
-
-        from api.db.db_models import Document, Knowledgebase
         from common.doc_store.doc_store_base import OrderByExpr
 
         rows = db.execute(select(Document.id, Document.kb_id, Knowledgebase.tenant_id).join(Knowledgebase, Knowledgebase.id == Document.kb_id).where(Document.id.in_(doc_ids))).all()
@@ -361,6 +402,13 @@ class EngineMetadataStore(MetadataStore):
                 continue
 
             if not settings.docStoreConn.index_exist(index_name, ""):
+                continue
+            if settings.DOC_ENGINE_INFINITY:
+                # Infinity's metadata table is tenant-wide, unlike its chunk tables.
+                for doc_id in group_doc_ids:
+                    row = settings.docStoreConn.get(doc_id, index_name, [kb_id])
+                    if row is not None:
+                        metadata_map[doc_id] = self._extract_metadata(row)
                 continue
             results = settings.docStoreConn.search(
                 select_fields=["*"],

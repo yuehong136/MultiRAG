@@ -36,3 +36,44 @@ def test_document_selection_contract_on_real_sql(management_api: dict[str, Any],
         with env["engine"].connect() as db:
             assert db.scalar(sa.select(sa.func.count()).select_from(File2Document).where(File2Document.id == link_id)) == 0
             assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == file_id)) == 0
+
+
+def test_metadata_patch_keeps_unrelated_commits_and_rejects_foreign_targets(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import DocumentMetadata
+
+    env = management_api
+    dataset, document, owner = env["datasets"][0], env["documents"][0], env["users"][0]
+    store = SqlMetadataStore()
+    monkeypatch.setattr(DocMetadataService, "_store", staticmethod(lambda: store))
+    original_read = store.list_by_doc_ids
+
+    def stale_read(db: Session, ids: list[str]) -> dict[str, dict[str, Any]]:
+        snapshot = original_read(db, ids)
+        with Session(env["engine"]) as other:
+            assert store.upsert(other, document, owner, dataset, {"fresh": 42, "old": 1})
+        return snapshot
+
+    try:
+        with Session(env["engine"]) as db:
+            assert DocMetadataService.batch_update_metadata(db, dataset, [], [{"key": "new", "value": False}]) == 0
+            with pytest.raises(RuntimeError, match="outside"):
+                DocMetadataService.batch_update_metadata(db, dataset, [document, env["documents"][1]], [{"key": "new", "value": False}])
+            assert db.get(DocumentMetadata, document) is None
+            monkeypatch.setattr(store, "list_by_doc_ids", stale_read)
+            assert DocMetadataService.batch_update_metadata(db, dataset, [document], [{"key": "new", "value": False}]) == 1
+        with Session(env["engine"]) as reader:
+            assert store.get(reader, document, owner, dataset) == {"fresh": 42, "old": 1, "new": False}
+            assert store.upsert(reader, document, owner, dataset, {"old": 1})
+        with Session(env["engine"]) as db:
+            assert DocMetadataService.batch_update_metadata(db, dataset, [document], deletes=[{"key": "old"}]) == 1
+            assert store.patch(db, document, "other", dataset, {"bad": 1}, []) is False
+            assert store.patch(db, document, owner, "other", {"bad": 1}, []) is False
+        with Session(env["engine"]) as reader:
+            assert store.get(reader, document, owner, dataset) == {"fresh": 42}
+            monkeypatch.setattr(store, "list_by_doc_ids", original_read)
+            assert DocMetadataService.batch_update_metadata(reader, dataset, [document], deletes=[{"key": "fresh"}]) == 1
+        with Session(env["engine"]) as reader:
+            assert reader.get(DocumentMetadata, document) is None
+    finally:
+        with env["engine"].begin() as db:
+            db.execute(sa.delete(DocumentMetadata).where(DocumentMetadata.id == document))

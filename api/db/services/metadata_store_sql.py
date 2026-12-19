@@ -91,6 +91,29 @@ class SqlMetadataStore(MetadataStore):
             logger.error("SqlMetadataStore.upsert failed for doc %s: %s", doc_id, e)
             return False
 
+    def patch(self, db: Session, doc_id: str, tenant_id: str, kb_id: str, changes: dict[str, Any], removed: list[str]) -> bool:
+        try:
+            # Conflict handling also serializes simultaneous first inserts.
+            if changes:
+                self.ensure_in_transaction(db, doc_id, tenant_id, kb_id)
+            row = db.scalar(select(DocumentMetadata).where(DocumentMetadata.id == doc_id).with_for_update().execution_options(populate_existing=True))
+            if row is None or row.tenant_id != tenant_id or row.kb_id != kb_id:
+                raise RuntimeError("Metadata patch scope mismatch.")
+            current = dict(row.meta_fields)
+            for key in removed:
+                current.pop(key, None)
+            current.update(changes)
+            if current:
+                row.meta_fields = current
+            else:
+                db.delete(row)
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            logger.exception("SqlMetadataStore.patch failed for doc %s", doc_id)
+            return False
+
     def delete(self, db: Session, doc_id: str, tenant_id: str, kb_id: str) -> bool:
         try:
             db.execute(sa_delete(DocumentMetadata).where(DocumentMetadata.id == doc_id))
