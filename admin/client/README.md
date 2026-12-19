@@ -155,5 +155,5 @@ SET VAR sandbox.local '{"timeout":30}';
 
 变量写入使用其声明的 `string`、`integer`/`int`、`bool`/`boolean` 或 `json` 类型校验。
 布尔值仅接受 `true`、`false`，无效值在写库前拒绝。新键以 `sandbox.` 开头时声明为 JSON，
-以 `.enabled` 结尾时声明为 bool，其余声明为 string。`SHOW VAR` 使用 GET query `var_name`。
+以 `.enabled` 结尾时声明为 bool，其余声明为 string。`SHOW VAR` 将名称用 UTF-8 编码、标准 Base64 转换并转义为 GET 路径段。
 单命令执行遇到解析、鉴权或变量请求失败时返回非零退出码；交互模式显示错误后继续等待输入。

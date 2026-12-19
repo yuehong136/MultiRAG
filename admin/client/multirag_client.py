@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import time
@@ -699,7 +700,8 @@ class MultiRAGClient:
         if self.server_type != "admin":
             raise RuntimeError("This command is only allowed in ADMIN mode")
         var_name = _variable_text(command["var_name"])
-        response = self.http_client.request("GET", "admin/variables", params={"var_name": var_name}, use_api_base=True, auth_kind="admin")
+        encoded = urllib.parse.quote(base64.b64encode(var_name.encode()).decode("ascii"), safe="")
+        response = self.http_client.request("GET", f"admin/variables/{encoded}", use_api_base=True, auth_kind="admin")
         self._print_table_simple(_variable_rows(response))
 
     def list_variables(self, command: dict[str, Any]) -> None:

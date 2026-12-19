@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException
 from api.db.db_models import User, get_db
+from api.db.services.system_settings_service import SystemSettingsService
 from api.model_catalog import router as catalog_router
+from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
 from api.utils.api_utils import generate_confirmation_token
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
@@ -458,48 +460,32 @@ def get_user_permission(user_name: str, user=Depends(admin_manager)) -> APIRespo
         return error_response(str(e), 500)
 
 
-class VariableSet(BaseModel):
-    """设置系统变量请求"""
-
-    var_name: str = Field(..., description="变量名称")
-    var_value: str = Field(..., description="变量值")
-
-    model_config = ConfigDict(json_schema_extra={"example": {"var_name": "enable_whitelist", "var_value": "true"}})
-
-
-class VariableGet(BaseModel):
-    """查询系统变量请求"""
-
-    var_name: str = Field(..., description="变量名称")
-
-    model_config = ConfigDict(json_schema_extra={"example": {"var_name": "enable_whitelist"}})
-
-
 @admin_router.put("/variables", response_model=APIResponse[None], summary="设置系统变量", description="设置或更新一个系统变量的值")
-def set_variable(data: VariableSet, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[None]:
+def set_variable(user=Depends(admin_manager), data: VariableSet = Depends(read_variable_update), db: Session = Depends(get_db)) -> APIResponse[None]:
     """设置系统变量"""
     try:
         SettingsMgr.update_by_name(db, data.var_name, data.var_value)
         return success_response(None, "Set variable successfully")
     except AdminException as e:
         return error_response(e.message, e.code)
-    except Exception as e:
-        return error_response(str(e), 500)
+    except Exception:
+        return error_response("System variable operation failed", 500)
 
 
+@admin_router.get("/variables/{var_name:path}", response_model=APIResponse[list[dict]], summary="按名称获取系统变量")
 @admin_router.get("/variables", response_model=APIResponse[list[dict]], summary="获取系统变量", description="获取所有系统变量或按名称查询")
-def get_variable(var_name: str | None = None, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[list[dict]]:
+def get_variable(var_name: str | None = None, user=Depends(admin_manager), _selector: None = Depends(reject_legacy_selector), db: Session = Depends(get_db)) -> APIResponse[list[dict]]:
     """获取系统变量"""
     try:
-        if var_name:
-            res = SettingsMgr.get_by_name(db, var_name)
+        if var_name is not None:
+            res = SettingsMgr.get_by_name(db, SystemSettingsService.decode_name(var_name))
         else:
             res = SettingsMgr.get_all(db)
         return success_response(res)
     except AdminException as e:
         return error_response(e.message, e.code)
-    except Exception as e:
-        return error_response(str(e), 500)
+    except Exception:
+        return error_response("System variable operation failed", 500)
 
 
 @admin_router.get("/configs", response_model=APIResponse[list[dict]], summary="获取服务配置列表", description="获取所有服务配置信息")
@@ -698,13 +684,13 @@ def test_sandbox_connection(data: SandboxTestRequest, user: Any = Depends(admin_
 class LogLevelRequest(BaseModel):
     """设置日志级别请求"""
 
-    pkg_name: str = Field(..., description='包名 (如 "core.utils.es_conn")')
+    pkg_name: str = Field("root", min_length=1, description='包名 (如 "core.utils.es_conn")')
     level: str = Field(..., description="日志级别 (DEBUG, INFO, WARNING, ERROR)")
 
     model_config = ConfigDict(json_schema_extra={"example": {"pkg_name": "core.utils.es_conn", "level": "DEBUG"}})
 
 
-@admin_router.get("/log_levels", response_model=APIResponse[dict], summary="获取日志级别", description="获取所有包的当前日志级别")
+@admin_router.get("/config/log", response_model=APIResponse[dict], summary="获取日志级别", description="获取所有包的当前日志级别")
 def get_logger_levels(user=Depends(admin_manager)) -> APIResponse[dict]:
     """获取所有包的当前日志级别"""
     try:
@@ -714,7 +700,7 @@ def get_logger_levels(user=Depends(admin_manager)) -> APIResponse[dict]:
         return error_response(str(e), 500)
 
 
-@admin_router.put("/log_levels", response_model=APIResponse[dict], summary="设置日志级别", description="设置指定包的日志级别")
+@admin_router.put("/config/log", response_model=APIResponse[dict], summary="设置日志级别", description="设置指定包的日志级别")
 def set_logger_level(data: LogLevelRequest, user=Depends(admin_manager)) -> APIResponse[dict]:
     """设置指定包的日志级别"""
     try:

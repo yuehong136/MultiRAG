@@ -9,17 +9,22 @@ from datetime import datetime
 from timeit import default_timer as timer
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.apps.deps import get_doc_store, get_storage
-from api.db.db_models import DATABASE_TYPE, APIToken, get_async_db, get_pool_status
+from api.common.exceptions import AdminException
+from api.db.db_models import DATABASE_TYPE, APIToken, User, get_async_db, get_pool_status
 from api.db.services.api_service import APITokenService
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.db.services.system_settings_service import SystemSettingsService
 from api.db.services.user_service import UserTenantService
+from api.identity.principal import AuthenticationSource
+from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
 from api.utils.api_utils import Principal, async_current_user, generate_confirmation_token, get_data_error_result, get_json_result, server_error_response
 from api.utils.health_utils import get_oceanbase_status, is_health_result_ok, run_health_checks_async
 from common import settings
@@ -310,20 +315,63 @@ async def rm(token: str, db: AsyncSession = Depends(get_async_db), user: Princip
         return server_error_response(e)
 
 
+async def require_system_admin(user: Principal = Depends(async_current_user), db: AsyncSession = Depends(get_async_db)) -> None:
+    if user.authentication.source is not AuthenticationSource.WEB_SESSION or (await db.scalar(select(User.is_superuser).where(User.id == user.id))) is not True:
+        raise HTTPException(status_code=403, detail="Administrator required")
+
+
+@router.get("/system/variables", summary="获取所有系统变量")
+@router.get("/system/variables/{var_name:path}", summary="按名称获取系统变量")
+async def system_variables(
+    var_name: str | None = None,
+    _admin: None = Depends(require_system_admin),
+    _selector: None = Depends(reject_legacy_selector),
+    db: AsyncSession = Depends(get_async_db),
+) -> Response:
+    try:
+        name = SystemSettingsService.decode_name(var_name) if var_name is not None else None
+        return get_json_result(data=await SystemSettingsService.read_variables(db, name))
+    except AdminException as exc:
+        return get_data_error_result(retmsg=exc.message)
+
+
+@router.put("/system/variables", summary="设置系统变量")
+async def set_system_variable(
+    _admin: None = Depends(require_system_admin),
+    data: VariableSet = Depends(read_variable_update),
+    db: AsyncSession = Depends(get_async_db),
+) -> Response:
+    try:
+        await SystemSettingsService.write_variable(db, data.var_name, data.var_value)
+        await db.commit()
+        return get_json_result()
+    except AdminException as exc:
+        await db.rollback()
+        return get_data_error_result(retmsg=exc.message)
+    except Exception:
+        await db.rollback()
+        raise HTTPException(status_code=500, detail="System variable update failed") from None
+
+
+@router.get("/system/environments", summary="获取公开的系统环境配置")
+async def system_environments(_admin: None = Depends(require_system_admin)) -> Response:
+    return get_json_result(data=SystemSettingsService.environments())
+
+
 class LogLevelRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    pkg_name: Annotated[str, Field(min_length=1, description='包名 (如 "core.utils.es_conn")')]
+    pkg_name: Annotated[str, Field(min_length=1, description='包名 (如 "core.utils.es_conn")')] = "root"
     level: Annotated[str, Field(min_length=1, description="日志级别 (DEBUG, INFO, WARNING, ERROR)")]
 
 
 @router.get("/system/config/log", summary="获取日志级别")
-async def get_logger_levels(user: Principal = Depends(async_current_user)):
+async def get_logger_levels(_admin: None = Depends(require_system_admin)) -> Response:
     return get_json_result(data=get_log_levels())
 
 
 @router.put("/system/config/log", summary="设置日志级别")
-async def set_logger_level(request: LogLevelRequest, user: Principal = Depends(async_current_user)):
+async def set_logger_level(request: LogLevelRequest, _admin: None = Depends(require_system_admin)) -> Response:
     success = set_log_level(request.pkg_name, request.level)
     if success:
         return get_json_result(data={"pkg_name": request.pkg_name, "level": request.level})

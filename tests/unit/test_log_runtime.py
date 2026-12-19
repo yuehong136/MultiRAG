@@ -115,6 +115,10 @@ def test_http_access_severity_and_sensitive_fields(caplog: pytest.LogCaptureFixt
 
 
 def test_system_log_level_authentication_and_readback(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from api.utils.api_utils import async_current_user
 
     monkeypatch.setattr(log_utils, "pkg_levels", {})
@@ -125,6 +129,12 @@ def test_system_log_level_authentication_and_readback(client: TestClient, monkey
             assert client.put(path, json={"pkg_name": "b777l", "level": "DEBUG"}).status_code == 401
             assert client.get(path).status_code == 401
             assert log_utils.get_log_levels() == {}
+        role = AsyncMock(return_value=False)
+        monkeypatch.setattr(AsyncSession, "scalar", role)
+        assert client.put(path, json={"pkg_name": "b777l", "level": "DEBUG"}).status_code == 403
+        assert client.get(path).status_code == 403
+        assert log_utils.get_log_levels() == {}
+        role.return_value = True
         assert client.put(path, json={"pkg_name": "b777l", "level": "DEBUG"}).json()["retcode"] == 0
         assert client.put(path, json={"pkg_name": "b777l", "level": "invalid"}).json()["retcode"] != 0
         assert client.get(path).json()["data"] == {"b777l": "DEBUG"}

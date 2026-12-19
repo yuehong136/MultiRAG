@@ -405,9 +405,6 @@ class ServiceMgr:
         raise AdminException("restart_service: not implemented", 501)
 
 
-FEISHU_SECRET_SETTING = FEISHU_SETTING_PREFIX + "app_secret"
-
-
 class SettingsMgr:
     @staticmethod
     def _format_setting(setting: SystemSettings) -> dict[str, str]:
@@ -420,42 +417,13 @@ class SettingsMgr:
                 value = json.dumps({key: item for key, item in config.items() if key in schema and not schema[key].get("secret")})
             except (ValueError, TypeError, AttributeError):
                 value = "{}"
-        if setting.name == FEISHU_SECRET_SETTING:
+        elif setting.name.startswith("sandbox.") and setting.data_type == "json":
+            value = "{}"
+        if SystemSettingsService.secret_name(setting.name):
             # Ciphertext is not the secret, but no read path should hand out
             # anything derived from it; the dedicated endpoint reports "set".
             value = ""
         return {"name": setting.name, "setting_type": "config", "data_type": setting.data_type, "value": value}
-
-    @staticmethod
-    def _validate_value(name: str, data_type: str, value: str) -> None:
-        match data_type.lower():
-            case "string":
-                return
-            case "integer" | "int":
-                if not re.fullmatch(r"[+-]?[0-9]+", value):
-                    raise AdminException(f"Invalid integer value for {name}")
-            case "bool" | "boolean":
-                if value not in {"true", "false"}:
-                    raise AdminException(f"Invalid bool value for {name}: expected true or false")
-            case "json":
-
-                def reject_constant(constant: str) -> None:
-                    raise ValueError(f"Invalid JSON constant: {constant}")
-
-                try:
-                    json.loads(value, parse_constant=reject_constant)
-                except ValueError as exc:
-                    raise AdminException(f"Invalid JSON value for {name}") from exc
-            case _:
-                raise AdminException(f"Unsupported data type for {name}: {data_type}")
-
-    @staticmethod
-    def _infer_data_type(name: str) -> str:
-        if name.startswith("sandbox."):
-            return "json"
-        if name.endswith(".enabled"):
-            return "bool"
-        return "string"
 
     @staticmethod
     def get_all(db: Session) -> list[dict[str, str]]:
@@ -480,13 +448,13 @@ class SettingsMgr:
             raise AdminException("Feishu login settings are managed through /auth/feishu")
         settings = SystemSettingsService.get_by_name(db, name)
         if len(settings) == 1:
-            SettingsMgr._validate_value(name, settings[0].data_type, value)
+            SystemSettingsService.validate_value(name, settings[0].data_type, value)
             SystemSettingsService.update_by_name(db, name, {"value": value})
         elif len(settings) > 1:
             raise AdminException(f"Can't update more than 1 setting: {name}")
         else:
-            data_type = SettingsMgr._infer_data_type(name)
-            SettingsMgr._validate_value(name, data_type, value)
+            data_type = SystemSettingsService.infer_data_type(name)
+            SystemSettingsService.validate_value(name, data_type, value)
             SystemSettingsService.save(db, name=name, value=value, source="admin", data_type=data_type)
 
 
@@ -503,13 +471,5 @@ class ConfigMgr:
 
 class EnvironmentsMgr:
     @staticmethod
-    def get_all():
-        result = []
-
-        result.append({"env": "DOC_ENGINE", "value": os.getenv("DOC_ENGINE")})
-        result.append({"env": "DEFAULT_SUPERUSER_EMAIL", "value": os.getenv("DEFAULT_SUPERUSER_EMAIL", "admin@datav.com")})
-        result.append({"env": "DB_TYPE", "value": os.getenv("DB_TYPE", "postgresql")})
-        result.append({"env": "DEVICE", "value": os.getenv("DEVICE", "cpu")})
-        result.append({"env": "STORAGE_IMPL", "value": os.getenv("STORAGE_IMPL", "MINIO")})
-
-        return result
+    def get_all() -> list[dict[str, str | None]]:
+        return SystemSettingsService.environments()

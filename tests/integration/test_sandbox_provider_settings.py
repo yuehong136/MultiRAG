@@ -1,11 +1,13 @@
 """Read committed provider settings from an owned scratch PostgreSQL DB."""
 
+import base64
 import json
 import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from sqlalchemy import Engine, select
@@ -14,6 +16,10 @@ from sqlalchemy.orm import sessionmaker
 from agent.sandbox import client
 from api.db.db_models import SystemSettings
 from tests.support.web_consumer import tsx_runner
+
+
+def _variable_path(name: str) -> str:
+    return "/api/v1/admin/variables/" + quote(base64.b64encode(name.encode()).decode(), safe="")
 
 
 def test_local_provider_uses_committed_settings_with_environment_override(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -130,15 +136,17 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
             ordered_names = list(reader.scalars(text("SELECT name FROM usr_ai.t_ai_system_settings ORDER BY name ASC")))
         response = client.get("/api/v1/admin/variables", headers=headers)
         assert response.status_code == 200 and response.json()["code"] == 0
+        assert client.get("/api/v1/admin/variables?var_name=mail", headers=headers).status_code == 400
+        assert client.get("/api/v1/admin/variables/!!!", headers=headers).json()["code"] != 0
         rows = response.json()["data"]
         assert [row["name"] for row in rows] == ordered_names
         assert all(row["setting_type"] == "config" and "source" not in row for row in rows)
-        response = client.get("/api/v1/admin/variables", params={"var_name": prefix + "mail."}, headers=headers).json()
+        response = client.get(_variable_path(prefix + "mail."), headers=headers).json()
         assert response["code"] == 0 and len(response["data"]) == 3
         assert [row["name"] for row in response["data"]] == [name for name in ordered_names if name.startswith(prefix + "mail.")]
-        response = client.get("/api/v1/admin/variables", params={"var_name": prefix + "literal"}, headers=headers).json()
+        response = client.get(_variable_path(prefix + "literal"), headers=headers).json()
         assert response["code"] == 0 and [row["name"] for row in response["data"]] == [name for name in ordered_names if name.startswith(prefix + "literal")]
-        response = client.get("/api/v1/admin/variables", params={"var_name": prefix + "literal_%"}, headers=headers).json()
+        response = client.get(_variable_path(prefix + "literal_%"), headers=headers).json()
         assert [row["name"] for row in response["data"]] == [prefix + "literal_%a"]
         for name, value in [
             (prefix + "mail.port", "0"),
@@ -151,7 +159,7 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
             assert client.put("/api/v1/admin/variables", json={"var_name": name, "var_value": value}, headers=headers).json()["code"] == 0
             with sessions() as reader:
                 assert reader.get(SystemSettings, name).value == value
-        exact = client.get("/api/v1/admin/variables", params={"var_name": prefix + "mail"}, headers=headers).json()["data"]
+        exact = client.get(_variable_path(prefix + "mail"), headers=headers).json()["data"]
         assert [row["name"] for row in exact] == [prefix + "mail"]
         before = snapshot()
         bad = [
@@ -220,7 +228,7 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
                 assert snapshot() == before
         # Live HTTP readback is separate from the CLI process and its login session.
         with httpx.Client() as client:
-            rows = client.get(f"http://127.0.0.1:{port}/api/v1/admin/variables", params={"var_name": prefix + "mail.server"}, headers=headers).json()["data"]
+            rows = client.get(f"http://127.0.0.1:{port}" + _variable_path(prefix + "mail.server"), headers=headers).json()["data"]
             assert rows[0]["value"] == ""
     finally:
         server.should_exit = True
@@ -375,7 +383,7 @@ def test_admin_sandbox_secret_redaction_inactive_save_and_atomic_rollback(sandbo
     assert response.json()["code"] == 0, response.text
     assert "owned-only-secret" not in response.text
     assert response.json()["data"]["active_provider_type"] == "self_managed"
-    for path in (base + "/config?provider_type=ssh", "/api/v1/admin/variables?var_name=sandbox.ssh"):
+    for path in (base + "/config?provider_type=ssh", _variable_path("sandbox.ssh")):
         response = http.get(path, headers=headers["admin"])
         assert "owned-only-secret" not in response.text
     for missing_secret in (True, False):

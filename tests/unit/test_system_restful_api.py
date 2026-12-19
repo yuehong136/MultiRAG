@@ -10,6 +10,7 @@ facade（``sqlalchemy.orm.Session``），"AsyncSession 直递同步 service" 的
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Response
@@ -361,7 +362,8 @@ def _system_route_module():
     return sys.modules["api.apps.restful_apis.system"]
 
 
-def test_config_restful_log_level_validation(client, monkeypatch):
+def test_config_restful_log_level_validation(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value=True))
     monkeypatch.setattr(_system_route_module(), "set_log_level", lambda pkg_name, level: level == "INFO")
 
     ok = client.put("/api/v1/system/config/log", json={"pkg_name": "core", "level": "INFO"}).json()
@@ -372,7 +374,8 @@ def test_config_restful_log_level_validation(client, monkeypatch):
     assert bad["retmsg"] == "Invalid log level: NOPE"
 
 
-def test_config_restful_log_level_listing(client, monkeypatch):
+def test_config_restful_log_level_listing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(AsyncSession, "scalar", AsyncMock(return_value=True))
     monkeypatch.setattr(_system_route_module(), "get_log_levels", lambda: {"core": "INFO"})
 
     resp = client.get("/api/v1/system/config/log")
