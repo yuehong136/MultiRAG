@@ -298,6 +298,8 @@ def validate_key(provider_name: str, api_key: str) -> None:
 def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[ModelRegistration]:
     if provider_name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
+    if provider_name != "VLLM" and "api_key" not in request.model_fields_set:
+        raise ValueError("API key field is required for this provider")
     validate_key(provider_name, request.api_key)
     provider_transport(provider_name, request.api_key, request.base_url, request.region)
     models = catalog(provider_name, request.region)

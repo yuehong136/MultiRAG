@@ -84,7 +84,14 @@ def google_instance_patch(stored_key: str, *, region: str | None = None, api_key
         raise ValueError("Invalid Google Cloud connection settings") from None
 
 
+def _normalize_provider_api_key(provider_name: str, api_key: str) -> str:
+    # OpenAI-compatible clients require a nonempty token. Keep this sentinel
+    # on the wire only so a keyless instance remains keyless in SQL and the UI.
+    return "x" if provider_name == "VLLM" and not api_key else api_key
+
+
 def provider_transport(provider: str, key: str, base_url: str, region: str, *, stored: bool = False) -> tuple[str, str, str]:
+    key = _normalize_provider_api_key(provider, key)
     if provider == "Google Cloud" and stored:
         # Older instances only carry the effective location inside the private key.
         try:
@@ -122,6 +129,8 @@ def provider_transport(provider: str, key: str, base_url: str, region: str, *, s
 
 def normalize_model_transport(config: dict[str, Any]) -> dict[str, Any]:
     config = dict(config)
+    if config.get("llm_factory") == "VLLM":
+        config["api_key"] = _normalize_provider_api_key("VLLM", config.get("api_key") or "")
     if config.get("llm_factory") == "Tongyi-Qianwen":
         key, base, region = provider_transport("Tongyi-Qianwen", config.get("api_key") or "", config.get("api_base") or "", config.get("region") or "", stored=True)
         config.update(api_key=key, api_base=base, region=region)

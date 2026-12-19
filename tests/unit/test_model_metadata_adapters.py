@@ -425,7 +425,10 @@ async def test_new_adapters_enforce_json_object_and_body_limit(monkeypatch: pyte
 @pytest.mark.parametrize("adapter", ADAPTERS)
 async def test_new_adapters_explicit_empty_inventory_and_keyless_headers(monkeypatch: pytest.MonkeyPatch, adapter: type[Base]) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert "Authorization" not in request.headers
+        if adapter is VLLM:
+            assert request.headers["Authorization"] == "Bearer x"
+        else:
+            assert "Authorization" not in request.headers
         return httpx.Response(200, json={"models": []} if request.url.path.endswith("/tags") else {"data": []})
 
     clients = transport(monkeypatch, handler)

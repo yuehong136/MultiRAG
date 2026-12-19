@@ -54,7 +54,7 @@ class DiscoveredModel(ModelRegistration):
 
 
 class ConnectionCandidate(ModelInput):
-    api_key: StrictStr = Field(repr=False)
+    api_key: StrictStr = Field(default="", repr=False, description="May be omitted for VLLM only.")
     base_url: StrictStr = Field(default="", max_length=2048)
     region: StrictStr = Field(default="", max_length=128)
     model_ids: list[StrictStr] | None = None

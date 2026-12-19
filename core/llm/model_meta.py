@@ -279,6 +279,10 @@ class OpenAIAPICompatible(Base):
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
         headers = authorization(self.api_key, base)
+        if self._FACTORY_NAME == "VLLM" and not self.api_key:
+            # Non-secret placeholder for an unauthenticated self-hosted server.
+            # A caller-supplied key still requires HTTPS or literal loopback.
+            headers["Authorization"] = "Bearer x"
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
                 raw = await self._request(client, "GET", base + "/v1/models", headers=headers)

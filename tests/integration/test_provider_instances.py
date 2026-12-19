@@ -2134,3 +2134,74 @@ def test_owned_provider_tasks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyP
             assert reader.scalar(select(TenantModelInstance.api_key).where(TenantModelInstance.id == instance["id"])) == key
             assert reader.scalar(select(func.count()).select_from(TenantModel)) == 2
         assert key not in caplog.text
+
+
+async def test_vllm_without_key_discovery_probe_create_and_runtime(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("vllm-keyless-probe"))
+    calls: list[tuple[str, bool]] = []
+
+    class Supplier(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            return None
+
+        def reply(self, body: dict[str, Any]) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer x"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            self.reply({"data": [{"id": "served-chat", "max_tokens": 512}]})
+
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert payload["model"] == "served-chat"
+            self.reply(
+                {
+                    "id": "vllm-fixture",
+                    "model": payload["model"],
+                    "object": "chat.completion",
+                    "created": 1,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {"total_tokens": 7},
+                }
+            )
+
+    with registered_provider(Supplier, "owned-vllm-keyless") as origin:
+        base = "/api/v1/providers/VLLM"
+        inventory = client.post(base + "/models/discovery", json={"base_url": origin})
+        assert inventory.status_code == 200 and inventory.json()["data"]["items"][0]["model_name"] == "served-chat"
+        candidate = {"base_url": origin, "model_ids": [], "custom_model": {"model_types": ["chat"], "model_name": "served-chat", "max_tokens": 512}}
+        for other in ("OpenAI", "Ollama"):
+            for suffix, extra in (("connection", {}), ("instances", {"instance_name": "bad"})):
+                rejected = client.post(f"/api/v1/providers/{other}/{suffix}", json={**candidate, **extra})
+                assert rejected.status_code == 400 and "API key field" in rejected.text
+        assert client.post(base + "/connection", json={**candidate, "api_key": None}).status_code == 422
+        assert client.post(base + "/connection", json={**candidate, "api_key": " "}).status_code == 400
+        assert calls == [("/v1/models", True)]
+        for extra in ({}, {"api_key": ""}):
+            response = client.post(base + "/connection", json={**candidate, **extra})
+            assert response.status_code == 200 and response.json()["data"]["verified"] is True
+        with Session(engine) as reader:
+            assert reader.scalar(select(func.count()).select_from(TenantModelProvider)) == 0
+        created = client.post(base + "/instances", json={**candidate, "instance_name": "keyless"})
+        assert created.status_code == 200 and created.json()["data"]["has_api_key"] is False
+        saved = created.json()["data"]
+        assert client.get(f"/api/v1/providers/{saved['provider_id']}/instances/{saved['id']}/connection").json()["data"]["verified"]
+        with Session(engine) as reader:
+            assert reader.scalar(select(TenantModelInstance.api_key)) == ""
+            model_id = reader.scalars(select(TenantModel.id)).one()
+            config = get_model_config_by_id(reader, model_id, tenant_id=owner, model_type="chat")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+        try:
+            assert await adapter.async_chat("", [{"role": "user", "content": "Reply OK"}]) == ("OK", 7)
+        finally:
+            await adapter.async_client.close()
+            adapter.client.close()
+        assert calls == [("/v1/models", True)] + [("/v1/chat/completions", True)] * 5
