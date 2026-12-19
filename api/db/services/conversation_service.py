@@ -14,6 +14,7 @@ from api.db.db_models import API4Conversation, Conversation, Dialog
 from api.db.services.api_service import API4ConversationService
 from api.db.services.common_service import CommonService
 from api.db.services.dialog_service import DialogService, async_chat, chat
+from api.utils.chat_json import sanitize_chat_json
 from common.constants import StatusEnum
 from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
@@ -101,18 +102,15 @@ class ConversationService(CommonService):
         return res
 
 
-def structure_answer(conv, ans, message_id, session_id):
-    reference = ans["reference"]
-    if not isinstance(reference, dict):
-        reference = {}
-        ans["reference"] = {}
+def structure_answer(conv: Any, ans: dict[str, Any], message_id: str, session_id: str | None) -> dict[str, Any]:
+    # A streaming provider can reuse the same reference for multiple events.
+    # Project and sanitize only the public copy, including its stored positions.
+    source = ans["reference"]
+    reference = dict(source) if isinstance(source, dict) else {}
+    reference["chunks"] = chunks_format(reference)
+    reference = sanitize_chat_json(reference)
+    ans = {**ans, "reference": reference, "id": message_id, "session_id": session_id}
     is_final = ans.get("final", True)
-
-    chunk_list = chunks_format(reference)
-
-    reference["chunks"] = chunk_list
-    ans["id"] = message_id
-    ans["session_id"] = session_id
 
     if not conv:
         return ans
