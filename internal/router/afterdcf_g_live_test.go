@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine/elasticsearch"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/server"
@@ -37,7 +39,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	previous := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = previous })
-	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Memory{}, &entity.File{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File2Document{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Memory{}, &entity.File{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File2Document{}, &entity.Task{}, &entity.UserCanvas{}, &entity.TenantLLM{}); err != nil {
 		t.Fatal(err)
 	}
 	p := f.Prefix
@@ -164,7 +166,18 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 			t.Error("independent ES cleanup readback")
 		}
 	})
-	mapping := map[string]any{"mappings": map[string]any{"dynamic": "strict", "properties": map[string]any{"memory_id": map[string]any{"type": "keyword"}, "message_id": map[string]any{"type": "long"}, "forget_at": map[string]any{"type": "keyword"}}}}
+	properties := map[string]any{
+		"message_id":             map[string]any{"type": "long"},
+		"source_id":              map[string]any{"type": "long"},
+		"status_int":             map[string]any{"type": "integer"},
+		"content_ltks":           map[string]any{"type": "text"},
+		"tokenized_content_ltks": map[string]any{"type": "text"},
+		"q_4_vec":                map[string]any{"type": "dense_vector", "dims": 4, "index": true, "similarity": "cosine"},
+	}
+	for _, key := range []string{"memory_id", "forget_at", "valid_at", "message_type_kwd", "agent_id", "session_id", "user_id"} {
+		properties[key] = map[string]any{"type": "keyword"}
+	}
+	mapping := map[string]any{"mappings": map[string]any{"dynamic": "strict", "properties": properties}}
 	if status, _ := doES(t.Context(), "PUT", "/"+index, mapping); status != 200 {
 		t.Fatal("create exact message schema", status)
 	}
@@ -173,7 +186,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 		if err := f.DB.Create(&entity.Memory{ID: id, TenantID: owner, Name: id, EmbdID: "", LLMID: "", Permissions: "team"}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if status, _ := doES(t.Context(), "PUT", "/"+index+"/_doc/"+id+"_0?refresh=true", map[string]any{"memory_id": id, "message_id": 0}); status != 200 && status != 201 {
+		if status, _ := doES(t.Context(), "PUT", "/"+index+"/_doc/"+id+"_0?refresh=true", map[string]any{"memory_id": id, "message_id": 0, "source_id": 0, "valid_at": "2026-01-01 00:00:00", "agent_id": p + "agent", "session_id": "session", "user_id": "author", "message_type_kwd": "raw", "status_int": 1, "content_ltks": "fixture body", "tokenized_content_ltks": "lighthouse", "q_4_vec": []float64{1, 0, 0, 0}}); status != 200 && status != 201 {
 			t.Fatal("seed exact memory message", status)
 		}
 	}
@@ -198,7 +211,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	users.SetPasswordRecoveryService(service.NewPasswordRecoveryService(f.DB, f.Redis, common.SMTPConfig{MailServer: smtpHost, MailPort: smtpPort, MailFromAddress: "no-reply@example.test", TimeoutSeconds: 2}))
 	gin.SetMode(gin.TestMode)
 	app := gin.New()
-	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), nil, handler.NewDocumentHandler(service.NewDocumentService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), users), handler.NewMemoryHandler(service.NewMemoryService(engine)), nil, nil, nil)
 	r.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	config := server.GetConfig()
@@ -300,7 +313,146 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	if status != 401 || headers.Get("Cache-Control") != "no-store" {
 		t.Fatal("download auth denial cache contract")
 	}
+	t.Run("memory queries and status", func(t *testing.T) {
+		title, digest := "Fixture agent", "0"
+		if err := f.DB.Create(&entity.UserCanvas{ID: p + "agent", UserID: owner, Title: &title}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := f.DB.Create(&entity.Task{ID: p + "task", DocID: memoryID, Digest: &digest}).Error; err != nil {
+			t.Fatal(err)
+		}
+		const highID int64 = 9007199254740993
+		if status, _ := doES(t.Context(), "PUT", "/"+index+"/_doc/"+memoryID+"_9007199254740993?refresh=true", map[string]any{"memory_id": memoryID, "message_id": highID, "source_id": 0, "valid_at": "2026-01-02 00:00:00", "message_type_kwd": "semantic", "agent_id": p + "agent", "session_id": "extracted", "status_int": 1, "content_ltks": "extract"}); status != 201 {
+			t.Fatal("seed extract", status)
+		}
+		uri := "/api/v1/messages/" + memoryID + ":0"
+		recent := "/api/v1/messages?memory_id=" + memoryID
+		search := "/api/v1/messages/search?memory_id=" + memoryID + "&user_id=author&session_id=session"
+		list := "/api/v1/memories/" + memoryID + "?page_size=1&agent_id=" + p + "agent&keywords=session"
+		read := func(path, actor string) any {
+			t.Helper()
+			status, _, body := request("GET", path, actor, nil)
+			var result struct {
+				Code common.ErrorCode `json:"code"`
+				Data any              `json:"data"`
+			}
+			if status != 200 || json.Unmarshal(body, &result) != nil || result.Code != common.CodeSuccess || result.Data == nil {
+				t.Fatal("message read", path, status, result.Code)
+			}
+			if bytes.Contains(body, []byte("q_4_vec")) || bytes.Contains(body, []byte("content_embed")) || bytes.Contains(body, []byte("status_int")) {
+				t.Fatal("physical fields exposed")
+			}
+			return result.Data
+		}
+		for _, path := range []string{recent, search, list, uri + "/content"} {
+			if status, _, _ := request("GET", path, "", nil); status != 401 {
+				t.Errorf("anonymous message access %s: %d", path, status)
+			}
+		}
+		if status, _, _ := request("PUT", uri, "", map[string]any{"status": false}); status != 401 {
+			t.Error("anonymous status update", status)
+		}
+		jsonRequest("GET", uri+"/content", foreign, nil, common.CodeNotFound, nil)
+		jsonRequest("GET", list, foreign, nil, common.CodeNotFound, nil)
+		jsonRequest("PUT", uri, foreign, map[string]any{"status": false}, common.CodeNotFound, nil)
+		jsonRequest("PUT", uri+"x", member, map[string]any{"status": false}, common.CodeArgumentError, nil)
+		jsonRequest("PUT", uri, member, map[string]any{"status": 0}, common.CodeArgumentError, nil)
+		jsonRequest("PUT", uri, member, map[string]any{}, common.CodeArgumentError, nil)
+		jsonRequest("GET", search+"&similarity_threshold=NaN", member, nil, common.CodeArgumentError, nil)
+		jsonRequest("GET", recent+"&limit=0", member, nil, common.CodeArgumentError, nil)
+		jsonRequest("GET", recent+"&limit=101", member, nil, common.CodeArgumentError, nil)
+		jsonRequest("GET", uri+"1/content", member, nil, common.CodeNotFound, nil)
+		jsonRequest("PUT", uri+"1", member, map[string]any{"status": true}, common.CodeNotFound, nil)
+		if len(read(recent, foreign).([]any)) != 0 || len(read(search, foreign).([]any)) != 0 {
+			t.Fatal("foreign read leaked")
+		}
+		rows := read(recent+"&memory_id="+neighbor+",missing&limit=2", member).([]any)
+		if len(rows) != 2 || rows[0].(map[string]any)["message_id"] != "9007199254740993" {
+			t.Fatal("merged recent or identifier precision", rows)
+		}
+		page := read(list, member).(map[string]any)["messages"].(map[string]any)
+		raw := page["message_list"].([]any)[0].(map[string]any)
+		if page["total_count"] != float64(1) || raw["agent_name"] != title || raw["task"].(map[string]any)["id"] != p+"task" || len(raw["extract"].([]any)) != 1 || raw["extract"].([]any)[0].(map[string]any)["message_id"] != "9007199254740993" {
+			t.Fatal("message details", page)
+		}
+		hit := read(uri+"/content", "api").(map[string]any)
+		if hit["content"] != "fixture body" || hit["status"] != true || hit["message_type"] != "raw" {
+			t.Fatal("message content contract", hit)
+		}
+		if len(read(search, member).([]any)) != 1 || len(read(search+"&agent_id=nope", member).([]any)) != 0 {
+			t.Fatal("message search filter")
+		}
+		var calls atomic.Int64
+		tei := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			var body struct {
+				Inputs []string `json:"inputs"`
+			}
+			if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != "lighthouse" {
+				t.Error("model query was not tenant-bound")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, "[[1,0,0,0]]")
+		}))
+		name, kind := "memory-test-tei", "embedding"
+		t.Setenv("COMPOSE_PROFILES", "tei-cpu")
+		t.Setenv("TEI_MODEL", name)
+		t.Setenv("TEI_BASE_URL", tei.URL)
+		for _, tenant := range []string{foreign, owner} {
+			model := &entity.TenantLLM{TenantID: tenant, LLMFactory: "Builtin", LLMName: &name, ModelType: &kind, Status: active}
+			if err := f.DB.Create(model).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.DB.Model(&entity.Memory{}).Where("id=?", memoryID).Update("tenant_embd_id", model.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tenant == foreign {
+				jsonRequest("GET", search+"&query=lighthouse", member, nil, common.CodeServerError, nil)
+				if calls.Load() != 0 {
+					t.Fatal("foreign binding reached model")
+				}
+			}
+		}
+		if len(read(search+"&query=lighthouse", member).([]any)) != 1 || calls.Load() != 1 {
+			t.Fatal("model-backed search")
+		}
+		hybrid, err := engine.Search(t.Context(), &types.SearchRequest{IndexNames: []string{index}, Limit: 5, SelectFields: []string{"memory_id", "message_type", "status", "content"}, Filter: map[string]any{"memory_id": []string{memoryID}, "status": 1}, MatchExprs: []any{
+			&types.MatchTextExpr{Fields: []string{"content"}, MatchingText: "lighthouse", TopN: 5},
+			&types.MatchDenseExpr{VectorColumnName: "q_4_vec", EmbeddingData: []float64{1, 0, 0, 0}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5},
+			&types.FusionExpr{Method: "weighted_sum", TopN: 5, FusionParams: map[string]any{"weights": "0.7,0.3"}},
+		}})
+		if err != nil || len(hybrid.Chunks) != 1 || hybrid.Chunks[0]["content"] != "fixture body" || hybrid.Chunks[0]["status"] != true {
+			t.Fatal("hybrid", err, hybrid)
+		}
+		for _, enabled := range []bool{false, true} {
+			jsonRequest("PUT", uri, member, map[string]any{"status": enabled}, common.CodeSuccess, nil)
+			_, bytes := doES(t.Context(), "GET", "/"+index+"/_doc/"+memoryID+"_0", nil)
+			var stored struct {
+				Source struct {
+					Status  *int   `json:"status_int"`
+					Content string `json:"content_ltks"`
+				} `json:"_source"`
+			}
+			if json.Unmarshal(bytes, &stored) != nil || stored.Source.Status == nil || (*stored.Source.Status == 1) != enabled || stored.Source.Content != "fixture body" {
+				t.Fatal("independent ES status readback")
+			}
+			if (len(read(search, owner).([]any)) == 1) != enabled || len(read(recent+"&session_id=session", owner).([]any)) != 1 {
+				t.Fatal("search vs recent status defaults")
+			}
+		}
+	})
 	jsonRequest("DELETE", "/api/v1/messages/"+memoryID+":0", owner, nil, common.CodeSuccess, true)
+	for _, path := range []string{"/api/v1/messages?memory_id=" + memoryID + "&session_id=session", "/api/v1/messages/search?memory_id=" + memoryID + "&session_id=session"} {
+		status, _, response := request("GET", path, member, nil)
+		var result struct {
+			Code common.ErrorCode `json:"code"`
+			Data []any            `json:"data"`
+		}
+		if status != 200 || json.Unmarshal(response, &result) != nil || result.Code != common.CodeSuccess || result.Data == nil || len(result.Data) != 0 {
+			t.Fatal("forgotten message exposed", path)
+		}
+	}
 	_, firstRaw := doES(t.Context(), "GET", "/"+index+"/_doc/"+memoryID+"_0", nil)
 	var first struct {
 		Source struct {

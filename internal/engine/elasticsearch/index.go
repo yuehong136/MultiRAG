@@ -84,6 +84,9 @@ func (e *elasticsearchEngine) RestoreChunkHistory(ctx context.Context, rows []ma
 }
 
 func (e *elasticsearchEngine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, base, dataset string) error {
+	if strings.HasPrefix(base, "memory_") {
+		return e.updateSingleMemoryMessage(ctx, base, dataset, condition, newValue)
+	}
 	query, err := scopeQuery(condition, dataset)
 	if err != nil {
 		return err

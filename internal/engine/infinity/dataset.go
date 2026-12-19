@@ -348,6 +348,9 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 // UpdateChunks updates chunks in a dataset table
 // Table name format: {tableNamePrefix}_{knowledgebaseID}
 func (e *infinityEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string) error {
+	if strings.HasPrefix(tableNamePrefix, "memory_") {
+		return e.updateSingleMemoryMessage(ctx, tableNamePrefix, knowledgebaseID, condition, newValue)
+	}
 	return e.updateChunks(ctx, condition, newValue, tableNamePrefix, knowledgebaseID, true)
 }
 func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, tableNamePrefix string, knowledgebaseID string, bindDataset bool) error {

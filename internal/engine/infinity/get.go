@@ -31,6 +31,9 @@ import (
 
 // GetChunk gets a chunk by ID
 func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string, kbIDs []string) (interface{}, error) {
+	if strings.HasPrefix(tableName, "memory_") {
+		return e.getMemoryMessage(ctx, tableName, chunkID, kbIDs)
+	}
 	if len(kbIDs) == 0 {
 		return nil, nil
 	}

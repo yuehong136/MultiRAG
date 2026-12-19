@@ -14,6 +14,13 @@ func strictFilterFromCondition(condition map[string]interface{}, columns map[str
 	Type    string
 	Default interface{}
 }) (string, error) {
+	return strictSearchFilter(condition, columns, false)
+}
+
+func strictSearchFilter(condition map[string]interface{}, columns map[string]struct {
+	Type    string
+	Default interface{}
+}, memory bool) (string, error) {
 	keys := make([]string, 0, len(condition))
 	for k := range condition {
 		keys = append(keys, k)
@@ -54,6 +61,10 @@ func strictFilterFromCondition(condition map[string]interface{}, columns map[str
 				return "", fmt.Errorf("unknown condition column %q", key)
 			}
 		}
+		if memory && key == "forget_at" && value == "" {
+			parts = append(parts, "forget_at = ''")
+			continue
+		}
 		values, list, err := types.ConditionValues(value)
 		if err != nil {
 			return "", fmt.Errorf("condition %s: %w", key, err)
@@ -70,7 +81,7 @@ func strictFilterFromCondition(condition map[string]interface{}, columns map[str
 				literals = append(literals, fmt.Sprint(v))
 			}
 		}
-		if fieldKeyword(key) {
+		if !memory && fieldKeyword(key) {
 			ors := make([]string, 0, len(values))
 			for _, v := range values {
 				str, ok := v.(string)

@@ -17,6 +17,20 @@ import (
 var ErrMemoryUnavailable = errors.New("memory is unavailable or unauthorized")
 
 func (s *MemoryService) ForgetMessage(ctx context.Context, userID, memoryID string, messageID int64) error {
+	return s.withMemoryWrite(ctx, userID, memoryID, messageID, func(ctx context.Context, memory *entity.Memory) error {
+		store := s.messageStore
+		if store == nil {
+			store, _ = engine.Get().(types.MemoryMessageStore)
+		}
+		if store == nil {
+			return types.ErrMemoryWriteUnavailable
+		}
+		_, err := store.ForgetMemoryMessage(ctx, memory.TenantID, memory.ID, messageID, time.Now().UTC())
+		return err
+	})
+}
+
+func (s *MemoryService) withMemoryWrite(ctx context.Context, userID, memoryID string, messageID int64, write func(context.Context, *entity.Memory) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -27,10 +41,6 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, userID, memoryID stri
 	}
 	if dao.DB == nil {
 		return fmt.Errorf("memory SQL unavailable")
-	}
-	store := s.messageStore
-	if store == nil {
-		store, _ = engine.Get().(types.MemoryMessageStore)
 	}
 	// Acquisition and authorization reads honor the request. The transaction's
 	// lifetime must outlive cancellation once an uncancellable native RPC has
@@ -61,14 +71,32 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, userID, memoryID stri
 				}
 				return err
 			}
-			if store == nil {
-				return types.ErrMemoryWriteUnavailable
-			}
-			_, err := store.ForgetMemoryMessage(ctx, memory.TenantID, memory.ID, messageID, time.Now().UTC())
-			if err != nil {
+			if err := write(ctx, &memory); err != nil {
 				return err
 			}
 			return ctx.Err()
 		})
 	})
+}
+
+func (s *MemoryService) UpdateMessage(ctx context.Context, userID, memoryID string, messageID int64, status bool) (bool, error) {
+	err := s.withMemoryWrite(ctx, userID, memoryID, messageID, func(ctx context.Context, memory *entity.Memory) error {
+		if s.docEngine == nil {
+			return types.ErrMemoryWriteUnavailable
+		}
+		index, id, err := types.MemoryMessageAddress(memory.TenantID, memory.ID, messageID)
+		if err != nil {
+			return err
+		}
+		v := 0
+		if status {
+			v = 1
+		}
+		err = s.docEngine.UpdateChunks(ctx, map[string]any{"id": id}, map[string]any{"status": v}, index, memory.ID)
+		if errors.Is(err, types.ErrMemoryMessageNotFound) {
+			return ErrMemoryUnavailable
+		}
+		return err
+	})
+	return err == nil, err
 }

@@ -21,6 +21,7 @@ package handler
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -464,13 +465,57 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 
 // GetMemoryMessages handles GET request for getting Memory messages
 // API Path: GET /api/v1/memories/:memory_id
-//
-// TODO: Implementation pending - depends on CanvasService and TaskService
 func (h *MemoryHandler) GetMemoryMessages(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		return
+	}
+
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		jsonError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+
+	agentIDs := messageFilterValues(c.QueryArray("agent_id"))
+
+	keywords := strings.TrimSpace(c.DefaultQuery("keywords", ""))
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page <= 0 || page > math.MaxInt32/100 {
+		jsonError(c, common.CodeArgumentError, "page must be a positive integer")
+		return
+	}
+	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "50"))
+	if err != nil || pageSize <= 0 {
+		jsonError(c, common.CodeArgumentError, "page_size must be a positive integer")
+		return
+	}
+	if pageSize > 100 {
+		jsonError(c, common.CodeArgumentError, "page_size must be less than or equal to 100")
+		return
+	}
+
+	data, err := h.memoryService.GetMemoryMessages(c.Request.Context(), userID, memoryID, agentIDs, keywords, page, pageSize)
+	if err != nil {
+		if errors.Is(err, service.ErrMemoryUnavailable) {
+			jsonError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		jsonError(c, common.CodeServerError, "Internal server error")
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeServerError,
-		"message": "GetMemoryMessages not implemented - pending CanvasService and TaskService dependencies",
-		"data":    nil,
+		"code":    common.CodeSuccess,
+		"message": true,
+		"data":    data,
 	})
 }
 
@@ -536,50 +581,198 @@ func parseMemoryMessagePath(value string) (string, int64, error) {
 }
 
 // UpdateMessage handles PUT request for updating message status
-// API Path: PUT /api/v1/messages/:memory_id/:message_id
-//
-// TODO: Implementation pending - depends on embedding engine
+// API Path: PUT /api/v1/messages/:memory_message
 func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		return
+	}
+
+	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeArgumentError,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	var req struct {
+		Status *bool `json:"status"`
+	}
+	if bindObjectJSON(c, &req) != nil || req.Status == nil {
+		jsonError(c, common.CodeArgumentError, "Status must be a boolean.")
+		return
+	}
+	ok, err := h.memoryService.UpdateMessage(c.Request.Context(), userID, memoryID, messageID, *req.Status)
+	if err != nil || !ok {
+		if errors.Is(err, service.ErrMemoryUnavailable) {
+			c.JSON(http.StatusOK, gin.H{
+				"code":    common.CodeNotFound,
+				"message": err.Error(),
+				"data":    nil,
+			})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeServerError,
+			"message": "Internal server error",
+			"data":    nil,
+		})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeServerError,
-		"message": "UpdateMessage not implemented - pending embedding engine dependency",
+		"code":    common.CodeSuccess,
+		"message": true,
 		"data":    nil,
 	})
 }
 
 // SearchMessage handles GET request for searching messages
 // API Path: GET /api/v1/messages/search
-//
-// TODO: Implementation pending - depends on embedding engine
 func (h *MemoryHandler) SearchMessage(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		return
+	}
+
+	memoryIDs := messageFilterValues(c.QueryArray("memory_id"))
+
+	query := c.Query("query")
+
+	similarityThreshold, err1 := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
+	keywordsSimilarityWeight, err2 := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
+	topN, err3 := strconv.Atoi(c.DefaultQuery("top_n", "5"))
+	if err1 != nil || err2 != nil || err3 != nil || !(similarityThreshold >= 0 && similarityThreshold <= 1 && keywordsSimilarityWeight >= 0 && keywordsSimilarityWeight <= 1 && topN > 0 && topN <= 100) {
+		jsonError(c, common.CodeArgumentError, "invalid similarity, weight or top_n")
+		return
+	}
+
+	agentID := c.DefaultQuery("agent_id", "")
+	sessionID := c.DefaultQuery("session_id", "")
+
+	filterDict := map[string]interface{}{
+		"memory_id":  memoryIDs,
+		"agent_id":   agentID,
+		"session_id": sessionID,
+		"user_id":    c.DefaultQuery("user_id", ""),
+	}
+
+	params := map[string]interface{}{
+		"query":                      query,
+		"similarity_threshold":       similarityThreshold,
+		"keywords_similarity_weight": keywordsSimilarityWeight,
+		"top_n":                      topN,
+	}
+
+	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), userID, filterDict, params)
+	if err != nil {
+		jsonError(c, code, "Internal server error")
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeServerError,
-		"message": "SearchMessage not implemented - pending embedding engine dependency",
-		"data":    nil,
+		"code":    common.CodeSuccess,
+		"message": true,
+		"data":    res,
 	})
 }
 
 // GetMessages handles GET request for getting message list
 // API Path: GET /api/v1/messages
-//
-// TODO: Implementation pending - depends on embedding engine
 func (h *MemoryHandler) GetMessages(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		return
+	}
+
+	memoryIDs := messageFilterValues(c.QueryArray("memory_id"))
+
+	agentID := c.DefaultQuery("agent_id", "")
+	sessionID := c.DefaultQuery("session_id", "")
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "10"))
+	if err != nil || limit <= 0 || limit > 100 {
+		jsonError(c, common.CodeArgumentError, "limit must be between 1 and 100")
+		return
+	}
+	if len(memoryIDs) == 0 {
+		jsonError(c, common.CodeArgumentError, "memory_ids is required.")
+		return
+	}
+
+	data, code, err := h.memoryService.GetMessages(c.Request.Context(), memoryIDs, userID, agentID, sessionID, limit)
+	if err != nil {
+		jsonError(c, code, "Internal server error")
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeServerError,
-		"message": "GetMessages not implemented - pending embedding engine dependency",
-		"data":    nil,
+		"code":    common.CodeSuccess,
+		"message": true,
+		"data":    data,
 	})
 }
 
 // GetMessageContent handles GET request for getting message content
-// API Path: GET /api/v1/messages/:memory_id/:message_id/content
-//
-// TODO: Implementation pending - depends on embedding engine
+// API Path: GET /api/v1/messages/:memory_message/content
 func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		jsonError(c, common.CodeAuthenticationError, "user id is required")
+		return
+	}
+
+	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code":    common.CodeArgumentError,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	data, err := h.memoryService.GetMessageContent(c.Request.Context(), userID, memoryID, messageID)
+	if err != nil {
+		if errors.Is(err, service.ErrMemoryUnavailable) {
+			jsonError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		jsonError(c, common.CodeServerError, "Internal server error")
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeServerError,
-		"message": "GetMessageContent not implemented - pending embedding engine dependency",
-		"data":    nil,
+		"code":    common.CodeSuccess,
+		"message": true,
+		"data":    data,
 	})
 }
 
@@ -604,4 +797,16 @@ func isArgumentError(msg string) bool {
 		}
 	}
 	return false
+}
+
+func messageFilterValues(values []string) []string {
+	var result []string
+	for _, v := range values {
+		for _, item := range strings.Split(v, ",") {
+			if id := strings.TrimSpace(item); id != "" {
+				result = append(result, id)
+			}
+		}
+	}
+	return result
 }

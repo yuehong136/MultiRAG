@@ -26,6 +26,9 @@ import (
 
 // GetChunk gets a chunk by ID from an Elasticsearch index.
 func (e *elasticsearchEngine) GetChunk(ctx context.Context, indexName, chunkID string, kbIDs []string) (interface{}, error) {
+	if strings.HasPrefix(indexName, "memory_") {
+		return e.getMemoryMessage(ctx, indexName, chunkID, kbIDs)
+	}
 	return e.getChunk(ctx, indexName, chunkID, kbIDs, false)
 }
 

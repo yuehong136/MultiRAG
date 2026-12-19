@@ -213,6 +213,7 @@ func generateOutputFormat(typesToExtract []string) string {
 type MemoryService struct {
 	memoryDAO    *dao.MemoryDAO
 	messageStore enginetypes.MemoryMessageStore
+	docEngine    engine.DocEngine
 }
 
 // NewMemoryService creates a new MemoryService instance
@@ -224,7 +225,9 @@ func NewMemoryService(stores ...enginetypes.MemoryMessageStore) *MemoryService {
 	if len(stores) > 0 {
 		store = stores[0]
 	}
+	docEngine, _ := store.(engine.DocEngine)
 	return &MemoryService{
+		docEngine:    docEngine,
 		memoryDAO:    dao.NewMemoryDAO(),
 		messageStore: store,
 	}
@@ -752,30 +755,6 @@ func (s *MemoryService) GetMemoryConfig(memoryID string) (*CreateMemoryResponse,
 	}
 	return formatRetDataFromMemoryListItem(memory), nil
 }
-
-// TODO: GetMemoryMessages - Implementation pending - depends on CanvasService and TaskService
-// func (s *MemoryService) GetMemoryMessages(memoryID string, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) { ... }
-
-// TODO: queryMessages - Implementation pending - depends on CanvasService and TaskService
-// func (s *MemoryService) queryMessages(tenantID string, memoryID string, filterDict map[string]interface{}, page int, pageSize int) ([]map[string]interface{}, int64, error) { ... }
-
-// TODO: AddMessage - Implementation pending - depends on embedding engine
-// func (s *MemoryService) AddMessage(memoryIDs []string, messageDict map[string]interface{}) (bool, string, error) { ... }
-
-// TODO: ForgetMessage - Implementation pending - depends on embedding engine
-// func (s *MemoryService) ForgetMessage(memoryID string, messageID int) (bool, error) { ... }
-
-// TODO: UpdateMessageStatus - Implementation pending - depends on embedding engine
-// func (s *MemoryService) UpdateMessageStatus(memoryID string, messageID int, status bool) (bool, error) { ... }
-
-// TODO: SearchMessage - Implementation pending - depends on embedding engine
-// func (s *MemoryService) SearchMessage(filterDict map[string]interface{}, params map[string]interface{}) ([]map[string]interface{}, error) { ... }
-
-// TODO: GetMessages - Implementation pending - depends on embedding engine
-// func (s *MemoryService) GetMessages(memoryIDs []string, agentID string, sessionID string, limit int) ([]map[string]interface{}, error) { ... }
-
-// TODO: GetMessageContent - Implementation pending - depends on embedding engine
-// func (s *MemoryService) GetMessageContent(memoryID string, messageID int) (map[string]interface{}, error) { ... }
 
 // isList checks if a value is a list or array type
 // This is a utility function for type validation

@@ -79,6 +79,16 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 			return nil, err
 		}
 	}
+	memory, err := req.MemoryScope()
+	if err != nil {
+		return nil, err
+	}
+	if memory != "" {
+		scoped := *req
+		scoped.Filter = mapMemoryMessageESConditionFields(req.Filter)
+		scoped.SelectFields = mapMemoryMessageESFields(req.SelectFields, false)
+		req = &scoped
+	}
 	explicitVisibility, err := req.ExplicitVisibility()
 	if err != nil {
 		return nil, err
@@ -93,7 +103,7 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 	// Build filter clauses (default: available=1, meaning available_int >= 1)
 	// Reference: rag/utils/es_conn.py L60-L78
 	filterClauses := buildFilterClauses(req.KbIDs, 1)
-	if explicitVisibility {
+	if explicitVisibility || memory != "" {
 		filterClauses = nil
 		if len(req.KbIDs) > 0 {
 			filterClauses = append(filterClauses, map[string]interface{}{"terms": map[string]interface{}{"kb_id": req.KbIDs}})
@@ -132,6 +142,9 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 			}
 			matchText = e.MatchingText
 			matchFields = e.Fields
+			if memory != "" {
+				matchFields = mapMemoryMessageESFields(e.Fields, true)
+			}
 		case *types.MatchDenseExpr:
 			if e == nil {
 				continue
@@ -224,7 +237,7 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 
 		// Add vector column to Source fields (matching Python ES: src.append(f"q_{len(q_vec)}_vec"))
 		// Only modify Source if it was explicitly set by the caller
-		if vectorFieldName != "" && len(req.SelectFields) > 0 {
+		if memory == "" && vectorFieldName != "" && len(req.SelectFields) > 0 {
 			sourceFields := append([]string(nil), req.SelectFields...)
 			// Check if vector column already in source
 			found := false
@@ -267,6 +280,7 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 			break
 		}
 	}
+	exactNumbers := metadataOnly || memory != ""
 	var esResp *SearchResponse
 	if offset < 0 {
 		return nil, fmt.Errorf("search offset cannot be negative")
@@ -275,9 +289,9 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 		if hasVectorMatch {
 			return nil, fmt.Errorf("dense search exceeds the Elasticsearch result window")
 		}
-		esResp, err = e.searchDeep(ctx, req.IndexNames, queryBody, offset, limit, metadataOnly)
+		esResp, err = e.searchDeep(ctx, req.IndexNames, queryBody, offset, limit, exactNumbers)
 	} else {
-		esResp, err = e.searchPage(ctx, req.IndexNames, queryBody, metadataOnly)
+		esResp, err = e.searchPage(ctx, req.IndexNames, queryBody, exactNumbers)
 	}
 	if err != nil {
 		return nil, err
@@ -285,6 +299,9 @@ func (e *elasticsearchEngine) searchUnified(ctx context.Context, req *types.Sear
 
 	// Convert to unified response
 	chunks := convertESResponse(esResp, vectorFieldName)
+	if memory != "" {
+		normalizeMemoryMessageChunks(chunks)
+	}
 	return &types.SearchResult{
 		Chunks: chunks,
 		Total:  esResp.Hits.Total.Value,

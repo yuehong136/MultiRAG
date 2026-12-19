@@ -20,6 +20,7 @@ type memoryMessage struct {
 	Source      struct {
 		MemoryID  string      `json:"memory_id"`
 		MessageID json.Number `json:"message_id"`
+		Status    *int        `json:"status_int"`
 		ForgetAt  *string     `json:"forget_at"`
 	} `json:"_source"`
 }

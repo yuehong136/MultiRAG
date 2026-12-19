@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	infinity "github.com/infiniflow/infinity-go-sdk"
+	"multirag/internal/engine/types"
 	"multirag/internal/server"
 	"multirag/internal/testsupport"
 )
@@ -106,9 +107,13 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 		}
 		columns = append(columns, &infinity.ColumnDefinition{Name: key, DataType: field.Type, Default: value, Comment: field.Comment})
 	}
+	columns = append(columns, &infinity.ColumnDefinition{Name: "q_4_vec", DataType: "vector,4,float"})
 	table, err := db.CreateTable(name, columns, infinity.ConflictTypeError)
 	if err != nil {
 		t.Fatal("create actual memory schema", err)
+	}
+	if _, err = table.CreateIndex("ft_message", infinity.NewIndexInfo("content", infinity.IndexTypeFullText, map[string]string{"ANALYZER": "standard"}), infinity.ConflictTypeError, ""); err != nil {
+		t.Fatal("message full text index", err)
 	}
 	var rows []map[string]interface{}
 	for _, id := range []int64{0, 1, 2, 3} {
@@ -116,7 +121,7 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 		if id == 3 {
 			memory = "foreign"
 		}
-		rows = append(rows, map[string]interface{}{"id": fmt.Sprintf("%s_%d", memoryID, id), "memory_id": memory, "message_id": id})
+		rows = append(rows, map[string]interface{}{"id": fmt.Sprintf("%s_%d", memoryID, id), "memory_id": memory, "message_id": id, "message_type_kwd": "raw", "valid_at": fmt.Sprintf("2026-01-01 00:00:0%d", id), "session_id": "session", "status_int": int64(1), "content": "lighthouse", "q_4_vec": []float32{1, 0, 0, 0}})
 	}
 	if _, err := table.Insert(rows); err != nil {
 		t.Fatal("seed actual memory rows", err)
@@ -147,6 +152,43 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 		}
 		return row
 	}
+	t.Run("scoped status and ranked search", func(t *testing.T) {
+		index := "memory_" + tenant
+		key := memoryID + "_1"
+		if err := e.UpdateChunks(t.Context(), map[string]any{"id": key}, map[string]any{"status": 0}, index, memoryID); err != nil {
+			t.Fatal("status", err)
+		}
+		verified, err := (sdkMemoryTable{table}).query([]string{"status_int", "content"}, "id='"+key+"'")
+		if err != nil || fmt.Sprint(verified.Data["status_int"]) != "[0]" || fmt.Sprint(verified.Data["content"]) != "[lighthouse]" {
+			t.Fatal("independent status/content readback", err)
+		}
+		if err = e.UpdateChunks(t.Context(), map[string]any{"id": memoryID + "_3"}, map[string]any{"status": 0}, index, memoryID); err == nil {
+			t.Fatal("foreign status accepted")
+		}
+		if err = e.UpdateChunks(t.Context(), map[string]any{"id": memoryID + "_99"}, map[string]any{"status": 0}, index, memoryID); !errors.Is(err, types.ErrMemoryMessageNotFound) {
+			t.Fatal("missing status acknowledged", err)
+		}
+		item, err := e.GetChunk(t.Context(), index, key, []string{memoryID})
+		if err != nil || item.(map[string]any)["status"] != false || item.(map[string]any)["content"] != "lighthouse" {
+			t.Fatal("content readback", err)
+		}
+		req := &types.SearchRequest{IndexNames: []string{index}, Limit: 5, Filter: map[string]any{"memory_id": []string{memoryID}, "must_not": map[string]any{"exists": "forget_at"}, "session_id": "session", "message_type": "raw", "source_id": []any{0}}, OrderBy: (&types.OrderByExpr{}).Desc("valid_at")}
+		result, err := e.Search(t.Context(), req)
+		if err != nil || result.Total != 2 || len(result.Chunks) != 2 || result.Chunks[0]["id"] != memoryID+"_2" || result.Chunks[1]["status"] != false {
+			t.Fatal("recent excludes forgotten and foreign, includes disabled", err, result)
+		}
+		req.Filter["status"] = 1
+		req.OrderBy = nil
+		req.MatchExprs = []any{
+			&types.MatchTextExpr{Fields: []string{"content"}, MatchingText: "lighthouse", TopN: 10},
+			&types.MatchDenseExpr{VectorColumnName: "q_4_vec", EmbeddingData: []float64{1, 0, 0, 0}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5, ExtraOptions: map[string]any{"similarity": 0.2}},
+			&types.FusionExpr{Method: "weighted_sum", TopN: 5, FusionParams: map[string]any{"weights": "0.7,0.3"}},
+		}
+		result, err = e.Search(t.Context(), req)
+		if err != nil || len(result.Chunks) != 1 || result.Chunks[0]["id"] != memoryID+"_2" || result.Chunks[0]["message_type"] != "raw" || result.Chunks[0]["status"] != true {
+			t.Fatal("hybrid visible only", err, result)
+		}
+	})
 	first := read(0)
 	if first == nil || first.forgottenAt != at.Format(memoryTimeFormat) || first.forgottenMillis != float64(float32(at.Truncate(time.Second).UnixMilli())) {
 		t.Fatal("actual timestamp milliseconds/float schema", first)

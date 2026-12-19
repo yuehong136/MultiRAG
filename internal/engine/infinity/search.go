@@ -47,6 +47,28 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	if req == nil {
 		return nil, fmt.Errorf("search request is required")
 	}
+	memory, err := req.MemoryScope()
+	if err != nil {
+		return nil, err
+	}
+	if memory != "" {
+		scoped := *req
+		scoped.IndexNames = []string{req.IndexNames[0] + "_" + memory}
+		scoped.Filter = mapMemoryFields(req.Filter)
+		scoped.SelectFields = append([]string(nil), req.SelectFields...)
+		if len(scoped.SelectFields) == 0 {
+			scoped.SelectFields = []string{"id", "memory_id", "message_id", "message_type", "source_id", "content", "status", "user_id", "agent_id", "session_id", "valid_at", "invalid_at", "forget_at"}
+		}
+		for i, field := range scoped.SelectFields {
+			switch field {
+			case "message_type":
+				scoped.SelectFields[i] = "message_type_kwd"
+			case "status":
+				scoped.SelectFields[i] = "status_int"
+			}
+		}
+		req = &scoped
+	}
 	explicitVisibility, err := req.ExplicitVisibility()
 	if err != nil {
 		return nil, err
@@ -55,7 +77,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		return &types.SearchResult{Chunks: []map[string]interface{}{}}, nil
 	}
 	common.Info("Search in Infinity started", zap.Any("indexNames", req.IndexNames))
-	if common.IsDebugEnabled() {
+	if memory == "" && common.IsDebugEnabled() {
 		// Format match expressions for logging
 		var matchExprsStr string
 		for i, expr := range req.MatchExprs {
@@ -143,10 +165,10 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		} else if hasVectorMatch {
 			outputColumns = append(outputColumns, "similarity()")
 		}
-		if !slices.Contains(outputColumns, common.PAGERANK_FLD) {
+		if memory == "" && !slices.Contains(outputColumns, common.PAGERANK_FLD) {
 			outputColumns = append(outputColumns, common.PAGERANK_FLD)
 		}
-		if !slices.Contains(outputColumns, common.TAG_FLD) {
+		if memory == "" && !slices.Contains(outputColumns, common.TAG_FLD) {
 			outputColumns = append(outputColumns, common.TAG_FLD)
 		}
 	}
@@ -162,11 +184,11 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 
 	var filterParts []string
 
-	if !explicitVisibility {
+	if memory == "" && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
 	if len(req.Filter) > 0 {
-		clause, err := strictFilterFromCondition(req.Filter, nil)
+		clause, err := strictSearchFilter(req.Filter, nil, memory != "")
 		if err != nil {
 			return nil, err
 		}
@@ -174,10 +196,21 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 	filterStr := strings.Join(filterParts, " AND ")
 
-	if e.client == nil || e.client.conn == nil {
+	var conn *infinity.InfinityConnection
+	var database string
+	if memory != "" {
+		conn, err = openMemoryConnection(ctx, e.config)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Disconnect()
+		database = e.config.DBName
+	} else if e.client == nil || e.client.conn == nil {
 		return nil, fmt.Errorf("Infinity client not initialized")
+	} else {
+		conn, database = e.client.conn, e.client.dbName
 	}
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, err := conn.GetDatabase(database)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
@@ -290,14 +323,16 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 
 				table = table.MatchText(fields, questionText, textTopN, extraOptions)
 
-				common.Debug(fmt.Sprintf(
-					"MatchTextExpr:\n"+
-						"    fields=%s\n"+
-						"    matching_text=%s\n"+
-						"    topn=%d\n"+
-						"    extra_options=%v",
-					fields, questionText, textTopN, extraOptions,
-				))
+				if memory == "" {
+					common.Debug(fmt.Sprintf(
+						"MatchTextExpr:\n"+
+							"    fields=%s\n"+
+							"    matching_text=%s\n"+
+							"    topn=%d\n"+
+							"    extra_options=%v",
+						fields, questionText, textTopN, extraOptions,
+					))
+				}
 			}
 
 			// Add vector match if provided
@@ -329,13 +364,15 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 					return nil, err
 				}
 
-				common.Debug(fmt.Sprintf(
-					"MatchDenseExpr:\n"+
-						"    field=%s\n"+
-						"    topn=%d\n"+
-						"    extra_options=%v",
-					fieldName, vectorTopN, extraOptions,
-				))
+				if memory == "" {
+					common.Debug(fmt.Sprintf(
+						"MatchDenseExpr:\n"+
+							"    field=%s\n"+
+							"    topn=%d\n"+
+							"    extra_options=%v",
+						fieldName, vectorTopN, extraOptions,
+					))
+				}
 
 				table = table.MatchDense(fieldName, vectorData, dataType, distanceType, vectorTopN, extraOptions)
 			}
@@ -355,13 +392,15 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 						fusionParams[k] = v
 					}
 				}
-				common.Debug(fmt.Sprintf(
-					"FusionExpr:\n"+
-						"    method=%s\n"+
-						"    topn=%d\n"+
-						"    fusion_params=%v",
-					fusionMethod, fusionTopK, fusionParams,
-				))
+				if memory == "" {
+					common.Debug(fmt.Sprintf(
+						"FusionExpr:\n"+
+							"    method=%s\n"+
+							"    topn=%d\n"+
+							"    fusion_params=%v",
+						fusionMethod, fusionTopK, fusionParams,
+					))
+				}
 
 				table = table.Fusion(fusionMethod, fusionTopK, fusionParams)
 			}
@@ -381,7 +420,9 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 
 			// Add filter when there's no text/vector match (like metadata queries)
 			if !hasTextMatch && !hasVectorMatch && filterStr != "" {
-				common.Debug(fmt.Sprintf("Adding filter for no-match query: %s", filterStr))
+				if memory == "" {
+					common.Debug(fmt.Sprintf("Adding filter for no-match query: %s", filterStr))
+				}
 				table = table.Filter(filterStr)
 			}
 
@@ -415,7 +456,11 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			}
 
 			// Apply field name mapping and row_id handling
-			GetFields(chunks, nil)
+			if memory != "" {
+				normalizeMemoryMessageChunks(chunks)
+			} else {
+				GetFields(chunks, nil)
+			}
 
 			tableTotal, err := infinitySearchTotal(df.ExtraInfo, len(chunks))
 			if err != nil {
