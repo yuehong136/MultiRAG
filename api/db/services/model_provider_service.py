@@ -423,7 +423,7 @@ async def list_provider_tasks(db: AsyncSession, tenant_id: str, provider_name: s
         if not isinstance(item, dict):
             raise ProviderTaskError
         task_id, status = item.get("task_id"), item.get("status")
-        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", task_id) or task_id in seen:
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", task_id) or task_id in seen or task_id == headers["Authorization"].removeprefix("Bearer "):
             raise ProviderTaskError
         if status not in ("pending", "queued", "running", "processing", "success", "failed", "cancelled"):
             raise ProviderTaskError

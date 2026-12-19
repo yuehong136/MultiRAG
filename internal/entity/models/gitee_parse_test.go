@@ -13,6 +13,7 @@ import (
 
 func TestGiteeParseTaskContract(t *testing.T) {
 	key, model := "controlled-parse-key", "MinerU2.5"
+	listID := "job-1"
 	status, submit, output := "pending", `{"task_id":"job-1","status":"pending"}`, `{"segments":[{"index":1,"content":"page one"},{"index":2,"content":"page two"}]}`
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +45,7 @@ func TestGiteeParseTaskContract(t *testing.T) {
 			}
 			fmt.Fprint(w, submit)
 		case "/tasks":
-			fmt.Fprintf(w, `{"items":[{"task_id":"job-1","status":%q}]}`, status)
+			fmt.Fprintf(w, `{"items":[{"task_id":%q,"status":%q,"segments":[{"index":0,"content":%q}]}]}`, listID, status, key)
 		case "/task/job-1/status":
 			fmt.Fprintf(w, `{"task_id":"job-1","status":%q}`, status)
 		case "/task/job-1/get":
@@ -66,9 +67,14 @@ func TestGiteeParseTaskContract(t *testing.T) {
 			t.Fatal(r, err)
 		}
 	}
-	if tasks, err := driver.ListTasks(api); err != nil || len(tasks) != 1 {
-		t.Fatal(tasks, err)
+	if tasks, err := driver.ListTasks(api); err != nil || len(tasks) != 1 || tasks[0].TaskID != listID || tasks[0].Status != status || tasks[0].Segments != nil {
+		t.Fatal("task list must contain only summaries", err)
 	}
+	listID = key
+	if _, err := driver.ListTasks(api); err == nil || strings.Contains(err.Error(), key) {
+		t.Fatal("accepted or exposed a reflected provider credential")
+	}
+	listID = "job-1"
 	if r, err := driver.ShowTask("job-1", api); err != nil || r.Status != "pending" {
 		t.Fatal(r, err)
 	}

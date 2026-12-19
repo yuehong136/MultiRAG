@@ -105,7 +105,10 @@ func (g *GiteeModel) ListTasks(api *APIConfig) ([]ParseTask, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	var result struct {
-		Items *[]ParseTask `json:"items"`
+		Items []struct {
+			TaskID string `json:"task_id"`
+			Status string `json:"status"`
+		} `json:"items"`
 	}
 	if err := g.taskRequest(http.MethodGet, g.URLSuffix.Tasks, local, "", nil, &result); err != nil {
 		return nil, err
@@ -114,16 +117,22 @@ func (g *GiteeModel) ListTasks(api *APIConfig) ([]ParseTask, error) {
 		return nil, fmt.Errorf("missing task list")
 	}
 	seen := map[string]bool{}
-	for _, task := range *result.Items {
+	tasks := make([]ParseTask, 0, len(result.Items))
+	for _, item := range result.Items {
+		task := ParseTask{TaskID: item.TaskID, Status: item.Status}
 		if err := ValidateParseTask(&task, false); err != nil {
 			return nil, err
+		}
+		if task.TaskID == strings.TrimSpace(*local.APIKey) {
+			return nil, fmt.Errorf("invalid task ID")
 		}
 		if seen[task.TaskID] {
 			return nil, fmt.Errorf("duplicate task ID")
 		}
 		seen[task.TaskID] = true
+		tasks = append(tasks, task)
 	}
-	return *result.Items, nil
+	return tasks, nil
 }
 
 func (g *GiteeModel) ShowTask(id string, api *APIConfig) (*ParseTask, error) {

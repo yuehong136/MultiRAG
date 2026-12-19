@@ -2119,6 +2119,7 @@ def test_owned_provider_tasks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyP
             (403, {"message": key}),
             (200, {"items": None}),
             (200, {"items": [task, task]}),
+            (200, {"items": [{**task, "task_id": key}]}),
             (200, {"items": [{"task_id": "bad/id", "status": "running"}]}),
             (200, {"items": [{**task, "status": "unknown"}]}),
             (200, {"items": [], "error": key}),
@@ -2126,9 +2127,9 @@ def test_owned_provider_tasks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyP
         ):
             bad = client.get(path)
             assert bad.status_code == bad.json()["code"] == 502 and key not in bad.text
-        assert calls == [("/v1/tasks", True)] * 10
+        assert calls == [("/v1/tasks", True)] * 11
         assert client.put(path.removesuffix("/tasks"), json={"status": "inactive"}).status_code == 200
-        assert client.get(path).status_code == 400 and len(calls) == 10
+        assert client.get(path).status_code == 400 and len(calls) == 11
         with Session(engine) as reader:
             assert reader.scalar(select(TenantModelProvider.tenant_id).where(TenantModelProvider.id == instance["provider_id"])) == owner
             assert reader.scalar(select(TenantModelInstance.api_key).where(TenantModelInstance.id == instance["id"])) == key
