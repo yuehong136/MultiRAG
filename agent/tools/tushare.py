@@ -16,6 +16,7 @@
 import json
 import time
 from abc import ABC
+from typing import Any
 
 import pandas as pd
 import requests
@@ -44,13 +45,18 @@ class TuShareParam(ComponentParamBase):
 class TuShare(ComponentBase, ABC):
     component_name = "TuShare"
 
-    def _run(self, history, **kwargs):
+    def _invoke(self, **kwargs: Any) -> None:
+        result = self._run([], **kwargs)
+        if result is not None:
+            self.set_output("content", result.iloc[0]["content"])
+
+    def _run(self, history: Any, **kwargs: Any) -> pd.DataFrame | None:
         if self.check_if_canceled("TuShare processing"):
             return
 
-        ans = self.get_input()
-        ans = ",".join(ans["content"]) if "content" in ans else ""
-        if not ans:
+        content = kwargs.get("content") or self.get_input().get("content", "")
+        keyword = self._param.keyword or (",".join(content) if isinstance(content, list) else content)
+        if not keyword:
             return TuShare.be_output("")
 
         try:
@@ -65,11 +71,10 @@ class TuShare(ComponentBase, ABC):
                 return
             if response["code"] != 0:
                 return TuShare.be_output(response["msg"])
-            df = pd.DataFrame(response["data"]["items"])
-            df.columns = response["data"]["fields"]
+            df = pd.DataFrame(response["data"]["items"], columns=response["data"]["fields"])
             if self.check_if_canceled("TuShare processing"):
                 return
-            tus_res.append({"content": (df[df["content"].str.contains(self._param.keyword, case=False)]).to_markdown()})
+            tus_res.append({"content": (df[df["content"].astype("string").str.contains(keyword, case=False, na=False, regex=False)]).to_markdown()})
         except Exception as e:
             if self.check_if_canceled("TuShare processing"):
                 return

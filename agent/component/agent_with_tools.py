@@ -188,12 +188,11 @@ class Agent(LLM, ToolBase):
         if self.tool_meta:
             bundle.bind_tools(self.toolcall_session, self.tool_meta)
 
-    def _fit_messages(self, prompt: str, msg: list[dict]) -> list[dict]:
-        _, fitted_messages = message_fit_in(
-            [{"role": "system", "content": prompt}, *msg],
-            int(self.chat_mdl.max_length * 0.97),
-        )
-        return fitted_messages
+    def _fit_messages(self, prompt: str, msg: list[dict[str, Any]]) -> tuple[list[dict[str, Any]] | None, str | None]:
+        fitted, error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+        if error:
+            return None, error
+        return fitted, None
 
     @staticmethod
     def _append_system_prompt(msg: list[dict], extra_prompt: str) -> None:
@@ -257,7 +256,9 @@ class Agent(LLM, ToolBase):
             {"role": "system", "content": schema_prompt + "\nIMPORTANT: Output ONLY valid JSON. No markdown, no extra text."},
             {"role": "user", "content": text},
         ]
-        _, fmt_msgs = message_fit_in(fmt_msgs, int(self.chat_mdl.max_length * 0.97))
+        _, fmt_msgs = message_fit_in(fmt_msgs, self.context_fit_budget(self.chat_mdl.max_length))
+        if fit_error := self.validate_fitted_messages(fmt_msgs):
+            return fit_error
         return await self._generate_async(fmt_msgs)
 
     def _invoke(self, **kwargs):
@@ -312,7 +313,14 @@ class Agent(LLM, ToolBase):
             self.set_output("content", partial(self.stream_output_with_tools_async, prompt, deepcopy(msg), user_defined_prompt))
             return
 
-        msg = self._fit_messages(prompt, msg)
+        fitted, fit_error = self._fit_messages(prompt, msg)
+        if fitted is None:
+            if fallback := self.get_exception_default_value():
+                self.set_output("content", fallback)
+            else:
+                self.set_output("_ERROR", fit_error)
+            return
+        msg = fitted
         self._append_system_prompt(msg, schema_prompt)
         _logger.debug("Calling agent model: messages=%d schema=%s", len(msg), bool(schema_prompt))
         ans = await self._generate_async(msg)
@@ -355,7 +363,16 @@ class Agent(LLM, ToolBase):
             self.callback("Multi-turn conversation optimization", {}, user_request, elapsed_time=timer() - st)
             msg = [*msg[:-1], {"role": "user", "content": user_request}]
 
-        msg = self._fit_messages(prompt, msg)
+        fitted, fit_error = self._fit_messages(prompt, msg)
+        if fitted is None:
+            fallback = self.get_exception_default_value()
+            if not fallback:
+                self.set_output("_ERROR", fit_error)
+            answer = fallback or fit_error or "**ERROR**: Invalid prompt"
+            self.set_output("content", answer)
+            yield answer
+            return
+        msg = fitted
 
         need2cite = self._param.cite and self._canvas.get_reference()["chunks"] and self._id.find("-->") < 0
         cited = False
@@ -406,7 +423,7 @@ class Agent(LLM, ToolBase):
     async def _gen_citations_async(self, text):
         retrievals = self._canvas.get_reference()
         retrievals = {"chunks": list(retrievals["chunks"].values()), "doc_aggs": list(retrievals["doc_aggs"].values())}
-        formated_refer = kb_prompt(retrievals, self.chat_mdl.max_length, True)
+        formated_refer = kb_prompt(retrievals, self.effective_context_length(self.chat_mdl.max_length), True)
         async for delta_ans in self._generate_streamly([{"role": "system", "content": citation_plus("\n\n".join(formated_refer))}, {"role": "user", "content": text}]):
             yield delta_ans
 

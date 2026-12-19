@@ -202,6 +202,31 @@ class LLM(ComponentBase):
         return msg, render(self._param.sys_prompt)
 
     @staticmethod
+    def effective_context_length(max_length: int | None) -> int:
+        return max_length if max_length and max_length > 0 else 8192
+
+    @classmethod
+    def context_fit_budget(cls, max_length: int | None) -> int:
+        return int(cls.effective_context_length(max_length) * 0.97)
+
+    @staticmethod
+    def validate_fitted_messages(msg_fit: list[dict[str, Any]]) -> str | None:
+        if len(msg_fit) < 2:
+            return "**ERROR**: message_fit_in produced insufficient messages for LLM"
+        last = msg_fit[-1]
+        if last.get("role") != "user" or not str(last.get("content") or "").strip():
+            return "**ERROR**: LLM user message is empty after prompt fitting; check model max_tokens context setting"
+        return None
+
+    @classmethod
+    def fit_messages(cls, system_prompt: str, msg: list[dict[str, Any]], max_length: int | None) -> tuple[list[dict[str, Any]], str | None]:
+        _, msg_fit = message_fit_in(
+            [{"role": "system", "content": system_prompt}, *deepcopy(msg)],
+            cls.context_fit_budget(max_length),
+        )
+        return msg_fit, cls.validate_fitted_messages(msg_fit)
+
+    @staticmethod
     def _extract_data_images(value) -> list[str]:
         imgs = []
 
@@ -452,7 +477,14 @@ class LLM(ComponentBase):
         msg: list[dict[str, Any]],
     ) -> AsyncGenerator[str, None]:
         """Asynchronous streaming output method using async_chat_streamly."""
-        _, msg = message_fit_in([{"role": "system", "content": prompt}, *msg], int(self.chat_mdl.max_length * 0.97))
+        msg, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+        if fit_error:
+            if fallback := self.get_exception_default_value():
+                self.set_output("content", fallback)
+                yield fallback
+            else:
+                self.set_output("_ERROR", fit_error)
+            return
         answer = ""
 
         stream_kwargs = {"images": self.imgs} if self.imgs else {}
@@ -504,10 +536,10 @@ class LLM(ComponentBase):
                 if self.check_if_canceled("LLM processing"):
                     return
 
-                _, msg_fit = message_fit_in(
-                    [{"role": "system", "content": prompt_with_schema}, *deepcopy(msg)],
-                    int(self.chat_mdl.max_length * 0.97),
-                )
+                msg_fit, fit_error = self.fit_messages(prompt_with_schema, msg, self.chat_mdl.max_length)
+                if fit_error:
+                    self.set_output("_ERROR", fit_error)
+                    return
                 error = ""
                 ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
                 msg_fit.pop(0)
@@ -536,7 +568,10 @@ class LLM(ComponentBase):
             if self.check_if_canceled("LLM processing"):
                 return
 
-            _, msg_fit = message_fit_in([{"role": "system", "content": prompt}, *deepcopy(msg)], int(self.chat_mdl.max_length * 0.97))
+            msg_fit, fit_error = self.fit_messages(prompt, msg, self.chat_mdl.max_length)
+            if fit_error:
+                error = fit_error
+                break
             error = ""
             ans = await self._generate_async(msg_fit, **extra_chat_kwargs)
             msg_fit.pop(0)

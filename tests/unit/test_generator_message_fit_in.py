@@ -87,6 +87,7 @@ def test_unicode_trimming_reports_reencoded_tokens() -> None:
 def test_agent_active_fit_call_respects_system_budget() -> None:
     agent = Agent.__new__(Agent)
     agent.chat_mdl = SimpleNamespace(max_length=16)
-    fitted = agent._fit_messages("system " * 3, [{"role": "user", "content": "question " * 60}])
+    fitted, error = agent._fit_messages("system " * 3, [{"role": "user", "content": "question " * 60}])
+    assert error is None and fitted is not None
     assert _text_tokens(fitted) <= int(16 * 0.97)
     assert fitted[0]["content"] == "system " * 3

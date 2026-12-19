@@ -27,7 +27,6 @@ from typing import Any
 import pandas as pd
 
 from agent import settings
-from api.utils.agent_completion import canvas_json_default
 from common.connection_utils import timeout
 from common.misc_utils import thread_pool_exec
 
@@ -96,33 +95,22 @@ class ComponentParamBase(ABC):
         return dict.fromkeys(self.get_feeded_deprecated_params(), True)
 
     def __str__(self) -> str:
-        return json.dumps(self.as_dict(), ensure_ascii=False, default=canvas_json_default)
+        def _serialize_default(value: Any) -> str | None:
+            return None if callable(value) else str(value)
 
-    def as_dict(self):
-        def _recursive_convert_obj_to_dict(obj):
-            ret_dict = {}
+        return json.dumps(self.as_dict(), ensure_ascii=False, default=_serialize_default)
+
+    def as_dict(self) -> dict[str, Any]:
+        def _recursive_convert_obj_to_dict(obj: Any) -> Any:
+            if callable(obj):
+                return None
+            if isinstance(obj, pd.DataFrame):
+                return obj.to_dict()
             if isinstance(obj, dict):
-                for k, v in obj.items():
-                    if isinstance(v, dict) or (v and type(v).__name__ not in dir(builtins)):
-                        ret_dict[k] = _recursive_convert_obj_to_dict(v)
-                    else:
-                        ret_dict[k] = v
-                return ret_dict
-
-            for attr_name in list(obj.__dict__):
-                if attr_name in [_FEEDED_DEPRECATED_PARAMS, _DEPRECATED_PARAMS, _USER_FEEDED_PARAMS, _IS_RAW_CONF]:
-                    continue
-                # get attr
-                attr = getattr(obj, attr_name)
-                if isinstance(attr, pd.DataFrame):
-                    ret_dict[attr_name] = attr.to_dict()
-                    continue
-                if isinstance(attr, dict) or (attr and type(attr).__name__ not in dir(builtins)):
-                    ret_dict[attr_name] = _recursive_convert_obj_to_dict(attr)
-                else:
-                    ret_dict[attr_name] = attr
-
-            return ret_dict
+                return {key: _recursive_convert_obj_to_dict(value) for key, value in obj.items()}
+            if not hasattr(obj, "__dict__"):
+                return obj
+            return {name: _recursive_convert_obj_to_dict(value) for name, value in vars(obj).items() if name not in (_FEEDED_DEPRECATED_PARAMS, _DEPRECATED_PARAMS, _USER_FEEDED_PARAMS, _IS_RAW_CONF)}
 
         return _recursive_convert_obj_to_dict(self)
 
@@ -459,7 +447,7 @@ class ComponentBase(ABC):
 
         res = {}
         input_elements = self.get_input_elements()
-        _logger.debug("Resolving inputs: type=%s count=%d", self.component_name, len(input_elements))
+        _logger.debug("Resolving inputs: type=%s count=%d", type(self).__name__, len(input_elements))
         for var in input_elements:
             v = self.get_param(var)
             if v is None:

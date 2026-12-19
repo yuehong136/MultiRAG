@@ -142,14 +142,27 @@ class Graph:
 
         self.path = self.dsl.get("path", [])
 
-    def __str__(self):
+    def __str__(self) -> str:
+        def snapshot(value: Any) -> Any:
+            try:
+                return deepcopy(value)
+            except Exception:
+                # Deferred stream handles can retain locks. Redaction builds a fresh tree.
+                logging.debug("Cannot copy canvas field of type %s", type(value).__name__)
+                return value
+
+        def _serialize_default(value: Any) -> str | None:
+            if callable(value):
+                return None
+            return str(value)
+
         self.dsl["path"] = self.path
         self.dsl["task_id"] = self.task_id
-        dsl = {"components": {}}
+        dsl: dict[str, Any] = {"components": {}}
         for k in self.dsl.keys():
             if k in ["components"]:
                 continue
-            dsl[k] = deepcopy(self.dsl[k])
+            dsl[k] = snapshot(self.dsl[k])
 
         for k, cpn in self.components.items():
             if k not in dsl["components"]:
@@ -158,8 +171,8 @@ class Graph:
                 if c == "obj":
                     dsl["components"][k][c] = json.loads(str(cpn["obj"]))
                     continue
-                dsl["components"][k][c] = deepcopy(cpn[c])
-        return json.dumps(self.redact_sensitive_data(dsl), ensure_ascii=False)
+                dsl["components"][k][c] = snapshot(cpn[c])
+        return json.dumps(self.redact_sensitive_data(dsl), ensure_ascii=False, default=_serialize_default)
 
     def reset(self):
         self.path = []

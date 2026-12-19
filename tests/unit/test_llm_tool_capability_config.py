@@ -103,7 +103,7 @@ async def test_agent_tool_error_emits_one_consistent_output(fallback: str) -> No
     agent._param = SimpleNamespace(cite=False)
     outputs: dict[str, Any] = {}
     agent.set_output = lambda key, value: outputs.__setitem__(key, value)
-    agent._fit_messages = lambda prompt, messages: messages
+    agent._fit_messages = lambda prompt, messages: (messages, None)
     agent.check_if_canceled = lambda context: False
     getter = Mock(return_value=fallback)
     agent.get_exception_default_value = getter

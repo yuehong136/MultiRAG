@@ -13,10 +13,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import itertools
 import logging
 import os
 import time
 from abc import ABC
+from typing import Any
 
 from scholarly import scholarly
 
@@ -62,10 +64,11 @@ class GoogleScholar(ToolBase, ABC):
     component_name = "GoogleScholar"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("GoogleScholar processing"):
             return
 
+        self.set_output("json", [])
         if not kwargs.get("query"):
             self.set_output("formalized_content", "")
             return ""
@@ -81,13 +84,14 @@ class GoogleScholar(ToolBase, ABC):
                 if self.check_if_canceled("GoogleScholar processing"):
                     return
 
+                results = list(itertools.islice(scholar_client, self._param.top_n))
                 self._retrieve_chunks(
-                    scholar_client,
+                    results,
                     get_title=lambda r: r["bib"]["title"],
                     get_url=lambda r: r["pub_url"],
                     get_content=lambda r: "\n author: " + ",".join(r["bib"]["author"]) + "\n Abstract: " + r["bib"].get("abstract", "no abstract"),
                 )
-                self.set_output("json", list(scholar_client))
+                self.set_output("json", results)
                 return self.output("formalized_content")
             except Exception as e:
                 if self.check_if_canceled("GoogleScholar processing"):

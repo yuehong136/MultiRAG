@@ -65,7 +65,7 @@ async def test_non_streaming_agent_keeps_artifact_link_without_attachment_metada
     agent._prepare_chat_model = AsyncMock()
     agent._get_output_schema = lambda: None
     agent.exception_handler = lambda: None
-    agent._fit_messages = lambda _prompt, messages: messages
+    agent._fit_messages = lambda _prompt, messages: (messages, None)
     agent._append_system_prompt = lambda _messages, _prompt: None
 
     async def generate(_messages: list[dict[str, Any]]) -> str:
@@ -89,7 +89,7 @@ async def test_model_that_is_not_given_the_tools_is_said_so_in_the_run(is_tools:
     agent._prepare_chat_model = AsyncMock()
     agent._get_output_schema = lambda: None
     agent.exception_handler = lambda: None
-    agent._fit_messages = lambda _prompt, messages: messages
+    agent._fit_messages = lambda _prompt, messages: (messages, None)
     agent._append_system_prompt = lambda _messages, _prompt: None
 
     async def generate(_messages: list[dict[str, Any]]) -> str:
@@ -118,7 +118,7 @@ async def test_streaming_agent_keeps_artifact_link_without_attachment_metadata(
     expected_answer: str,
 ) -> None:
     agent, outputs = _build_agent(cite=cite, has_references=has_references)
-    agent._fit_messages = lambda _prompt, _messages: fitted_messages
+    agent._fit_messages = lambda _prompt, _messages: (fitted_messages, None)
 
     async def generate_streamly(_messages: list[dict[str, Any]]) -> AsyncIterator[str]:
         yield "answer"

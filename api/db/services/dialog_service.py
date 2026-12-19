@@ -763,7 +763,7 @@ def chat(
     llm_type = _chat_capability([llm_model_config["mdl_type"]])
 
     factory = llm_model_config.get("llm_factory", "") if llm_model_config else ""
-    max_tokens = llm_model_config.get("max_tokens", 8192)
+    max_tokens = llm_model_config.get("max_tokens") or 8192
 
     check_llm_ts = timer()
 
@@ -1181,7 +1181,7 @@ async def async_chat(
     llm_type = _chat_capability([llm_model_config["mdl_type"]])
 
     factory = llm_model_config.get("llm_factory", "") if llm_model_config else ""
-    max_tokens = llm_model_config.get("max_tokens", 8192)
+    max_tokens = llm_model_config.get("max_tokens") or 8192
 
     check_llm_ts = timer()
 
