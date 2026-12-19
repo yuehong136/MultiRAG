@@ -339,6 +339,20 @@ async def list_ingestion_tasks(
         return get_error_data_result(retmsg="Internal server error")
 
 
+@router.put("/datasets/ingestion/tasks", summary="停止当前用户的文档摄取任务")
+async def stop_ingestion_tasks(
+    request: RemoveIngestionsRequest,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: str = Depends(async_current_tenant_id),
+) -> Response:
+    try:
+        success, result = await ingestion_task_service.stop_ingestion_tasks(db, tenant_id, request.tasks)
+        return _respond(success, result)
+    except Exception:
+        logger.exception("Failed to stop ingestion tasks")
+        return get_error_data_result(retmsg="Failed to stop ingestion tasks")
+
+
 @router.delete("/datasets/ingestion/tasks", summary="移除当前用户的非运行中文档摄取任务")
 async def remove_ingestion_tasks(
     request: RemoveIngestionsRequest,

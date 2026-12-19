@@ -29,3 +29,21 @@ func (s *DocumentService) RemoveIngestionTasks(ctx context.Context, userID strin
 	}
 	return rows, nil
 }
+
+func (s *DocumentService) StopIngestionTasks(ctx context.Context, userID string, ids []string) ([]map[string]string, error) {
+	if strings.TrimSpace(userID) == "" || !common.ValidIngestionTaskIDs(ids) {
+		return nil, ErrIngestionTaskUnavailable
+	}
+	statuses, err := dao.NewIngestionTaskDAO().StopOwned(ctx, userID, ids)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrIngestionTaskUnavailable
+		}
+		return nil, err
+	}
+	rows := make([]map[string]string, len(ids))
+	for i, id := range ids {
+		rows[i] = map[string]string{"id": id, "status": statuses[id]}
+	}
+	return rows, nil
+}

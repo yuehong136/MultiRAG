@@ -49,6 +49,7 @@ type documentServiceIface interface {
 
 	documentMetadataReader
 	ListIngestionTasks(context.Context, string, *string, int, int) ([]*entity.IngestionTask, error)
+	StopIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	RemoveIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	Ingest(context.Context, string, *service.IngestDocumentRequest) (common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
@@ -931,6 +932,31 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, tasks, "success")
+}
+
+func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	var req struct {
+		Tasks []string `json:"tasks"`
+	}
+	if bindObjectJSON(c, &req) != nil || !common.ValidIngestionTaskIDs(req.Tasks) {
+		jsonError(c, common.CodeBadRequest, "invalid ingestion task IDs")
+		return
+	}
+	stopped, err := h.documentService.StopIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
+	if errors.Is(err, service.ErrIngestionTaskUnavailable) {
+		jsonError(c, common.CodeConflict, "one or more ingestion tasks cannot be stopped")
+		return
+	}
+	if err != nil {
+		jsonError(c, common.CodeExceptionError, "failed to stop ingestion tasks")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, stopped, "success")
 }
 
 func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {

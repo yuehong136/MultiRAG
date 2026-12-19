@@ -1,6 +1,8 @@
 """Manage document ingestion jobs using current dataset access and document ownership."""
 
+import asyncio
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import ColumnElement, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.db_models import Document, Knowledgebase, Task
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from common.constants import TaskStatus
+from core.utils.task_runtime import DELETE_CANCEL_SCRIPT, TASK_CANCEL_MARKER, TASK_RUNTIME_TTL, runtime_redis
 
 
 def _owned_jobs(user_id: str) -> tuple[ColumnElement[bool], ...]:
@@ -26,7 +29,7 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
     # Python's page jobs have no separate submitter. Only show the caller's own
     # uploaded documents, even for team members with broader dataset access.
     query = (
-        select(Task.id, Task.doc_id, Task.task_type, Task.progress, Task.create_time, Task.update_time, Document.kb_id, Document.run)
+        select(Task.id, Task.doc_id, Task.task_type, Task.progress, Task.progress_msg, Task.create_time, Task.update_time, Document.kb_id, Document.run)
         .join(Document, Document.id == Task.doc_id)
         .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
         .where(*_owned_jobs(user_id))
@@ -39,7 +42,7 @@ async def list_ingestion_tasks(db: AsyncSession, user_id: str, dataset_id: str |
     for row in await db.execute(query):
         if row.progress >= 1:
             status = "COMPLETED"
-        elif row.run == TaskStatus.CANCEL:
+        elif row.run == TaskStatus.CANCEL or TASK_CANCEL_MARKER in (row.progress_msg or ""):
             status = "STOPPED"
         elif row.progress < 0:
             status = "FAILED"
@@ -94,3 +97,62 @@ async def remove_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[
         await db.rollback()
         raise
     return True, [{"task_id": identifier, "remove": "success"} for identifier in task_ids]
+
+
+async def stop_ingestion_tasks(db: AsyncSession, user_id: str, task_ids: list[str]) -> tuple[bool, list[dict[str, str]] | str]:
+    """Cancel selected page jobs without clearing chunks or stopping sibling jobs."""
+    token = uuid4().hex
+    pending: list[str] = []
+    unavailable = "One or more ingestion tasks cannot be stopped."
+    try:
+        # Match the document -> task lock order of document ingest and cancellation.
+        owned = (
+            select(Document)
+            .join(Task, Task.doc_id == Document.id)
+            .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+            .where(*_owned_jobs(user_id), Task.id.in_(task_ids))
+            .order_by(Document.id)
+            .with_for_update(of=Document)
+        )
+        docs = {doc.id: doc for doc in await db.scalars(owned)}
+        tasks = list(await db.scalars(select(Task).where(Task.id.in_(task_ids), Task.doc_id.in_(docs), Task.task_type.in_(("", "dataflow", "dataflow_rerun"))).order_by(Task.id).with_for_update()))
+        if not task_ids or len(tasks) != len(task_ids) or any(task.progress >= 1 or (task.progress < 0 and TASK_CANCEL_MARKER not in (task.progress_msg or "")) for task in tasks):
+            await db.rollback()
+            return False, unavailable
+
+        message = f"\n{TASK_CANCEL_MARKER} Task stopped by user."
+        active_ids: list[str] = []
+        changed_docs: set[str] = set()
+        for task in tasks:
+            if TASK_CANCEL_MARKER in (task.progress_msg or ""):
+                continue
+            task.progress = -1
+            task.progress_msg = (task.progress_msg or "") + message
+            changed_docs.add(task.doc_id)
+            active_ids.append(task.id)
+        await db.flush()
+        if changed_docs:
+            active = set(await db.scalars(select(Task.doc_id).where(Task.doc_id.in_(changed_docs), Task.progress >= 0, Task.progress < 1)))
+            for doc_id in changed_docs - active:
+                doc = docs[doc_id]
+                if doc.run in (TaskStatus.RUNNING, TaskStatus.SCHEDULE):
+                    doc.run = TaskStatus.CANCEL.value
+                    doc.progress = 0
+                    doc.progress_msg = (doc.progress_msg or "") + message
+            await db.flush()
+            # A worker monitors the Redis flag and the SQL marker guards later writes.
+            client = runtime_redis()
+            for identifier in active_ids:
+                key = f"{identifier}-cancel"
+                if not await asyncio.to_thread(client.set, key, token, ex=TASK_RUNTIME_TTL, nx=True):
+                    raise RuntimeError("Ingestion task cancellation already in progress.")
+                pending.append(key)
+        await db.commit()
+    except BaseException:
+        try:
+            await db.rollback()
+        finally:
+            for key in pending:
+                await asyncio.to_thread(runtime_redis().eval, DELETE_CANCEL_SCRIPT, 1, key, token)
+        raise
+    return True, [{"id": identifier, "status": "STOPPED"} for identifier in task_ids]

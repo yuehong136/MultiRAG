@@ -82,20 +82,50 @@ func (dao *IngestionTaskDAO) SetStoppingByAPIServer(taskID string) (*entity.Inge
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", taskID).First(&task).Error; err != nil {
 			return err
 		}
-		switch task.Status {
-		case common.IngestionTaskCreated:
-			task.Status = common.IngestionTaskStopped
-		case common.IngestionTaskRunning:
-			task.Status = common.IngestionTaskStopping
-		default:
-			return nil
-		}
-		return tx.Model(&task).Update("status", task.Status).Error
+		return stopIngestionTask(tx, &task)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &task, nil
+}
+
+func stopIngestionTask(tx *gorm.DB, task *entity.IngestionTask) error {
+	switch task.Status {
+	case common.IngestionTaskCreated:
+		task.Status = common.IngestionTaskStopped
+	case common.IngestionTaskRunning:
+		task.Status = common.IngestionTaskStopping
+	default:
+		return nil
+	}
+	return tx.Model(task).Update("status", task.Status).Error
+}
+
+// StopOwned locks a batch in a stable order and rejects mixed visibility or terminal jobs.
+func (dao *IngestionTaskDAO) StopOwned(ctx context.Context, userID string, ids []string) (map[string]string, error) {
+	statuses := make(map[string]string, len(ids))
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var tasks []entity.IngestionTask
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id=? AND id IN ? AND status IN ?", userID, ids, []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping, common.IngestionTaskStopped}).
+			Where("dataset_id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).Order("id").Find(&tasks).Error; err != nil {
+			return err
+		}
+		if len(tasks) != len(ids) {
+			return gorm.ErrRecordNotFound
+		}
+		for i := range tasks {
+			if err := stopIngestionTask(tx, &tasks[i]); err != nil {
+				return err
+			}
+			statuses[tasks[i].ID] = tasks[i].Status
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }
 
 type TaskletInfo struct {

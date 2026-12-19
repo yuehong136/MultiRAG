@@ -6,7 +6,10 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Task
+from api.db.db_models import Document, Task
+from api.db.services.task_service import TaskService, has_canceled
+from common.constants import TaskStatus
+from core.utils.task_runtime import TASK_CANCEL_MARKER, runtime_redis
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
 from tests.support.resource_journal import ResourceJournal
@@ -91,3 +94,49 @@ def test_remove_ingestion_tasks_is_owned_state_checked_and_atomic(management_api
             db.execute(sa.delete(Task).where(Task.id.in_(tasks)))
         assert not snapshot()
         journal.event("sql-cleanup-readback", remaining=0)
+
+
+def test_stop_selected_tasks_preserves_siblings_and_rejects_mixed_ownership(management_api: dict[str, Any]) -> None:
+    env = management_api
+    tasks = [uuid4().hex for _ in range(4)]
+    keys = [f"{task}-cancel" for task in tasks]
+    redis = runtime_redis()
+    assert not redis.exists(*keys)
+    journal = ResourceJournal("ingestion-task-stop")
+    journal.event("reserve-sql", database=env["engine"].url.database, tasks=tasks, redis_keys=keys)
+    doc_id = env["documents"][0]
+    path = "/datasets/ingestion/tasks"
+    try:
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(Document).where(Document.id == doc_id).values(run=TaskStatus.RUNNING.value))
+            for task, doc, progress in zip(tasks, [0, 0, 0, 2], [0, 0.4, 1, 0], strict=True):
+                db.add(Task(id=task, doc_id=env["documents"][doc], task_type="", progress=progress, chunk_ids="kept"))
+            db.commit()
+        before = sql_state(env)
+        assert request_api(env, "PUT", path, payload={"tasks": tasks[:1]}).status_code == 401
+        for invalid in [[tasks[0], tasks[3]], tasks[1:3], [tasks[0], uuid4().hex]]:
+            assert request_api(env, "PUT", path, credential=env["keys"][0], payload={"tasks": invalid}).json()["code"] != 0
+        assert not redis.exists(*keys)
+        assert before == sql_state(env)
+        for credential, selected in [(env["jwt"][0], tasks[:1]), (env["keys"][0], tasks[:2])]:
+            r = request_api(env, "PUT", path, credential=credential, payload={"tasks": selected})
+            assert r.json() == {"code": 0, "data": [{"id": task, "status": "STOPPED"} for task in selected]}
+            with Session(env["engine"]) as db:
+                TaskService.update_progress(db, tasks[0], {"progress": 1, "progress_msg": "late"})
+                db.commit()
+                for task in selected:
+                    job = db.get(Task, task)
+                    assert job and job.progress < 0 and TASK_CANCEL_MARKER in job.progress_msg and job.chunk_ids == "kept" and has_canceled(task)
+                assert db.scalar(sa.select(Document.run).where(Document.id == doc_id)) == (TaskStatus.RUNNING if len(selected) == 1 else TaskStatus.CANCEL)
+                if len(selected) == 1:
+                    assert not redis.exists(keys[1])
+                    assert db.scalar(sa.select(Task.progress).where(Task.id == tasks[1])) > 0
+        assert not redis.exists(*keys[2:])
+        rows = request_api(env, "GET", path, credential=env["keys"][0], payload={}).json()["data"]
+        assert {row["id"] for row in rows if row["status"] == "STOPPED"} == set(tasks[:2])
+    finally:
+        redis.delete(*keys)
+        with env["engine"].begin() as db:
+            db.execute(sa.delete(Task).where(Task.id.in_(tasks)))
+        assert not redis.exists(*keys)
+        journal.event("cleanup-readback", remaining=0)

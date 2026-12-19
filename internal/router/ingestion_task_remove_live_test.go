@@ -45,6 +45,28 @@ func TestRemoveIngestionTasksScratch(t *testing.T) {
 	call := f.serve(t)
 	const path = "datasets/ingestion/tasks"
 	before := snapshot()
+	for _, invalid := range []string{"completed", "failed", "missing", "unreadable", "other"} {
+		call("PUT", path, f.jwt, `{"tasks":["created","`+invalid+`"]}`, false)
+	}
+	for _, actor := range []string{"", f.foreign} {
+		call("PUT", path, actor, `{"tasks":["created"]}`, false)
+	}
+	call("PUT", path, f.key, `{"tasks":["created","created"]}`, false)
+	if snapshot() != before {
+		t.Fatal("rejected cancellation changed tasks")
+	}
+	for _, actor := range []string{f.key, f.jwt} {
+		rows := call("PUT", path, actor, `{"tasks":["running","created"]}`, true)
+		want := []any{map[string]any{"id": "running", "status": "STOPPING"}, map[string]any{"id": "created", "status": "STOPPED"}}
+		if !reflect.DeepEqual(rows, want) {
+			t.Fatalf("unexpected cancellation receipt %v", rows)
+		}
+		var stored string
+		if err := f.Read.QueryRow("SELECT string_agg(status,',' ORDER BY id) FROM ingestion_task WHERE id IN ('running','created')").Scan(&stored); err != nil || stored != "STOPPED,STOPPING" {
+			t.Fatal(stored, err)
+		}
+	}
+	before = snapshot()
 	for _, actor := range []string{"", f.foreign} {
 		call("DELETE", path, actor, `{"tasks":["created"]}`, false)
 	}
