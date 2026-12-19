@@ -147,6 +147,7 @@ def test_authenticated_image_http_full_storage_no_writes(image_http_api: dict[st
             docs = env["manifest"]["documents"]
             first = next(iter(setup["cases"]))
             params = [("doc_ids", docs[key]) for key in ["none", first, first, "foreign", "inactivekb", "inline", "emptythumbnail"]] + [("doc_ids", uuid4().hex)]
+            params = [("doc_ids", " "), ("doc_ids", f" {docs['none']} ")] + params[1:]
             mapping = get("/api/v1/thumbnails", params=params, code=0).json()
             expected = {docs["none"]: None, docs[first]: f"/api/v1/documents/images/{ids['kb']}-{quote(first, safe='')}", docs["inline"]: "data:image/webp;base64,abc", docs["emptythumbnail"]: ""}
             assert mapping == {"code": 0, "message": "success", "data": expected} and list(mapping["data"]) == list(expected)

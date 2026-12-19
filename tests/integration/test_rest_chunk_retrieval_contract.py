@@ -73,6 +73,11 @@ def test_keyword_question_tag_types_and_update_roundtrip(rest_chunk_contract: Re
         assert ctx.request("PATCH", ctx.path + "/" + chunk["id"], json={"available": available}).json()["code"] == 0
         read = ctx.request("GET", params={"id": chunk["id"]}).json()["data"]["chunks"][0]
         assert read["available"] is expected_available
+        if not expected_available:
+            for disabled in ("false", "0"):
+                filtered = ctx.request("GET", params={"available": disabled}).json()["data"]
+                assert filtered["total"] == 1 and [row["id"] for row in filtered["chunks"]] == [chunk["id"]]
+            assert ctx.request("GET").json()["data"]["total"] == 9
     for content in ("first replacement", "second replacement", "\n!?。；！？\"'"):
         assert ctx.request("PATCH", ctx.path + "/" + chunk["id"], json={"content": content}).json()["code"] == 0
         read = ctx.request("GET", ctx.path + "/" + chunk["id"]).json()["data"]

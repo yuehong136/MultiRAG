@@ -41,7 +41,7 @@ def _route_module():
     return sys.modules["api.apps.restful_apis.document"]
 
 
-def _stub_list(monkeypatch, sessions: list[object], calls: list[dict[str, Any]]) -> None:
+def _stub_list(monkeypatch: pytest.MonkeyPatch, sessions: list[object], calls: list[dict[str, Any]]) -> None:
     monkeypatch.setattr(
         KnowledgebaseService,
         "accessible",
@@ -49,21 +49,23 @@ def _stub_list(monkeypatch, sessions: list[object], calls: list[dict[str, Any]])
     )
 
     def _get_by_kb_id(
-        cls,
-        db,
-        kb_id,
-        page_number,
-        items_per_page,
-        orderby,
-        desc,
-        keywords,
-        run_status=None,
-        types=None,
-        suffix=None,
-        name=None,
-        doc_ids=None,
-        return_empty_metadata=False,
-    ):
+        cls: type[DocumentService],
+        db: Session,
+        kb_id: str,
+        page_number: int,
+        items_per_page: int,
+        orderby: str,
+        desc: bool,
+        keywords: str | None,
+        run_status: list[str] | None = None,
+        types: list[str] | None = None,
+        suffix: list[str] | None = None,
+        name: str | None = None,
+        doc_ids: list[str] | None = None,
+        return_empty_metadata: bool = False,
+        create_time_from: int = 0,
+        create_time_to: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
         sessions.append(db)
         calls.append(
             {
@@ -79,6 +81,8 @@ def _stub_list(monkeypatch, sessions: list[object], calls: list[dict[str, Any]])
                 "name": name,
                 "doc_ids": doc_ids,
                 "return_empty_metadata": return_empty_metadata,
+                "create_time_from": create_time_from,
+                "create_time_to": create_time_to,
             }
         )
         return ([] if doc_ids == [] else [dict(_RAW_DOC)], 0 if doc_ids == [] else 1)
@@ -187,6 +191,8 @@ def test_list_documents_maps_fields_and_forwards_filters(client, monkeypatch):
             "name": None,
             "doc_ids": None,
             "return_empty_metadata": False,
+            "create_time_from": 0,
+            "create_time_to": 0,
         }
     ]
     _assert_sync_facade(sessions)
@@ -243,7 +249,7 @@ def test_list_documents_denies_inaccessible_dataset(client, monkeypatch):
     _assert_sync_facade(sessions)
 
 
-def test_list_documents_type_filter_aggregates_via_sql(client, monkeypatch):
+def test_list_documents_type_filter_aggregates_via_sql(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """type=filter 短路进 get_filter_by_kb_id（SQL 全量聚合），不跑分页文档查询。"""
     sessions: list[object] = []
     filter_calls: list[dict[str, Any]] = []
@@ -258,7 +264,9 @@ def test_list_documents_type_filter_aggregates_via_sql(client, monkeypatch):
 
     monkeypatch.setattr(DocumentService, "get_by_kb_id", classmethod(_fail_get_by_kb_id))
 
-    def _get_filter_by_kb_id(cls, db, kb_id, keywords, run_status, types, suffix):
+    def _get_filter_by_kb_id(
+        cls: type[DocumentService], db: Session, kb_id: str, keywords: str, run_status: list[str], types: list[str], suffix: list[str], **kwargs: Any
+    ) -> tuple[dict[str, Any], int]:
         sessions.append(db)
         filter_calls.append({"kb_id": kb_id, "keywords": keywords, "run_status": run_status, "types": types, "suffix": suffix})
         return {"suffix": {"pdf": 2}, "run_status": {"3": 2}, "metadata": {"empty_metadata": {"true": 0}}}, 2
@@ -473,17 +481,48 @@ def test_document_list_route_has_pure_async_dependency_tree(client, route_depend
     assert _route_module().list_documents in calls
 
 
-def test_filter_ignores_unused_document_and_metadata_parameters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_args, **_kwargs: True))
-    monkeypatch.setattr(DocumentService, "get_filter_by_kb_id", classmethod(lambda *_: ({"suffix": {"pdf": 81}}, 81)))
-    body = client.get(_PATH, params={"type": "filter", "page": 10, "page_size": 1, "metadata": "invalid JSON", "metadata_condition": "invalid JSON", "id": "a", "ids": "b"}).json()
-    assert body == {"code": 0, "data": {"total": 81, "filter": {"suffix": {"pdf": 81}}}}
+@pytest.mark.parametrize("invalid", [{"metadata": "bad"}, {"metadata_condition": "bad"}, {"id": "a", "ids[]": "b"}, {"metadata[empty_metadata]": "bad"}, {"metadata[key][unsupported]": "bad"}])
+def test_filter_rejects_invalid_document_and_metadata_parameters(client: TestClient, monkeypatch: pytest.MonkeyPatch, invalid: dict[str, str]) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_args, **_kwargs: calls.append("db") or True))
+    body = client.get(_PATH, params={"type": "filter", **invalid}).json()
+    assert body["code"] == int(RetCode.DATA_ERROR)
+    assert not calls
+
+
+def test_metadata_array_and_json_union_within_key_and_intersect_across_keys(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    _stub_list(monkeypatch, [], calls)
+    metadata = {"author": {"Ada": ["doc1"], "Lin": ["doc2"], "Li": ["doc3"]}, "score": {"0": ["doc1", "doc2", "doc4"]}}
+    monkeypatch.setattr(DocMetadataService, "get_flatted_meta_by_kbs", classmethod(lambda *args: metadata))
+    response = client.get(
+        _PATH,
+        params=[
+            ("metadata", json.dumps({"author": "Ada", "score": 0})),
+            ("metadata[author][]", " Lin "),
+            ("metadata[author]", "Li"),
+            ("ids", "doc3"),
+            ("ids[]", "doc2"),
+            ("ids[]", " doc1 "),
+            ("suffix[]", "pdf"),
+            ("types[]", " pdf "),
+            ("keywords", " report "),
+            ("run_status[]", "DONE"),
+            ("create_time_from", "100"),
+            ("create_time_to", "200"),
+        ],
+    )
+    assert response.json()["code"] == 0
+    assert calls[0]["doc_ids"] == ["doc2", "doc1"]
+    assert calls[0]["suffix"] == calls[0]["types"] == ["pdf"]
+    assert calls[0]["keywords"] == "report" and calls[0]["run_status"] == ["3"]
+    assert (calls[0]["create_time_from"], calls[0]["create_time_to"]) == (100, 200)
 
 
 def test_filter_failure_uses_rest_error_and_normalizes_optional_keywords(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_args, **_kwargs: True))
 
-    def fail(cls: Any, db: Any, kb_id: str, keywords: str, *args: Any) -> Any:
+    def fail(cls: Any, db: Any, kb_id: str, keywords: str, *args: Any, **kwargs: Any) -> Any:
         assert keywords == ""
         raise RuntimeError("private storage failure")
 

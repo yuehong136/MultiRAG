@@ -57,7 +57,13 @@ def test_dataset_and_model_guards_preserve_sql(rest_chat_contract: RestChatContr
     ctx = rest_chat_contract
     chat = ctx.create_chat(dataset_ids=[ctx.datasets["parsed"]], rerank_id=ctx.model_id("rerank"), llm_id=ctx.model_id("chat"))
     assert chat["dataset_ids"] == [ctx.datasets["parsed"]] and chat["kb_names"] == ["parsed"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Dialog).where(Dialog.id == chat["id"]).values(kb_ids=[ctx.datasets["parsed"], ctx.datasets["parsed"]]))
+        db.commit()
+    response = ctx.request("GET", f"/chats/{chat['id']}").json()
+    assert response["code"] == 0 and response["data"]["dataset_ids"] == [ctx.datasets["parsed"]] and response["data"]["kb_names"] == ["parsed"]
     row = ctx.read_chat(chat["id"])
+    assert row["kb_ids"] == [ctx.datasets["parsed"], ctx.datasets["parsed"]]
     assert row["llm_id"] == row["tenant_llm_id"] == ctx.model_id("chat")
     assert row["rerank_id"] == row["tenant_rerank_id"] == ctx.model_id("rerank")
     before = ctx.snapshot()

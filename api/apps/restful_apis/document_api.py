@@ -494,19 +494,42 @@ def _metadata_document_ids(
     return list(doc_ids) if doc_ids is not None else None
 
 
+def _document_query_values(*groups: list[str] | None) -> list[str]:
+    return [value.strip() for group in groups for value in group or [] if value.strip()]
+
+
+def _merge_metadata_query(request: Request, metadata: dict[str, Any]) -> Response | None:
+    """The Web serializer may repeat metadata[key] or metadata[key][] alongside JSON."""
+    for key, value in request.query_params.multi_items():
+        if not key.startswith("metadata[") or not key.endswith("]") or not value.strip():
+            continue
+        name = key.removeprefix("metadata[").removesuffix("[]").removesuffix("]")
+        if not name or "[" in name or "]" in name:
+            return get_error_data_result(retmsg="Invalid metadata filter key.")
+        prior = metadata.setdefault(name, [])
+        if not isinstance(prior, list):
+            prior = metadata[name] = [prior]
+        prior.append(value.strip())
+    return None
+
+
 @router.get("/datasets/{dataset_id}/documents", summary="获取文档列表", dependencies=[Depends(validate_rest_api_pagination)])
 async def list_documents(
     dataset_id: str,
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(30, ge=1, le=REST_API_MAX_PAGE_SIZE),
     orderby: str = Query("create_time"),
     desc: bool = Query(True),
-    list_type: str | None = Query(None, alias="type", description="filter=返回过滤面板聚合统计（忽略分页与元数据参数）"),
+    list_type: str | None = Query(None, alias="type", description="filter=返回过滤面板聚合统计（忽略分页）"),
     keywords: str | None = Query(None),
     document_id: str | None = Query(None, alias="id"),
     document_ids: list[str] | None = Query(None, alias="ids", description="按文档 ID 批量过滤（与 id 互斥）"),
+    document_ids_array: list[str] | None = Query(None, alias="ids[]"),
     document_name: str | None = Query(None, alias="name"),
     suffix: list[str] | None = Query(None),
+    suffix_array: list[str] | None = Query(None, alias="suffix[]"),
+    file_types_array: list[str] | None = Query(None, alias="types[]"),
     file_types: list[str] | None = Query(None, alias="types"),
     run: list[str] | None = Query(None),
     run_status: list[str] | None = Query(None),
@@ -521,57 +544,51 @@ async def list_documents(
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     """统一 web 会话与 API token 的 RESTful 文档列表入口；``type=filter`` 返回过滤面板聚合统计。"""
-    file_types = file_types or []
+    keywords = keywords.strip() if keywords else None
+    document_id = document_id.strip() if document_id else None
+    document_ids = _document_query_values(document_ids, document_ids_array)
+    suffix = _document_query_values(suffix, suffix_array)
+    file_types = _document_query_values(file_types, file_types_array)
     invalid_types = {file_type for file_type in file_types if file_type not in VALID_FILE_TYPES}
     if invalid_types:
         invalid = ", ".join(sorted(invalid_types))
         return get_error_data_result(retmsg=f"Invalid filter conditions: {invalid} type{'s' if len(invalid_types) > 1 else ''}")
 
     status_text_to_numeric = {status.name: status.value for status in TaskStatus}
-    raw_statuses = [value.strip() for values in (run, run_status, run_array, run_status_array) for value in (values or []) if value.strip()]
+    raw_statuses = _document_query_values(run, run_status, run_array, run_status_array)
     converted_statuses = [status_text_to_numeric.get(status.upper(), status) for status in raw_statuses]
     valid_statuses = set(status_text_to_numeric.values())
     invalid_statuses = {status for status in converted_statuses if status not in valid_statuses}
     if invalid_statuses:
         return get_error_data_result(retmsg=f"Invalid filter run status conditions: {', '.join(sorted(invalid_statuses))}")
 
-    metadata_condition_value: dict[str, Any] = {}
-    metadata_value: dict[str, Any] = {}
-    if list_type != "filter":
-        if document_id and document_ids:
-            return get_error_data_result(retmsg=f"Should not provide both 'id':{document_id} and 'ids':{document_ids}")
+    if document_id and document_ids:
+        return get_error_data_result(retmsg=f"Should not provide both 'id':{document_id} and 'ids':{document_ids}")
 
-        metadata_condition_value, error = _parse_object_query_param(metadata_condition, "metadata_condition")
-        if error is not None:
-            return error
-        metadata_value, error = _parse_object_query_param(metadata, "metadata")
-        if error is not None:
-            return error
-
-        if metadata_value.pop("empty_metadata", False):
-            return_empty_metadata = True
-        if return_empty_metadata:
-            metadata_condition_value = {}
-            metadata_value = {}
+    metadata_condition_value, error = _parse_object_query_param(metadata_condition, "metadata_condition")
+    if error is not None:
+        return error
+    metadata_value, error = _parse_object_query_param(metadata, "metadata")
+    if error is not None:
+        return error
+    error = _merge_metadata_query(request, metadata_value)
+    if error is not None:
+        return error
+    empty_flags = metadata_value.pop("empty_metadata", [])
+    for flag in empty_flags if isinstance(empty_flags, list) else [empty_flags]:
+        if flag is None or not str(flag).strip():
+            continue
+        value = str(flag).strip().lower()
+        if value not in {"true", "false", "1", "0", "t", "f"}:
+            return get_error_data_result(retmsg="Invalid empty_metadata filter.")
+        return_empty_metadata = return_empty_metadata or value in {"true", "1", "t"}
+    if return_empty_metadata:
+        metadata_condition_value = {}
+        metadata_value = {}
 
     def _list(sync_db: Session) -> Response:
         if not KnowledgebaseService.accessible(sync_db, kb_id=dataset_id, user_id=tenant_id):
             return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
-
-        if list_type == "filter":
-            try:
-                docs_filter, filter_total = DocumentService.get_filter_by_kb_id(
-                    sync_db,
-                    dataset_id,
-                    keywords or "",
-                    converted_statuses,
-                    file_types,
-                    suffix or [],
-                )
-                return get_result(data={"total": filter_total, "filter": docs_filter})
-            except Exception as exc:
-                logger.error("Document filter aggregation failed (%s)", type(exc).__name__)
-                return get_error_data_result(retmsg="Document filters are unavailable.")
 
         if document_id and not DocumentService.query(sync_db, id=document_id, kb_id=dataset_id):
             return get_error_data_result(retmsg=f"You don't own the document {document_id}.")
@@ -582,7 +599,28 @@ async def list_documents(
         if document_id:
             doc_ids = [document_id] if doc_ids is None or document_id in doc_ids else []
         if document_ids:
-            doc_ids = list(document_ids) if doc_ids is None else [candidate for candidate in document_ids if candidate in set(doc_ids)]
+            matches = set(doc_ids) if doc_ids is not None else None
+            doc_ids = [candidate for candidate in document_ids if matches is None or candidate in matches]
+
+        if list_type == "filter":
+            try:
+                docs_filter, filter_total = DocumentService.get_filter_by_kb_id(
+                    sync_db,
+                    dataset_id,
+                    keywords or "",
+                    converted_statuses,
+                    file_types,
+                    suffix,
+                    name=document_name,
+                    doc_ids=doc_ids,
+                    return_empty_metadata=return_empty_metadata,
+                    create_time_from=create_time_from,
+                    create_time_to=create_time_to,
+                )
+                return get_result(data={"total": filter_total, "filter": docs_filter})
+            except Exception as exc:
+                logger.error("Document filter aggregation failed (%s)", type(exc).__name__)
+                return get_error_data_result(retmsg="Document filters are unavailable.")
 
         docs, total = DocumentService.get_by_kb_id(
             sync_db,
@@ -594,14 +632,13 @@ async def list_documents(
             keywords,
             converted_statuses,
             file_types,
-            suffix or [],
+            suffix,
             name=document_name,
             doc_ids=doc_ids,
             return_empty_metadata=return_empty_metadata,
+            create_time_from=create_time_from,
+            create_time_to=create_time_to,
         )
-
-        if create_time_from or create_time_to:
-            docs = [doc for doc in docs if (create_time_from == 0 or doc.get("create_time", 0) >= create_time_from) and (create_time_to == 0 or doc.get("create_time", 0) <= create_time_to)]
 
         output_docs = [document_api_service.map_doc_keys(sync_db, doc) for doc in docs]
         for doc in output_docs:
