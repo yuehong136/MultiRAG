@@ -18,6 +18,7 @@ package dao
 
 import (
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -169,11 +170,28 @@ func (dao *ChatDAO) Create(chat *entity.Chat) error {
 
 // UpdateByID updates a chat by ID
 func (dao *ChatDAO) UpdateByID(id, tenantID string, updates map[string]interface{}) error {
-	result := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Updates(updates)
-	if result.Error == nil && result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
+	if updates == nil {
+		updates = make(map[string]interface{})
 	}
-	return result.Error
+
+	now := time.Now().Local()
+	updates["update_time"] = now.UnixMilli()
+	updates["update_date"] = now.Truncate(time.Second)
+
+	result := DB.Session(&gorm.Session{SkipHooks: true}).Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		var count int64
+		if err := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return gorm.ErrRecordNotFound
+		}
+	}
+	return nil
 }
 
 // SoftDeleteOwned repeats the scope at the write boundary to close the read/write race.

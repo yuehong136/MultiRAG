@@ -1,11 +1,13 @@
 package service
 
 import (
+	"errors"
 	"testing"
 
 	"gorm.io/gorm"
 	"multirag/internal/testsupport/scratch"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 )
@@ -178,5 +180,141 @@ func TestChatServicePatchChatIgnoresTenantIDAndUpdatesName(t *testing.T) {
 	}
 	if chat.Name == nil || *chat.Name != "renamed chat" {
 		t.Fatalf("expected trimmed name, got %+v", chat.Name)
+	}
+}
+
+func assertEmptyMetaDataFilter(t *testing.T, value interface{}) {
+	t.Helper()
+
+	switch typed := value.(type) {
+	case entity.JSONMap:
+		if len(typed) != 0 {
+			t.Fatalf("expected empty meta_data_filter, got %+v", typed)
+		}
+	case map[string]interface{}:
+		if len(typed) != 0 {
+			t.Fatalf("expected empty meta_data_filter, got %+v", typed)
+		}
+	default:
+		t.Fatalf("expected meta_data_filter object, got %T: %+v", value, value)
+	}
+}
+
+func TestChatServiceCreateDefaultsMetaDataFilter(t *testing.T) {
+	setupChatRESTUpdateServiceTestDB(t)
+
+	svc := NewChatService()
+	resp, code, err := svc.Create("user-1", map[string]interface{}{
+		"name": "created chat",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("unexpected code: %v", code)
+	}
+	assertEmptyMetaDataFilter(t, resp["meta_data_filter"])
+
+	chatID, ok := resp["id"].(string)
+	if !ok || chatID == "" {
+		t.Fatalf("expected created chat id, got %+v", resp["id"])
+	}
+	chat, err := svc.chatDAO.GetByID(chatID)
+	if err != nil {
+		t.Fatalf("failed to fetch created chat: %v", err)
+	}
+	if chat.MetaDataFilter == nil {
+		t.Fatal("expected persisted meta_data_filter to be non-nil")
+	}
+	assertEmptyMetaDataFilter(t, *chat.MetaDataFilter)
+}
+
+func TestChatServiceCreateAcceptsNilMetaDataFilter(t *testing.T) {
+	setupChatRESTUpdateServiceTestDB(t)
+
+	svc := NewChatService()
+	resp, code, err := svc.Create("user-1", map[string]interface{}{
+		"name":             "created chat",
+		"meta_data_filter": nil,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("unexpected code: %v", code)
+	}
+	assertEmptyMetaDataFilter(t, resp["meta_data_filter"])
+}
+
+func TestChatServiceCreateRejectsInvalidMetaDataFilter(t *testing.T) {
+	setupChatRESTUpdateServiceTestDB(t)
+
+	svc := NewChatService()
+	_, code, err := svc.Create("user-1", map[string]interface{}{
+		"name":             "created chat",
+		"meta_data_filter": []interface{}{"invalid"},
+	})
+	if err == nil || err.Error() != "`meta_data_filter` should be an object." {
+		t.Fatalf("expected meta_data_filter error, got %v", err)
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("unexpected code: %v", code)
+	}
+}
+
+func TestChatServiceUpdateChatBackfillsNilMetaDataFilter(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
+
+	svc := NewChatService()
+	resp, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
+		"name": "chat-chat-1",
+	})
+	if err != nil {
+		t.Fatalf("UpdateChat failed: %v", err)
+	}
+	assertEmptyMetaDataFilter(t, resp["meta_data_filter"])
+
+	chat, err := svc.chatDAO.GetByID("chat-1")
+	if err != nil {
+		t.Fatalf("failed to fetch chat: %v", err)
+	}
+	if chat.MetaDataFilter == nil {
+		t.Fatal("expected meta_data_filter to be backfilled")
+	}
+	assertEmptyMetaDataFilter(t, *chat.MetaDataFilter)
+}
+
+func TestChatSessionUpdateTimestampsAndScope(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.ChatSession{}); err != nil {
+		t.Fatal(err)
+	}
+	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
+	name := "title"
+	old := int64(1)
+	row := entity.ChatSession{ID: "session-1", DialogID: "chat-1", Name: &name, BaseModel: entity.BaseModel{UpdateTime: &old}}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	sessions := dao.NewChatSessionDAO()
+	for _, updates := range []map[string]any{nil, {"name": name}} {
+		if err := sessions.UpdateByID(row.ID, updates); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := sessions.GetByID(row.ID)
+	if err != nil || got.UpdateTime == nil || *got.UpdateTime <= 1 || got.UpdateDate == nil || got.Name == nil || *got.Name != name {
+		t.Fatalf("row after two updates: %+v %v", got, err)
+	}
+	if !errors.Is(sessions.UpdateByID("missing", nil), gorm.ErrRecordNotFound) {
+		t.Fatal("missing session accepted")
+	}
+	chats := dao.NewChatDAO()
+	if err := chats.UpdateByID("chat-1", "user-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(chats.UpdateByID("chat-1", "other", nil), gorm.ErrRecordNotFound) {
+		t.Fatal("wrong tenant accepted")
 	}
 }
