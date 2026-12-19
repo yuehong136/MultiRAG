@@ -120,12 +120,14 @@ def _safe_url_label(url: str) -> str:
         return "(invalid URL)"
 
 
-def assert_host_is_safe(host: str) -> str:
-    """Return a pinned public IP for raw database connections.
+_DEV_DATABASE_NETWORKS = tuple(ipaddress.ip_network(block) for block in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"))
 
-    Validate every DNS answer, including IPv4-mapped IPv6, using the same
-    public-address policy as outbound URLs. No infrastructure/private override
-    applies to a user-supplied probe destination.
+
+def assert_host_is_safe(host: str, *, allow_private_database: bool = False) -> str:
+    """Return a validated numeric pin for raw database connections.
+
+    Only the development connection probe can opt in to additional local
+    addresses. Validate every answer and never grant a URL or SQL tool opt-in.
     """
     if not host or host != host.strip() or any(char in host for char in "/\\@;{}?#%") or any(char.isspace() or ord(char) < 32 for char in host):
         raise ValueError("Invalid database host.")
@@ -133,16 +135,20 @@ def assert_host_is_safe(host: str) -> str:
         addresses = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except OSError as error:
         raise ValueError("Could not resolve database host.") from error
-    public_ip = None
+    pin = None
     for _family, _type, _proto, _canonname, sockaddr in addresses:
         address = ipaddress.ip_address(sockaddr[0])
-        if not _effective_ip(address).is_global:
+        effective = _effective_ip(address)
+        # Do not allow translation prefixes or mapped addresses to smuggle
+        # non-public targets through the development exception.
+        local = allow_private_database and any(address in network for network in _DEV_DATABASE_NETWORKS)
+        if str(effective) in {"fd00:ec2::254", "168.63.129.16"} or effective.is_multicast or (not effective.is_global and not local):
             raise ValueError("Database host must resolve only to public addresses.")
-        if public_ip is None:
-            public_ip = str(address)
-    if public_ip is None:
+        if pin is None:
+            pin = str(address)
+    if pin is None:
         raise ValueError("Database host resolved to no addresses.")
-    return public_ip
+    return pin
 
 
 class DNSResolutionError(ValueError):

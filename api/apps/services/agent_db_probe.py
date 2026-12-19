@@ -117,10 +117,18 @@ def _assert_one(row: Any) -> None:
         raise RuntimeError("Database probe returned an unexpected result.")
 
 
+def _allow_any_host() -> bool:
+    return os.environ.get("MULTIRAG_ENV", "").strip().lower() == "development" and os.environ.get("ALLOW_ANY_HOST", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def probe_database(*, db_type: str, database: str, username: str, host: str, port: int, password: str) -> None:
     """Validate the destination before importing/connecting any driver."""
     try:
-        safe_host = assert_host_is_safe(host)
+        if _allow_any_host():
+            logging.warning("Development database probe permits loopback and private addresses")
+            safe_host = assert_host_is_safe(host, allow_private_database=True)
+        else:
+            safe_host = assert_host_is_safe(host)
     except ValueError as error:
         raise DatabaseProbePolicyError(str(error)) from error
     if not 1 <= port <= 65535:

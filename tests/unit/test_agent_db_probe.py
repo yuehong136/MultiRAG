@@ -173,3 +173,36 @@ def test_trino_cleanup_only_error_closes_session_and_propagates(monkeypatch: pyt
     assert closed == [True]
     session.close()
     assert closed == [True]
+
+
+@pytest.mark.parametrize(("environment", "value"), [("", "1"), ("production", "true"), ("development", "0"), ("development", ""), ("dev", "on"), ("development", "enabled")])
+def test_probe_opt_in_requires_both_flags(monkeypatch: pytest.MonkeyPatch, environment: str, value: str) -> None:
+    monkeypatch.setenv("MULTIRAG_ENV", environment)
+    monkeypatch.setenv("ALLOW_ANY_HOST", value)
+    monkeypatch.setattr(probe, "create_engine", lambda *_a, **_k: pytest.fail("private driver must not be constructed"))
+    with pytest.raises(probe.DatabaseProbePolicyError, match="public"):
+        probe.probe_database(db_type="postgres", database="db", username="user", host="127.0.0.1", port=5432, password="secret")
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "::1", "192.168.0.5", "10.0.0.2", "172.18.0.25", "fd12::1"])
+def test_probe_opt_in_pins_private_ip_without_changing_sql_or_urls(monkeypatch: pytest.MonkeyPatch, ip: str) -> None:
+    monkeypatch.setenv("MULTIRAG_ENV", "development")
+    monkeypatch.setenv("ALLOW_ANY_HOST", " YeS ")
+    addresses = [ip]
+    monkeypatch.setattr(ssrf_guard.socket, "getaddrinfo", lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 0)) for host in addresses])
+
+    def boundary(url: Any, **kwargs: Any) -> None:
+        assert url.host == ip
+        raise ProbeFailure
+
+    monkeypatch.setattr(probe, "create_engine", boundary)
+    with pytest.raises(ProbeFailure):
+        run("postgres")
+    with pytest.raises(ValueError):
+        ssrf_guard.assert_host_is_safe("db.example")
+    with pytest.raises(ValueError):
+        ssrf_guard.assert_url_is_safe("http://db.example")
+    for forbidden in ("169.254.169.254", "fd00:ec2::254", "168.63.129.16", "::ffff:168.63.129.16", "100.100.100.200", "fe80::1", "0.0.0.0", "224.0.0.1", "64:ff9b::7f00:1", "::ffff:127.0.0.1"):
+        addresses[:] = [ip, forbidden]
+        with pytest.raises(probe.DatabaseProbePolicyError):
+            run("postgres")

@@ -326,6 +326,19 @@ HF_ENDPOINT=https://hf-mirror.com uv run --script ragflow_deps/download_deps.py 
 - `STRICT_MODE`  
   是否启用严格模式。`1` 表示启用，`0` 表示禁用。启用后脚本遇到错误会立即退出。默认值为 `0`。
 
+### 开发环境的数据库连接测试
+
+默认情况下，`POST /api/v1/agents/test_db_connection` 只接受解析到公网的数据库主机。
+在**隔离的开发环境**里测试本机或内网数据库时，可在 API 进程环境中同时设置
+`MULTIRAG_ENV=development` 和 `ALLOW_ANY_HOST=1`，然后重启服务。
+使用 Compose 时，在本地覆盖文件中为对应服务设置这两个环境变量并重建容器。
+仅设置其中一个不会生效。生产环境请保留默认值 `production` 和 `0`。
+
+开启后，已登录的用户可通过连接测试访问回环地址、IPv4 私网和 IPv6 本地唯一路由地址。
+服务仍检查全部 DNS 结果，拒绝链路本地及云元数据地址，固定连接到通过校验的 IP，
+只执行连接测试的固定查询。该设置不会改变 SQL 工具、MCP 和其他 URL 的出站限制。
+测试结束后移除覆盖并重启服务。
+
 ### Admin Server 配置
 
 - `ADMIN_SVR_HTTP_PORT`  

@@ -77,10 +77,17 @@ def test_registered_probe_auth_and_wrapped_private_denials(release_api: dict[str
         assert snapshot(env["engine"]) == before and env["task_ids"] == []
         target = env["engine"].url
         real = {"db_type": "postgres", "database": target.database, "username": target.username, "host": "db.example", "port": target.port or 5432, "password": target.password}
-        # Admit only this fixture-owned endpoint for the positive driver test.
+        # Exercise the actual opt-in and resolver with a fixture-owned database.
+        assert target.host in {"127.0.0.1", "localhost", "::1"}
+        real["host"] = target.host
         with monkeypatch.context() as controlled:
+            controlled.setenv("ALLOW_ANY_HOST", "1")
+            controlled.setenv("MULTIRAG_ENV", "production")
+            assert env["client"].post(endpoint, json=real, timeout=30).json()["retcode"] != 0
+            assert not driver_calls
+            controlled.setenv("MULTIRAG_ENV", "development")
             controlled.setattr(agent_db_probe, "create_engine", original_engine)
-            controlled.setattr(agent_db_probe, "assert_host_is_safe", lambda _: target.host)
+            controlled.setattr(agent_db_probe, "assert_host_is_safe", original)
             for _ in range(3):
                 response = env["client"].post(endpoint, json=real, timeout=30)
                 assert response.status_code == 200 and response.json()["retcode"] == 0
