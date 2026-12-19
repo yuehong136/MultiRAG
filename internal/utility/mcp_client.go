@@ -27,8 +27,8 @@ const (
 )
 
 var (
-	ErrMCPProtocol   = errors.New("Invalid MCP discovery response.")
-	ErrMCPConnection = errors.New("MCP connection failed; check the endpoint and authentication settings.")
+	ErrMCPProtocol   = errors.New("invalid MCP discovery response")
+	ErrMCPConnection = errors.New("MCP connection failed, check the endpoint and authentication settings")
 )
 
 // Tool preserves the advertised descriptor for callers that cache tool metadata.
@@ -428,12 +428,13 @@ func mcpStreamableSend(ctx context.Context, client *http.Client, endpoint, sessi
 		return nil, newSession, ErrMCPConnection
 	}
 	if payload.ID == nil {
-		_, err := readMCPBody(ctx, res.Body)
+		_, err = readMCPBody(ctx, res.Body)
 		return nil, newSession, err
 	}
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if media == "text/event-stream" {
-		result, err := readMCPSSEReply(ctx, newMCPSSEReader(res.Body), *payload.ID)
+		var result json.RawMessage
+		result, err = readMCPSSEReply(ctx, newMCPSSEReader(res.Body), *payload.ID)
 		return result, newSession, err
 	}
 	if media != "application/json" {

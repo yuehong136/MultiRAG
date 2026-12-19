@@ -16,13 +16,13 @@ import (
 
 func SendResetCodeEmail(ctx context.Context, cfg common.SMTPConfig, toEmail, otp string, ttlMinutes int) error {
 	if cfg.MailServer == "" || cfg.MailPort < 1 || cfg.MailPort > 65535 {
-		return fmt.Errorf("smtp is not configured")
+		return fmt.Errorf("SMTP is not configured")
 	}
 	if cfg.MailUseSSL && cfg.MailUseTLS {
-		return fmt.Errorf("choose one smtp TLS mode")
+		return fmt.Errorf("choose one SMTP TLS mode")
 	}
 	if cfg.MailUsername != "" && !cfg.MailUseSSL && !cfg.MailUseTLS {
-		return fmt.Errorf("smtp authentication requires TLS")
+		return fmt.Errorf("SMTP authentication requires TLS")
 	}
 	from := cfg.MailFromAddress
 	if from == "" {
@@ -30,7 +30,7 @@ func SendResetCodeEmail(ctx context.Context, cfg common.SMTPConfig, toEmail, otp
 	}
 	fromAddress, err := mail.ParseAddress(from)
 	if err != nil || fromAddress.Address != from || strings.ContainsAny(from+toEmail+cfg.MailFromName, "\r\n") {
-		return fmt.Errorf("invalid smtp address")
+		return fmt.Errorf("invalid SMTP address")
 	}
 	to, err := mail.ParseAddress(toEmail)
 	if err != nil || to.Address != toEmail {
@@ -41,7 +41,7 @@ func SendResetCodeEmail(ctx context.Context, cfg common.SMTPConfig, toEmail, otp
 		seconds = 10
 	}
 	if seconds < 1 || seconds > 120 {
-		return fmt.Errorf("invalid smtp timeout")
+		return fmt.Errorf("invalid SMTP timeout")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
@@ -71,7 +71,7 @@ func SendResetCodeEmail(ctx context.Context, cfg common.SMTPConfig, toEmail, otp
 	defer client.Close()
 	if cfg.MailUseTLS {
 		if ok, _ := client.Extension("STARTTLS"); !ok {
-			return fmt.Errorf("smtp STARTTLS is unavailable")
+			return fmt.Errorf("SMTP STARTTLS is unavailable")
 		}
 		if err = client.StartTLS(tlsConfig); err != nil {
 			return err

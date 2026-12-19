@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var errUnsafeMCPURL = errors.New("MCP endpoint must resolve only to public HTTP addresses.")
+var errUnsafeMCPURL = errors.New("MCP endpoint must resolve only to public HTTP addresses")
 
 // AssertURLSafe validates the endpoint and all DNS answers before returning a
 // single pin. Resolution shares the caller's cancellation and deadline.
@@ -36,7 +36,7 @@ func assertURLSafe(ctx context.Context, rawURL string, lookup func(context.Conte
 		return "", "", errUnsafeMCPURL
 	}
 	if port := endpoint.Port(); port != "" {
-		if _, err := net.LookupPort("tcp", port); err != nil {
+		if _, err = net.LookupPort("tcp", port); err != nil {
 			return "", "", errUnsafeMCPURL
 		}
 	}
@@ -52,8 +52,8 @@ func assertURLSafe(ctx context.Context, rawURL string, lookup func(context.Conte
 	}
 	first := ""
 	for _, answer := range answers {
-		ip, err := netip.ParseAddr(answer)
-		if err != nil || !IsPublicAddress(ip) {
+		ip, parseErr := netip.ParseAddr(answer)
+		if parseErr != nil || !IsPublicAddress(ip) {
 			return "", "", errUnsafeMCPURL
 		}
 		if first == "" {
