@@ -176,6 +176,11 @@ func SortAndTrimRelations(relations map[Edge]*KGRelation, topN int) []ScoredRela
 // NumTokensFromString counts the same model tokens as the chat pipeline.
 func NumTokensFromString(value string) int { return tokenizer.NumTokensFromString(value) }
 
+// TrimContentToTokenLimit shares the chat tokenizer and UTF-8 boundary rules.
+func TrimContentToTokenLimit(value string, limit int) string {
+	return tokenizer.TrimContentToTokenLimit(value, limit)
+}
+
 func kgCSVRecord(fields []string) string {
 	var output strings.Builder
 	writer := csv.NewWriter(&output)

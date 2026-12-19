@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"multirag/internal/agent/runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,6 +151,13 @@ func (s *AgentService) UpdateAgentTags(ctx context.Context, userID, canvasID str
 
 // AgentItem is one entry in the list response.
 type AgentItem struct {
+	Description  *string `json:"description,omitempty"`
+	UserID       string  `json:"user_id"`
+	TenantID     string  `json:"tenant_id"`
+	Nickname     string  `json:"nickname"`
+	TenantAvatar *string `json:"tenant_avatar,omitempty"`
+	Tags         string  `json:"tags"`
+
 	ID             string  `json:"id"`
 	Avatar         *string `json:"avatar,omitempty"`
 	Title          *string `json:"title,omitempty"`
@@ -166,8 +174,27 @@ type ListAgentsResponse struct {
 	Total  int64        `json:"total"`
 }
 
-func toAgentItem(c *entity.UserCanvas) *AgentItem {
+type AgentTagCount struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
+	nickname := ""
+	if c.Nickname != nil {
+		nickname = *c.Nickname
+	}
+	if nickname == "" {
+		nickname = c.TenantID
+	}
+
 	return &AgentItem{
+		Description:    c.Description,
+		UserID:         c.UserID,
+		TenantID:       c.TenantID,
+		Nickname:       nickname,
+		TenantAvatar:   c.TenantAvatar,
+		Tags:           c.Tags,
 		ID:             c.ID,
 		Avatar:         c.Avatar,
 		Title:          c.Title,
@@ -191,6 +218,7 @@ func (s *AgentService) ListAgents(
 	desc bool,
 	ownerIDs []string,
 	canvasCategory, canvasType string,
+	tags []string,
 ) (*ListAgentsResponse, common.ErrorCode, error) {
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
@@ -214,13 +242,13 @@ func (s *AgentService) ListAgents(
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
 	}
 	// Build the set of tenant IDs the user is authorised to query.
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+	memberships, err := s.userTenantDAO.GetActiveByUserIDWithContext(ctx, userID)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read tenant memberships.")
 	}
-	authorised := make(map[string]struct{}, len(tenantIDs)+1)
-	for _, id := range tenantIDs {
-		authorised[id] = struct{}{}
+	authorised := make(map[string]struct{}, len(memberships)+1)
+	for _, membership := range memberships {
+		authorised[membership.TenantID] = struct{}{}
 	}
 	authorised[userID] = struct{}{}
 
@@ -251,6 +279,7 @@ func (s *AgentService) ListAgents(
 		keywords,
 		canvasCategory,
 		canvasType,
+		tags,
 	)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agents.")
@@ -343,7 +372,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 			parsed = parsed.AddDate(0, 0, 1).Add(-time.Nanosecond)
 		}
 	case strings.Contains(value, "T"):
-		parsed, err = time.Parse(time.RFC3339Nano, value)
+		parsed, err = common.ParseISO8601(value)
 	default:
 		parsed, err = time.ParseInLocation("2006-01-02 15:04:05", value, time.Local)
 	}
@@ -654,7 +683,7 @@ func (s *AgentService) RunAgentWithWebhook(ctx context.Context, userID string, c
 	go func() {
 		defer close(out)
 		for ev := range events {
-			data, err := json.Marshal(ev.Data)
+			data, err := runtime.SafeJSONMarshal(ev.Data)
 			if err != nil {
 				data = []byte(`{"message":"Cannot serialize webhook event"}`)
 				ev.Event = "error"
@@ -667,4 +696,29 @@ func (s *AgentService) RunAgentWithWebhook(ctx context.Context, userID string, c
 		}
 	}()
 	return out, nil
+}
+
+// ListAgentTags returns tags sorted by usage count, then by name.
+func (s *AgentService) ListAgentTags(ctx context.Context, userID, category string) ([]AgentTagCount, common.ErrorCode, error) {
+	if userID == "" {
+		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
+	}
+	if category != "" && category != "agent_canvas" && category != "dataflow_canvas" {
+		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
+	}
+	counts, err := s.canvasDAO.ListTags(ctx, userID, category)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("Unable to list agent tags.")
+	}
+	tags := make([]AgentTagCount, 0, len(counts))
+	for tag, count := range counts {
+		tags = append(tags, AgentTagCount{Tag: tag, Count: count})
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if tags[i].Count == tags[j].Count {
+			return tags[i].Tag < tags[j].Tag
+		}
+		return tags[i].Count > tags[j].Count
+	})
+	return tags, common.CodeSuccess, nil
 }

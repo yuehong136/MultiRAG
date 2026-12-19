@@ -42,6 +42,7 @@ var unavailableTools = map[string]string{
 var registry = map[string]Factory{
 	"akshare":           noConfig("akshare", func() einotool.BaseTool { return NewAkShareTool() }),
 	"arxiv":             noConfig("arxiv", func() einotool.BaseTool { return NewArxivTool() }),
+	"bgpt":              buildBGPTTool,
 	"code_exec":         noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
 	"crawler":           noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"deepl":             noConfig("deepl", func() einotool.BaseTool { return NewDeepLTool() }),
@@ -220,4 +221,35 @@ func intParam(params map[string]any, key string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// Keep the API key in node configuration and out of model-generated arguments.
+func buildBGPTTool(params map[string]any) (einotool.BaseTool, error) {
+	b := NewBGPTTool()
+	for key := range params {
+		switch key {
+		case "api_key":
+			value, ok := stringParam(params, key)
+			if !ok {
+				return nil, fmt.Errorf("bgpt: invalid API key")
+			}
+			b.defaults.APIKey = value
+		case "top_n", "days_back":
+			if key == "days_back" && (params[key] == nil || params[key] == "") {
+				continue
+			}
+			value, ok := intParam(params, key)
+			if !ok || value <= 0 {
+				return nil, fmt.Errorf("bgpt: invalid %s", key)
+			}
+			if key == "top_n" {
+				b.defaults.MaxResults = value
+			} else {
+				b.defaults.DaysBack = value
+			}
+		default:
+			return nil, fmt.Errorf("bgpt: unknown configuration field")
+		}
+	}
+	return b, nil
 }

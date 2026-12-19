@@ -146,8 +146,8 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		return
 	}
 
-	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords"} {
-		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "keywords" && key != "canvas_type" && strings.TrimSpace(values[0]) == "")) {
+	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords", "tags"} {
+		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "tags" && key != "keywords" && key != "canvas_type" && strings.TrimSpace(values[0]) == "")) {
 			jsonError(c, common.CodeArgumentError, "invalid query parameter")
 			return
 		}
@@ -190,6 +190,12 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		}
 	}
 
+	var tags []string
+	for tag := range strings.SplitSeq(c.Query("tags"), ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
 	result, code, err := h.agentService.ListAgents(
 		c.Request.Context(),
 		user.ID,
@@ -201,6 +207,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		ownerIDs,
 		canvasCategory,
 		c.Query("canvas_type"),
+		tags,
 	)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
@@ -432,4 +439,22 @@ func (h *AgentHandler) GetPrompts(c *gin.Context) {
 		"task_analysis":   prompts[0] + "\n\n" + prompts[1],
 		"plan_generation": prompts[2], "reflection": prompts[3], "citation_guidelines": prompts[4],
 	}, "success")
+}
+
+func (h *AgentHandler) ListAgentTags(c *gin.Context) {
+	user, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, msg)
+		return
+	}
+	if len(c.QueryArray("canvas_category")) > 1 {
+		jsonError(c, common.CodeArgumentError, "invalid canvas_category")
+		return
+	}
+	tags, code, err := h.agentService.ListAgentTags(c.Request.Context(), user.ID, strings.TrimSpace(c.Query("canvas_category")))
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": tags, "message": "success"})
 }

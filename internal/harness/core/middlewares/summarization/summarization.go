@@ -272,10 +272,19 @@ func extractText[M core.MessageType](msg M) string {
 }
 
 func truncateText(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	// Slice on a rune boundary; [:maxLen] indexes bytes and can split a
+	// multi-byte UTF-8 character, producing invalid output in the summary.
+	runes := []rune(s)
+	if maxLen >= len(runes) {
+		return s
+	}
+	return string(runes[:maxLen]) + "..."
 }
 
 func buildSummaryPrompt[M core.MessageType](content string) M {

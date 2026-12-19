@@ -21,6 +21,7 @@ package canvas
 
 import (
 	"encoding/json"
+	"multirag/internal/agent/runtime"
 )
 
 // CanvasStateSerializer marshals a *CanvasState (or any value) to/from
@@ -30,7 +31,7 @@ type CanvasStateSerializer struct{}
 
 // Marshal implements compose.Serializer.
 func (CanvasStateSerializer) Marshal(v any) ([]byte, error) {
-	return json.Marshal(v)
+	return runtime.SafeJSONMarshal(v)
 }
 
 // Unmarshal implements compose.Serializer. The caller passes a pointer

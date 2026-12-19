@@ -23,8 +23,11 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
+	"multirag/internal/router"
+	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"net/http/httptest"
 )
 
 // Actual handler/HTTP/PostgreSQL acceptance; principal injection is controlled.
@@ -57,7 +60,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Close() })
 	name := "multirag_after98_a_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version"}})
+	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version", "t_ai_users", "t_ai_tenants", "t_ai_user_tenants"}})
 	var present bool
 	if err = admin.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)", name).Scan(&present); err != nil || present {
 		t.Fatal("database absence precondition", err)
@@ -91,11 +94,23 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	old := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = old })
-	if err = db.AutoMigrate(&entity.UserCanvas{}, &entity.CanvasTemplate{}, &entity.UserCanvasVersion{}); err != nil {
+	if err = db.AutoMigrate(&entity.UserCanvas{}, &entity.CanvasTemplate{}, &entity.UserCanvasVersion{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}); err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{"owned", "team", "other", "moved"}
 	journal.Event("reserve-rows", map[string]any{"database": name, "canvases": ids, "templates": []string{"template-a", "template-b", "template-old"}, "versions": []string{"version-owned"}, "principals": []string{"owner", "reader", "foreign"}})
+	active := "1"
+	for _, id := range []string{"owner", "reader", "foreign"} {
+		if err = db.Create(&entity.User{ID: id, Nickname: "name-" + id, Email: id + "@example.invalid", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = db.Create(&entity.UserTenant{ID: "joined", UserID: "owner", TenantID: "foreign", Role: "normal", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	stamp := int64(1)
 	for _, id := range ids {
 		owner := "owner"
@@ -104,7 +119,13 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			owner = "foreign"
 			permission = "team"
 		}
-		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Permission: permission, Tags: "protected", DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
+		tags := "protected"
+		kind := "chat"
+		if id == "team" {
+			tags = "protected, 100%_[x],protected"
+			kind = "workflow"
+		}
+		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Permission: permission, Tags: tags, CanvasType: &kind, DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,6 +171,8 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	})
 	h := handler.NewAgentHandler(service.NewAgentService())
 	r.GET("/api/v1/agents/templates", h.ListTemplates)
+	r.GET("/api/v1/agents", h.ListAgents)
+	r.GET("/api/v1/agents/tags", h.ListAgentTags)
 	r.GET("/api/v1/agents/:agent_id/versions", h.ListAgentVersions)
 	r.PUT("/api/v1/agents/:agent_id/tags", h.UpdateAgentTags)
 	journal.Event("reserve-listener", map[string]any{"network": "tcp4", "address": cfg.Listen, "pid": os.Getpid()})
@@ -271,6 +294,50 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := snapshot("t_ai_user_canvases", "moved")
+	assertCode(request("GET", base+"/tags", "", ""), common.CodeUnauthorized)
+	assertCode(request("GET", base+"?tags=a&tags=b", "", "owner"), common.CodeArgumentError)
+	assertCode(request("GET", base+"?owner_ids=reader&tags=a", "", "owner"), common.CodeOperatingError)
+	for _, test := range []struct {
+		filter, actor string
+		total         int
+	}{
+		{"?tags=a,protected&page=1&page_size=1", "owner", 3},
+		{"?tags=protect", "owner", 0}, {"?tags=%25", "owner", 0},
+		{"?tags=%20a,%20b,%20&canvas_type=chat", "owner", 1},
+		{"?tags=protected&owner_ids=foreign", "owner", 1},
+		{"?tags=protected", "reader", 0}, {"?owner_ids=", "owner", 0},
+		{"?canvas_type=workflow&tags=" + url.QueryEscape("100%_[x]"), "owner", 1},
+	} {
+		got := request("GET", base+test.filter, "", test.actor)
+		assertCode(got, common.CodeSuccess)
+		data := got["data"].(map[string]any)
+		rows := data["canvas"].([]any)
+		if data["total"] != float64(test.total) || len(rows) != min(test.total, 1) {
+			t.Fatalf("%s: %+v", test.filter, data)
+		}
+		if strings.Contains(test.filter, "workflow") {
+			row := rows[0].(map[string]any)
+			if row["id"] != "team" || row["nickname"] != "name-foreign" || row["user_id"] != "foreign" || row["tenant_id"] != "foreign" || row["tags"] != "protected, 100%_[x],protected" || row["dsl"] != nil {
+				t.Fatal("projection", row)
+			}
+		}
+	}
+	checkCounts := func(actor, expected string) {
+		t.Helper()
+		got := request("GET", base+"/tags?canvas_category=agent_canvas", "", actor)
+		assertCode(got, common.CodeSuccess)
+		raw, _ := json.Marshal(got["data"])
+		if string(raw) != expected {
+			t.Fatalf("actor=%s tags=%s", actor, raw)
+		}
+	}
+	checkCounts("owner", `[{"count":2,"tag":"protected"},{"count":1,"tag":"100%_[x]"},{"count":1,"tag":"a"},{"count":1,"tag":"b"}]`)
+	checkCounts("reader", "[]")
+	if _, err = reader.Exec("UPDATE t_ai_user_tenants SET status='0' WHERE id='joined'"); err != nil {
+		t.Fatal(err)
+	}
+	checkCounts("owner", `[{"count":1,"tag":"a"},{"count":1,"tag":"b"},{"count":1,"tag":"protected"}]`)
+	journal.Event("visible-tags", map[string]any{"literal_csv": true, "owner_ids": true, "revoked": true, "pagination": true, "canvas_type": true})
 	assertCode(request("PUT", base+"/moved/tags", `{"tags":["stale-owner"]}`, "owner"), common.CodeOperatingError)
 	if snapshot("t_ai_user_canvases", "moved") != moved {
 		t.Fatal("stale owner wrote")
@@ -304,5 +371,73 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	if len(result["data"].([]any)) != 0 {
 		t.Fatal("empty catalogue shape", result)
 	}
+	testMCPAuthenticatedCatalog(t, db, journal)
 	journal.Event("http-sql-readback", map[string]any{"templates_multilingual_dsl_stable": true, "strict_tags": true, "owner_only": true, "timestamp": updated, "explicit_empty": true, "rollback": true, "cancellation": true, "versions_other_canvas_unchanged": true, "principal": "controlled middleware; production Router/JWT separately"})
+}
+
+// Exercise Router.Setup with real API credentials and tenant membership.
+func testMCPAuthenticatedCatalog(t *testing.T, db *gorm.DB, journal *testsupport.CaseJournal) {
+	journal.Event("reserve-mcp-catalog", map[string]any{"tables": []string{"t_ai_api_tokens", "t_ai_knowledgebases", "t_ai_dialogs"}, "owner": "owner", "other": "foreign"})
+	previous := local.GetAdminStatus()
+	local.SetAdminStatus(0, "MCP catalog test")
+	t.Cleanup(func() { local.SetAdminStatus(previous.Status, previous.Reason) })
+	if err := db.AutoMigrate(&entity.APIToken{}, &entity.Knowledgebase{}, &entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	token, beta := uuid.NewString(), uuid.NewString()
+	if err := db.Model(&entity.User{}).Where("id=?", "owner").Update("access_token", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.APIToken{TenantID: "owner", Token: token, Beta: &beta}).Error; err != nil {
+		t.Fatal(err)
+	}
+	active := "1"
+	for _, id := range []string{"owner", "foreign"} {
+		if err := db.Create(&entity.UserTenant{ID: "own-" + id, UserID: id, TenantID: id, Role: "owner", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.Knowledgebase{ID: "kb-" + id, Name: "dataset-" + id, TenantID: id, CreatedBy: id, EmbdID: "model-" + id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.Chat{ID: "chat-" + id, Name: &id, TenantID: id, PromptConfig: entity.JSONMap{}, LLMSetting: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds := service.NewDatasetService()
+	ds.Retrieval = service.NewChunkService()
+	app := gin.New()
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes.SetMCPServerHandler(handler.NewMCPServerHandler(ds.ListMCPDatasets, service.NewChatService().ListMCPChats, ds.MCPRetrieval))
+	routes.Setup(app)
+	call := func(auth, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/mcp", strings.NewReader(body))
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("status=%d want=%d", w.Code, want)
+		}
+		return w.Body.String()
+	}
+	for _, invalid := range []string{"", beta, "invalid"} {
+		call(invalid, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 401)
+	}
+	for tool, id := range map[string]string{"list_datasets": "kb-owner", "list_chats": "chat-owner"} {
+		body := call(token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`"}}`, 200)
+		if !strings.Contains(body, id) || strings.Contains(body, "foreign") {
+			t.Fatalf("catalog: %s", body)
+		}
+	}
+	denied := call(token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"multirag_retrieval","arguments":{"question":"lookup","dataset_ids":["kb-foreign"]}}}`, 200)
+	if !strings.Contains(denied, `"isError":true`) || strings.Contains(denied, "foreign") {
+		t.Fatalf("cross-tenant request: %s", denied)
+	}
+	if body := call(token, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202); body != "" {
+		t.Fatal(body)
+	}
+	call(token, strings.Repeat(" ", 1<<20+1), 400)
+	journal.Event("mcp-auth", map[string]any{"anonymous_beta_invalid_denied": true, "sql_api_token": true, "foreign_denied": true})
 }

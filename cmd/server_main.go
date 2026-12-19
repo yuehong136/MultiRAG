@@ -249,6 +249,7 @@ func startServer(config *server.Config) {
 	agentHandler := handler.NewAgentHandler(agentService)
 	botHandler := handler.NewBotHandler(service.NewBotService(agentService, chatSessionService))
 	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, kbHandler, chunkHandler, chatHandler, chatChannelHandler, langfuseHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler, agentHandler, botHandler)
+	r.SetMCPServerHandler(handler.NewMCPServerHandler(datasetsService.ListMCPDatasets, chatService.ListMCPChats, datasetsService.MCPRetrieval))
 	r.SetSearchbotHandler(searchbotHandler)
 	r.SetModelHandler(handler.NewModelHandler(modelProviderService))
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(service.NewFileCommitService()))

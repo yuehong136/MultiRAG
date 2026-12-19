@@ -30,6 +30,7 @@ import (
 	"multirag/internal/agent/component/prompts"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity/models"
+	"multirag/internal/tokenizer"
 
 	"go.uber.org/zap"
 	"multirag/internal/common"
@@ -199,6 +200,14 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 	if chatModel == nil {
 		return nil, fmt.Errorf("component: resolved model is nil")
 	}
+	window := 0
+	if configured, ok := chatModel.(interface{ ContextWindow() int }); ok {
+		window = configured.ContextWindow()
+	}
+	req.Messages, err = fitLLMMessages(req.Messages, window)
+	if err != nil {
+		return nil, err
+	}
 	options := thinkingOptions(req.Thinking)
 	if req.Temperature != nil {
 		options = append(options, model.WithTemperature(float32(*req.Temperature)))
@@ -221,6 +230,62 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 		resp.Tokens = out.ResponseMeta.Usage.TotalTokens
 	}
 	return resp, nil
+}
+
+// fitLLMMessages runs after prompt expansion, history, files and retry text
+// are assembled. Count textual parts without charging base64 image bytes.
+func fitLLMMessages(messages []schema.Message, window int) ([]schema.Message, error) {
+	if len(messages) == 0 || messages[len(messages)-1].Role != schema.User {
+		return nil, fmt.Errorf("LLM requires a final user message")
+	}
+	costs := make([]tokenizer.MessageCost, len(messages))
+	for i, msg := range messages {
+		costs[i] = tokenizer.MessageCost{System: msg.Role == schema.System, Tokens: tokenizer.NumTokensFromString(msg.Content), Fixed: tokenizer.NumTokensFromString(msg.ReasoningContent)}
+		if len(msg.ToolCalls) > 0 {
+			data, err := json.Marshal(msg.ToolCalls)
+			if err != nil {
+				return nil, err
+			}
+			costs[i].Fixed += tokenizer.NumTokensFromString(string(data))
+		}
+		for _, part := range msg.UserInputMultiContent {
+			if part.Type == schema.ChatMessagePartTypeText {
+				costs[i].Tokens += tokenizer.NumTokensFromString(part.Text)
+			}
+		}
+	}
+	limits, err := tokenizer.MessageTokenLimits(costs, window, 0)
+	if err != nil {
+		return nil, err
+	}
+	fitted := make([]schema.Message, 0, len(messages))
+	for i, msg := range messages {
+		available := limits[i]
+		if available < 0 {
+			continue
+		}
+		if costs[i].Tokens > available {
+			msg.Content = tokenizer.TrimContentToTokenLimit(msg.Content, available)
+			available -= tokenizer.NumTokensFromString(msg.Content)
+			parts := make([]schema.MessageInputPart, 0, len(msg.UserInputMultiContent))
+			for _, part := range msg.UserInputMultiContent {
+				if part.Type == schema.ChatMessagePartTypeText {
+					part.Text = tokenizer.TrimContentToTokenLimit(part.Text, available)
+					if part.Text == "" {
+						continue
+					}
+					available -= tokenizer.NumTokensFromString(part.Text)
+				}
+				parts = append(parts, part)
+			}
+			msg.UserInputMultiContent = parts
+		}
+		if strings.TrimSpace(msg.Content) == "" && len(msg.UserInputMultiContent) == 0 {
+			return nil, fmt.Errorf("LLM message empty after fitting context")
+		}
+		fitted = append(fitted, msg)
+	}
+	return fitted, nil
 }
 
 // toEinoMessages converts the LLM component's Message slice to eino's.

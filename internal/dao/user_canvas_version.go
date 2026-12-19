@@ -65,10 +65,13 @@ type AgentCanvas struct {
 }
 
 func accessibleCanvasQuery(ctx context.Context, userID, canvasID string) *gorm.DB {
+	return visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.id = ?", canvasID)
+}
+
+func visibleCanvasQuery(ctx context.Context, userID string) *gorm.DB {
 	return DB.WithContext(ctx).Model(&entity.UserCanvas{}).
 		Joins("JOIN t_ai_users AS owner ON owner.id = t_ai_user_canvases.user_id AND owner.status = ? AND owner.is_active = ?", "1", true).
 		Joins("JOIN t_ai_tenants AS tenant ON tenant.id = t_ai_user_canvases.user_id AND tenant.status = ?", "1").
-		Where("t_ai_user_canvases.id = ?", canvasID).
 		Where("EXISTS (SELECT 1 FROM t_ai_users AS actor WHERE actor.id = ? AND actor.status = ? AND actor.is_active = ?)", userID, "1", true).
 		Where("t_ai_user_canvases.user_id = ? OR (t_ai_user_canvases.permission = ? AND EXISTS (SELECT 1 FROM t_ai_user_tenants AS membership WHERE membership.user_id = ? AND membership.tenant_id = t_ai_user_canvases.user_id AND membership.status = ? AND membership.role IN ?))", userID, "team", userID, "1", []string{"normal", "admin"})
 }

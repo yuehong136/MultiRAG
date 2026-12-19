@@ -30,6 +30,16 @@ func NewEinoChatModel(cm *ChatModel, config *ChatConfig) *EinoChatModel {
 	}
 	return result
 }
+
+// ContextWindow exposes the authorized model's limit before any per-request
+// max_tokens option overrides the output budget.
+func (m *EinoChatModel) ContextWindow() int {
+	if m == nil || m.config.MaxTokens == nil {
+		return 0
+	}
+	return *m.config.MaxTokens
+}
+
 func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	if m == nil {
 		return nil, fmt.Errorf("nil chat model")

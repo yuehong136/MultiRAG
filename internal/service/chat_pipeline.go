@@ -156,57 +156,97 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 	return frame, ctx.Err()
 }
 
-// fitChatHistory preserves the configured system message and latest user turn,
-// including its image parts. Drop older complete turns when the bound model
-// declares a context window, and reserve room for the generated answer.
+// fitChatHistory preserves metadata and non-text parts of retained messages.
+// The configured context window and requested output length are distinct.
 func fitChatHistory(history []models.Message, model *models.ChatModel, settings map[string]interface{}) ([]models.Message, error) {
-	limit := model.ModelConfig.MaxTokens
-	if limit == nil || *limit <= 0 {
-		return history, nil
+	if len(history) == 0 || history[len(history)-1].Role != "user" {
+		return nil, fmt.Errorf("%w: final user message required", ErrRetrievalArgument)
 	}
-	budget := *limit - *limit/20
-	tokenCount := func(message models.Message) int {
-		// The text extractor skips base64 image bytes and retains all text parts.
-		return 4 + tokenizer.NumTokensFromString(completionQuestion(message.Content))
+	window := tokenizer.DefaultContextWindow
+	if limit := model.ModelConfig.MaxTokens; limit != nil && *limit > 0 {
+		window = *limit
 	}
-	start := 0
-	used := 0
-	if history[0].Role == "system" {
-		used = tokenCount(history[0])
-		start++
-	}
-	keep := len(history)
-	for i := len(history) - 1; i >= start; i-- {
-		n := tokenCount(history[i])
-		if used+n > budget {
-			break
+	costs := make([]tokenizer.MessageCost, len(history))
+	for i, message := range history {
+		costs[i].System = message.Role == "system"
+		if message.ReasoningContent != nil {
+			costs[i].Fixed = tokenizer.NumTokensFromString(*message.ReasoningContent)
 		}
-		used += n
-		keep = i
+		if len(message.ToolCalls) > 0 {
+			data, err := json.Marshal(message.ToolCalls)
+			if err != nil {
+				return nil, err
+			}
+			costs[i].Fixed += tokenizer.NumTokensFromString(string(data))
+		}
+		if text, ok := message.Content.(string); ok {
+			costs[i].Tokens = tokenizer.NumTokensFromString(text)
+		} else if message.Content != nil {
+			parts, err := models.ContentParts(message.Content)
+			if err != nil {
+				return nil, err
+			}
+			for _, part := range parts {
+				if part["type"] == "text" {
+					costs[i].Tokens += tokenizer.NumTokensFromString(part["text"].(string))
+				}
+			}
+		}
 	}
-	if keep == len(history) {
-		return nil, fmt.Errorf("%w: prompt exceeds the model context window", ErrRetrievalArgument)
+	const overhead = 4
+	limits, err := tokenizer.MessageTokenLimits(costs, window, overhead)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRetrievalArgument, err)
 	}
-	for keep > start && keep < len(history)-1 && history[keep].Role != "user" {
-		used -= tokenCount(history[keep])
-		keep++
+	fitted := make([]models.Message, 0, len(history))
+	remaining := window
+	for i, message := range history {
+		available := limits[i]
+		if available < 0 {
+			continue
+		}
+		remaining -= available + costs[i].Fixed + overhead
+		if available < costs[i].Tokens {
+			if text, ok := message.Content.(string); ok {
+				message.Content = tokenizer.TrimContentToTokenLimit(text, available)
+			} else {
+				parts, err := models.ContentParts(message.Content)
+				if err != nil {
+					return nil, err
+				}
+				kept := make([]map[string]any, 0, len(parts))
+				for _, part := range parts {
+					if part["type"] == "text" {
+						text := tokenizer.TrimContentToTokenLimit(part["text"].(string), available)
+						if text == "" {
+							continue
+						}
+						available -= tokenizer.NumTokensFromString(text)
+						part = maps.Clone(part)
+						part["text"] = text
+					}
+					kept = append(kept, part)
+				}
+				message.Content = kept
+			}
+		}
+		fitted = append(fitted, message)
 	}
-	remaining := *limit - used
-	// Preserve typed/JSON-number inputs and let the model validate malformed settings.
-	if raw, ok := settings["max_tokens"]; ok {
-		data, err := json.Marshal(raw)
-		var requested int
-		if err == nil && json.Unmarshal(data, &requested) == nil && requested > remaining {
+	if err := models.ValidateMessages(fitted); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRetrievalArgument, err)
+	}
+	if settings != nil {
+		if raw, ok := settings["max_tokens"]; ok {
+			data, err := json.Marshal(raw)
+			var requested int
+			if err == nil && json.Unmarshal(data, &requested) == nil && requested > remaining {
+				settings["max_tokens"] = remaining
+			}
+		} else if model.ModelConfig.MaxTokens != nil {
 			settings["max_tokens"] = remaining
 		}
-	} else {
-		settings["max_tokens"] = remaining
 	}
-	if keep == start {
-		return history, nil
-	}
-	out := append([]models.Message{}, history[:start]...)
-	return append(out, history[keep:]...), nil
+	return fitted, nil
 }
 
 func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entity.Chat) (*models.ChatModel, error) {
@@ -663,7 +703,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	if err != nil {
 		return nil, err
 	}
-	window := DefaultAskTokenBudget
+	window := tokenizer.DefaultContextWindow
 	if len(chunks) > 0 {
 		knowledge.model, err = s.completionModel(ctx, dialog)
 		if err != nil {

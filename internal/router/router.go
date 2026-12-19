@@ -42,6 +42,7 @@ type Router struct {
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
 	mcpHandler           *handler.MCPHandler
+	mcpServerHandler     *handler.MCPServerHandler
 	searchHandler        *handler.SearchHandler
 	fileHandler          *handler.FileHandler
 	fileCommitHandler    *handler.FileCommitHandler
@@ -104,6 +105,9 @@ func NewRouter(
 		taskHandler:          taskHandler,
 	}
 }
+
+// SetMCPServerHandler connects the embedded tools to the configured search service.
+func (r *Router) SetMCPServerHandler(h *handler.MCPServerHandler) { r.mcpServerHandler = h }
 
 // SetModelHandler binds the shared static model catalog service.
 func (r *Router) SetModelHandler(modelHandler *handler.ModelHandler) {
@@ -238,6 +242,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 	authorized.Use(r.authHandler.AuthMiddleware())
 	{
 		authorized.GET("/api/v1/plugin/tools", r.pluginHandler.ListLLMTools)
+		if r.mcpServerHandler != nil {
+			authorized.POST("/api/v1/mcp", r.mcpServerHandler.HandleMCP)
+		}
 		authorized.GET("/api/v1/mcp/servers", r.mcpHandler.ListMCPServers)
 		authorized.POST("/api/v1/mcp/servers", r.mcpHandler.CreateMCPServer)
 		authorized.POST("/api/v1/mcp/servers/import", r.mcpHandler.ImportMCPServers)
@@ -420,6 +427,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 
 			v1.GET("/agents", r.agentHandler.ListAgents)
+			v1.GET("/agents/tags", r.agentHandler.ListAgentTags)
 			v1.POST("/agents/test_db_connection", r.agentHandler.TestDBConnection)
 			v1.GET("/agents/prompts", r.agentHandler.GetPrompts)
 			v1.GET("/agents/templates", r.agentHandler.ListTemplates)

@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"multirag/internal/agent/runtime"
 	"net/http"
 	"strings"
 	"time"
@@ -101,7 +102,7 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 		data["event"] = f.Event
 		data["message_id"] = f.MessageID
 	}
-	b, err := json.Marshal(payload)
+	b, err := runtime.SafeJSONMarshal(payload)
 	if err != nil {
 		return err
 	}

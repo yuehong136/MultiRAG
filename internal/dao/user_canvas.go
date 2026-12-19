@@ -19,6 +19,8 @@ package dao
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"multirag/internal/entity"
 
 	"gorm.io/gorm"
@@ -89,7 +91,7 @@ func (dao *UserCanvasDAO) GetList(
 	orderby string,
 	desc bool,
 	id, title string,
-	canvasCategory string,
+	canvasCategory, canvasType string,
 ) ([]*entity.UserCanvas, error) {
 
 	query := DB.Model(&entity.UserCanvas{}).
@@ -108,6 +110,9 @@ func (dao *UserCanvasDAO) GetList(
 		query = query.Where("canvas_category = ?", "agent_canvas")
 	}
 
+	if canvasType != "" {
+		query = query.Where("canvas_type = ?", canvasType)
+	}
 	query = query.Order(userCanvasOrderClause(orderby, desc))
 
 	// Pagination
@@ -179,9 +184,27 @@ func (dao *UserCanvasDAO) GetAllCanvasIDsByUserID(userID string) ([]string, erro
 	return canvasIDs, err
 }
 
-// ListByTenantIDs applies the selected owners to both private and team visibility.
-func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords, category, canvasType string) ([]*entity.UserCanvas, int64, error) {
-	rows := []*entity.UserCanvas{}
+// UserCanvasListItem is the joined row returned by ListByTenantIDs.
+type UserCanvasListItem struct {
+	ID             string  `gorm:"column:id"`
+	Avatar         *string `gorm:"column:avatar"`
+	Title          *string `gorm:"column:title"`
+	Description    *string `gorm:"column:description"`
+	Permission     string  `gorm:"column:permission"`
+	UserID         string  `gorm:"column:user_id"`
+	TenantID       string  `gorm:"column:tenant_id"`
+	Nickname       *string `gorm:"column:nickname"`
+	TenantAvatar   *string `gorm:"column:tenant_avatar"`
+	CanvasType     *string `gorm:"column:canvas_type"`
+	CanvasCategory string  `gorm:"column:canvas_category"`
+	Tags           string  `gorm:"column:tags"`
+	CreateTime     *int64  `gorm:"column:create_time"`
+	UpdateTime     *int64  `gorm:"column:update_time"`
+}
+
+// Select only the public catalog fields, omitting DSL and other state.
+func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords, category, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	rows := []*UserCanvasListItem{}
 	if len(ownerIDs) == 0 {
 		return rows, 0, nil
 	}
@@ -190,23 +213,56 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 	default:
 		return nil, 0, fmt.Errorf("invalid orderby")
 	}
-	base := DB.WithContext(ctx).Model(&entity.UserCanvas{}).Where("user_id IN ?", ownerIDs).Where("permission = ? OR user_id = ?", "team", userID).Where("canvas_category = ?", category)
+	base := visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.user_id IN ?", ownerIDs).Where("t_ai_user_canvases.canvas_category = ?", category)
 	if canvasType != "" {
-		base = base.Where("canvas_type = ?", canvasType)
+		base = base.Where("t_ai_user_canvases.canvas_type = ?", canvasType)
 	}
 	if keywords != "" {
-		base = base.Where("LOWER(title) LIKE LOWER(?)", "%"+keywords+"%")
+		base = base.Where("LOWER(t_ai_user_canvases.title) LIKE LOWER(?)", "%"+keywords+"%")
+	}
+	if len(tags) > 0 {
+		// CSV tokens may have surrounding whitespace in imported canvases.
+		base = base.Where("EXISTS (SELECT 1 FROM unnest(string_to_array(t_ai_user_canvases.tags, ',')) AS token WHERE btrim(token) IN ?)", tags)
 	}
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	query := base.Order(userCanvasOrderClause(orderby, desc)).Order("id ASC")
+	query := base.Select(`t_ai_user_canvases.id,t_ai_user_canvases.avatar,t_ai_user_canvases.title,t_ai_user_canvases.description,
+ t_ai_user_canvases.permission,t_ai_user_canvases.user_id,t_ai_user_canvases.user_id AS tenant_id,
+ owner.nickname,owner.avatar AS tenant_avatar,t_ai_user_canvases.canvas_type,t_ai_user_canvases.canvas_category,
+ t_ai_user_canvases.tags,t_ai_user_canvases.create_time,t_ai_user_canvases.update_time`).
+		Order(clause.OrderByColumn{Column: clause.Column{Table: "t_ai_user_canvases", Name: orderby}, Desc: desc}).
+		Order(clause.OrderByColumn{Column: clause.Column{Table: "t_ai_user_canvases", Name: "id"}, Desc: desc})
 	if page > 0 && pageSize > 0 {
 		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
-	if err := query.Find(&rows).Error; err != nil {
+	if err := query.Scan(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// ListTags counts each tag at most once per visible canvas.
+func (dao *UserCanvasDAO) ListTags(ctx context.Context, userID, category string) (map[string]int, error) {
+	base := visibleCanvasQuery(ctx, userID)
+	if category != "" {
+		base = base.Where("t_ai_user_canvases.canvas_category = ?", category)
+	}
+	var fields []string
+	if err := base.Pluck("t_ai_user_canvases.tags", &fields).Error; err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int)
+	for _, raw := range fields {
+		seen := make(map[string]bool)
+		for tag := range strings.SplitSeq(raw, ",") {
+			tag = strings.TrimSpace(tag)
+			if tag != "" && !seen[tag] {
+				counts[tag]++
+				seen[tag] = true
+			}
+		}
+	}
+	return counts, nil
 }
