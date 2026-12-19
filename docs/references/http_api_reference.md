@@ -1949,7 +1949,9 @@ SoMark 使用 OCR 自定义模型。填写 `base_url`，将小写 `somark_*` 解
 ## Go Provider API（并行实现）
 
 本节描述 Go `internal/` 的独立实现。Web 模型页使用 Python 的 [模型管理 API](../../api/db/services/MODEL_PROVIDERS.md)。
-提供商管理基础路径为 `/api/v1/providers`，模型聊天入口为 `/api/v1/chat/completions`；现有认证与用户/tenant 约束继续适用。
+Go 提供商管理基础路径为 `/api/v1/providers`。直接调用实例模型的客户端应将 POST 目标从 `/api/v1/chat/completions` 改为 `/api/v1/chat/to_model`，对应 CLI 的 `CHAT TO MODEL`。认证和租户约束不变。
+
+`POST /api/v1/chat/completions` 和 CLI 的 `CHAT COMPLETIONS` 用于聊天补全。省略 `chat_id` 时直接提问，指定助手后可创建会话或通过 `session_id` 继续。省略 `stream` 时使用 SSE，显式传 `false` 返回 JSON。生产 Python 的会话入口保持不变，实例直连仍使用提供商下的模型路径。
 
 PPIO、TokenPony、Groq 接入聊天和严格模型发现，保留实例凭据隔离、完整历史、推理文本、
 取消及流终止校验。TogetherAI 接入 rerank、multipart ASR、二进制 TTS 和 base64 SSE TTS；
@@ -1973,7 +1975,7 @@ Go 模型目录中 `model_types` 表达能力（如 `chat`、`embedding`、`rera
 
 | 路径 | 行为 |
 |---|---|
-| `POST /api/v1/chat/completions` | body 必须包含 `provider_name`、`instance_name`、`model_name` 和非空 `messages`；兼容旧字符串 `message`，两者不能同时传。普通 JSON 或文本 sender SSE。`stream` 省略与 false 都选择 JSON，但配置保留是否传值；`thinking` 省略时使用模型默认，显式 true/false 优先。CLI 同步使用本入口；原 provider models POST 现用于模型声明，旧聊天载荷不再接受 |
+| `POST /api/v1/chat/to_model` | body 必须包含 `provider_name`、`instance_name`、`model_name` 和非空 `messages`；兼容旧字符串 `message`，两者不能同时传。普通 JSON 或文本 sender SSE。`stream` 省略与 false 都选择 JSON，但配置保留是否传值；`thinking` 省略时使用模型默认，显式 true/false 优先。CLI 同步使用本入口；原 provider models POST 现用于模型声明，旧聊天载荷不再接受 |
 | `POST /{provider_name}/instances` | body 为 instance_name、api_key（vLLM/Ollama 可省略）、base_url、region。自定义 URL 以 HTTP(S) API 根目录为准；region 为空归一为 default，base_url 优先于 provider 地域目录；同 provider 的重复实例名返回冲突 |
 | `POST /{provider_name}/instances/{instance_name}/models` | 声明自定义 model_name、model_types（兼容旧 model_type）、正整数 max_tokens 与可选 thinking；路由身份为准，body 的 provider/instance 若传入须一致。仅租户 owner 可操作，重复声明返回业务冲突 |
 | `DELETE /{provider_name}/instances/{instance_name}/models` | `model_ids`（已保存模型 ID）和 `models`（名称）可单独或合用，至少选一个模型。按 owner 租户、provider 和实例限定范围，同一行只删一次。存在缺失项或数据库写入失败时整批回滚。已停用的目录模型保留状态行，防止按名称调用时重新启用 |
