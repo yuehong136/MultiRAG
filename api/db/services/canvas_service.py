@@ -205,6 +205,7 @@ class UserCanvasService(CommonService):
         keywords: str | None,
         canvas_category: str | None = None,
         tags: str | None = None,
+        canvas_type: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         根据租户ID列表获取；支持 keywords（title 模糊）；排序+分页；返回(列表, 总数)
@@ -229,13 +230,8 @@ class UserCanvasService(CommonService):
             .select_from(cls.model)
             .join(User, cls.model.user_id == User.id)
             .where(
-                or_(
-                    and_(
-                        cls.model.user_id.in_(joined_tenant_ids),
-                        cls.model.permission == TenantPermission.TEAM.value,
-                    ),
-                    cls.model.user_id == user_id,
-                )
+                cls.model.user_id.in_(joined_tenant_ids),
+                or_(cls.model.permission == TenantPermission.TEAM.value, cls.model.user_id == user_id),
             )
         )
 
@@ -244,6 +240,9 @@ class UserCanvasService(CommonService):
 
         if canvas_category:
             base = base.where(cls.model.canvas_category == canvas_category)
+
+        if canvas_type:
+            base = base.where(cls.model.canvas_type == canvas_type)
 
         tag_list = [tag.strip() for tag in (tags or "").split(",") if tag.strip()]
         if tag_list:

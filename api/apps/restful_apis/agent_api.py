@@ -1551,6 +1551,7 @@ def list_canvas(
     orderby: str = Query("create_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
+    canvas_type: str | None = Query(None, max_length=32, description="Canvas 类型标签，精确匹配"),
     owner_ids: str = Query("", description="所有者ID列表，逗号分隔"),
     tags: str = Query("", description="Exact comma-separated tags, matched with OR"),
     db: Session = Depends(get_db),
@@ -1568,6 +1569,7 @@ def list_canvas(
     - **orderby**: 排序字段，默认按创建时间
     - **desc**: 是否降序排列
     - **canvas_category**: Canvas类别筛选
+    - **canvas_type**: 自定义类型标签，与类别独立
     - **owner_ids**: 所有者ID列表，逗号分隔
     - **tags**: 标签列表，逗号分隔；多个标签为 OR，按完整 token 匹配
 
@@ -1606,12 +1608,12 @@ def list_canvas(
 
     if not owner_id_list:
         # 默认模式：获取用户有权限的所有Canvas
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags)
+        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags, canvas_type)
     else:
         # 指定所有者模式
         if set(owner_id_list) - authorized_owner_ids:
             return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags)
+        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags, canvas_type)
 
     return get_json_result(data={"canvas": canvas, "total": total})
 
