@@ -100,16 +100,14 @@ func TestStagehandRuntimeCacheIsolationAndEviction(t *testing.T) {
 	m := extractRequest().BrowserModel
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, release, err := rt.clientFor(t.Context(), m)
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			release(false)
-		}()
+		})
 	}
 	wg.Wait()
 	if created.Load() != 1 {
@@ -194,8 +192,7 @@ func TestStagehandRuntimeCloseCancelsActiveSession(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); rt.Close() }()
+		wg.Go(rt.Close)
 	}
 	wg.Wait()
 	if err := <-out; !errors.Is(err, context.Canceled) || closed.Load() != 1 || ended.Load() != 1 {

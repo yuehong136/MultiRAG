@@ -562,16 +562,14 @@ func TestParser_ConcurrentSafety(t *testing.T) {
 	var wg sync.WaitGroup
 	n := 8
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 5 {
 				eng := &MockEngine{NumPages: 2}
 				if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: false}); err != nil {
 					t.Error(err)
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
