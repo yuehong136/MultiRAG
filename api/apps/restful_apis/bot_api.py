@@ -8,7 +8,6 @@ import re
 import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from io import BytesIO
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
@@ -19,8 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import iterate_in_threadpool
 
+from api.apps.services.document_file_http import DocumentFileRoute, generated_attachment_response
 from api.apps.services.document_image_http import ImageReadRoute
-from api.db.db_models import APIToken, Search, Tenant, TenantModel, TenantModelProvider, User, db_connection, get_async_db, get_db
+from api.db.db_models import APIToken, Search, Tenant, TenantModel, TenantModelProvider, User, UserCanvas, db_connection, get_async_db, get_db
 from api.db.joint_services.tenant_model_service import (
     build_bundle_by_id_async,
     build_default_bundle_async,
@@ -35,6 +35,7 @@ from api.db.services.canvas_service import completion as agent_completion
 from api.db.services.conversation_service import ConversationService, async_completion, async_iframe_completion, validate_iframe_access
 from api.db.services.dialog_service import DialogService, async_ask, gen_mindmap
 from api.db.services.doc_metadata_service import DocMetadataService
+from api.db.services.document_file_service import DocumentDownloadDenied, DocumentFileUnavailable, read_owner_attachment
 from api.db.services.document_image_service import read_shared_runtime_image
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -57,17 +58,16 @@ from api.utils.api_utils import (
     token_required,
 )
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata_async, resolve_reference_metadata_preferences
-from api.utils.web_utils import CONTENT_TYPE_MAP, apply_safe_file_response_headers
 from common import settings
 from common.constants import LLMType, RetCode, StatusEnum
 from common.metadata_utils import apply_meta_data_filter, convert_conditions, meta_filter
-from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.app.tag import label_question
 from core.prompts.generator import cross_languages, keyword_extraction
 from core.prompts.template import load_prompt
 
 router = APIRouter()
+attachment_router = APIRouter(route_class=DocumentFileRoute)
 image_router = APIRouter(route_class=ImageReadRoute)
 
 
@@ -698,36 +698,25 @@ def begin_inputs(
     )
 
 
-@router.get("/agentbots/{agent_id}/attachments/{attachment_id}", summary="下载公开 Agent 附件")
+@attachment_router.get("/agentbots/{agent_id}/attachments/{attachment_id}", summary="下载公开 Agent 附件")
 async def download_agentbot_attachment(
     agent_id: str,
     attachment_id: str,
     ext: str = Query("markdown"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_beta_token_required),
-):
-    """
-    Public agentbot artifact download for share/widget beta-token flows.
-
-    This is intentionally separate from generic document/file download endpoints
-    so embedded agents do not expand the internal document or SDK file auth
-    boundary.
-    """
-    owner_id = await db.run_sync(lambda s: getattr(UserCanvasService.get_by_id(s, agent_id), "user_id", None))  # TODO(async-phase4)
+) -> Response:
+    """Authorize the share before reading the canvas owner's generated attachment."""
+    owner_id = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id))
     if owner_id is None:
-        return get_error_data_result(retmsg=f"Can't find agent by ID: {agent_id}")
+        raise DocumentFileUnavailable()
     if owner_id != tenant_id:
-        return get_error_data_result(retmsg="You cannot access the agent.")
+        raise DocumentDownloadDenied()
+    data = await read_owner_attachment(owner_id, attachment_id)
+    return generated_attachment_response(data, (ext or "markdown").lstrip(".").lower())
 
-    try:
-        normalized_ext = (ext or "markdown").lstrip(".").lower()
-        data = await thread_pool_exec(settings.STORAGE_IMPL.get, tenant_id, attachment_id)
-        content_type = CONTENT_TYPE_MAP.get(normalized_ext, f"application/{normalized_ext}")
-        response = StreamingResponse(BytesIO(data), media_type=content_type)
-        apply_safe_file_response_headers(response, content_type, normalized_ext)
-        return response
-    except Exception as e:
-        return server_error_response(e)
+
+router.include_router(attachment_router)
 
 
 @image_router.get("/agentbots/{agent_id}/sessions/{session_id}/images/{file_id}", summary="读取公开 Agent 会话里工具生成的图片")

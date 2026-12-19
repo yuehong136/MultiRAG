@@ -74,8 +74,13 @@ async def read_document_file(db: AsyncSession, principal: Principal, doc_id: str
 
 
 async def read_generated_attachment(principal: Principal, attachment_id: str) -> bytes:
+    return await read_owner_attachment(principal.platform_user_id, attachment_id)
+
+
+async def read_owner_attachment(owner_id: str, attachment_id: str) -> bytes:
+    """Read a generated object after the caller has authorized its owner."""
     # These objects are created by DocGenerator in the authenticated user's
     # namespace. They are not Document rows or upload-info sidecar resources.
     if re.fullmatch(r"[0-9a-f]{32}", attachment_id) is None:
         raise DocumentFileUnavailable()
-    return await asyncio.to_thread(_read_object, principal.platform_user_id, attachment_id)
+    return await asyncio.to_thread(_read_object, owner_id, attachment_id)

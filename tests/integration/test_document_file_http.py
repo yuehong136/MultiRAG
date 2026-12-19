@@ -14,7 +14,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, File, File2Document, Knowledgebase, Tenant, UserTenant
+from api.db.db_models import APIToken, Document, File, File2Document, Knowledgebase, Tenant, UserCanvas, UserTenant
 from tests.support.runtime_upload import read_object
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import tsx_runner
@@ -386,3 +386,47 @@ def test_retired_document_and_chunk_put_remain_unregistered(document_files: dict
         assert "patch" in paths[path] and "put" not in paths[path]
     env["record"]["retired_document_chunk_put"] = {"cases": cases, "sql_and_objects_unchanged": True, "no_storage_reads": True}
     env["record_path"].write_text(json.dumps(env["record"], indent=2))
+
+
+def test_agentbot_attachment_rejects_unavailable_objects_and_preserves_json(document_files: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = document_files
+    owner, shared_owner = env["owners"]
+    first, foreign, missing, token, key = (uuid4().hex for _ in range(5))
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = b'{"code":102,"message":"user data","data":null}'
+
+    def fetch(agent_id: str, attachment_id: str) -> requests.Response:
+        return requests.get(f"{env['base']}/api/v1/agentbots/{agent_id}/attachments/{attachment_id}?ext=json", headers=headers, timeout=15)
+
+    try:
+        with Session(env["engine"]) as db:
+            db.add_all([UserCanvas(id=first, user_id=shared_owner), UserCanvas(id=foreign, user_id=owner)])
+            db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(beta=token))
+            db.commit()
+        storage = env["storage_adapter"]
+        storage.put(shared_owner, key, payload)
+        assert fetch(missing, key).status_code == 404
+        assert fetch(foreign, env["attachment"]).status_code == 403
+        assert fetch(first, "invalid").status_code == 404
+        assert not env["reads"]
+        assert fetch(first, missing).status_code == 404
+        response = fetch(first, key)
+        assert response.status_code == 200 and response.content == payload
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert env["reads"] == [(shared_owner, missing), (shared_owner, key)]
+
+        def fail(_namespace: str, _key: str) -> bytes:
+            raise OSError("private storage details")
+
+        monkeypatch.setattr(storage, "get_bytes", fail)
+        response = fetch(first, key)
+        assert response.status_code == 500 and "private storage details" not in response.text
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_([first, foreign])))
+            db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(beta=None))
+            db.commit()
+        with env["engine"].connect() as db:
+            assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_([first, foreign]))) == 0
+            assert db.scalar(sa.select(APIToken.beta).where(APIToken.token == env["api_key"])) is None
