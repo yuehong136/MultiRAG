@@ -20,6 +20,7 @@ import httpx
 import openai
 import pytest
 import sqlalchemy as sa
+from alembic import command
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -36,7 +37,7 @@ from api.model_gateway.health import HealthChecker, HealthResult
 from api.model_gateway.keys import hash_key
 from api.model_gateway.pricing import PriceTable, default_table
 from api.model_gateway.router import Router
-from api.model_gateway.store import SqlGatewayStore
+from api.model_gateway.store import RequestLogEntry, SqlGatewayStore
 from api.model_gateway.web_search import Hit, SearchSettings, SearchTool
 from common.app_config import get_app_config
 from tests.support.database import _alembic_config
@@ -264,6 +265,9 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
     images = ScriptDirectory.from_config(_alembic_config()).get_revision("a63f1c2d9e80")
     assert images is not None and images.down_revision == "c8e79f41b650"
     image_revision = images.module
+    budget = ScriptDirectory.from_config(_alembic_config()).get_revision("fa7298cbe416")
+    assert budget is not None and budget.down_revision == "e51217aa64bf"
+    budget_revision = budget.module
     journal = ResourceJournal("model_gateway_schema")
     for model_first in (False, True):
         schema = "model_gateway_" + uuid.uuid4().hex[:12]
@@ -288,6 +292,7 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
                 search_revision,
                 unit_revision,
                 image_revision,
+                budget_revision,
             )
             if model_first:
                 metadata = sa.MetaData()
@@ -352,6 +357,8 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             unit_revision.upgrade()
             image_revision.upgrade()
             image_revision.upgrade()
+            budget_revision.upgrade()
+            budget_revision.upgrade()
             _assert_schema_matches_models(connection, schema)
             if not model_first:
                 after_quotas = sa.Table("t_ai_gateway_keys", sa.MetaData(), autoload_with=connection, schema=schema)
@@ -485,6 +492,7 @@ def test_gateway_schema_matches_models_on_both_bootstrap_paths(owned_engine: Eng
             assert "attempts" not in {column["name"] for column in sa.inspect(connection).get_columns("t_ai_gateway_request_logs", schema=schema)}
             for table in (settings_table, tenant_table, keys):
                 connection.execute(table.delete())
+            budget_revision.downgrade()
             cost_revision.downgrade()
             assert not sa.inspect(connection).has_table("t_ai_gateway_daily_usage", schema=schema)
             catalog_revision.downgrade()
@@ -1867,6 +1875,73 @@ def test_image_budget_only_counts_images_and_survives_log_pruning(owned_engine: 
         assert shown["quotas"][0]["used"] == float(image_cost * 2) and shown["quotas"][0]["remaining"] == 0
         cleared = admin.patch(f"{_PREFIX}/keys/{key['id']}", json={"ipm_limit": None, "quotas": []}).json()["data"]
         assert cleared["ipm_limit"] is None and cleared["quotas"] == []
+
+
+async def test_budget_upgrade_keeps_pruned_spend_and_rounds_retained_receipts(owned_engine: Engine) -> None:
+    stamp = datetime(2026, 12, 1, 23, 59, tzinfo=UTC)
+    cfg = _alembic_config()
+    with owned_engine.begin() as connection:
+        cfg.attributes["connection"] = connection
+        # Keep the round trip local to the budget migration as new revisions land.
+        command.stamp(cfg, "fa7298cbe416", purge=True)
+        command.downgrade(cfg, "e51217aa64bf")
+        metadata = sa.MetaData(schema="usr_ai")
+        history = sa.Table(GatewayRequestLog.__tablename__, metadata, autoload_with=connection)
+        daily = sa.Table(GatewayDailyUsage.__tablename__, metadata, autoload_with=connection)
+        assert "budget_nano_usd" not in history.c and "budget_nano_usd" not in daily.c
+        for name, retained, total in (("complete", 2, "0.0009999990"), ("partial", 2, "0.0019999994"), ("pruned", 0, "0.0123456785")):
+            bucket = {"tenant_id": "t", "key_id": name, "key_name": name, "endpoint": "embeddings"}
+            connection.execute(daily.insert().values(**bucket, id=name, date=stamp.date(), spend=Decimal(total)))
+            for i in range(retained):
+                connection.execute(history.insert().values(**bucket, id=f"{name}-{i}", started_at=stamp, status_code=200, duration_ms=2, cost=Decimal("0.0004999995")))
+    with owned_engine.begin() as connection:
+        cfg.attributes["connection"] = connection
+        command.upgrade(cfg, "fa7298cbe416")
+    with Session(owned_engine) as reader:
+        assert {row.id: (row.spend, row.budget_nano_usd) for row in reader.scalars(sa.select(GatewayDailyUsage))} == {
+            "complete": (Decimal("0.0009999990"), 1_000_000),
+            "partial": (Decimal("0.0019999994"), 2_000_000),
+            "pruned": (Decimal("0.0123456785"), 12_345_679),
+        }
+    engine = create_async_engine(owned_engine.url)
+    store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+    try:
+        assert await store.quota_used_since("complete", "usd", stamp) == 1_000_000
+        # The original price rounds down. The ten-place reporting column rounds it up to a tie.
+        await store.record(RequestLogEntry("new", "t", "complete", "complete", "embeddings", stamp, status_code=200, reported_cost=Decimal("0.000000001499")))
+        midnight = stamp.replace(hour=0, minute=0)
+        assert await store.quota_used_since("complete", "usd", stamp) == 1_000_001
+        assert await store.quota_used_since("complete", "usd", midnight) == 1_000_001
+        with Session(owned_engine) as reader:
+            receipt = reader.get(GatewayRequestLog, "new")
+            assert receipt is not None and (receipt.cost, receipt.budget_nano_usd) == (Decimal("0.0000000015"), 1)
+        assert await store.delete_logs_before(stamp + timedelta(minutes=1), 10) == 5
+        assert await store.quota_used_since("complete", "usd", midnight) == 1_000_001
+    finally:
+        await engine.dispose()
+
+
+def test_management_and_caller_show_rounded_budgets_without_changing_reported_cost(owned_engine: Engine) -> None:
+    owner = uuid.uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        model_id = register_model(db, owner, "Xinference", "bge-upstream", "embedding", "http://models.internal:9997/v1", "x")
+        db.commit()
+    budgets = [{"window": window, "unit": "usd", "limit": 1} for window in ("5h", "day", "week", "month")]
+    with management(owned_engine, owner) as admin:
+        # Four tokens per call. Two charges of 749.5 nanodollars round individually to 1500 in total.
+        response = admin.patch(f"{_PREFIX}/catalog/models/{model_id}", json={"input_cost_per_token": "0.000000187375"})
+        assert response.status_code == 200, response.text
+        issued = admin.post(f"{_PREFIX}/keys", json={"name": "metered", "quotas": budgets, "allowed_model_ids": [model_id]}).json()["data"]
+    with data_plane(owned_engine, httpx.MockTransport(_Upstream())) as gateway:
+        caller = sdk(gateway, issued["key"])
+        for _ in range(2):
+            caller.embeddings.create(model="bge-upstream", input="test")
+        usage = gateway.get("/v1/usage", headers={"Authorization": f"Bearer {issued['key']}"}).json()
+        assert usage["today"]["cost"] == 0.000001499
+        assert [(q["window"], q["used"]) for q in usage["quotas"]] == [(q["window"], 0.000002) for q in budgets]
+    with management(owned_engine, owner) as admin:
+        assert admin.get(f"{_PREFIX}/keys").json()["data"][0]["quotas"] == usage["quotas"]
 
 
 def test_a_budget_is_spent_by_what_the_calls_cost_and_every_process_reads_the_same_spend(owned_engine: Engine) -> None:

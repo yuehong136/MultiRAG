@@ -9,7 +9,8 @@ import pytest
 
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import NO_LIMITS, TOKENS, USD, Limits, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, nano_usd
-from api.model_gateway.store import quotas_of
+from api.model_gateway.store import RequestLogEntry, daily_usage_upsert, quotas_of
+from api.model_gateway.usage import Usage as GatewayUsage
 
 
 class Clock:
@@ -399,7 +400,26 @@ async def test_a_rolling_window_is_one_window_for_its_tokens_and_its_budget():
     assert {use.resets_at for use in uses} == {datetime(2026, 11, 15, 15, 0, 5, tzinfo=UTC)}
 
 
-def test_money_is_counted_in_whole_billionths_of_a_dollar():
+@pytest.mark.parametrize(
+    "base,tool,expected",
+    [
+        (None, None, 0),
+        (Decimal(0), None, 0),
+        (Decimal("0.000000000499"), None, 0),
+        (Decimal("0.000000000500"), None, 1),
+        (Decimal("0.000000000250"), Decimal("0.000000000250"), 1),
+        (Decimal("0.000000000500"), Decimal("0.000000000500"), 1),
+    ],
+)
+def test_daily_budget_rounds_the_whole_call_once(base: Decimal | None, tool: Decimal | None, expected: int) -> None:
+    entry = RequestLogEntry("id", "tenant", "key", "test", "responses", datetime.now(UTC), reported_cost=base, usage=GatewayUsage(hosted_image_cost=tool))
+    amounts = daily_usage_upsert(entry).compile().params
+    assert amounts["budget_nano_usd"] == expected
+    assert amounts["spend"] == (base or 0) + (tool or 0)
+    assert amounts["image_spend"] == (tool or 0)
+
+
+def test_money_is_counted_in_whole_billionths_of_a_dollar() -> None:
     assert nano_usd(Decimal("0.0000001234")) == 123
     assert nano_usd(Decimal("0.0000000005")) == 1 and nano_usd(Decimal("0.0000000004")) == 0
     assert (nano_usd(12.5), nano_usd(0.1), nano_usd(3), nano_usd(None)) == (12_500_000_000, 100_000_000, 3_000_000_000, None)

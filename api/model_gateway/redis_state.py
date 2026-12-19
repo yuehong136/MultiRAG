@@ -24,7 +24,7 @@ from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import RedisError
 
 from api.model_gateway import errors
-from api.model_gateway.limits import TOKENS, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, UsageSince, Windows, WindowStart
+from api.model_gateway.limits import TOKENS, USD, MemoryLimiter, Quota, QuotaSpent, QuotaUse, Subject, UsageSince, Windows, WindowStart
 from common.app_config import RedisConfig
 
 logger = logging.getLogger(__name__)
@@ -323,7 +323,10 @@ class RedisLimiter:
     def _quota_key(self, subject: Subject, quota: Quota | None, start: datetime | None) -> str:
         """The counter of one window of one quota; a row without a quota names a key nothing touches."""
         unit, window, opened = (quota.unit, quota.window, int(start.timestamp())) if quota is not None and start is not None else ("none", "none", 0)
-        return f"{self._prefix}:{subject.kind}:{subject.id}:quota:{unit}:{window}:{opened}"
+        # Older USD counters may have been seeded by rounding a window total.
+        # Rebuild only those counters from the per-call ledger on first use.
+        suffix = ":v2" if unit == USD else ""
+        return f"{self._prefix}:{subject.kind}:{subject.id}:quota:{unit}:{window}:{opened}{suffix}"
 
     def _note_unavailable(self) -> None:
         if not self._degraded:

@@ -34,7 +34,7 @@ from api.model_gateway.schemas import (
     WebSearchSettings,
     WebSearchTrial,
 )
-from api.model_gateway.store import ended_since, quotas_of, window_opened
+from api.model_gateway.store import ended_since, logged_budget_nano_usd, quotas_of, window_opened
 from common.app_config import ModelGatewayConfig, get_app_config
 
 USAGE_GROUPS = ("key", "model", "day", "end_user")
@@ -382,15 +382,15 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
             select(
                 GatewayDailyUsage.key_id,
                 func.coalesce(func.sum(GatewayDailyUsage.total_tokens), 0),
-                func.coalesce(func.sum(GatewayDailyUsage.spend), 0),
+                func.coalesce(func.sum(GatewayDailyUsage.budget_nano_usd), 0),
                 func.coalesce(func.sum(GatewayDailyUsage.image_spend), 0),
             )
             .where(GatewayDailyUsage.key_id.in_(key_ids), GatewayDailyUsage.date >= since.date())
             .group_by(GatewayDailyUsage.key_id)
         )
-        for key_id, tokens, spend, image_spend in (await db.execute(query)).all():
+        for key_id, tokens, budget_nano_usd, image_spend in (await db.execute(query)).all():
             used[(key_id, window, IMAGE_USD)] = nano_usd(image_spend) or 0
-            used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens), nano_usd(spend) or 0
+            used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens), int(budget_nano_usd)
     # Rolling windows open with a call at any instant, so their use is read from the logs: the calls that ended in each.
     opened: dict[tuple[str, str], datetime] = {}
     for row in rows:
@@ -399,11 +399,11 @@ async def _quota_usage(db: AsyncSession, rows: list[GatewayKey]) -> dict[str, li
             if start is not None:
                 opened[(row.id, quota.window)] = start
     for (key_id, window), start in opened.items():
-        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0), func.coalesce(func.sum(GatewayRequestLog.cost), 0)).where(
+        since_start = select(func.coalesce(func.sum(GatewayRequestLog.total_tokens), 0), func.coalesce(func.sum(logged_budget_nano_usd()), 0)).where(
             GatewayRequestLog.key_id == key_id, *ended_since(start)
         )
-        tokens, cost = (await db.execute(since_start)).one()
-        used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens or 0), nano_usd(cost or 0) or 0
+        tokens, budget_nano_usd = (await db.execute(since_start)).one()
+        used[(key_id, window, TOKENS)], used[(key_id, window, USD)] = int(tokens), int(budget_nano_usd)
     usage: dict[str, list[dict[str, Any]]] = {}
     for key_id, quotas in held.items():
         usage[key_id] = []

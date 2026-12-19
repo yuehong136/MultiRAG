@@ -4758,6 +4758,9 @@ class GatewayRequestLog(BaseModel):
     cache_read_input_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # USD at the price in force when the call ended; NULL when the model has no price or the usage is unknown.
     cost: Mapped[Decimal | None] = mapped_column(sa.Numeric(20, 10), nullable=True)
+    # Round from the original price, before cost is stored at ten decimal places.
+    # NUMERIC also covers the top of the USD column's range in billionths.
+    budget_nano_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(20, 0), nullable=True)
     usage_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Every upstream call the request made, in order, when it made more than one.
     attempts: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
@@ -4843,6 +4846,8 @@ class GatewayDailyUsage(BaseModel):
     cache_read_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     total_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
+    # Sum of per-call budget debits, retained after the request logs expire.
+    budget_nano_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 0), nullable=False, default=0, server_default="0")
     image_spend: Mapped[Decimal] = mapped_column(sa.Numeric(20, 10), nullable=False, default=0, server_default="0")
     api_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     successful_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")

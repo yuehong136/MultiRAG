@@ -13,7 +13,7 @@ from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +23,7 @@ from api.model_gateway.catalog import IMAGE_GENERATION, VIDEO_GENERATION, ModelU
 from api.model_gateway.directory import CALLABLE, load_directory, supports_vision
 from api.model_gateway.health import HealthResult, HealthTarget
 from api.model_gateway.keys import import_lookup_digest, parse_key_id, verify_key
-from api.model_gateway.limits import IMAGE_USD, NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
+from api.model_gateway.limits import IMAGE_USD, NANO_USD, NO_LIMITS, QUOTA_UNITS, QUOTA_WINDOWS, TOKENS, Limits, Quota, QuotaUse, nano_usd
 from api.model_gateway.pricing import CUSTOM, ModelPrice, default_table, resolve_price
 from api.model_gateway.usage import UNAVAILABLE, Usage
 
@@ -190,6 +190,11 @@ class RequestLogEntry:
         )
 
 
+def logged_budget_nano_usd() -> ColumnElement[Decimal]:
+    """Read each debit as settled. Older logs have only the ten-place USD amount."""
+    return func.coalesce(GatewayRequestLog.budget_nano_usd, func.round(GatewayRequestLog.cost * NANO_USD, 0))
+
+
 def daily_usage_upsert(entry: RequestLogEntry) -> Any:
     """Add one call to its UTC day's row; the row is created by the first call of the bucket."""
     usage, cost = entry.usage, entry.cost
@@ -199,6 +204,7 @@ def daily_usage_upsert(entry: RequestLogEntry) -> Any:
         "cache_read_input_tokens": usage.cache_read_tokens or 0,
         "total_tokens": usage.total_tokens or 0,
         "spend": cost if cost is not None else Decimal(0),
+        "budget_nano_usd": nano_usd(cost) or 0,
         "image_spend": entry.image_cost or Decimal(0),
         "api_requests": 1,
         "successful_requests": 0 if entry.failed else 1,
@@ -513,18 +519,20 @@ class SqlGatewayStore:
         window, which is read from the logs: the calls that ended in it.
         """
         since = since.astimezone(UTC)
-        daily, logged = (GatewayDailyUsage.total_tokens, GatewayRequestLog.total_tokens) if unit == TOKENS else (GatewayDailyUsage.spend, GatewayRequestLog.cost)
-        if unit == IMAGE_USD:
-            if since.timetz() != time(0, tzinfo=UTC):
-                raise ValueError("image budgets require UTC midnight")
-            daily = GatewayDailyUsage.image_spend
         if since.timetz() == time(0, tzinfo=UTC):
+            daily = GatewayDailyUsage.total_tokens if unit == TOKENS else GatewayDailyUsage.budget_nano_usd
+            if unit == IMAGE_USD:
+                daily = GatewayDailyUsage.image_spend
             query: Any = select(func.coalesce(func.sum(daily), 0)).where(GatewayDailyUsage.key_id == key_id, GatewayDailyUsage.date >= since.date())
         else:
+            if unit == IMAGE_USD:
+                raise ValueError("image budgets require UTC midnight")
+            logged = GatewayRequestLog.total_tokens if unit == TOKENS else logged_budget_nano_usd()
             query = select(func.coalesce(func.sum(logged), 0)).where(GatewayRequestLog.key_id == key_id, *ended_since(since))
         async with self._sessions() as db:
             used = await db.scalar(query)
-        return int(used or 0) if unit == TOKENS else nano_usd(used or 0) or 0
+        # The separate image budget is checked directly against the daily image spend.
+        return (nano_usd(used) or 0) if unit == IMAGE_USD else int(used or 0)
 
     async def usage_since(self, key_id: str, since: datetime) -> KeyUsage:
         usage = GatewayDailyUsage
@@ -597,6 +605,7 @@ class SqlGatewayStore:
 
 async def record_in_session(db: AsyncSession, entry: RequestLogEntry) -> None:
     """Write one usage receipt in the caller's transaction. An asynchronous operation settles atomically."""
+    cost = entry.cost
     db.add(
         GatewayRequestLog(
             id=entry.id,
@@ -615,7 +624,8 @@ async def record_in_session(db: AsyncSession, entry: RequestLogEntry) -> None:
             completion_tokens=entry.usage.completion_tokens,
             total_tokens=entry.usage.total_tokens,
             cache_read_input_tokens=entry.usage.cache_read_tokens,
-            cost=entry.cost,
+            cost=cost,
+            budget_nano_usd=nano_usd(cost),
             usage_details=entry.usage.details,
             attempts=[attempt.view() for attempt in entry.attempts] if len(entry.attempts) > 1 else None,
             usage_source=entry.usage.source,

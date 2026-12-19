@@ -41,12 +41,12 @@ WINDOW_MINUTES = {"5h": 300, "day": 1440, "week": 10080, "month": 44640}
 # What a quota is counted in. Tokens first: the order quotas of one window are shown and checked in.
 TOKENS, USD, IMAGE_USD = "tokens", "usd", "image_usd"
 QUOTA_UNITS = (TOKENS, USD, IMAGE_USD)
-# Money is counted in billionths of a dollar: the cheapest call still counts, and a counter stays a whole number.
+# Round each complete USD charge to an integer before adding it to any budget counter.
 NANO_USD = 1_000_000_000
 
 
 def nano_usd(dollars: Decimal | float | int | None) -> int | None:
-    """An amount of dollars as the whole number budgets are counted in; ``None`` stays unknown."""
+    """Convert a USD amount to billionths, rounding half up. Unknown amounts stay unknown."""
     if dollars is None:
         return None
     return int((Decimal(str(dollars)) * NANO_USD).to_integral_value(ROUND_HALF_UP))

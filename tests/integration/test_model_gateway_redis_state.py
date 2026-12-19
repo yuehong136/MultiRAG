@@ -9,14 +9,25 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
+import httpx
 import pytest
+import sqlalchemy as sa
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
+from api.db.db_models import GatewayDailyUsage, GatewayRequestLog
+from api.model_gateway.app import create_app
 from api.model_gateway.errors import GatewayError
 from api.model_gateway.limits import NO_LIMITS, TOKENS, USD, Limits, Quota, QuotaSpent, QuotaUse, Subject
 from api.model_gateway.redis_state import RedisCooldowns, RedisLimiter, shared_redis
-from common.app_config import get_app_config
+from api.model_gateway.store import SqlGatewayStore
+from common.app_config import ModelGatewayConfig, get_app_config
+from tests.support.model_gateway import MANAGEMENT_PREFIX, QUIET, management, register_model
+from tests.support.provider_instances import owned_engine as owned_engine
+from tests.support.provider_instances import tenant
 
 
 class Clock:
@@ -230,6 +241,81 @@ async def test_a_budget_is_counted_in_money_by_every_process_apart_from_the_toke
     assert [(use.quota.unit, use.used) for use in spent.value.uses] == [(TOKENS, 130), (USD, 3_250_000_000)]
     # Each count was read from the logs once, in its own unit.
     assert usage.units == [TOKENS, USD]
+
+
+async def test_only_usd_counters_ignore_legacy_seeds(processes: Processes) -> None:
+    start = int(processes.clock().replace(hour=0, minute=0, second=0).timestamp())
+    prefix = f"{processes.prefix}:limit:key:key-1:quota"
+    await processes.redis.set(f"{prefix}:usd:day:{start}", 999_999)
+    await processes.redis.set(f"{prefix}:tokens:day:{start}", 100)
+    usage = Usage(cost=1_000_000)
+    subject = Subject("key", "key-1", "key", quotas=(Quota(200, "day"), Quota(1_000_000, "day", USD)))
+    with pytest.raises(QuotaSpent) as spent:
+        await processes.limiter(usage).admit("r1", [subject])
+    assert [use.used for use in spent.value.uses] == [100, 1_000_000]
+    assert usage.units == [USD]
+
+
+@pytest.mark.parametrize("window", ["day", "5h"])
+@pytest.mark.parametrize(
+    "price,tokens,cost",
+    [("0.0000004995", 1001, Decimal("0.0004999995")), ("0.0000005", 1000, Decimal("0.0005000000"))],
+    ids=["half-nano", "exact"],
+)
+async def test_redis_and_postgres_charge_the_same_rounded_calls(
+    processes: Processes, owned_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, window: str, price: str, tokens: int, cost: Decimal
+) -> None:
+    """A cold counter must refuse the same request as a warm one, including a half-nano tie."""
+    owner = uuid.uuid4().hex
+    settings = get_app_config().model_gateway
+    monkeypatch.setattr(settings, "health_check_interval_seconds", 0.0)
+    monkeypatch.setattr(settings, "price_map_refresh_hours", 0.0)
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        model_id = register_model(db, owner, "Xinference", "embed-test", "embedding", "http://upstream.test/v1", "test-only")
+        db.commit()
+    with management(owned_engine, owner) as admin:
+        priced = admin.patch(f"{MANAGEMENT_PREFIX}/catalog/models/{model_id}", json={"input_cost_per_token": price})
+        assert priced.status_code == 200, priced.text
+        budget = {"window": window, "unit": "usd", "limit": 0.001}
+        issued = admin.post(f"{MANAGEMENT_PREFIX}/keys", json={"name": "budget", "allowed_model_ids": [model_id], "quotas": [budget]}).json()["data"]
+
+    forwarded = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal forwarded
+        forwarded += 1
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0]}], "usage": {"prompt_tokens": tokens, "total_tokens": tokens}})
+
+    engine = create_async_engine(owned_engine.url)
+    store = SqlGatewayStore(async_sessionmaker(engine, expire_on_commit=False))
+
+    async def call(prefix: str, attempts: int) -> list[int]:
+        limiter = RedisLimiter(processes.redis, store.quota_used_since, slot_ttl_seconds=120.0, window_start=store.open_quota_window, prefix=f"{processes.prefix}:{prefix}")
+        app = create_app(store=store, transport=httpx.MockTransport(upstream), config=ModelGatewayConfig(enabled=True, **QUIET), limiter=limiter)
+        statuses = []
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test") as client:
+            for _ in range(attempts):
+                response = await client.post("/v1/embeddings", headers={"Authorization": f"Bearer {issued['key']}"}, json={"model": "embed-test", "input": "sample"})
+                if response.status_code == 429:
+                    assert response.json()["error"]["code"] == "insufficient_quota"
+                statuses.append(response.status_code)
+        return statuses
+
+    try:
+        # Both prices debit 500000 nano-USD per call. Rounding the sum of two ties would admit one more request.
+        assert await call("live", 3) == [200, 200, 429]
+        assert await call("live", 1) == [429]
+        with Session(owned_engine) as reader:
+            assert reader.scalars(sa.select(GatewayRequestLog.cost).where(GatewayRequestLog.status_code == 200)).all() == [cost] * 2
+            assert reader.scalar(sa.select(GatewayDailyUsage.spend)) == cost * 2
+        assert await call("rebuilt", 1) == [429]
+        assert forwarded == 2
+        for prefix in ("live", "rebuilt"):
+            keys = [key async for key in processes.redis.scan_iter(match=f"{processes.prefix}:{prefix}:*:quota:*")]
+            assert len(keys) == 1 and int(await processes.redis.get(keys[0])) == 1_000_000
+    finally:
+        await engine.dispose()
 
 
 async def test_a_large_spend_is_counted_to_the_last_billionth(processes: Processes) -> None:
