@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from api.common.exceptions import AdminException, UserNotFoundError
@@ -199,17 +200,13 @@ def login_admin(db: Session, email: str, password: str) -> JSONResponse:
     return response
 
 
-def logout_admin(db: Session, user):
-    """
-    管理员登出
-
-    :param db: 数据库会话
-    :param user: 当前用户对象
-    """
-    user.access_token = f"INVALID_{secrets.token_hex(16)}"
-    user.update_time = current_timestamp()
-    user.update_date = datetime_format(datetime.now())
-    db.add(user)
+def logout_admin(db: Session, user: User) -> bool:
+    """Only invalidate the session loaded by admin_manager for this request."""
+    db.execute(
+        update(User)
+        .where(User.id == user.id, User.access_token == user.access_token)
+        .values(access_token=f"INVALID_{secrets.token_hex(16)}", update_time=current_timestamp(), update_date=datetime_format(datetime.now()))
+    )
     db.commit()
     return True
 

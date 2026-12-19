@@ -325,3 +325,20 @@ async def test_search_beta_rejects_resource_binding_or_ambiguous_key(monkeypatch
     monkeypatch.setattr(async_db.sync_session, "scalar", lambda statement: pytest.fail("invalid token reached tenant lookup"))
     with pytest.raises(SDKAuthError):
         await async_beta_token_required(_req("Bearer beta-1"), async_db)
+
+
+async def test_logout_dependency_retains_the_verified_version_after_login_rotation(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
+    from api.utils.api_utils import async_authenticated_session
+    from api.utils.web_session import new_session_marker
+
+    row = _active_user("user", "user@example.test", "User")
+    original = row.access_token = new_session_marker()
+    monkeypatch.setattr(apps, "load_user", lambda *_: row)
+    monkeypatch.setattr(legacy_owner, "_load_personal_owner_tenant_ids", _owner_tenant_ids)
+    request = _req("Bearer " + apps.create_session_token(row.id, marker=original))
+    principal, verified = await async_authenticated_session(request, async_db)
+    row.access_token = new_session_marker()
+    assert principal.id == row.id and verified == original
+    assert not hasattr(principal, "access_token")
+    with pytest.raises(HTTPException):
+        await async_authenticated_session(request, async_db)

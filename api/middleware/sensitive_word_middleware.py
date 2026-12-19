@@ -200,7 +200,7 @@ class SensitiveWordFilterMiddleware(BaseHTTPMiddleware):
 
                     token = auth_header.split(" ")[1]
                     # 直接解析JWT token；会话 subject 是平台用户 ID
-                    payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
+                    payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"], options={"require": ["exp"]})
                     user_id = session_subject(payload)
 
                     if user_id:

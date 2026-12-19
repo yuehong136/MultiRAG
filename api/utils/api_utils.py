@@ -491,8 +491,8 @@ async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(g
     return tenant_id
 
 
-def _principal_for_token(db: Session, token: str) -> Principal:
-    """Resolve JWT or one API token without changing trust after valid JWT denial."""
+def _authenticated_session(db: Session, token: str) -> tuple[Principal, str | None]:
+    """Capture the login marker at authentication so logout cannot revoke a newer session."""
     from api.apps import manager
     from api.db.services.user_service import UserService
 
@@ -512,11 +512,17 @@ def _principal_for_token(db: Session, token: str) -> Principal:
         principal = principal_from_legacy_owner_context(db, users[0], AuthenticationSource.SDK_API_TOKEN)
         if principal is None:
             raise
-        return principal
-    principal = principal_from_legacy_owner_context(db, _session_user(db, payload), AuthenticationSource.WEB_SESSION)
+        return principal, getattr(users[0], "access_token", None)
+    user = _session_user(db, payload)
+    principal = principal_from_legacy_owner_context(db, user, AuthenticationSource.WEB_SESSION)
     if principal is None:
         raise manager.not_authenticated_exception
-    return principal
+    return principal, getattr(user, "access_token", None)
+
+
+def _principal_for_token(db: Session, token: str) -> Principal:
+    """Resolve JWT or one API token without changing trust after valid JWT denial."""
+    return _authenticated_session(db, token)[0]
 
 
 async def async_runtime_upload_owner(request: Request, db: AsyncSession = Depends(get_async_db)) -> str:
@@ -595,12 +601,17 @@ async def async_document_reader(request: Request, db: AsyncSession = Depends(get
     return await db.run_sync(lambda session: _document_reader(session, token))  # TODO(async-phase4): request-local auth SQL.
 
 
-async def async_current_user(request: Request, db: AsyncSession = Depends(get_async_db)) -> Principal:
-    """Project the same strict JWT/API identity through the request AsyncSession."""
+async def async_authenticated_session(request: Request, db: AsyncSession = Depends(get_async_db)) -> tuple[Principal, str | None]:
+    """Keep the server-side marker out of the public principal and response."""
     from api.apps import manager
 
     token = _bearer_token(request) if request.headers.get("Authorization") is not None else await manager._get_token(request)
-    return await db.run_sync(lambda session: _principal_for_token(session, token))  # TODO(async-phase4): request-owned authentication SQL only.
+    return await db.run_sync(lambda session: _authenticated_session(session, token))  # TODO(async-phase4): request-owned authentication SQL only.
+
+
+async def async_current_user(request: Request, db: AsyncSession = Depends(get_async_db)) -> Principal:
+    """Project the same strict JWT/API identity through the request AsyncSession."""
+    return (await async_authenticated_session(request, db))[0]
 
 
 # def token_required(func):

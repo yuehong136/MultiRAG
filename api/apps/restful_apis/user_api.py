@@ -22,7 +22,7 @@ from api.db.model_contract import DEFAULT_MODEL_FIELDS, ModelID
 from api.db.services import model_provider_service
 from api.db.services import password_recovery_service as recovery
 from api.db.services.user_service import TenantService, UserService
-from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
+from api.utils.api_utils import Principal, async_authenticated_session, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.crypt import decrypt
 from api.utils.nickname_validation import normalize_nickname
 from api.utils.password_recovery import check_origin as check_recovery_origin
@@ -215,27 +215,12 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
 
 
 @router.post("/auth/logout", summary="退出登录")
-async def log_out(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)):
-    """
-    退出登录
-
-    该接口用于用户退出登录。
-
-    返回:
-    - 成功时返回成功退出的JSON结果
-    """
+async def log_out(db: AsyncSession = Depends(get_async_db), session: tuple[Principal, str | None] = Depends(async_authenticated_session)) -> JSONResponse:
+    """注销当前登录。并发登录若已轮换凭证，旧会话视为已经注销。"""
+    user, marker = session
     try:
-        invalid_token = f"INVALID_{secrets.token_hex(16)}"
-
-        def _invalidate(s: Session) -> bool:
-            user_obj = UserService.get_by_id(s, user.id)
-            if user_obj is None:
-                return False
-            user_obj.access_token = invalid_token
-            s.add(user_obj)
-            return True
-
-        if not await db.run_sync(_invalidate):  # TODO(async-phase4)
+        result = await db.scalar(update(User).where(User.id == user.id, User.access_token == marker).values(access_token=f"INVALID_{secrets.token_hex(16)}").returning(User.id))
+        if result is None and await db.scalar(select(User.id).where(User.id == user.id)) is None:
             return get_data_error_result(retmsg="User not found!")
         await db.commit()
         return get_json_result(data=True)
