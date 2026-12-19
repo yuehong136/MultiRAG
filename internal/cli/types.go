@@ -96,8 +96,6 @@ const (
 	TokenImport
 	TokenInto
 	TokenWith
-	TokenParser
-	TokenPipeline
 	TokenSearch
 	TokenSearches
 	TokenCurrent

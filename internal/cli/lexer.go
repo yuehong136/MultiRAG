@@ -387,10 +387,6 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenInto, Value: ident}
 	case "WITH":
 		return Token{Type: TokenWith, Value: ident}
-	case "PARSER":
-		return Token{Type: TokenParser, Value: ident}
-	case "PIPELINE":
-		return Token{Type: TokenPipeline, Value: ident}
 	case "GET":
 		return Token{Type: TokenGet, Value: ident}
 	case "DOC_PARSE":

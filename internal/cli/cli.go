@@ -833,7 +833,6 @@ SQL Commands (User Mode):
   CREATE AGENT 'name'; CREATE CHAT 'name'; CREATE SEARCH 'name'; CREATE MEMORY 'name';
   CREATE DATASET 'name';                                 - Use configured defaults
   DROP AGENT 'name'; DROP CHAT 'name'; DROP SEARCH 'name'; DROP MEMORY 'name'; DROP DATASET 'name';
-  CREATE DATASET 'name' WITH EMBEDDING 'model@instance@provider' PARSER 'naive';
   CREATE PROVIDER 'name' INSTANCE 'instance' [KEY 'api_key'] [URL 'url'] [REGION 'region'];
   SHOW PROVIDER 'name' INSTANCE 'instance' TASK 'task-id';
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key';  - Create a provider instance

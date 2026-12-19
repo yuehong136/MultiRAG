@@ -8,20 +8,18 @@ import (
 	"testing"
 )
 
-func TestCreateDatasetDefaults(t *testing.T) {
-	c := createClient(t, func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		if r.Method != "POST" || r.URL.Path != "/api/v1/datasets" || r.Header.Get("Authorization") != "Bearer owned" || json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload["name"] != "demo" {
-			t.Error("unexpected dataset request", payload)
+func TestNamedResourceSyntax(t *testing.T) {
+	for _, input := range []string{"CREATE DATASET 'demo'", "DROP DATASET 'demo'", "LIST MEMORIES", "REMOVE INGESTION TASKS 'one two'"} {
+		for _, suffix := range []string{"", ";"} {
+			if cmd, err := NewParser(input + suffix).Parse(false); err != nil || cmd == nil {
+				t.Fatal(input, err)
+			}
 		}
-		fmt.Fprint(w, `{"code":0,"data":{"id":"new"}}`)
-	})
-	cmd, err := NewParser("CREATE DATASET 'demo';").Parse(false)
-	if err != nil {
-		t.Fatal(err)
 	}
-	if _, err := c.ExecuteUserCommand(cmd); err != nil {
-		t.Fatal(err)
+	for _, old := range []string{"CREATE DATASET 'demo' WITH EMBEDDING 'model' PARSER 'naive';", "CREATE DATASET 'demo' WITH EMBEDDING 'model' PIPELINE 'mapping';"} {
+		if cmd, err := NewParser(old).Parse(false); err == nil || cmd != nil {
+			t.Fatal("retired syntax accepted", old)
+		}
 	}
 }
 

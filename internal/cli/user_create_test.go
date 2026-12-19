@@ -38,14 +38,6 @@ func TestCreateUserResources(t *testing.T) {
 				case "/api/v1/models/default":
 					fmt.Fprintf(w, `{"code":0,"data":{"models":[{"model_type":"embedding","model_id":"%s","enable":true},{"model_type":"chat","model_id":17,"enable":true}]}}`, id)
 					return
-				case "/api/v1/agents":
-					if r.Method == "GET" {
-						if r.URL.Query().Get("keywords") != "mapping" || r.URL.Query().Get("canvas_category") != "dataflow_canvas" {
-							t.Error("wrong pipeline lookup")
-						}
-						fmt.Fprintf(w, `{"code":0,"data":{"canvas":[{"id":"%s","title":"mapping"}],"total":1}}`, id)
-						return
-					}
 				}
 				if r.Method != "POST" || r.URL.Path != "/api/v1/"+route {
 					t.Error(r.Method, r.URL.Path)
@@ -64,7 +56,7 @@ func TestCreateUserResources(t *testing.T) {
 				if kind == "memory" && (body["llm_id"] != "17" || body["embd_id"] != id || body["memory_type"] == nil) {
 					t.Error(body)
 				}
-				if kind == "dataset" && (body["pipeline_id"] != id || body["parse_type"] != float64(2) || body["embedding_model"] != id) {
+				if kind == "dataset" && len(body) != 1 {
 					t.Error(body)
 				}
 				if kind == "search" {
@@ -74,9 +66,6 @@ func TestCreateUserResources(t *testing.T) {
 				fmt.Fprint(w, `{"code":0,"data":{"id":"created","token":"secret"}}`)
 			})
 			input := "CREATE " + kind + " 'demo'"
-			if kind == "dataset" {
-				input += " WITH EMBEDDING '" + id + "' PIPELINE 'mapping'"
-			}
 			for _, bad := range []string{input + "; ignored", "CREATE " + kind + " '';"} {
 				if _, err := NewParser(bad).Parse(false); err == nil {
 					t.Fatal(bad)
