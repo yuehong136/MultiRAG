@@ -12,13 +12,12 @@ from api.db.services import dialog_service
 from common import settings
 
 
-@pytest.mark.parametrize(
-    ("config", "argument", "selected"),
-    [({}, None, None), ({"chat_id": None}, None, None), ({"chat_id": ""}, None, None), ({}, "17", "17"), ({"chat_id": "23"}, "17", "23")],
-)
-async def test_search_stream_selects_explicit_model_or_tenant_default(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], argument: str | None, selected: str | None) -> None:
+@pytest.fixture
+def search_models(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    model = SimpleNamespace(response="<think>reason</think>Visible answer")
+
     async def chunks(*_args: Any, **_kwargs: Any) -> AsyncIterator[str]:
-        yield "<think>reason</think>Visible answer"
+        yield model.response
 
     db = AsyncSession()
     monkeypatch.setattr(db, "run_sync", AsyncMock(side_effect=lambda callback: callback(db.sync_session)))
@@ -37,6 +36,15 @@ async def test_search_stream_selects_explicit_model_or_tenant_default(monkeypatc
     monkeypatch.setattr(settings, "retriever", SimpleNamespace(retrieval=retrieve, insert_citations=lambda answer, *_a, **_k: (answer, [])))
     monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
     monkeypatch.setattr(dialog_service, "enrich_reference_metadata_async", AsyncMock())
+    return SimpleNamespace(db=db, model=model, default=default, explicit=explicit, retrieve=retrieve)
+
+
+@pytest.mark.parametrize(
+    ("config", "argument", "selected"),
+    [({}, None, None), ({"chat_id": None}, None, None), ({"chat_id": ""}, None, None), ({}, "17", "17"), ({"chat_id": "23"}, "17", "23")],
+)
+async def test_search_stream_selects_explicit_model_or_tenant_default(search_models: SimpleNamespace, config: dict[str, Any], argument: str | None, selected: str | None) -> None:
+    db, default, explicit, retrieve = search_models.db, search_models.default, search_models.explicit, search_models.retrieve
     effective = {"kb_ids": ["selected"], "doc_ids": [], "similarity_threshold": 0, "vector_similarity_weight": 0, **config}
     try:
         emitted = [item async for item in dialog_service.async_ask(db, "Question", ["ignored"], "request-tenant", argument, effective)]
@@ -84,6 +92,11 @@ async def test_invalid_saved_model_reference_never_falls_back_or_loads_resources
 
 
 @pytest.mark.parametrize("answer", ["", "  ", "<think>hidden", "<think>internal</think>  ", "<think>one</think><think>two</think>"])
-def test_search_rejects_empty_or_reasoning_only_answers(answer: str) -> None:
-    with pytest.raises(RuntimeError, match="no visible answer"):
-        dialog_service._require_search_answer(answer)
+async def test_search_rejects_empty_or_reasoning_only_answers(monkeypatch: pytest.MonkeyPatch, search_models: SimpleNamespace, answer: str) -> None:
+    search_models.model.response = answer
+    insert = Mock(side_effect=AssertionError("empty answer reached citations"))
+    monkeypatch.setattr(settings.retriever, "insert_citations", insert)
+    async with search_models.db as db:
+        with pytest.raises(RuntimeError, match="no visible answer"):
+            _ = [item async for item in dialog_service.async_ask(db, "Question", ["selected"], "request-tenant")]
+    insert.assert_not_called()

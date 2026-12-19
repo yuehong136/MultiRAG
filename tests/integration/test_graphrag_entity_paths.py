@@ -2,16 +2,20 @@
 
 import json
 from typing import Any
+from uuid import uuid4
 
 import networkx as nx
 import numpy as np
+import redis
 
 from common import settings
+from common.config_utils import CONFIGS
 from core.graphrag import utils
 from core.graphrag.search import KGSearch
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.graphrag_acceptance import Embedding, native_rows
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
+from tests.support.resource_journal import ResourceJournal
 
 
 class QueryEmbedding(Embedding):
@@ -42,3 +46,36 @@ async def test_entity_rank_and_paths_reach_real_keyword_retrieval(graphrag_api: 
     assert result["ALICE"]["pagerank"] == persisted["ALICE"]["rank_flt"]
     assert result["ALICE"]["sim"] > 0.99
     env["record"]["entity_path_consumer"] = {"backend": "milvus", "persisted": persisted, "consumer": result}
+
+
+async def test_embed_cache_mget_preserves_order_and_reuses_mixed_hits() -> None:
+    class Model(Embedding):
+        llm_name = "graphrag-cache-" + uuid4().hex
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
+            return super().encode(texts)
+
+    calls: list[list[str]] = []
+    model = Model()
+    items = [("ALICE", "ALICE"), ("BOB", "BOB"), ("ALICE->BOB", "ALICE->BOB: knows")]
+    keys = [utils._embed_cache_key(model.llm_name, key) for key, _ in items]
+    journal = ResourceJournal("graph-embedding-cache")
+    cfg = CONFIGS["redis"]
+    host, port = cfg["host"].rsplit(":", 1)
+    with redis.Redis(host=host, port=int(port), password=cfg.get("password"), db=cfg.get("db", 1)) as reader:
+        assert not reader.exists(*keys)
+        for key in keys:
+            journal.event("reserve-redis-key", key=key)
+        try:
+            utils.set_embed_cache(model.llm_name, "BOB", [0.75, 0.25])
+            first = await utils._batch_embeddings(model, items)
+            assert [row["q_2_vec"] for row in first] == [[0.25, 0.75], [0.75, 0.25], [0.25, 0.75]]
+            assert reader.exists(*keys) == len(keys)
+            assert all(0 < reader.ttl(key) <= 86400 for key in keys)
+            assert await utils._batch_embeddings(model, items) == first
+            assert calls == [["ALICE", "ALICE->BOB: knows"]]
+        finally:
+            reader.delete(*keys)
+            assert not reader.exists(*keys)
+            journal.event("redis-cleanup-readback", keys=keys, absent=True)
