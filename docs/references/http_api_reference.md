@@ -389,6 +389,10 @@ SQL 失败不更新 replica，replica 失败会将同轮日志改记为失败后
 （`id/name/dataset_id/run=UNSTART` 等），不含文件字节，也不受 `return_raw_files` 影响。
 全部失败沿用原错误信封，不包含该清单。客户端只确认清单中的文件，重试剩余失败文件，避免重复上传成功项。
 
+新建文档时，每个文件的文档、文件记录、关联和数据集计数一起提交。数据库写入失败后，
+服务重新检查文件和缩略图的引用，再清理没有引用的新对象。若错误提示无法确认清理结果，
+请先刷新文档列表核实已提交的文件。对象存储和数据库之间仍有进程中断窗口。
+
 ### 文件关联数据集
 
 **POST** `/files/link-to-datasets?mode=replace`，body 为 `file_ids` 与 `kb_ids` 列表。
@@ -1777,6 +1781,15 @@ DELETE /chats
 
 ## Agent API
 
+### DeepL 翻译
+
+在执行画布的服务上设置环境变量 `DEEPL_AUTH_KEY`。Web 支持将 DeepL 添加为画布节点或
+Agent 的翻译工具，配置时只需选择源语言和目标语言。默认从中文（`ZH`）翻译为英式英语
+（`EN-GB`）。节点的 `query` 默认引用 `{sys.query}`，下游节点可以读取
+`{DeepL:translate@formalized_content}`，其中 `DeepL:translate` 应替换为实际节点 ID。
+缺少密钥或翻译失败时可从运行记录定位失败步骤。旧画布显式配置的 `auth_key` 仍优先使用，
+请在分享或导出画布前移除旧密钥。
+
 ### Keenable 网页搜索
 
 可在画布添加 Keenable 节点，或将它配置为 Agent 工具。节点默认使用系统问题作为 `query`。
@@ -1847,6 +1860,14 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 `GET /api/v1/providers/{provider}` 按当前租户的提供商 ID 或厂商名称查询目录。
 内置厂商可直接按名称查询。实例详情使用 `GET /api/v1/providers/{provider}/instances/{instance}`。
 当前租户内优先按 ID 匹配，再按名称匹配。实例必须属于所选提供商。
+
+已启用的 GiteeAI 实例支持 `GET /api/v1/providers/{provider}/instances/{instance}/tasks`。
+成功时 `data` 是由 `task_id` 和 `status` 组成的数组，空数组表示当前没有任务。
+其他租户的实例返回 404，未支持任务列表的提供商返回 501，供应商响应异常返回 502。
+响应禁止缓存。此接口只读，查询不会提交新的解析任务。
+
+VLLM 的发现、探测和新建实例支持省略 `api_key` 或传入空字符串。无密钥实例的
+`has_api_key` 为 `false`。配置非空密钥时仍按该密钥访问服务。
 
 使用指定实例的聊天模型时，发送
 `POST /api/v1/providers/{provider}/instances/{instance}/models/{model}`。
