@@ -104,7 +104,7 @@ func (p *Parser) parseSQLCommand(adminCommand bool) (*Command, error) {
 
 	if adminCommand {
 		cmd, err := p.parseAdminCommand()
-		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_version" || cmd.Type == "show_current" || cmd.Type == "show_role" || cmd.Type == "list_admin_ingestion_tasks") {
+		if err == nil && (strings.HasPrefix(cmd.Type, "admin_") || cmd.Type == "show_current" || cmd.Type == "show_role" || cmd.Type == "list_admin_ingestion_tasks") {
 			if p.curToken.Type == TokenSemicolon {
 				p.nextToken()
 			}
@@ -166,6 +166,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseAdminCheck()
 	case TokenEnable, TokenDisable:
 		return p.parseAdminModelStatus()
+	case TokenUse:
+		return p.parseAdminUseCommand()
 	case TokenMQ:
 		return p.parseMessageQueueCommand()
 	default:
@@ -189,7 +191,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenList:
 		return p.parseAPIListCommands()
 	case TokenShow:
-		return p.parseShowCommand()
+		return p.parseAPIShowCommands()
 	case TokenCreate:
 		return p.parseCreateCommand()
 	case TokenDrop:
@@ -404,7 +406,7 @@ func (p *Parser) parseUserStatement() (*Command, error) {
 	case TokenPing:
 		return p.parseAPIPingServer()
 	case TokenShow:
-		return p.parseShowCommand()
+		return p.parseAPIShowCommands()
 	case TokenCreate:
 		return p.parseCreateCommand()
 	case TokenDrop:
@@ -486,6 +488,9 @@ func (p *Parser) parseProviderList(prefix string) (*Command, error) {
 		cmd.Type = prefix + "list_provider_instances"
 		p.nextToken()
 	case TokenInstance:
+		if prefix == "api_" {
+			return p.parseListProviderInstanceCommands(cmd)
+		}
 		if err := p.providerArgument(cmd, TokenInstance, "instance_name"); err != nil {
 			return nil, err
 		}
@@ -494,10 +499,6 @@ func (p *Parser) parseProviderList(prefix string) (*Command, error) {
 		}
 		p.nextToken()
 		cmd.Type = prefix + "list_provider_instance_models"
-		if prefix == "api_" && p.curToken.Type == TokenSync {
-			cmd.Type += "_sync"
-			p.nextToken()
-		}
 	default:
 		return nil, fmt.Errorf("expected MODELS, INSTANCE or INSTANCES")
 	}

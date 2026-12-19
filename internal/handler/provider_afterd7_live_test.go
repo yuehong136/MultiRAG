@@ -531,7 +531,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 					runCLI("afterd7-a-owner", fmt.Sprintf(`SHOW '%s@%s' TASK 'job-%s';`, instance, provider.name, instance), true, "result.zip")
 					n = providerCalls.Load()
 					runCLI("afterd7-a-other", fmt.Sprintf(`SHOW '%s@%s' TASK 'job-%s';`, instance, provider.name, instance), false, "")
-					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST '%s@%s' TASKS;`, instance, provider.name), false, "")
+					runCLI("afterd7-a-owner", fmt.Sprintf(`LIST PROVIDER '%s' INSTANCE '%s' TASKS;`, provider.name, instance), false, "")
 					if providerCalls.Load() != n {
 						t.Fatal("task denial/unsupported list reached provider")
 					}

@@ -772,10 +772,11 @@ SQL Commands (User Mode):
   LIST DEFAULT MODELS;                                   - List default models
   LIST PROVIDERS;                                        - List configured LLM providers
   CREATE KEY; LIST KEYS; DROP KEY 'api-key';
-  SET KEY 'api-key'; UNSET KEY;                          - Active API server only
+  SET KEY 'api-key'; SHOW KEY; UNSET KEY;                          - Active API server only
   LIST AVAILABLE PROVIDERS;                              - List available LLM providers
   LIST PROVIDER 'name' INSTANCES;                        - List provider instances
   LIST PROVIDER 'p' INSTANCE 'i' MODELS [SYNC];          - Stored or supported models
+  LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;             - List parse tasks
   SHOW PROVIDER 'name';                                  - Show provider details
   SHOW CURRENT MODEL;                                    - Show current model settings
   SHOW PROVIDER 'p' INSTANCE 'i' [BALANCE];              - Details or balance

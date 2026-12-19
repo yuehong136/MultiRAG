@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -15,14 +16,14 @@ func TestParseAndProviderTaskSyntax(t *testing.T) {
 		"PARSE WITH 'MinerU2.5@one@Gitee' FILE 'document.pdf';":                 "parse_file_user_command",
 		"PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';": "parse_file_user_command",
 		"PARSE FILE 'document.pdf';":                                            "user_parse_local_file_command",
-		"LIST 'one@Gitee' TASKS;":                                               "list_tasks_user_command",
+		"LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;":                           "api_list_provider_instance_tasks",
 		"SHOW 'one@Gitee' TASK 'job-1';":                                        "show_task_user_command",
 	} {
 		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != kind {
 			t.Fatalf("%s: %v %v", input, cmd, err)
 		}
-		if kind == "list_tasks_user_command" || kind == "show_task_user_command" {
+		if kind == "api_list_provider_instance_tasks" || kind == "show_task_user_command" {
 			if cmd.Params["provider_name"] != "Gitee" || cmd.Params["instance_name"] != "one" {
 				t.Fatal("task composite not resolved")
 			}
@@ -31,7 +32,7 @@ func TestParseAndProviderTaskSyntax(t *testing.T) {
 	for _, input := range []string{
 		"PARSE WITH 'bad' FILE 'a';", "PARSE WITH 'm@@Gitee' FILE 'a';", "PARSE FILE 'a' URL 'https://files.invalid/x';",
 		"PARSE FILE 'a'; ignored", "PARSE FILE 'a'", "PARSE URL 'file:///secret';",
-		"LIST 'one' TASKS;", "LIST '@Gitee' TASKS;", "LIST 'one@Gitee' TASKS; ignored",
+		"LIST 'one@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE '' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS SYNC;", "LIST 'one' TASKS;", "LIST '@Gitee' TASKS;", "LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS; ignored",
 		"SHOW 'one@Gitee' TASK '../secret';", "SHOW 'one@Gitee' TASK 'job-1'; ignored",
 	} {
 		if cmd, err := NewParser(input).Parse(false); err == nil {
@@ -85,5 +86,69 @@ func TestParseFileUsesSelectedModel(t *testing.T) {
 	cmd, _ := NewParser("PARSE URL 'https://files.invalid/doc.pdf';").Parse(false)
 	if _, err := c.ExecuteUserCommand(cmd); err == nil || calls != 1 {
 		t.Fatal("invalid selected model called provider", err, calls)
+	}
+}
+
+func TestProviderTaskListAndSelectedKey(t *testing.T) {
+	const stmt = "LIST PROVIDER 'Gitee' INSTANCE 'team east' TASKS;"
+	client := NewMultiRAGClient("user")
+	client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer test-credential" {
+			t.Error("user authentication or method changed")
+		}
+		switch r.URL.EscapedPath() {
+		case "/api/v1/providers/Gitee/instances/team%20east/tasks":
+			fmt.Fprint(w, `{"code":0,"data":[{"task_id":"job-1","status":"failed","debug":"test-credential"}]}`)
+		case "/api/v1/system/version":
+			fmt.Fprint(w, `{"code":0,"data":"v1-fixture"}`)
+		default:
+			t.Error("unexpected path", r.URL.EscapedPath())
+		}
+	})
+	app := newTestCLIWithClient(t, client)
+	for input, want := range map[string]string{stmt: "job-1", "SHOW VERSION;": "v1-fixture", "SHOW KEY;": "********", "LIST API SERVER;": "default", "SHOW CURRENT;": "default"} {
+		result, err := registryCommand(t, app, input)
+		if err != nil {
+			t.Fatal(input, err)
+		}
+		for _, format := range []OutputFormat{OutputFormatJSON, OutputFormatTable, OutputFormatPlain} {
+			out := renderUsage(t, result, format)
+			if !strings.Contains(out, want) || strings.Contains(out, "test-credential") {
+				t.Fatal("missing result or leaked key", input)
+			}
+		}
+	}
+	if _, err := registryCommand(t, app, "UNSET KEY;"); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{stmt, "SHOW KEY;", "SHOW TOKEN;", "SHOW VERSION; trailing", "SHOW KEY; trailing"} {
+		if _, err := registryCommand(t, app, input); err == nil {
+			t.Fatal("accepted", input)
+		}
+	}
+	if _, err := NewParser(stmt).Parse(true); err == nil {
+		t.Fatal("admin parser accepted user tasks")
+	}
+	for _, body := range []string{`{"code":3,"message":"test-credential"}`, `{"code":0,"data":null}`, `{"code":0,"data":[{"task_id":"a","status":"pending"},{"task_id":"a","status":"running"}]}`} {
+		if _, err := parseTaskResponse(&Response{StatusCode: 200, Body: []byte(body)}, "tasks", true); err == nil || strings.Contains(err.Error(), "test-credential") {
+			t.Fatal("unsafe task error")
+		}
+	}
+}
+
+func TestServerCommandModes(t *testing.T) {
+	for input, kinds := range map[string][2]string{
+		"LIST API SERVER;":   {"api_list_api_servers", "admin_list_api_servers"},
+		"USE API 'default';": {"use_api_server", "admin_use_api_server"},
+		"USE ADMIN;":         {"use_admin_server", "admin_use_admin_server"},
+		"SHOW VERSION;":      {"api_show_version", "admin_show_version_command"},
+		"SHOW CURRENT;":      {"show_current", "admin_show_current"},
+	} {
+		for index, kind := range kinds {
+			cmd, err := NewParser(input).Parse(index == 1)
+			if err != nil || cmd.Type != kind {
+				t.Fatal(input, cmd, err)
+			}
+		}
 	}
 }

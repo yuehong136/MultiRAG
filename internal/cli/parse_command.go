@@ -47,7 +47,7 @@ func (c *MultiRAGClient) ParseFileCommand(cmd *Command) (ResponseIf, error) {
 	return parseTaskResponse(response, "submit parse task", false)
 }
 
-func (c *MultiRAGClient) ProviderTaskCommand(cmd *Command, show bool) (ResponseIf, error) {
+func (c *MultiRAGClient) ShowTaskUserCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
 		return nil, fmt.Errorf("login in USER mode required")
 	}
@@ -57,22 +57,20 @@ func (c *MultiRAGClient) ProviderTaskCommand(cmd *Command, show bool) (ResponseI
 		return nil, fmt.Errorf("provider and instance required")
 	}
 	path := "/providers/" + url.PathEscape(provider) + "/instances/" + url.PathEscape(instance) + "/tasks"
-	if show {
-		id, _ := cmd.Params["task_id"].(string)
-		if err := models.ValidateTaskID(id); err != nil {
-			return nil, err
-		}
-		path += "/" + id
+	id, _ := cmd.Params["task_id"].(string)
+	if err := models.ValidateTaskID(id); err != nil {
+		return nil, err
 	}
+	path += "/" + id
 	response, err := c.HTTPClient.RequestBounded("GET", path, "api", nil, nil, models.MaxMediaBytes+65536)
 	if err != nil {
 		return nil, err
 	}
-	return parseTaskResponse(response, "read parse task", !show)
+	return parseTaskResponse(response, "read parse task", false)
 }
 
 func parseTaskResponse(response *Response, action string, list bool) (ResponseIf, error) {
-	if err := checkAuthResponse(action, response); err != nil {
+	if err := checkResponse(action, response, true); err != nil {
 		return nil, err
 	}
 	var envelope struct {
@@ -87,13 +85,18 @@ func parseTaskResponse(response *Response, action string, list bool) (ResponseIf
 			return nil, fmt.Errorf("missing task list")
 		}
 		rows := make([]map[string]any, 0, len(tasks))
+		seen := map[string]bool{}
 		for _, task := range tasks {
+			if seen[task.TaskID] {
+				return nil, fmt.Errorf("duplicate task ID")
+			}
+			seen[task.TaskID] = true
 			if err := models.ValidateParseTask(&task, false); err != nil {
 				return nil, err
 			}
 			rows = append(rows, map[string]any{"task_id": task.TaskID, "status": task.Status})
 		}
-		return &CommonResponse{Data: rows}, nil
+		return &CommonResponse{Data: rows, Duration: response.Duration}, nil
 	}
 	var task models.ParseTask
 	if err := json.Unmarshal(envelope.Data, &task); err != nil {
@@ -109,5 +112,5 @@ func parseTaskResponse(response *Response, action string, list bool) (ResponseIf
 	if len(rows) == 0 {
 		rows = append(rows, map[string]any{"task_id": task.TaskID, "status": task.Status})
 	}
-	return &CommonResponse{Data: rows}, nil
+	return &CommonResponse{Data: rows, Duration: response.Duration}, nil
 }

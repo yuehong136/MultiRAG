@@ -536,7 +536,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal(out)
 		}
 		runCLI("PARSE WITH 'MinerU2.5@one@Gitee' URL 'https://files.invalid/doc.pdf';", true)
-		runCLI("LIST 'one@Gitee' TASKS;", true)
+		runCLI("LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;", true)
 		if out := runCLI("SHOW 'one@Gitee' TASK 'job-1';", true); !strings.Contains(out, "pending") {
 			t.Fatal(out)
 		}

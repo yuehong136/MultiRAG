@@ -113,6 +113,8 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 		return p.parseAdminListProviderCommands()
 	case TokenProviders:
 		return p.parseAdminListProviders()
+	case TokenAPI:
+		return p.parseAdminListAPIServers()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -2092,4 +2094,38 @@ func (p *Parser) parseAdminModelStatus() (*Command, error) {
 		}
 	}
 	return cmd, nil
+}
+
+func (p *Parser) parseAdminListAPIServers() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenServer {
+		return nil, fmt.Errorf("expected SERVER after API")
+	}
+	p.nextToken()
+	return NewCommand("admin_list_api_servers"), p.finishServerCommand()
+}
+
+func (p *Parser) parseAdminUseCommand() (*Command, error) {
+	p.nextToken()
+	switch p.curToken.Type {
+	case TokenAPI:
+		return p.parseAdminUseAPIServer()
+	case TokenAdmin:
+		return p.parseAdminUseAdminServer()
+	default:
+		return nil, fmt.Errorf("expected API or ADMIN after USE")
+	}
+}
+
+func (p *Parser) parseAdminUseAPIServer() (*Command, error) {
+	cmd := NewCommand("admin_use_api_server")
+	if err := p.providerArgument(cmd, TokenAPI, "server_name"); err != nil {
+		return nil, err
+	}
+	return cmd, p.finishServerCommand()
+}
+
+func (p *Parser) parseAdminUseAdminServer() (*Command, error) {
+	p.nextToken()
+	return NewCommand("admin_use_admin_server"), p.finishServerCommand()
 }

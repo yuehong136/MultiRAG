@@ -108,8 +108,8 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.Logout()
 	case "api_ping_server":
 		return c.PingServer(cmd)
-	case "show_version":
-		return c.ShowServerVersion(cmd)
+	case "api_show_version":
+		return c.APIShowVersionCommand(cmd)
 	// Configuration commands
 	case "api_list_configs":
 		return c.ListConfigs(cmd)
@@ -133,7 +133,9 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "api_set_api_key":
 		return c.APISetAPIKey(cmd)
 	case "api_unset_api_key":
-		return c.APIUnsetAPIKey(cmd)
+		return c.APIUnsetAPIKeyCommand(cmd)
+	case "api_show_api_key":
+		return c.APIShowAPIKeyCommand(cmd)
 	case "api_create_api_key":
 		return c.APICreateAPIKeyCommand(cmd)
 	case "api_list_api_keys":
@@ -204,10 +206,10 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.UserParseLocalFile(cmd)
 	case "parse_file_user_command":
 		return c.ParseFileCommand(cmd)
-	case "list_tasks_user_command":
-		return c.ProviderTaskCommand(cmd, false)
+	case "api_list_provider_instance_tasks":
+		return c.APIListModelInstanceTasksCommand(cmd)
 	case "show_task_user_command":
-		return c.ProviderTaskCommand(cmd, true)
+		return c.ShowTaskUserCommand(cmd)
 	case "chat_to_model":
 		return c.ChatToModel(cmd)
 	case "api_use_model":

@@ -110,7 +110,7 @@ Switch profiles to change an authenticated connection in the REPL.
 
 For bearer authentication use `-t` or `api_key`. In the user REPL,
 `SET KEY 'value';` validates the credential against the current server before
-changing it. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
+changing it. `SHOW KEY;` reports a masked token for the active API server. It fails if no API key is selected. `UNSET KEY;` clears that server's API key. `CREATE KEY;` selects the new credential in memory. `LIST KEYS;` reports timestamps and selection without printing credentials. `DROP KEY 'value';` clears the selection if it was deleted. Saved configuration can
 contain credentials and should be kept private.
 
 ### Provider instances and defaults
@@ -132,6 +132,11 @@ instance. Python returns installed models. The Go service also merges catalog
 entries with the instance's stored status and custom models. Adding `SYNC` in
 user mode sends a GET with `supported=true` to read supported models without
 installing them or changing defaults.
+
+In user mode, `LIST PROVIDER 'Gitee' INSTANCE 'one' TASKS;` lists parse task
+IDs and statuses for the selected instance. Use the catalog name `GiteeAI`
+on the Python server. Unsupported providers return an error. The Go server
+also supports `SHOW 'one@Gitee' TASK 'job-1';` for individual results.
 
 Both modes can read the provider and model catalogs. In admin mode, role defaults
 (`SHOW ROLE 'staff' DEFAULT MODELS;`, `SET ROLE 'staff' DEFAULT CHAT '42';` and

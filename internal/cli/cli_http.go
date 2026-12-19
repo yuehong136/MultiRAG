@@ -49,8 +49,14 @@ func (c *CLI) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 	case "openai_chat_help":
 		printOpenaiChatHelp()
 		return nil, nil
+	case "api_list_api_servers":
+		return c.CommonListAPIServers(cmd)
+	case "use_api_server":
+		return c.CommonUseAPIServerCommand(cmd)
+	case "use_admin_server":
+		return c.CommonUseAdminServerCommand(cmd)
 	case "show_current":
-		return c.CommonShowCurrent(cmd)
+		return c.CommonShowCurrentCommand(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
 	default:
@@ -68,8 +74,14 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.client.PingServer(cmd)
 	case "admin_show_version_command":
 		return c.AdminShowVersionCommand(cmd)
+	case "admin_list_api_servers":
+		return c.CommonListAPIServers(cmd)
+	case "admin_use_api_server":
+		return c.CommonUseAPIServerCommand(cmd)
+	case "admin_use_admin_server":
+		return c.CommonUseAdminServerCommand(cmd)
 	case "admin_show_current":
-		return c.CommonShowCurrent(cmd)
+		return c.CommonShowCurrentCommand(cmd)
 	case "benchmark":
 		return c.RunBenchmark(cmd)
 	case "show_current_user":

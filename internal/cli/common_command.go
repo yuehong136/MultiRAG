@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -779,4 +780,56 @@ func (c *MultiRAGClient) getDatasetIDByName(reference string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("dataset name lookup exceeds limit; use its ID")
+}
+
+// CommonShowCurrentCommand returns the selected connection and output settings.
+func (c *CLI) CommonShowCurrentCommand(cmd *Command) (ResponseIf, error) {
+	if c.apiServers == nil {
+		if err := c.initServers(); err != nil {
+			return nil, err
+		}
+	}
+	config := c.serverConfigs[c.activeAPI]
+	name := c.activeAPI
+	if c.client.ServerType == "admin" {
+		config = c.adminConfig
+		name = "admin"
+	}
+	data := serverInfo(name, config, c.client.HTTPClient)
+	data["mode"] = c.client.ServerType
+	data["output"] = c.outputFormat
+	return &CommonDataResponse{Data: data}, nil
+}
+
+func (c *CLI) CommonUseAPIServerCommand(cmd *Command) (ResponseIf, error) {
+	name, _ := cmd.Params["server_name"].(string)
+	if err := c.selectServer("user", name); err != nil {
+		return nil, err
+	}
+	return &SimpleResponse{Message: "Configuration updated"}, nil
+}
+
+func (c *CLI) CommonUseAdminServerCommand(cmd *Command) (ResponseIf, error) {
+	if err := c.selectMode("admin"); err != nil {
+		return nil, err
+	}
+	return &SimpleResponse{Message: "Configuration updated"}, nil
+}
+
+func (c *CLI) CommonListAPIServers(cmd *Command) (ResponseIf, error) {
+	if c.apiServers == nil {
+		if err := c.initServers(); err != nil {
+			return nil, err
+		}
+	}
+	names := make([]string, 0, len(c.apiServers))
+	for name := range c.apiServers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	rows := make([]map[string]interface{}, 0, len(names))
+	for _, name := range names {
+		rows = append(rows, serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient))
+	}
+	return &CommonResponse{Data: rows}, nil
 }

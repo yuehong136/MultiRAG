@@ -58,9 +58,9 @@ func (c *MultiRAGClient) PingServer(cmd *Command) (ResponseIf, error) {
 	return nil, fmt.Errorf("server is down: HTTP %d", resp.StatusCode)
 }
 
-// ShowServerVersion shows the API server version (user mode).
+// APIShowVersionCommand shows the API server version (user mode).
 // Aligned with Python /api/v1/system/version (RESTful), so the /api/v1 base.
-func (c *MultiRAGClient) ShowServerVersion(cmd *Command) (ResponseIf, error) {
+func (c *MultiRAGClient) APIShowVersionCommand(cmd *Command) (ResponseIf, error) {
 	// Get iterations from command params (for benchmark)
 	iterations := 1
 	if val, ok := cmd.Params["iterations"].(int); ok && val > 1 {
@@ -78,17 +78,15 @@ func (c *MultiRAGClient) ShowServerVersion(cmd *Command) (ResponseIf, error) {
 		return nil, fmt.Errorf("failed to show version: %w", err)
 	}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to show version: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	if err := checkResponse("show version", resp, true); err != nil {
+		return nil, err
 	}
-
 	var result KeyValueResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("show version failed: invalid JSON (%w)", err)
+	if err = json.Unmarshal(resp.Body, &result); err != nil || strings.TrimSpace(result.Value) == "" {
+		return nil, fmt.Errorf("invalid version response")
 	}
 	result.Key = "version"
-	result.Duration = 0
-
+	result.Duration = resp.Duration
 	return &result, nil
 }
 
@@ -1622,7 +1620,16 @@ func (c *MultiRAGClient) APISetAPIKey(cmd *Command) (ResponseIf, error) {
 	c.HTTPClient.APIKey = key
 	return &SimpleResponse{Message: "API key set successfully"}, nil
 }
-func (c *MultiRAGClient) APIUnsetAPIKey(cmd *Command) (ResponseIf, error) {
+
+// APIShowAPIKeyCommand reports selected credentials without disclosing them.
+func (c *MultiRAGClient) APIShowAPIKeyCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" {
+		return nil, fmt.Errorf("no API key set for this server")
+	}
+	return &CommonDataResponse{Data: map[string]any{"token": "********"}}, nil
+}
+
+func (c *MultiRAGClient) APIUnsetAPIKeyCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" || c.HTTPClient.APIKey == "" {
 		return nil, fmt.Errorf("no API key set for this server")
 	}
@@ -1706,4 +1713,23 @@ func (c *MultiRAGClient) APIListSearchesCommand(cmd *Command) (ResponseIf, error
 	}
 	result.Data.Duration = resp.Duration
 	return &result.Data, nil
+}
+
+func (c *MultiRAGClient) APIListModelInstanceTasksCommand(cmd *Command) (ResponseIf, error) {
+	if c.ServerType != "user" || c.HTTPClient.APIKey == "" && c.HTTPClient.LoginToken == "" {
+		return nil, fmt.Errorf("login in USER mode required")
+	}
+	provider, _ := cmd.Params["provider_name"].(string)
+	instance, _ := cmd.Params["instance_name"].(string)
+	for _, name := range []string{provider, instance} {
+		if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, "@/\\") {
+			return nil, fmt.Errorf("invalid provider or instance")
+		}
+	}
+	path := "/providers/" + url.PathEscape(provider) + "/instances/" + url.PathEscape(instance) + "/tasks"
+	response, err := c.HTTPClient.RequestBounded(http.MethodGet, path, "api", nil, nil, models.MaxMediaBytes+65536)
+	if err != nil {
+		return nil, err
+	}
+	return parseTaskResponse(response, "list parse tasks", true)
 }

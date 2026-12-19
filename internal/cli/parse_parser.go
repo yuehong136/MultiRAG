@@ -58,7 +58,7 @@ func (p *Parser) parseFileCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseProviderTask(show bool) (*Command, error) {
+func (p *Parser) parseShowQuotedStringCommand() (*Command, error) {
 	name, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
@@ -68,29 +68,20 @@ func (p *Parser) parseProviderTask(show bool) (*Command, error) {
 		return nil, fmt.Errorf("instance must be instance@provider")
 	}
 	p.nextToken()
-	kind := "list_tasks_user_command"
-	cmd := NewCommand(kind)
-	if show {
-		if p.curToken.Type != TokenTask {
-			return nil, fmt.Errorf("expected TASK")
-		}
-		p.nextToken()
-		id, err := p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		if err := models.ValidateTaskID(id); err != nil {
-			return nil, err
-		}
-		cmd.Type = "show_task_user_command"
-		cmd.Params["task_id"] = id
-		p.nextToken()
-	} else {
-		if p.curToken.Type != TokenTasks {
-			return nil, fmt.Errorf("expected TASKS")
-		}
-		p.nextToken()
+	cmd := NewCommand("show_task_user_command")
+	if p.curToken.Type != TokenTask {
+		return nil, fmt.Errorf("expected TASK")
 	}
+	p.nextToken()
+	id, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	if err := models.ValidateTaskID(id); err != nil {
+		return nil, err
+	}
+	cmd.Params["task_id"] = id
+	p.nextToken()
 	cmd.Params["provider_name"], cmd.Params["instance_name"] = parts[1], parts[0]
 	if err := p.finishParseCommand(); err != nil {
 		return nil, err

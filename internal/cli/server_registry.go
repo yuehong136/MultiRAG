@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -213,29 +212,10 @@ func serverInfo(name string, config *ServerConfig, client *HTTPClient) map[strin
 	return data
 }
 
-// ShowCommonCurrent returns the selected connection and output settings.
-func (c *CLI) CommonShowCurrent(cmd *Command) (ResponseIf, error) {
-	if c.apiServers == nil {
-		if err := c.initServers(); err != nil {
-			return nil, err
-		}
-	}
-	config := c.serverConfigs[c.activeAPI]
-	name := c.activeAPI
-	if c.client.ServerType == "admin" {
-		config = c.adminConfig
-		name = "admin"
-	}
-	data := serverInfo(name, config, c.client.HTTPClient)
-	data["mode"] = c.client.ServerType
-	data["output"] = c.outputFormat
-	return &CommonDataResponse{Data: data}, nil
-}
-
 // executeCommon is the single dispatcher for local configuration in both modes.
 func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	switch cmd.Type {
-	case "add_api_server", "delete_api_server", "show_api_server", "list_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config", "use_api_server", "use_admin_server":
+	case "add_api_server", "delete_api_server", "show_api_server", "add_admin_server", "delete_admin_server", "show_admin_server", "save_config":
 	default:
 		return nil, false, nil
 	}
@@ -246,14 +226,6 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 	}
 	name, _ := cmd.Params["name"].(string)
 	switch cmd.Type {
-	case "use_api_server":
-		if err := c.selectServer("user", name); err != nil {
-			return nil, true, err
-		}
-	case "use_admin_server":
-		if err := c.selectMode("admin"); err != nil {
-			return nil, true, err
-		}
 	case "show_admin_server":
 		return &CommonDataResponse{Data: serverInfo("admin", c.adminConfig, c.AdminServerClient)}, true, nil
 	case "show_api_server":
@@ -261,17 +233,6 @@ func (c *CLI) executeCommon(cmd *Command) (ResponseIf, bool, error) {
 			return nil, true, fmt.Errorf("API server does not exist")
 		}
 		return &CommonDataResponse{Data: serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient)}, true, nil
-	case "list_api_server":
-		names := make([]string, 0, len(c.apiServers))
-		for name := range c.apiServers {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		rows := make([]map[string]interface{}, 0, len(names))
-		for _, name := range names {
-			rows = append(rows, serverInfo(name, c.serverConfigs[name], c.apiServers[name].HTTPClient))
-		}
-		return &CommonResponse{Data: rows}, true, nil
 	case "add_api_server":
 		result, err := c.AddAPIServer(cmd)
 		return result, true, err

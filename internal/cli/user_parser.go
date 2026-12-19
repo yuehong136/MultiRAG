@@ -151,8 +151,8 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListDatasetCommands()
 	case TokenIngestion:
 		return p.parseAPIListIngestionTasks()
-	case TokenQuotedString:
-		return p.parseProviderTask(false)
+	case TokenAPI:
+		return p.parseAPIListAPIServers()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -200,18 +200,16 @@ func (p *Parser) parseAPIListIngestionTasks() (*Command, error) {
 
 // ==================== User SHOW ====================
 
-func (p *Parser) parseShowCommand() (*Command, error) {
+func (p *Parser) parseAPIShowCommands() (*Command, error) {
 	p.nextToken() // consume SHOW
 
 	switch p.curToken.Type {
 	case TokenQuotedString:
-		return p.parseProviderTask(true)
+		return p.parseShowQuotedStringCommand()
+	case TokenKey:
+		return p.parseAPIShowKey()
 	case TokenVersion:
-		p.nextToken()
-		if err := p.expectSemicolon(); err != nil {
-			return nil, err
-		}
-		return NewCommand("show_version"), nil
+		return p.parseAPIShowVersion()
 	case TokenCurrent:
 		p.nextToken()
 		if p.curToken.Type == TokenSemicolon || p.curToken.Type == TokenEOF {
@@ -1260,8 +1258,19 @@ func (p *Parser) parseStreamCommand() (*Command, error) {
 func (p *Parser) parseUseCommand() (*Command, error) {
 	p.nextToken() // consume USE
 
-	if p.curToken.Type != TokenModel {
-		return nil, fmt.Errorf("expected MODEL after USE")
+	switch p.curToken.Type {
+	case TokenAPI:
+		cmd := NewCommand("use_api_server")
+		if err := p.providerArgument(cmd, TokenAPI, "server_name"); err != nil {
+			return nil, err
+		}
+		return cmd, p.finishServerCommand()
+	case TokenAdmin:
+		p.nextToken()
+		return NewCommand("use_admin_server"), p.finishServerCommand()
+	case TokenModel:
+	default:
+		return nil, fmt.Errorf("expected MODEL, API or ADMIN after USE")
 	}
 	p.nextToken() // consume MODEL
 
@@ -2104,4 +2113,52 @@ func (p *Parser) parseAPIListDatasetIngestionTasks(name string) (*Command, error
 	cmd := NewCommand("api_list_ingestion_tasks")
 	cmd.Params["dataset_name"] = name
 	return cmd, p.finishParseCommand()
+}
+
+func (p *Parser) parseAPIListAPIServers() (*Command, error) {
+	p.nextToken()
+	if p.curToken.Type != TokenServer {
+		return nil, fmt.Errorf("expected SERVER after API")
+	}
+	p.nextToken()
+	return NewCommand("api_list_api_servers"), p.finishServerCommand()
+}
+
+func (p *Parser) parseListProviderInstanceCommands(cmd *Command) (*Command, error) {
+	if err := p.providerArgument(cmd, TokenInstance, "instance_name"); err != nil {
+		return nil, err
+	}
+	switch p.curToken.Type {
+	case TokenModels:
+		return p.parseListProviderInstanceModels(cmd)
+	case TokenTasks:
+		return p.parseListProviderInstanceTasks(cmd)
+	default:
+		return nil, fmt.Errorf("expected MODELS or TASKS")
+	}
+}
+
+func (p *Parser) parseListProviderInstanceModels(cmd *Command) (*Command, error) {
+	p.nextToken()
+	cmd.Type = "api_list_provider_instance_models"
+	if p.curToken.Type == TokenSync {
+		cmd.Type += "_sync"
+		p.nextToken()
+	}
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseListProviderInstanceTasks(cmd *Command) (*Command, error) {
+	p.nextToken()
+	cmd.Type = "api_list_provider_instance_tasks"
+	return p.finishProviderCommand(cmd)
+}
+
+func (p *Parser) parseAPIShowVersion() (*Command, error) {
+	p.nextToken()
+	return NewCommand("api_show_version"), p.finishServerCommand()
+}
+
+func (p *Parser) parseAPIShowKey() (*Command, error) {
+	return p.parseAPIKeyCommand("api_show_api_key", false)
 }
