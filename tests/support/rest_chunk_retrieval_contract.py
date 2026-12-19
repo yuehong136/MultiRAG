@@ -73,7 +73,7 @@ class RestChunkContract:
 
 
 @pytest.fixture
-def rest_chunk_contract(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[RestChunkContract]:
+def rest_chunk_contract(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[RestChunkContract]:
     env = search_api
     module = sys.modules["api.apps.restful_apis.chunk"]
     calls: list[str] = []
@@ -131,6 +131,21 @@ def rest_chunk_contract(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPa
     assert not env["reader"].has_collection(previous)
     name = "rest_chunk_" + uuid4().hex
     collection = index_name_one(env["owners"][0], name)
+    # The outer search fixture registered cleanup for the original collection by name.
+    reader = env["reader"]
+    store = settings.docStoreConn
+    exists = reader.has_collection(collection)
+    env["journal"].event("search-collection-before-create", collection=collection, exists=exists)
+    assert not exists, collection
+
+    def remove_replacement() -> None:
+        if reader.has_collection(collection):
+            store.delete_idx(collection, env["dataset"])
+        absent = not reader.has_collection(collection)
+        env["journal"].event("search-collection-cleanup-readback", collection=collection, absent=absent)
+        assert absent, collection
+
+    request.addfinalizer(remove_replacement)
     env["collections"]["dataset"] = collection
     env["record"]["replaced_search_collection"] = {"name": previous, "absent": True}
     env["record_path"].write_text(json.dumps(env["record"]))
