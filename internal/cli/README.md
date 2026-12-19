@@ -146,6 +146,11 @@ User mode only changes models in the caller's owned tenant.
 
 ### Admin usage reports
 
+`SHOW USER 'email' SUMMARY;` and `SHOW USERS SUMMARY;` respect the supplied
+`_order` for summary metrics. Filtered lists such as `LIST USERS STORAGE TOP 3;`
+use `_columns` for table and plain output. Additional columns follow alphabetically.
+Rendering hides ordering metadata. An enterprise edition notice is a command error.
+
 `SHOW USER 'email' STORAGE;`, `SHOW USER 'email' INDEX;` and
 `SHOW USER 'email' QUOTA;` require an admin session and enterprise data.
 The open-source server returns an edition notice and the command fails.

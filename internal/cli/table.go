@@ -278,3 +278,45 @@ func isHalfWidth(r rune) bool {
 	}
 	return false
 }
+
+// ExtractColumnsAndCleanData applies the first row's column order, appends
+// other fields deterministically, and never mutates the response envelope.
+func ExtractColumnsAndCleanData(data []map[string]any) ([]string, []map[string]any, bool) {
+	if len(data) == 0 {
+		return nil, nil, false
+	}
+	columns, ok := data[0]["_columns"].([]any)
+	if !ok || len(columns) == 0 {
+		return nil, nil, false
+	}
+	names := make([]string, 0, len(columns))
+	seen := map[string]bool{}
+	for _, raw := range columns {
+		name, ok := raw.(string)
+		if !ok || strings.TrimSpace(name) == "" || name == "_columns" || seen[name] {
+			return nil, nil, false
+		}
+		names = append(names, name)
+		seen[name] = true
+	}
+	extra := len(names)
+	clean := make([]map[string]any, 0, len(data))
+	for _, row := range data {
+		copyRow := make(map[string]any, len(row))
+		for key, value := range row {
+			if key == "_columns" {
+				continue
+			}
+			copyRow[key] = value
+			if !seen[key] {
+				seen[key] = true
+				names = append(names, key)
+			}
+		}
+		if len(copyRow) > 0 {
+			clean = append(clean, copyRow)
+		}
+	}
+	sort.Strings(names[extra:])
+	return names, clean, true
+}

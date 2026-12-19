@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -169,6 +171,74 @@ func TestAdminRoleDefaultModels(t *testing.T) {
 	for _, bad := range []string{"SET DEFAULT CHAT '42';", "RESET DEFAULT CHAT;", "SET ROLE 'staff' DEFAULT CHAT '0';", "SHOW ROLE 'staff' DEFAULT;", "RESET ROLE 'staff' DEFAULT CHAT 'bad';", "STARTUP SERVICE 1;"} {
 		if _, err := NewParser(bad).Parse(true); err == nil {
 			t.Error("unexpected success", bad)
+		}
+	}
+}
+
+func TestOrderedAdminResponses(t *testing.T) {
+	for _, stmt := range []string{"SHOW USER 'person@example.invalid' SUMMARY;", "SHOW USERS SUMMARY;", "LIST USERS STORAGE TOP 3;"} {
+		t.Run(stmt, func(t *testing.T) {
+			list := strings.HasPrefix(stmt, "LIST")
+			value := `{"_order":["used","capacity","used","unknown"],"capacity":9007199254740993,"used":0,"additional":7}`
+			if list {
+				value = `[{"_columns":["used","capacity"],"capacity":9007199254740993,"used":0},{"additional":7,"used":2}]`
+			}
+			client := NewMultiRAGClient("admin")
+			client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" || !strings.HasPrefix(r.URL.Path, "/api/v1/admin/users") {
+					t.Error("incorrect admin request")
+				}
+				fmt.Fprintf(w, `{"code":0,"data":%s}`, value)
+			})
+			client.HTTPClient.LoginToken = "admin-session"
+			app := newTestCLIWithClient(t, client)
+			result, err := registryCommand(t, app, stmt)
+			if err != nil || result.TimeCost() <= 0 {
+				t.Fatal(err)
+			}
+			for _, format := range []OutputFormat{OutputFormatPlain, OutputFormatTable, OutputFormatJSON} {
+				out := renderUsage(t, result, format)
+				if !strings.Contains(out, "9007199254740993") || strings.Contains(out, "_order") || strings.Contains(out, "_columns") {
+					t.Fatal(out)
+				}
+				if format == OutputFormatJSON && !json.Valid([]byte(out)) {
+					t.Fatal(out)
+				}
+				if format != OutputFormatJSON || !list {
+					used, capacity, other := strings.Index(out, "used"), strings.Index(out, "capacity"), strings.Index(out, "additional")
+					if used < 0 || capacity <= used || other <= capacity {
+						t.Fatal(out)
+					}
+				}
+			}
+		})
+	}
+	rows := []map[string]any{{"_columns": []any{"b", "a"}, "a": 1, "b": 2}}
+	_, clean, ok := ExtractColumnsAndCleanData(rows)
+	if !ok || rows[0]["_columns"] == nil || clean[0]["_columns"] != nil {
+		t.Fatal("column extraction mutated or leaked metadata")
+	}
+}
+
+func TestOrderedAdminResponseErrorsAndFallback(t *testing.T) {
+	for _, list := range []bool{false, true} {
+		decode, cmd := decodeAdminObject, NewCommand("admin_show_users_summary_command")
+		fallback, bad, notice := `{"used":42}`, `{"_order":[7]}`, `{"error":"enterprise edition"}`
+		if list {
+			decode, cmd = decodeAdminRows, NewCommand("admin_list_users_condition_command")
+			fallback, bad, notice = `[{"used":42}]`, `[{"_columns":["used",7]}]`, `[{"error":"enterprise edition"}]`
+		}
+		response := func(payload string) *Response {
+			return &Response{StatusCode: 200, Body: []byte(`{"code":0,"data":` + payload + `}`)}
+		}
+		for _, invalid := range []*Response{nil, {StatusCode: 501}, response(notice), response(strings.ReplaceAll(notice, "enterprise edition", "secret")), response(bad), response("null"), response("?"), {StatusCode: 200, Body: []byte(`{"code":1,"message":"secret"}`)}} {
+			if _, err := decode(cmd, invalid, nil); err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatal("accepted or exposed failed response", invalid)
+			}
+		}
+		result, err := decode(cmd, response(fallback), nil)
+		if err != nil || !strings.Contains(renderUsage(t, result, OutputFormatJSON), "42") {
+			t.Fatal(err)
 		}
 	}
 }

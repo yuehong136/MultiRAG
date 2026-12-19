@@ -692,3 +692,25 @@ func (r *ListSearchesResponse) PrintOut() {
 	fmt.Printf("Total: %d\n", *r.Total)
 	PrintTableSimpleByFormat(r.SearchApps, r.OutputFormat)
 }
+
+type OrderedCommonResponse struct{ CommonResponse }
+
+func (r *OrderedCommonResponse) PrintOut() {
+	if r.Code == 0 {
+		if names, rows, ok := ExtractColumnsAndCleanData(r.Data); ok {
+			PrintTableSimpleByFormatWithOrder(rows, names, r.outputFormat)
+			return
+		}
+	}
+	r.CommonResponse.PrintOut()
+}
+
+type OrderedCommonDataResponse struct{ CommonDataResponse }
+
+func (r *OrderedCommonDataResponse) PrintOut() {
+	if _, ordered := r.Data["_order"]; r.Code == 0 && ordered {
+		PrintTableSimpleByFormatWithOrder(r.orderedMetricTable(), []string{"Metric", "Value"}, r.outputFormat)
+		return
+	}
+	r.CommonDataResponse.PrintOut()
+}
