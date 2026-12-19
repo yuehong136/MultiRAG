@@ -77,6 +77,10 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Retrieval also requires an active user behind the owner tenant.
+	if err := dao.DB.Create(&entity.User{ID: "after9b_c", Email: "after9b_c@example.invalid", IsActive: true, Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	tenantName := "owned scratch"
 	if err := dao.DB.Create(&entity.Tenant{ID: "after9b_c", Name: &tenantName, Status: &active}).Error; err != nil {
 		t.Fatal(err)
@@ -237,6 +241,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	app.GET("/api/v1/datasets/:dataset_id", datasets.GetDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)
 	app.POST("/api/v1/datasets/search", datasets.SearchDatasets)
+	app.POST("/api/v1/datasets/:dataset_id/search", datasets.SearchDataset)
 	api := newOwnedOptInHTTPServer(t, "dataset-api", app)
 	defer api.Close()
 	call := func(method, path, user, body string) (int, map[string]any, string) {
@@ -308,6 +313,14 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 		if len(chunks) != 1 || chunks[0].(map[string]any)["kb_id"] != ids[tc.kind] {
 			t.Fatal("retrieval scope lost", raw)
 		}
+		_, single, raw := call("POST", "/api/v1/datasets/"+ids[tc.kind]+"/search", tc.user, `{"question":"availability","similarity_threshold":0}`)
+		if single["code"] != float64(0) {
+			t.Fatal("single-dataset retrieval failed", raw)
+		}
+		matches := single["data"].(map[string]any)["chunks"].([]any)
+		if len(matches) != 1 || matches[0].(map[string]any)["kb_id"] != ids[tc.kind] || matches[0].(map[string]any)["id"] != chunks[0].(map[string]any)["id"] {
+			t.Fatal("single-dataset search returned different chunks", raw)
+		}
 	}
 	parsed, _ := url.Parse(api.URL)
 	port, _ := strconv.Atoi(parsed.Port())
@@ -323,6 +336,12 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 		t.Fatal("real CLI retrieval failed", err)
 	}
 	beforeDenials := embeddingCalls.Load()
+	for _, kind := range []string{"private", "foreign", "disabled"} {
+		_, denied, raw := call("POST", "/api/v1/datasets/"+ids[kind]+"/search", "member", `{"question":"availability"}`)
+		if denied["code"] == float64(0) || denied["data"] != nil {
+			t.Fatal("single-dataset denial failed", raw)
+		}
+	}
 	// A mixed scope must fail before any model or document-engine access.
 	for _, selected := range [][]string{{ids["private"]}, {ids["shared"], ids["private"]}, {ids["foreign"]}, {ids["disabled"]}} {
 		body, _ := json.Marshal(map[string]any{"dataset_ids": selected, "question": "availability"})
