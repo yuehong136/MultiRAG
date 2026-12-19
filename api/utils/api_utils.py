@@ -308,7 +308,7 @@ def _beta_token_tenant(db: Session, authorization: str, *, dialog_id: str | None
     if len(parts) != 2 or parts[0].lower() != "bearer":
         raise SDKAuthError("Authorization is not valid!")
     tokens = APITokenService.query(db, beta=parts[1])
-    if len(tokens) != 1:
+    if len(tokens) != 1 or parts[1].startswith("sbd_") or APITokenService.query(db, token=parts[1]):
         raise SDKAuthError("Authentication error: API key is invalid!")
     token = tokens[0]
     resource_id = dialog_id or agent_id

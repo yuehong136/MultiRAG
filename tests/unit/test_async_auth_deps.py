@@ -105,7 +105,7 @@ async def test_async_beta_token_required_returns_tenant_id(monkeypatch: pytest.M
 
 
 async def test_async_beta_token_required_rejects_missing_active_tenant(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession) -> None:
-    monkeypatch.setattr(APITokenService, "query", lambda s, **kw: _token_rows("tenant-beta"))
+    monkeypatch.setattr(APITokenService, "query", lambda s, **kw: _token_rows("tenant-beta") if "beta" in kw else [])
     monkeypatch.setattr(async_db.sync_session, "scalar", lambda statement: None)
     monkeypatch.setattr(Tenant, "query", lambda *args, **kwargs: pytest.fail("Beta auth opened a global model query"))
 
@@ -316,3 +316,12 @@ async def test_async_current_user_does_not_reinterpret_internal_jwt_errors_as_ap
 async def test_async_current_user_rejects_missing_authorization(async_db):
     with pytest.raises(HTTPException):  # fastapi_login 的 InvalidCredentialsException 是 401 实例
         await async_current_user(_req(None), async_db)
+
+
+@pytest.mark.parametrize("source, binding, collision", [("agent", "a", False), ("dialog", "d", False), ("search_detail", "s", False), (None, "bound", False), (None, None, True)])
+async def test_search_beta_rejects_resource_binding_or_ambiguous_key(monkeypatch: pytest.MonkeyPatch, async_db: AsyncSession, source: str | None, binding: str | None, collision: bool) -> None:
+    row = types.SimpleNamespace(tenant_id="owner", source=source, dialog_id=binding)
+    monkeypatch.setattr(APITokenService, "query", lambda s, **kw: [row] if "beta" in kw or collision else [])
+    monkeypatch.setattr(async_db.sync_session, "scalar", lambda statement: pytest.fail("invalid token reached tenant lookup"))
+    with pytest.raises(SDKAuthError):
+        await async_beta_token_required(_req("Bearer beta-1"), async_db)

@@ -34,7 +34,8 @@ async def test_feedback_work_overlaps_without_moving_sql_session(monkeypatch: py
     probe_samples = 0
     lock = threading.Lock()
 
-    def get(s: Any, cid: str) -> SimpleNamespace:
+    def get(s: Any, chat_id: str, cid: str) -> SimpleNamespace:
+        assert (chat_id, cid) == ("chat", "session")
         assert threading.get_ident() == loop_thread
         return SimpleNamespace(dialog_id="chat", to_dict=lambda: original)
 

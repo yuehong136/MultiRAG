@@ -40,9 +40,9 @@ class ConversationService(CommonService):
     model = Conversation
 
     @classmethod
-    def get_for_update(cls, db: Session, session_id: str) -> Conversation | None:
+    def get_for_update(cls, db: Session, chat_id: str, session_id: str) -> Conversation | None:
         """Serialize read-modify-write operations on a session's JSON history."""
-        return db.get(Conversation, session_id, with_for_update=True, populate_existing=True)
+        return db.scalar(select(Conversation).where(Conversation.dialog_id == chat_id, Conversation.id == session_id).with_for_update().execution_options(populate_existing=True))
 
     @classmethod
     async def delete_with_runtime_uploads(cls, db: AsyncSession, *, tenant_id: str, chat_id: str, session_id: str, owner_id: str) -> bool:

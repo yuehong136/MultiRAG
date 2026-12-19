@@ -1306,7 +1306,7 @@ async def delete_session_message(
             return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
 
         try:
-            conv = ConversationService.get_for_update(s, session_id)
+            conv = ConversationService.get_for_update(s, chat_id, session_id)
             if not conv or conv.dialog_id != chat_id:
                 return _error("Session not found!")
 
@@ -1354,7 +1354,7 @@ async def update_message_feedback(
     def _load_payload(s: Session) -> dict[str, Any] | Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
-        conv = ConversationService.get_for_update(s, session_id)
+        conv = ConversationService.get_for_update(s, chat_id, session_id)
         if not conv or conv.dialog_id != chat_id:
             return _error("Session not found!")
         # JSON attributes may still alias the ORM instance. Only detached data
