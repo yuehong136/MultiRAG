@@ -32,7 +32,6 @@ import (
 )
 
 type chunkService interface {
-	RetrievalTest(context.Context, *service.RetrievalTestRequest, string) (*service.RetrievalTestResponse, error)
 	Get(context.Context, *service.GetChunkRequest, string) (*service.GetChunkResponse, error)
 	List(context.Context, *service.ListChunksRequest, string) (*service.ListChunksResponse, error)
 	SwitchChunks(context.Context, string, string, string, int, []string) error
@@ -54,91 +53,6 @@ func NewChunkHandler(chunkService chunkService, userService *service.UserService
 		chunkService: chunkService,
 		userService:  userService,
 	}
-}
-
-// SearchDatasets handles POST /api/v1/datasets/search with dataset_ids.
-func (h *ChunkHandler) SearchDatasets(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
-		return
-	}
-
-	// Bind JSON request
-	var req service.RetrievalTestRequest
-	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true, "search_mode": true, "reference_metadata": true, "metadata_condition": true}); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	if len(req.DatasetIDs) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "dataset_ids must be a non-empty array"})
-		return
-	}
-	for _, id := range req.DatasetIDs {
-		if strings.TrimSpace(id) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "dataset_ids must contain non-empty strings"})
-			return
-		}
-	}
-
-	// Set default values for optional parameters
-	if req.Page == nil {
-		defaultPage := 1
-		req.Page = &defaultPage
-	}
-	if req.Size == nil {
-		defaultSize := 30
-		req.Size = &defaultSize
-	}
-	if req.TopK == nil {
-		defaultTopK := 1024
-		req.TopK = &defaultTopK
-	}
-	if req.UseKG == nil {
-		defaultUseKG := false
-		req.UseKG = &defaultUseKG
-	}
-
-	// Validate required fields
-	if req.Question == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "question is required",
-		})
-		return
-	}
-	if err := service.ValidateDatasetSearchRequest(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": err.Error()})
-		return
-	}
-	// Call service with user ID for permission checks
-	resp, err := h.chunkService.RetrievalTest(c.Request.Context(), &req, user.ID)
-	if errors.Is(err, service.ErrRetrievalArgument) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": err.Error()})
-		return
-	}
-	if errors.Is(err, service.ErrDatasetAccessDenied) || errors.Is(err, service.ErrSearchbotAccessDenied) {
-		jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
-		return
-	}
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"data":    nil,
-			"message": "Retrieval failed",
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    resp,
-		"message": "success",
-	})
 }
 
 // Get handles GET /api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id.

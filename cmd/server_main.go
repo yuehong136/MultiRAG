@@ -190,6 +190,7 @@ func startServer(config *server.Config) {
 	kbService := service.NewKnowledgebaseService()
 	modelProviderService := service.NewModelProviderService()
 	chunkService := chunk.NewChunkServiceWithModels(modelProviderService)
+	datasetsService.Retrieval = chunkService.ChunkService
 	askService := service.NewAskService(chunkService, modelProviderService)
 	tenantService := service.NewTenantServiceWithModels(modelProviderService)
 	chatService := service.NewChatService()

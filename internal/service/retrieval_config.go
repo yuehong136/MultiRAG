@@ -81,7 +81,7 @@ func readableRetrievalConfig(ctx context.Context, userID, searchID string) (*ent
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&config); err != nil || config == nil {
-		return nil, nil, fmt.Errorf("%w: invalid saved search configuration", ErrRetrievalArgument)
+		return nil, nil, fmt.Errorf("%w: %w", ErrRetrievalArgument, errInvalidSearchID)
 	}
 	return saved, config, nil
 }

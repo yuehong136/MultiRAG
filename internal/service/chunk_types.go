@@ -289,7 +289,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		if i == 0 {
 			embdID, identity = selector, resolved
 		} else if resolved != identity {
-			return nil, fmt.Errorf("cannot retrieve across datasets with different embedding models")
+			return nil, errMixedEmbeddingModels
 		}
 	}
 

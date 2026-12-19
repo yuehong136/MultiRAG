@@ -75,6 +75,7 @@ var (
 
 // DatasetService implements the RESTful dataset APIs from dataset_api.py.
 type DatasetService struct {
+	Retrieval    *ChunkService
 	kbDAO        *dao.KnowledgebaseDAO
 	documentDAO  *dao.DocumentDAO
 	connectorDAO *dao.ConnectorDAO
@@ -84,6 +85,7 @@ type DatasetService struct {
 // NewDatasetService creates a new datasets service.
 func NewDatasetService() *DatasetService {
 	return &DatasetService{
+		Retrieval:    NewChunkService(),
 		kbDAO:        dao.NewKnowledgebaseDAO(),
 		documentDAO:  dao.NewDocumentDAO(),
 		connectorDAO: dao.NewConnectorDAO(),
@@ -2242,4 +2244,144 @@ func datasetStringSlice(value interface{}) []string {
 	default:
 		return nil
 	}
+}
+
+// SearchDatasetsRequest is the request structure for searching chunks across datasets.
+type SearchDatasetsRequest struct {
+	DatasetIDs             []string               `json:"dataset_ids" binding:"required"`
+	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
+	Highlight              *bool                  `json:"highlight,omitempty"`
+	SearchMode             json.RawMessage        `json:"search_mode,omitempty"`
+	ReferenceMetadata      json.RawMessage        `json:"reference_metadata,omitempty"`
+	MetadataCondition      json.RawMessage        `json:"metadata_condition,omitempty"`
+	Question               string                 `json:"question" binding:"required"`
+	Page                   *int                   `json:"page,omitempty"`
+	Size                   *int                   `json:"size,omitempty"`
+	DocIDs                 []string               `json:"doc_ids,omitempty"`
+	UseKG                  *bool                  `json:"use_kg,omitempty"`
+	TopK                   *int                   `json:"top_k,omitempty"`
+	CrossLanguages         []string               `json:"cross_languages,omitempty"`
+	SearchID               *string                `json:"search_id,omitempty"`
+	MetadataFilter         map[string]interface{} `json:"meta_data_filter,omitempty"`
+	RerankID               *string                `json:"rerank_id,omitempty"`
+	Keyword                *bool                  `json:"keyword,omitempty"`
+	SimilarityThreshold    *float64               `json:"similarity_threshold,omitempty"`
+	VectorSimilarityWeight *float64               `json:"vector_similarity_weight,omitempty"`
+}
+
+// SearchDatasetsResponse is the response structure for dataset search results.
+type SearchDatasetsResponse struct {
+	Chunks  []map[string]interface{} `json:"chunks"`
+	DocAggs []map[string]interface{} `json:"doc_aggs"`
+	Labels  *map[string]float64      `json:"labels"`
+	Total   int64                    `json:"total"`
+}
+
+// SearchDatasetRequest is the request structure for searching chunks within one dataset.
+type SearchDatasetRequest struct {
+	TenantRerankID         *int64                 `json:"tenant_rerank_id,omitempty"`
+	Highlight              *bool                  `json:"highlight,omitempty"`
+	SearchMode             json.RawMessage        `json:"search_mode,omitempty"`
+	ReferenceMetadata      json.RawMessage        `json:"reference_metadata,omitempty"`
+	MetadataCondition      json.RawMessage        `json:"metadata_condition,omitempty"`
+	Question               string                 `json:"question"`
+	Page                   *int                   `json:"page,omitempty"`
+	Size                   *int                   `json:"size,omitempty"`
+	DocIDs                 []string               `json:"doc_ids,omitempty"`
+	UseKG                  *bool                  `json:"use_kg,omitempty"`
+	TopK                   *int                   `json:"top_k,omitempty"`
+	CrossLanguages         []string               `json:"cross_languages,omitempty"`
+	SearchID               *string                `json:"search_id,omitempty"`
+	MetadataFilter         map[string]interface{} `json:"meta_data_filter,omitempty"`
+	RerankID               *string                `json:"rerank_id,omitempty"`
+	Keyword                *bool                  `json:"keyword,omitempty"`
+	SimilarityThreshold    *float64               `json:"similarity_threshold,omitempty"`
+	VectorSimilarityWeight *float64               `json:"vector_similarity_weight,omitempty"`
+}
+
+// ToSearchDatasetsRequest converts a single-dataset search request into the multi-dataset form.
+func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *SearchDatasetsRequest {
+	if req == nil {
+		return &SearchDatasetsRequest{DatasetIDs: []string{datasetID}}
+	}
+	return &SearchDatasetsRequest{
+		DatasetIDs:             []string{datasetID},
+		TenantRerankID:         req.TenantRerankID,
+		Highlight:              req.Highlight,
+		SearchMode:             req.SearchMode,
+		ReferenceMetadata:      req.ReferenceMetadata,
+		MetadataCondition:      req.MetadataCondition,
+		Question:               req.Question,
+		Page:                   req.Page,
+		Size:                   req.Size,
+		DocIDs:                 req.DocIDs,
+		UseKG:                  req.UseKG,
+		TopK:                   req.TopK,
+		CrossLanguages:         req.CrossLanguages,
+		SearchID:               req.SearchID,
+		MetadataFilter:         req.MetadataFilter,
+		RerankID:               req.RerankID,
+		Keyword:                req.Keyword,
+		SimilarityThreshold:    req.SimilarityThreshold,
+		VectorSimilarityWeight: req.VectorSimilarityWeight,
+	}
+}
+
+// SearchDataset searches chunks within one knowledge base based on a question.
+func (s *DatasetService) SearchDataset(ctx context.Context, datasetID, userID string, req *SearchDatasetRequest) (*SearchDatasetsResponse, error) {
+	if datasetID == "" {
+		return nil, fmt.Errorf("dataset_id is required")
+	}
+	return s.SearchDatasets(ctx, req.ToSearchDatasetsRequest(datasetID), userID)
+}
+
+// RetrievalRequest preserves the same model selectors and metadata values used
+// by the shared chat, searchbot and dataset retrieval pipeline.
+func (req *SearchDatasetsRequest) RetrievalRequest() *RetrievalTestRequest {
+	topK := req.TopK
+	if topK == nil {
+		k := 1024
+		topK = &k
+	} else if *topK > 2048 {
+		k := 2048
+		topK = &k
+	}
+	return &RetrievalTestRequest{
+		DatasetIDs: req.DatasetIDs, Question: req.Question, Page: req.Page, Size: req.Size,
+		DocIDs: req.DocIDs, UseKG: req.UseKG, TopK: topK, CrossLanguages: req.CrossLanguages,
+		SearchID: req.SearchID, Filter: req.MetadataFilter, TenantRerankID: req.TenantRerankID,
+		RerankID: req.RerankID, Keyword: req.Keyword, SimilarityThreshold: req.SimilarityThreshold,
+		VectorSimilarityWeight: req.VectorSimilarityWeight, Highlight: req.Highlight,
+		SearchMode: req.SearchMode, ReferenceMetadata: req.ReferenceMetadata, MetadataCondition: req.MetadataCondition,
+	}
+}
+
+var errMixedEmbeddingModels = errors.New("Datasets use different embedding models.")
+var errInvalidSearchID = errors.New("Invalid search_id")
+
+// SearchDatasets searches chunks across one or more knowledge bases based on a question.
+// It retrieves relevant chunks using embedding and optional reranking, applying filters,
+// cross-language translation, and keyword extraction as configured.
+func (s *DatasetService) SearchDatasets(ctx context.Context, req *SearchDatasetsRequest, userID string) (*SearchDatasetsResponse, error) {
+	if req == nil {
+		return nil, ErrRetrievalArgument
+	}
+	if s.Retrieval == nil {
+		return nil, errors.New("dataset retrieval is not initialized")
+	}
+	retrieval := req.RetrievalRequest()
+	if *retrieval.TopK < 1 {
+		return nil, ErrRetrievalArgument
+	}
+	result, err := s.Retrieval.RetrievalTest(ctx, retrieval, userID)
+	switch {
+	case errors.Is(err, ErrSearchbotAccessDenied), errors.Is(err, ErrSearchbotArgument), errors.Is(err, errInvalidSearchID):
+		return nil, errInvalidSearchID
+	case errors.Is(err, ErrDatasetAccessDenied), errors.Is(err, errMixedEmbeddingModels), errors.Is(err, ErrRetrievalArgument), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return nil, err
+	case err != nil:
+		// Provider and store errors can include private details.
+		return nil, errors.New("Retrieval failed")
+	}
+	return &SearchDatasetsResponse{Chunks: result.Chunks, DocAggs: result.DocAggs, Labels: result.Labels, Total: result.Total}, nil
 }

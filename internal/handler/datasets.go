@@ -17,7 +17,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -36,8 +38,18 @@ import (
 
 // DatasetsHandler handles the RESTful dataset endpoints.
 type DatasetsHandler struct {
-	datasetsService *service.DatasetService
-	documentEngine  func() engine.DocEngine
+	datasetsService       *service.DatasetService
+	documentEngine        func() engine.DocEngine
+	searchDatasetsService searchDatasetsService
+	searchDatasetService  searchDatasetService
+}
+
+type searchDatasetsService interface {
+	SearchDatasets(ctx context.Context, req *service.SearchDatasetsRequest, userID string) (*service.SearchDatasetsResponse, error)
+}
+
+type searchDatasetService interface {
+	SearchDataset(ctx context.Context, datasetID, userID string, req *service.SearchDatasetRequest) (*service.SearchDatasetsResponse, error)
 }
 
 type listDatasetsExt struct {
@@ -52,7 +64,17 @@ func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines
 	if len(documentEngines) > 0 {
 		getter = func() engine.DocEngine { return documentEngines[0] }
 	}
-	return &DatasetsHandler{datasetsService: datasetsService, documentEngine: getter}
+	h := &DatasetsHandler{datasetsService: datasetsService, documentEngine: getter}
+	if datasetsService != nil {
+		if len(documentEngines) > 0 {
+			scoped := *datasetsService
+			scoped.Retrieval = service.NewChunkService(documentEngines[0])
+			datasetsService = &scoped
+		}
+		h.searchDatasetsService = datasetsService
+		h.searchDatasetService = datasetsService
+	}
+	return h
 }
 
 // ListDatasets handles GET /api/v1/datasets.
@@ -767,4 +789,191 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 		return
 	}
 	jsonResponse(c, common.CodeSuccess, data, "success")
+}
+
+// SearchDatasets searches chunks across datasets based on a question
+// @Summary Search Datasets
+// @Description Search for relevant chunks across one or more datasets based on a question
+// @Tags datasets
+// @Accept json
+// @Produce json
+// @Param request body service.SearchDatasetsRequest true "search parameters"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/v1/datasets/search [post]
+func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	var req service.SearchDatasetsRequest
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true, "search_mode": true, "reference_metadata": true, "metadata_condition": true}); err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	if req.Page == nil {
+		defaultPage := 1
+		req.Page = &defaultPage
+	}
+	if req.Size == nil {
+		defaultSize := 30
+		req.Size = &defaultSize
+	}
+	if req.TopK == nil {
+		defaultTopK := 1024
+		req.TopK = &defaultTopK
+	}
+	if req.UseKG == nil {
+		defaultUseKG := false
+		req.UseKG = &defaultUseKG
+	}
+
+	req.Question = strings.TrimSpace(req.Question)
+	if req.Question == "" {
+		jsonError(c, common.CodeArgumentError, "question is required")
+		return
+	}
+	if req.DatasetIDs == nil {
+		jsonError(c, common.CodeArgumentError, "dataset_ids is required")
+		return
+	}
+
+	if len(req.DatasetIDs) == 0 {
+		jsonError(c, common.CodeArgumentError, "dataset_ids array cannot be empty")
+		return
+	}
+	if err := validateSearchDatasetsRequest(&req); err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	searchService := h.searchDatasetsService
+	if searchService == nil && h.datasetsService != nil {
+		searchService = h.datasetsService
+	}
+	if searchService == nil {
+		jsonError(c, common.CodeDataError, "dataset service is not initialized")
+		return
+	}
+
+	resp, err := searchService.SearchDatasets(c.Request.Context(), &req, user.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrDatasetAccessDenied):
+			jsonError(c, common.CodeForbidden, err.Error())
+		case errors.Is(err, service.ErrRetrievalArgument):
+			jsonError(c, common.CodeArgumentError, err.Error())
+		default:
+			jsonError(c, common.CodeDataError, err.Error())
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"data": resp,
+	})
+}
+
+// SearchDataset searches chunks within a single dataset based on a question.
+// @Summary Search Dataset
+// @Description Search for relevant chunks within one dataset based on a question
+// @Tags datasets
+// @Accept json
+// @Produce json
+// @Param dataset_id path string true "dataset id"
+// @Param request body service.SearchDatasetRequest true "search parameters"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/v1/datasets/{dataset_id}/search [post]
+func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	datasetID := c.Param("dataset_id")
+	if datasetID == "" {
+		jsonError(c, common.CodeDataError, "dataset_id is required")
+		return
+	}
+
+	var req service.SearchDatasetRequest
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true, "search_mode": true, "reference_metadata": true, "metadata_condition": true}); err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+	req.Question = strings.TrimSpace(req.Question)
+	if req.Question == "" {
+		jsonError(c, common.CodeArgumentError, "question is required")
+		return
+	}
+	if err := validateSearchDatasetRequest(datasetID, &req); err != nil {
+		jsonError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	searchService := h.searchDatasetService
+	if searchService == nil && h.datasetsService != nil {
+		searchService = h.datasetsService
+	}
+	if searchService == nil {
+		jsonError(c, common.CodeDataError, "dataset service is not initialized")
+		return
+	}
+
+	resp, err := searchService.SearchDataset(c.Request.Context(), datasetID, user.ID, &req)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrDatasetAccessDenied):
+			jsonError(c, common.CodeForbidden, err.Error())
+		case errors.Is(err, service.ErrRetrievalArgument):
+			jsonError(c, common.CodeArgumentError, err.Error())
+		default:
+			jsonError(c, common.CodeDataError, err.Error())
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"data": resp,
+	})
+}
+
+func validateSearchDatasetsRequest(req *service.SearchDatasetsRequest) error {
+	for _, id := range req.DatasetIDs {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("dataset_ids must contain non-empty strings")
+		}
+	}
+	if err := validateSearchParams(req.Page, req.Size, req.TopK, req.SimilarityThreshold, req.VectorSimilarityWeight); err != nil {
+		return err
+	}
+	return service.ValidateDatasetSearchRequest(req.RetrievalRequest())
+}
+
+func validateSearchDatasetRequest(datasetID string, req *service.SearchDatasetRequest) error {
+	return validateSearchDatasetsRequest(req.ToSearchDatasetsRequest(datasetID))
+}
+
+func validateSearchParams(page, size, topK *int, similarityThreshold, vectorSimilarityWeight *float64) error {
+	if page != nil && *page < 1 {
+		return fmt.Errorf("page must be greater than or equal to 1")
+	}
+	if size != nil && *size < 1 {
+		return fmt.Errorf("size must be greater than or equal to 1")
+	}
+	if topK != nil && *topK < 1 {
+		return fmt.Errorf("top_k must be greater than or equal to 1")
+	}
+	if similarityThreshold != nil && (*similarityThreshold < 0 || *similarityThreshold > 1) {
+		return fmt.Errorf("similarity_threshold must be between 0 and 1")
+	}
+	if vectorSimilarityWeight != nil && (*vectorSimilarityWeight < 0 || *vectorSimilarityWeight > 1) {
+		return fmt.Errorf("vector_similarity_weight must be between 0 and 1")
+	}
+	return nil
 }

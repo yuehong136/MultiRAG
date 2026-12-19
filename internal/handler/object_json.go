@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"io"
+	"multirag/internal/service"
 	"net/http"
 	"unicode/utf8"
 )
@@ -53,6 +54,11 @@ func bindObjectJSONNullable(c *gin.Context, target any, nullable map[string]bool
 		return fmt.Errorf("trailing payload")
 	}
 	dec = json.NewDecoder(bytes.NewReader(raw))
+	// Search filters may contain integer metadata operands larger than 2^53.
+	switch target.(type) {
+	case *service.SearchDatasetRequest, *service.SearchDatasetsRequest:
+		dec.UseNumber()
+	}
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(target); err != nil {
 		return fmt.Errorf("invalid field")
