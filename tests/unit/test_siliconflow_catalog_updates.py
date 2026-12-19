@@ -39,6 +39,10 @@ def test_public_catalog_exposes_pro_models_with_exact_capabilities(client: TestC
     assert response.status_code == 200
     payload = response.json()
     assert payload["code"] == 0
+    embedding = [model for model in payload["data"]["items"] if model["model_name"] == "BAAI/bge-m3"]
+    assert len(embedding) == 1
+    assert embedding[0]["model_types"] == ["embedding"]
+    assert embedding[0]["max_tokens"] == 8192
     for index, name in enumerate(NAMES):
         models = [model for model in payload["data"]["items"] if model["model_name"] == name]
         assert len(models) == 1
