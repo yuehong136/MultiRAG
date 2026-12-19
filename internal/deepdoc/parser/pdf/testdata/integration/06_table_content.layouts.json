@@ -1,0 +1,18 @@
+[
+  {
+    "text": "Document parsing example 1",
+    "layout_type": "title"
+  },
+  {
+    "text": "This is a test of text extraction and page rendering.",
+    "layout_type": "title"
+  },
+  {
+    "text": "The quick brown fox jumps over the lazy dog.",
+    "layout_type": "text"
+  },
+  {
+    "text": "\u003ctable\u003e\u003ctr\u003e\u003cth \u003eName\u003c/th\u003e\u003cth \u003eQuantity\u003c/th\u003e\u003c/tr\u003e\u003ctr\u003e\u003ctd \u003eApple\u003c/td\u003e\u003ctd \u003e15\u003c/td\u003e\u003c/tr\u003e\u003ctr\u003e\u003ctd \u003ePear\u003c/td\u003e\u003ctd \u003e42\u003c/td\u003e\u003c/tr\u003e\u003ctr\u003e\u003ctd \u003eOrange\u003c/td\u003e\u003ctd \u003e18\u003c/td\u003e\u003c/tr\u003e\u003c/table\u003e",
+    "layout_type": "table"
+  }
+]

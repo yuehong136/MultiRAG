@@ -291,6 +291,8 @@ jobs:
           done
           docker logs --tail 100 ci-go-minio
           exit 1
+      - name: Native PDF rendering, extraction and Python comparison
+        run: uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
       - name: Build, vet and separate command binaries
         run: |
           set -euo pipefail

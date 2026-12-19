@@ -1,0 +1,14 @@
+[
+  {
+    "text": "Document parsing example 1",
+    "layout_type": "title"
+  },
+  {
+    "text": "This is a test of text extraction and page rendering.",
+    "layout_type": "text"
+  },
+  {
+    "text": "The quick brown fox jumps over the lazy dog.",
+    "layout_type": "text"
+  }
+]
