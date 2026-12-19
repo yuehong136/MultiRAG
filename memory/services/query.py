@@ -19,10 +19,15 @@ import re
 
 import numpy as np
 
-from common.doc_store.doc_store_base import MatchDenseExpr, MatchTextExpr
+from common.doc_store.doc_store_base import FusionExpr, MatchDenseExpr, MatchTextExpr
 from common.float_utils import get_float
 from common.query_base import QueryBase
 from core.nlp import rag_tokenizer, synonym, term_weight
+
+
+def memory_fusion(top_n: int, keyword_weight: float) -> FusionExpr:
+    """The message adapters receive text first and dense vectors second."""
+    return FusionExpr("weighted_sum", top_n, {"weights": f"{keyword_weight:g},{1 - keyword_weight:g}"})
 
 
 def get_vector(txt, emb_mdl, topk=10, similarity=0.1):

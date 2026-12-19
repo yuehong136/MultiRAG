@@ -38,14 +38,13 @@ from api.utils.memory_utils import get_memory_type_human
 from common import settings
 from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType, MemoryType
-from common.doc_store.doc_store_base import FusionExpr
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, format_iso_8601_to_ymd_hms, timestamp_to_date
 from core.utils.redis_conn import REDIS_CONN
 from memory.revisions.domain import RevisionConflict
 from memory.revisions.gate import assert_legacy_write_allowed
 from memory.services.messages import MessageService, SourceMessageBindingError
-from memory.services.query import MsgTextQuery, get_vector
+from memory.services.query import MsgTextQuery, get_vector, memory_fusion
 from memory.utils.msg_util import get_json_result_from_llm_response
 from memory.utils.prompt_util import PromptAssembler
 
@@ -437,7 +436,7 @@ def query_message(
     match_dense = get_vector(question, embd_model, similarity=params["similarity_threshold"])
     match_text, _ = MsgTextQuery().question(question, min_match=params["similarity_threshold"])
     keywords_similarity_weight = params.get("keywords_similarity_weight", 0.7)
-    fusion_expr = FusionExpr("weighted_sum", params["top_n"], {"weights": ",".join([str(1 - keywords_similarity_weight), str(keywords_similarity_weight)])})
+    fusion_expr = memory_fusion(params["top_n"], float(keywords_similarity_weight))
 
     return MessageService.search_message(memory_ids, condition_dict, uids, [match_text, match_dense, fusion_expr], params["top_n"])
 

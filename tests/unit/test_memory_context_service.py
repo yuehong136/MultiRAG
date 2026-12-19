@@ -89,6 +89,7 @@ async def test_cold_construction_runs_off_loop_after_sql_release(async_db: Async
 
     def retrieve(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         assert args[1] == {"user_id": [""], "session_id": ["session"]}
+        assert args[3][2].fusion_params == {"weights": "0.7,0.3"}
         assert kwargs == {"strict": True}
         return []
 

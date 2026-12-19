@@ -15,12 +15,11 @@ from api.db.services.llm_service import LLMBundle, llm_bundle_scope
 from api.db.services.tenant_llm_service import PreparedTenantLLM, TenantLLMService
 from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
-from common.doc_store.doc_store_base import FusionExpr
 from common.exceptions import NotFoundException
 from common.token_utils import encoder
 from memory.services.context import ContextBudget, ContextScope, QueryContext, SourceInfo, assemble_query_context, build_source_excerpt, message_in_scope, resolve_message_source
 from memory.services.messages import MessageService, RecentMessagePage
-from memory.services.query import MsgTextQuery, get_vector
+from memory.services.query import MsgTextQuery, get_vector, memory_fusion
 
 
 @dataclass(frozen=True)
@@ -99,7 +98,7 @@ async def _search(
     def retrieve() -> list[dict[str, Any]]:
         dense = get_vector(query, bundle, topk=top_n, similarity=similarity_threshold)
         text, _ = MsgTextQuery().question(query, min_match=similarity_threshold)
-        fusion = FusionExpr("weighted_sum", top_n, {"weights": f"{1 - keywords_similarity_weight},{keywords_similarity_weight}"})
+        fusion = memory_fusion(top_n, keywords_similarity_weight)
         condition: dict[str, Any] = {}
         for name in ("user_id", "agent_id", "session_id"):
             value = getattr(scope, name)

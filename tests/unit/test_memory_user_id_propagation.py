@@ -112,6 +112,10 @@ def test_query_message_passes_user_id_filter_when_provided(monkeypatch) -> None:
     assert captured["condition_dict"] == {"memory_id": ["mem-1"], "user_id": "user-1"}
     assert captured["uid_list"] == ["tenant-1"]
     assert captured["top_n"] == 3
+    expressions = captured["match_expressions"]
+    assert isinstance(expressions, list)
+    assert expressions[:2] == ["text", "dense"]
+    assert expressions[2].fusion_params == {"weights": "0.7,0.3"}
 
 
 def test_save_to_memory_persists_user_id_for_raw_and_extracted_messages(monkeypatch) -> None:
