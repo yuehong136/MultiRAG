@@ -28,3 +28,28 @@ Focused regressions: `tests/unit/test_graphrag_ner.py` uses both installed model
 Milvus graph/entity/relation checkpoints, graph reads and replay. Model quality on
 arbitrary domain text, paid providers and production deployment are separate
 acceptance layers.
+
+## Typed extraction for local callers
+
+Use the package-level `NERExtractor` to obtain source spans, dependencies and
+candidate typed relationships from the same spaCy document. For background
+jobs, call synchronous extraction off the event loop. Models are loaded locally
+and cached per process. The standard environment ships English and Chinese.
+For German, French, Spanish, Portuguese or Japanese, install the corresponding
+spaCy model separately. Missing model files raise a loading error.
+
+```python
+from core.graphrag.ner import NERExtractor
+
+result = NERExtractor(language="en").extract("John works for Microsoft.")
+typed = [(rel.subject.text, rel.predicate, rel.obj.text)
+         for rel in result.relations if rel.predicate != "related_to"]
+assert ("John", "works_for", "Microsoft") in typed
+```
+
+Offsets are half-open character positions. `metadata["tokens"]` contains POS and
+dependency information when requested. A single call includes tokens by
+default, while `extract_batch` defers them unless requested. Use `extract_relations=False`
+for entity-only extraction. `related_to` means co-occurrence within a sentence.
+Typed and multi-hop relationships are heuristic suggestions. The graph worker
+keeps its existing keyword and co-occurrence contract.
