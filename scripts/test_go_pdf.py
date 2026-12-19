@@ -85,6 +85,10 @@ def fixtures(directory: Path) -> None:
             if name == "cropbox_rotate":
                 output.cropbox = RectangleObject([30, 20, 575, 832])
             output.rotate(rotation)
+        if name == "03_multipage":
+            chapter = writer.add_outline_item("第一章", None)
+            writer.add_outline_item("Details", 1, parent=chapter)
+            writer.add_outline_item("Appendix", 2)
         path = directory / f"{name}.pdf"
         writer.write(path)
         with pdfplumber.open(path) as pdf:

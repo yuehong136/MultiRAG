@@ -33,4 +33,4 @@ uv run --no-project --python 3.12 --script scripts/test_go_pdf.py
 OSSDEEPDOC_URL=http://127.0.0.1:9390 uv run --no-project --python 3.12 --script scripts/test_go_pdf.py --integration
 ```
 
-调用方以 `NewEngine(data)` 打开 PDF 并负责 Close，使用 `NewDeepDocClient(baseURL)` 显式指定受信任的服务，交给 `NewParser(DefaultParserConfig(), client).Parse(ctx, engine)`。调用方需同时检查返回错误和 `ParseResult.PageErrors`。部分页面识别失败时，可读取成功页面和失败诊断。服务不可用时，含文字层的页面仍能用嵌入文字。此库不自动修改上传服务或切换生产任务执行器。
+调用方以 `NewEngine(data)` 打开 PDF 并负责 Close，使用 `inference.NewInferenceClient(baseURL)` 显式指定受信任的 OSS 服务，交给 `parser.NewParser(pdftype.DefaultParserConfig(), client).Parse(ctx, engine)`。其中 `parser`、`inference` 和 `pdftype` 依次来自 `internal/deepdoc/parser/pdf`、其 `inference` 和 `type` 子包。书签按原始顺序写入 `ParseResult.Outlines`，层级从 0 开始，页码从 1 开始，无目标的分组书签回退至第 1 页。调用方需同时检查返回错误和 `ParseResult.PageErrors`。部分页面识别失败时，可读取成功页面和失败诊断。服务不可用时，含文字层的页面仍能用嵌入文字。此库不自动修改上传服务或切换生产任务执行器。

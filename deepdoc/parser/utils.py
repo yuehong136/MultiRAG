@@ -1,8 +1,11 @@
+from collections.abc import Sequence
 from io import BytesIO
-from os import PathLike
+from os import PathLike, fspath
+from typing import Any
 
 from pypdf import PdfReader as pdf2_read
 from pypdf import PdfWriter
+from pypdf.generic import Destination
 
 from core.nlp import find_codec
 
@@ -26,17 +29,27 @@ def get_text(fnm: str, binary=None) -> str:
     return txt
 
 
-def extract_pdf_outlines(source):
-    try:
-        with pdf2_read(source if isinstance(source, str) else BytesIO(source)) as pdf:
-            outlines = []
+def _pdf_input(source: str | PathLike[str] | bytes | BytesIO) -> str | BytesIO:
+    if isinstance(source, bytes):
+        return BytesIO(source)
+    return source if isinstance(source, BytesIO) else fspath(source)
 
-            def dfs(nodes, depth):
+
+def extract_pdf_outlines(source: str | PathLike[str] | bytes | BytesIO) -> list[tuple[str, int, int]]:
+    try:
+        with pdf2_read(_pdf_input(source)) as pdf:
+            outlines: list[tuple[str, int, int]] = []
+
+            def dfs(nodes: Sequence[Destination | list[Any]], depth: int) -> None:
                 for node in nodes:
                     if isinstance(node, list):
                         dfs(node, depth + 1)
                     else:
-                        outlines.append((node["/Title"], depth, pdf.get_destination_page_number(node) + 1))
+                        # A grouping bookmark may have no destination. Match PDFium's
+                        # first-page fallback and keep its children and siblings.
+                        page_index = pdf.get_destination_page_number(node)
+                        page = page_index + 1 if page_index is not None and page_index >= 0 else 1
+                        outlines.append((str(node["/Title"]), depth, page))
 
             dfs(pdf.outline, 0)
             return outlines
@@ -46,7 +59,7 @@ def extract_pdf_outlines(source):
 
 def slice_pdf_pages(source: str | PathLike[str] | bytes | BytesIO, page_from: int, page_to: int) -> bytes | None:
     """Return the selected PDF bytes, or None when the source already covers the range."""
-    with pdf2_read(BytesIO(source) if isinstance(source, bytes) else source) as reader:
+    with pdf2_read(_pdf_input(source)) as reader:
         stop = min(page_to, len(reader.pages))
         if not 0 <= page_from < stop:
             raise ValueError(f"Empty or invalid PDF page range: {page_from}:{page_to}")

@@ -2,6 +2,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from api.db.services import document_task_service
 from core.app import manual, naive
 from core.svr import task_executor
+from deepdoc.parser.utils import extract_pdf_outlines, slice_pdf_pages
 
 
 def pdf_bytes(*, bookmarked: bool) -> bytes:
@@ -30,6 +32,25 @@ def pdf_bytes(*, bookmarked: bool) -> bytes:
     output = BytesIO()
     writer.write(output)
     return output.getvalue()
+
+
+def test_grouping_bookmark_without_destination_preserves_outline(tmp_path: Path) -> None:
+    with PdfWriter() as writer, BytesIO() as output:
+        for _ in range(3):
+            writer.add_blank_page(360, 360)
+        chapter = writer.add_outline_item("第一章", None)
+        writer.add_outline_item("Details", 1, parent=chapter)
+        writer.add_outline_item("Appendix", 2)
+        writer.write(output)
+        data = output.getvalue()
+    path = tmp_path / "outline.pdf"
+    path.write_bytes(data)
+    expected = [("第一章", 0, 1), ("Details", 1, 2), ("Appendix", 0, 3)]
+    assert extract_pdf_outlines(data) == expected
+    assert extract_pdf_outlines(path) == expected
+    assert extract_pdf_outlines(BytesIO(data)) == expected
+    assert slice_pdf_pages(path, 0, 3) is None
+    assert slice_pdf_pages(path, 1, 2) == slice_pdf_pages(data, 1, 2)
 
 
 @pytest.mark.parametrize("bookmarked", [True, False])

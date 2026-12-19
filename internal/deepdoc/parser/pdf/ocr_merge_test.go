@@ -5,11 +5,13 @@ package parser
 import (
 	"strings"
 	"testing"
+
+	pdf "multirag/internal/deepdoc/parser/pdf/type"
 )
 
 // A scan without a text layer must yield words in both OCR paths.
 func TestOCRMergeScannedPage(t *testing.T) {
-	client := mustConnectOssDeepDoc(t)
+	client := mustConnectInferenceClient(t)
 	engine := mustOpenEngine(t, "scanned.pdf")
 	defer engine.Close()
 	img, err := engine.RenderPageImage(0, 216)
@@ -21,7 +23,7 @@ func TestOCRMergeScannedPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	merged := ocrMergeChars(t.Context(), img, nil, client, 0)
-	for name, boxes := range map[string][]TextBox{"detected": detected, "merged": merged} {
+	for name, boxes := range map[string][]pdf.TextBox{"detected": detected, "merged": merged} {
 		var words []string
 		for _, box := range boxes {
 			words = append(words, strings.ToLower(box.Text))
