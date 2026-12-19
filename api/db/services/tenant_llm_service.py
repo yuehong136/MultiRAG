@@ -147,7 +147,7 @@ class TenantLLMService(CommonService):
         return model
 
     @staticmethod
-    def split_model_name_and_factory(model_name):
+    def split_model_name_and_factory(model_name: str) -> tuple[str, str | None]:
         arr = model_name.split("@")
         if len(arr) < 2:
             return model_name, None
@@ -162,7 +162,7 @@ class TenantLLMService(CommonService):
                 return model_name, None
             return arr[0], arr[-1]
         except Exception as e:
-            logging.exception(f"TenantLLMService.split_model_name_and_factory got exception: {e}")
+            logging.error("Could not read the model factory catalog (%s)", type(e).__name__)
         return model_name, None
 
     @classmethod
@@ -232,7 +232,7 @@ class TenantLLMService(CommonService):
             if model_config["llm_factory"] == "FastEmbed":
                 raise ValueError("FastEmbed is retired; configure a supported BAAI model and rebuild its vector index before switching")
             if model_config["llm_factory"] not in EmbeddingModel:
-                logging.info(f"Debug: Embedding model factory not supported: {model_config['llm_factory']}")
+                logging.info("Unsupported Embedding model factory")
                 return None
             return EmbeddingModel[model_config["llm_factory"]](model_config["api_key"], model_config["llm_name"], base_url=model_config["api_base"])
 
@@ -247,7 +247,7 @@ class TenantLLMService(CommonService):
             from core.llm import CvModel
 
             if model_config["llm_factory"] not in CvModel:
-                logging.info(f"Debug: Image2Text model factory not supported: {model_config['llm_factory']}")
+                logging.info("Unsupported Image2Text model factory")
                 return None
             if model_config.get("is_tools"):
                 from core.llm import ChatModel
@@ -261,7 +261,7 @@ class TenantLLMService(CommonService):
             from core.llm import ChatModel
 
             if model_config["llm_factory"] not in ChatModel:
-                logging.info(f"Debug: Chat model factory not supported: {model_config['llm_factory']}")
+                logging.info("Unsupported Chat model factory")
                 return None
             return ChatModel[model_config["llm_factory"]](model_config["api_key"], model_config["llm_name"], base_url=model_config["api_base"], **kwargs)
 
@@ -314,7 +314,7 @@ class TenantLLMService(CommonService):
                 usage_db.commit()
                 return result.rowcount
         except Exception as e:
-            logging.error(f"TenantLLMService.increase_usage_by_id unexpected error (ignored), id={tenant_model_id}, used_tokens={used_tokens}: {e}")
+            logging.error("Could not record model usage for %d tokens (%s)", used_tokens, type(e).__name__)
             return 0
 
     @classmethod
@@ -337,7 +337,7 @@ class TenantLLMService(CommonService):
                 await usage_db.commit()
                 return result.rowcount
         except Exception as e:
-            logging.error(f"TenantLLMService.increase_usage_by_id_async unexpected error (ignored), id={tenant_model_id}, used_tokens={used_tokens}: {e}")
+            logging.error("Could not record model usage for %d tokens (%s)", used_tokens, type(e).__name__)
             return 0
 
     @classmethod
@@ -566,4 +566,4 @@ class LLM4Tenant:
             if self.db is not None and self.db.in_transaction() and not self.db.dirty and not self.db.new and not self.db.deleted:
                 self.db.rollback()
         except Exception as e:
-            logging.debug(f"_release_db_before_long_io ignored: {type(e).__name__}: {e}")
+            logging.debug("Database release failed before model call (%s)", type(e).__name__)

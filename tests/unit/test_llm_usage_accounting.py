@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from api.db.services.llm_service import LLMBundle
 from api.db.services.tenant_llm_service import TenantLLMService
 
@@ -103,7 +105,7 @@ async def test_increase_usage_by_id_async_falls_back_without_async_engine(monkey
     assert calls == [(MODEL_ID, 64)]
 
 
-async def test_increase_usage_by_id_async_best_effort_swallows_errors(monkeypatch):
+async def test_increase_usage_by_id_async_best_effort_swallows_errors(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """任何 DB 异常吞掉返回 0,不影响主链路。"""
 
     @asynccontextmanager
@@ -114,6 +116,8 @@ async def test_increase_usage_by_id_async_best_effort_swallows_errors(monkeypatc
     monkeypatch.setattr("api.db.services.tenant_llm_service.async_session_factory", broken_factory)
 
     assert await TenantLLMService.increase_usage_by_id_async(MODEL_ID, 128) == 0
+    assert "128 tokens" in caplog.text and "RuntimeError" in caplog.text
+    assert MODEL_ID not in caplog.text and "db down" not in caplog.text
     assert await TenantLLMService.increase_usage_by_id_async(None, 128) == 0
     assert await TenantLLMService.increase_usage_by_id_async(MODEL_ID, 0) == 0
 

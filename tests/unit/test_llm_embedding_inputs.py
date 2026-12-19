@@ -67,7 +67,8 @@ def test_batch_replaces_blanks_without_dropping_or_mutating_inputs(make_bundle: 
     assert len(caplog.records) == 4
     for index in (1, 2, 3, 4):
         assert f"index {index}" in caplog.text
-    assert "embedding-model" in caplog.text
+    assert "whitespace-only" in caplog.text and "None" in caplog.text
+    assert "embedding-model" not in caplog.text and "embedding-input-tenant" not in caplog.text
     if trace:
         bundle.langfuse.start_observation.assert_called_once_with(as_type="generation", trace_context=bundle.trace_context, name="encode", model="embedding-model", input={"texts": original})
         generation = bundle.langfuse.start_observation.return_value

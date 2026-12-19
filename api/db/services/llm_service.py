@@ -241,7 +241,7 @@ class LLMBundle(LLM4Tenant):
 
     def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
         if not self.is_tools:
-            logging.warning(f"Model {self.llm_name} does not support tool call, but you have assigned one or more tools to it!")
+            logging.warning("Tools were assigned to a model without tool-call support")
             return
         self.mdl.bind_tools(toolcall_session, tools)
 
@@ -281,10 +281,9 @@ class LLMBundle(LLM4Tenant):
                 if text is None or not text.strip():
                     marker = "None" if text is None else "whitespace-only"
                     logging.warning(
-                        "LLMBundle.encode: empty input at index %d (%s) coerced to placeholder 'None' for model %s",
+                        "LLMBundle.encode: empty input at index %d (%s) coerced to placeholder 'None'",
                         index,
                         marker,
-                        self.llm_name,
                     )
                     safe_texts.append("None")
                     continue
@@ -300,7 +299,7 @@ class LLMBundle(LLM4Tenant):
             embeddings, used_tokens = self.mdl.encode(safe_texts)
 
             if not self._record_usage(used_tokens):
-                logging.error(f"LLMBundle.encode can't update token usage for <tenant redacted>/EMBEDDING used_tokens: {used_tokens}")
+                logging.error("Could not record EMBEDDING usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(usage_details={"total_tokens": used_tokens})
@@ -318,9 +317,8 @@ class LLMBundle(LLM4Tenant):
             if query is None or not query.strip():
                 marker = "None" if query is None else "whitespace-only"
                 logging.warning(
-                    "LLMBundle.encode_queries: empty query (%s) coerced to placeholder 'None' for model %s",
+                    "LLMBundle.encode_queries: empty query (%s) coerced to placeholder 'None'",
                     marker,
-                    self.llm_name,
                 )
                 query = "None"
 
@@ -328,7 +326,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             emd, used_tokens = self.mdl.encode_queries(query)
             if not self._record_usage(used_tokens):
-                logging.error(f"LLMBundle.encode_queries can't update token usage for <tenant redacted>/EMBEDDING used_tokens: {used_tokens}")
+                logging.error("Could not record EMBEDDING usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(usage_details={"total_tokens": used_tokens})
@@ -347,7 +345,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             sim, used_tokens = self.mdl.similarity(query, texts)
             if not self._record_usage(used_tokens):
-                logging.error(f"Can't update token usage for {self.tenant_id}/RERANK used_tokens: {used_tokens}")
+                logging.error("Could not record RERANK usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(usage_details={"total_tokens": used_tokens})
@@ -366,7 +364,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             txt, used_tokens = self.mdl.describe(image)
             if not self._record_usage(used_tokens):
-                logging.error(f"Can't update token usage for {self.tenant_id}/IMAGE2TEXT used_tokens: {used_tokens}")
+                logging.error("Could not record IMAGE2TEXT usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(output={"output": txt}, usage_details={"total_tokens": used_tokens})
@@ -385,7 +383,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             txt, used_tokens = self.mdl.describe_with_prompt(image, prompt)
             if not self._record_usage(used_tokens):
-                logging.error(f"LLMBundle.describe can't update token usage for {self.tenant_id}/IMAGE2TEXT used_tokens: {used_tokens}")
+                logging.error("Could not record IMAGE2TEXT usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(output={"output": txt}, usage_details={"total_tokens": used_tokens})
@@ -404,7 +402,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             txt, used_tokens = self.mdl.transcription(audio)
             if not self._record_usage(used_tokens):
-                logging.error(f"Can't update token usage for {self.tenant_id}/SEQUENCE2TXT used_tokens: {used_tokens}")
+                logging.error("Could not record SEQUENCE2TXT usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(output={"output": txt}, usage_details={"total_tokens": used_tokens})
@@ -473,7 +471,7 @@ class LLMBundle(LLM4Tenant):
             self._release_db_before_long_io()
             full_text, used_tokens = mdl.transcription(audio)
             if not self._record_usage(used_tokens):
-                logging.error(f"LLMBundle.stream_transcription can't update token usage for {self.tenant_id}/SEQUENCE2TXT used_tokens: {used_tokens}")
+                logging.error("Could not record SEQUENCE2TXT usage for %d tokens", used_tokens)
 
             if self.langfuse:
                 generation.update(
@@ -500,7 +498,7 @@ class LLMBundle(LLM4Tenant):
             for chunk in self.mdl.tts(text):
                 if isinstance(chunk, int):
                     if not self._record_usage(chunk):
-                        logging.error(f"LLMBundle.tts can't update token usage for {self.tenant_id}/TTS")
+                        logging.error("Could not record TTS usage")
                     return
                 yield chunk
 
@@ -565,7 +563,7 @@ class LLMBundle(LLM4Tenant):
                     logging.error("Image usage write failed attempt=%s error=%s", attempt_id, type(exc).__name__)
             assert result is not None
             if not await self._record_usage_async(result.total_tokens):
-                logging.error(f"LLMBundle.async_generate_image can't update token usage for {self.tenant_id}/IMAGE_GENERATION llm_name: {self.llm_name}, used_tokens: {result.total_tokens}")
+                logging.error("Could not record IMAGE_GENERATION usage for %d tokens", result.total_tokens)
             if generation:
                 generation.update(output={"images": len(result.images)}, usage_details={"total_tokens": result.total_tokens} if result.total_tokens else {})
             return result
@@ -746,7 +744,7 @@ class LLMBundle(LLM4Tenant):
                 txt = "**ERROR**: MODEL_ERROR - Model returned an empty final answer without visible content."
 
             if used_tokens and not await self._record_usage_async(used_tokens):
-                logging.error(f"LLMBundle.async_chat can't update token usage for {self.tenant_id}/CHAT llm_name: {self.llm_name}, used_tokens: {used_tokens}")
+                logging.error("Could not record CHAT usage for %d tokens", used_tokens)
 
             if generation:
                 generation.update(output={"output": txt}, usage_details={"total_tokens": used_tokens})
@@ -802,7 +800,7 @@ class LLMBundle(LLM4Tenant):
                     raise
 
                 if total_tokens and not await self._record_usage_async(total_tokens):
-                    logging.error(f"LLMBundle.async_chat_streamly can't update token usage for {self.tenant_id}/CHAT llm_name: {self.llm_name}, used_tokens: {total_tokens}")
+                    logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
                     generation.update(output={"output": ans}, usage_details={"total_tokens": total_tokens})
@@ -856,7 +854,7 @@ class LLMBundle(LLM4Tenant):
                     raise
 
                 if total_tokens and not await self._record_usage_async(total_tokens):
-                    logging.error(f"LLMBundle.async_chat_streamly_delta can't update token usage for {self.tenant_id}/CHAT llm_name: {self.llm_name}, used_tokens: {total_tokens}")
+                    logging.error("Could not record CHAT usage for %d tokens", total_tokens)
 
                 if generation:
                     generation.update(output={"output": ans}, usage_details={"total_tokens": total_tokens})
