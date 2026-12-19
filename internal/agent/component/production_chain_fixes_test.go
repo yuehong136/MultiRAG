@@ -107,3 +107,20 @@ func TestCodeExecUsesDeclaredProgramAndOutputType(t *testing.T) {
 		}
 	}
 }
+
+func TestRetrievalInitialInputsRespectConfiguredScope(t *testing.T) {
+	for _, inputs := range []map[string]any{
+		{"query": "UserFillUp: sample Input 合同"},
+		{"query": "other", "state": map[string]any{"UserFillUp:KBInput": map[string]any{"kb": "sample", "query": "合同"}}},
+		{"query": "合同", "kb": "sample"},
+	} {
+		inputs["dataset_ids"] = []string{"configured"}
+		normalizeLegacyRetrievalInputs(context.Background(), inputs)
+		if inputs["query"] != "合同" || !reflect.DeepEqual(inputs["dataset_ids"], []string{"configured"}) {
+			t.Fatalf("unexpected inputs: %#v", inputs)
+		}
+	}
+	if id := resolveRetrievalDatasetID(context.Background(), "sample"); id != "" {
+		t.Fatalf("unauthenticated lookup exposed %v", id)
+	}
+}

@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 	"path"
 	"strconv"
@@ -536,11 +537,27 @@ func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(tenantID string) ([]string
 // It avoids using a tenant-only lookup for a user-facing dataset operation.
 func (dao *KnowledgebaseDAO) GetReadableByID(ctx context.Context, id, userID string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Where("id = ? AND status = ?", id, string(entity.StatusValid)).
+	err := readableKnowledgebases(ctx, userID).Where("id = ?", id).First(&kb).Error
+	return &kb, err
+}
+
+func readableKnowledgebases(ctx context.Context, userID string) *gorm.DB {
+	return DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
+		Where("status = ?", string(entity.StatusValid)).
 		Where("created_by = ? OR permission = ?", userID, string(entity.TenantPermissionTeam)).
 		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants AS membership WHERE membership.tenant_id = t_ai_knowledgebases.tenant_id AND membership.user_id = ? AND membership.status = ? AND membership.role IN ('owner', 'admin', 'normal'))", userID, "1").
-		Where("EXISTS (SELECT 1 FROM t_ai_tenants AS owner_tenant WHERE owner_tenant.id = t_ai_knowledgebases.tenant_id AND owner_tenant.status = ?)", "1").
-		First(&kb).Error
-	return &kb, err
+		Where("EXISTS (SELECT 1 FROM t_ai_tenants AS owner_tenant WHERE owner_tenant.id = t_ai_knowledgebases.tenant_id AND owner_tenant.status = ?)", "1")
+}
+
+// ReadableIDByName resolves only unambiguous names. A private or inactive
+// dataset never participates, even when a shared canvas supplies its name.
+func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, name, userID string) (string, error) {
+	var ids []string
+	if err := readableKnowledgebases(ctx, userID).Where("name = ?", name).Limit(2).Pluck("id", &ids).Error; err != nil {
+		return "", err
+	}
+	if len(ids) != 1 {
+		return "", gorm.ErrRecordNotFound
+	}
+	return ids[0], nil
 }
