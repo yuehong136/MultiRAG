@@ -29,7 +29,7 @@ def test_qwen3_uses_system_disabled_default() -> None:
     )
 
     assert gen_conf == {}
-    assert kwargs["extra_body"]["enable_thinking"] is False
+    assert kwargs["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
 
 
 def test_qwen3_can_enable_thinking_explicitly() -> None:
@@ -41,7 +41,7 @@ def test_qwen3_can_enable_thinking_explicitly() -> None:
     )
 
     assert gen_conf == {"temperature": 0.2}
-    assert kwargs["extra_body"] == {"seed": 1, "enable_thinking": True}
+    assert kwargs["extra_body"] == {"seed": 1, "chat_template_kwargs": {"enable_thinking": True}}
 
 
 @pytest.mark.parametrize(
@@ -161,7 +161,7 @@ def test_litellm_provider_body_fields_preserve_existing_extra_body() -> None:
     assert "enable_thinking" not in completion_args
 
 
-@pytest.mark.parametrize("provider,model_name", [("Moonshot", "kimi-k2.6"), ("ZHIPU-AI", "glm-4.7"), ("Tongyi-Qianwen", "qwen3-plus")])
+@pytest.mark.parametrize("provider,model_name", [("Moonshot", "kimi-k2.6"), ("ZHIPU-AI", "glm-4.7"), ("Tongyi-Qianwen", "qwen3-plus"), ("VLLM", "qwen3-8b"), ("OpenAI-API-Compatible", "qwen3-8b")])
 @pytest.mark.parametrize("mode", ["disabled", "enabled"])
 async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider: str, model_name: str, mode: str) -> None:
     import json
@@ -170,7 +170,7 @@ async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider:
     import httpx
 
     from agent.component.agent_with_tools import AgentParam
-    from core.llm.chat import LiteLLMBase
+    from core.llm import ChatModel
 
     sent: list[dict[str, Any]] = []
 
@@ -193,10 +193,13 @@ async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider:
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     param = AgentParam()
     param.update({"thinking": mode})
-    model = LiteLLMBase("fixture", model_name, "https://fixture.invalid/v1", provider=provider, max_retries=0)
+    model = ChatModel[provider]("fixture", model_name, "https://fixture.invalid/v1", provider=provider, max_retries=0)
     assert (await model.async_chat("", [{"role": "user", "content": "Reply OK"}], param.gen_conf()))[0] == "OK"
     assert len(sent) == 1
-    if provider == "Tongyi-Qianwen":
+    if provider in {"VLLM", "OpenAI-API-Compatible"}:
+        assert sent[0]["chat_template_kwargs"] == {"enable_thinking": mode == "enabled"}
+        assert "enable_thinking" not in sent[0] and "thinking" not in sent[0]
+    elif provider == "Tongyi-Qianwen":
         assert sent[0]["enable_thinking"] is (mode == "enabled")
     else:
         assert sent[0]["thinking"] == {"type": mode}

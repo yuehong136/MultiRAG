@@ -140,8 +140,15 @@ def _apply_model_family_policies(
         else:
             target = sanitized_gen_conf if backend == "litellm" else sanitized_kwargs
             body = dict(target.get("extra_body") or {})
-            if thinking_type or "enable_thinking" not in body:
-                body["enable_thinking"] = enabled
+            # vLLM and compatible endpoints read this switch from the
+            # template arguments. A top-level flag is silently ignored.
+            template = dict(body.get("chat_template_kwargs") or {})
+            previous = body.pop("enable_thinking", False)
+            if thinking_type:
+                template["enable_thinking"] = enabled
+            else:
+                template.setdefault("enable_thinking", previous)
+            body["chat_template_kwargs"] = template
             target["extra_body"] = body
 
     if backend == "base":
@@ -226,7 +233,9 @@ def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
     if value is not None:
         if not isinstance(value, dict):
             raise ValueError("chat_template_kwargs must be a JSON object or null.")
-        result["extra_body"] = {**deepcopy(result.get("extra_body") or {}), "chat_template_kwargs": deepcopy(value)}
+        body = deepcopy(result.get("extra_body") or {})
+        body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), **deepcopy(value)}
+        result["extra_body"] = body
     return result
 
 

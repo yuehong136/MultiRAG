@@ -158,10 +158,15 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     else:
         assert await facade.async_chat("system", [{"role": "user", "content": "query"}], param.gen_conf(), chat_template_kwargs=value) == "answer"
     assert len(calls) == 1
+    expected = dict(value)
     if mode:
-        assert calls[0]["extra_body"]["enable_thinking"] is (mode == "enabled")
+        if backend == "base":
+            expected.setdefault("enable_thinking", mode == "enabled")
+            assert "enable_thinking" not in calls[0]["extra_body"]
+        else:
+            assert calls[0]["extra_body"]["enable_thinking"] is (mode == "enabled")
         assert "thinking" not in calls[0] and "enable_thinking" not in calls[0]
-    assert calls[0]["extra_body"]["chat_template_kwargs"] == value
+    assert calls[0]["extra_body"]["chat_template_kwargs"] == expected
     assert "chat_template_kwargs" not in calls[0]
 
 
