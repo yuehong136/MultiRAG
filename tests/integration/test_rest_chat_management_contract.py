@@ -482,3 +482,10 @@ def test_turn_feedback_and_delete_preserve_other_references(rest_chat_contract: 
     before = ctx.snapshot()
     assert ctx.request("DELETE", f"{path}/b").json()["code"] != 0
     assert ctx.snapshot() == before
+
+    with ctx.runtime["engine"].begin() as conn:
+        conn.execute(sa.update(Conversation).where(Conversation.id == sid).values(message=messages + turns[2:4]))
+    before = ctx.snapshot()
+    assert ctx.request("DELETE", f"{path}/b").json()["code"] != 0
+    assert ctx.request("PUT", f"{path}/b/feedback", json={"thumbup": False}).json()["code"] != 0
+    assert ctx.snapshot() == before and len(calls) == 3

@@ -325,6 +325,19 @@ func TestSessionMessageOwnershipReferencesAndFeedback(t *testing.T) {
 		svc := NewChatSessionService()
 		store := &fakeFeedbackDocEngine{}
 		svc.docEngine = store
+		duplicate, _ := json.Marshal(append(messages, map[string]any{"role": "assistant", "id": "two"}))
+		if err := db.Model(&row).Update("message", json.RawMessage(duplicate)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.DeleteSessionMessage(ctx, "user-1", "chat-1", name, "two"); err == nil {
+			t.Fatal("duplicate answer ID was deleted")
+		}
+		if _, _, err := svc.UpdateMessageFeedback(ctx, "user-1", "chat-1", name, "two", map[string]any{"thumbup": true}); err == nil {
+			t.Fatal("ambiguous vote accepted")
+		}
+		if err := db.Model(&row).Update("message", json.RawMessage(raw)).Error; err != nil {
+			t.Fatal(err)
+		}
 		for _, bad := range [][3]string{{"other", "chat-1", "two"}, {"user-1", "chat-2", "two"}, {"user-1", "chat-1", "missing"}} {
 			if _, _, err := svc.DeleteSessionMessage(ctx, bad[0], bad[1], name, bad[2]); err == nil {
 				t.Fatal("invalid deletion succeeded")

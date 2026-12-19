@@ -1028,10 +1028,14 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 				continue
 			}
 			if m["id"] == msgID {
+				if idx >= 0 {
+					code = common.CodeDataError
+					return errors.New("Ambiguous message ID.")
+				}
 				idx = i
-				break
+			} else if idx < 0 {
+				slot++
 			}
-			slot++
 		}
 		if idx < 0 {
 			code = common.CodeDataError

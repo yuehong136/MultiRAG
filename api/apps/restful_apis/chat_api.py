@@ -276,6 +276,10 @@ def build_session_response(session: Any) -> dict[str, Any]:
     return data
 
 
+def _unique_answer(messages: list[dict[str, Any]], msg_id: str) -> bool:
+    return bool(msg_id) and sum(1 for message in messages[1:] if message.get("role") == "assistant" and message.get("id") == msg_id) == 1
+
+
 def _reference_slot(messages: list[dict[str, Any]], answer_index: int) -> int:
     # A leading assistant greeting has no reference. Empty answer slots still count.
     return sum(1 for item in messages[1:answer_index] if item.get("role") == "assistant")
@@ -291,6 +295,8 @@ def apply_feedback_to_session_payload(
     """Update message feedback and apply chunk feedback when the state changes."""
     messages = _stored_session_messages(payload.get("message", payload.get("messages")))
 
+    if not _unique_answer(messages, msg_id):
+        return False
     for message_index, msg in enumerate(messages):
         if not message_index or msg_id != msg.get("id", "") or msg.get("role", "") != "assistant":
             continue
@@ -1312,6 +1318,8 @@ async def delete_session_message(
 
             payload = deepcopy(conv.to_dict())
             messages = _stored_session_messages(payload.get("message"))
+            if not _unique_answer(messages, msg_id):
+                return _error("Message not found!")
             references = payload.get("reference")
             if references is None:
                 references = []
