@@ -598,8 +598,12 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 			chunks += doc.ChunkNum
 			tokens += doc.TokenNum
 		}
-		if err := tx.Model(&entity.Knowledgebase{}).Where("id = ? AND tenant_id = ?", datasetID, kb.TenantID).Updates(map[string]any{"doc_num": gorm.Expr("doc_num - ?", len(ids)), "chunk_num": gorm.Expr("chunk_num - ?", chunks), "token_num": gorm.Expr("token_num - ?", tokens)}).Error; err != nil {
-			return err
+		updated := tx.Model(&entity.Knowledgebase{}).Where("id = ? AND tenant_id = ?", datasetID, kb.TenantID).Updates(map[string]any{"doc_num": gorm.Expr("doc_num - ?", len(ids)), "chunk_num": gorm.Expr("chunk_num - ?", chunks), "token_num": gorm.Expr("token_num - ?", tokens)})
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return errors.New("dataset counters were not decremented")
 		}
 		return lease.check(ctx)
 	})

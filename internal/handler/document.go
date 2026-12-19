@@ -55,7 +55,7 @@ type documentServiceIface interface {
 	BatchUpdateDocumentMetadatas(context.Context, string, string, *service.DocumentMetadataSelector, []service.DocumentMetadataUpdate, []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
-	CreateDocument(*service.CreateDocumentRequest) (*entity.Document, error)
+	CreateDocument(context.Context, *service.CreateDocumentRequest) (*entity.Document, error)
 	GetDocumentByID(string) (*service.DocumentResponse, error)
 	UpdateDocument(string, *service.UpdateDocumentRequest) error
 	ListDocuments(int, int) ([]*service.DocumentResponse, int64, error)
@@ -114,7 +114,7 @@ func documentMetadataReadError(c *gin.Context, err error) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/documents [post]
 func (h *DocumentHandler) CreateDocument(c *gin.Context) {
-	_, errorCode, errorMessage := GetUser(c)
+	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		jsonError(c, errorCode, errorMessage)
 		return
@@ -128,7 +128,8 @@ func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 		return
 	}
 
-	document, err := h.documentService.CreateDocument(&req)
+	req.CreatedBy = user.ID
+	document, err := h.documentService.CreateDocument(c.Request.Context(), &req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": err.Error(),

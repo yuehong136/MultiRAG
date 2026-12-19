@@ -96,6 +96,9 @@ func (e *elasticsearchEngine) UpdateMetadata(ctx context.Context, id, kb string,
 	if _, err = metadataFields(fields); err != nil {
 		return err
 	}
+	if err := e.CreateMetadataStore(ctx, tenant); err != nil {
+		return err
+	}
 	identities, err := e.metadataIdentities(ctx, index, []map[string]interface{}{{"id": id, "kb_id": kb}})
 	if err != nil {
 		return err

@@ -126,6 +126,18 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 	if exists, err := store.MetadataStoreExists(ctx, owner); err != nil || exists {
 		t.Fatal("rejection created index", err)
 	}
+	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"owner": "first"}); err != nil {
+		t.Fatal("first write to absent metadata index", err)
+	}
+	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"other": "concurrent"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.patchDocumentMetadata(ctx, &entity.Knowledgebase{ID: kb, TenantID: owner}, "a", map[string]any{"owner": "first"}, map[string]any{"changed": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if fields, err := svc.GetDocumentMetadataByID(ctx, "a", owner); err != nil || fields["other"] != "concurrent" || fields["changed"] != "new" || fields["owner"] != nil {
+		t.Fatal("lost unrelated metadata", fields, err)
+	}
 	if failed, err := store.InsertMetadata(ctx, []map[string]any{{"id": "a", "kb_id": kb, "meta_fields": map[string]any{"tags": []any{"old", "keep"}, "owner": "Ada"}}, {"id": "b", "kb_id": kb, "meta_fields": map[string]any{"owner": "Bob"}}}, owner); len(failed) != 0 || err != nil {
 		t.Fatal(failed, err)
 	}
@@ -592,6 +604,15 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	if err != nil || code != 0 || web["source_type"] != "web" || web["name"] != "网页.html" {
 		t.Fatal(web, code, err)
 	}
+	req := &CreateDocumentRequest{Name: "registered.doc", KbID: kb.ID, ParserID: "manual", Type: "virtual", CreatedBy: "foreign"}
+	if _, err := svc.CreateDocument(ctx, req); err == nil {
+		t.Fatal("foreign create")
+	}
+	req.CreatedBy = owner
+	registered, err := svc.CreateDocument(ctx, req)
+	if err != nil || registered.ID == "" || registered.ParserConfig == nil {
+		t.Fatal(registered, err)
+	}
 	before := f.ObjectKeys(t)
 	f.Store.PutFailure = true
 	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {
@@ -608,7 +629,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		t.Fatal(before, after)
 	}
 	var count, docs, linked, files int
-	if err := f.Read.QueryRow(`SELECT doc_num,(SELECT count(*) FROM t_ai_documents),(SELECT count(*) FROM t_ai_documents d JOIN t_ai_file2documents l ON l.document_id=d.id JOIN t_ai_files f ON f.id=l.file_id WHERE d.status='1' AND f.tenant_id=$2 AND f.name=d.name),(SELECT count(*) FROM t_ai_files WHERE type<>'folder') FROM t_ai_knowledgebases WHERE id=$1`, kb.ID, owner).Scan(&count, &docs, &linked, &files); err != nil || count != 4 || docs != count || linked != count || files != count {
+	if err := f.Read.QueryRow(`SELECT doc_num,(SELECT count(*) FROM t_ai_documents),(SELECT count(*) FROM t_ai_documents d JOIN t_ai_file2documents l ON l.document_id=d.id JOIN t_ai_files f ON f.id=l.file_id WHERE d.status='1' AND f.tenant_id=$2 AND f.name=d.name),(SELECT count(*) FROM t_ai_files WHERE type<>'folder') FROM t_ai_knowledgebases WHERE id=$1`, kb.ID, owner).Scan(&count, &docs, &linked, &files); err != nil || count != 5 || docs != count || linked != count || files != count {
 		t.Fatal(err, count, docs, linked, files)
 	}
 	f.Journal.Event("dataset-upload-readback", map[string]any{"documents": docs, "links": linked, "objects": before, "put_and_link_failures_compensated": true})

@@ -36,6 +36,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/engine/types"
+	"multirag/internal/utility"
 )
 
 const (
@@ -59,7 +60,7 @@ func loadFieldMapping(mappingFileName string) (aliasToActual map[string]string, 
 	if mappingFileName == "" {
 		mappingFileName = "infinity_mapping.json"
 	}
-	confPath := filepath.Join(projectBaseDir(), "configs", mappingFileName)
+	confPath := filepath.Join(utility.GetProjectRoot(), "configs", mappingFileName)
 	data, err := os.ReadFile(confPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -95,20 +96,6 @@ func loadFieldMapping(mappingFileName string) (aliasToActual map[string]string, 
 		}
 	}
 	return aliasToActual, actualToFirstAlias, nil
-}
-
-// projectBaseDir resolves the configured repository root or the server working directory.
-func projectBaseDir() string {
-	if v := os.Getenv("MULTIRAG_CONF_DIR"); v != "" {
-		return v
-	}
-
-	// Server bundles keep configs/ beside the executable in the working directory.
-	wd, err := os.Getwd()
-	if err != nil {
-		return "."
-	}
-	return wd
 }
 
 // preprocessSQL collapses spaces/backticks and strips '%'.

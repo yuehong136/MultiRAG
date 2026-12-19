@@ -89,7 +89,7 @@ type CreateDocumentRequest struct {
 	Name      string `json:"name" binding:"required"`
 	KbID      string `json:"kb_id" binding:"required"`
 	ParserID  string `json:"parser_id" binding:"required"`
-	CreatedBy string `json:"created_by" binding:"required"`
+	CreatedBy string `json:"-"`
 	Type      string `json:"type"`
 	Source    string `json:"source"`
 }
@@ -128,24 +128,21 @@ type DocumentResponse struct {
 	UpdatedAt       string  `json:"updated_at"`
 }
 
-// CreateDocument create document
-func (s *DocumentService) CreateDocument(req *CreateDocumentRequest) (*entity.Document, error) {
-	document := &entity.Document{
-		Name:       &req.Name,
-		KbID:       req.KbID,
-		ParserID:   req.ParserID,
-		CreatedBy:  req.CreatedBy,
-		Type:       req.Type,
-		SourceType: req.Source,
-		Suffix:     ".doc",
-		Status:     func() *string { s := "0"; return &s }(),
+// CreateDocument registers a document without an uploaded object.
+func (s *DocumentService) CreateDocument(ctx context.Context, req *CreateDocumentRequest) (*entity.Document, error) {
+	if req == nil || strings.TrimSpace(req.Name) == "" {
+		return nil, errors.New("invalid document name")
 	}
-
-	if err := s.documentDAO.Create(document); err != nil {
-		return nil, fmt.Errorf("failed to create document: %w", err)
+	kb, err := s.readableMetadataKB(ctx, req.KbID, req.CreatedBy)
+	if err != nil {
+		return nil, err
 	}
-
-	return document, nil
+	doc := s.newDatasetDocument(kb, req.CreatedBy, req.Name, "", req.Type, entity.JSONMap{}, req.Source, 0, nil)
+	doc.ParserID = req.ParserID
+	if err := s.insertDocument(ctx, kb, doc, nil, false); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 // GetDocumentByID get document by ID
@@ -1183,6 +1180,33 @@ func (s *DocumentService) readPatchMetadata(ctx context.Context, kb *entity.Know
 	return decodeDocumentMetadata(result.Chunks[0]["meta_fields"])
 }
 
+// patchDocumentMetadata only touches fields changed by the batch operation.
+// Unrelated writes made after the selection snapshot must survive.
+func (s *DocumentService) patchDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, id string, before, after map[string]any) error {
+	var removed []string
+	for key := range before {
+		if _, present := after[key]; !present {
+			removed = append(removed, key)
+		}
+	}
+	changed := make(map[string]any)
+	for key, value := range after {
+		if old, present := before[key]; !present || !reflect.DeepEqual(old, value) {
+			changed[key] = value
+		}
+	}
+	if len(removed) > 0 {
+		sort.Strings(removed)
+		if err := s.docEngine.DeleteMetadataKeys(ctx, id, kb.ID, removed, kb.TenantID); err != nil {
+			return err
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return s.docEngine.UpdateMetadata(ctx, id, kb.ID, changed, kb.TenantID)
+}
+
 func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, docID string, meta map[string]any) error {
 	if len(meta) == 0 {
 		exists, err := s.docEngine.MetadataStoreExists(ctx, kb.TenantID)
@@ -1756,7 +1780,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		if !changed || (len(meta) == 0 && len(before) == 0) || reflect.DeepEqual(before, meta) {
 			continue
 		}
-		if err := s.replaceDocumentMetadata(ctx, kb, id, meta); err != nil {
+		if err := s.patchDocumentMetadata(ctx, kb, id, before, meta); err != nil {
 			return response, common.CodeServerError, errors.New("Document metadata update failed. Read back before retrying.")
 		}
 		response.Updated++
@@ -2299,6 +2323,10 @@ var errDuplicateDocumentName = errors.New("Duplicated document name in the same 
 // counter, document, folders, file and mapping together. Verify each object
 // write and compensate even when a failed Put has persisted its bytes.
 func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte) error {
+	return s.insertDocument(ctx, kb, doc, blob, doc.Type != "virtual")
+}
+
+func (s *DocumentService) insertDocument(ctx context.Context, kb *entity.Knowledgebase, doc *entity.Document, blob []byte, upload bool) error {
 	store := storage.GetStorageFactory().GetStorage()
 	var created []linkObject
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2334,7 +2362,7 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 		if doc.ParserConfig == nil {
 			doc.ParserConfig = entity.JSONMap{}
 		}
-		if doc.Type != "virtual" {
+		if upload {
 			key := name
 			if *doc.Location != "" {
 				key = *doc.Location + "/" + key

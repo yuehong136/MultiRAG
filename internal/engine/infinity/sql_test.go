@@ -179,8 +179,7 @@ func TestLoadFieldMapping_ParsesAliases(t *testing.T) {
 
 	// Set MULTIRAG_CONF_DIR to the temp dir's parent so loadFieldMapping
 	// finds the file at <base>/configs/<filename>.
-	os.Setenv("MULTIRAG_CONF_DIR", dir)
-	defer os.Unsetenv("MULTIRAG_CONF_DIR")
+	t.Setenv("MULTIRAG_CONF_DIR", dir)
 
 	// Need to create conf/ subdir.
 	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
@@ -221,6 +220,7 @@ func TestLoadFieldMapping_ParsesAliases(t *testing.T) {
 }
 
 func TestLoadFieldMapping_EmptyNameDefaultsToInfinityMappingJSON(t *testing.T) {
+	t.Setenv("MULTIRAG_CONF_DIR", t.TempDir())
 	// Empty name → defaults to "infinity_mapping.json" (line 145).
 	// We just verify the function doesn't panic and the file-not-found
 	// path is taken silently.
