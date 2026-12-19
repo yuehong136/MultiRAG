@@ -256,6 +256,24 @@ class OpenAITTS(HTTPBasedTTS):
         super().__init__(key, model_name, base_url)
 
 
+class NewAPITTS(OpenAITTS):
+    _FACTORY_NAME = "New API"
+
+    def __init__(self, key: str, model_name: str, base_url: str = "") -> None:
+        from core.llm import new_api
+
+        token, base = new_api.connection(key, base_url)
+        super().__init__(token, new_api.wire_name(model_name), base)
+        self.headers["Authorization"] = "Bearer " + token
+
+    def tts(self, text: str, voice: str = "alloy") -> Iterator[bytes]:
+        payload = self._build_payload(self.normalize_text(text), voice)
+        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+            if response.status_code != 200 or not response.headers.get("content-type", "").startswith(("audio/", "application/octet-stream")):
+                raise ValueError("Invalid New API speech response")
+            yield from response.iter_bytes()
+
+
 class FuturMixTTS(OpenAITTS):
     _FACTORY_NAME = "FuturMix"
 

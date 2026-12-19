@@ -92,6 +92,13 @@ def _normalize_provider_api_key(provider_name: str, api_key: str) -> str:
 
 def provider_transport(provider: str, key: str, base_url: str, region: str, *, stored: bool = False) -> tuple[str, str, str]:
     key = _normalize_provider_api_key(provider, key)
+    if provider == "New API":
+        from core.llm.new_api import connection
+
+        if region not in {"", "default"}:
+            raise ValueError("New API does not support regions")
+        token, url = connection(key, base_url, rerank=True)
+        return token, url, region
     if provider == "Google Cloud" and stored:
         # Older instances only carry the effective location inside the private key.
         try:

@@ -923,6 +923,18 @@ class OpenAI_APIChat(Base):
         super().__init__(key, model_name, ensure_api_version(base_url), **kwargs)
 
 
+class NewAPIChat(Base):
+    _FACTORY_NAME = "New API"
+    _use_openai_clients = False
+
+    def __init__(self, key: str, model_name: str, base_url: str, **kwargs: Any) -> None:
+        from core.llm import new_api
+
+        super().__init__(key, new_api.wire_name(model_name), base_url, **kwargs)
+        self.client = new_api.sync_client(key, base_url)
+        self.async_client = new_api.async_client(key, base_url)
+
+
 class Xiaomi(Base):
     _FACTORY_NAME = "Xiaomi"
 

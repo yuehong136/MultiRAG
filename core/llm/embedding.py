@@ -870,6 +870,16 @@ class OpenAI_APIEmbed(OpenAIEmbed):
         self.model_name = model_name.split("___")[0]
 
 
+class NewAPIEmbed(OpenAIEmbed):
+    _FACTORY_NAME = "New API"
+
+    def __init__(self, key: str, model_name: str, base_url: str) -> None:
+        from core.llm import new_api
+
+        self.model_name = new_api.wire_name(model_name)
+        self.client = new_api.sync_client(key, base_url)
+
+
 class CoHereEmbed(Base):
     _FACTORY_NAME = "Cohere"
 

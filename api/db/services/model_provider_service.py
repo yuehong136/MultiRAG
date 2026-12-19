@@ -80,6 +80,10 @@ def public_catalog(provider_name: str, region: str = "") -> list[ModelRegistrati
 def supported_capabilities(provider_name: str) -> set[str]:
     """Expose provider capabilities even when model declarations are supplied by users."""
     capabilities: set[str] = {capability for model in catalog(provider_name) for capability in model.model_types}
+    if provider_name == "New API":
+        from core.llm.new_api import CAPABILITIES
+
+        capabilities.update(CAPABILITIES)
     if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader"}:
         capabilities.add("ocr")
     return capabilities
@@ -226,6 +230,12 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
 
 def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
     """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    if provider == "New API":
+        from core.llm.new_api import CAPABILITIES, wire_name
+
+        wire_name(name)
+        if not set(capabilities) <= CAPABILITIES:
+            raise ValueError("Unsupported New API model capability")
     supported = name in VIDEO_MODELS.get(provider, ())
     if supported and list(capabilities) != ["video_generation"]:
         raise ValueError("Select only video generation for this video model")

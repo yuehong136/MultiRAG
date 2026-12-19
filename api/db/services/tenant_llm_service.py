@@ -270,8 +270,8 @@ class TenantLLMService(CommonService):
 
             if model_config["llm_factory"] not in Seq2txtModel:
                 return None
-            # Preserve existing providers while forwarding the gateway URL for FuturMix.
-            speech_kwargs = {"base_url": model_config["api_base"]} if model_config["llm_factory"] == "FuturMix" else {}
+            # Only gateways with a configurable speech endpoint receive the saved URL.
+            speech_kwargs = {"base_url": model_config["api_base"]} if model_config["llm_factory"] in {"FuturMix", "New API"} else {}
             return Seq2txtModel[model_config["llm_factory"]](model_config["api_key"], model_config["llm_name"], **speech_kwargs)
 
         elif model_type == LLMType.TTS.value:

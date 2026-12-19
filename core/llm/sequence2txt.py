@@ -60,6 +60,16 @@ class GPTSeq2txt(Base):
         self.model_name = model_name
 
 
+class NewAPISeq2txt(GPTSeq2txt):
+    _FACTORY_NAME = "New API"
+
+    def __init__(self, key: str, model_name: str = "whisper-1", base_url: str = "", **kwargs: Any) -> None:
+        from core.llm import new_api
+
+        self.model_name = new_api.wire_name(model_name)
+        self.client = new_api.sync_client(key, base_url)
+
+
 class FuturMixSeq2txt(GPTSeq2txt):
     _FACTORY_NAME = "FuturMix"
 

@@ -32,6 +32,15 @@ provider units. Inactive instances or invalid configuration return 400,
 inaccessible instances return 404, unsupported factories return 501 and
 provider failures return 502. Responses omit supplier diagnostics and credentials.
 
+New API connects to an operator-configured OpenAI-compatible service.
+Provide its base URL and key. A gateway prefix is preserved and a missing
+version defaults to `/v1`. Credentials require HTTPS, except for literal
+loopback endpoints. Discovery reads `/models` without registering models.
+Review the inferred capabilities before saving selected models as custom
+registrations. Chat, vision, embeddings, reranking, transcription and speech
+synthesis are supported. Registered model IDs remain stable. Only requests
+to the gateway strip a legacy `___` suffix from the model name.
+
 Tongyi-Qianwen accepts `cn`, `intl`, or an empty/default region. Empty/default
 selects China. Provider listings publish official regional endpoints in the
 optional `url` map. A nonempty `base_url` takes precedence; unknown regions fail

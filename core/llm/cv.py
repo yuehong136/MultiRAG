@@ -795,6 +795,19 @@ class OpenAI_APICV(GptV4):
         Base.__init__(self, **kwargs)
 
 
+class NewAPICv(GptV4):
+    _FACTORY_NAME = "New API"
+
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str = "", **kwargs: Any) -> None:
+        from core.llm import new_api
+
+        Base.__init__(self, **kwargs)
+        self.model_name = new_api.wire_name(model_name)
+        self.lang = lang
+        self.client = new_api.sync_client(key, base_url)
+        self.async_client = new_api.async_client(key, base_url)
+
+
 class TogetherAICV(GptV4):
     _FACTORY_NAME = "TogetherAI"
 

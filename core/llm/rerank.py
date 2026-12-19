@@ -400,6 +400,28 @@ class OpenAI_APIRerank(Base):
         return rank, token_count
 
 
+class NewAPIRerank(OpenAI_APIRerank):
+    _FACTORY_NAME = "New API"
+
+    def __init__(self, key: str, model_name: str, base_url: str) -> None:
+        from core.llm import new_api
+
+        token, base = new_api.connection(key, base_url, rerank=True)
+        super().__init__(token, new_api.wire_name(model_name), base)
+
+    def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
+        docs = [truncate(text, 500) for text in texts]
+        payload = {"model": self.model_name, "query": query, "documents": docs, "top_n": len(docs)}
+        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
+            response = client.post(self.base_url, headers=self.headers, json=payload)
+            if response.status_code != 200:
+                raise ValueError("New API rerank request failed")
+            data = response.json()
+            if not isinstance(data, dict) or data.get("error") is not None:
+                raise ValueError("Invalid New API rerank response")
+        return _rank_from_results(data.get("results"), len(docs)), sum(num_tokens_from_string(text) for text in docs)
+
+
 class FuturMixRerank(OpenAI_APIRerank):
     _FACTORY_NAME = "FuturMix"
 

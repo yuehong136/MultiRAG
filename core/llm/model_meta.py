@@ -291,6 +291,30 @@ class OpenAIAPICompatible(Base):
             raise DiscoveryError("Model discovery timed out") from None
 
 
+class NewAPI(OpenAIAPICompatible):
+    _FACTORY_NAME = "New API"
+    _SUPPORTED = {"chat", "image2text", "embedding", "rerank", "speech2text", "tts"}
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        from core.llm.new_api import connection, wire_name
+
+        key, base = connection(self.api_key, self.base_url)
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+                raw = await self._request(client, "GET", base + "/models", headers={"Authorization": "Bearer " + key})
+                if raw.get("error") is not None or raw.get("success", True) is not True:
+                    raise DiscoveryError("New API discovery was rejected")
+                rows = []
+                for item in inventory(raw, limit=MAX_INVENTORY_MODELS):
+                    model = self._metadata(item)
+                    if model is None or key in {model.name, wire_name(model.name)}:
+                        raise DiscoveryError("Invalid New API model identity")
+                    rows.append(model)
+                return rows
+        except TimeoutError:
+            raise DiscoveryError("Model discovery timed out") from None
+
+
 class VLLM(OpenAIAPICompatible):
     _FACTORY_NAME = "VLLM"
 
