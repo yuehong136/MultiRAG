@@ -115,9 +115,17 @@ Apple Silicon 的 `/opt/homebrew/lib/libpcre2-8.a` 或 Intel 的
 Go 文件解析默认使用内置 OOXML 解析器。需要可选的 office_oxide 0.1.2 时，
 预先准备对应平台的头文件与库，再设置 `MULTIRAG_GO_BUILD_TAGS=office_oxide` 和
 `OFFICE_OXIDE_PREFIX=/absolute/path/to/office_oxide` 执行 `./build.sh --go`。
-prefix 下需有 `include/office_oxide_c/office_oxide.h` 以及 `lib/liboffice_oxide.so`
-（macOS 为 `.a`，链接 Security/CoreFoundation 等系统库）。0.1.2 的 macOS 发布动态库
-带构建机绝对安装路径，脚本使用同包静态库；缺失所需资源时直接失败。
+prefix 下需有 `include/office_oxide_c/office_oxide.h` 和 `lib/liboffice_oxide.a`。
+Linux 也支持已有的 `.so` 安装。macOS 的 0.1.2 动态库带有构建机绝对路径，使用静态库。
+
+`MULTIRAG_GO_BUILD_TAGS=pdf_native` 可使用预置的 PDFium 7809 和 pdf_oxide 0.3.67 静态库。
+`PDFIUM_STATIC_PREFIX` 下需有 `lib/libpdfium.a`，Linux 另需同目录的 `libc++.a`、
+`libc++abi.a` 和 PATH 中的 `ld.lld`。`PDF_OXIDE_PREFIX` 下需有
+`lib/<GOOS>_<GOARCH>/libpdf_oxide.a`。两个构建标签可用逗号组合。
+未指定 prefix 时，构建脚本依次从 `/opt/multirag-native-libs/` 和
+`~/multirag-native-libs/` 读取对应的 `office_oxide`、`pdfium-static` 和
+`pdf_oxide` 目录。缺失所需资源会报错。独立的原生回归脚本
+`scripts/test_go_pdf.py` 继续使用固定版本的 pypdfium2 生成和验证测试文档。
 
 ### 构建 Go 入口
 

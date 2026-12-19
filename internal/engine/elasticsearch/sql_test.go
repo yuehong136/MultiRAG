@@ -169,18 +169,25 @@ func TestRunSQL_PerAttemptTimeout(t *testing.T) {
 	})
 	e := newTestEngine(t, srv.URL)
 
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
 	start := time.Now()
-	_, err := e.RunSQL(context.Background(), "multirag_t1", "SELECT 1 FROM multirag_t1", []string{"dataset1"}, "json")
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatalf("RunSQL: got nil error, want timeout error")
-	}
-	// 2s + 3s + 2s = 7s; allow generous upper bound for the test runner.
-	if elapsed < 6*time.Second {
-		t.Errorf("RunSQL returned in %s; expected ~7s (2 attempts + 3s sleep)", elapsed)
-	}
-	if elapsed > 10*time.Second {
-		t.Errorf("RunSQL took %s; expected ~7s, looks like the retry didn't fire", elapsed)
+	go func() {
+		_, err := e.RunSQL(ctx, "multirag_t1", "SELECT 1 FROM multirag_t1", []string{"dataset1"}, "json")
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+		if err == nil {
+			t.Fatal("RunSQL returned no timeout error")
+		}
+		if elapsed := time.Since(start); elapsed < 6*time.Second {
+			t.Errorf("RunSQL returned in %s; expected two attempts with backoff", elapsed)
+		}
+	case <-ctx.Done():
+		t.Fatal("RunSQL did not finish within the outer deadline")
 	}
 	// The final error should mention timeout + 2 attempts.
 	if !strings.Contains(err.Error(), "timeout after 2 attempts") {

@@ -102,3 +102,31 @@ main -t
         "args=test -count=1 -tags  ./cmd/server_main.go ./cmd/server_shutdown_test.go",
         "args=test -count=1 -tags  ./internal/... ./tools/... ./tests/...",
     ]
+
+
+def test_combined_native_tags_prefer_static_archives(tmp_path: Path) -> None:
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    for name in ["include/office_oxide_c/office_oxide.h", "lib/liboffice_oxide.a", "lib/liboffice_oxide.so", "lib/libpdfium.a", "lib/libc++.a", "lib/libc++abi.a"]:
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.touch()
+    script = f"""
+source {shlex.quote(str(build))}
+uname() {{ echo Linux; }}
+go() {{ if [ "$2" = GOOS ]; then echo linux; else echo amd64; fi; }}
+ld.lld() {{ return 0; }}
+MULTIRAG_GO_BUILD_TAGS=office_oxide,pdf_native
+OFFICE_OXIDE_PREFIX=$PWD
+PDFIUM_STATIC_PREFIX=$PWD
+PDF_OXIDE_PREFIX=$PWD
+setup_cgo_env
+echo "$CGO_LDFLAGS"
+"""
+    missing = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert missing.returncode != 0 and "libpdf_oxide.a" in missing.stderr
+    (tmp_path / "lib/linux_amd64").mkdir()
+    (tmp_path / "lib/linux_amd64/libpdf_oxide.a").touch()
+    ready = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True, timeout=5)
+    for name in ["liboffice_oxide.a", "libpdfium.a", "linux_amd64/libpdf_oxide.a", "libc++.a", "libc++abi.a", "-fuse-ld=lld"]:
+        assert name in ready.stdout
+    assert "-loffice_oxide" not in ready.stdout

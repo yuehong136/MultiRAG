@@ -74,19 +74,67 @@ check_go_deps() {
 }
 
 # Builds and tests must use the same optional parser and native libraries.
+native_prefix() {
+    local dep="$1"
+    if [ -d "/opt/multirag-native-libs/$dep" ]; then
+        printf '%s\n' "/opt/multirag-native-libs/$dep"
+    else
+        printf '%s\n' "$HOME/multirag-native-libs/$dep"
+    fi
+}
+
+setup_pdf_static() {
+    local prefix="${PDFIUM_STATIC_PREFIX:-$(native_prefix pdfium-static)}"
+    local oxide="${PDF_OXIDE_PREFIX:-$(native_prefix pdf_oxide)}"
+    local platform archive flags
+    platform="$(go env GOOS)_$(go env GOARCH)"
+    archive="$oxide/lib/$platform/libpdf_oxide.a"
+    if [ ! -f "$archive" ] || [ ! -f "$prefix/lib/libpdfium.a" ]; then
+        echo "pdf_native requires $archive and $prefix/lib/libpdfium.a" >&2
+        return 1
+    fi
+    flags="$prefix/lib/libpdfium.a $archive"
+    case "$platform" in
+        linux_amd64|linux_arm64)
+            if ! command -v ld.lld >/dev/null || [ ! -f "$prefix/lib/libc++.a" ] || [ ! -f "$prefix/lib/libc++abi.a" ]; then
+                echo "Static Linux PDFium requires ld.lld, libc++.a and libc++abi.a" >&2
+                return 1
+            fi
+            flags="$flags $prefix/lib/libc++.a $prefix/lib/libc++abi.a -fuse-ld=lld -lm -lpthread -ldl -lrt -lutil"
+            # Each Rust archive embeds its own copy of the Rust runtime.
+            case ",${MULTIRAG_GO_BUILD_TAGS// /,}," in
+                *,office_oxide,*) flags="$flags -Wl,--allow-multiple-definition" ;;
+            esac
+            ;;
+        darwin_amd64|darwin_arm64)
+            flags="$flags -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration -liconv -lresolv"
+            ;;
+        *) echo "Unknown native PDF target $platform" >&2; return 1 ;;
+    esac
+    export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$flags"
+}
+
 setup_cgo_env() {
     export CGO_ENABLED=1
     export GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}
     MULTIRAG_GO_BUILD_TAGS="${MULTIRAG_GO_BUILD_TAGS:-}"
     case ",${MULTIRAG_GO_BUILD_TAGS// /,}," in
+        *,pdf_native,*) setup_pdf_static || return 1 ;;
+    esac
+    case ",${MULTIRAG_GO_BUILD_TAGS// /,}," in
         *,office_oxide,*) ;;
         *) return 0 ;;
     esac
-    local prefix="${OFFICE_OXIDE_PREFIX:-}"
+    local prefix="${OFFICE_OXIDE_PREFIX:-$(native_prefix office_oxide)}"
     local library
     case "$(uname -s)" in
         Darwin) library="liboffice_oxide.a" ;;
-        Linux) library="liboffice_oxide.so" ;;
+        Linux)
+            library="liboffice_oxide.a"
+            if [ ! -f "$prefix/lib/$library" ]; then
+                library="liboffice_oxide.so"
+            fi
+            ;;
         *) echo "office_oxide is not supported on this platform" >&2; return 1 ;;
     esac
     if [ -z "$prefix" ] || [ ! -f "$prefix/include/office_oxide_c/office_oxide.h" ] || [ ! -f "$prefix/lib/$library" ]; then
@@ -97,6 +145,8 @@ setup_cgo_env() {
     if [ "$(uname -s)" = "Darwin" ]; then
         # The 0.1.2 dylib records its release runner's absolute install_name.
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$prefix/lib/$library -framework Security -framework CoreFoundation -liconv -lpthread -lm"
+    elif [ "$library" = "liboffice_oxide.a" ]; then
+        export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$prefix/lib/$library -lm -lpthread -ldl -lrt -lutil"
     else
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L$prefix/lib -loffice_oxide -Wl,-rpath,$prefix/lib"
         export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -305,6 +355,7 @@ DEPENDENCIES:
     - go (see go.mod and the pinned CI toolchain)
     - g++ with C++17/23 support
     - libpcre2-dev
+    - optional static pdf_native: PDFIUM_STATIC_PREFIX and PDF_OXIDE_PREFIX
     - optional office_oxide 0.1.2: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
 EOF
 }
