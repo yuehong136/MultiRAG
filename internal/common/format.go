@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/cespare/xxhash/v2"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,4 +26,9 @@ func DecodeFromBase64(encoded string) (string, error) {
 		return "", fmt.Errorf("invalid base64 text")
 	}
 	return string(decoded), nil
+}
+
+// ChunkID matches Python xxh64.hexdigest(), including leading zeros.
+func ChunkID(docID, text string) string {
+	return fmt.Sprintf("%016x", xxhash.Sum64String(text+docID))
 }

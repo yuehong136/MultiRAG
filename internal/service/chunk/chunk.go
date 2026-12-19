@@ -17,30 +17,59 @@
 package chunk
 
 import (
-	"github.com/google/uuid"
-	"multirag/internal/service"
-
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
+	"math"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	_ "golang.org/x/image/webp"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"multirag/internal/entity"
-	"multirag/internal/server"
-	"strings"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
-
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/server"
+	"multirag/internal/service"
+	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
 
+var chunkImageMergeLocks = struct {
+	sync.Mutex
+	locks map[string]*chunkImageMergeLock
+}{locks: make(map[string]*chunkImageMergeLock)}
+
+type chunkImageMergeLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // ChunkService owns document-scoped management operations. Answer generation
 // shares the same retrieval instance and request-bound model catalog.
 type ChunkService struct {
+	models                  *service.ModelProviderService
+	getEmbeddingModelFunc   func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)
+	tokenizeFunc            func(string) (string, error)
+	fineGrainedTokenizeFunc func(string) (string, error)
+	numTokensFunc           func(string) int
 	*service.ChunkService
 	docEngine  engine.DocEngine
 	engineType server.EngineType
@@ -60,7 +89,7 @@ func NewChunkServiceWithModels(provider *service.ModelProviderService, stores ..
 	if cfg := server.GetConfig(); cfg != nil {
 		kind = cfg.DocEngine.Type
 	}
-	return &ChunkService{ChunkService: service.NewChunkServiceWithModels(provider, store), docEngine: store, engineType: kind, kbDAO: dao.NewKnowledgebaseDAO()}
+	return &ChunkService{models: provider, ChunkService: service.NewChunkServiceWithModels(provider, store), docEngine: store, engineType: kind, kbDAO: dao.NewKnowledgebaseDAO()}
 }
 
 // Get reads only the authorized dataset and validates the stored document binding.
@@ -555,4 +584,516 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 
 func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {
 	return service.NewDocumentService(s.docEngine).ParseChunks(ctx, userID, datasetID, req)
+}
+
+func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest, userID string) (*service.AddChunkResponse, error) {
+	if s.docEngine == nil {
+		return nil, addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
+	}
+	if req == nil {
+		return nil, addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+	}
+	if parsed, parseErr := uuid.Parse(req.DatasetID); parseErr == nil {
+		scoped := *req
+		scoped.DatasetID = strings.ReplaceAll(parsed.String(), "-", "")
+		req = &scoped
+	}
+	denied := addChunkError{code: common.CodeDataError, message: "You don't own the dataset or document."}
+	kb, err := s.kbDAO.GetReadableByID(ctx, req.DatasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, denied
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc entity.Document
+	err = dao.DB.WithContext(ctx).Where("id=? AND kb_id=? AND status=?", req.DocumentID, kb.ID, "1").Take(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, denied
+	}
+	if err != nil {
+		return nil, err
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return nil, addChunkError{code: common.CodeDataError, message: "`content` is required"}
+	}
+
+	var tagFeas map[string]float64
+	if req.TagFeas != nil {
+		tagFeas, err = validateTagFeatures(req.TagFeas)
+		if err != nil {
+			return nil, addChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
+		}
+	}
+
+	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	indexName := fmt.Sprintf("multirag_%s", kb.TenantID)
+	contentLtks, err := s.tokenize(req.Content)
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content: %v", err)}
+	}
+	contentSmLtks, err := s.fineGrainedTokenize(contentLtks)
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content fine-grained: %v", err)}
+	}
+	importantTks, err := s.tokenize(strings.Join(req.ImportantKeywords, " "))
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize important keywords: %v", err)}
+	}
+	questionKwd := filterTrimmedStrings(req.Questions)
+	questionTks, err := s.tokenize(strings.Join(req.Questions, "\n"))
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize questions: %v", err)}
+	}
+
+	now := time.Now()
+	docName := ""
+	if doc.Name != nil {
+		docName = *doc.Name
+	}
+	importantKeywords := req.ImportantKeywords
+	if importantKeywords == nil {
+		importantKeywords = []string{}
+	}
+
+	chunkData := map[string]interface{}{
+		"id": chunkID, "available_int": 1,
+		"content_with_weight":  req.Content,
+		"content_ltks":         contentLtks,
+		"content_sm_ltks":      contentSmLtks,
+		"important_kwd":        importantKeywords,
+		"important_tks":        importantTks,
+		"question_kwd":         questionKwd,
+		"question_tks":         questionTks,
+		"create_time":          now.Format("2006-01-02 15:04:05"),
+		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
+		"kb_id":                req.DatasetID,
+		"docnm_kwd":            docName,
+		"doc_id":               req.DocumentID,
+	}
+	if req.TagKwd != nil {
+		chunkData["tag_kwd"] = req.TagKwd
+	}
+	if tagFeas != nil {
+		chunkData["tag_feas"] = tagFeas
+	}
+
+	var imageBinary []byte
+	if req.ImageBase64 != nil {
+		imageBinary, err = decodeChunkImageBase64(*req.ImageBase64)
+		if err != nil {
+			return nil, addChunkError{code: common.CodeDataError, message: err.Error()}
+		}
+		chunkData["img_id"] = fmt.Sprintf("%s-%s", req.DatasetID, chunkID)
+		chunkData["doc_type_kwd"] = "image"
+	}
+
+	embeddingModel, err := s.getEmbeddingModel(ctx, kb)
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("get embedding model: %v", err)}
+	}
+	embeddingText := req.Content
+	if len(questionKwd) > 0 {
+		embeddingText = strings.Join(questionKwd, "\n")
+	}
+	embeddings, err := embeddingModel.Embed([]string{docName, embeddingText})
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
+	}
+	if len(embeddings) != 2 {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("unexpected embedding count: %d", len(embeddings))}
+	}
+	mergedVec, err := mergeChunkEmbeddings(embeddings[0].Embedding, embeddings[1].Embedding)
+	if err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: err.Error()}
+	}
+	chunkData[fmt.Sprintf("q_%d_vec", len(mergedVec))] = mergedVec
+
+	// Lock the same image throughout snapshot, index write and any recovery.
+	// SQL row locks serialize same-document writes across server processes.
+	lockKey := kb.ID + "/" + chunkID
+	lock := acquireChunkImageMergeLock(lockKey)
+	lock.mu.Lock()
+	defer func() { lock.mu.Unlock(); releaseChunkImageMergeLock(lockKey) }()
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	owned, cancel := context.WithTimeout(context.WithoutCancel(ctx), 600*time.Second)
+	defer cancel()
+	err = dao.DB.WithContext(owned).Transaction(func(tx *gorm.DB) (writeErr error) {
+		var current entity.Document
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND kb_id=? AND status='1'", doc.ID, kb.ID).Take(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return denied
+			}
+			return err
+		}
+		var currentKB entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND status='1'", kb.ID).Take(&currentKB).Error; err != nil {
+			return err
+		}
+		if currentKB.TenantID != kb.TenantID || currentKB.EmbdID != kb.EmbdID || !reflect.DeepEqual(currentKB.TenantEmbdID, kb.TenantEmbdID) || !reflect.DeepEqual(current.Name, doc.Name) || (currentKB.CreatedBy != userID && currentKB.Permission != "team") {
+			return denied
+		}
+		var membership entity.UserTenant
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id=? AND user_id=? AND status='1' AND role IN ?", kb.TenantID, userID, []string{"owner", "admin", "normal"}).Take(&membership).Error; err != nil {
+			return denied
+		}
+		var tenant entity.Tenant
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=? AND status='1'", kb.TenantID).Take(&tenant).Error; err != nil {
+			return denied
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		exists, err := s.docEngine.ChunkStoreExists(ctx, indexName, kb.ID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err = s.docEngine.CreateChunkStore(ctx, indexName, kb.ID, len(mergedVec), doc.ParserID); err != nil {
+				return err
+			}
+		}
+		read := s.docEngine.GetChunk
+		if management, ok := s.docEngine.(engine.ManagementChunkReader); ok {
+			read = management.GetChunkForManagement
+		}
+		stored, err := read(ctx, indexName, chunkID, []string{kb.ID})
+		if err != nil {
+			return err
+		}
+		previous, ok := stored.(map[string]any)
+		if stored != nil {
+			scopes, _, scopeErr := types.ConditionValues(previous["kb_id"])
+			if !ok || scopeErr != nil || len(scopes) != 1 || scopes[0] != kb.ID || previous["doc_id"] != doc.ID || previous["id"] != chunkID {
+				return denied
+			}
+			if imgID, ok := previous["img_id"].(string); ok && imgID != "" && imageBinary == nil {
+				chunkData["img_id"] = imgID
+				chunkData["doc_type_kwd"] = "image"
+			}
+			if available, present := previous["available_int"]; present {
+				chunkData["available_int"] = available
+			}
+		}
+		store := storage.GetStorageFactory().GetStorage()
+		var oldImage []byte
+		var imageAttempted, indexAttempted bool
+		defer func() {
+			if writeErr == nil {
+				return
+			}
+			cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
+			defer stop()
+			if indexAttempted {
+				if previous == nil {
+					_, rollbackErr := s.docEngine.DeleteChunks(cleanup, map[string]any{"id": chunkID, "doc_id": doc.ID}, indexName, kb.ID)
+					if rollbackErr != nil {
+						writeErr = errors.Join(writeErr, rollbackErr)
+					}
+				} else {
+					delete(previous, "_id")
+					failed, rollbackErr := s.docEngine.InsertChunks(cleanup, []map[string]any{previous}, indexName, kb.ID)
+					if rollbackErr != nil || len(failed) > 0 {
+						writeErr = errors.Join(writeErr, errors.New("chunk restoration failed"), rollbackErr)
+					}
+				}
+			}
+			if imageAttempted {
+				var rollbackErr error
+				if oldImage != nil {
+					rollbackErr = store.Put(kb.ID, chunkID, oldImage)
+				} else {
+					rollbackErr = store.Remove(kb.ID, chunkID)
+				}
+				if rollbackErr != nil {
+					writeErr = errors.Join(writeErr, errors.New("chunk image restoration failed"), rollbackErr)
+				}
+			}
+		}()
+		if imageBinary != nil {
+			checker, ok := store.(interface {
+				ObjectExistsContext(context.Context, string, string) (bool, error)
+			})
+			if !ok {
+				return errors.New("image storage verification unavailable")
+			}
+			present, err := checker.ObjectExistsContext(ctx, kb.ID, chunkID)
+			if err != nil {
+				return err
+			}
+			if present {
+				if previous == nil || previous["img_id"] != kb.ID+"-"+chunkID {
+					return errors.New("unassociated image object already exists")
+				}
+				oldImage, err = store.Get(kb.ID, chunkID)
+				if err != nil || len(oldImage) == 0 {
+					return errors.New("unable to read previous image")
+				}
+			}
+			imageAttempted = true
+			if err = s.storeChunkImage(store, kb.ID, chunkID, imageBinary, oldImage); err != nil {
+				return err
+			}
+		}
+		indexAttempted = true
+		failed, err := s.docEngine.InsertChunks(owned, []map[string]any{chunkData}, indexName, kb.ID)
+		if err != nil {
+			return err
+		}
+		if len(failed) != 0 {
+			return errors.New("chunk insertion was not acknowledged")
+		}
+		if previous != nil {
+			return nil
+		}
+		return s.incrementChunkStats(tx, doc.ID, kb.ID, int64(s.numTokens(req.Content)), 1, 0)
+	})
+	if err != nil {
+		return nil, err
+	}
+	renamedChunk := map[string]interface{}{
+		"id":                 chunkID,
+		"content":            req.Content,
+		"document_id":        req.DocumentID,
+		"document":           docName,
+		"important_keywords": importantKeywords,
+		"questions":          questionKwd,
+		"dataset_id":         req.DatasetID,
+		"create_timestamp":   chunkData["create_timestamp_flt"],
+		"create_time":        chunkData["create_time"],
+	}
+	if req.TagKwd != nil {
+		renamedChunk["tag_kwd"] = req.TagKwd
+	}
+	if imgID, ok := chunkData["img_id"]; ok {
+		renamedChunk["image_id"] = imgID
+	}
+
+	return &service.AddChunkResponse{Chunk: renamedChunk}, nil
+}
+
+type addChunkError struct {
+	code    common.ErrorCode
+	message string
+}
+
+func (e addChunkError) Error() string {
+	return e.message
+}
+
+func (e addChunkError) Code() common.ErrorCode {
+	return e.code
+}
+
+func validateTagFeatures(raw interface{}) (map[string]float64, error) {
+	parsed, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("must be an object mapping string tags to finite numeric scores")
+	}
+	cleaned := make(map[string]float64, len(parsed))
+	for key, value := range parsed {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, fmt.Errorf("keys must be non-empty strings")
+		}
+		switch typed := value.(type) {
+		case float64:
+			if math.IsNaN(typed) || math.IsInf(typed, 0) {
+				return nil, fmt.Errorf("values must be finite numbers")
+			}
+			cleaned[key] = typed
+		case float32:
+			if math.IsNaN(float64(typed)) || math.IsInf(float64(typed), 0) {
+				return nil, fmt.Errorf("values must be finite numbers")
+			}
+			cleaned[key] = float64(typed)
+		case int:
+			cleaned[key] = float64(typed)
+		case int8:
+			cleaned[key] = float64(typed)
+		case int16:
+			cleaned[key] = float64(typed)
+		case int32:
+			cleaned[key] = float64(typed)
+		case int64:
+			cleaned[key] = float64(typed)
+		default:
+			return nil, fmt.Errorf("values must be finite numbers")
+		}
+	}
+	return cleaned, nil
+}
+
+func decodeChunkImageBase64(raw string) ([]byte, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("`image_base64` must be a non-empty string")
+	}
+	imageBinary, err := base64.StdEncoding.Strict().DecodeString(raw)
+	if err != nil || strings.ContainsAny(raw, "\r\n") {
+		return nil, fmt.Errorf("Invalid `image_base64`")
+	}
+	if len(imageBinary) == 0 {
+		return nil, fmt.Errorf("`image_base64` is empty")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(imageBinary))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > (20<<20)/cfg.Height {
+		return nil, fmt.Errorf("Invalid `image_base64`")
+	}
+	if _, _, err = image.Decode(bytes.NewReader(imageBinary)); err != nil {
+		return nil, fmt.Errorf("Invalid `image_base64`")
+	}
+	return imageBinary, nil
+}
+
+func mergeChunkEmbeddings(a, b []float64) ([]float64, error) {
+	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
+		return nil, fmt.Errorf("unexpected embedding dimensions")
+	}
+	merged := make([]float64, len(a))
+	for i := range a {
+		merged[i] = 0.1*a[i] + 0.9*b[i]
+		if math.IsNaN(merged[i]) || math.IsInf(merged[i], 0) {
+			return nil, fmt.Errorf("nonfinite embedding")
+		}
+	}
+	return merged, nil
+}
+
+func filterTrimmedStrings(values []string) []string {
+	filtered := make([]string, 0, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			filtered = append(filtered, trimmed)
+		}
+	}
+	return filtered
+}
+
+func (s *ChunkService) tokenize(text string) (string, error) {
+	if s.tokenizeFunc != nil {
+		return s.tokenizeFunc(text)
+	}
+	return tokenizer.Tokenize(text)
+}
+
+func (s *ChunkService) fineGrainedTokenize(text string) (string, error) {
+	if s.fineGrainedTokenizeFunc != nil {
+		return s.fineGrainedTokenizeFunc(text)
+	}
+	return tokenizer.FineGrainedTokenize(text)
+}
+
+func (s *ChunkService) numTokens(text string) int {
+	if s.numTokensFunc != nil {
+		return s.numTokensFunc(text)
+	}
+	return tokenizer.NumTokensFromString(text)
+}
+
+func (s *ChunkService) getEmbeddingModel(ctx context.Context, kb *entity.Knowledgebase) (*models.EmbeddingModel, error) {
+	if s.getEmbeddingModelFunc != nil {
+		return s.getEmbeddingModelFunc(ctx, kb)
+	}
+	if kb.TenantEmbdID != nil {
+		return s.models.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
+	}
+	return s.models.GetEmbeddingModelWithContext(ctx, kb.TenantID, kb.EmbdID)
+}
+
+func (s *ChunkService) incrementChunkStats(tx *gorm.DB, docID, kbID string, tokenNum, chunkNum int64, duration float64) error {
+	result := tx.Model(&entity.Document{}).
+		Where("id = ? AND kb_id = ?", docID, kbID).
+		Updates(map[string]interface{}{
+			"token_num":        gorm.Expr("token_num + ?", tokenNum),
+			"chunk_num":        gorm.Expr("chunk_num + ?", chunkNum),
+			"process_duration": gorm.Expr("process_duration + ?", duration),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("document not found")
+	}
+
+	result = tx.Model(&entity.Knowledgebase{}).
+		Where("id = ?", kbID).
+		Updates(map[string]interface{}{
+			"token_num": gorm.Expr("token_num + ?", tokenNum),
+			"chunk_num": gorm.Expr("chunk_num + ?", chunkNum),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("knowledgebase not found")
+	}
+	return nil
+}
+
+func (s *ChunkService) storeChunkImage(store storage.Storage, bucket, chunkID string, imageBinary, oldBinary []byte) error {
+	if oldBinary == nil {
+		return store.Put(bucket, chunkID, imageBinary)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(oldBinary))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > (20<<20)/cfg.Height {
+		return errors.New("invalid existing image")
+	}
+	oldImage, _, err := image.Decode(bytes.NewReader(oldBinary))
+	if err != nil {
+		return err
+	}
+	newImage, _, err := image.Decode(bytes.NewReader(imageBinary))
+	if err != nil {
+		return err
+	}
+	oldBounds, newBounds := oldImage.Bounds(), newImage.Bounds()
+	width := oldBounds.Dx()
+	if newBounds.Dx() > width {
+		width = newBounds.Dx()
+	}
+	height := oldBounds.Dy() + newBounds.Dy()
+	if width > (20<<20)/height {
+		return errors.New("merged image too large")
+	}
+	combined := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(combined, combined.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
+	draw.Draw(combined, oldBounds, oldImage, oldBounds.Min, draw.Src)
+	draw.Draw(combined, image.Rect(0, oldBounds.Dy(), newBounds.Dx(), oldBounds.Dy()+newBounds.Dy()), newImage, newBounds.Min, draw.Src)
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, combined, nil); err != nil {
+		return err
+	}
+	return store.Put(bucket, chunkID, buf.Bytes())
+}
+
+func acquireChunkImageMergeLock(key string) *chunkImageMergeLock {
+	chunkImageMergeLocks.Lock()
+	defer chunkImageMergeLocks.Unlock()
+
+	lock := chunkImageMergeLocks.locks[key]
+	if lock == nil {
+		lock = &chunkImageMergeLock{}
+		chunkImageMergeLocks.locks[key] = lock
+	}
+	lock.refs++
+	return lock
+}
+
+func releaseChunkImageMergeLock(key string) {
+	chunkImageMergeLocks.Lock()
+	defer chunkImageMergeLocks.Unlock()
+
+	lock := chunkImageMergeLocks.locks[key]
+	if lock == nil {
+		return
+	}
+	lock.refs--
+	if lock.refs == 0 {
+		delete(chunkImageMergeLocks.locks, key)
+	}
 }

@@ -82,3 +82,19 @@ func TestKGMetadataDecoderKeepsExactIntegers(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestTransformChunkSnapshotMetadata(t *testing.T) {
+	for _, fields := range []map[string]any{
+		{"position_int": nil, "tag_feas": `{"test":0.5}`, "important_kwd": []string{"a", "", "b"}},
+		{"position_int": []any{}, "tag_feas": map[string]any{"test": 0.5}, "important_kwd": []any{"a", "", "b"}},
+	} {
+		row := transformChunkFields(fields, nil)
+		if row["position_int"] != "" || row["tag_feas"] != `{"test":0.5}` || row["important_keywords"] != "a,b" || row["important_kwd_empty_count"] != 1 {
+			t.Fatal(row)
+		}
+	}
+	row := transformChunkFields(map[string]any{"position_int": [][]int{{1, 2, 4, 6, 8}}}, nil)
+	if row["position_int"] != "00000001_00000002_00000004_00000006_00000008" {
+		t.Fatal(row)
+	}
+}

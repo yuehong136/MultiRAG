@@ -617,16 +617,16 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["docnm"] = utility.ConvertToString(v)
 			}
 		case "important_kwd":
-			if list, ok := v.([]interface{}); ok {
+			// HTTP handlers supply []string, while decoded JSON uses []any.
+			// Preserve the storage delimiter for both, including restored rows.
+			if list := utility.ConvertToStringSlice(v); list != nil {
 				emptyCount := 0
-				tokens := make([]string, 0)
-				for _, item := range list {
-					if str, ok := item.(string); ok {
-						if str == "" {
-							emptyCount++
-						} else {
-							tokens = append(tokens, str)
-						}
+				tokens := make([]string, 0, len(list))
+				for _, token := range list {
+					if token == "" {
+						emptyCount++
+					} else {
+						tokens = append(tokens, token)
 					}
 				}
 				d["important_keywords"] = strings.Join(tokens, ",")
@@ -669,10 +669,23 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["kb_id"] = v
 			}
 		case "position_int":
-			if list, ok := v.([]interface{}); ok {
-				d["position_int"] = utility.ConvertPositionIntArrayToHex(list)
-			} else {
-				d["position_int"] = v
+			switch list := v.(type) {
+			case nil:
+				// GetChunk decodes an empty position into nil. The backing
+				// column is VARCHAR and cannot accept a null SDK value.
+				d[k] = ""
+			case [][]int:
+				var hexParts []string
+				for _, row := range list {
+					for _, n := range row {
+						hexParts = append(hexParts, fmt.Sprintf("%08x", n))
+					}
+				}
+				d[k] = strings.Join(hexParts, "_")
+			case []any:
+				d[k] = utility.ConvertPositionIntArrayToHex(list)
+			default:
+				d[k] = v
 			}
 		case "page_num_int", "top_int":
 			if list, ok := v.([]interface{}); ok {
@@ -685,6 +698,11 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		default:
 			// Check for *_feas fields
 			if strings.HasSuffix(k, "_feas") {
+				// An Infinity snapshot already contains serialized features.
+				if serialized, ok := v.(string); ok && (serialized == "" || json.Valid([]byte(serialized))) {
+					d[k] = serialized
+					continue
+				}
 				jsonBytes, _ := json.Marshal(v)
 				d[k] = string(jsonBytes)
 			} else if fieldKeyword(k) {
