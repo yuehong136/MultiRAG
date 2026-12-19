@@ -97,6 +97,7 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	if m.providerManager == nil {
 		return common.CodeServerError, errors.New("provider catalog unavailable")
 	}
+	providerName = strings.TrimSpace(providerName)
 	_, err := m.providerManager.GetProviderByName(providerName)
 	if err != nil {
 		return common.CodeNotFound, err
@@ -113,6 +114,9 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 
 	tenantID := tenants[0].TenantID
 
+	if providerName == "SiliconFlow" {
+		providerName = "SILICONFLOW"
+	}
 	providerID := utility.GenerateToken()
 
 	tenantModelProvider := &entity.TenantModelProvider{
@@ -129,8 +133,20 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 		if err := tx.Where("tenant_id = ? AND user_id = ? AND role = ? AND status = ?", tenantID, userID, "owner", "1").Take(&owner).Error; err != nil {
 			return err
 		}
+		if providerName == "SILICONFLOW" {
+			var existing int64
+			if err := dao.TenantProviderByName(tx, tenantID, providerName).Model(&entity.TenantModelProvider{}).Count(&existing).Error; err != nil {
+				return err
+			}
+			if existing != 0 {
+				return gorm.ErrDuplicatedKey
+			}
+		}
 		return tx.Create(tenantModelProvider).Error
 	})
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return common.CodeConflict, errors.New("model provider already exists")
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return common.CodeNotFound, errors.New("active owned tenant unavailable")
 	}
@@ -170,6 +186,7 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
+		provider["name"] = providerName
 		result = append(result, provider)
 	}
 
@@ -214,7 +231,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 		return nil, errors.New("user has no tenants")
 	}
 	var provider entity.TenantModelProvider
-	if err := dao.DB.WithContext(ctx).Where("tenant_id = ? AND provider_name = ?", tenants[0].TenantID, providerName).First(&provider).Error; err != nil {
+	if err := dao.TenantProviderByName(dao.DB.WithContext(ctx), tenants[0].TenantID, providerName).Take(&provider).Error; err != nil {
 		return nil, err
 	}
 	var instance entity.TenantModelInstance
@@ -1060,7 +1077,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 		return nil, "", nil, fmt.Errorf("provider %s not found", providerName)
 	}
 	var provider entity.TenantModelProvider
-	err = dao.DB.WithContext(ctx).Where("tenant_id = ? AND provider_name = ?", tenantID, providerName).First(&provider).Error
+	err = dao.TenantProviderByName(dao.DB.WithContext(ctx), tenantID, providerName).Take(&provider).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Count(compositeName, "@") == 1 {
 		return m.getLegacyModelConfigWithContext(ctx, tenantID, providerName, name, modelType, providerInfo, identity)
 	}
@@ -1497,7 +1514,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 			return err
 		}
 		var provider entity.TenantModelProvider
-		if err := tx.Where("tenant_id = ? AND provider_name = ?", owner.TenantID, providerName).First(&provider).Error; err != nil {
+		if err := dao.TenantProviderByName(tx, owner.TenantID, providerName).Take(&provider).Error; err != nil {
 			return err
 		}
 		var instance entity.TenantModelInstance

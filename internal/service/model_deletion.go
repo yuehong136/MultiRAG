@@ -48,7 +48,7 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 			return err
 		}
 		var provider entity.TenantModelProvider
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND provider_name = ?", owner.TenantID, providerName).First(&provider).Error; err != nil {
+		if err := dao.TenantProviderByName(tx.Clauses(clause.Locking{Strength: "UPDATE"}), owner.TenantID, providerName).Take(&provider).Error; err != nil {
 			return err
 		}
 		return operation(tx, &provider)

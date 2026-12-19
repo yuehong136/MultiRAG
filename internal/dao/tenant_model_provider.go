@@ -18,6 +18,8 @@ package dao
 
 import (
 	"context"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
 )
 
@@ -43,10 +45,22 @@ func (dao *TenantModelProviderDAO) GetByID(id string) (*entity.TenantModelProvid
 	return &provider, nil
 }
 
+// TenantProviderByName preserves existing registrations when the catalog and
+// the persisted factory spell SiliconFlow differently. If both legacy rows
+// exist, only the exact spelling is selected.
+func TenantProviderByName(db *gorm.DB, tenantID, providerName string) *gorm.DB {
+	query := db.Where("tenant_id = ?", tenantID)
+	if providerName == "SiliconFlow" || providerName == "SILICONFLOW" {
+		return query.Where("provider_name IN ?", []string{"SiliconFlow", "SILICONFLOW"}).
+			Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN provider_name = ? THEN 0 ELSE 1 END", Vars: []any{providerName}}})
+	}
+	return query.Where("provider_name = ?", providerName)
+}
+
 // GetByTenantIDAndProviderName get the providers by tenant ID and provider name
 func (dao *TenantModelProviderDAO) GetByTenantIDAndProviderName(tenantID, providerName string) (*entity.TenantModelProvider, error) {
 	var provider entity.TenantModelProvider
-	err := DB.Where("tenant_id = ? AND provider_name = ?", tenantID, providerName).First(&provider).Error
+	err := TenantProviderByName(DB, tenantID, providerName).Take(&provider).Error
 	if err != nil {
 		return nil, err
 	}
