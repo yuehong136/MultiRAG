@@ -23,8 +23,11 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
+	"multirag/internal/router"
+	"multirag/internal/server/local"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"net/http/httptest"
 )
 
 // Actual handler/HTTP/PostgreSQL acceptance; principal injection is controlled.
@@ -368,5 +371,73 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	if len(result["data"].([]any)) != 0 {
 		t.Fatal("empty catalogue shape", result)
 	}
+	testMCPAuthenticatedCatalog(t, db, journal)
 	journal.Event("http-sql-readback", map[string]any{"templates_multilingual_dsl_stable": true, "strict_tags": true, "owner_only": true, "timestamp": updated, "explicit_empty": true, "rollback": true, "cancellation": true, "versions_other_canvas_unchanged": true, "principal": "controlled middleware; production Router/JWT separately"})
+}
+
+// Exercise Router.Setup with real API credentials and tenant membership.
+func testMCPAuthenticatedCatalog(t *testing.T, db *gorm.DB, journal *testsupport.CaseJournal) {
+	journal.Event("reserve-mcp-catalog", map[string]any{"tables": []string{"t_ai_api_tokens", "t_ai_knowledgebases", "t_ai_dialogs"}, "owner": "owner", "other": "foreign"})
+	previous := local.GetAdminStatus()
+	local.SetAdminStatus(0, "MCP catalog test")
+	t.Cleanup(func() { local.SetAdminStatus(previous.Status, previous.Reason) })
+	if err := db.AutoMigrate(&entity.APIToken{}, &entity.Knowledgebase{}, &entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	token, beta := uuid.NewString(), uuid.NewString()
+	if err := db.Model(&entity.User{}).Where("id=?", "owner").Update("access_token", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.APIToken{TenantID: "owner", Token: token, Beta: &beta}).Error; err != nil {
+		t.Fatal(err)
+	}
+	active := "1"
+	for _, id := range []string{"owner", "foreign"} {
+		if err := db.Create(&entity.UserTenant{ID: "own-" + id, UserID: id, TenantID: id, Role: "owner", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.Knowledgebase{ID: "kb-" + id, Name: "dataset-" + id, TenantID: id, CreatedBy: id, EmbdID: "model-" + id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.Chat{ID: "chat-" + id, Name: &id, TenantID: id, PromptConfig: entity.JSONMap{}, LLMSetting: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds := service.NewDatasetService()
+	ds.Retrieval = service.NewChunkService()
+	app := gin.New()
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes.SetMCPServerHandler(handler.NewMCPServerHandler(ds.ListMCPDatasets, service.NewChatService().ListMCPChats, ds.MCPRetrieval))
+	routes.Setup(app)
+	call := func(auth, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/mcp", strings.NewReader(body))
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("status=%d want=%d", w.Code, want)
+		}
+		return w.Body.String()
+	}
+	for _, invalid := range []string{"", beta, "invalid"} {
+		call(invalid, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 401)
+	}
+	for tool, id := range map[string]string{"list_datasets": "kb-owner", "list_chats": "chat-owner"} {
+		body := call(token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`"}}`, 200)
+		if !strings.Contains(body, id) || strings.Contains(body, "foreign") {
+			t.Fatalf("catalog: %s", body)
+		}
+	}
+	denied := call(token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"multirag_retrieval","arguments":{"question":"lookup","dataset_ids":["kb-foreign"]}}}`, 200)
+	if !strings.Contains(denied, `"isError":true`) || strings.Contains(denied, "foreign") {
+		t.Fatalf("cross-tenant request: %s", denied)
+	}
+	if body := call(token, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202); body != "" {
+		t.Fatal(body)
+	}
+	call(token, strings.Repeat(" ", 1<<20+1), 400)
+	journal.Event("mcp-auth", map[string]any{"anonymous_beta_invalid_denied": true, "sql_api_token": true, "foreign_denied": true})
 }
