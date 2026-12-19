@@ -19,7 +19,11 @@ func TestUserIngestionCommandGrammar(t *testing.T) {
 		{(*Parser).parseAPIParseDocuments, "DOCUMENTS 'one two' FROM 'kb'", "api_parse_documents", []string{"DOCUMENTS '' FROM 'kb'", "DOCUMENTS 'a a' FROM 'kb'", "DOCUMENTS 'a' FROM 'kb?url'", "DOCUMENTS 'a' FROM '..'", "DOCUMENTS 'a' FROM 'bad%2fkb'", "DOCUMENTS 'a' FROM 'kb'; trailing"}},
 		{(*Parser).parseUserStopIngestion, "STOP INGESTION TASKS 'one two';", "api_stop_ingestion", []string{"STOP INGESTION TASKS ''", "STOP INGESTION TASKS 'a a'", "STOP INGESTION 'a'", "STOP INGESTION TASKS 'a'; tail", "STOP INGESTION TASKS '" + strings.Repeat("a", 33) + "'"}},
 	} {
-		cmd, err := tc.parse(NewParser(tc.valid))
+		input := tc.valid
+		if tc.kind == "api_parse_documents" {
+			input = "PARSE " + input
+		}
+		cmd, err := NewParser(input).Parse(false)
 		if err != nil || cmd.Type != tc.kind {
 			t.Fatal(tc.kind, err)
 		}

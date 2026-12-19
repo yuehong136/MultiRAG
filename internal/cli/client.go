@@ -210,6 +210,12 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.APIListDatasetFilesCommand(cmd)
 	case "api_remove_task":
 		return c.APIRemoveTaskCommand(cmd)
+	case "api_parse_documents":
+		return c.APIParseDocumentsCommand(cmd)
+	case "api_start_ingestion":
+		return c.APIStartIngestionCommand(cmd)
+	case "api_stop_ingestion":
+		return c.APIStopIngestionCommand(cmd)
 	case "api_list_ingestion_tasks":
 		return c.APIListIngestionTasks(cmd)
 	case "api_list_dataset_documents":

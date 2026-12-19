@@ -178,6 +178,10 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 // parseUserCommand dispatches user-mode commands.
 func (p *Parser) parseUserCommand() (*Command, error) {
 	switch p.curToken.Type {
+	case TokenStart:
+		return p.parseUserStartIngestion()
+	case TokenStop:
+		return p.parseUserStopIngestion()
 	case TokenChunk, TokenExplain:
 		return p.parseDevChunk()
 	case TokenLogin:

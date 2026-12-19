@@ -806,6 +806,9 @@ SQL Commands (User Mode):
   LIST DATASET 'id-or-name' DOCUMENTS;                   - List dataset documents
   LIST DATASET 'name' FILES;                             - List files as dataset documents
   LIST DATASET 'name' INGESTION TASKS;                   - Resolve a dataset by name
+  START INGESTION 'doc-id' FROM 'dataset-id';            - Submit one document
+  PARSE DOCUMENTS 'doc1 doc2' FROM 'dataset-id';         - Submit multiple documents
+  STOP INGESTION TASKS 'id1 id2';                       - Request cancellation of selected jobs
   REMOVE INGESTION TASKS 'id1 id2';                      - Remove inactive jobs
   LIST INGESTION TASKS [FROM 'dataset-id'];              - List your ingestion tasks
   LIST SEARCHES;                                         - List search apps

@@ -16,10 +16,16 @@ from api.apps.services.memory_api_service import MessageService
 from api.db.db_models import Dialog, Knowledgebase, Memory, Search, Task, Tenant, UserCanvas, UserCanvasVersion
 from api.db.joint_services import memory_write_runtime
 from common import settings
+from core.utils.task_runtime import TASK_CANCEL_MARKER, runtime_redis
+from tests.integration.test_document_ingest import ingest_api as ingest_api
+from tests.integration.test_document_ingest import tasks
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.dataset_management_http import management_api as management_api
+from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.registered_model import register_model
 from tests.support.resource_journal import ResourceJournal
+from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
+from tests.support.search_metadata import search_store as search_store
 
 
 def test_go_cli_resource_lifecycle(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -121,3 +127,37 @@ def test_go_cli_remove_ingestion_tasks(management_api: dict[str, Any], tmp_path:
             db.commit()
         assert not remaining()
         journal.event("sql-cleanup-readback", remaining=0)
+
+
+def test_go_cli_start_parse_and_stop_selected_jobs(ingest_api: dict[str, Any], tmp_path: Path) -> None:
+    env = ingest_api
+    executable = tmp_path / "cli"
+    subprocess.run([os.environ.get("MULTIRAG_TEST_GO", "go"), "build", "-o", str(executable), "./cmd/multirag-cli.go"], check=True, timeout=200)
+
+    def run(statement: str, *, foreign: bool = False, denied: bool = False) -> str:
+        args = [str(executable), "-h", urlsplit(env["base"]).netloc, "-t", env["api_key"] if foreign else env["jwt"], "-o", "json", statement]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60, cwd=tmp_path, env={**os.environ, "HOME": str(tmp_path)})
+        if foreign or denied:
+            assert result.returncode != 0 and "business code" in result.stderr
+        else:
+            assert result.returncode == 0, statement
+        return result.stdout
+
+    run(f"START INGESTION '{env['a']}' FROM '{env['kb']}';", foreign=True)
+    assert not tasks(env, env["a"])
+    assert "success_count" in run(f"START INGESTION '{env['a']}' FROM '{env['kb']}';")
+    assert "success_count" in run(f"PARSE DOCUMENTS '{env['b']} {env['c']}' FROM '{env['kb']}';")
+    ids = [tasks(env, env[key])[0]["id"] for key in ("a", "b", "c")]
+    # The fixture keeps document a disabled. A mixed selection must have no effect.
+    run(f"STOP INGESTION TASKS '{ids[1]} {ids[0]}';", denied=True)
+    assert not runtime_redis().exists(*(f"{identifier}-cancel" for identifier in ids))
+    result = run(f"STOP INGESTION TASKS '{ids[2]} {ids[1]}';")
+    assert result.count("STOPPED") == 2 and ids[2] in result and ids[1] in result
+    redis = runtime_redis()
+    with Session(env["engine"]) as db:
+        for identifier in ids[1:]:
+            job = db.get(Task, identifier)
+            assert job and job.progress < 0 and TASK_CANCEL_MARKER in job.progress_msg
+            assert redis.exists(f"{identifier}-cancel")
+        untouched = db.get(Task, ids[0])
+        assert untouched and untouched.progress >= 0 and not redis.exists(f"{ids[0]}-cancel")

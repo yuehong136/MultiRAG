@@ -750,6 +750,9 @@ func (p *Parser) parseParseCommands() (*Command, error) {
 		return p.parseAPIParseDataset()
 	}
 
+	if p.curToken.Type == TokenDocument || p.curToken.Type == TokenDocuments {
+		return p.parseAPIParseDocuments()
+	}
 	return p.parseAPIParseDocs()
 }
 
