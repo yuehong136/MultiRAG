@@ -101,12 +101,12 @@ func TestAgentSessionDateRangesAndValidation(t *testing.T) {
 	if err != nil || offsetDate.Location() != time.Local || !offsetDate.Equal(time.Date(2026, 10, 29, 20, 0, 0, 0, time.UTC)) {
 		t.Fatal("offset date not normalized to local wall time", offsetDate, err)
 	}
-	for _, valid := range []string{"", "2026-10-29T23:59:59.999999+08:00", "2026-10-29 12:30:40"} {
+	for _, valid := range []string{"", "2026-10-29T23:59:59.999999+08:00", "2026-10-29 12:30:40", "2026-10-29T12:00:00"} {
 		if _, err := parseAgentSessionDate(valid, false); err != nil {
 			t.Fatal(valid, err)
 		}
 	}
-	for _, bad := range []string{"bad", "2026-02-30", "2026-10-29T12:00:00", "2026-10-29T00:00:00Zjunk"} {
+	for _, bad := range []string{"bad", "2026-02-30", "2026-10-29T12:00:00+", "2026-10-29T00:00:00Zjunk"} {
 		if _, err := parseAgentSessionDate(bad, false); err == nil {
 			t.Fatal(bad)
 		}

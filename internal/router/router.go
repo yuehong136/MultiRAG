@@ -420,6 +420,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 
 			v1.GET("/agents", r.agentHandler.ListAgents)
+			v1.GET("/agents/tags", r.agentHandler.ListAgentTags)
 			v1.POST("/agents/test_db_connection", r.agentHandler.TestDBConnection)
 			v1.GET("/agents/prompts", r.agentHandler.GetPrompts)
 			v1.GET("/agents/templates", r.agentHandler.ListTemplates)

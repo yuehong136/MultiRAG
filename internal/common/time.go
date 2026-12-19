@@ -20,6 +20,33 @@ import (
 	"time"
 )
 
+// ParseISO8601 keeps offsets and interprets naive timestamps as local wall time.
+func ParseISO8601(value string) (time.Time, error) {
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, nil
+	}
+	layout := "2006-01-02T15:04:05"
+	if len(value) == len(time.DateOnly) {
+		layout = time.DateOnly
+	}
+	return time.ParseInLocation(layout, value, time.Local)
+}
+
+// FormatISO8601ToYMDHMS parses an ISO 8601 / RFC3339 date string and
+// returns it formatted as "YYYY-MM-DD HH:MM:SS". If parsing fails the
+// original string is returned unchanged.
+//
+// Mirrors Python's format_iso_8601_to_ymd_hms in common/time_utils.py,
+// with the fix from PR #16483 (single-parse using dateutil.isoparse
+// instead of a broken double-parse).
+func FormatISO8601ToYMDHMS(timeStr string) string {
+	dt, err := ParseISO8601(timeStr)
+	if err != nil {
+		return timeStr
+	}
+	return dt.Format("2006-01-02 15:04:05")
+}
+
 // DeltaSeconds calculates seconds elapsed from a given date string to now.
 //
 // Supports multiple time formats:
@@ -39,8 +66,8 @@ import (
 //	DeltaSeconds("2024-01-01 12:00:00")
 //	DeltaSeconds("2026-04-09T18:55:46+08:00")
 func DeltaSeconds(dateString string) (float64, error) {
-	// Try RFC3339 format first (ISO 8601 with timezone, e.g., "2026-04-09T18:55:46+08:00")
-	dt, err := time.Parse(time.RFC3339, dateString)
+	// Try ISO 8601 / RFC3339 with flexible parsing (PR #16483).
+	dt, err := ParseISO8601(dateString)
 	if err == nil {
 		return time.Since(dt).Seconds(), nil
 	}
