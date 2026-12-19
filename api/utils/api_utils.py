@@ -302,22 +302,34 @@ def _request_authorization(request: Request) -> str:
     return values[0] if len(values) == 1 else ""
 
 
-def _beta_token_tenant(db: Session, authorization: str) -> str:
+def _beta_token_tenant(db: Session, authorization: str, *, dialog_id: str | None = None, agent_id: str | None = None) -> str:
     parts = authorization.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
         raise SDKAuthError("Authorization is not valid!")
     tokens = APITokenService.query(db, beta=parts[1])
     if len(tokens) != 1:
         raise SDKAuthError("Authentication error: API key is invalid!")
-    tenant_id = tokens[0].tenant_id
+    token = tokens[0]
+    resource_id = dialog_id or agent_id
+    if resource_id:
+        # Older embed links have neither binding. The endpoint must still check tenant ownership.
+        source = "dialog" if dialog_id else "agent"
+        if token.source not in (None, "", "none", source) or (token.dialog_id and token.dialog_id != resource_id):
+            raise SDKAuthError("Authentication error: API key is invalid!")
+    tenant_id = token.tenant_id
     if not tenant_id or db.scalar(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == StatusEnum.VALID.value)) is None:
         raise SDKAuthError("Authentication error: API key is invalid!")
     return tenant_id
 
 
+def _request_beta_tenant(db: Session, request: Request) -> str:
+    path = request.path_params
+    return _beta_token_tenant(db, _request_authorization(request), dialog_id=path.get("dialog_id"), agent_id=path.get("agent_id") or path.get("canvas_id"))
+
+
 def beta_token_required(request: Request, db: Session = Depends(get_db)) -> str:
     """Validate one Bearer beta token bound to an active tenant."""
-    return _beta_token_tenant(db, _request_authorization(request))
+    return _request_beta_tenant(db, request)
 
 
 _SESSION_SUBJECT_MAX_LENGTH = 64
@@ -423,7 +435,7 @@ async def async_token_required(request: Request, db: AsyncSession = Depends(get_
 
 async def async_beta_token_required(request: Request, db: AsyncSession = Depends(get_async_db)) -> str:
     """Async equivalent of beta_token_required, sharing the same auth policy."""
-    return await db.run_sync(lambda s: _beta_token_tenant(s, _request_authorization(request)))  # TODO(async-phase4)
+    return await db.run_sync(lambda s: _request_beta_tenant(s, request))  # TODO(async-phase4)
 
 
 async def async_current_tenant_id(request: Request, db: AsyncSession = Depends(get_async_db)) -> str:

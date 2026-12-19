@@ -311,7 +311,7 @@ def validate_iframe_access(db: Session, dialog_id: str, tenant_id: str, session_
         if not session_id:
             return dia, None
         conv = API4ConversationService.get_by_id(db, session_id)
-        if conv and conv.dialog_id == dialog_id and conv.user_id == tenant_id:
+        if conv and conv.dialog_id == dialog_id and conv.user_id == tenant_id and getattr(conv, "source", None) in (None, "", "none", "dialog"):
             return dia, conv
     logging.getLogger(__name__).warning("Denied chatbot access: tenant_id=%s dialog_id=%s session_id=%s", tenant_id, dialog_id, session_id)
     raise PermissionError("Authentication error: no access to this chatbot!")

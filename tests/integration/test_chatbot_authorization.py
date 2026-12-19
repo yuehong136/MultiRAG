@@ -149,3 +149,28 @@ def test_owned_chatbot_info_creation_and_resume_readback(bots: dict[str, Any]) -
     assert len(env["trace_calls"]) == 3
     for call in env["trace_calls"]:
         assert call["session_id"] and call["trace_user_id"] == env["owners"][0]
+
+
+def test_beta_scope_and_session_source_checked_before_chatbot_execution(bots: dict[str, Any]) -> None:
+    env = bots
+    dialog_id = env["dialogs"]["owned"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(APIToken).where(APIToken.beta == env["beta"]["owned"]).values(dialog_id=dialog_id, source="dialog"))
+        db.execute(sa.update(API4Conversation).where(API4Conversation.id == env["sessions"]["owned"]).values(source="agent"))
+        db.commit()
+    before = state(env)
+    assert request(env, "owned").json()["code"] == 0
+    headers = {"Authorization": f"Bearer {env['beta']['owned']}"}
+    agent_url = env["base"] + f"/api/v1/agentbots/{dialog_id}"
+    assert env["client"].get(agent_url + "/inputs", headers=headers, timeout=30).status_code == 401
+    assert env["client"].post(agent_url + "/completions", headers=headers, json={"question": "blocked"}, timeout=30).status_code == 401
+    for payload in [None, {"question": "blocked", "stream": True}]:
+        assert request(env, "other", payload).status_code == 401
+    response = request(env, "owned", {"session_id": env["sessions"]["owned"], "question": "blocked", "stream": False})
+    assert response.status_code == 200 and response.json()["code"] == RetCode.AUTHENTICATION_ERROR
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(APIToken).where(APIToken.beta == env["beta"]["owned"]).values(source="agent"))
+        db.commit()
+    assert request(env, "owned").status_code == 401
+    assert state(env) == before
+    assert env["calls"] == []
