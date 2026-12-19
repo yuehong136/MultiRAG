@@ -236,3 +236,70 @@ def test_idna_redirect_is_canonicalized_before_guard_and_pin(monkeypatch: pytest
     monkeypatch.setattr(requests.Session, "request", request)
     driver._fetch_page({})
     assert guarded == connected == ["api.example.test", "xn--bcher-kva.example"]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_post_redirect_preserves_body_only_for_307_and_308(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    first, final = FakeResponse(status, "/next?id=2"), FakeResponse(200)
+    calls, guards = network(monkeypatch, [first, final])
+    driver = connector(method="POST", request_body={"hello": "world"}, query_params={"key": "secret"})
+    driver._fetch_page({})
+    assert guards == ["https://api.example.test/items", "https://api.example.test/next?id=2"]
+    assert all(not call[2]["allow_redirects"] for call in calls)
+    assert calls[0][2]["json"] == {"hello": "world"}
+    assert calls[1][2]["params"] == {}
+    assert calls[1][0] == ("POST" if status in {307, 308} else "GET")
+    assert calls[1][2]["json"] == ({"hello": "world"} if status in {307, 308} else None)
+    assert first.closed and final.closed
+
+
+def test_cross_origin_post_never_forwards_credentials_or_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = FakeResponse(307, "http://api.example.test/other")
+    calls, _ = network(monkeypatch, [first])
+    driver = connector(method="POST", request_body={"token": "secret"}, auth_type="basic", auth_config={"username": "user", "password": "secret"})
+    driver.load_credentials({})
+    with pytest.raises(ConnectorValidationError, match="Cross-origin POST"):
+        driver._fetch_page({})
+    assert len(calls) == 1 and first.closed
+
+
+def test_actual_guard_blocks_loopback_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    from unittest.mock import MagicMock
+
+    from common import ssrf_guard
+
+    first = FakeResponse(302, "http://127.0.0.1/internal")
+    request = MagicMock(return_value=first)
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(ssrf_guard, "_ORIGINAL_GETADDRINFO", lambda host, *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8" if host == "api.example.test" else host, 0))])
+    with pytest.raises(ConnectorValidationError, match="destination is not allowed"):
+        connector()._fetch_page({})
+    request.assert_called_once()
+    assert first.closed
+
+
+def test_redirect_budget_closes_every_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = [FakeResponse(302, "/again") for _ in range(6)]
+    calls, _ = network(monkeypatch, responses)
+    with pytest.raises(ConnectorValidationError, match="redirect limit"):
+        connector()._fetch_page({})
+    assert len(calls) == 6 and all(response.closed for response in responses)
+
+
+def test_rate_limited_request_supports_explicit_methods(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from common.data_source import utils
+
+    first = FakeResponse(429)
+    first.headers["Retry-After"] = "1"
+    final = FakeResponse(200)
+    request = MagicMock(side_effect=[first, final])
+    wait = MagicMock()
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(utils.time, "sleep", wait)
+    assert utils.rl_requests.request("PUT", "https://api.example.test", allow_redirects=False, timeout=5) is final
+    assert request.call_count == 2
+    wait.assert_called_once_with(1)
+    assert request.call_args.kwargs == {"method": "PUT", "url": "https://api.example.test", "allow_redirects": False, "timeout": 5}

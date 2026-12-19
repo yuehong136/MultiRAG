@@ -24,6 +24,8 @@ from common.data_source.models import Document
 from common.ssrf_guard import assert_url_is_safe, pin_dns
 
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 5
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -193,10 +195,9 @@ class RestAPIConnector(LoadConnector, PollConnector):
             if "{" + key + "}" in url:
                 url = url.replace("{" + key + "}", str(query.pop(key)))
         headers = {**cfg.headers, **self._auth_headers}
-        auth = self._basic_auth
         for attempt in range(3):
             try:
-                return self._request_json(url, query, headers, auth)
+                return self._safe_request(cfg.method, url, headers=headers, params=query, json_body=cfg.request_body)
             except (requests.ConnectionError, requests.Timeout):
                 if attempt == 2:
                     raise ConnectorValidationError("REST API network request failed.") from None
@@ -205,13 +206,13 @@ class RestAPIConnector(LoadConnector, PollConnector):
             time.sleep(2**attempt)
         raise ConnectorValidationError("REST API request failed.")
 
-    def _request_json(self, url: str, params: dict[str, Any], headers: dict[str, str], auth: tuple[str, str] | None) -> Any:
-        method = self.config.method
-        body = self.config.request_body
+    def _safe_request(self, method: str, url: str, *, headers: dict[str, str], params: dict[str, Any], json_body: dict[str, Any] | None = None) -> Any:
+        """Validate and pin each hop, then decode the bounded response in-session."""
+        auth = self._basic_auth
         with requests.Session() as session:
             # Never use environment proxies, .netrc or cookies across redirects.
             session.trust_env = False
-            for hop in range(6):
+            for hop in range(_MAX_REDIRECTS + 1):
                 try:
                     parsed = urlsplit(url)
                     if parsed.username is not None or parsed.password is not None:
@@ -226,10 +227,12 @@ class RestAPIConnector(LoadConnector, PollConnector):
                 except ValueError:
                     raise ConnectorValidationError("REST API destination is not allowed or cannot be resolved.") from None
                 with pin_dns(hostname, ip):
-                    response = session.request(method, url, params=params, headers=headers, auth=auth, json=body if method == "POST" else None, timeout=(10, 60), allow_redirects=False, stream=True)
+                    response = session.request(
+                        method, url, params=params, headers=headers, auth=auth, json=json_body if method == "POST" else None, timeout=(10, 60), allow_redirects=False, stream=True
+                    )
                 with response:
-                    if response.status_code in {301, 302, 303, 307, 308}:
-                        if hop == 5 or not response.headers.get("Location"):
+                    if response.status_code in _REDIRECT_STATUSES:
+                        if hop == _MAX_REDIRECTS or not response.headers.get("Location"):
                             raise ConnectorValidationError("REST API redirect limit or missing location.")
                         try:
                             target = urljoin(url, response.headers["Location"])
@@ -242,7 +245,7 @@ class RestAPIConnector(LoadConnector, PollConnector):
                                 raise ConnectorValidationError("Cross-origin POST redirects are not allowed.")
                             headers, auth = {}, None
                         if response.status_code == 303 or (response.status_code in {301, 302} and method == "POST"):
-                            method, body = "GET", {}
+                            method, json_body = "GET", None
                         session.cookies.clear()
                         url, params = target, {}
                         continue
