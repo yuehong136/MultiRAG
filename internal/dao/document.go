@@ -331,3 +331,20 @@ func (dao *DocumentDAO) ListNamesByKbID(tx *gorm.DB, kbID string) ([]string, err
 	}
 	return names, nil
 }
+
+// GetByIDsAndTenantIDs restricts thumbnails to active tenant memberships, dataset
+// visibility and, for a shared reader, the issuing tenant and enabled documents.
+func (dao *DocumentDAO) GetByIDsAndTenantIDs(ctx context.Context, ids []string, userID, sharedTenantID string) ([]entity.Document, error) {
+	if len(ids) == 0 || userID == "" {
+		return nil, nil
+	}
+	datasets := readableKnowledgebases(ctx, userID).Select("id")
+	query := DB.WithContext(ctx).Select("id", "kb_id", "thumbnail").Where("id IN ?", ids)
+	if sharedTenantID != "" {
+		datasets = datasets.Where("tenant_id = ?", sharedTenantID)
+		query = query.Where("status = ?", string(entity.StatusValid))
+	}
+	var documents []entity.Document
+	err := query.Where("kb_id IN (?)", datasets).Find(&documents).Error
+	return documents, err
+}

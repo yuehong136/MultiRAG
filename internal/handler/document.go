@@ -577,6 +577,29 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 	})
 }
 
+func parseThumbnailDocIDs(c *gin.Context) []string {
+	rawValues := c.QueryArray("doc_ids")
+	if len(rawValues) > 100 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(rawValues))
+	docIDs := make([]string, 0, len(rawValues))
+
+	for _, raw := range rawValues {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		docIDs = append(docIDs, id)
+	}
+
+	return docIDs
+}
+
 // GetThumbnails reads only thumbnails belonging to readable datasets.
 func (h *DocumentHandler) GetThumbnails(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -585,7 +608,12 @@ func (h *DocumentHandler) GetThumbnails(c *gin.Context) {
 		jsonError(c, code, message)
 		return
 	}
-	data, err := h.documentService.GetThumbnails(c.Request.Context(), user.ID, c.QueryArray("doc_ids"))
+	docIDs := parseThumbnailDocIDs(c)
+	if len(docIDs) == 0 {
+		jsonError(c, common.CodeArgumentError, "Provide between 1 and 100 document IDs.")
+		return
+	}
+	data, err := h.documentService.GetThumbnails(c.Request.Context(), user.ID, docIDs)
 	if err != nil {
 		code := common.CodeServerError
 		if errors.Is(err, service.ErrInvalidImage) {

@@ -28,6 +28,7 @@ import (
 	"mime/multipart"
 	"multirag/internal/utility"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -2500,4 +2501,30 @@ func (s *DocumentService) addFileFromKB(tx *gorm.DB, doc *entity.Document, kbFol
 		return err
 	}
 	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: common.GenerateUUID(), FileID: &file.ID, DocumentID: &doc.ID})
+}
+
+// GetThumbnails returns SQL-registered thumbnails after fresh active membership checks.
+func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids []string) (map[string]*string, error) {
+	if len(ids) == 0 || len(ids) > 100 {
+		return nil, ErrInvalidImage
+	}
+	for _, id := range ids {
+		if !validImageID(id) {
+			return nil, ErrInvalidImage
+		}
+	}
+	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, ids, userID, sharedReaderTenant(ctx))
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]*string, len(documents))
+	for _, doc := range documents {
+		value := doc.Thumbnail
+		if value != nil && *value != "" && !strings.HasPrefix(*value, "data:image/") {
+			encoded := "/api/v1/documents/images/" + doc.KbID + "-" + url.PathEscape(*value)
+			value = &encoded
+		}
+		result[doc.ID] = value
+	}
+	return result, nil
 }
