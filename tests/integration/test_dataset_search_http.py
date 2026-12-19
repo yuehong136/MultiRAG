@@ -1363,3 +1363,31 @@ def test_http_embedding_provider_errors_cross_real_bundle_without_writes(search_
                     objects_unchanged=True,
                     object_sha256=hashlib.sha256(sentinel).hexdigest(),
                 )
+
+
+def test_mcp_download_preserves_name_and_tenant_boundary(runtime_upload_api: dict[str, Any]) -> None:
+    from api.db.db_models import MCPServer
+
+    env = runtime_upload_api
+    own, other = uuid4().hex, uuid4().hex
+    names = {own: "研发 文档", other: "Private"}
+    url = "https://public.example/mcp"
+    with Session(env["engine"]) as db:
+        for identifier, owner in zip(names, env["owners"][:2], strict=True):
+            db.add(MCPServer(id=identifier, name=names[identifier], tenant_id=owner, url=url, server_type="sse", variables={}, headers={}))
+        db.commit()
+    base = env["base"] + "/api/v1/mcp/servers/"
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    try:
+        assert requests.get(base + own, params={"mode": "download"}, timeout=30).status_code == 401
+        denied = requests.get(base + other, params={"mode": "download"}, headers=headers, timeout=30)
+        assert denied.json()["retcode"] == int(RetCode.DATA_ERROR) and names[other] not in denied.text
+        exported = requests.get(base + own, params={"mode": "download"}, headers=headers, timeout=30)
+        assert exported.status_code == 200 and exported.json()["retcode"] == 0
+        assert exported.json()["data"] == {"mcpServers": {names[own]: {"name": names[own], "url": url, "type": "sse", "authorization_token": "", "tools": {}}}}
+        with Session(env["engine"]) as db:
+            assert dict(db.execute(sa.select(MCPServer.id, MCPServer.name).where(MCPServer.id.in_(list(names)))).all()) == names
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(MCPServer).where(MCPServer.id.in_(list(names))))
+            db.commit()
