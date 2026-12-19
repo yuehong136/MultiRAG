@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/dao"
+	"multirag/internal/entity"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport/scratch"
 )
@@ -129,5 +131,54 @@ func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 func TestReadUploadInfoDataRejectsOversizedInput(t *testing.T) {
 	if _, err := readUploadInfoData(io.LimitReader(zeroReader{}, maxRemoteFileSize+1)); err == nil || !strings.Contains(err.Error(), "file size exceeds") {
 		t.Fatal(err)
+	}
+}
+
+func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
+	f := scratch.New(t)
+	beforeDB := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = beforeDB })
+	if err := f.DB.AutoMigrate(&entity.File{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, parent, kind string }{
+		{"root", "root", FileTypeFolder}, {"a", "root", FileTypeFolder}, {"b", "a", FileTypeFolder},
+		{"c", "b", FileTypeFolder}, {"sibling", "root", FileTypeFolder}, {"text", "root", "txt"},
+		{"loop1", "loop2", FileTypeFolder}, {"loop2", "loop1", FileTypeFolder},
+	} {
+		if err := f.DB.Create(&entity.File{ID: row.id, ParentID: row.parent, TenantID: f.Prefix, CreatedBy: f.Prefix, Name: row.id, Type: row.kind}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	fingerprint := func() string {
+		t.Helper()
+		var data string
+		if err := f.Read.QueryRow("SELECT jsonb_agg(to_jsonb(f) ORDER BY id)::text FROM t_ai_files f").Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	original := fingerprint()
+	svc := NewFileService()
+	for _, test := range []struct {
+		src           []string
+		dest, message string
+	}{
+		{[]string{"a"}, "a", "Cannot move a folder to itself."},
+		{[]string{"sibling", "a"}, "c", "Cannot move a folder into its own subfolder."},
+		{[]string{"a"}, "text", "Destination is not a folder."},
+		{[]string{"a"}, "loop1", "Parent folder not found!"},
+	} {
+		if ok, message := svc.MoveFiles(f.Prefix, test.src, test.dest, ""); ok || message != test.message || fingerprint() != original {
+			t.Fatal(test, ok, message)
+		}
+	}
+	if ok, message := svc.MoveFiles(f.Prefix, []string{"sibling"}, "b", ""); !ok {
+		t.Fatal(message)
+	}
+	var count int
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_files WHERE name='sibling' AND parent_id='b'").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
 	}
 }

@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"errors"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"strings"
@@ -183,8 +184,13 @@ func (dao *FileDAO) HasChildFolder(folderID string) (bool, error) {
 func (dao *FileDAO) GetAllParentFolders(startID string) ([]*entity.File, error) {
 	var parentFolders []*entity.File
 	currentID := startID
+	seen := make(map[string]bool)
 
 	for currentID != "" {
+		if seen[currentID] {
+			return nil, errors.New("cycle in parent folders")
+		}
+		seen[currentID] = true
 		var file entity.File
 		err := DB.Where("id = ?", currentID).First(&file).Error
 		if err != nil {
