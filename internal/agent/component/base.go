@@ -81,3 +81,8 @@ var ErrNotImplemented = runtime.ErrNotImplemented
 // &ParamError{Field: ..., Reason: ...} continues to work; the value
 // it produces is the same type runtime.SetDefaultFactory consumers see.
 type ParamError = runtime.ParamError
+
+// BeOutput wraps a component result without changing its type or dropping nil.
+func BeOutput(value any) map[string]any {
+	return map[string]any{"content": value}
+}

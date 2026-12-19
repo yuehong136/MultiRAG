@@ -246,11 +246,11 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 		return exesqlErrorResult(err), err
 	}
 	if !e.trustedDialer {
-		_, ip, err := ResolveAndValidateContext(ctx, "http://"+net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port)))
+		ip, err := ValidateDBHost(ctx, conn.Host)
 		if err != nil {
 			return exesqlErrorResult(err), err
 		}
-		conn.Host = ip.String()
+		conn.Host = ip
 		driver, dsn, err = exesqlDriverAndDSN(conn)
 		if err != nil {
 			return exesqlErrorResult(err), err

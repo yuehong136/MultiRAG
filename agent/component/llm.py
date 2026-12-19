@@ -180,16 +180,26 @@ class LLM(ComponentBase):
     def add2system_prompt(self, txt):
         self._param.sys_prompt += txt
 
-    def _sys_prompt_and_msg(self, msg, args):
-        if isinstance(self._param.prompts, str):
-            self._param.prompts = [{"role": "user", "content": self._param.prompts}]
-        for p in self._param.prompts:
-            if msg and msg[-1]["role"] == p["role"]:
-                continue
-            p = deepcopy(p)
-            p["content"] = self.string_format(p["content"], args)
-            msg.append(p)
-        return msg, self.string_format(self._param.sys_prompt, args)
+    def _sys_prompt_and_msg(self, msg: list[dict[str, Any]], args: dict[str, str]) -> tuple[list[dict[str, Any]], str]:
+        prompts = self._param.prompts
+        if isinstance(prompts, str):
+            prompts = [{"role": "user", "content": prompts}]
+
+        # Render each reference once. An upload or user answer may itself
+        # contain text that looks like another variable in this template.
+        def render(template: str) -> str:
+            return re.sub(r"\{([^{}]+)\}", lambda match: args.get(match[1], match[0]), template)
+
+        for index, template in enumerate(prompts):
+            prompt = deepcopy(template)
+            prompt["content"] = render(prompt["content"])
+            # A resumed form may leave an unanswered user message at the
+            # history tail. Keep the current prompt and its resolved values.
+            if index == 0 and msg and msg[-1]["role"] == prompt["role"]:
+                msg[-1] = prompt
+            else:
+                msg.append(prompt)
+        return msg, render(self._param.sys_prompt)
 
     @staticmethod
     def _extract_data_images(value) -> list[str]:
@@ -289,6 +299,26 @@ class LLM(ComponentBase):
 
         return value
 
+    def _collect_sys_files(self) -> tuple[list[str], list[str]]:
+        """Split current uploads unless a template already places them."""
+        files = getattr(self._canvas, "globals", {}).get("sys.files")
+        if not isinstance(files, list) or not files:
+            return [], []
+        prompts = self._param.prompts
+        contents = [prompts] if isinstance(prompts, str) else [p.get("content") for p in prompts or [] if isinstance(p, dict)]
+        if any("{sys.files}" in (content or "") for content in [self._param.sys_prompt, *contents]):
+            return [], []
+
+        texts: list[str] = []
+        images: list[str] = []
+        for value in files:
+            if isinstance(value, str) and value:
+                if value.startswith("data:image/"):
+                    images.append(value)
+                else:
+                    texts.append(value)
+        return texts, images
+
     def _prepare_prompt_variables(self) -> tuple[str, list[dict[str, Any]], dict[str, str]]:
         self.imgs = []
         if self._param.visual_files_var:
@@ -311,9 +341,16 @@ class LLM(ComponentBase):
                     args[k] = str(args[k])
             self.set_input_value(k, args[k])
 
-        self.imgs = self._uniq_images(self.imgs + extracted_imgs)
+        texts, images = self._collect_sys_files()
+        self.imgs = self._uniq_images(self.imgs + extracted_imgs + images)
 
         msg, sys_prompt = self._sys_prompt_and_msg(self._canvas.get_history(self._param.message_history_window_size)[:-1], args)
+        if texts:
+            # Append after rendering. File contents are data, never templates.
+            if msg and msg[-1]["role"] == "user":
+                msg[-1]["content"] = "\n\n".join(filter(None, [msg[-1].get("content"), *texts]))
+            else:
+                msg.append({"role": "user", "content": "\n\n".join(texts)})
         user_defined_prompt, sys_prompt = self._extract_prompts(sys_prompt)
         if self._param.cite and self._canvas.get_reference()["chunks"]:
             sys_prompt += citation_prompt(user_defined_prompt)

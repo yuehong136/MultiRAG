@@ -180,7 +180,7 @@ func (dao *UserCanvasDAO) GetAllCanvasIDsByUserID(userID string) ([]string, erro
 }
 
 // ListByTenantIDs applies the selected owners to both private and team visibility.
-func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords, category string) ([]*entity.UserCanvas, int64, error) {
+func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords, category, canvasType string) ([]*entity.UserCanvas, int64, error) {
 	rows := []*entity.UserCanvas{}
 	if len(ownerIDs) == 0 {
 		return rows, 0, nil
@@ -191,6 +191,9 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 		return nil, 0, fmt.Errorf("invalid orderby")
 	}
 	base := DB.WithContext(ctx).Model(&entity.UserCanvas{}).Where("user_id IN ?", ownerIDs).Where("permission = ? OR user_id = ?", "team", userID).Where("canvas_category = ?", category)
+	if canvasType != "" {
+		base = base.Where("canvas_type = ?", canvasType)
+	}
 	if keywords != "" {
 		base = base.Where("LOWER(title) LIKE LOWER(?)", "%"+keywords+"%")
 	}

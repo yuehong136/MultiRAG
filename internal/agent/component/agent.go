@@ -38,6 +38,8 @@ type AgentComponent struct {
 
 // AgentParam captures the (resolved) DSL parameters for an Agent node.
 type AgentParam struct {
+	Thinking              string
+	VisualFiles           []string
 	ModelID               string
 	SystemPrompt          string
 	UserPrompt            string
@@ -112,11 +114,12 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		return nil, fmt.Errorf("create react agent: %w", err)
 	}
 
-	input := []*schema.Message{schema.UserMessage(p.UserPrompt)}
+	input := toEinoMessages(buildMessagesWithImages("", p.UserPrompt, p.VisualFiles))
+	options := thinkingOptions(p.Thinking)
 	if p.TopP != nil {
-		return agent.Generate(ctx, input, react.WithChatModelOptions(model.WithTopP(float32(*p.TopP))))
+		options = append(options, model.WithTopP(float32(*p.TopP)))
 	}
-	return agent.Generate(ctx, input)
+	return agent.Generate(ctx, input, react.WithChatModelOptions(options...))
 }
 
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
@@ -210,11 +213,13 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
 	}
 	var err error
-	p.SystemPrompt, err = resolvePrompt(ctx, p.SystemPrompt)
+	promptCtx, attachmentText, images := promptAttachments(ctx, p.SystemPrompt, p.UserPrompt, p.VisualFiles)
+	p.VisualFiles = images
+	p.SystemPrompt, err = resolvePrompt(promptCtx, p.SystemPrompt)
 	if err != nil {
 		return nil, fmt.Errorf("Agent system prompt: %w", err)
 	}
-	p.UserPrompt, err = resolvePrompt(ctx, p.UserPrompt)
+	p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
 	if err != nil {
 		return nil, fmt.Errorf("Agent user prompt: %w", err)
 	}
@@ -224,6 +229,7 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 			p.UserPrompt = question
 		}
 	}
+	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
 	msg, err := agentRunner(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
@@ -354,6 +360,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"tools":                   "List of tool names to make available to the ReAct agent.",
 		"tool_params":             "Optional node-level tool constructor params keyed by tool name (e.g. execute_sql DB config).",
 		"max_rounds":              "Maximum ReAct rounds (default 3).",
+		"thinking":                "Reasoning mode: enabled, disabled or provider default.",
 		"top_p":                   "Optional nucleus sampling cutoff between 0 and 1.",
 		"cite":                    "Ground the final answer using retrieved chunks.",
 		"optimize_multi_turn":     "Rewrite the question using the current conversation history.",
@@ -408,6 +415,9 @@ func extractToolCalls(msg *schema.Message) []map[string]any {
 // step would have to run before the factory builds the component.
 func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	p := base
+	if v, ok := inputs["thinking"].(string); ok && (v == "enabled" || v == "disabled") {
+		p.Thinking = v
+	}
 	if v, ok := stringFrom(inputs, "model_id"); ok {
 		p.ModelID = v
 	} else if v, ok := stringFrom(inputs, "llm_id"); ok {

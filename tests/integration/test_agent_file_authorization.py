@@ -1,11 +1,12 @@
 """Registered Agent file HTTP with real identities, scratch SQL and owned bytes."""
 
 import asyncio
+import base64
 import copy
 import hashlib
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
@@ -546,3 +547,56 @@ def test_pipeline_chunker_consumes_authorized_uploads_in_order(agent_files: dict
     assert "Files: 2 | Chunks: 2" in content and "forged" not in content
     assert "first.txt: 1 chunks" in content and "second.txt: 1 chunks" in content
     assert snapshot(env)[1] == before[1]
+
+
+def test_llm_receives_owned_uploads_once_then_clears_next_turn(agent_files: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.component.llm import LLM
+
+    env = agent_files
+    token = f"Bearer {env['beta']['owner']}"
+    image = BytesIO()
+    Image.new("RGB", (4, 4), color="red").save(image, format="PNG")
+    raw = [("first.txt", b"upload one", "text/plain"), ("test.png", image.getvalue(), "image/png"), ("second.txt", b"upload two", "text/plain")]
+    files = [upload(env, credential=token, files={"file": entry}).json()["data"] for entry in raw]
+    dsl = message_dsl("{LLM:review@content}")
+    components = dsl["components"]
+    components["begin"]["downstream"] = ["LLM:review"]
+    components["Message:answer"]["upstream"] = ["LLM:review"]
+    components["LLM:review"] = {
+        "obj": {"component_name": "LLM", "params": {"llm_id": "fixture", "sys_prompt": "review", "prompts": [{"role": "user", "content": "{sys.query}"}]}},
+        "upstream": ["begin"],
+        "downstream": ["Message:answer"],
+    }
+    agent_id = env["agents"]["private"]
+    with env["engine"].begin() as db:
+        assert db.execute(sa.update(UserCanvas).where(UserCanvas.id == agent_id).values(dsl=dsl)).rowcount == 1
+
+    prompts: list[tuple[str, list[str]]] = []
+
+    class Model:
+        max_length = 4096
+
+        async def async_chat_streamly_delta(self, system: str, history: list[dict[str, Any]], conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str]:
+            prompts.append((history[-1]["content"], kwargs.get("images", [])))
+            yield "received"
+
+        async def aclose(self) -> None:
+            pass
+
+    model = Model()
+    monkeypatch.setattr(LLM, "_load_chat_model", lambda self: (model, (self._canvas.get_tenant_id(), "fixture", "image2text", {})))
+    endpoint = f"{env['base']}/api/v1/agents/chat/completions"
+    payload = {"agent_id": agent_id, "stream": False, "query": "inspect", "files": [{**file, "name": "forged.txt", "created_by": env["owners"][1]} for file in files]}
+    response = env["client"].post(endpoint, json=payload, timeout=30)
+    assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+    [(text, images)] = prompts
+    assert text.index("inspect") < text.index("upload one") < text.index("upload two")
+    assert text.count("upload one") == 1 and "forged" not in text and "base64," not in text
+    assert images == ["data:image/png;base64," + base64.b64encode(image.getvalue()).decode()]
+    session_id = response.json()["data"]["session_id"]
+    resumed = env["client"].post(endpoint, json={"agent_id": agent_id, "session_id": session_id, "stream": False, "query": "next"}, timeout=30)
+    assert resumed.status_code == 200 and resumed.json()["retcode"] == 0, resumed.text
+    assert prompts[1:] == [("next", [])]
+    with Session(env["engine"]) as db:
+        conversation = db.get(API4Conversation, session_id)
+        assert conversation is not None and conversation.round == 2 and conversation.message[-1]["content"] == "received"

@@ -50,3 +50,14 @@ def test_probe_refuses_wrapped_private_before_any_driver_or_http(monkeypatch: py
     monkeypatch.setattr(requests.Session, "send", forbidden)
     with pytest.raises(agent_db_probe.DatabaseProbePolicyError, match="public"):
         agent_db_probe.probe_database(db_type=db_type, database="catalog.schema", username="user", host="db.example", port=5432, password="secret")
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "168.63.129.16", "169.254.169.254", "224.0.0.1", "ff02::1", "64:ff9b::a83f:8110"])
+def test_development_probe_flag_never_authorizes_tool_destinations(monkeypatch: pytest.MonkeyPatch, ip: str) -> None:
+    monkeypatch.setenv("MULTIRAG_ENV", "development")
+    monkeypatch.setenv("ALLOW_ANY_HOST", "true")
+    monkeypatch.setattr(ssrf_guard, "_ORIGINAL_GETADDRINFO", lambda *_a, **_k: addresses("1.1.1.1", ip))
+    with pytest.raises(ValueError, match="non-public"):
+        ssrf_guard.assert_url_is_safe("https://db.example/query")
+    with pytest.raises(ValueError, match="public"):
+        ssrf_guard.assert_host_is_safe("db.example")

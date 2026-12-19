@@ -21,9 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+
+	"multirag/internal/utility"
 )
 
 // ErrSSRFBlocked is returned when a tool is asked to fetch a URL whose
@@ -58,7 +62,7 @@ func validateURLForSSRF(rawURL string) error {
 }
 
 // ResolveAndValidate parses rawURL, performs the SSRF blocklist checks,
-// and returns the first non-public IP that the host resolves to. The
+// and returns the first public IP that the host resolves to. The
 // returned IP is safe to dial directly (bypassing a fresh DNS lookup)
 // which defeats DNS-rebinding attacks: an attacker cannot swap a
 // public record for a private one between this lookup and the connect,
@@ -105,10 +109,32 @@ func resolveAndValidate(ctx context.Context, rawURL string, lookup func(context.
 		return "", nil, fmt.Errorf("ssrf: empty host")
 	}
 
+	return resolvePublicHost(ctx, host, lookup)
+}
+
+// ValidateDBHost accepts a bare host and returns the only address to use in
+// the driver DSN. Database probes have their own, separate development policy.
+func ValidateDBHost(ctx context.Context, host string) (string, error) {
+	if host == "" || strings.ContainsAny(host, "/\\@;{}?#%[]") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) || strings.IndexFunc(host, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+		return "", fmt.Errorf("%w: invalid database host", ErrSSRFBlocked)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, ip, err := resolvePublicHost(ctx, host, net.DefaultResolver.LookupIP)
+	if err != nil {
+		return "", err
+	}
+	return ip.String(), nil
+}
+
+func resolvePublicHost(ctx context.Context, host string, lookup func(context.Context, string, string) ([]net.IP, error)) (string, net.IP, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	// Short-circuit the well-known host aliases that DNS lookups may
 	// also catch, but defending against the literal name is cheap and
 	// saves a syscall on the common probe path.
-	lower := strings.ToLower(host)
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
 	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
 		lower == "metadata.google.internal" || lower == "metadata" ||
 		lower == "0.0.0.0" || lower == "::" {
@@ -142,20 +168,9 @@ func resolveAndValidate(ctx context.Context, rawURL string, lookup func(context.
 	return host, firstSafe, nil
 }
 
-// isPrivateOrLoopback reports whether ip is in any of the ranges we
-// refuse to fetch from. It is deliberately conservative — link-local
-// (169.254.0.0/16, fe80::/10) is rejected because that is where cloud
-// metadata services live; multicast and the unspecified address are
-// also rejected.
 func isPrivateOrLoopback(ip net.IP) bool {
-	if ip == nil || !ip.IsGlobalUnicast() {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsPrivate() || ip.IsMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	return false
+	address, ok := netip.AddrFromSlice(ip)
+	return !ok || !utility.IsPublicAddress(address)
 }
 
 // SanitizeURL strips query parameters whose names match a small set of

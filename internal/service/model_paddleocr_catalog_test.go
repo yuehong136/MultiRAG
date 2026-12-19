@@ -38,6 +38,8 @@ func TestPaddleOCRGlobalAndProviderCatalogs(t *testing.T) {
 		types             []string
 		cloud, local      bool
 	}{
+		{"paddleocr-vl-1.5", "", nil, true, false},
+		{"paddleocr/pp-ocrv5", "paddleocr/pp-ocrv5", []string{"ocr"}, false, false},
 		{"PP-OCRv5", "paddleocr/pp-ocrv5", []string{"ocr"}, true, false},
 		{"PP-StructureV3", "paddleocr/pp-structurev3", []string{"ocr"}, true, false},
 		{"PPStructureV3", "", nil, false, false},

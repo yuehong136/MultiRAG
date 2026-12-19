@@ -853,6 +853,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
         runtime_bound = True
         snapshot = json.loads(str(canvas))
         version_title = await db.scalar(select(UserCanvasVersion.title).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc()).limit(1))
+        user_message = {"role": "user", "content": query, "id": canvas.task_id, "files": files, "created_at": time.time()}
         conversation = await save_agent_session(
             db,
             {
@@ -861,7 +862,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                 "user_id": user.id,
                 "exp_user_id": user_id,
                 "name": req.get("name") or query[:250],
-                "message": [{"role": "user", "content": query, "id": canvas.task_id, "files": files, "created_at": time.time()}],
+                "message": [user_message] if query or files or inputs else [],
                 "reference": [],
                 "source": "agent",
                 "dsl": snapshot,
@@ -870,6 +871,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
             context=run_context,
             snapshot=snapshot,
         )
+        # An empty turn only belongs in history if the runtime actually ran.
+        conversation["message"] = [user_message]
         session_saved = True
         await db.rollback()
     except BaseException:
@@ -920,6 +923,15 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                         elif isinstance(data.get("surface_id"), str):
                             a2ui_surface_ids.add(data["surface_id"])
                     yield ans
+            # An idle canvas may have no work for an empty opening request.
+            # The session and its immutable snapshot were committed at setup.
+            # Never turn an execution error or an unanswered input into success.
+            if not aggregate.final and not (query or files or inputs or canvas.error or canvas.run_files):
+                finish_attempted = True
+                await asyncio.to_thread(require_runtime_finish, canvas.task_id)
+                round_persisted = True
+                yield {"session_id": session_id, "data": {}}
+                return
             result = aggregate.finish(require_terminal=True)
             finish_attempted = True
             await asyncio.to_thread(require_runtime_finish, canvas.task_id)
@@ -971,6 +983,8 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
             async with aclosing(runtime_events()) as events:
                 async for _ in events:
                     pass
+            if not aggregate.final:
+                return get_json_result(data={"session_id": session_id})
             return get_json_result(data=aggregate.finish(require_terminal=True))
         except Exception:
             logging.exception("Agent runtime completion failed")
@@ -1059,6 +1073,8 @@ async def exp_agent_completion(
                 failure = agent_event_error(parsed)
                 if failure:
                     return JSONResponse(content={"retcode": RetCode.DATA_ERROR, "retmsg": failure, "data": False, "session_id": parsed.get("session_id")})
+                if parsed.keys() == {"session_id", "data"} and parsed["session_id"] and parsed["data"] == {}:
+                    return get_json_result(data={"session_id": parsed["session_id"]})
                 aggregate.add(parsed)
             return get_json_result(data=aggregate.finish())
         except Exception:
@@ -1078,7 +1094,9 @@ async def exp_agent_completion(
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
                     return
                 event = ans.get("event")
-                if event == "node_finished":
+                if ans.keys() == {"session_id", "data"} and ans["session_id"] and ans["data"] == {}:
+                    yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
+                elif event == "node_finished":
                     if return_trace:
                         data = ans.get("data", {})
                         trace_items.append({"component_id": data.get("component_id"), "trace": [copy.deepcopy(data)]})
@@ -1551,6 +1569,7 @@ def list_canvas(
     orderby: str = Query("create_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
+    canvas_type: str | None = Query(None, max_length=32, description="Canvas 类型标签，精确匹配"),
     owner_ids: str = Query("", description="所有者ID列表，逗号分隔"),
     tags: str = Query("", description="Exact comma-separated tags, matched with OR"),
     db: Session = Depends(get_db),
@@ -1568,6 +1587,7 @@ def list_canvas(
     - **orderby**: 排序字段，默认按创建时间
     - **desc**: 是否降序排列
     - **canvas_category**: Canvas类别筛选
+    - **canvas_type**: 自定义类型标签，与类别独立
     - **owner_ids**: 所有者ID列表，逗号分隔
     - **tags**: 标签列表，逗号分隔；多个标签为 OR，按完整 token 匹配
 
@@ -1606,12 +1626,12 @@ def list_canvas(
 
     if not owner_id_list:
         # 默认模式：获取用户有权限的所有Canvas
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags)
+        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags, canvas_type)
     else:
         # 指定所有者模式
         if set(owner_id_list) - authorized_owner_ids:
             return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags)
+        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags, canvas_type)
 
     return get_json_result(data={"canvas": canvas, "total": total})
 

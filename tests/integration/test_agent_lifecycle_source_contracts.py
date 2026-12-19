@@ -357,3 +357,38 @@ def test_agent_copy_is_a_private_unpublished_definition(source_env: dict[str, An
         assert (copy_row.title, copy_row.permission, copy_row.release) == ("Original copy", "me", False)
         assert (copy_row.canvas_type, copy_row.description, copy_row.dsl) == ("Marketing", "Notes", original_row.dsl)
         assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id == env["owners"][0])) == 2
+
+
+def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env: dict[str, Any]) -> None:
+    owner, team, other = source_env["owners"]
+    client = source_env["client"]
+    with source_env["sessions"]() as db:
+        db.add(UserTenant(id=uuid4().hex, tenant_id=team, user_id=owner, role="normal", invited_by=team))
+        for title, author, permission, label, category in [
+            ("A", owner, "me", "Finance", "agent_canvas"),
+            ("B", team, "team", "Finance", "agent_canvas"),
+            ("C", team, "me", "Finance", "agent_canvas"),
+            ("D", other, "team", "Finance", "agent_canvas"),
+            ("E", owner, "me", "Finance", "dataflow_canvas"),
+            ("F", owner, "me", "Finance review", "agent_canvas"),
+        ]:
+            identifier = uuid4().hex
+            source_env["canvas_ids"].append(identifier)
+            db.add(UserCanvas(id=identifier, title=title, user_id=author, permission=permission, canvas_type=label, canvas_category=category, tags="Q4", dsl={}))
+        db.commit()
+
+    def query(**filters: Any) -> tuple[int, list[str]]:
+        params = {"canvas_category": "agent_canvas", "canvas_type": "Finance", "orderby": "title", "desc": "false", **filters}
+        result = client.get("/api/v1/agents", params=params).json()
+        assert result["retcode"] == 0, result
+        rows = result["data"]["canvas"]
+        assert all(not params["canvas_type"] or row["canvas_type"] == params["canvas_type"] for row in rows)
+        return result["data"]["total"], [row["title"] for row in rows]
+
+    assert query(page=2, page_size=1) == (2, ["B"])
+    assert query(owner_ids=team, tags="Q4") == (1, ["B"])
+    assert query(owner_ids=team, keywords="A") == (0, [])
+    assert query(canvas_category="dataflow_canvas") == (1, ["E"])
+    assert query(canvas_type="Fin") == (0, [])
+    assert query(canvas_type="") == (3, ["A", "B", "F"])
+    assert client.get("/api/v1/agents", params={"canvas_type": "Finance", "owner_ids": other}).json()["retcode"] != 0

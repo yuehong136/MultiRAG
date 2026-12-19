@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cloudwego/eino/components/model"
@@ -39,6 +40,35 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 	cp := *m
 	return &cp, nil
 }
+
+// WithThinking selects the provider's reasoning mode for this invocation.
+func WithThinking(enabled bool) model.Option {
+	return model.WrapImplSpecificOptFn(func(cfg *ChatConfig) { cfg.Thinking = &enabled })
+}
+
+// An Agent upload is already authorized and read. Never fetch external
+// locations or hand an untrusted URL to the provider in its place.
+func inlineUserParts(msg *schema.Message) ([]any, error) {
+	if msg.Role != schema.User || msg.Content != "" {
+		return nil, fmt.Errorf("%w: ambiguous multimodal input", ErrUnsupportedCapability)
+	}
+	parts := make([]any, 0, len(msg.UserInputMultiContent))
+	for _, part := range msg.UserInputMultiContent {
+		switch part.Type {
+		case schema.ChatMessagePartTypeText:
+			parts = append(parts, map[string]any{"type": "text", "text": part.Text})
+		case schema.ChatMessagePartTypeImageURL:
+			if part.Image == nil || part.Image.URL == nil || !strings.HasPrefix(*part.Image.URL, "data:image/") {
+				return nil, fmt.Errorf("%w: expected inline image", ErrUnsupportedCapability)
+			}
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": *part.Image.URL}})
+		default:
+			return nil, fmt.Errorf("%w: unsupported Eino input part", ErrUnsupportedCapability)
+		}
+	}
+	return parts, nil
+}
+
 func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opts ...model.Option) (*ChatModel, []Message, error) {
 	if ctx == nil || m == nil || m.inner == nil || m.inner.ModelDriver == nil || m.inner.ModelName == nil || m.inner.APIConfig == nil {
 		return nil, nil, fmt.Errorf("authorized chat model and context required")
@@ -58,6 +88,9 @@ func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opt
 	api.Context = ctx
 	cm.APIConfig = &api
 	cm.ModelConfig = m.config
+	if settings := model.GetImplSpecificOptions[ChatConfig](nil, opts...); settings.Thinking != nil {
+		cm.ModelConfig.Thinking = settings.Thinking
+	}
 	if options.Temperature != nil {
 		v := float64(*options.Temperature)
 		cm.ModelConfig.Temperature = &v
@@ -79,7 +112,7 @@ func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opt
 		if msg == nil {
 			return nil, nil, fmt.Errorf("nil chat message")
 		}
-		if len(msg.ToolCalls) > 0 || msg.ToolCallID != "" || len(msg.MultiContent) > 0 || len(msg.UserInputMultiContent) > 0 || len(msg.AssistantGenMultiContent) > 0 {
+		if len(msg.ToolCalls) > 0 || msg.ToolCallID != "" || len(msg.MultiContent) > 0 || len(msg.AssistantGenMultiContent) > 0 {
 			return nil, nil, fmt.Errorf("%w: non-text Eino message", ErrUnsupportedCapability)
 		}
 		switch msg.Role {
@@ -88,6 +121,13 @@ func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opt
 			return nil, nil, fmt.Errorf("%w: chat role %s", ErrUnsupportedCapability, msg.Role)
 		}
 		entry := Message{Role: string(msg.Role), Content: msg.Content}
+		if len(msg.UserInputMultiContent) > 0 {
+			parts, err := inlineUserParts(msg)
+			if err != nil {
+				return nil, nil, err
+			}
+			entry.Content = parts
+		}
 		if msg.ReasoningContent != "" {
 			reasoning := msg.ReasoningContent
 			entry.ReasoningContent = &reasoning
