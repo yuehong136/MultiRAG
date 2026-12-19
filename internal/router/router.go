@@ -50,6 +50,7 @@ type Router struct {
 	providerHandler      *handler.ProviderHandler
 	taskHandler          *handler.TaskHandler
 	agentHandler         *handler.AgentHandler
+	botHandler           *handler.BotHandler
 	searchbotHandler     *handler.SearchbotHandler
 	pluginHandler        *handler.PluginHandler
 	difyRetrievalHandler *handler.DifyRetrievalHandler
@@ -76,8 +77,12 @@ func NewRouter(
 	providerHandler *handler.ProviderHandler,
 	taskHandler *handler.TaskHandler,
 	openaiChatHandler *handler.OpenAIChatHandler,
+	agentHandler *handler.AgentHandler,
+	botHandler *handler.BotHandler,
 ) *Router {
 	return &Router{
+		agentHandler:         agentHandler,
+		botHandler:           botHandler,
 		openaiChatHandler:    openaiChatHandler,
 		authHandler:          authHandler,
 		userHandler:          userHandler,
@@ -191,6 +196,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
 		public.GET("/searchbots/detail", r.searchbotHandler.SearchbotDetail)
+		if r.botHandler != nil {
+			beta := r.authHandler.BetaAuthMiddleware()
+			RegisterChatbotRoutes(public.Group("/chatbots"), beta, r.botHandler)
+			RegisterAgentbotRoutes(public.Group("/agentbots"), beta, r.botHandler)
+		}
 		public.POST("/auth/login", r.userHandler.Login)
 		public.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
 		public.POST("/auth/password/forgot/otp", r.userHandler.ForgotSendOTP)
@@ -441,6 +451,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 			chats := v1.Group("/chats")
 			{
 				chats.GET("", r.chatHandler.ListChats)
+				chats.POST("", r.chatHandler.Create)
+				chats.PUT("/:chat_id", r.chatHandler.UpdateChat)
+				chats.PATCH("/:chat_id", r.chatHandler.PatchChat)
+				chats.POST("/:chat_id/sessions", r.chatSessionHandler.CreateSession)
+				chats.DELETE("/:chat_id/sessions", r.chatSessionHandler.DeleteSessions)
 				chats.DELETE("", r.chatHandler.BulkDeleteChats)
 				chats.DELETE("/:chat_id", r.chatHandler.DeleteChat)
 				chats.GET("/:chat_id", r.chatHandler.GetChat)
@@ -477,6 +492,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				langfuse.DELETE("/api-key", r.langfuseHandler.DeleteAPIKey)
 			}
 
+			v1.POST("/messages", r.memoryHandler.AddMessage)
 			v1.GET("/messages", r.memoryHandler.GetMessages)
 			v1.GET("/messages/search", r.memoryHandler.SearchMessage)
 			v1.GET("/messages/:memory_message/content", r.memoryHandler.GetMessageContent)

@@ -328,7 +328,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	// Use the real public constructor and the actual Setup fallback AgentHandler.
-	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r.Setup(engine)
 	for _, expected := range []string{"GET /api/v1/agents/:agent_id/versions", "GET /api/v1/agents/:agent_id/versions/:version_id", "POST /api/v1/agents/:agent_id/upload"} {
 		registered := 0
@@ -563,8 +563,17 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	}
 
 	// Quota follows the tenant's KB, including a document created by another actor.
-	if err = db.Create(&entity.Knowledgebase{ID: "quota-kb", TenantID: "owner", CreatedBy: "owner", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+	if err = db.Create(&entity.Knowledgebase{ID: "quota-kb", TenantID: "owner", CreatedBy: "owner", Name: "team knowledge", Permission: "team", Status: &active, ParserConfig: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
+	}
+	kbDAO := dao.NewKnowledgebaseDAO()
+	if id, err := kbDAO.ReadableIDByName(ctx, "team knowledge", "normal"); err != nil || id != "quota-kb" {
+		t.Fatal("authorized name lookup", err)
+	}
+	for _, actor := range []string{"invite", "revoked", "foreign"} {
+		if id, err := kbDAO.ReadableIDByName(ctx, "team knowledge", actor); err == nil || id != "" {
+			t.Fatal("unauthorized name lookup", actor)
+		}
 	}
 	if err = db.Create(&entity.Document{ID: "quota-doc", KbID: "quota-kb", CreatedBy: "foreign", ParserConfig: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
