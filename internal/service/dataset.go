@@ -1981,6 +1981,12 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 }
 
 func (s *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int, store engine.DocEngine) ([]embeddingCheckSample, error) {
+	if n < 0 {
+		return nil, errors.New("invalid embedding sample size")
+	}
+	if n == 0 {
+		return nil, nil
+	}
 	indexName := "multirag_" + tenantID
 	search := func(offset int) (*types.SearchResult, error) {
 		return store.Search(ctx, &types.SearchRequest{
@@ -1996,7 +2002,7 @@ func (s *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 	if first == nil || first.Total <= 0 {
 		return nil, nil
 	}
-	limit := min(int(first.Total), 1000)
+	limit := int(min(first.Total, 1000))
 	offsets := rand.Perm(limit)[:min(n, limit)]
 	sort.Ints(offsets)
 	samples := make([]embeddingCheckSample, 0, len(offsets))

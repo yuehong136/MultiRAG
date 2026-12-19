@@ -125,16 +125,16 @@ func verifyScryptPassword(hashedPassword, password string) bool {
 		return false
 	}
 
-	n, err := strconv.ParseUint(params[1], 10, 0)
-	if err != nil {
+	n, err := strconv.Atoi(params[1])
+	if err != nil || n <= 0 {
 		return false
 	}
-	r, err := strconv.ParseUint(params[2], 10, 0)
-	if err != nil {
+	r, err := strconv.Atoi(params[2])
+	if err != nil || r <= 0 {
 		return false
 	}
-	p, err := strconv.ParseUint(params[3], 10, 0)
-	if err != nil {
+	p, err := strconv.Atoi(params[3])
+	if err != nil || p <= 0 {
 		return false
 	}
 
@@ -152,7 +152,7 @@ func verifyScryptPassword(hashedPassword, password string) bool {
 	}
 
 	// Compute password hash
-	computed, err := scrypt.Key([]byte(password), salt, int(n), int(r), int(p), len(expectedHash))
+	computed, err := scrypt.Key([]byte(password), salt, n, r, p, len(expectedHash))
 	if err != nil {
 		return false
 	}

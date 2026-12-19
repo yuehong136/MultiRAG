@@ -565,9 +565,12 @@ bool Prog::IsOnePass() {
     }
   }
 
-  dfa_mem_ -= nalloc*statesize;
-  onepass_nodes_ = PODArray<uint8_t>(nalloc*statesize);
-  memmove(onepass_nodes_.data(), nodes.data(), nalloc*statesize);
+  {
+    const size_t bytes = static_cast<size_t>(nalloc) * static_cast<size_t>(statesize);
+    dfa_mem_ -= bytes;
+    onepass_nodes_ = PODArray<uint8_t>(bytes);
+    memmove(onepass_nodes_.data(), nodes.data(), bytes);
+  }
   return true;
 
 fail:

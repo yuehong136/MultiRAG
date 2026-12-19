@@ -129,3 +129,13 @@ func TestDatasetServiceCheckEmbedding(t *testing.T) {
 		t.Fatal("read-only check modified KB", model, err)
 	}
 }
+
+func TestEmbeddingSampleSizeBeforeSearch(t *testing.T) {
+	s := new(DatasetService)
+	if _, err := s.sampleRandomChunksWithVectors(t.Context(), "t", "k", -1, nil); err == nil {
+		t.Fatal("negative sample size")
+	}
+	if rows, err := s.sampleRandomChunksWithVectors(t.Context(), "t", "k", 0, nil); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+}
