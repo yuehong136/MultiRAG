@@ -210,7 +210,8 @@ def assert_url_is_safe(
 
     resolved_ip: str | None = None
     for raw_ip in resolve_url_addresses(hostname):
-        if not _effective_ip(raw_ip).is_global:
+        effective = _effective_ip(raw_ip)
+        if not effective.is_global or effective.is_multicast or str(effective) == "168.63.129.16":
             logger.warning(
                 "SSRF guard blocked URL: hostname=%r resolved to non-public address=%s",
                 hostname,

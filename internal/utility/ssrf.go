@@ -71,7 +71,7 @@ func IsPublicAddress(ip netip.Addr) bool {
 	}
 	// Special-purpose, documentation and transition ranges are not remote
 	// public services. In particular, IPv4-embedded IPv6 must not hide a pin.
-	blocks := []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"}
+	blocks := []string{"0.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"}
 	for _, block := range blocks {
 		if netip.MustParsePrefix(block).Contains(ip) {
 			return false
