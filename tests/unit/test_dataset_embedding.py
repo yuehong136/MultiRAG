@@ -109,3 +109,15 @@ def test_cancelled_title_mix_does_not_discard_valid_content(comparison: tuple[An
     model.encode.return_value = (np.array([[-9, 0], [1, 0]]), 0)
     success, data, _ = svc._compare("owner", "kb", "name", model, "candidate", 1)
     assert success and data["summary"]["avg_cos_sim"] == 1
+
+
+def test_legacy_embedding_sample_bounds() -> None:
+    from pydantic import ValidationError
+
+    from api.apps.kb_app import CheckEmbeddingRequest
+
+    for value in (1, 100):
+        assert CheckEmbeddingRequest(kb_id="kb", embd_id="emb", check_num=value).check_num == value
+    for invalid in (0, -1, 101, True, "1"):
+        with pytest.raises(ValidationError):
+            CheckEmbeddingRequest.model_validate({"kb_id": "kb", "embd_id": "emb", "check_num": invalid})

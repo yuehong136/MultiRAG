@@ -25,6 +25,29 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var userCanvasOrderableColumns = map[string]struct{}{
+	"id":              {},
+	"user_id":         {},
+	"title":           {},
+	"permission":      {},
+	"canvas_type":     {},
+	"canvas_category": {},
+	"create_time":     {},
+	"create_date":     {},
+	"update_time":     {},
+	"update_date":     {},
+}
+
+func userCanvasOrderClause(orderby string, desc bool) string {
+	if _, ok := userCanvasOrderableColumns[orderby]; !ok {
+		orderby = "create_time"
+	}
+	if desc {
+		return orderby + " DESC"
+	}
+	return orderby + " ASC"
+}
+
 // UserCanvasDAO user canvas data access object
 type UserCanvasDAO struct{}
 
@@ -85,12 +108,7 @@ func (dao *UserCanvasDAO) GetList(
 		query = query.Where("canvas_category = ?", "agent_canvas")
 	}
 
-	// Order by
-	if desc {
-		query = query.Order(orderby + " DESC")
-	} else {
-		query = query.Order(orderby + " ASC")
-	}
+	query = query.Order(userCanvasOrderClause(orderby, desc))
 
 	// Pagination
 	if pageNumber > 0 && itemsPerPage > 0 {
@@ -180,11 +198,7 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	order := orderby + " ASC"
-	if desc {
-		order = orderby + " DESC"
-	}
-	query := base.Order(order).Order("id ASC")
+	query := base.Order(userCanvasOrderClause(orderby, desc)).Order("id ASC")
 	if page > 0 && pageSize > 0 {
 		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
 	}

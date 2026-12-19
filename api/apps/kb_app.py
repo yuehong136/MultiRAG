@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -59,7 +59,7 @@ class RunMindmapRequest(BaseModel):
 class CheckEmbeddingRequest(BaseModel):
     kb_id: str
     embd_id: str
-    check_num: int | None = 5
+    check_num: int | None = Field(default=5, ge=1, le=100, strict=True)
 
 
 class UpdateMetadataSettingRequest(BaseModel):
