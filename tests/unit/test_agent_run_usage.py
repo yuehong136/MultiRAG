@@ -25,6 +25,10 @@ from tests.support.agent_update_release import message_dsl
 def test_usage_accepts_alternate_keys_and_discards_inconsistent_splits() -> None:
     tokens = chat_tokens_from_response({"usage": {"input_tokens": 4, "output_tokens": "6"}})
     assert (tokens.prompt, tokens.completion, int(tokens)) == (4, 6, 10)
+    tokens = chat_tokens_from_response({"usage": {"promptTokens": 2, "completionTokens": 5, "totalTokens": 7}})
+    assert (tokens.prompt, tokens.completion, int(tokens)) == (2, 5, 7)
+    tokens = chat_tokens_from_response(SimpleNamespace(usage=SimpleNamespace(totalTokens=11)))
+    assert (tokens.prompt, tokens.completion, int(tokens)) == (0, 0, 11)
     tokens = chat_tokens_from_response({"usage": {"prompt_tokens": 4, "completion_tokens": 6, "total_tokens": 17}})
     assert (tokens.prompt, tokens.completion, int(tokens)) == (0, 0, 17)
 
