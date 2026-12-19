@@ -524,7 +524,7 @@ func TestDocumentMetadataBatchAndUploadHTTP(t *testing.T) {
 	}
 }
 
-func (r *documentRoutes) ListDatasetDocuments(_ context.Context, dataset, actor string, page, size int, keywords string, empty bool) (*service.DatasetDocuments, common.ErrorCode, error) {
+func (r *documentRoutes) ListDocumentsByDatasetIDWithOptions(_ context.Context, actor string, opts dao.DocumentListOptions, page, size int) (*service.DatasetDocuments, common.ErrorCode, error) {
 	r.actor = actor
 	return nil, common.CodeForbidden, service.ErrDatasetAccessDenied
 }
@@ -714,5 +714,158 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["chunk_method"] != "manual") || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
 			t.Fatal(doc)
 		}
+	}
+}
+
+func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
+	f := scratch.New(t)
+	prev := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = prev })
+	t.Chdir("../..")
+	if err := f.DB.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.UserCanvas{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	actor, kb, active := f.Prefix+"owner", patchTestID(), "1"
+	for _, row := range []any{
+		&entity.User{ID: actor, Email: actor + "@fixture.invalid", Status: &active},
+		&entity.Tenant{ID: actor, Status: &active},
+		&entity.UserTenant{ID: actor, UserID: actor, TenantID: actor, Role: "owner", Status: &active},
+		&entity.Knowledgebase{ID: kb, TenantID: actor, Name: "reports", CreatedBy: actor, Status: &active},
+	} {
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	endpoint, err := url.Parse(f.Config.Elasticsearch.Hosts)
+	if err != nil || endpoint.Hostname() != "127.0.0.1" || endpoint.Scheme != "http" {
+		t.Fatal("scratch elasticsearch required")
+	}
+	store, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if exists, err := store.MetadataStoreExists(t.Context(), actor); err != nil || exists {
+		t.Fatal("metadata index precondition", err)
+	}
+	index := service.BuildMetadataIndexName(actor)
+	f.Journal.Event("reserve-metadata-index", map[string]any{"index": index})
+	defer func() {
+		ctx := context.Background()
+		if err := store.DropMetadataStore(ctx, actor); err != nil {
+			t.Error(err)
+		}
+		exists, err := store.MetadataStoreExists(ctx, actor)
+		f.Journal.Event("cleanup-metadata-index", map[string]any{"index": index, "absent": !exists && err == nil})
+		if err != nil || exists {
+			t.Error("metadata cleanup", err)
+		}
+	}()
+	pdf, txt, empty := patchTestID(), patchTestID(), patchTestID()
+	for i, doc := range []struct {
+		id, dataset, name, kind, suffix, status, run string
+		fields                                       entity.JSONMap
+	}{
+		{pdf, kb, "Report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": []any{"Ada", "Ada"}, "score": 0, "flag": false}},
+		{txt, kb, "report.txt", "doc", "txt", active, "0", entity.JSONMap{"author": "Bob"}},
+		{empty, kb, "plain.md", "doc", "md", active, "0", nil},
+		{patchTestID(), kb, "report.pdf", "pdf", "pdf", "0", "3", entity.JSONMap{"author": "Ada"}},
+		{patchTestID(), patchTestID(), "report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": "Ada"}},
+	} {
+		row := &entity.Document{ID: doc.id, KbID: doc.dataset, Name: &doc.name, CreatedBy: actor, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: doc.kind, Suffix: doc.suffix, Run: &doc.run, Status: &doc.status}
+		if doc.fields != nil {
+			row.MetaFields = &doc.fields
+		}
+		if err := f.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := f.DB.Model(row).UpdateColumn("create_time", (i+1)*100).Error; err != nil {
+			t.Fatal(err)
+		}
+		if doc.fields != nil {
+			if err := store.UpdateMetadata(t.Context(), doc.id, doc.dataset, doc.fields, actor); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	snapshot := func() string {
+		t.Helper()
+		var value string
+		if err := f.Read.QueryRow("SELECT jsonb_agg(to_jsonb(d) ORDER BY id)::text FROM t_ai_documents d").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := snapshot()
+	for _, tc := range []struct {
+		name string
+		svc  *service.DocumentService
+	}{{"index", service.NewDocumentService(store)}, {"row", service.NewDocumentService(nil)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := gin.New()
+			app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: c.GetHeader("X-Actor")}) })
+			app.GET("/datasets/:dataset_id/documents", handler.NewDocumentHandler(tc.svc).ListDatasetDocuments)
+			request := func(user, query string, wantCode common.ErrorCode) map[string]any {
+				t.Helper()
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/datasets/"+kb+"/documents?"+query, nil)
+				req.Header.Set("X-Actor", user)
+				app.ServeHTTP(w, req)
+				var envelope struct {
+					Code *common.ErrorCode `json:"code"`
+					Data map[string]any    `json:"data"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || w.Code != 200 || envelope.Code == nil || *envelope.Code != wantCode {
+					t.Fatalf("%s: %d %s (%v)", query, w.Code, w.Body, err)
+				}
+				return envelope.Data
+			}
+			request("other", "type=filter", common.CodeAuthenticationError)
+			for _, query := range []string{"id=" + pdf + "&ids[]=" + txt, "ids=", "create_time_from=x", "run=done&run=unknown", "metadata=bad", "metadata=" + url.QueryEscape(`{"key":[{}]}`), "metadata[author][x]=Ada", "types=unknown"} {
+				request(actor, query, common.CodeDataError)
+			}
+			for _, test := range []struct {
+				query string
+				total int
+				want  []string
+			}{
+				{"page_size=1", 3, []string{empty}},
+				{"keywords=RepOrt&desc=false&run[]=Done&run_status=0&suffix[]=txt&suffix=pdf&types[]=doc&types=pdf", 2, []string{pdf, txt}},
+				{"ids[]=" + pdf + "&ids=" + txt + "&name=report.txt", 1, []string{txt}},
+				{"create_time_from=100&create_time_to=200&page_size=1&page=2", 2, []string{pdf}},
+				{"metadata[author][]=Ann&metadata[author][]=Ada&page_size=1", 1, []string{pdf}},
+				{"metadata=" + url.QueryEscape(`{"score":0,"flag":false,"author":["Ada","Bob"]}`), 1, []string{pdf}},
+				{"id=" + txt + "&metadata[author]=Ada", 0, nil},
+				{"metadata[empty_metadata]=true", 1, []string{empty}},
+				{"return_empty_metadata=true", 1, []string{empty}},
+			} {
+				data := request(actor, test.query, common.CodeSuccess)
+				docs, ok := data["docs"].([]any)
+				if !ok || len(docs) != len(test.want) || data["total"] != float64(test.total) {
+					t.Fatalf("%s: %#v", test.query, data)
+				}
+				for i, id := range test.want {
+					row := docs[i].(map[string]any)
+					if row["id"] != id || row["meta_fields"] == nil {
+						t.Fatalf("%s: %#v", test.query, row)
+					}
+				}
+			}
+			filter := request(actor, "type=filter&page_size=1&keywords=report&metadata[author][]=Ada", common.CodeSuccess)
+			buckets := filter["filter"].(map[string]any)
+			meta := buckets["metadata"].(map[string]any)
+			if filter["docs"] != nil || filter["total"] != float64(1) || buckets["suffix"].(map[string]any)["pdf"] != float64(1) || buckets["run_status"].(map[string]any)["3"] != float64(1) || meta["author"].(map[string]any)["Ada"] != float64(1) {
+				t.Fatal(filter)
+			}
+			all := request(actor, "type=filter&page_size=1", common.CodeSuccess)
+			meta = all["filter"].(map[string]any)["metadata"].(map[string]any)
+			if all["total"] != float64(3) || meta["empty_metadata"].(map[string]any)["true"] != float64(1) {
+				t.Fatal(all)
+			}
+		})
+	}
+	if snapshot() != before {
+		t.Fatal("read-only requests changed document rows")
 	}
 }

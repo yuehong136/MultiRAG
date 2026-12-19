@@ -21,6 +21,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
@@ -140,17 +143,121 @@ func (dao *DocumentDAO) List(offset, limit int) ([]*entity.Document, int64, erro
 	return documents, total, err
 }
 
-// ListByKBID list documents by knowledge base ID
-func (dao *DocumentDAO) ListByKBID(kbID string, offset, limit int) ([]*entity.Document, int64, error) {
-	var documents []*entity.Document
-	var total int64
+// DocumentListOptions contains filters for listing documents in a dataset.
+type DocumentListOptions struct {
+	KbID               string
+	Keywords           string
+	RunStatuses        []string
+	Types              []string
+	Suffixes           []string
+	Name               string
+	DocIDs             []string
+	DocIDFilterApplied bool
+	CreateTimeFrom     int64
+	CreateTimeTo       int64
+	OrderBy            string
+	Desc               bool
+	Offset             int
+	Limit              int
+	Metadata           map[string][]string
+	EmptyMetadata      bool
+	ForFilter          bool
+}
 
-	if err := DB.Model(&entity.Document{}).Where("kb_id = ?", kbID).Count(&total).Error; err != nil {
+// ListByKBIDWithOptions applies the same active-document selection to both
+// the count and the page. Direct uploads need not have a file tree link.
+func (dao *DocumentDAO) ListByKBIDWithOptions(db *gorm.DB, tenantID string, opts DocumentListOptions) ([]entity.DocumentListItem, int64, error) {
+	query := applyDocumentListFilters(db, opts)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	orderBy := documentListOrderColumn(opts.OrderBy)
+	if opts.Desc {
+		orderBy += " DESC"
+	}
+	var rows []entity.DocumentListItem
+	err := query.Select("document.*, pipeline.title AS pipeline_name, author.nickname AS nickname").
+		Joins("LEFT JOIN t_ai_user_canvases AS pipeline ON pipeline.id = document.pipeline_id AND pipeline.user_id = ?", tenantID).
+		Joins("LEFT JOIN t_ai_users AS author ON author.id = document.created_by").
+		Order(orderBy).Order("document.id ASC").Offset(opts.Offset).Limit(opts.Limit).Scan(&rows).Error
+	return rows, total, err
+}
 
-	err := DB.Where("kb_id = ?", kbID).Offset(offset).Limit(limit).Find(&documents).Error
-	return documents, total, err
+// ListIDsByKBIDWithOptions projects the fields needed to resolve metadata
+// filters before pagination. The SQL-only engine keeps metadata on this row.
+func (dao *DocumentDAO) ListIDsByKBIDWithOptions(db *gorm.DB, opts DocumentListOptions, sqlMetadata bool) ([]entity.Document, error) {
+	fields := "document.id"
+	if sqlMetadata {
+		fields += ", document.meta_fields"
+	}
+	if opts.ForFilter {
+		fields += ", document.run, document.suffix"
+	}
+	var rows []entity.Document
+	err := applyDocumentListFilters(db, opts).Select(fields).Order("document.id ASC").Scan(&rows).Error
+	return rows, err
+}
+
+// GetFilterByKBID summarizes exactly the rows that survived metadata filtering.
+func (dao *DocumentDAO) GetFilterByKBID(rows []entity.Document) map[string]any {
+	suffixes, statuses := map[string]int64{}, map[string]int64{}
+	for _, row := range rows {
+		if row.Suffix != "" {
+			suffixes[row.Suffix]++
+		}
+		if row.Run != nil {
+			statuses[*row.Run]++
+		}
+	}
+	return map[string]any{"suffix": suffixes, "run_status": statuses}
+}
+
+func applyDocumentListFilters(db *gorm.DB, opts DocumentListOptions) *gorm.DB {
+	query := db.Table("t_ai_documents AS document").Where("document.kb_id = ? AND document.status = ?", opts.KbID, string(entity.StatusValid))
+	if term := strings.TrimSpace(opts.Keywords); term != "" {
+		query = query.Where("document.name ILIKE ?", "%"+term+"%")
+	}
+	if len(opts.RunStatuses) > 0 {
+		query = query.Where("document.run IN ?", opts.RunStatuses)
+	}
+	if len(opts.Types) > 0 {
+		query = query.Where("document.type IN ?", opts.Types)
+	}
+	if len(opts.Suffixes) > 0 {
+		query = query.Where("document.suffix IN ?", opts.Suffixes)
+	}
+	if opts.Name != "" {
+		query = query.Where("document.name = ?", opts.Name)
+	}
+	if opts.DocIDFilterApplied {
+		// ANY handles a large candidate list as one parameter. Empty selections match no rows.
+		query = query.Where("document.id = ANY(?)", pq.Array(opts.DocIDs))
+	}
+	if opts.CreateTimeFrom > 0 {
+		query = query.Where("document.create_time >= ?", opts.CreateTimeFrom)
+	}
+	if opts.CreateTimeTo > 0 {
+		query = query.Where("document.create_time <= ?", opts.CreateTimeTo)
+	}
+	return query
+}
+
+func documentListOrderColumn(orderBy string) string {
+	switch orderBy {
+	case "update_time":
+		return "document.update_time"
+	case "name":
+		return "document.name"
+	case "size":
+		return "document.size"
+	case "type":
+		return "document.type"
+	case "run":
+		return "document.run"
+	default:
+		return "document.create_time"
+	}
 }
 
 // DeleteByTenantID deletes all documents by tenant ID (hard delete)

@@ -25,6 +25,7 @@ import (
 	"io"
 	"mime/multipart"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"net/http"
 	"net/url"
@@ -65,7 +66,7 @@ type documentServiceIface interface {
 	GetMetadataByKBs(context.Context, string, []string) (map[string]interface{}, error)
 	GetThumbnails(context.Context, string, []string) (map[string]*string, error)
 	GetDocumentImage(context.Context, string, string) ([]byte, string, error)
-	ListDatasetDocuments(context.Context, string, string, int, int, string, bool) (*service.DatasetDocuments, common.ErrorCode, error)
+	ListDocumentsByDatasetIDWithOptions(context.Context, string, dao.DocumentListOptions, int, int) (*service.DatasetDocuments, common.ErrorCode, error)
 	UpdateDatasetDocument(context.Context, string, string, string, *service.UpdateDatasetDocumentRequest, map[string]bool) (*service.UpdateDatasetDocumentResponse, common.ErrorCode, error)
 	StopParseDocuments(context.Context, string, string, []string) (int, error)
 	DeleteDocuments(context.Context, string, string, []string, bool) (int, error)
@@ -1201,4 +1202,229 @@ func isValidHTTPURL(raw string) bool {
 		return false
 	}
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		jsonError(c, code, message)
+		return
+	}
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil {
+		jsonError(c, common.CodeBadRequest, "invalid page")
+		return
+	}
+	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	if err != nil {
+		jsonError(c, common.CodeBadRequest, "invalid page_size")
+		return
+	}
+
+	opts, errMsg := parseDocumentListOptions(c, c.Param("dataset_id"))
+	if errMsg != "" {
+		jsonError(c, common.CodeDataError, errMsg)
+		return
+	}
+	result, code, err := h.documentService.ListDocumentsByDatasetIDWithOptions(c.Request.Context(), user.ID, opts, page, pageSize)
+	if errors.Is(err, service.ErrDatasetAccessDenied) {
+		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		return
+	}
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+	if opts.ForFilter {
+		jsonResponse(c, common.CodeSuccess, gin.H{"total": result.Total, "filter": result.Filter}, "success")
+		return
+	}
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}
+
+func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentListOptions, string) {
+	opts := dao.DocumentListOptions{
+		KbID:      datasetID,
+		Keywords:  c.Query("keywords"),
+		OrderBy:   c.DefaultQuery("orderby", "create_time"),
+		ForFilter: c.Query("type") == "filter",
+		Suffixes:  queryValues(c, "suffix"),
+		Types:     queryValues(c, "types"),
+	}
+
+	var err error
+	opts.Desc, err = strconv.ParseBool(c.DefaultQuery("desc", "true"))
+	if err != nil {
+		return opts, "invalid desc"
+	}
+	for _, kind := range opts.Types {
+		switch kind {
+		case "pdf", "doc", "visual", "aural", "virtual", "folder", "other":
+		default:
+			return opts, "Invalid document type"
+		}
+	}
+	statuses := queryValues(c, "run", "run_status")
+	opts.RunStatuses = normalizeRunStatusFilter(statuses)
+	if len(statuses) > 0 && len(opts.RunStatuses) == 0 {
+		return opts, "Invalid filter run status conditions"
+	}
+
+	opts.Name = c.Query("name")
+	docID := strings.TrimSpace(c.Query("id"))
+	docIDs := queryValues(c, "ids")
+	query := c.Request.URL.Query()
+	if (query.Has("id") && docID == "") || ((query.Has("ids") || query.Has("ids[]")) && len(docIDs) == 0) {
+		return opts, "Document IDs cannot be blank"
+	}
+	if docID != "" && len(docIDs) > 0 {
+		return opts, fmt.Sprintf("Should not provide both 'id':%s and 'ids'%v", docID, docIDs)
+	}
+	if docID != "" {
+		opts.DocIDs = []string{docID}
+		opts.DocIDFilterApplied = true
+	} else if len(docIDs) > 0 {
+		opts.DocIDs = docIDs
+		opts.DocIDFilterApplied = true
+	}
+
+	if v := c.Query("create_time_from"); v != "" {
+		createTimeFrom, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return opts, "create_time_from must be an integer"
+		}
+		opts.CreateTimeFrom = createTimeFrom
+	}
+	if v := c.Query("create_time_to"); v != "" {
+		createTimeTo, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return opts, "create_time_to must be an integer"
+		}
+		opts.CreateTimeTo = createTimeTo
+	}
+
+	opts.Metadata, err = parseMetadataQuery(query)
+	if err != nil {
+		return opts, err.Error()
+	}
+	opts.EmptyMetadata, err = strconv.ParseBool(c.DefaultQuery("return_empty_metadata", "false"))
+	if err != nil {
+		return opts, "invalid return_empty_metadata"
+	}
+	for _, value := range opts.Metadata["empty_metadata"] {
+		empty, err := strconv.ParseBool(value)
+		if err != nil {
+			return opts, "invalid empty_metadata"
+		}
+		opts.EmptyMetadata = opts.EmptyMetadata || empty
+	}
+	delete(opts.Metadata, "empty_metadata")
+	return opts, ""
+}
+
+func parseMetadataQuery(values url.Values) (map[string][]string, error) {
+	metadata := map[string][]string{}
+	if raw := strings.TrimSpace(values.Get("metadata")); raw != "" {
+		var parsed map[string]any
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&parsed); err != nil || parsed == nil || decoder.Decode(new(any)) != io.EOF {
+			return nil, fmt.Errorf("metadata must be a JSON object")
+		}
+		for key, value := range parsed {
+			items, err := interfaceToStringSlice(value)
+			if err != nil {
+				return nil, err
+			}
+			if len(items) > 0 {
+				metadata[key] = items
+			}
+		}
+	}
+	for key, vals := range values {
+		if !strings.HasPrefix(key, "metadata[") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(key, "metadata["), "[]")
+		name, ok := strings.CutSuffix(name, "]")
+		if !ok || name == "" || strings.ContainsAny(name, "[]") {
+			return nil, fmt.Errorf("invalid metadata key")
+		}
+		for _, value := range vals {
+			if label := strings.TrimSpace(value); label != "" {
+				metadata[name] = append(metadata[name], label)
+			}
+		}
+	}
+	return metadata, nil
+}
+
+func interfaceToStringSlice(value any) ([]string, error) {
+	items, ok := value.([]any)
+	if !ok {
+		items = []any{value}
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		switch item.(type) {
+		case nil:
+			continue
+		case string, json.Number, bool:
+			if label := strings.TrimSpace(fmt.Sprint(item)); label != "" {
+				out = append(out, label)
+			}
+		default:
+			return nil, fmt.Errorf("metadata values must be scalars or arrays of scalars")
+		}
+	}
+	return out, nil
+}
+
+func queryValues(c *gin.Context, names ...string) []string {
+	values := make([]string, 0)
+	for _, name := range names {
+		values = append(values, c.QueryArray(name)...)
+		values = append(values, c.QueryArray(name+"[]")...)
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func normalizeRunStatusFilter(statuses []string) []string {
+	if len(statuses) == 0 {
+		return nil
+	}
+	statusTextToNumeric := map[string]string{
+		"UNSTART":  string(entity.TaskStatusUnstart),
+		"RUNNING":  string(entity.TaskStatusRunning),
+		"CANCEL":   string(entity.TaskStatusCancel),
+		"DONE":     string(entity.TaskStatusDone),
+		"FAIL":     string(entity.TaskStatusFail),
+		"SCHEDULE": string(entity.TaskStatusSchedule),
+	}
+	validStatuses := map[string]bool{
+		string(entity.TaskStatusUnstart):  true,
+		string(entity.TaskStatusRunning):  true,
+		string(entity.TaskStatusCancel):   true,
+		string(entity.TaskStatusDone):     true,
+		string(entity.TaskStatusFail):     true,
+		string(entity.TaskStatusSchedule): true,
+	}
+	out := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		normalized := statusTextToNumeric[strings.ToUpper(status)]
+		if normalized == "" {
+			normalized = status
+		}
+		if !validStatuses[normalized] {
+			return nil
+		}
+		out = append(out, normalized)
+	}
+	return out
 }
