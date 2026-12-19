@@ -95,3 +95,23 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 	metadata = AgentUploadDescriptor{ID: descriptor.ID, Name: *descriptor.Name, CreatedBy: descriptor.CreatedBy, MIMEType: *descriptor.MIMEType, Size: *descriptor.Size, CreatedAt: *descriptor.CreatedAt, Extension: *descriptor.Extension}
 	return metadata, blob, nil
 }
+
+// DownloadAttachment reads a generated file in the authenticated caller's
+// namespace. These objects have no upload descriptor or "-downloads" suffix.
+func (s *FileService) DownloadAttachment(ctx context.Context, userID, id string) ([]byte, error) {
+	if userID == "" || !runtimeUploadID.MatchString(id) {
+		return nil, ErrAgentFileUnavailable
+	}
+	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
+	reader, ok := store.(storage.ContextReader)
+	if !ok {
+		return nil, fmt.Errorf("attachment storage unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	blob, err := reader.GetContext(ctx, userID, id)
+	if errors.Is(err, storage.ErrNotFound) || (err == nil && blob == nil) {
+		return nil, ErrAgentFileUnavailable
+	}
+	return blob, err
+}
