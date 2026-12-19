@@ -452,10 +452,11 @@ def chat_solo(
         msg[-1]["content"] += attachments
     if llm_type == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
+    vision_args = {"images": image_files} if llm_type == "image2text" else {}
     if stream:
         last_ans = ""
         delta_ans = ""
-        for ans in chat_mdl.chat_streamly(prompt_config.get("system", ""), msg, dialog.llm_setting):
+        for ans in chat_mdl.chat_streamly(prompt_config.get("system", ""), msg, dialog.llm_setting, **vision_args):
             answer = ans
             delta_ans = ans[len(last_ans) :]
             if num_tokens_from_string(delta_ans) < 16:
@@ -466,7 +467,7 @@ def chat_solo(
         if delta_ans:
             yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans), "prompt": "", "created_at": time.time()}
     else:
-        answer = chat_mdl.chat(prompt_config.get("system", ""), msg, dialog.llm_setting)
+        answer = chat_mdl.chat(prompt_config.get("system", ""), msg, dialog.llm_setting, **vision_args)
         user_content = msg[-1].get("content", "[content not available]")
         logging.debug(f"User: {user_content}|Assistant: {answer}")
         yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, answer), "prompt": "", "created_at": time.time()}
@@ -731,6 +732,11 @@ def _bind_chat_trace(bundles: tuple[Any, ...], trace_context: dict[str, Any], te
         bundle.langfuse_user_id = user_id
 
 
+def _empty_response_applies(knowledges: list[str], text_attachments_content: str, image_attachments: list[str], image_files: list[bytes]) -> bool:
+    """Use the canned answer only when retrieval and user attachments both lack context."""
+    return not knowledges and not text_attachments_content and not image_attachments and not image_files
+
+
 def chat(
     dialog: Any,
     messages: list[dict[str, Any]],
@@ -959,7 +965,7 @@ def chat(
     logging.debug("{}->{}".format(" ".join(questions), "\n->".join(knowledges)))
 
     retrieval_ts = timer()
-    if has_retrieval_source and not knowledges and prompt_config.get("empty_response"):
+    if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
         yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res)}
         return {"answer": prompt_config["empty_response"], "reference": kbinfos}
@@ -1383,7 +1389,7 @@ async def async_chat(
     logging.debug("{}->{}".format(" ".join(questions), "\n->".join(knowledges)))
 
     retrieval_ts = timer()
-    if has_retrieval_source and not knowledges and prompt_config.get("empty_response"):
+    if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
         yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res), "final": True}
         return

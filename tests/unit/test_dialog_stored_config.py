@@ -6,8 +6,10 @@ documented ``{"type": ...}`` shape and PUT stored ``llm_setting: null``.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -156,3 +158,58 @@ async def test_async_chat_retrieves_with_per_dialog_limits(retrieval_calls: list
                 pass
         assert (retrieval_calls[-1]["top"], retrieval_calls[-1]["top_n"], dialog.top_k) == (expected, size, stored)
     assert len(retrieval_calls) == len(_TOP_K_CASES)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("solo", [False, True])
+@pytest.mark.parametrize("capability", ["chat", "image2text"])
+async def test_attachment_routing_at_generation(
+    retrieval_calls: list[dict[str, Any]], db: Session, async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, stream: bool, asynchronous: bool, solo: bool, capability: str
+) -> None:
+    dialog = _dialog(None)
+    dialog.prompt_config["empty_response"] = "No matching documents"
+    dialog.llm_setting = {"temperature": 0.25}
+    messages = [
+        {
+            "role": "user",
+            "content": "question",
+            "files": [
+                {"id": "picture", "created_by": "owner", "name": "a.png", "mime_type": "image/png"},
+                {"id": "note", "created_by": "owner", "name": "b.txt", "mime_type": "text/plain"},
+            ],
+        }
+    ]
+    monkeypatch.setattr(dialog_service, "_resolve_dialog_primary_model_config", lambda *_: {"mdl_type": capability, "llm_name": "model", "max_tokens": 8192})
+    monkeypatch.setattr(dialog_service.FileService, "get_blob", lambda owner, key: {"picture": b"image", "note": b"note"}[key])
+    monkeypatch.setattr(dialog_service.FileService, "parse", lambda name, blob, *args: blob.decode())
+    method = ("async_" if asynchronous else "") + "chat" + (("_streamly_delta" if asynchronous else "_streamly") if stream else "")
+    call = Mock(side_effect=_GenerationReached)
+    monkeypatch.setattr(_ChatBundle, method, call)
+    if solo:
+        monkeypatch.setattr(dialog_service, "LLMBundle", lambda *args, **kwargs: _ChatBundle())
+    with pytest.raises(_GenerationReached):
+        if asynchronous:
+            iterator = dialog_service.async_chat_solo(db, dialog, messages, stream=stream) if solo else dialog_service.async_chat(dialog, messages, async_db, stream=stream)
+            async for _ in iterator:
+                pass
+        elif solo:
+            list(dialog_service.chat_solo(db, dialog, messages, stream=stream))
+        else:
+            # The legacy synchronous retriever owns its event loop and session.
+            def run_sync_chat() -> None:
+                with Session() as sync_db:
+                    list(dialog_service.chat(dialog, messages, sync_db, stream=stream))
+
+            await asyncio.to_thread(run_sync_chat)
+    call.assert_called_once()
+    prompt, history, settings = call.call_args.args
+    assert settings["temperature"] == 0.25
+    assert "note" in (str(history) if solo else prompt)
+    if capability == "image2text":
+        assert call.call_args.kwargs["images"] == [b"image"]
+        assert isinstance(history[-1]["content"], str)
+    else:
+        assert "images" not in call.call_args.kwargs
+        assert history[-1]["content"][-1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}}
+    assert messages[0]["content"] == "question"

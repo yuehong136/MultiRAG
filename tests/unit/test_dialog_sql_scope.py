@@ -78,3 +78,17 @@ async def test_absent_scope_keeps_existing_behavior(sql_boundary: SimpleNamespac
     result = await dialog_service.use_sql("show values", {"value": "Value"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=kb_ids)
     assert result is not None
     assert "WHERE kb_id" not in sql_boundary.retrieve.call_args.args[0]
+
+
+@pytest.mark.parametrize("source", [[], ["doc_id"], ["docnm_kwd"], ["doc_id", "docnm_kwd"]])
+async def test_sql_source_header_matches_separator_and_rows(sql_boundary: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, source: list[str]) -> None:
+    monkeypatch.setattr(dialog_service.settings, "DOC_ENGINE", "elasticsearch")
+    columns = [*source, "value"]
+    sql_boundary.retrieve.return_value = {"columns": [{"name": name} for name in columns], "rows": [[*source, 7]]}
+    sql_boundary.model.async_chat.return_value = "SELECT " + ",".join(columns) + " FROM chunks"
+    result = await dialog_service.use_sql("show values", {"value": "Value"}, "tenant", ["dataset"], sql_boundary.model, kb_ids=[KB_ID])
+    assert result is not None
+    header, separator, row = result["answer"].strip().splitlines()[:3]
+    assert ("Source" in header) == (len(source) == 2)
+    assert header.count("|") == separator.count("|") == row.count("|")
+    assert "7" in row
