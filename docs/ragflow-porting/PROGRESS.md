@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 48b77022 后二十项本地集成
+
+从 `7c1edca15e4f66503ff062701d71ad591c88a51a` 起，20 个提交、179 条路径变动及 40 个子项完成本地定向验收。已派与连续本地验收末项均为 `3633d0849526a8f47551621f0df004836a398aa5`。受验后端 `8dce8e7a8cc8928fe030e96afae5028662657e0e`，Web pin `2db8913bd132222e76c18b3399d783b298940a4a`。下一项从 `5af361ed688759722249140d8df16bfd8073be43` 开始。未推送，远程 CI 待运行。详见[逐项结论与基线限制](batch-after-48b77022.md)。
+
 ## 2026-12-19 · 78db4e94 后二十项本地集成
 
 从 `61ac1c1dff422a0ff955dc339f4203dfa7b7b3ec` 起，20 个提交、198 条路径变动和 36 个子项完成本地定向验收。已派与连续本地验收末项均为 `48b77022f427970591f39bcf9450c1d6a93bc41b`。受验后端 `fa1faa9b5d9c42633865adae4f2ea5745717bec4`，Web pin `dd248fb5b541755e3105375457b53abcbaf0ac0f`。Go 功能在生产 Python 的适配、混合上传回执升级、反馈权重与验证范围见[本批账本](batch-after-78db4e94.md)。下一项 `7c1edca15e4f66503ff062701d71ad591c88a51a` 修正 Go CLI API 命令，未派发。未推送，远程 CI 待运行。

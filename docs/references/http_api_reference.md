@@ -1099,6 +1099,18 @@ HTTP 状态与对应业务码。
 结果 `data` 是按创建时间倒序排列的任务数组，含任务、数据集和文档 ID、状态与进度。
 仅返回当前用户上传、仍有权访问的文档的解析和 Dataflow 任务。指定无权访问的数据集会返回业务错误。
 
+### 停止指定的文档摄取任务
+
+`PUT /api/v1/datasets/ingestion/tasks` 使用 JWT 或 API Key，提交 `{"tasks":["<id1>","<id2>"]}`。
+对应 CLI 命令 `STOP INGESTION TASKS 'id1 id2';`。传入 1 至 100 个互不相同的任务 ID。
+任务 ID 来自任务列表。文档提交命令 `START INGESTION 'doc-id' FROM 'dataset-id';` 和
+`PARSE DOCUMENTS 'doc1 doc2' FROM 'dataset-id';` 使用文档 ID，返回的成功数量只代表已受理。
+
+当前用户必须有权操作整个选择。不存在、无权操作或已经完成的任务会使整批请求失败。
+成功后 `data` 按请求顺序返回，例如 `[{"id":"<id1>","status":"STOPPED"},{"id":"<id2>","status":"STOPPED"}]`。
+Python 持久化取消标记并通知 worker，保留已写入的分块及未选中的任务。
+Go 独立摄取器对正在运行的作业返回 `STOPPING`。本接口不等待远端服务完全退出。
+
 ### 移除当前用户的文档摄取任务
 
 `DELETE /api/v1/datasets/ingestion/tasks` 使用 JWT 或 API Key，提交 `{"tasks":["<id1>","<id2>"]}`，
@@ -1652,6 +1664,16 @@ POST /retrieval
 }
 ```
 
+### 保存搜索的回答与导图
+
+`POST /api/v1/searches/{search_id}/completions` 接收非空 `question`，以 SSE 返回结果。
+仅当保存配置未指定 `kb_ids` 时，才使用请求中的库列表。显式空列表无法发起检索。
+客户端应检查每帧的业务码。成功以 `code=0`、`data=true` 结束，错误帧后不再发送成功标记。
+
+`POST /api/v1/chat/mindmap` 接收 `question` 和 `kb_ids`，可选 `search_id`。
+指定搜索应用后，服务端检查成员权限，合并并去重已保存和请求中的库，最多 100 个且须全部可访问。
+返回的树节点包含 `id` 与 `children`。分享页继续使用 `POST /api/v1/searchbots/mindmap`。
+
 ### 检索分数字段
 
 检索返回的 chunk，以及聊天、搜索应用和 Agent 引用中的 `reference.chunks`，都带以下三个分数。
@@ -1846,6 +1868,9 @@ Agent 的翻译工具，配置时只需选择源语言和目标语言。默认�
 创建时默认空字符串；更新省略或为 `null` 时保留，显式空字符串清空，GET 返回保存值。
 标签与 `canvas_category` 执行类别独立，任意业务标签不会将 Agent 改成 DataFlow；
 现有 owner 授权和草稿/发布生命周期继续适用。
+
+列表请求 `GET /api/v1/agents?canvas_type=Finance` 在可见范围内按标签精确匹配，可同时指定
+`canvas_category`。服务端在筛选后统计总数和分页。显式指定 `owner_ids` 时只返回获准范围内的指定所有者。
 
 ### 执行 Agent
 
@@ -2406,6 +2431,16 @@ Go 新增 HuaweiCloud、ModelScope、OrcaRouter 和 Qiniu 的目录、factory �
 现有 provider 的发现、Replicate rerank 和 xAI 音频按各自协议执行。具体能力、路径与
 明确不支持的功能统一见 [Go 模型驱动合同](../../internal/entity/models/README.md)。
 这些 Go 能力不改变 Python 生产模型目录；受控 HTTP/SQL/CLI 验收不等同真实供应商验证。
+
+## 连接器 API
+
+### Box 浏览器授权
+
+在 `/api/v1/connectors/box/oauth/web` 下，登录用户向 `POST /start` 提交应用的
+`client_id` 和 `client_secret`。保存返回的 `flow_id` 并在浏览器打开 `authorization_url`。
+由 Box 将浏览器带回已配置的 `GET /callback`，不要自行拼接回调参数。
+发起者向 `POST /result` 提交 `flow_id`。等待授权时返回 `RUNNING`，成功凭据只可领取一次。
+凭据仅用于保存连接器，避免在日志或页面中展示。
 
 ## 文件完整快照与历史
 
