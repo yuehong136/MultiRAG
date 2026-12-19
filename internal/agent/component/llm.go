@@ -29,6 +29,7 @@ import (
 
 	"multirag/internal/agent/component/prompts"
 	"multirag/internal/agent/runtime"
+	"multirag/internal/entity/models"
 
 	"go.uber.org/zap"
 	"multirag/internal/common"
@@ -47,6 +48,7 @@ type LLMParam struct {
 	Temperature  *float64
 	MaxTokens    *int
 	JSONOutput   bool
+	Thinking     string
 
 	// Driver is the provider driver to use (e.g. "openai", "dummy"). When
 	// empty, the default ChatInvoker will look up a driver from ModelID
@@ -80,6 +82,7 @@ type LLMInput struct {
 	Temperature  *float64
 	MaxTokens    *int
 	JSONOutput   bool
+	Thinking     string
 	Driver       string
 	APIKey       string
 }
@@ -108,6 +111,7 @@ type ChatInvoker interface {
 // dispatch a chat call. Driver / APIKey / ModelName are kept here so the
 // invoker can wire the right provider without the component caring.
 type ChatInvokeRequest struct {
+	Thinking         string
 	Driver           string
 	ModelName        string
 	APIKey           string
@@ -195,7 +199,7 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 	if chatModel == nil {
 		return nil, fmt.Errorf("component: resolved model is nil")
 	}
-	options := []model.Option{}
+	options := thinkingOptions(req.Thinking)
 	if req.Temperature != nil {
 		options = append(options, model.WithTemperature(float32(*req.Temperature)))
 	}
@@ -290,16 +294,19 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	}
 
 	var err error
-	p.SystemPrompt, err = resolvePrompt(ctx, p.SystemPrompt)
+	promptCtx, attachmentText, images := promptAttachments(ctx, p.SystemPrompt, p.UserPrompt, p.VisualFiles)
+	p.VisualFiles = images
+	p.SystemPrompt, err = resolvePrompt(promptCtx, p.SystemPrompt)
 	if err != nil {
 		common.Warn("component: LLM: resolve system_prompt", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return nil, fmt.Errorf("LLM system prompt: %w", err)
 	}
-	p.UserPrompt, err = resolvePrompt(ctx, p.UserPrompt)
+	p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
 	if err != nil {
 		common.Warn("component: LLM: resolve user_prompt", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return nil, fmt.Errorf("LLM user prompt: %w", err)
 	}
+	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
 	if p.Cite {
 		p.SystemPrompt = injectCitationPrompt(p.SystemPrompt)
 	}
@@ -318,7 +325,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		inv = newRetryInvoker(unwrapChatInvoker(inv), p.MaxRetries, delay)
 	}
 	request := ChatInvokeRequest{
-		ModelName: p.ModelID, Messages: msgs,
+		ModelName: p.ModelID, Messages: msgs, Thinking: p.Thinking,
 		Temperature: p.Temperature, TopP: p.TopP, MaxTokens: p.MaxTokens,
 		PresencePenalty: p.PresencePenalty, FrequencyPenalty: p.FrequencyPenalty,
 	}
@@ -351,7 +358,8 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 			resp = retry
 		}
 	}
-	out := map[string]any{"content": resp.Content, "thinking": resp.Thinking, "model": resp.Model, "stopped": resp.Stopped, "tokens": resp.Tokens}
+	out := BeOutput(resp.Content)
+	out["thinking"], out["model"], out["stopped"], out["tokens"] = resp.Thinking, resp.Model, resp.Stopped, resp.Tokens
 	if structured != nil {
 		out["structured"] = structured
 	}
@@ -393,6 +401,7 @@ func (c *LLMComponent) Inputs() map[string]string {
 		"model_id":          "Authorized tenant model ID",
 		"system_prompt":     "Optional system prompt prepended to the conversation",
 		"user_prompt":       "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
+		"thinking":          "Reasoning mode: enabled, disabled or provider default.",
 		"temperature":       "Sampling temperature (0.0-2.0). Optional.",
 		"top_p":             "Optional nucleus sampling cutoff between 0 and 1.",
 		"presence_penalty":  "Presence penalty supplied to the configured chat invoker.",
@@ -433,6 +442,66 @@ func buildMessages(system, user string) []schema.Message {
 }
 
 var dataImagePattern = regexp.MustCompile(`data:image/[a-zA-Z0-9.+-]+;base64,[a-zA-Z0-9+/]+={0,2}`)
+
+func thinkingOptions(thinking string) []model.Option {
+	if thinking == "enabled" || thinking == "disabled" {
+		return []model.Option{models.WithThinking(thinking == "enabled")}
+	}
+	return nil
+}
+
+// promptAttachments keeps the shared canvas immutable. Explicit references
+// see just the text values. Images use the multimodal channel exactly once.
+func promptAttachments(ctx context.Context, system, user string, visual []string) (context.Context, string, []string) {
+	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if state == nil {
+		return ctx, "", visual
+	}
+	var texts []string
+	images := slices.Clone(visual)
+	collect := func(value string) {
+		if strings.HasPrefix(value, "data:image/") {
+			if !slices.Contains(images, value) {
+				images = append(images, value)
+			}
+		} else if value != "" {
+			texts = append(texts, value)
+		}
+	}
+	switch files := state.GetSys("files").(type) {
+	case []any:
+		for _, f := range files {
+			if s, ok := f.(string); ok {
+				collect(s)
+			}
+		}
+	case []string:
+		for _, f := range files {
+			collect(f)
+		}
+	}
+	needsFiles := func(template string) bool {
+		return slices.Contains(runtime.ExtractRefs(template), "sys.files") || (runtime.ContainsJinjaSyntax(template) && strings.Contains(template, "sys.files"))
+	}
+	if needsFiles(system) || needsFiles(user) {
+		view := runtime.NewCanvasState("", "")
+		view.Outputs = state.Snapshot()
+		view.Sys, view.Env, view.Globals = state.SnapshotNamespaces()
+		view.SetSys("files", texts)
+		return runtime.WithState(ctx, view), "", images
+	}
+	return ctx, strings.Join(texts, "\n\n"), images
+}
+
+func appendUploadText(user, text string) string {
+	if text == "" {
+		return user
+	}
+	if user == "" {
+		return text
+	}
+	return user + "\n\n" + text
+}
 
 func visualFileValues(raw any) ([]string, error) {
 	if raw == nil {
@@ -551,6 +620,9 @@ func prependHistory(current []schema.Message, history []map[string]any, window i
 // the e2e compile+invoke path doesn't do.
 func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 	p := base
+	if v, ok := inputs["thinking"].(string); ok && (v == "enabled" || v == "disabled") {
+		p.Thinking = v
+	}
 	if v, ok := stringFrom(inputs, "model_id"); ok {
 		p.ModelID = v
 	} else if v, ok := stringFrom(inputs, "llm_id"); ok {
