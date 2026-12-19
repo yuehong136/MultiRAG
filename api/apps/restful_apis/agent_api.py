@@ -27,6 +27,8 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.convertors import StringConvertor, register_url_convertor
+from starlette.datastructures import UploadFile as FormUploadFile
+from starlette.types import Message
 
 from api.apps import manager
 from api.apps.services.agent_background_tasks import start_agent_task
@@ -49,7 +51,7 @@ from api.db.services.canvas_service import (
 from api.db.services.canvas_service import (
     completion as agent_completion,
 )
-from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError, UploadInfoArgumentError
+from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError, UploadInfoArgumentError, UploadInfoCleanupError
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.runtime_attachment_service import GENERATED_FILES, RuntimeAttachmentService
 from api.db.services.task_cancellation_service import bind_canvas_task, require_canvas
@@ -62,7 +64,7 @@ from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from common.constants import RetCode
-from common.misc_utils import get_uuid, thread_pool_exec
+from common.misc_utils import get_uuid
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
 
 
@@ -1989,10 +1991,27 @@ def get_agent(canvas_id: str, db: Session = Depends(get_db), user=Depends(manage
     return get(canvas_id, db, user)
 
 
+def _is_truthy(value: object) -> bool:
+    if isinstance(value, int):
+        return value != 0
+    return isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _allow_anonymous_webhook(security_cfg: object) -> bool:
+    return isinstance(security_cfg, dict) and _is_truthy(security_cfg.get("allow_anonymous"))
+
+
 @router.api_route("/agents/{agent_id}/webhook", methods=["POST", "GET", "PUT", "PATCH", "DELETE", "HEAD"], summary="Webhook触发代理")
+async def webhook(agent_id: str, request: Request, db: AsyncSession = Depends(get_async_db)) -> Response:
+    return await _webhook_impl(agent_id, request, db, test_owner_id=None)
+
+
 @router.api_route("/agents/{agent_id}/webhook/test", methods=["POST", "GET", "PUT", "PATCH", "DELETE", "HEAD"], summary="Webhook测试")
-# async-db-ok: blocking service calls are dispatched through thread_pool_exec
-async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)) -> Response:
+async def webhook_test(agent_id: str, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> Response:
+    return await _webhook_impl(agent_id, request, db, test_owner_id=user.id)
+
+
+async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, test_owner_id: str | None) -> Response:
     """
     通过Webhook触发代理执行（增强版）
 
@@ -2012,12 +2031,15 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
     Returns:
         根据执行模式返回响应或SSE流
     """
-    is_test = request.url.path.endswith("/webhook/test")
+    is_test = test_owner_id is not None
     start_ts = time.time()
 
     # 1. Fetch canvas by agent_id
-    cvs = await thread_pool_exec(UserCanvasService.get_by_id, db, agent_id)
-    if not cvs:
+    cvs = await db.get(UserCanvas, agent_id)
+    if is_test and (cvs is None or cvs.user_id != test_owner_id):
+        return get_json_result(retcode=RetCode.OPERATING_ERROR, retmsg="Only the owner of the agent is authorized for this operation.", data=False)
+
+    if cvs is None:
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Canvas not found.")
 
     # 2. Check canvas category
@@ -2028,6 +2050,10 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
     dsl = getattr(cvs, "dsl", None)
     if not isinstance(dsl, dict):
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Invalid DSL format.")
+
+    # Release the read transaction before waiting on an external sender.
+    owner_id = cvs.user_id
+    await db.rollback()
 
     # 4. Check webhook configuration in DSL
     webhook_cfg = {}
@@ -2048,40 +2074,39 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg=f"HTTP method '{request_method}' not allowed for this webhook.")
 
     # 6. Validate webhook security
-    async def validate_webhook_security(security_cfg: dict):
-        """Validate webhook security rules based on security configuration."""
-        if not security_cfg:
-            return  # No security config → allowed by default
+    async def validate_webhook_security(security_cfg: dict[str, Any]) -> int:
+        """Validate webhook security rules and return the bound on actual received bytes."""
+        if not isinstance(security_cfg, dict) or not security_cfg:
+            raise ValueError("Webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks.")
 
         # 1. Validate max body size
-        await _validate_max_body_size(security_cfg)
+        limit = _validate_max_body_size(security_cfg)
 
         # 2. Validate IP whitelist
         _validate_ip_whitelist(security_cfg)
 
         # 3. Validate rate limiting
-        _validate_rate_limit(security_cfg)
+        await asyncio.to_thread(_validate_rate_limit, security_cfg)
 
         # 4. Validate authentication
         auth_type = security_cfg.get("auth_type", "none")
 
         if auth_type == "none":
-            return
-
-        if auth_type == "token":
+            if not _allow_anonymous_webhook(security_cfg):
+                raise ValueError("Anonymous webhook access requires allow_anonymous to be true")
+        elif auth_type == "token":
             _validate_token_auth(security_cfg)
         elif auth_type == "basic":
             _validate_basic_auth(security_cfg)
         elif auth_type == "jwt":
             _validate_jwt_auth(security_cfg)
         else:
-            raise Exception(f"Unsupported auth_type: {auth_type}")
+            raise ValueError("Unsupported webhook authentication type")
+        return limit
 
-    async def _validate_max_body_size(security_cfg):
-        """Check request size does not exceed max_body_size."""
-        max_size = security_cfg.get("max_body_size")
-        if not max_size:
-            return
+    def _validate_max_body_size(security_cfg: dict[str, Any]) -> int:
+        """Check declared length, including the default for old canvases."""
+        max_size = security_cfg.get("max_body_size") or "10MB"
 
         # Convert "10MB" → bytes
         units = {"kb": 1024, "mb": 1024**2}
@@ -2093,8 +2118,8 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
                 limit = int(size_str.replace(suffix, "")) * factor
                 break
 
-        if limit is None:
-            raise Exception("Invalid max_body_size format")
+        if limit is None or limit <= 0:
+            raise ValueError("Invalid max_body_size format")
 
         MAX_LIMIT = 10 * 1024 * 1024  # 10MB
         if limit > MAX_LIMIT:
@@ -2102,7 +2127,8 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
 
         content_length = request.headers.get("content-length")
         if content_length and int(content_length) > limit:
-            raise Exception(f"Request body too large: {content_length} > {limit}")
+            raise ValueError(f"Request body too large: {content_length} > {limit}")
+        return limit
 
     def _validate_ip_whitelist(security_cfg):
         """Allow only IPs listed in ip_whitelist."""
@@ -2125,10 +2151,8 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
         raise Exception(f"IP {client_ip} is not allowed by whitelist")
 
     def _validate_rate_limit(security_cfg: dict[str, Any]) -> None:
-        """Simple in-memory rate limiting using Redis token bucket."""
-        rl = security_cfg.get("rate_limit")
-        if not rl:
-            return
+        """Limit all methods of a webhook with the same Redis token bucket."""
+        rl = security_cfg.get("rate_limit") or {"limit": 60, "per": "minute"}
 
         limit = int(rl.get("limit", 60))
         if limit <= 0:
@@ -2162,29 +2186,32 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
             )
 
             allowed = int(res[0])
-            if allowed != 1:
-                raise Exception("Too many requests (rate limit exceeded)")
-
         except Exception as e:
-            raise Exception(f"Rate limit error: {e}")
+            raise ValueError("Webhook rate limit service unavailable.") from e
+        if allowed != 1:
+            raise ValueError("Too many requests (rate limit exceeded)")
 
-    def _validate_token_auth(security_cfg):
+    def _validate_token_auth(security_cfg: dict[str, Any]) -> None:
         """Validate header-based token authentication."""
         token_cfg = security_cfg.get("token", {})
         header = token_cfg.get("token_header")
         token_value = token_cfg.get("token_value")
 
+        if not header or not token_value:
+            raise ValueError("Invalid token authentication")
+        if is_test and header.lower() == "authorization":
+            header = "x-webhook-authorization"
         provided = request.headers.get(header)
-        if provided != token_value:
+        if not provided or not hmac.compare_digest(provided.encode(), token_value.encode()):
             raise Exception("Invalid token authentication")
 
-    def _validate_basic_auth(security_cfg):
+    def _validate_basic_auth(security_cfg: dict[str, Any]) -> None:
         """Validate HTTP Basic Auth credentials."""
         auth_cfg = security_cfg.get("basic_auth", {})
         username = auth_cfg.get("username")
         password = auth_cfg.get("password")
 
-        auth_header = request.headers.get("authorization", "")
+        auth_header = request.headers.get("x-webhook-authorization" if is_test else "authorization", "")
         if not auth_header.startswith("Basic "):
             raise Exception("Missing Basic Auth")
 
@@ -2192,19 +2219,19 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
             encoded = auth_header[6:]
             decoded = base64.b64decode(encoded).decode("utf-8")
             provided_user, provided_pass = decoded.split(":", 1)
-            if provided_user != username or provided_pass != password:
+            if not username or not password or not hmac.compare_digest(provided_user.encode(), username.encode()) or not hmac.compare_digest(provided_pass.encode(), password.encode()):
                 raise Exception("Invalid Basic Auth credentials")
         except Exception:
             raise Exception("Invalid Basic Auth credentials")
 
-    def _validate_jwt_auth(security_cfg):
+    def _validate_jwt_auth(security_cfg: dict[str, Any]) -> dict[str, Any]:
         """Validate JWT token in Authorization header."""
         jwt_cfg = security_cfg.get("jwt", {})
         secret = jwt_cfg.get("secret")
         if not secret:
             raise Exception("JWT secret not configured")
 
-        auth_header = request.headers.get("authorization", "")
+        auth_header = request.headers.get("x-webhook-authorization" if is_test else "authorization", "")
         if not auth_header.startswith("Bearer "):
             raise Exception("Missing Bearer token")
 
@@ -2263,21 +2290,29 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
 
     try:
         security_config = webhook_cfg.get("security", {})
-        await validate_webhook_security(security_config)
+        limit = await validate_webhook_security(security_config)
+        # A sender may omit Content-Length. Reject oversized streams before
+        # constructing the Canvas or passing any bytes to a file parser.
+        received = bytearray()
+        async for chunk in request.stream():
+            if len(received) + len(chunk) > limit:
+                raise ValueError("Request body too large")
+            received.extend(chunk)
     except Exception as e:
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg=str(e))
 
-    if not isinstance(cvs.dsl, str):
-        dsl_str = json.dumps(cvs.dsl, ensure_ascii=False)
-    else:
-        dsl_str = cvs.dsl
+    async def receive() -> Message:
+        return {"type": "http.request", "body": bytes(received), "more_body": False}
+
+    request = Request(request.scope, receive)
+    dsl_str = json.dumps(dsl, ensure_ascii=False)
 
     try:
         from agent.canvas import Canvas
 
         canvas = Canvas(
             dsl_str,
-            cvs.user_id,
+            owner_id,
             task_id=uuid4().hex,
             canvas_id=agent_id,
         )
@@ -2285,64 +2320,57 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg=str(e))
 
     # 7. Parse request body
-    async def parse_webhook_request(content_type):
+    async def parse_webhook_request(content_type: str | None) -> dict[str, Any]:
         """Parse request based on content-type and return structured data."""
         # 1. Query
         query_data = dict(request.query_params)
 
         # 2. Headers
-        header_data = dict(request.headers)
+        hidden = {"authorization", "proxy-authorization", "cookie", "x-api-key", "x-webhook-authorization"}
+        token_cfg = security_config.get("token")
+        if isinstance(token_cfg, dict) and isinstance(token_cfg.get("token_header"), str):
+            hidden.add(token_cfg["token_header"].lower())
+        header_data = {key: value for key, value in request.headers.items() if key.lower() not in hidden}
 
         # 3. Body
         ctype = request.headers.get("content-type", "").split(";")[0].strip()
         if ctype and content_type and ctype != content_type:
             raise ValueError(f"Invalid Content-Type: expect '{content_type}', got '{ctype}'")
 
-        body_data: dict = {}
-
-        try:
-            if ctype == "application/json":
-                body_data = await request.json() or {}
-
-            elif ctype == "multipart/form-data":
-                nonlocal canvas
-                form_data = await request.form()
-
-                body_data = {}
-
-                # Process regular form fields
-                for key, value in form_data.items():
-                    if not isinstance(value, UploadFile):
+        body_data: dict[str, Any] = {}
+        if ctype == "application/json":
+            if received:
+                body_data = await request.json()
+        elif ctype == "multipart/form-data":
+            async with request.form(max_files=10, max_part_size=limit) as form:
+                uploads: list[tuple[str, FormUploadFile]] = []
+                for key, value in form.multi_items():
+                    if isinstance(value, FormUploadFile):
+                        uploads.append((key, value))
+                    else:
                         body_data[key] = value
-
-                # Process file uploads
-                files_list = []
-                for key, value in form_data.items():
-                    if isinstance(value, UploadFile):
-                        if len(files_list) >= 10:
-                            raise Exception("Too many uploaded files")
-
-                        desc = await thread_pool_exec(FileService.upload_info, cvs.user_id, value, None)
-                        file_parsed = await canvas.get_files_async([desc])
-                        body_data[key] = file_parsed
-
-            elif ctype == "application/x-www-form-urlencoded":
-                form_data = await request.form()
-                body_data = dict(form_data)
-
-            else:
-                # text/plain / octet-stream / empty / unknown
-                raw = await request.body()
-                if raw:
+                if uploads:
+                    uploaded = await FileService.upload_infos(db, owner_id, [file for _, file in uploads])
+                    descriptors = uploaded if isinstance(uploaded, list) else [uploaded]
+                    # Webhook inputs contain parsed values, never raw file IDs.
+                    # Remove only the temporary uploads made by this request.
                     try:
-                        body_data = json.loads(raw.decode("utf-8"))
-                    except Exception:
-                        body_data = {}
-                else:
-                    body_data = {}
-
-        except Exception:
-            body_data = {}
+                        await db.rollback()
+                        contents = await canvas.get_files_async(descriptors)
+                        for (key, _), content in zip(uploads, contents, strict=True):
+                            body_data.setdefault(key, []).append(content)
+                    finally:
+                        with CancelScope(shield=True):
+                            await asyncio.to_thread(FileService._remove_runtime_blobs, owner_id, [item["id"] for item in descriptors])
+        elif ctype == "application/x-www-form-urlencoded":
+            async with request.form() as form:
+                body_data = dict(form)
+        elif received:
+            # Plain-text callers may supply JSON without a content type.
+            try:
+                body_data = json.loads(received)
+            except (ValueError, UnicodeError):
+                body_data = {}
 
         return {
             "query": query_data,
@@ -2504,7 +2532,12 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
 
         return True
 
-    parsed = await parse_webhook_request(webhook_cfg.get("content_types"))
+    try:
+        parsed = await parse_webhook_request(webhook_cfg.get("content_types"))
+    except UploadInfoCleanupError:
+        return get_data_error_result(retcode=RetCode.SERVER_ERROR, retmsg="Webhook upload cleanup could not be confirmed.")
+    except Exception:
+        return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg="Invalid webhook request body.")
     SCHEMA = webhook_cfg.get("schema", {"query": {}, "headers": {}, "body": {}})
 
     # Extract strictly by schema
@@ -2558,8 +2591,6 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
                 return body, "text/plain"
 
         body, content_type = parse_body(body_tpl)
-
-        owner_id = str(cvs.user_id)
 
         async def background_run() -> None:
             try:
@@ -2629,7 +2660,7 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
             try:
                 async for ans in canvas.run(
                     query="",
-                    user_id=cvs.user_id,
+                    user_id=owner_id,
                     webhook_payload=clean_request,
                 ):
                     if ans["event"] == "message":
@@ -2694,7 +2725,7 @@ async def webhook(agent_id: str, request: Request, db: Session = Depends(get_db)
 
 
 @router.get("/agents/{agent_id}/webhook/logs", summary="获取Webhook跟踪日志")
-async def webhook_trace(agent_id: str, request: Request) -> JSONResponse:
+async def webhook_trace(agent_id: str, request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> JSONResponse:
     """
     获取Webhook执行的跟踪日志
 
@@ -2705,6 +2736,9 @@ async def webhook_trace(agent_id: str, request: Request) -> JSONResponse:
     Returns:
         包含webhook执行事件的JSON响应
     """
+
+    if await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id)) != user.id:
+        return get_json_result(retcode=RetCode.OPERATING_ERROR, retmsg="Only the owner of the agent is authorized for this operation.", data=False)
 
     def encode_webhook_id(start_ts: str) -> str:
         WEBHOOK_ID_SECRET = "webhook_id_secret"
@@ -2729,7 +2763,7 @@ async def webhook_trace(agent_id: str, request: Request) -> JSONResponse:
     from core.utils.redis_conn import REDIS_CONN
 
     key = f"webhook-trace-{agent_id}-logs"
-    raw = REDIS_CONN.get(key)
+    raw = await asyncio.to_thread(REDIS_CONN.get, key)
 
     if since_ts is None:
         now = time.time()

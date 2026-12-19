@@ -65,7 +65,11 @@ def source_env(evidence: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict
 
         async def async_dependency() -> AsyncIterator[AsyncSession]:
             async with async_sessions() as db:
-                yield db
+                try:
+                    yield db
+                finally:
+                    db.expire_all()
+                    closed_sessions.append(True)
 
         monkeypatch.setattr(apps, "SessionLocal", sessions)
         monkeypatch.setattr(db_models, "SessionLocal", sessions)
@@ -206,7 +210,7 @@ async def test_webhook_http_releases_request_db_before_task_owned_sql_write(sour
     started, proceed, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     canvas_id = uuid4().hex
     env["canvas_ids"].append(canvas_id)
-    dsl = {"components": {"begin": {"obj": {"component_name": "Begin", "params": {"mode": "Webhook", "execution_mode": "Immediately"}}}}}
+    dsl = {"components": {"begin": {"obj": {"component_name": "Begin", "params": {"mode": "Webhook", "execution_mode": "Immediately", "security": {"auth_type": "none", "allow_anonymous": True}}}}}}
     with env["sessions"]() as db:
         db.add(UserCanvas(id=canvas_id, user_id=env["owners"][0], title="Before", canvas_type="Marketing", dsl=dsl))
         db.commit()
@@ -226,7 +230,7 @@ async def test_webhook_http_releases_request_db_before_task_owned_sql_write(sour
         before = len(env["closed_sessions"])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=apps.app), base_url="http://scratch") as client:
             response = await client.post(f"/api/v1/agents/{canvas_id}/webhook", json={})
-            assert response.status_code == 200
+            assert response.status_code == 200 and response.json() is None, response.text
             await started.wait()
             assert len(env["closed_sessions"]) > before
             # A later edit must survive background completion; only runtime DSL
@@ -245,3 +249,111 @@ async def test_webhook_http_releases_request_db_before_task_owned_sql_write(sour
                 assert (saved.title, saved.canvas_type) == ("Concurrent edit", "Finance")
     finally:
         await agent_background_tasks.stop_agent_tasks()
+
+
+def test_webhook_denies_implicit_access_and_restricts_test_traces(source_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, evidence: Path) -> None:
+    env = source_env
+    agent_id = uuid4().hex
+    env["canvas_ids"].append(agent_id)
+    url = f"/api/v1/agents/{agent_id}/webhook"
+    client = env["client"]
+    client.headers.pop("Authorization")
+    owner = {"Authorization": f"Bearer {env['tokens'][0]}"}
+    peer = {"Authorization": f"Bearer {env['tokens'][1]}"}
+    calls: list[dict[str, Any]] = []
+
+    def configure(security: dict[str, Any] | None, **fields: Any) -> None:
+        dsl = message_dsl("hook")
+        params = dsl["components"]["begin"]["obj"]["params"]
+        params.update(mode="Webhook", execution_mode="Streaming", **fields)
+        if security is not None:
+            params["security"] = security
+        with env["sessions"]() as db:
+            db.merge(UserCanvas(id=agent_id, user_id=env["owners"][0], title="Guarded hook", dsl=dsl))
+            db.commit()
+
+    async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        calls.append(kwargs["webhook_payload"]["input"])
+        yield {"event": "message", "data": {"content": "verified"}}
+        yield {"event": "workflow_finished", "data": {}}
+
+    monkeypatch.setattr(Canvas, "run", run)
+    for policy in (None, {}, {"auth_type": "none"}, {"allow_anonymous": "false"}, {"auth_type": "token", "token": {"token_header": "X-Hook"}}):
+        configure(policy)
+        response = client.post(url, json={})
+        assert response.json()["retcode"] == 400, response.text
+    assert not calls
+    configure({"auth_type": "none", "allow_anonymous": "YES"})
+    assert client.post(url + "/test", json={}).status_code == 401
+    assert client.post(url + "/test", json={}, headers=peer).json()["retcode"] == 103
+    assert client.get(url + "/logs").status_code == 401
+    assert client.get(url + "/logs", headers=peer).json()["retcode"] == 103
+    assert not calls
+    response = client.post(url, json={"number": 42})
+    assert response.json()["success"] is True and calls[0]["body"] == {"number": 42}
+    assert 0 < REDIS_CONN.REDIS.ttl(f"rl:tb:{agent_id}") <= 120
+    assert not REDIS_CONN.get(f"webhook-trace-{agent_id}-logs")
+
+    configure({"auth_type": "basic", "basic_auth": {"username": "u", "password": "p"}})
+    assert client.post(url + "/test", json={}, headers=owner).json()["retcode"] == 400
+    response = client.post(url + "/test", json={}, headers={**owner, "X-Webhook-Authorization": "Basic dTpw", "X-Public": "ok", "Cookie": "secret"})
+    assert response.json()["success"] is True, response.text
+    assert len(calls) == 2 and calls[-1]["headers"]["x-public"] == "ok"
+    assert not {"authorization", "x-webhook-authorization", "cookie"}.intersection(calls[-1]["headers"])
+    assert client.get(url + "/logs", params={"since_ts": 0}, headers=owner).json()["data"]["webhook_id"]
+    assert client.get(url + "/logs", params={"since_ts": 0}, headers=peer).json()["retcode"] == 103
+
+    configure({"auth_type": "none", "allow_anonymous": True, "max_body_size": "1KB"})
+    response = client.post(url, content=iter([b"x" * 900, b"x" * 200]))
+    assert response.json()["retcode"] == 400 and "too large" in response.json()["retmsg"]
+    assert len(calls) == 2
+    configure({"auth_type": "token", "token": {"token_header": "X-Hook", "token_value": "checked"}}, schema={"body": {"properties": {"file": {"type": "file"}}, "required": ["file"]}})
+    storage = MultiRAGMinio()
+    storage.bucket, storage.prefix_path = f"webhook-{uuid4().hex}", ""
+    manifest = evidence / "webhook-attachments.json"
+    manifest.write_text(json.dumps({"bucket": storage.bucket, "agent": agent_id}))
+    monkeypatch.setitem(vars(task_executor.settings), "STORAGE_IMPL", storage)
+    storage.conn.make_bucket(storage.bucket)
+    try:
+        files = {"file": ("notes.txt", b"Uploaded note", "text/plain")}
+        assert client.post(url, files=files).json()["retcode"] == 400
+        assert len(calls) == 2 and not list(storage.conn.list_objects(storage.bucket, recursive=True))
+        response = client.post(url, files=files, headers={"X-Hook": "checked"})
+        assert response.json()["success"] is True, response.text
+        assert len(calls) == 3 and "Uploaded note" in calls[-1]["body"]["file"][0]
+        assert "x-hook" not in calls[-1]["headers"]
+        assert not list(storage.conn.list_objects(storage.bucket, recursive=True))
+    finally:
+        for obj in storage.conn.list_objects(storage.bucket, recursive=True):
+            storage.conn.remove_object(storage.bucket, obj.object_name)
+        storage.conn.remove_bucket(storage.bucket)
+        assert not storage.conn.bucket_exists(storage.bucket)
+        manifest.write_text(json.dumps({"bucket": storage.bucket, "agent": agent_id, "absent": True}))
+
+
+@pytest.mark.parametrize("category", ["agent_canvas", "dataflow_canvas"])
+def test_agent_copy_is_a_private_unpublished_definition(source_env: dict[str, Any], category: str) -> None:
+    env = source_env
+    client = env["client"]
+    path = "/api/v1/agents"
+    source = {"title": "Original", "dsl": message_dsl("hello"), "permission": "team", "release": True, "canvas_category": category, "canvas_type": "Marketing", "description": "Notes"}
+    original = client.post(path, json=source).json()["data"]
+    env["canvas_ids"].append(original["id"])
+    detail = client.get(f"{path}/{original['id']}").json()["data"]
+    assert detail["user_id"] == env["owners"][0] and detail["release"] is True
+    payload = {key: detail[key] for key in ("dsl", "canvas_category", "canvas_type", "avatar", "description")}
+    payload.update(title="Original copy", permission="me")
+    result = client.post(path, json=payload).json()
+    assert result["retcode"] == 0 and result["data"]["release"] is False and result["data"]["permission"] == "me"
+    copy_id = result["data"]["id"]
+    env["canvas_ids"].append(copy_id)
+    assert copy_id != original["id"] and result["data"]["canvas_category"] == category
+    assert client.post(path, json=payload).json()["retcode"] != 0
+    assert client.get(f"{path}/{copy_id}", headers={"Authorization": f"Bearer {env['tokens'][1]}"}).json()["retcode"] != 0
+    with env["sessions"]() as db:
+        original_row = db.get(UserCanvas, original["id"])
+        copy_row = db.get(UserCanvas, copy_id)
+        assert (original_row.title, original_row.permission, original_row.release) == ("Original", "team", True)
+        assert (copy_row.title, copy_row.permission, copy_row.release) == ("Original copy", "me", False)
+        assert (copy_row.canvas_type, copy_row.description, copy_row.dsl) == ("Marketing", "Notes", original_row.dsl)
+        assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.user_id == env["owners"][0])) == 2

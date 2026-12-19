@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from agent.canvas import Canvas
@@ -71,10 +71,12 @@ async def test_invite_background_tasks_continue_after_failure_and_propagate_canc
 
 @pytest.mark.parametrize("exit_kind", ["success", "error", "cancel"])
 async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: pytest.MonkeyPatch, exit_kind: str) -> None:
+    from core.utils.redis_conn import REDIS_CONN
+
+    monkeypatch.setattr(REDIS_CONN, "lua_token_bucket", lambda **kwargs: [1, 59])
     started, proceed, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    dsl = {"components": {"begin": {"obj": {"component_name": "Begin", "params": {"mode": "Webhook", "execution_mode": "Immediately"}}}}}
+    dsl = {"components": {"begin": {"obj": {"component_name": "Begin", "params": {"mode": "Webhook", "execution_mode": "Immediately", "security": {"auth_type": "none", "allow_anonymous": True}}}}}}
     canvas_row = UserCanvas(id="agent", user_id="owner", dsl=dsl, canvas_category="agent_canvas")
-    monkeypatch.setattr(agent_api.UserCanvasService, "get_by_id", lambda *_: canvas_row)
     monkeypatch.setattr(Canvas, "__init__", lambda *args, **kwargs: None)
     monkeypatch.setattr(Canvas, "__str__", lambda self: json.dumps({"executed": True}))
 
@@ -108,9 +110,10 @@ async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: 
     request = Request(
         {"type": "http", "method": "POST", "path": "/api/v1/agents/agent/webhook", "query_string": b"", "headers": [(b"content-type", b"application/json")], "client": ("127.0.0.1", 1)}, receive
     )
-    with Session() as db:
+    async with AsyncSession() as db:
+        monkeypatch.setattr(db, "get", AsyncMock(return_value=canvas_row))
         response = await agent_api.webhook("agent", request, db)
-    assert response.status_code == 200
+    assert response.status_code == 200 and response.body == b"null", response.body
     await started.wait()
     if exit_kind == "cancel":
         await agent_background_tasks.stop_agent_tasks()
