@@ -3788,6 +3788,15 @@
             "llm": []
         },
         {
+            "name": "SoMark",
+            "logo": "",
+            "tags": "OCR",
+            "url": "https://somark.cn/api/v1",
+            "status": "1",
+            "rank": "930",
+            "llm": []
+        },
+        {
             "name": "n1n",
             "logo": "",
             "tags": "LLM",

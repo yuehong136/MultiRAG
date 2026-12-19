@@ -31,6 +31,8 @@ from common.constants import (
     OPENDATALOADER_ENV_KEYS,
     PADDLEOCR_DEFAULT_CONFIG,
     PADDLEOCR_ENV_KEYS,
+    SOMARK_DEFAULT_CONFIG,
+    SOMARK_ENV_KEYS,
     LLMType,
 )
 
@@ -379,7 +381,7 @@ class TenantLLMService(CommonService):
                 payload = json.loads(instance.api_key or "{}")
             except (TypeError, ValueError):
                 continue
-            if isinstance(payload, dict) and all(payload.get(key, value) == value for key, value in config.items()):
+            if isinstance(payload, dict) and (payload == config if provider == "SoMark" else all(payload.get(key, value) == value for key, value in config.items())):
                 return model.id if model.status == instance.status == "active" else None
         if stored_provider is None:
             stored_provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=provider, status="active")
@@ -412,8 +414,15 @@ class TenantLLMService(CommonService):
         return cls._ensure_ocr_from_env(db, tenant_id, "OpenDataLoader", cls._collect_ocr_env_config(OPENDATALOADER_ENV_KEYS, OPENDATALOADER_DEFAULT_CONFIG))
 
     @classmethod
+    def ensure_somark_from_env(cls, db: Session, tenant_id: str) -> str | None:
+        config = cls._collect_ocr_env_config(SOMARK_ENV_KEYS, SOMARK_DEFAULT_CONFIG)
+        if not config or not (os.getenv("SOMARK_BASE_URL") or os.getenv("SOMARK_API_KEY")):
+            return None
+        return cls._ensure_ocr_from_env(db, tenant_id, "SoMark", config)
+
+    @classmethod
     def ensure_ocr_models_from_env(cls, db: Session, tenant_id: str) -> None:
-        for ensure in (cls.ensure_mineru_from_env, cls.ensure_paddleocr_from_env, cls.ensure_opendataloader_from_env):
+        for ensure in (cls.ensure_mineru_from_env, cls.ensure_paddleocr_from_env, cls.ensure_opendataloader_from_env, cls.ensure_somark_from_env):
             ensure(db, tenant_id)
 
 
@@ -451,7 +460,7 @@ class LLM4Tenant:
         kwargs = self._configure(None, prepared.tenant_id, config, **kwargs)
         self.mdl = TenantLLMService.model_instance_from_config(config, lang=lang, **kwargs)
         assert self.mdl, f"Can't find model for {prepared.tenant_id}/{self.llm_type}/{self.llm_name}"
-        self.max_length = config.get("max_tokens", 8192)
+        self.max_length = config.get("max_tokens") or 8192
         self.is_tools = config.get("is_tools", False)
         self._initialize_langfuse(prepared.langfuse_keys)
 
@@ -533,7 +542,7 @@ class LLM4Tenant:
     ) -> None:
         self.mdl = TenantLLMService.model_instance(db, tenant_id, model_config, lang=lang, **kwargs)
         assert self.mdl, f"Can't find model for {tenant_id}/{self.llm_type}/{self.llm_name}"
-        self.max_length = model_config.get("max_tokens", 8192)
+        self.max_length = model_config.get("max_tokens") or 8192
         self.is_tools = model_config.get("is_tools", False)
 
         langfuse_keys = TenantLangfuseService.filter_by_tenant(db, tenant_id=tenant_id)

@@ -195,11 +195,22 @@ def _exercise_discovery(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, 
         assert len(seen) == before
         assert client.delete("/api/v1/providers/Ollama").status_code == 200
         assert counts() == [0, 0, 0]
+        keyless_start = len(seen)
+        keyless = {key: value for key, value in candidate.items() if key != "api_key"}
+        assert client.post("/api/v1/providers/Ollama/connection", json=keyless).json()["data"]["verified"]
+        saved = client.post("/api/v1/providers/Ollama/instances", json={**keyless, "instance_name": "keyless"})
+        assert saved.status_code == 200 and saved.json()["data"]["has_api_key"] is False
+        with Session(engine) as reader:
+            assert reader.scalar(select(TenantModelInstance.api_key)) == ""
+        assert client.delete("/api/v1/providers/Ollama").status_code == 200
+        assert counts() == [0, 0, 0]
+        keyless_end = len(seen)
+        assert seen[keyless_start:keyless_end] == [("/api/chat", ""), ("/api/chat", "")]
         if web_checkout is not None:
             from tests.support.model_discovery_web import run_web_discovery
 
             run_web_discovery(client, owner, engine, body["base_url"], journal, web_checkout, tmp_path)
-        assert seen and all(header == "Bearer fixture-discovery-key" for _path, header in seen)
+        assert keyless_start and all(header == "Bearer fixture-discovery-key" for _path, header in seen[:keyless_start] + seen[keyless_end:])
         journal.event("sql-independent-readback", tenant=owner, counts=counts(), failures_zero_writes=True, numeric_model_ids=[row["id"] for row in rows])
 
 
@@ -2179,10 +2190,10 @@ async def test_vllm_without_key_discovery_probe_create_and_runtime(http: tuple[A
         inventory = client.post(base + "/models/discovery", json={"base_url": origin})
         assert inventory.status_code == 200 and inventory.json()["data"]["items"][0]["model_name"] == "served-chat"
         candidate = {"base_url": origin, "model_ids": [], "custom_model": {"model_types": ["chat"], "model_name": "served-chat", "max_tokens": 512}}
-        for other in ("OpenAI", "Ollama"):
+        for other in ("OpenAI", "Anthropic"):
             for suffix, extra in (("connection", {}), ("instances", {"instance_name": "bad"})):
                 rejected = client.post(f"/api/v1/providers/{other}/{suffix}", json={**candidate, **extra})
-                assert rejected.status_code == 400 and "API key field" in rejected.text
+                assert rejected.status_code == 400 and "API key is required" in rejected.text
         assert client.post(base + "/connection", json={**candidate, "api_key": None}).status_code == 422
         assert client.post(base + "/connection", json={**candidate, "api_key": " "}).status_code == 400
         assert calls == [("/v1/models", True)]

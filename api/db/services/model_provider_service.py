@@ -85,7 +85,7 @@ def supported_capabilities(provider_name: str) -> set[str]:
         from core.llm.new_api import CAPABILITIES
 
         capabilities.update(CAPABILITIES)
-    if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader"}:
+    if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
         capabilities.add("ocr")
     return capabilities
 
@@ -313,7 +313,7 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
 def validate_key(provider_name: str, api_key: str) -> None:
     # Local servers and parser adapters may carry empty credentials. All other
     # structured provider envelopes are retained verbatim, without key echo.
-    optional = {"Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader"}
+    optional = {"Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
     if not api_key.strip() and provider_name not in optional:
         raise ValueError("API key is required for this provider")
     if api_key and api_key != api_key.strip():
@@ -323,8 +323,6 @@ def validate_key(provider_name: str, api_key: str) -> None:
 def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[ModelRegistration]:
     if provider_name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
-    if provider_name != "VLLM" and "api_key" not in request.model_fields_set:
-        raise ValueError("API key field is required for this provider")
     validate_key(provider_name, request.api_key)
     provider_transport(provider_name, request.api_key, request.base_url, request.region)
     models = catalog(provider_name, request.region)

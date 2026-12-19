@@ -17,7 +17,7 @@ from api.db.services.llm_service import initialize_tenant_models
 from api.db.services.model_provider_service import catalog, models_for_owner
 from api.db.services.tenant_llm_service import TenantLLMService
 from common import resources, settings
-from common.constants import MINERU_ENV_KEYS, OPENDATALOADER_ENV_KEYS, PADDLEOCR_ENV_KEYS
+from common.constants import MINERU_ENV_KEYS, OPENDATALOADER_ENV_KEYS, PADDLEOCR_ENV_KEYS, SOMARK_ENV_KEYS
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.provider_instances import tenant
 from tests.support.registered_model import register_model
@@ -28,7 +28,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture(autouse=True)
 def isolated_initialization(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(resources._state, "secret_key", "test-only-provider-init-key")
-    for key in [*MINERU_ENV_KEYS, *PADDLEOCR_ENV_KEYS, *OPENDATALOADER_ENV_KEYS]:
+    for key in [*MINERU_ENV_KEYS, *PADDLEOCR_ENV_KEYS, *OPENDATALOADER_ENV_KEYS, *SOMARK_ENV_KEYS]:
         monkeypatch.delenv(key, raising=False)
     for name in ("CHAT_CFG", "EMBEDDING_CFG", "ASR_CFG", "IMAGE2TEXT_CFG", "RERANK_CFG"):
         monkeypatch.setattr(settings, name, {"model": "", "factory": "OpenAI", "api_key": "", "base_url": ""})
@@ -134,14 +134,19 @@ def test_catalog_replacement_failure_keeps_committed_catalog(owned_engine: Engin
         assert reader.get(LLM, ("OpenAI", "bad")) is None
 
 
-@pytest.mark.parametrize("provider,environment", [("MinerU", "MINERU_SERVER_URL"), ("PaddleOCR", "PADDLEOCR_API_URL"), ("OpenDataLoader", "OPENDATALOADER_APISERVER")])
+@pytest.mark.parametrize("provider,environment", [("MinerU", "MINERU_SERVER_URL"), ("PaddleOCR", "PADDLEOCR_API_URL"), ("OpenDataLoader", "OPENDATALOADER_APISERVER"), ("SoMark", "SOMARK_BASE_URL")])
 def test_env_import_is_modern_visible_idempotent_and_rollback_safe(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch, provider: str, environment: str) -> None:
     monkeypatch.setenv(environment, "http://127.0.0.1:39411/controlled")
     owner, aborted = uuid4().hex, uuid4().hex
     with Session(owned_engine) as db:
         db.add_all([tenant(owner), tenant(aborted)])
         db.commit()
-    ensure = {"MinerU": TenantLLMService.ensure_mineru_from_env, "PaddleOCR": TenantLLMService.ensure_paddleocr_from_env, "OpenDataLoader": TenantLLMService.ensure_opendataloader_from_env}[provider]
+    ensure = {
+        "MinerU": TenantLLMService.ensure_mineru_from_env,
+        "PaddleOCR": TenantLLMService.ensure_paddleocr_from_env,
+        "OpenDataLoader": TenantLLMService.ensure_opendataloader_from_env,
+        "SoMark": TenantLLMService.ensure_somark_from_env,
+    }[provider]
     with Session(owned_engine) as db:
         reference = ensure(db, owner)
         assert reference is not None and parse_model_id(reference) == reference
@@ -240,7 +245,7 @@ def test_startup_and_admin_registration_keep_env_identity_atomic(owned_engine: E
         assert reader.scalar(select(func.count()).select_from(TenantModel)) == 2
 
 
-@pytest.mark.parametrize("provider", ["MinerU", "PaddleOCR", "OpenDataLoader"])
+@pytest.mark.parametrize("provider", ["MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"])
 def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     from collections.abc import Iterator
     from contextlib import contextmanager
@@ -338,3 +343,21 @@ def test_default_admin_first_start_model_failure_rolls_back_user(owned_engine: E
         assert reader.scalars(select(UserTenant)).one().role == "owner"
         model = reader.scalars(select(TenantModel)).one()
         assert model.max_tokens == 0 and model.model_types == ["ocr"]
+
+
+@pytest.mark.parametrize(("region", "expected"), [("intl", 128000), ("", 32768)])
+def test_registered_context_limit_uses_regional_factory_without_overwriting_explicit_zero(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch, region: str, expected: int) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": name, "llm": [{"llm_name": "sample", "max_tokens": limit}]} for name, limit in [("SILICONFLOW", 32768), ("siliconflow_intl", 128000)]])
+    owner = uuid4().hex
+    with Session(owned_engine) as db:
+        db.add(tenant(owner))
+        model = register_model(db, tenant_id=owner, provider_name="SILICONFLOW", model_name="sample", max_tokens=0)
+        identifier = model.id
+        db.get(TenantModelInstance, model.instance_id).region = region
+        db.commit()
+    for override, limit in [(0, 0), (None, expected), (2048, 2048)]:
+        with Session(owned_engine) as db:
+            db.get(TenantModel, identifier).extra = {} if override is None else {"max_tokens": override}
+            db.commit()
+        with Session(owned_engine) as reader:
+            assert get_model_config_by_type_and_name(reader, owner, "chat", identifier)["max_tokens"] == limit

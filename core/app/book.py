@@ -125,13 +125,14 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             layout_recognizer=layout_recognizer,
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
+            somark_llm_name=parser_model_name,
             **kwargs,
         )
 
         if not sections and not tables:
             return []
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark"]:
             parser_config["chunk_token_num"] = 0
 
         callback(0.8, "Finish parsing.")

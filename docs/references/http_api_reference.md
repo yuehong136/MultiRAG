@@ -1930,8 +1930,15 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 其他租户的实例返回 404，未支持任务列表的提供商返回 501，供应商响应异常返回 502。
 响应禁止缓存。此接口只读，查询不会提交新的解析任务。
 
-VLLM 的发现、探测和新建实例支持省略 `api_key` 或传入空字符串。无密钥实例的
+VLLM 和 Ollama 的发现、探测和新建实例支持省略 `api_key` 或传入空字符串。无密钥实例的
 `has_api_key` 为 `false`。配置非空密钥时仍按该密钥访问服务。
+
+SoMark 使用 OCR 自定义模型。填写 `base_url`，将小写 `somark_*` 解析选项与可选的
+`somark_api_key` 编码为 JSON 字符串传给 `api_key`。实例回显的 `has_api_key`
+表示已保存配置包。托管版要求 HTTPS 和密钥，试连会校验额度并提交一页样例 PDF。
+自建服务使用内网地址时，部署者须将 `SOMARK_BASE_URL` 设为该服务的完整根地址。
+知识库 `layout_recognize` 和解析节点 `parse_method` 使用注册模型 ID，
+也可使用 `SoMark` 选择租户的可用实例。按页分派时仅上传该任务范围内的 PDF。
 
 使用指定实例的聊天模型时，发送
 `POST /api/v1/providers/{provider}/instances/{instance}/models/{model}`。

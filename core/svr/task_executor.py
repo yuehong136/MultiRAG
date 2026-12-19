@@ -2203,14 +2203,14 @@ async def run_analyze_v2_task(
                 video_llm_name = config.get("video_llm_name")
                 if not video_llm_name:
                     candidate = config.get("parse_method")
-                    if candidate and candidate not in ["deepdoc", "plain_text", "mineru", "paddleocr", "auto", "ocr", "vlm", "tcadp parser"]:
+                    if candidate and candidate not in ["deepdoc", "plain_text", "mineru", "paddleocr", "somark", "auto", "ocr", "vlm", "tcadp parser"]:
                         video_llm_name = candidate
                 video_config = {"vlm": {"llm_id": video_llm_name}}
                 # Audio 配置
                 audio_llm_name = config.get("audio_llm_name")
                 if not audio_llm_name:
                     candidate = config.get("parse_method")
-                    if candidate and candidate not in ["deepdoc", "plain_text", "mineru", "paddleocr", "auto", "ocr", "vlm", "tcadp parser"]:
+                    if candidate and candidate not in ["deepdoc", "plain_text", "mineru", "paddleocr", "somark", "auto", "ocr", "vlm", "tcadp parser"]:
                         audio_llm_name = candidate
                 audio_config = {"vlm": {"llm_id": audio_llm_name}}
                 # PPT/Slides 支持的 parse_method: deepdoc, tcadp parser

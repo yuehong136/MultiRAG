@@ -170,6 +170,7 @@ def chunk(
         kwargs.pop("parse_method", None)
         kwargs.pop("mineru_llm_name", None)
         kwargs.pop("paddleocr_llm_name", None)
+        kwargs.pop("somark_llm_name", None)
         sections, tbls, pdf_parser = pdf_parser(
             filename=filename,
             binary=binary,
@@ -181,6 +182,7 @@ def chunk(
             layout_recognizer=layout_recognizer,
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
+            somark_llm_name=parser_model_name,
             parse_method="manual",
             **kwargs,
         )
@@ -212,7 +214,7 @@ def chunk(
         if not sections and not tbls:
             return []
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark"]:
             parser_config["chunk_token_num"] = 0
 
         callback(0.8, "Finish parsing.")

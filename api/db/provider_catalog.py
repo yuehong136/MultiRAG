@@ -16,7 +16,7 @@ def provider_urls(name: str) -> dict[str, str]:
     """Publish official regional endpoints without changing stored custom URLs."""
     if name == "Tongyi-Qianwen":
         return dict(TONGYI_URLS)
-    if name != "PaddleOCR":
+    if name not in {"PaddleOCR", "SoMark"}:
         return {}
     factory: dict[str, Any] = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == name), {})
     url = factory.get("url")

@@ -24,6 +24,7 @@ from typing import Any, cast
 from deepdoc.parser.mineru_parser import MinerUParser
 from deepdoc.parser.opendataloader_parser import OpenDataLoaderParser
 from deepdoc.parser.paddleocr_parser import SUPPORTED_PADDLEOCR_ALGORITHMS, AlgorithmType, PaddleOCRParser, ParseResult
+from deepdoc.parser.somark_parser import SoMarkParser
 
 
 class Base:
@@ -241,3 +242,88 @@ class OpenDataLoaderOcrModel(Base, OpenDataLoaderParser):
             parse_method=parse_method,
             **kwargs,
         )
+
+
+class SoMarkOcrModel(Base, SoMarkParser):
+    _FACTORY_NAME = "SoMark"
+
+    def __init__(self, key: str | dict, model_name: str, **kwargs: Any) -> None:
+        Base.__init__(self, key, model_name, **kwargs)
+        raw_config: dict = {}
+        if isinstance(key, dict):
+            # API verify path passes the form dict directly; no JSON to parse.
+            raw_config = key
+        elif key:
+            try:
+                raw_config = json.loads(key)
+            except ValueError as exc:
+                if key.lstrip().startswith("{"):
+                    raise ValueError("Invalid SoMark configuration") from exc
+                raw_config = {}
+
+        # nested {"api_key": {...}} from UI
+        # flat {"SOMARK_*": "..."} payload auto-provisioned from env vars
+        if not isinstance(raw_config, dict):
+            raw_config = {}
+        config = raw_config.get("api_key", raw_config)
+        if not isinstance(config, dict):
+            config = {}
+
+        key_as_secret = key if isinstance(key, str) and key and not key.lstrip().startswith("{") else ""
+
+        def _resolve(ui_key: str, env_key: str, default: Any = "") -> Any:
+            return config.get(
+                ui_key,
+                config.get(
+                    env_key,
+                    kwargs.get(
+                        ui_key,
+                        kwargs.get(env_key, default),
+                    ),
+                ),
+            )
+
+        def _resolve_bool(ui_key: str, env_key: str, default: bool) -> bool:
+            raw = _resolve(ui_key, env_key, int(default))
+            if isinstance(raw, bool):
+                return raw
+            if isinstance(raw, (int, float)):
+                return bool(raw)
+            return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+        base_url = kwargs.get("base_url") or _resolve("somark_base_url", "SOMARK_BASE_URL", self.SAAS_BASE_URL)
+        api_key = _resolve("somark_api_key", "SOMARK_API_KEY", key_as_secret)
+        image_format = _resolve("somark_image_format", "SOMARK_IMAGE_FORMAT", "url")
+        formula_format = _resolve("somark_formula_format", "SOMARK_FORMULA_FORMAT", "latex")
+        table_format = _resolve("somark_table_format", "SOMARK_TABLE_FORMAT", "html")
+        cs_format = _resolve("somark_cs_format", "SOMARK_CS_FORMAT", "image")
+        enable_text_cross_page = _resolve_bool("somark_enable_text_cross_page", "SOMARK_ENABLE_TEXT_CROSS_PAGE", False)
+        enable_table_cross_page = _resolve_bool("somark_enable_table_cross_page", "SOMARK_ENABLE_TABLE_CROSS_PAGE", False)
+        enable_title_level_recognition = _resolve_bool("somark_enable_title_level_recognition", "SOMARK_ENABLE_TITLE_LEVEL_RECOGNITION", False)
+        enable_inline_image = _resolve_bool("somark_enable_inline_image", "SOMARK_ENABLE_INLINE_IMAGE", True)
+        enable_table_image = _resolve_bool("somark_enable_table_image", "SOMARK_ENABLE_TABLE_IMAGE", True)
+        enable_image_understanding = _resolve_bool("somark_enable_image_understanding", "SOMARK_ENABLE_IMAGE_UNDERSTANDING", True)
+        keep_header_footer = _resolve_bool("somark_keep_header_footer", "SOMARK_KEEP_HEADER_FOOTER", False)
+
+        SoMarkParser.__init__(
+            self,
+            base_url=base_url,
+            api_key=api_key,
+            image_format=image_format,
+            formula_format=formula_format,
+            table_format=table_format,
+            cs_format=cs_format,
+            enable_text_cross_page=enable_text_cross_page,
+            enable_table_cross_page=enable_table_cross_page,
+            enable_title_level_recognition=enable_title_level_recognition,
+            enable_inline_image=enable_inline_image,
+            enable_table_image=enable_table_image,
+            enable_image_understanding=enable_image_understanding,
+            keep_header_footer=keep_header_footer,
+        )
+
+    def check_available(self) -> tuple[bool, str]:
+        return self.check_installation()
+
+    def parse_pdf(self, filepath: str, binary: bytes | BytesIO | None = None, callback: Callable[..., Any] | None = None, parse_method: str = "raw", **kwargs: Any) -> tuple[list, list]:
+        return SoMarkParser.parse_pdf(self, filepath=filepath, binary=binary, callback=callback, parse_method=parse_method, **kwargs)

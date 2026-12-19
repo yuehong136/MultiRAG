@@ -275,6 +275,37 @@ def by_tcadp(filename: Any, binary: Any = None, from_page: int = 0, to_page: int
     return sections, tables, tcadp_parser
 
 
+def by_somark(
+    filename: Any,
+    binary: Any = None,
+    from_page: int = 0,
+    to_page: int = MAXIMUM_PAGE_NUMBER,
+    lang: str = "Chinese",
+    callback: Any = None,
+    pdf_cls: Any = None,
+    parse_method: str = "raw",
+    somark_llm_name: str | None = None,
+    tenant_id: str | None = None,
+    **kwargs: Any,
+) -> Any:
+    if not tenant_id:
+        raise ValueError("SoMark requires a tenant")
+    from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+    with db_connection() as db:
+        if not somark_llm_name:
+            somark_llm_name = get_ocr_model_reference(db, tenant_id, "SoMark")
+            db.commit()
+        if not somark_llm_name:
+            raise RuntimeError("Configure SoMark in Model Providers or SOMARK_BASE_URL before parsing.")
+        config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, somark_llm_name)
+        if config["llm_factory"] != "SoMark":
+            raise ValueError("Expected a SoMark OCR model")
+        pdf_parser = LLMBundle(db, tenant_id, config, lang=lang).mdl
+    sections, tables = pdf_parser.parse_pdf(filepath=filename, binary=binary, callback=callback, parse_method=parse_method, from_page=from_page, to_page=to_page)
+    return sections, tables, pdf_parser
+
+
 def by_paddleocr(
     filename: Any,
     binary: Any = None,
@@ -353,6 +384,7 @@ PARSERS = {
     "opendataloader": by_opendataloader,
     "tcadp parser": by_tcadp,
     "paddleocr": by_paddleocr,
+    "somark": by_somark,
     "plaintext": by_plaintext,  # default
 }
 
@@ -1013,6 +1045,7 @@ def chunk(
             layout_recognizer=layout_recognizer,  # 传递原始值给 plaintext_parser 以支持 VLM
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
+            somark_llm_name=parser_model_name,
             opendataloader_llm_name=opendataloader_llm_name,
             **kwargs,
         )
@@ -1022,10 +1055,10 @@ def chunk(
             return []
 
         if name != "mineru" and (table_context_size or image_context_size):
-            section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr"} else 0
+            section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr", "somark"} else 0
             tables = append_context2table_image4pdf(sections, tables, image_context_size, section_page_offset=section_page_offset)
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr", "opendataloader"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "opendataloader"]:
             if int(parser_config.get("chunk_token_num", 0)) <= 0:
                 parser_config["chunk_token_num"] = 0
 

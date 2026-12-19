@@ -8,6 +8,17 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
+from api.db.provider_catalog import regional_provider
+from common import settings
+
+
+def _lookup_factory_llm_info(provider_name: str, pure_model_name: str, extra_fields: dict[str, Any]) -> dict[str, Any] | None:
+    target = regional_provider(provider_name, extra_fields.get("region") or "")
+    for factory in settings.FACTORY_LLM_INFOS:
+        if factory["name"] == target:
+            return next((entry for entry in factory.get("llm", []) if entry["llm_name"] == pure_model_name), None)
+    return None
+
 
 ModelRecord = tuple[TenantModel, TenantModelInstance, TenantModelProvider]
 
@@ -46,6 +57,11 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
         capability = types[0]
     if not model.model_type & MODEL_TYPE_BITS.get(capability, 0):
         raise LookupError("Model does not support the requested capability")
+    if "max_tokens" in model.extra:
+        max_tokens = model.max_tokens
+    else:
+        info = _lookup_factory_llm_info(provider.provider_name, model.model_name, {"region": instance.region})
+        max_tokens = (info or {}).get("max_tokens", 8192)
     credential = instance.api_key
     try:
         payload = json.loads(credential)
@@ -62,7 +78,7 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
         "mdl_type": capability,
         "model_types": types,
         "status": "1",
-        "max_tokens": model.max_tokens,
+        "max_tokens": max_tokens,
         "used_tokens": model.used_tokens,
         "is_tools": model.is_tools,
         "api_key": credential,

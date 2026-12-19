@@ -229,7 +229,7 @@ class ParserParam(ProcessParamBase):
             pdf_parse_method = pdf_config.get("parse_method", "")
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
-            if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr"]:
+            if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
                 self.check_empty(pdf_config.get("lang", ""), "PDF VLM language")
 
             pdf_output_format = pdf_config.get("output_format", "")
@@ -582,6 +582,60 @@ class Parser(ProcessBase):
                 else:
                     bboxes.append({"text": section, "layout_type": "text"})
 
+        elif parse_method.lower() == "somark":
+
+            def resolve_somark_llm_name() -> str | None:
+                configured = parser_model_name or conf.get("somark_llm_name")
+                if configured:
+                    return configured
+
+                tenant_id = self._canvas._tenant_id
+                if not tenant_id:
+                    return None
+
+                from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+                with db_connection() as db:
+                    reference = get_ocr_model_reference(db, tenant_id, "SoMark")
+                    db.commit()
+                    return reference
+
+            parser_model_name = resolve_somark_llm_name()
+            if not parser_model_name:
+                raise RuntimeError("SoMark model not configured. Please add SoMark in Model Providers or set SOMARK_* env.")
+
+            tenant_id = self._canvas._tenant_id
+            with db_connection() as db:
+                ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
+                if ocr_config["llm_factory"] != "SoMark":
+                    raise ValueError("Expected a SoMark OCR model")
+                ocr_model = LLMBundle(db, tenant_id, ocr_config)
+                pdf_parser = ocr_model.mdl
+
+            lines, _ = pdf_parser.parse_pdf(
+                filepath=name,
+                binary=blob,
+                callback=self.callback,
+                parse_method="pipeline",
+            )
+            bboxes = []
+            for line in lines or []:
+                if not isinstance(line, tuple) or len(line) < 3:
+                    continue
+                t, layout_type, poss = line[0], line[1], line[2]
+                box = {
+                    "text": t,
+                    "layout_type": layout_type or "text",
+                }
+                if poss:
+                    positions = [[pos[0][-1] + 1, *pos[1:]] for pos in pdf_parser.extract_positions(poss)]
+                    if positions:
+                        box["positions"] = positions
+                    image = pdf_parser.crop(poss, 1)
+                    if image is not None:
+                        box["image"] = image
+                bboxes.append(box)
+
         elif parse_method.lower() == "paddleocr":
 
             def resolve_paddleocr_llm_name() -> str | None:
@@ -687,6 +741,8 @@ class Parser(ProcessBase):
             raw_layout = str(b.get("layout_type") or "").strip()
             has_layout = bool(raw_layout)
             layout = re.sub(r"\s+", " ", raw_layout) if has_layout else "text"
+            if layout == "image":
+                layout = "figure"
             b["layout_type"] = layout
 
             if not b.get("layoutno"):
@@ -699,7 +755,7 @@ class Parser(ProcessBase):
             elif layout == "table":
                 b["doc_type_kwd"] = "table"
             elif layout == "figure":
-                b["doc_type_kwd"] = "image"
+                b["doc_type_kwd"] = "image" if b.get("image") is not None else "text"
             elif not has_layout and b.get("image") is not None:
                 b["doc_type_kwd"] = "image"
             else:
@@ -780,7 +836,7 @@ class Parser(ProcessBase):
             for b in bboxes:
                 if b.get("layout_type", "") == "title":
                     mkdn += "\n## "
-                if b.get("layout_type", "") == "figure":
+                if b.get("layout_type", "") == "figure" and b.get("image") is not None:
                     mkdn += "\n![Image]({})".format(VLM.image2base64(b["image"]))
                     continue
                 mkdn += b.get("text", "") + "\n"
