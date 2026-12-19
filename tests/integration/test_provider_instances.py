@@ -731,6 +731,37 @@ def test_deletion_lists_all_references_without_leaking_foreign_resources(http: t
         assert reader.get(UserCanvasVersion, version_id).dsl == {"llm_id": identifier}
 
 
+def test_deleting_memory_releases_model_but_canvas_file_parser_still_blocks(http: tuple[Any, ...]) -> None:
+    from api.db.db_models import Memory, UserCanvas
+    from api.db.memory_revision_models import ManagedMemoryState
+
+    client, owner, engine, _module = http
+    create(client)
+    identifier = client.get("/api/v1/models").json()["data"]["items"][0]["id"]
+    memory_id, canvas_id = uuid4().hex, uuid4().hex
+    path = "/api/v1/providers/OpenAI/instances"
+    with Session(engine) as db:
+        db.add(Memory(id=memory_id, tenant_id=owner, name="Bank", llm_id=identifier, tenant_llm_id=identifier, embd_id=""))
+        db.add(UserCanvas(id=canvas_id, user_id=owner, title="Agent", dsl={"components": {"begin": {"obj": {"params": {"layout_recognize": identifier}}}}}))
+        db.commit()
+        for state in (None, "active", "deleting"):
+            if state:
+                db.merge(ManagedMemoryState(memory_id=memory_id, tenant_id=owner, state=state))
+                db.commit()
+            response = client.request("DELETE", path, json={"instances": ["first"]})
+            assert response.status_code == 409, response.text
+            expected = ["UserCanvas"] if state == "deleting" else ["Memory", "UserCanvas"]
+            assert [ref["resource_type"] for ref in response.json()["data"]["references"]] == expected
+        db.execute(update(UserCanvas).where(UserCanvas.id == canvas_id).values(dsl={"components": {"begin": {"obj": {"params": {"layout_recognize": "DeepDOC"}}}}}))
+        db.commit()
+    response = client.request("DELETE", path, json={"instances": ["first"]})
+    assert response.status_code == 200, response.text
+    with Session(engine) as reader:
+        assert reader.get(TenantModel, identifier) is None
+        assert reader.get(Memory, memory_id).llm_id == identifier
+        assert reader.get(ManagedMemoryState, memory_id).state == "deleting"
+
+
 @pytest.mark.parametrize("scope", ["provider", "instance", "model"])
 def test_model_deletion_preserves_history_and_ignores_deleted_consumers(http: tuple[Any, ...], scope: str) -> None:
     from api.db.db_models import API4Conversation, Document, Knowledgebase, PipelineOperationLog, Search, UserCanvas, UserCanvasVersion

@@ -73,6 +73,7 @@ async def collect_blocking_model_references(db: AsyncSession, rows: list[ModelRe
     if not rows:
         return []
     from api.db.db_models import Document, PythonSkillCoreConfig, SkillSearchConfig
+    from api.db.services.memory_service import MemoryService
 
     identifiers = {model.id for model, _, _ in rows}
     owners = {provider.tenant_id for _, _, provider in rows}
@@ -112,6 +113,9 @@ async def collect_blocking_model_references(db: AsyncSession, rows: list[ModelRe
         PythonSkillCoreConfig,
     ):
         query = select(entity)
+        if entity is Memory:
+            # A fenced bank can outlive its availability while legacy writers drain.
+            query = query.where(MemoryService.active_clause())
         if entity is UserCanvasVersion:
             query = query.where(UserCanvasVersion.release.is_(True))
         for item in (await db.scalars(query)).all():
