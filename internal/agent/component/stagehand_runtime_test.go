@@ -192,7 +192,11 @@ func TestStagehandRuntimeCloseCancelsActiveSession(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
-		wg.Go(rt.Close)
+		wg.Go(func() {
+			if err := rt.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	wg.Wait()
 	if err := <-out; !errors.Is(err, context.Canceled) || closed.Load() != 1 || ended.Load() != 1 {
