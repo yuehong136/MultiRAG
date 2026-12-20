@@ -14,65 +14,47 @@ test_image = base64.b64decode(test_image_base64)
 
 
 async def image2id(d: dict[str, Any], storage_put_func: Callable[..., Any], objname: str, bucket: str = "imagetemps") -> None:
-    import logging
-    from io import BytesIO
-
     from core.svr.task_executor_limiter import minio_limiter
 
-    if "image" not in d:
-        return
-    if not d["image"]:
-        del d["image"]
+    image = d.pop("image", None)
+    if not image:
         return
 
-    def encode_image():
-        with BytesIO() as buf:
-            img, close_after = open_image_for_processing(d["image"], allow_bytes=False)
+    def encode_image() -> bytes | None:
+        img, close_after = open_image_for_processing(image, allow_bytes=False)
+        if isinstance(img, (bytes, bytearray)):
+            return bytes(img)
+        if not isinstance(img, Image.Image):
+            return None
 
-            if isinstance(img, bytes):
-                buf.write(img)
-                buf.seek(0)
-                return buf.getvalue()
-
-            if not isinstance(img, Image.Image):
-                return None
-
+        # A parser may reuse a PIL image in several chunks. Only detached
+        # lazy images and the copies we create belong to this worker.
+        owned_images = [img] if close_after else []
+        try:
+            img.load()
             if img.mode in ("RGBA", "P"):
-                orig_img = img
                 img = img.convert("RGB")
-                if close_after:
-                    try:
-                        orig_img.close()
-                    except Exception:
-                        pass
-
-            try:
+                owned_images.append(img)
+            with BytesIO() as buf:
                 img.save(buf, format="JPEG")
-                buf.seek(0)
                 return buf.getvalue()
-            except OSError as e:
-                logging.warning(f"Saving image exception: {e}")
-                return None
-            finally:
-                if close_after:
-                    try:
-                        img.close()
-                    except Exception:
-                        pass
+        except (OSError, ValueError) as exc:
+            logging.warning("Saving image exception: %s", exc)
+            return None
+        finally:
+            for owned in owned_images:
+                try:
+                    owned.close()
+                except Exception:
+                    logging.warning("Could not close the temporary image", exc_info=True)
 
     jpeg_binary = await thread_pool_exec(encode_image)
     if jpeg_binary is None:
-        del d["image"]
         return
 
     async with minio_limiter:
         await thread_pool_exec(lambda: storage_put_func(bucket=bucket, fnm=objname, binary=jpeg_binary))
-
     d["img_id"] = f"{bucket}-{objname}"
-
-    if not isinstance(d["image"], bytes):
-        d["image"].close()
-    del d["image"]
 
 
 def parse_storage_composite_id(composite_id: str) -> tuple[str, str] | None:
