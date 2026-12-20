@@ -19,7 +19,9 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"github.com/cloudwego/eino/components/tool"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -79,14 +81,14 @@ func TestWikipedia_BuildURL(t *testing.T) {
 			if q.Get("action") != "query" {
 				t.Errorf("action = %q, want query", q.Get("action"))
 			}
-			if q.Get("list") != "search" {
-				t.Errorf("list = %q, want search", q.Get("list"))
+			if q.Get("generator") != "search" {
+				t.Errorf("generator = %q, want search", q.Get("generator"))
 			}
 			if q.Get("format") != "json" {
 				t.Errorf("format = %q, want json", q.Get("format"))
 			}
-			if q.Get("srsearch") != tc.query {
-				t.Errorf("srsearch = %q, want %q (raw query, not pre-encoded)", q.Get("srsearch"), tc.query)
+			if q.Get("gsrsearch") != tc.query {
+				t.Errorf("gsrsearch = %q, want %q (raw query, not pre-encoded)", q.Get("gsrsearch"), tc.query)
 			}
 		})
 	}
@@ -95,14 +97,16 @@ func TestWikipedia_BuildURL(t *testing.T) {
 func TestWikipedia_ParseResults(t *testing.T) {
 	t.Parallel()
 
-	srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"query": {
-				"search": [
-					{"title":"RAG","snippet":"<span>rag</span> is ..."},
-					{"title":"Retrieval-augmented generation","snippet":"<b>RAG</b> is ..."}
-				]
+				"pages": {
+					"11": {"index":2,"title":"Retrieval-augmented generation","extract":"RAG is a generation technique.","fullurl":"https://en.wikipedia.org/wiki/Retrieval-augmented_generation"},
+					"10": {"index":1,"title":"RAG","extract":"RAG is an acronym.","fullurl":"https://en.wikipedia.org/wiki/RAG"}
+				}
 			}
 		}`))
 	}))
@@ -118,6 +122,9 @@ func TestWikipedia_ParseResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
+	if !strings.Contains(gotUA, "multirag") {
+		t.Errorf("User-Agent = %q, want to contain multirag", gotUA)
+	}
 
 	var env wikipediaEnvelope
 	if jerr := json.Unmarshal([]byte(out), &env); jerr != nil {
@@ -131,6 +138,12 @@ func TestWikipedia_ParseResults(t *testing.T) {
 	}
 	if env.Results[0].Title != "RAG" {
 		t.Errorf("Results[0].Title = %q, want RAG", env.Results[0].Title)
+	}
+	if env.Results[0].Content != "RAG is an acronym." {
+		t.Errorf("Results[0].Content = %q, want summary extract", env.Results[0].Content)
+	}
+	if !strings.Contains(env.FormalizedContent, "RAG is an acronym.") {
+		t.Errorf("FormalizedContent = %q, want rendered summary", env.FormalizedContent)
 	}
 	if !strings.HasPrefix(env.Results[0].URL, "https://en.wikipedia.org/wiki/") {
 		t.Errorf("Results[0].URL = %q, want to start with https://en.wikipedia.org/wiki/", env.Results[0].URL)
@@ -171,8 +184,8 @@ func TestWikipedia_Info(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if info.Name != "wikipedia" {
-		t.Errorf("Name = %q, want wikipedia", info.Name)
+	if info.Name != "wikipedia_search" {
+		t.Errorf("Name = %q, want wikipedia_search", info.Name)
 	}
 	if !strings.Contains(info.Desc, "Wikipedia") {
 		t.Errorf("Desc = %q, want to mention Wikipedia", info.Desc)
@@ -189,5 +202,22 @@ func TestWikipedia_RequiresQuery(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "query") {
 		t.Errorf("err = %v, want to mention query", err)
+	}
+}
+
+func TestWikipediaPubMedRejectProviderErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"error":{"message":"private query"}}`))
+	}))
+	defer srv.Close()
+	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+	for name, run := range map[string]func(context.Context, string, ...tool.Option) (string, error){
+		"Wikipedia": NewWikipediaToolWith(helper).InvokableRun,
+		"PubMed":    NewPubMedToolWith(helper).InvokableRun,
+	} {
+		result, err := run(t.Context(), `{"query":"demo"}`)
+		if err == nil || !strings.Contains(result, "_ERROR") || strings.Contains(result, "private query") {
+			t.Fatalf("%s: unsafe response: %s (%v)", name, result, err)
+		}
 	}
 }

@@ -138,7 +138,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "beartype", specifier = ">=0.20.0,<1.0.0" },
+    { name = "beartype", specifier = ">=0.22.9,<1.0.0" },
     { name = "lark", specifier = ">=1.1.0" },
     { name = "pycryptodomex", specifier = ">=3.10.0" },
     { name = "requests", specifier = ">=2.30.0,<3.0.0" },

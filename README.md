@@ -126,7 +126,8 @@ curl -sS --fail-with-body http://127.0.0.1:8123/api/v1/system/healthz
 ```
 
 - `ping` 返回 `pong` 表示 API 可达。宿主机端口由 `SVR_HTTP_PORT` 控制。
-- `healthz` 的 HTTP 状态取决于 `db` 和 `chat`。若返回 HTTP 500 且 `"chat":"nok"`，检查模板中的 `CHAT_MODEL_FACTORY` 或 `LLM_FACTORY`。`chat` 只检查厂商配置。还要逐项查看 `redis`、`storage`、`doc_engine` 和 `db_pool`。
+- `healthz` 的 HTTP 状态取决于 `db` 和 `chat`。若返回 HTTP 500 且 `"chat":"nok"`，检查模板中的 `CHAT_MODEL_FACTORY` 或 `LLM_FACTORY`。`chat` 只检查厂商配置。还要逐项查看 `redis`、`message_queue`、`storage`、`doc_engine` 和 `db_pool`。
+- 管理端口默认为 `8130`。`GET /live` 检查进程存活，`GET /healthz` 在数据库、Redis、任务队列、文档引擎或对象存储任一不可用时返回 HTTP 500。两个探针均免登录，省略内部诊断信息。
 - [Web 客户端](https://github.com/yuehong136/web/blob/master/README_zh.md#quick-start)单独运行。本机开发时，在 Web 仓库的 `.env.local` 设置 `VITE_API_BASE_URL=http://127.0.0.1:8123`，重启开发服务器后即可[试一次检索](#quick-start)。
 
 <details>

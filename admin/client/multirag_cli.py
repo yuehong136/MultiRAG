@@ -135,10 +135,12 @@ class MultiRAGCLI(Cmd):
             self.cmdloop()
 
     def run_single_command(self, args: dict[str, Any]) -> None:
-        if not self.verify_auth(args, single_command=True, auth=args.get("auth", True)):
+        command = self.parse_command(args["command"])
+        parsed = command.children[0] if isinstance(command, Tree) else command
+        public_probe = parsed.get("type") in {"live_server", "health_server"}
+        if not self.verify_auth(args, single_command=True, auth=not public_probe and args.get("auth", True)):
             raise RuntimeError("Authentication failed")
-        command: str = args["command"]
-        self.execute_command(self.parse_command(command))
+        self.execute_command(command)
 
     def parse_connection_args(self, args: list[str]) -> dict[str, Any]:
         parser = argparse.ArgumentParser(description="MultiRAG CLI Client", add_help=False)

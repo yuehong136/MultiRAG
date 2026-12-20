@@ -12,7 +12,7 @@ from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db.db_models import API4Conversation
 from tests.support.agent_update_release import read_state, sse_events
 from tests.support.agent_update_release import release_api as release_api
-from tests.support.canvas_path_reset import paused_dsl
+from tests.support.canvas_path_reset import paused_dsl, paused_loop_dsl
 
 
 def saved_dsl(env: dict[str, Any], agent_id: str, session_id: str | None, caller: int = 0) -> dict[str, Any]:
@@ -126,3 +126,28 @@ def test_http_two_pauses_preserve_durable_outputs_and_isolation(release_api: dic
     assert reset_state["path"] == [] and output(reset_state, "Message:unvisited") is None
     assert saved_dsl(env, agent_id, session_id) == final_state
     assert saved_dsl(env, agent_id, other_session_id, caller=0 if session_id else 1) == other_state
+
+
+@pytest.mark.parametrize("surface", ["session", "runtime"])
+def test_http_loop_pauses_after_each_iteration_and_stops_at_limit(release_api: dict[str, Any], surface: str) -> None:
+    env = release_api
+    created = env["client"].post(f"{env['base']}/api/v1/agents", json={"title": "Loop form", "dsl": paused_loop_dsl()}, timeout=30)
+    assert created.status_code == 200 and created.json()["retcode"] == 0, created.text
+    agent_id = created.json()["data"]["id"]
+    request: dict[str, Any] = {"agent_id": agent_id, "query": "start", "stream": True}
+    if surface == "session":
+        response = env["client"].post(f"{env['base']}/api/v1/agents/{agent_id}/sessions", json={}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+        request["session_id"] = response.json()["data"]["id"]
+    for turn, answer in enumerate(("first", "second"), start=1):
+        pending = run(env, request)
+        assert pending["event"] == "user_inputs"
+        assert pending["data"]["inputs"]["answer"]["value"] is None
+        stored = saved_dsl(env, agent_id, request.get("session_id"))
+        assert stored["path"] == ["UserFillUp:answer"]
+        assert output(stored, "LoopItem:step", "_loop_iteration") == turn
+        request.update(query="reply", inputs={"answer": {"type": "line", "value": answer}})
+    assert run(env, request)["event"] == "workflow_finished"
+    stored = saved_dsl(env, agent_id, request.get("session_id"))
+    assert output(stored, "Message:result") == "Result: second"
+    assert output(stored, "UserFillUp:answer", "answer") == "second"

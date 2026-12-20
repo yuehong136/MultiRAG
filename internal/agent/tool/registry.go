@@ -55,7 +55,7 @@ var registry = map[string]Factory{
 	"google_scholar_search": buildGoogleScholarTool,
 	"jin10":                 noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
 	"keenable":              buildKeenableTool,
-	"pubmed":                noConfig("pubmed", func() einotool.BaseTool { return NewPubMedTool() }),
+	"pubmed":                buildPubMedTool,
 	"qweather":              noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
 	"retrieval":             noConfig("retrieval", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dataset":     noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
@@ -66,7 +66,8 @@ var registry = map[string]Factory{
 	"tushare":               noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
 	"wencai":                noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
 	"web_crawler":           noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
-	"wikipedia":             noConfig("wikipedia", func() einotool.BaseTool { return NewWikipediaTool() }),
+	"wikipedia":             buildWikipediaTool,
+	"wikipedia_search":      buildWikipediaTool,
 	"yahoo_finance":         noConfig("yahoo_finance", func() einotool.BaseTool { return NewYahooFinanceTool() }),
 }
 
@@ -213,6 +214,32 @@ func buildGoogleScholarTool(params map[string]any) (einotool.BaseTool, error) {
 	return NewGoogleScholarToolWithDefaults(nil, defaults), nil
 }
 
+func buildPubMedTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := pubmedParams{}
+	for key := range params {
+		switch key {
+		case "top_n", "email":
+		default:
+			return nil, fmt.Errorf("agent tool: tool %q does not accept node-level param %s", "pubmed", key)
+		}
+	}
+	if _, configured := params["top_n"]; configured {
+		topN, ok := intParam(params, "top_n")
+		if !ok || topN <= 0 {
+			return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "pubmed")
+		}
+		defaults.TopN = topN
+	}
+	if _, configured := params["email"]; configured {
+		email, _ := stringParam(params, "email")
+		if strings.TrimSpace(email) == "" {
+			return nil, fmt.Errorf("agent tool: tool %q requires non-empty string node-level param email", "pubmed")
+		}
+		defaults.Email = email
+	}
+	return NewPubMedToolWithDefaults(nil, defaults), nil
+}
+
 func buildKeenableTool(params map[string]any) (einotool.BaseTool, error) {
 	if len(params) == 0 {
 		return NewKeenableTool(), nil
@@ -227,6 +254,33 @@ func buildKeenableTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q requires non-empty string node-level param api_key", "keenable")
 	}
 	return NewKeenableToolWithAPIKey(nil, apiKey), nil
+}
+
+func buildWikipediaTool(params map[string]any) (einotool.BaseTool, error) {
+	topN := defaultWikipediaTopN
+	language := defaultWikipediaLanguage
+	for key := range params {
+		if key != "top_n" && key != "language" {
+			return nil, fmt.Errorf("agent tool: tool %q only accepts node-level params top_n/language", "wikipedia")
+		}
+	}
+	if _, configured := params["top_n"]; configured {
+		topN, _ = intParam(params, "top_n")
+	}
+	if topN <= 0 {
+		return nil, fmt.Errorf("agent tool: tool %q requires positive integer node-level param top_n", "wikipedia")
+	}
+	if _, configured := params["language"]; configured {
+		v, _ := stringParam(params, "language")
+		language = strings.TrimSpace(v)
+	}
+	if language == "" {
+		return nil, fmt.Errorf("agent tool: tool %q requires non-empty string node-level param language", "wikipedia")
+	}
+	if !WikipediaLanguageSupported(language) {
+		return nil, fmt.Errorf("agent tool: tool %q unsupported node-level param language %q", "wikipedia", language)
+	}
+	return NewWikipediaToolWithParams(nil, topN, language), nil
 }
 
 func decodeExeSQLConnParams(params map[string]any) (exesqlConnParams, error) {

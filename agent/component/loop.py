@@ -69,6 +69,11 @@ class Loop(ComponentBase, ABC):
         if self.check_if_canceled("Loop processing"):
             return
 
+        # A new invocation starts from zero. A pending form resumes inside
+        # the loop body and does not invoke its parent again.
+        if start := self.get_start():
+            self._canvas.get_component_obj(start).reset()
+
         for item in self._param.loop_variables:
             if self._is_incomplete_loop_variable(item):
                 raise ValueError("Loop Variable is not complete.")

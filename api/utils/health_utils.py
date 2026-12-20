@@ -102,7 +102,7 @@ def check_db_pool() -> tuple[bool, dict]:
 def check_redis() -> tuple[bool, dict]:
     st = timer()
     try:
-        ok = bool(REDIS_CONN.health())
+        ok = REDIS_CONN.REDIS.ping() is True
         return ok, {"elapsed": f"{(timer() - st) * 1000.0:.1f}"}
     except Exception as e:
         return False, {"elapsed": f"{(timer() - st) * 1000.0:.1f}", "error": str(e)}
@@ -112,8 +112,8 @@ def check_doc_engine() -> tuple[bool, dict]:
     st = timer()
     try:
         meta = settings.docStoreConn.health()
-        # treat any successful call as ok
-        return True, {"elapsed": f"{(timer() - st) * 1000.0:.1f}", **(meta or {})}
+        ok = is_health_result_ok(meta) and not meta.get("timed_out")
+        return ok, {"elapsed": f"{(timer() - st) * 1000.0:.1f}", **meta}
     except Exception as e:
         return False, {"elapsed": f"{(timer() - st) * 1000.0:.1f}", "error": str(e)}
 
@@ -121,7 +121,8 @@ def check_doc_engine() -> tuple[bool, dict]:
 def check_storage() -> tuple[bool, dict]:
     st = timer()
     try:
-        health_result = settings.STORAGE_IMPL.health()
+        storage = settings.STORAGE_IMPL
+        health_result = getattr(storage, "probe", storage.health)()
         ok = is_health_result_ok(health_result)
         meta: dict[str, Any] = {"elapsed": f"{(timer() - st) * 1000.0:.1f}"}
 
@@ -517,6 +518,17 @@ def _run_non_db_checks(result: dict[str, Any]) -> None:
             result.setdefault("_meta", {})["redis"] = redis_meta
     except Exception:
         result["redis"] = "nok"
+
+    try:
+        # Check the same Redis streams consumed by the production workers.
+        # A missing stream is an empty queue, while a wrong type or denied
+        # access must fail readiness even if the server answers PING.
+        for name in settings.get_svr_queue_names():
+            REDIS_CONN.REDIS.xlen(name)
+        result["message_queue"] = "ok"
+    except Exception as exc:
+        result["message_queue"] = "nok"
+        result.setdefault("_meta", {})["message_queue"] = {"error": str(exc)}
 
     try:
         doc_ok, doc_meta = check_doc_engine()

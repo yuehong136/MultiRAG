@@ -20,6 +20,7 @@ from api.db.services.system_settings_service import SystemSettingsService
 from api.model_catalog import router as catalog_router
 from api.system_settings import VariableSet, read_variable_update, reject_legacy_selector
 from api.utils.api_utils import generate_beta_api_token, generate_confirmation_token
+from api.utils.health_utils import run_health_checks_async
 from api.web_login.enterprise_connections import EnterpriseConnectionError, list_enterprise_connections, set_web_login
 from api.web_login.feishu_settings import FeishuSettingsError, load_feishu_settings_sync, save_admin_settings
 from api.web_login.registration_review import RegistrationReviewError, approve_request, list_requests, reject_request
@@ -65,6 +66,7 @@ class UserResponse(BaseModel):
     nickname: str
     create_date: datetime | None = None
     is_active: bool | None = None
+    is_current: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -104,8 +106,28 @@ class ServiceResponse(BaseModel):
 
 # ========== 路由定义 ==========
 
+probe_router = APIRouter(tags=["health"])
 admin_router = APIRouter(tags=["admin"])
 admin_router.include_router(catalog_router, dependencies=[Depends(admin_manager)])
+
+
+@probe_router.get("/")
+@probe_router.get("/live")
+async def live() -> APIResponse[None]:
+    return success_response()
+
+
+@probe_router.get("/healthz")
+async def healthz(response: Response, db: AsyncSession = Depends(get_async_db)) -> APIResponse[dict[str, str]]:
+    result, _ = await run_health_checks_async(db)
+    # Public probes must not expose addresses or exception details.
+    components = {name: result.get(name, "nok") for name in ("db", "redis", "message_queue", "doc_engine", "storage")}
+    ready = all(status == "ok" for status in components.values())
+    components["status"] = "ok" if ready else "nok"
+    if not ready:
+        response.status_code = 500
+        return error_response("Service unavailable", 500, components)
+    return success_response(components)
 
 
 @admin_router.get("/ping", summary="健康检查", description="简单的健康检查端点，返回 PONG")
@@ -202,6 +224,8 @@ def list_users(user=Depends(admin_manager), db: Session = Depends(get_db)) -> AP
     """获取所有用户列表"""
     try:
         users = UserMgr.get_all_users(db)
+        for row in users:
+            row["is_current"] = row["email"] == user.email
         return success_response(users, "Get all users", 0)
     except Exception as e:
         return error_response(str(e), 500)
@@ -261,6 +285,8 @@ def change_password(username: str, password_data: PasswordUpdate, user=Depends(a
 def alter_user_activate_status(username: str, status_data: ActivateStatusUpdate, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[None]:
     """更新用户激活状态"""
     try:
+        if user.email == username:
+            return error_response(f"can't alter current user status: {username}", 409)
         msg = UserMgr.update_user_activate_status(db, username, status_data.activate_status)
         return success_response(None, msg)
     except AdminException as e:
@@ -301,6 +327,11 @@ def revoke_admin(username: str, user=Depends(admin_manager), db: Session = Depen
 def show_users_plan_summary(_user: User = Depends(admin_manager)) -> APIResponse[None]:
     """An authorized client can distinguish an unsupported report from an empty one."""
     return error_response("User plan summary is not supported", 501)
+
+
+@admin_router.get("/users/plan", status_code=501, response_model=APIResponse[None], summary="用户套餐配额（仅企业版）")
+def show_users_plan_quota(quota: Annotated[int, Query(ge=0, le=100)] = 0, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return error_response("User plan quota is not supported", 501)
 
 
 @admin_router.get("/users/{username}", response_model=APIResponse[UserDetail], summary="获取用户详情", description="获取指定用户的详细信息")
@@ -440,6 +471,27 @@ def list_roles(user=Depends(admin_manager)) -> APIResponse[list[dict]]:
         return success_response(res)
     except Exception as e:
         return error_response(str(e), 500)
+
+
+# Enterprise operations have no backend here. Authenticate before returning
+# the unsupported status and never parse or reflect uploads or credentials.
+@admin_router.get("/roles/permission", status_code=501)
+@admin_router.get("/sensitive-words", status_code=501)
+@admin_router.post("/sensitive-words", status_code=501)
+@admin_router.get("/email/verification", status_code=501)
+@admin_router.post("/email/verification", status_code=501)
+@admin_router.get("/white-list", status_code=501)
+@admin_router.post("/white-list", status_code=501)
+@admin_router.post("/white-list/batch", status_code=501)
+@admin_router.delete("/white-list/batch", status_code=501)
+def unsupported_enterprise_operation(_user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return error_response("Enterprise operation is not supported", 501)
+
+
+@admin_router.put("/white-list/{entry_id}", status_code=501)
+@admin_router.delete("/white-list/{entry_id}", status_code=501)
+def unsupported_allowlist_update(entry_id: int, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return error_response("Enterprise operation is not supported", 501)
 
 
 @admin_router.get("/roles/{role_name}/permission", response_model=APIResponse[dict], summary="获取角色权限", description="获取指定角色的权限配置")

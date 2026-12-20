@@ -96,11 +96,25 @@ class UserFillUp(ComponentBase):
             self.set_output("tips", content)
         self._param.file_refs = {}
         layout_recognize = self._param.layout_recognize or None
-        for k, v in self._merge_runtime_inputs(kwargs.get("inputs")).items():
+        merged_inputs = self._merge_runtime_inputs(kwargs.get("inputs"))
+        if not merged_inputs:
+            self._clear_form_values()
+        for k, v in merged_inputs.items():
             if self.check_if_canceled("UserFillUp processing"):
                 return
             v = self._resolve_input_value(k, v, layout_recognize)
             self.set_output(k, v)
+            self.set_input_value(k, v)
+
+    def _clear_form_values(self) -> None:
+        for key, field in self.get_input_elements().items():
+            if not isinstance(field, dict):
+                continue
+            if "file" in str(field.get("type", "")).lower() and field.get("optional"):
+                continue
+            field["value"] = None
+            if key in self._param.outputs:
+                self.set_output(key, None)
 
     def thoughts(self) -> str:
         return "Waiting for your input..."

@@ -24,18 +24,29 @@ class LoopItemParam(ComponentParamBase):
     Define the LoopItem component parameters.
     """
 
-    def check(self):
+    def check(self) -> bool:
         return True
 
 
 class LoopItem(ComponentBase, ABC):
     component_name = "LoopItem"
 
-    def __init__(self, canvas, id, param: ComponentParamBase):
-        super().__init__(canvas, id, param)
-        self._idx = 0
+    @property
+    def _idx(self) -> int:
+        # Session restore trusts definitions from the published snapshot
+        # and restores runtime values only from inputs and outputs.
+        index = self.output("_loop_iteration")
+        if index is None or index == "":
+            return 0
+        if type(index) is not int or index < -1:
+            raise ValueError("Invalid loop iteration")
+        return index
 
-    def _invoke(self, **kwargs):
+    @_idx.setter
+    def _idx(self, value: int) -> None:
+        self.set_output("_loop_iteration", value)
+
+    def _invoke(self, **kwargs: Any) -> None:
         if self.check_if_canceled("LoopItem processing"):
             return
         parent = self.get_parent()

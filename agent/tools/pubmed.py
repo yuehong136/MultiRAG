@@ -13,12 +13,11 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import logging
 import os
-import re
 import time
 import xml.etree.ElementTree as ET
 from abc import ABC
+from typing import Any
 
 from Bio import Entrez
 
@@ -68,51 +67,59 @@ class PubMed(ToolBase, ABC):
     component_name = "PubMed"
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 12)))
-    def _invoke(self, **kwargs):
+    def _invoke(self, **kwargs: Any) -> str | None:
         if self.check_if_canceled("PubMed processing"):
             return
 
-        if not kwargs.get("query"):
-            self.set_output("formalized_content", "")
+        self.set_output("json", [])
+        self.set_output("formalized_content", "")
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
             return ""
 
-        last_e = ""
-        for _ in range(self._param.max_retries + 1):
+        for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("PubMed processing"):
                 return
 
             try:
-                Entrez.email = self._param.email
-                pubmedids = Entrez.read(Entrez.esearch(db="pubmed", retmax=self._param.top_n, term=kwargs["query"]))["IdList"]
-
+                # Entrez.email is process-global and cannot carry a per-node identity.
+                email = self._param.email or "A.N.Other@example.com"
+                pubmedids = Entrez.read(Entrez.esearch(db="pubmed", retmax=self._param.top_n, term=query, email=email))["IdList"]
                 if self.check_if_canceled("PubMed processing"):
                     return
-
-                pubmedcnt = ET.fromstring(re.sub(r"<(/?)b>|<(/?)i>", "", Entrez.efetch(db="pubmed", id=",".join(pubmedids), retmode="xml").read().decode("utf-8")))
-
+                if not pubmedids:
+                    return ""
+                with Entrez.efetch(db="pubmed", id=",".join(pubmedids), retmode="xml", email=email) as response:
+                    pubmedcnt = ET.fromstring(response.read())
                 if self.check_if_canceled("PubMed processing"):
                     return
-
-                self._retrieve_chunks(
-                    pubmedcnt.findall("PubmedArticle"),
-                    get_title=lambda child: child.find("MedlineCitation").find("Article").find("ArticleTitle").text,
-                    get_url=lambda child: "https://pubmed.ncbi.nlm.nih.gov/" + child.find("MedlineCitation").find("PMID").text,
-                    get_content=lambda child: self._format_pubmed_content(child),
-                )
+                if pubmedcnt.tag != "PubmedArticleSet" or pubmedcnt.find("ERROR") is not None:
+                    raise ValueError("Invalid PubMed search response")
+                results = []
+                for article in pubmedcnt.findall("PubmedArticle"):
+                    pmid = article.findtext("MedlineCitation/PMID")
+                    if not pmid:
+                        raise ValueError("PubMed article has no PMID")
+                    title = article.find("MedlineCitation/Article/ArticleTitle")
+                    results.append(
+                        {
+                            "title": ("".join(title.itertext()).strip() if title is not None else "") or "No title",
+                            "url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid.strip()}",
+                            "content": self._format_pubmed_content(article),
+                        }
+                    )
+                self._retrieve_chunks(results, get_title=lambda r: r["title"], get_url=lambda r: r["url"], get_content=lambda r: r["content"])
+                self.set_output("json", results)
                 return self.output("formalized_content")
-            except Exception as e:
+            except Exception:
                 if self.check_if_canceled("PubMed processing"):
                     return
 
-                last_e = e
-                logging.exception(f"PubMed error: {e}")
+                if attempt == self._param.max_retries:
+                    raise
                 time.sleep(self._param.delay_after_error)
 
-        if last_e:
-            # Not the model's to read: ``ToolBase.invoke`` tells the model the tool failed and its builder why.
-            raise last_e
-
-        raise AssertionError(self.output())
+        raise RuntimeError("Search retries exhausted")
 
     def _format_pubmed_content(self, child: ET.Element) -> str:
         """Extract structured reference info from PubMed XML"""
@@ -123,10 +130,10 @@ class PubMed(ToolBase, ABC):
                 if node is None:
                     return None
                 node = node.find(p)
-            return node.text if node is not None and node.text else None
+            return "".join(node.itertext()).strip() if node is not None else None
 
         title = safe_find("MedlineCitation/Article/ArticleTitle") or "No title"
-        abstract = safe_find("MedlineCitation/Article/Abstract/AbstractText") or "No abstract available"
+        abstract = " ".join("".join(section.itertext()).strip() for section in child.findall("MedlineCitation/Article/Abstract/AbstractText")).strip() or "No abstract available"
         journal = safe_find("MedlineCitation/Article/Journal/Title") or "Unknown Journal"
         volume = safe_find("MedlineCitation/Article/Journal/JournalIssue/Volume") or "-"
         issue = safe_find("MedlineCitation/Article/Journal/JournalIssue/Issue") or "-"

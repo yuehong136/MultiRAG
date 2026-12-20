@@ -27,3 +27,24 @@ def paused_dsl() -> dict[str, Any]:
         "downstream": [],
     }
     return {"components": components, "path": [], "history": [], "retrieval": []}
+
+
+def paused_loop_dsl() -> dict[str, Any]:
+    """Visit the same form twice, with a session save between each visit."""
+    return {
+        "components": {
+            "begin": {"obj": {"component_name": "Begin", "params": {}}, "upstream": [], "downstream": ["Loop:repeat"]},
+            "Loop:repeat": {"obj": {"component_name": "Loop", "params": {"maximum_loop_count": 2}}, "upstream": ["begin"], "downstream": ["Message:result"]},
+            "LoopItem:step": {"obj": {"component_name": "LoopItem", "params": {}}, "parent_id": "Loop:repeat", "upstream": [], "downstream": ["UserFillUp:answer"]},
+            "UserFillUp:answer": {
+                "obj": {"component_name": "UserFillUp", "params": {"inputs": {"answer": {"type": "line", "name": "Answer"}}}},
+                "parent_id": "Loop:repeat",
+                "upstream": ["LoopItem:step"],
+                "downstream": [],
+            },
+            "Message:result": {"obj": {"component_name": "Message", "params": {"content": ["Result: {UserFillUp:answer@answer}"]}}, "upstream": ["Loop:repeat"], "downstream": []},
+        },
+        "path": [],
+        "history": [],
+        "retrieval": [],
+    }
