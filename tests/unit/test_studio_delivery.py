@@ -93,3 +93,56 @@ def test_handoff_media(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     streams = probe(work / "review.mp4", "mov")["streams"]
     assert int(streams[0]["nb_frames"]) == 43 and streams[1]["sample_rate"] == "48000"
     assert abs(float(streams[1]["duration"]) - 43 / 24) < 0.002
+
+
+@pytest.mark.parametrize("voice", [True, False])
+def test_nested_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, voice: bool) -> None:
+    from api.media.studio_script import Book, Episode, Line, Scene, Script, Voice
+
+    def restore(_space: str, meta: dict[str, Any], dest: Path) -> None:
+        shutil.copyfile(meta["key"], dest)
+
+    monkeypatch.setattr(studio_storage, "restore", restore)
+    source = tmp_path / "art"
+    with Image.new("RGB", (60, 48), "navy") as image:
+        image.save(source, "PNG")
+    audio = tmp_path / "line"
+    ffmpeg(["-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000", "-t", "2", "-f", "wav", str(audio)])
+    assets = {}
+    for path in (source, audio):
+        media = prepare(path)
+        info = {"kind": media.kind, "properties": media.properties, "name": path.name}
+        assets[_key()] = Media(info, {k: {"key": str(file), "bytes": file.stat().st_size, "mime": mime} for k, (file, mime) in media.files.items()})
+    still, sound = assets
+    a, b = Scene(id=_key(), title="One"), Scene(id=_key(), title="Two")
+    shot = Shot(id=_key(), title="Still", takes=[Take(id=_key(), asset_id=still)])
+    cue = Line(id=_key(), text="风 <b> & {海}", start=24312, end=48000, voice=Voice(asset_id=sound, in_sample=155, samples=21447) if voice else None)
+    doc = Cut(
+        book=Book(episodes=[Episode(id=_key(), title="Sea", scenes=[a, b])]),
+        shots=[shot],
+        clips=[Clip(id=_key(), shot_id=shot.id, take_id=shot.takes[0].id, frames=24, script=Script(scene_id=scene.id, lines=[cue] if scene == b else [])) for scene in (a, b)],
+    )
+    root = tmp_path / "out"
+    root.mkdir()
+    package = deliver(root, "private", "package", _key(), "Radio", doc, assets, lambda: None)
+    with ZipFile(package) as z:
+        srt = z.read("captions.srt").decode()
+        assert "00:00:01,507 --> 00:00:02,000" in srt and "&lt;b&gt;" in srt
+        assert z.read("captions.vtt").startswith(b"WEBVTT\n\n1\n00:00:01.507")
+        edit = otio.adapters.read_from_string(z.read("cut.otio").decode(), adapter_name="otio_json")
+        assert [s.name for s in edit.tracks[0][0]] == ["One", "Two"]
+        assert edit.tracks.markers[0].marked_range.start_time.value == 72312
+        if voice:
+            assert edit.tracks[1][0].duration().value == 72312
+            assert edit.tracks[1][1].source_range.start_time.value == 155
+        assert edit.duration().to_frames(24) == 48
+    movie = root / "review.mp4"
+    streams = probe(movie, "mov")["streams"]
+    assert streams[-1]["codec_name"] == "mov_text"
+    assert any(s["codec_type"] == "audio" for s in streams) == voice
+    if voice:
+        import array
+
+        pcm = array.array("h", ffmpeg(["-i", str(movie), "-map", "0:a", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"]))
+        start = next(i for i, v in enumerate(pcm) if abs(v) > 700)
+        assert abs(start - 72312) < 200

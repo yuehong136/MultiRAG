@@ -12,6 +12,8 @@ from api.media.studio_board import paint
 from api.media.studio_codec import sha
 from api.media.studio_protocol import FPS, Cut, StudioError
 from api.media.studio_render import MAX_RESULT, render, slates
+from api.media.studio_sequence import ranges
+from api.media.studio_sound import captions, sounds, voice_track
 
 Json = dict[str, Any]
 
@@ -24,13 +26,13 @@ class Media:
 
 def selected(doc: Cut) -> set[str]:
     takes = doc.selected()
-    return {takes[c.take_id] for c in doc.clips if c.take_id} | {a.asset_id for a in doc.audio}
+    return {takes[c.take_id] for c in doc.clips if c.take_id} | {a.asset_id for a in doc.audio} | doc.voices()
 
 
 def budget(doc: Cut, kind: str, assets: dict[str, Media]) -> None:
     if not doc.duration():
         raise StudioError("empty_timeline")
-    if sum(a.volume > 0 for a in doc.audio) > 64:
+    if len(sounds(doc)) > 64:
         raise StudioError("mix_limit", 413)
     variants = ("proxy", "original") if kind == "package" else ("proxy",)
     size = sum(a.files[v]["bytes"] for a in assets.values() for v in variants)
@@ -57,9 +59,23 @@ def _otio(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], m
     timeline.tracks.append(video)
     shots = {s.id: s for s in doc.shots}
     takes = doc.selected()
-    for c in doc.clips:
+    # Nested tracks preserve the source timing and placement identities under each scene.
+    grouped = {r.index: r for r in ranges(doc).values()}
+    ep_id = None
+    parent = video
+    for index, c in enumerate(doc.clips):
+        if index in grouped:
+            r = grouped[index]
+            if ep_id != r.episode.id:
+                ep_id = r.episode.id
+                episode = otio.schema.Track(name=r.episode.title, kind=otio.schema.TrackKind.Video, metadata={"episode_id": ep_id})
+                video.append(episode)
+            parent = otio.schema.Track(name=r.scene.title, kind=otio.schema.TrackKind.Video, metadata={"scene_id": r.scene.id})
+            episode.append(parent)
+        elif not c.script or not c.script.scene_id:
+            parent = video
         key = takes[c.take_id] if c.take_id else None
-        video.append(otio.schema.Clip(name=shots[c.shot_id].title, media_reference=ref(key, c.frames, c.shot_id), source_range=span(c.in_frame, c.frames), metadata={"cairvo": c.model_dump()}))
+        parent.append(otio.schema.Clip(name=shots[c.shot_id].title, media_reference=ref(key, c.frames, c.shot_id), source_range=span(c.in_frame, c.frames), metadata={"cairvo": c.model_dump()}))
     tail = doc.duration() - sum(c.frames for c in doc.clips)
     if tail:
         video.append(otio.schema.Gap(duration=rt(tail)))
@@ -73,6 +89,7 @@ def _otio(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], m
             end = a.start + a.frames
         if len(track):
             timeline.tracks.append(track)
+    voice_track(doc, timeline, paths, {k: a.info["properties"]["frames"] for k, a in media.items()})
     result: str = otio.adapters.write_to_string(timeline, adapter_name="otio_json")
     decoded = otio.adapters.read_from_string(result, adapter_name="otio_json")
     if decoded.duration() != rt(doc.duration()):
@@ -116,6 +133,11 @@ def deliver(directory: Path, space: str, kind: str, revision: str, title: str, d
         return review
 
     archive["review.mp4"] = review
+    if (directory / "captions.srt").exists():
+        archive["captions.srt"] = directory / "captions.srt"
+        vtt = directory / "captions.vtt"
+        vtt.write_text(captions(doc, web=True), encoding="utf-8")
+        archive[vtt.name] = vtt
     archive.update({"media/" + v.name: v for v in cards.values()})
     originals = {}
     items = []

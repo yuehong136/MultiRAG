@@ -7,10 +7,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import ffmpeg, local_input, probe
-from api.media.studio_protocol import FPS, SIZES, Audio, Cut, StudioError
+from api.media.studio_protocol import FPS, SIZES, Cut, StudioError
+from api.media.studio_script import TICK as SAMPLES
+from api.media.studio_sound import Sound, captions, sounds
 
 MAX_RESULT = 512 * 1024**2
-SAMPLES = 48000 // FPS
 _CHECK = Callable[[], None]
 
 
@@ -99,14 +100,14 @@ def _visuals(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path
     return output
 
 
-def _audio(args: list[str], filters: list[str], items: list[Audio], files: dict[str, Path], samples: int) -> None:
+def _audio(args: list[str], filters: list[str], items: list[Sound], files: dict[str, Path], samples: int) -> None:
     for i, a in enumerate(items):
         args.extend(local_input(files[a.asset_id], "mov"))
         effects = [
-            f"atrim=start_sample={a.in_frame * SAMPLES}:end_sample={(a.in_frame + a.frames) * SAMPLES}",
+            f"atrim=start_sample={a.offset}:end_sample={a.offset + a.samples}",
             "asetpts=PTS-STARTPTS",
             f"volume={a.volume / 100:.2f}",
-            f"adelay={a.start * SAMPLES}S:all=1",
+            f"adelay={a.start}S:all=1",
         ]
         filters.append(f"[{i + 1}:a:0]" + ",".join(effects) + f"[a{i}]")
     refs = "".join(f"[a{i}]" for i in range(len(items)))
@@ -119,17 +120,27 @@ def render(doc: Cut, root: Path, files: dict[str, Path], cards: dict[str, Path],
     check()
     path = root / "review.mp4"
     args = local_input(video, "mov")
-    sounds = [a for a in doc.audio if a.volume]
-    if len(sounds) > 64:
+    mix = sounds(doc)
+    if len(mix) > 64:
         raise StudioError("mix_limit", 413)
-    if sounds:
+    if mix:
         filters: list[str] = []
-        _audio(args, filters, sounds, files, doc.duration() * SAMPLES)
+        _audio(args, filters, mix, files, doc.duration() * SAMPLES)
+    text = captions(doc)
+    if text:
+        sidecar = root / "captions.srt"
+        sidecar.write_text(text, encoding="utf-8")
+        args.extend(local_input(sidecar, "srt"))
+    if mix:
         args.extend(["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"])
+    else:
+        args.extend(["-map", "0:v:0"])
+    if text:
+        args.extend(["-map", f"{len(mix) + 1}:s:0", "-c:s", "mov_text", "-disposition:s:0", "default"])
     ffmpeg([*args, "-t", f"{doc.duration() / FPS:.10f}", "-c:v", "copy", "-movflags", "+faststart", "-fs", str(MAX_RESULT), str(path)], timeout=300)
     if path.stat().st_size >= MAX_RESULT:
         raise StudioError("delivery_limit", 413)
     info = probe(path, "mov")["streams"]
-    if int(info[0].get("nb_frames", -1)) != doc.duration() or (bool(sounds) and len(info) < 2):
+    if int(info[0].get("nb_frames", -1)) != doc.duration() or bool(mix) != any(i["codec_type"] == "audio" for i in info) or bool(text) != any(i["codec_type"] == "subtitle" for i in info):
         raise StudioError("frame_mismatch", 409)
     return path
