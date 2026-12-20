@@ -417,3 +417,56 @@ def test_document_delivery_claim_survives_commits_and_replays_unconfirmed_result
     assert REDIS_CONN.REDIS.xpending(queue, group)["pending"] == 0
     with Session(env["engine"]) as db:
         assert db.get(Task, task_id).progress == 1
+
+
+@pytest.mark.parametrize(("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta")])
+def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
+    from pathlib import Path
+
+    import numpy as np
+
+    from core.flow.tokenizer import tokenizer
+    from core.svr import task_executor
+
+    env = ingest_api
+    tenant, doc, kb = env["owners"][0], env["b"], env["kb"]
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{template}.json").read_text())["dsl"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
+        db.commit()
+    env["storage_adapter"].put(kb, "b.txt", payload.encode())
+
+    class Encoder:
+        max_length = 512
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            return np.array([[1.0] * 768 for _ in texts], dtype=np.float32), len(texts)
+
+    def resolve(db: Session, owner: str, kind: str, ref: str) -> dict[str, Any]:
+        assert owner == tenant and kind == "embedding"
+        return {}
+
+    monkeypatch.setattr(tokenizer, "get_model_config_by_type_and_name", resolve)
+    monkeypatch.setattr(tokenizer, "LLMBundle", lambda *args: Encoder())
+    assert post(env, [doc])["code"] == 0
+    task_id = tasks(env, doc)[0]["id"]
+    env["ingest_manifest"]["redis_keys"].extend([f"{env['canvas']}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
+    evidence(env, "manifest", env["ingest_manifest"])
+    settings.docStoreConn.create_idx(env["collection"], kb, 768)
+    monkeypatch.setattr(task_executor, "get_model_config_by_type_and_name", resolve)
+    monkeypatch.setattr(task_executor, "LLMBundle", lambda *args, **kwargs: Encoder())
+    monkeypatch.setattr(task_executor, "UNACKED_ITERATOR", None)
+    monkeypatch.setattr(task_executor, "CONSUMER_NAME", env["queue"])
+    monkeypatch.setattr(task_executor.settings, "get_svr_queue_names", lambda: [env["queue"]])
+    ((_, fields),) = REDIS_CONN.REDIS.xrange(env["queue"])
+    message = json.loads(fields.get("message", fields.get(b"message")))
+    assert message["task_type"] == "dataflow" and message["dataflow_id"] == env["canvas"]
+    asyncio.run(task_executor.handle_task())
+    assert REDIS_CONN.REDIS.xpending(env["queue"], task_executor.SVR_CONSUMER_GROUP_NAME)["pending"] == 0
+    with Session(env["engine"]) as db:
+        finished = db.get(Task, task_id)
+        assert finished.progress == 1, finished.progress_msg
+    (row,) = index_snapshot(env)
+    assert expected in row["content_with_weight"]
+    np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
