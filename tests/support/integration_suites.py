@@ -370,7 +370,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name in ELASTICSEARCH_TESTS:
             required.add("elasticsearch")
             continue
-        if path.name == "test_raptor_psi_storage.py":
+        if path.name in {"test_raptor_psi_storage.py", "test_raptor_graph.py"}:
             required.update(("postgresql", "milvus"))
             continue
         if path.name == "test_document_ingest.py":

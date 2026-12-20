@@ -151,7 +151,7 @@ async def test_raptor_graph_permissions_order_and_delete(migration: Env, monkeyp
         limit=1,
         consistency_level="Strong",
     )
-    assert hits[0][0]["id"] == summary
+    assert hits[0][0]["pk"] == summary
     env["record"]["readbacks"].append({"document": doc, "graph_parts": sorted(parts), "summary_hit_after_graph_delete": summary})
     env["save"]()
 
