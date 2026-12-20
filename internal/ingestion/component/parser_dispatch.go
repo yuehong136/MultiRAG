@@ -24,6 +24,7 @@
 package component
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -137,7 +138,7 @@ func resolveLibType(fileType utility.FileType, setups map[string]schema.ParserSe
 // fileType may be utility.FileTypeOTHER when the upstream did not
 // supply a filename; the dispatch then takes text-page mode
 // without consulting parser.GetParser.
-func dispatchParse(fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup) parserDispatchResult {
+func dispatchParse(ctx context.Context, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup) parserDispatchResult {
 	if fileType == utility.FileTypeOTHER {
 		// Unknown / unset family. The component treats the bytes
 		// as text pages; the existing logic
@@ -156,13 +157,20 @@ func dispatchParse(fileType utility.FileType, filename string, data []byte, setu
 		return parserDispatchResult{Err: fmt.Errorf("Parser: resolve %q: %w", fileType, err)}
 	}
 
-	res := p.ParseWithResult(filename, data)
+	var res parser.ParseResult
+	if contextual, ok := p.(interface {
+		ParseWithResultContext(context.Context, string, []byte) parser.ParseResult
+	}); ok {
+		res = contextual.ParseWithResultContext(ctx, filename, data)
+	} else {
+		res = p.ParseWithResult(filename, data)
+	}
 	if res.Err != nil {
 		return parserDispatchResult{Err: fmt.Errorf("Parser: %q: %w", fileType, res.Err)}
 	}
 	// Carry the configured parse_method on the file metadata so
 	// downstream consumers can read which provider ran.
-	if parseMethod != "" {
+	if parseMethod != "" && res.File["parse_method"] == nil {
 		if res.File == nil {
 			res.File = map[string]any{}
 		}

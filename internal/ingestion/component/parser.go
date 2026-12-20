@@ -292,7 +292,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 	}
 
-	dispatched := dispatchParse(fileTypeExt, filename, binary, c.Param.Setups)
+	dispatched := dispatchParse(ctx, fileTypeExt, filename, binary, c.Param.Setups)
 	if dispatched.Err != nil {
 		return nil, dispatched.Err
 	}

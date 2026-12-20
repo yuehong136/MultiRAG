@@ -24,7 +24,6 @@ import (
 	"os"
 	"strings"
 
-	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
 	"multirag/internal/deepdoc/parser/pdf/inference"
 	pdflayout "multirag/internal/deepdoc/parser/pdf/layout"
 	deepdoctype "multirag/internal/deepdoc/parser/pdf/type"
@@ -66,22 +65,23 @@ func emptyPDFResult(filename string) ParseResult {
 	}
 }
 
-func deepDocAnalyzerFromEnv() deepdoctype.DocAnalyzer {
+func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
 	baseURL := strings.TrimSpace(os.Getenv("DEEPDOC_URL"))
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(os.Getenv("OSSDEEPDOC_URL"))
 	}
 	if baseURL == "" {
-		return &deepdocpdf.MockDocAnalyzer{Healthy: true}
+		// Unconfigured builds can still extract a PDF's embedded text.
+		return nil, nil
 	}
 	client, err := inference.NewClient(baseURL)
 	if err != nil {
-		return &deepdocpdf.MockDocAnalyzer{Healthy: true}
+		return nil, fmt.Errorf("%w: invalid DeepDOC address", ErrPDFEngineUnavailable)
 	}
 	if !client.Health() {
-		return &deepdocpdf.MockDocAnalyzer{Healthy: true}
+		return nil, fmt.Errorf("%w: DeepDOC health check failed", ErrPDFEngineUnavailable)
 	}
-	return client
+	return client, nil
 }
 
 func pdfParseResultToJSON(filename string, parsed *deepdoctype.ParseResult) ParseResult {
@@ -167,11 +167,34 @@ func parsePDFWithDeepDoc(ctx context.Context, filename string, data []byte, pars
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	parsed, err := parseFn(ctx, data, deepDocAnalyzerFromEnv())
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
+	analyzer, err := deepDocAnalyzerFromEnv()
 	if err != nil {
 		return ParseResult{Err: err}
 	}
+	parsed, err := parseFn(ctx, data, analyzer)
+	if err != nil {
+		return ParseResult{Err: err}
+	}
+	if parsed != nil {
+		if parsed.PageErrors != nil {
+			return ParseResult{Err: fmt.Errorf("PDF page extraction: %w", parsed.PageErrors)}
+		}
+		if analyzer == nil && len(parsed.Sections) == 0 {
+			return ParseResult{Err: fmt.Errorf("%w: no embedded text, configure DeepDOC for OCR", ErrPDFEngineUnavailable)}
+		}
+	}
 	res := pdfParseResultToJSON(filename, parsed)
+	if res.Err != nil {
+		return res
+	}
+	if analyzer == nil {
+		res.File["parse_method"] = "embedded_text"
+	} else {
+		res.File["parse_method"] = "DeepDOC"
+	}
 	for i := range res.JSON {
 		if img, _ := res.JSON[i]["image"].(string); img != "" {
 			res.JSON[i]["image"] = inlinePNGDataURL(img)

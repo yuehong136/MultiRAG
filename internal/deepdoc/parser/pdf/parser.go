@@ -41,7 +41,7 @@ func NewParser(cfg pdf.ParserConfig) *Parser {
 
 func (p *Parser) withAnalyzer(doc pdf.DocAnalyzer) *parseRun {
 	tb := p.Config.TableBuilder
-	if tb == nil {
+	if tb == nil && doc != nil {
 		tb = NewTableBuilderFor(doc)
 	}
 	return &parseRun{Parser: p, analyzer: doc, tableBuilder: tb}
@@ -78,6 +78,16 @@ func NewTableBuilderFor(doc pdf.DocAnalyzer) pdf.TableBuilder {
 	return tbl.NewDeepDocTableBuilder(doc)
 }
 
+// pageResult holds per-page output from extractPages.
+type pageResult struct {
+	pg       int
+	ocrBoxes []pdf.TextBox
+	chars    []pdf.TextChar
+	ocrUsed  bool
+	pageImg  image.Image
+	err      error
+}
+
 // ParseRaw runs the full PDF extraction pipeline: chars → boxes →
 // column assignment → text merge → vertical merge → sections.
 //
@@ -87,62 +97,28 @@ func NewTableBuilderFor(doc pdf.DocAnalyzer) pdf.TableBuilder {
 // Returns a pdf.ParseResult containing sections, tables, page images, figures,
 // and pipeline stage metrics. Parser itself remains stateless.
 func (parser *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAnalyzer pdf.DocAnalyzer) (*pdf.ParseResult, error) {
-	if engine == nil || docAnalyzer == nil {
-		return nil, errors.New("PDF engine and document analyzer are required")
+	if engine == nil || (docAnalyzer == nil && !parser.Config.SkipOCR) {
+		return nil, errors.New("PDF engine is required, and OCR requires a document analyzer")
 	}
 	p := parser.withAnalyzer(docAnalyzer)
-	// Normalize page range
-	pageCount, err := engine.PageCount()
+
+	_, fromPage, toPage, err := p.normalizePageRange(engine)
 	if err != nil {
 		return nil, fmt.Errorf("page count: %w", err)
 	}
-	toPage := p.Config.ToPage
-	if toPage < 0 || toPage >= pageCount {
-		toPage = pageCount - 1
-	}
-	fromPage := p.Config.FromPage
 	if toPage < fromPage {
 		return &pdf.ParseResult{PageImages: make(map[int]image.Image)}, nil
 	}
 
 	totalPages := toPage - fromPage + 1
-	batchSize := p.Config.BatchSize
-	if batchSize <= 0 {
-		batchSize = 50 // default, matching Python's batch_size
-	}
+	batchSize := p.getBatchSize()
 
-	// ── Prescan: lightweight char extraction for language/noise detection ──
-	// No rendering, no OCR — just raw chars for global decisions.
-	prescanChars := make(map[int][]pdf.TextChar)
-	prescanMedianH := make(map[int]float64)
-	prescanMedianW := make(map[int]float64)
-	for pg := fromPage; pg <= toPage; pg++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		chars, extractErr := engine.ExtractChars(pg)
-		if extractErr != nil {
-			slog.Warn("prescan: ExtractChars failed", "page", pg, "err", extractErr)
-			chars = nil // skip broken pages (matching old behavior)
-		}
-		prescanChars[pg] = chars
-		prescanMedianH[pg] = util.MedianCharHeight(chars)
-		prescanMedianW[pg] = util.MedianCharWidth(chars)
-	}
-	isEnglish := util.DetectEnglish(prescanChars, totalPages, p.SampleChars)
-	scanNoise := util.IsScanNoise(util.FullTextFromChars(prescanChars))
-
-	// ── Extract PDF outlines/bookmarks (best-effort, non-fatal) ──
+	prescanChars, prescanMedianH, prescanMedianW, isEnglish, scanNoise := p.prescanPages(ctx, engine, fromPage, toPage, totalPages)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	outlines, outlineErr := engine.Outlines()
-	if outlineErr != nil {
-		slog.Warn("Failed to extract PDF outlines; continuing without them", "err", outlineErr)
-		outlines = nil
-	}
+	outlines := p.extractOutlines(engine)
 
-	// ── Small document: process all at once (no batching overhead) ──
 	if totalPages <= batchSize {
 		result, err := p.processPages(ctx, engine, fromPage, toPage,
 			prescanChars, prescanMedianH, prescanMedianW, isEnglish, scanNoise)
@@ -153,16 +129,102 @@ func (parser *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAna
 		return result, nil
 	}
 
-	// ── Large document: process in batches to bound memory ──
-	slog.Info("batched processing", "pages", totalPages, "batchSize", batchSize)
+	result, err := p.processLargeDocument(ctx, engine, fromPage, toPage, batchSize,
+		prescanChars, prescanMedianH, prescanMedianW, isEnglish, scanNoise)
+	if err != nil {
+		return nil, err
+	}
+	result.Outlines = outlines
+	return result, nil
+}
+
+// ── ParseRaw helper functions ───────────────────────────────────────────────
+
+// normalizePageRange normalizes the page range based on config and actual page count.
+func (p *Parser) normalizePageRange(engine pdf.PDFEngine) (pageCount, fromPage, toPage int, err error) {
+	pageCount, err = engine.PageCount()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if pageCount <= 0 {
+		return 0, 0, -1, nil
+	}
+	fromPage = p.Config.FromPage
+	if fromPage < 0 {
+		fromPage = 0
+	} else if fromPage >= pageCount {
+		fromPage = pageCount - 1
+	}
+	toPage = p.Config.ToPage
+	if toPage < 0 || toPage >= pageCount {
+		toPage = pageCount - 1
+	}
+	if toPage < fromPage {
+		toPage = fromPage
+	}
+	return pageCount, fromPage, toPage, nil
+}
+
+// getBatchSize returns the batch size, defaulting to 50 if <= 0.
+func (p *Parser) getBatchSize() int {
+	batchSize := p.Config.BatchSize
+	if batchSize <= 0 {
+		batchSize = 50
+	}
+	return batchSize
+}
+
+// prescanPages extracts chars from all pages and computes median heights/widths.
+func (p *Parser) prescanPages(ctx context.Context, engine pdf.PDFEngine, fromPage, toPage, totalPages int) (
+	map[int][]pdf.TextChar, map[int]float64, map[int]float64, bool, bool,
+) {
+	prescanChars := make(map[int][]pdf.TextChar)
+	prescanMedianH := make(map[int]float64)
+	prescanMedianW := make(map[int]float64)
+
+	for pg := fromPage; pg <= toPage; pg++ {
+		if ctx.Err() != nil {
+			break
+		}
+		chars, extractErr := engine.ExtractChars(pg)
+		if extractErr != nil {
+			slog.Warn("prescan: ExtractChars failed", "page", pg, "err", extractErr)
+			chars = nil
+		}
+		prescanChars[pg] = chars
+		prescanMedianH[pg] = util.MedianCharHeight(chars)
+		prescanMedianW[pg] = util.MedianCharWidth(chars)
+	}
+
+	isEnglish := util.DetectEnglish(prescanChars, totalPages, p.SampleChars)
+	scanNoise := util.IsScanNoise(util.FullTextFromChars(prescanChars))
+	return prescanChars, prescanMedianH, prescanMedianW, isEnglish, scanNoise
+}
+
+// extractOutlines extracts the PDF outlines, returning nil on error.
+func (p *Parser) extractOutlines(engine pdf.PDFEngine) []pdf.Outline {
+	outlines, outlineErr := engine.Outlines()
+	if outlineErr != nil {
+		slog.Warn("Failed to extract PDF outlines; continuing without them", "err", outlineErr)
+		outlines = nil
+	}
+	return outlines
+}
+
+// processLargeDocument processes a large document in batches.
+func (p *parseRun) processLargeDocument(ctx context.Context, engine pdf.PDFEngine, fromPage, toPage, batchSize int,
+	prescanChars map[int][]pdf.TextChar, prescanMedianH, prescanMedianW map[int]float64,
+	isEnglish, scanNoise bool,
+) (*pdf.ParseResult, error) {
+	slog.Info("batched processing", "pages", toPage-fromPage+1, "batchSize", batchSize)
 	result := &pdf.ParseResult{PageImages: make(map[int]image.Image)}
+
 	for start := fromPage; start <= toPage; start += batchSize {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("cancelled at batch starting page %d: %w", start, err)
 		}
 		end := min(start+batchSize-1, toPage)
 
-		// Slice prescan data for this batch.
 		batchChars := make(map[int][]pdf.TextChar, end-start+1)
 		batchMH := make(map[int]float64, end-start+1)
 		batchMW := make(map[int]float64, end-start+1)
@@ -178,149 +240,176 @@ func (parser *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAna
 			return nil, err
 		}
 
-		// Merge batch results.
-		result.PageErrors = errors.Join(result.PageErrors, batch.PageErrors)
-		result.DLADebug = append(result.DLADebug, batch.DLADebug...)
-		// Cell indices refer to the combined document's Tables slice.
-		for i := range batch.TSRDebug {
-			batch.TSRDebug[i].TableIndex += len(result.Tables)
-		}
-		result.TSRDebug = append(result.TSRDebug, batch.TSRDebug...)
-		result.Sections = append(result.Sections, batch.Sections...)
-		result.Tables = append(result.Tables, batch.Tables...)
-		// Figures() is computed on demand from Sections.
-		for pg, img := range batch.PageImages {
-			result.PageImages[pg] = img
-		}
-		result.Metrics.BoxesInitial += batch.Metrics.BoxesInitial
-		result.Metrics.BoxesTextMerge += batch.Metrics.BoxesTextMerge
-		result.Metrics.BoxesVertMerge += batch.Metrics.BoxesVertMerge
-		result.Metrics.BoxesFinal += batch.Metrics.BoxesFinal
-		result.Metrics.TablesCount += batch.Metrics.TablesCount
+		p.mergeBatchResults(result, batch)
 	}
-	result.Outlines = outlines
 	return result, nil
 }
 
-// extractPages runs per-page OCR (detect + recognize) for the given page
-// range, returning text boxes, char data, whether any page used OCR, and
-// any errors encountered.  Partial results are returned even when some
-// pages fail — callers should inspect the error for diagnostics but may
-// still use the returned boxes and chars.
+// mergeBatchResults merges the batch result into the main result.
+func (p *Parser) mergeBatchResults(result, batch *pdf.ParseResult) {
+	result.PageErrors = errors.Join(result.PageErrors, batch.PageErrors)
+	result.DLADebug = append(result.DLADebug, batch.DLADebug...)
+	// Cell indices refer to the combined document's Tables slice.
+	for i := range batch.TSRDebug {
+		batch.TSRDebug[i].TableIndex += len(result.Tables)
+	}
+	result.TSRDebug = append(result.TSRDebug, batch.TSRDebug...)
+	result.Sections = append(result.Sections, batch.Sections...)
+	result.Tables = append(result.Tables, batch.Tables...)
+	if result.PageImages == nil {
+		result.PageImages = make(map[int]image.Image)
+	}
+	for pg, img := range batch.PageImages {
+		result.PageImages[pg] = img
+	}
+	result.Metrics.BoxesInitial += batch.Metrics.BoxesInitial
+	result.Metrics.BoxesTextMerge += batch.Metrics.BoxesTextMerge
+	result.Metrics.BoxesVertMerge += batch.Metrics.BoxesVertMerge
+	result.Metrics.BoxesFinal += batch.Metrics.BoxesFinal
+	result.Metrics.TablesCount += batch.Metrics.TablesCount
+}
+
+// ── extractPages helper functions ───────────────────────────────────────────
+
 func (p *parseRun) extractPages(ctx context.Context, engine pdf.PDFEngine,
 	fromPage, toPage int,
 	prescanChars map[int][]pdf.TextChar,
 	medianHeights, medianWidths map[int]float64,
 	pageImages map[int]image.Image,
 ) ([]pdf.TextBox, map[int][]pdf.TextChar, bool, error) {
-	var boxes []pdf.TextBox
-	pageChars := make(map[int][]pdf.TextChar)
-	ocrUsedAny := false
-
-	type pr struct {
-		pg       int
-		ocrBoxes []pdf.TextBox
-		chars    []pdf.TextChar
-		ocrUsed  bool
-		pageImg  image.Image
-		err      error
-	}
 	pageCount := toPage - fromPage + 1
-	results := make([]pr, pageCount)
+	results := make([]pageResult, pageCount)
 
-	// Semaphore cap: 0 → sequential; >0 → bounded parallelism.
-	cap := p.Config.MaxOCRConcurrency
-	if cap <= 0 {
-		cap = 1
-	}
-	sem := make(chan struct{}, cap)
-	var wg sync.WaitGroup
+	sem, wg := p.setupPageConcurrency()
 
 	for i := 0; i < pageCount; i++ {
 		pg := fromPage + i
 		chars := prescanChars[pg]
 
-		// Fast path: pages with embedded chars → sequential inline (no HTTP OCR).
 		if len(chars) > 0 && !util.IsGarbledPage(chars) {
-			pageImg, renderErr := RenderPageToImage(engine, pg)
-			if renderErr == nil && pageImg != nil {
-				pageImages[pg] = pageImg
+			if err := ctx.Err(); err != nil {
+				results[i] = pageResult{pg: pg, err: fmt.Errorf("cancelled before sync page %d: %w", pg, err)}
+				continue
 			}
-			var ocrBoxes []pdf.TextBox
-			ocrUsed := false
-			if !p.Config.SkipOCR && renderErr == nil && pageImg != nil {
-				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.analyzer, pg)
-				if ocrBoxes == nil {
-					ocrBoxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-				} else {
-					ocrUsed = true
-					ocrUsedAny = true
-				}
-			} else {
-				ocrBoxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-			}
-			results[i] = pr{pg: pg, ocrBoxes: ocrBoxes, chars: chars, ocrUsed: ocrUsed}
+			results[i] = p.processPageSync(ctx, engine, pg, chars, pageImages)
 			continue
 		}
 
-		// OCR path: render + detect + recognize (potentially parallel).
 		wg.Add(1)
 		go func(i, pg int, chars []pdf.TextChar) {
 			defer wg.Done()
-			select {
-			case <-ctx.Done():
-				results[i] = pr{pg: pg, err: ctx.Err()}
-				return
-			case sem <- struct{}{}:
-			}
-			defer func() { <-sem }()
+			results[i] = p.processPageAsync(ctx, engine, pg, chars, sem)
+		}(i, pg, chars)
+	}
+	wg.Wait()
+	return p.collectPageResults(results, pageImages, medianHeights, medianWidths)
+}
 
-			pageImg, err := RenderPageToImage(engine, pg)
-			if err != nil {
-				results[i] = pr{pg: pg, err: err}
-				return
-			}
-			// Check if context was cancelled during render.
-			if err := ctx.Err(); err != nil {
-				results[i] = pr{pg: pg, err: err}
-				return
-			}
+// setupPageConcurrency sets up the concurrency primitives for page processing.
+func (p *Parser) setupPageConcurrency() (chan struct{}, *sync.WaitGroup) {
+	maxConc := p.Config.MaxOCRConcurrency
+	if maxConc <= 0 {
+		maxConc = 1
+	}
+	return make(chan struct{}, maxConc), &sync.WaitGroup{}
+}
 
-			var ocrBoxes []pdf.TextBox
-			ocrUsed := false
-			if !p.Config.SkipOCR {
-				ocrBoxes, err = scanPageText(ctx, pageImg, p.analyzer, pg)
-				if ocrBoxes != nil {
-					for j := range ocrBoxes {
-						for _, r := range ocrBoxes[j].Text {
-							chars = append(chars, pdf.TextChar{Text: string(r), PageNumber: pg})
-							break
-						}
+// processPageSync processes a page synchronously (normal pages with non-garbled chars).
+func (p *parseRun) processPageSync(ctx context.Context, engine pdf.PDFEngine, pg int, chars []pdf.TextChar,
+	pageImages map[int]image.Image,
+) pageResult {
+	pageImg, renderErr := RenderPageToImage(engine, pg)
+	if renderErr == nil && pageImg != nil {
+		pageImages[pg] = pageImg
+	} else if renderErr != nil {
+		slog.Warn("processPageSync: RenderPageToImage failed", "page", pg, "err", renderErr)
+	}
+
+	ocrBoxes, updatedChars, ocrUsed, ocrErr := p.processPageBoxes(ctx, pageImg, chars, pg, renderErr, false)
+	return pageResult{pg: pg, err: ocrErr, ocrBoxes: ocrBoxes, chars: updatedChars, ocrUsed: ocrUsed}
+}
+
+// processPageAsync processes a page asynchronously (garbled pages or scan pages).
+func (p *parseRun) processPageAsync(ctx context.Context, engine pdf.PDFEngine, pg int, chars []pdf.TextChar,
+	sem chan struct{},
+) pageResult {
+	select {
+	case <-ctx.Done():
+		return pageResult{pg: pg, err: ctx.Err()}
+	case sem <- struct{}{}:
+	}
+	defer func() { <-sem }()
+
+	pageImg, err := RenderPageToImage(engine, pg)
+	if err != nil {
+		return pageResult{pg: pg, err: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return pageResult{pg: pg, err: err}
+	}
+
+	ocrBoxes, updatedChars, ocrUsed, ocrErr := p.processPageBoxes(ctx, pageImg, chars, pg, nil, true)
+	return pageResult{pg: pg, err: ocrErr, ocrBoxes: ocrBoxes, chars: updatedChars, ocrUsed: ocrUsed, pageImg: pageImg}
+}
+
+// processPageBoxes processes OCR box extraction for a page, shared between sync and async paths.
+// Returns (ocrBoxes, updatedChars, ocrUsed). The updatedChars includes synthetic OCR
+// chars appended when OCR detect+recognize succeeds — callers must use the returned
+// chars slice, not the original, to get correct median/layout calculations.
+func (p *parseRun) processPageBoxes(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, pg int,
+	renderErr error, isAsync bool,
+) ([]pdf.TextBox, []pdf.TextChar, bool, error) {
+	var ocrErr error
+	var ocrBoxes []pdf.TextBox
+	ocrUsed := false
+
+	if !p.Config.SkipOCR {
+		if isAsync {
+			ocrBoxes, ocrErr = scanPageText(ctx, pageImg, p.analyzer, pg)
+			if ocrBoxes != nil {
+				for j := range ocrBoxes {
+					for _, r := range ocrBoxes[j].Text {
+						chars = append(chars, pdf.TextChar{Text: string(r), PageNumber: pg})
+						break
 					}
-					ocrUsed = true
 				}
+				ocrUsed = true
 			}
-			// Merged OCR path for pages with both embedded and OCR chars.
-			if !ocrUsed && len(chars) > 0 && !p.Config.SkipOCR {
+			if !ocrUsed && len(chars) > 0 {
 				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.analyzer, pg)
 				if ocrBoxes != nil {
 					ocrUsed = true
 				}
 			}
-			if !ocrUsed {
-				if len(chars) > 0 {
-					ocrBoxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
+		} else {
+			if renderErr == nil && pageImg != nil {
+				ocrBoxes = ocrMergeChars(ctx, pageImg, chars, p.analyzer, pg)
+				if ocrBoxes != nil {
+					ocrUsed = true
 				}
 			}
-			results[i] = pr{pg: pg, ocrBoxes: ocrBoxes, chars: chars, ocrUsed: ocrUsed, pageImg: pageImg, err: err}
-		}(i, pg, chars)
+		}
 	}
-	wg.Wait()
 
-	// Merge results in page order.
+	if !ocrUsed && len(chars) > 0 {
+		if ocrBoxes == nil {
+			ocrBoxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
+		}
+	}
+
+	return ocrBoxes, chars, ocrUsed, ocrErr
+}
+
+// collectPageResults collects and merges the per-page results.
+func (p *Parser) collectPageResults(results []pageResult, pageImages map[int]image.Image,
+	medianHeights, medianWidths map[int]float64,
+) ([]pdf.TextBox, map[int][]pdf.TextChar, bool, error) {
+	var boxes []pdf.TextBox
+	pageChars := make(map[int][]pdf.TextChar)
+	ocrUsedAny := false
 	var errs []error
-	for i := 0; i < pageCount; i++ {
-		r := results[i]
+
+	for _, r := range results {
 		if r.err != nil {
 			slog.Warn("page OCR failed", "page", r.pg, "err", r.err)
 			errs = append(errs, fmt.Errorf("page %d: %w", r.pg, r.err))
@@ -444,7 +533,9 @@ func (p *parseRun) buildLayout(ctx context.Context,
 ) error {
 	result.Metrics.BoxesInitial = len(boxes)
 
-	result.Tables, boxes = p.enrichWithDeepDoc(ctx, result, engine, boxes, result.PageImages)
+	if p.analyzer != nil {
+		result.Tables, boxes = p.enrichWithDeepDoc(ctx, result, engine, boxes, result.PageImages)
+	}
 	result.Metrics.TablesCount = len(result.Tables)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -497,7 +588,7 @@ func (p *parseRun) processPages(ctx context.Context, engine pdf.PDFEngine,
 	}
 	result.PageErrors = ocrErr
 	// 2. Scan noise retry — re-OCR all pages when prescan detects scan noise.
-	if isScanNoiseDoc {
+	if isScanNoiseDoc && !p.Config.SkipOCR {
 		boxes, pageChars, ocrUsedAny = p.retryScanNoise(ctx, engine,
 			fromPage, toPage, result.PageImages,
 			pageChars, medianHeights, medianWidths, ocrUsedAny)
