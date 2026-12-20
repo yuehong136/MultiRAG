@@ -70,7 +70,7 @@ def require_direct_openai_models(env: dict[str, Any]) -> None:
     with Session(env["engine"]) as db:
         db.execute(sa.text("SET TRANSACTION READ ONLY"))
         for kind, identifier in env["model_ids"].items():
-            model = get_model_config_by_id(db, identifier, model_type=kind)
+            model = get_model_config_by_id(db, identifier, tenant_id=env["tenant_id"], model_type=kind)
             assert model["llm_factory"] == "OpenAI"
             host = urlsplit(model["api_base"] or "https://api.openai.com/v1").hostname
             assert host == "api.openai.com", "live_source_evaluation_requires_direct_official_host"

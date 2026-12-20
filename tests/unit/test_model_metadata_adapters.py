@@ -327,8 +327,10 @@ async def test_service_preserves_static_baidu_and_remote_descriptors_without_ids
     baidu = await model_provider_service.discover_models("BaiduYiyan", DiscoveryInput())
     assert len(baidu) == 4 and all(item.source == "static" and set(item.model_types) <= {"chat", "image2text"} for item in baidu)
     assert len(clients) == 1
-    with pytest.raises(ValueError, match="unavailable"):
-        await model_provider_service.discover_models("Tencent Cloud", DiscoveryInput())
+    assert await model_provider_service.discover_models("Tencent Cloud", DiscoveryInput()) == []
+    with pytest.raises(LookupError, match="Provider not found"):
+        await model_provider_service.discover_models("unknown-provider", DiscoveryInput())
+    assert len(clients) == 1
 
 
 @pytest.mark.parametrize("adapter", [OpenAIAPICompatible, VLLM, LMStudio, Xinference, OpenRouter])

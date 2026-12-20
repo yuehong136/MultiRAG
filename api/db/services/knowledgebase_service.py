@@ -27,20 +27,22 @@ def embedding_space_keys(db: Session, bindings: Sequence[tuple[str, str | None, 
     return set(resolve_embedding_spaces(db, bindings))
 
 
-def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | None, str]]) -> list[tuple[str, ...]]:
+def resolve_embedding_spaces(db: Session, bindings: Sequence[tuple[str, str | None, str]], *, require_active: bool = False) -> list[tuple[str, ...]]:
     """Resolve one comparison key per input, preserving order and duplicate bindings."""
     registrations = [(owner, model_id or parse_model_id(reference)) for owner, model_id, reference in bindings]
     selected = {(owner, model_id) for owner, model_id in registrations if model_id}
     names: dict[tuple[str, str], str] = {}
     if selected:
-        rows = db.execute(
+        query = (
             select(TenantModelProvider.tenant_id, TenantModel.id, TenantModel.model_name)
             .select_from(TenantModelProvider)
             .join(TenantModel, TenantModel.provider_id == TenantModelProvider.id)
             .join(TenantModelInstance, and_(TenantModelInstance.id == TenantModel.instance_id, TenantModelInstance.provider_id == TenantModel.provider_id))
             .where(tuple_(TenantModelProvider.tenant_id, TenantModel.id).in_(selected), TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["embedding"]) != 0)
         )
-        names = {(owner, identifier): name for owner, identifier, name in rows}
+        if require_active:
+            query = query.where(TenantModel.status == "active", TenantModelInstance.status == "active", TenantModelProvider.status == "active")
+        names = {(owner, identifier): name for owner, identifier, name in db.execute(query)}
     keys: list[tuple[str, ...]] = []
     for (owner, identifier), (_, _, reference) in zip(registrations, bindings, strict=True):
         if identifier:
@@ -93,7 +95,17 @@ class KnowledgebaseService(CommonService):
     @classmethod
     def ensure_same_embedding_model(cls, kbs: Sequence[Knowledgebase], *, db: Session) -> None:
         """Check vector-space equality for authorized datasets."""
-        if len(kbs) > 1 and len(embedding_space_keys(db, [(kb.tenant_id, kb.tenant_embd_id, kb.embd_id) for kb in kbs])) > 1:
+        if len(kbs) < 2:
+            return
+        bound = [kb for kb in kbs if kb.tenant_embd_id or kb.embd_id]
+        if not bound:
+            # Datasets without a binding use lexical retrieval, even across owners.
+            # Memories continue to compare owner-scoped default embedding spaces.
+            return
+        if len(bound) != len(kbs):
+            raise EmbeddingModelMismatchError("Cannot search across datasets where some have embedding models and others do not.")
+        keys = set(resolve_embedding_spaces(db, [(kb.tenant_id, kb.tenant_embd_id, kb.embd_id) for kb in kbs], require_active=True))
+        if len(keys) > 1 or any(key[0] == "unavailable" for key in keys):
             detail = sorted(str(kb.tenant_embd_id or kb.embd_id) for kb in kbs)
             raise EmbeddingModelMismatchError(f"Datasets use different embedding models: {detail}")
 

@@ -1,6 +1,6 @@
 {
   "rank": 978,
-  "name": "ollama",
+  "name": "Ollama",
   "url_suffix": {
     "chat": "api/chat",
     "models": "api/tags",

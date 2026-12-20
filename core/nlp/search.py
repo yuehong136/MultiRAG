@@ -870,7 +870,7 @@ class Dealer:
         if rank_feature is None:
             rank_feature = {PAGERANK_FLD: 10}
         if search_mode is None:
-            search_mode = {"dense": {}}
+            search_mode = {"sparse": {}} if embd_mdl is None else {"dense": {}}
         _, weight_sparse, weight_dense = _mode_weights(search_mode)
         ranks = {"total": 0, "chunks": [], "doc_aggs": {}}
         # Some storage adapters omit empty predicates. Preserve the explicit

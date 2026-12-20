@@ -39,6 +39,8 @@ def _consumer(checkout: Path, descriptor: Path, phase: str, evidence: Path, jour
     assert script.is_file(), "The pinned Web provider-instance consumer is required"
     inputs = [runner, runner.with_name("resource_journal.py"), Path(__file__), ROOT / "tests/support/web_consumer.py", descriptor, script, Path(node), ROOT / ".github/consumer-web.json"]
     configuration = json.loads(descriptor.read_text())
+    if script_name == "verify-owner-models.ts":
+        inputs.append(checkout / "scripts/node-test-register.mjs")
     inputs.extend(
         Path(configuration[key]) for key in ("ownerTokenFile", "foreignTokenFile", "providerKeyFile", "formsFile", "readbackFile") if key in configuration and Path(configuration[key]).is_file()
     )
@@ -54,10 +56,16 @@ def _consumer(checkout: Path, descriptor: Path, phase: str, evidence: Path, jour
     command = [sys.executable, "-B", str(runner), "--evidence-root", str(evidence), "--label", "provider-web-" + phase]
     for path in dict.fromkeys(inputs):
         command.extend(("--input", str(path)))
-    command.extend(("--borrowed", str(checkout / "node_modules"), "--", node, "--import", "tsx", str(script)))
+    command.extend(("--borrowed", str(checkout / "node_modules"), "--", node, "--import", "tsx"))
+    if script_name == "verify-owner-models.ts":
+        command.extend(("--import", "./scripts/node-test-register.mjs"))
+    command.append(str(script))
     # Using Node's loader avoids the CLI's unnecessary Unix IPC listener and its
     # path-length limit inside long, registered temporary directories.
     env = {**os.environ, "I_WEB_ACCEPTANCE_DESCRIPTOR": str(descriptor), "I_WEB_ACCEPTANCE_MODE": phase, "TSX_TSCONFIG_PATH": str(checkout / "tsconfig.app.json")}
+    if script_name == "verify-owner-models.ts":
+        env.update(configuration["models"])
+        env["MODEL_ACCEPTANCE_TOKEN"] = Path(configuration["ownerTokenFile"]).read_text()
     journal.event("reserve-consumer-command", phase=phase, command=command, cwd=str(checkout), descriptor_sha256=hashlib.sha256(descriptor.read_bytes()).hexdigest())
     process = subprocess.Popen(command, cwd=checkout, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     previous: dict[signal.Signals, Any] = {}
@@ -579,3 +587,46 @@ def test_actual_web_forms_ocr_volc_multi_capabilities_and_sql(
                 path.unlink()
         private.rmdir()
         journal.event("web-form-private-cleanup", absent=not private.exists())
+
+
+def test_actual_web_owner_models_and_foreign_denial(rest_documents: dict[str, Any], tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
+    from api.db.db_models import TenantModel, UserTenant
+    from tests.support.registered_model import register_model
+
+    env = rest_documents
+    journal = env["journal"]
+    checkout, web_sha = _pinned_checkout()
+    record_property("web_sha", web_sha)
+    user, owner = env["owners"]
+    with Session(env["engine"]) as db, db.begin():
+        db.add(UserTenant(id=uuid4().hex, tenant_id=owner, user_id=user, role="normal", invited_by=owner))
+        visible = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="shared").id
+        hidden = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="disabled", status="inactive").id
+    evidence = journal.path.parent / (journal.run_id + "-web-owner-models")
+    journal.event("reserve-consumer-directories", evidence=str(evidence))
+    evidence.mkdir(mode=0o700)
+    token, descriptor = tmp_path / "owner.token", tmp_path / "descriptor.json"
+    configuration = {
+        "ownerTokenFile": str(token),
+        "models": {
+            "MODEL_ACCEPTANCE_BASE": env["base"],
+            "MODEL_ACCEPTANCE_OWNER": owner,
+            "MODEL_ACCEPTANCE_FOREIGN": uuid4().hex,
+            "MODEL_ACCEPTANCE_ID": visible,
+            "MODEL_ACCEPTANCE_HIDDEN_ID": hidden,
+        },
+    }
+    owned_files: list[Path] = []
+    try:
+        _private_file(token, env["jwt"][0], journal, owned_files)
+        _private_file(descriptor, json.dumps(configuration), journal, owned_files)
+        _consumer(checkout, descriptor, "owner", evidence, journal, "verify-owner-models.ts")
+        with Session(env["engine"]) as reader:
+            assert reader.get(TenantModel, visible).status == "active"
+            assert reader.get(TenantModel, hidden).status == "inactive"
+        journal.event("owner-models-independent-readback", database=env["engine"].url.database, shared=visible, hidden=hidden)
+    finally:
+        for path in owned_files:
+            path.unlink()
+        assert all(not path.exists() for path in owned_files)
+        journal.event("owner-models-private-files-removed", paths=[str(path) for path in owned_files])

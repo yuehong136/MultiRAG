@@ -25,6 +25,7 @@ from abc import ABC
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import dashscope
 import httpx
@@ -274,10 +275,10 @@ class BuiltinEmbed(Base):
 class OpenAIEmbed(Base):
     _FACTORY_NAME = "OpenAI"
 
-    def __init__(self, key, model_name="text-embedding-ada-002", base_url="https://api.openai.com/v1"):
+    def __init__(self, key: str | None, model_name: str = "text-embedding-ada-002", base_url: str | None = "https://api.openai.com/v1") -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -819,11 +820,11 @@ class GeminiEmbed(Base):
 class NvidiaEmbed(Base):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key, model_name, base_url="https://integrate.api.nvidia.com/v1/embeddings"):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = "https://integrate.api.nvidia.com/v1/embeddings") -> None:
         if not base_url:
             base_url = "https://integrate.api.nvidia.com/v1/embeddings"
         self.api_key = key
-        self.base_url = base_url
+        self.base_url = base_url if urlsplit(base_url).path.rstrip("/").endswith("/embeddings") else append_path_segment(ensure_api_version(base_url), "embeddings")
         self.headers = {
             "accept": "application/json",
             "Content-Type": "application/json",

@@ -468,10 +468,11 @@ class BedrockCV(Base):
 class GptV4(Base):
     _FACTORY_NAME = "OpenAI"
 
-    def __init__(self, key, model_name="gpt-4-vision-preview", lang="Chinese", base_url="https://api.openai.com/v1", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "gpt-4-vision-preview", lang: str = "Chinese", base_url: str | None = "https://api.openai.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
         self.api_key = key
+        base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key=key, base_url=base_url)
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
         self.model_name = model_name
@@ -743,9 +744,10 @@ class Zhipu4V(GptV4):
 class StepFunCV(GptV4):
     _FACTORY_NAME = "StepFun"
 
-    def __init__(self, key, model_name="step-1v-8k", lang="Chinese", base_url="https://api.stepfun.com/v1", **kwargs):
+    def __init__(self, key: str | None, model_name: str = "step-1v-8k", lang: str = "Chinese", base_url: str | None = "https://api.stepfun.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.stepfun.com/v1"
+        base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key=key, base_url=base_url)
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
         self.model_name = model_name
@@ -760,6 +762,7 @@ class VolcEngineCV(GptV4):
         if not base_url:
             base_url = "https://ark.cn-beijing.volces.com/api/v3"
         ark_api_key, model_name, _payload = decode_volc_key(key, model_name)
+        base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key=ark_api_key, base_url=base_url)
         self.async_client = AsyncOpenAI(api_key=ark_api_key, base_url=base_url)
         self.model_name = model_name
@@ -843,6 +846,7 @@ class OpenRouterCV(GptV4):
             base_url = "https://openrouter.ai/api/v1"
         credential = decode_openrouter_key(key)
         api_key = credential["api_key"]
+        base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key=api_key, base_url=base_url)
         self.async_client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model_name = model_name
@@ -1605,11 +1609,12 @@ class RAGconCV(GptV4):
 
     _FACTORY_NAME = "RAGcon"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url="", **kwargs):
+    def __init__(self, key: str | None, model_name: str, lang: str = "Chinese", base_url: str | None = "", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://connect.ragcon.com/v1"
 
         # Initialize client
+        base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key=key, base_url=base_url)
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
         self.model_name = model_name

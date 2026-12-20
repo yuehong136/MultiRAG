@@ -1448,3 +1448,23 @@ def test_mcp_import_refresh_and_name_claim(runtime_upload_api: dict[str, Any], m
         with Session(env["engine"]) as db:
             db.execute(sa.delete(MCPServer).where(MCPServer.tenant_id.in_([owner, foreign])))
             db.commit()
+
+
+def test_http_unbound_datasets_use_lexical_milvus_without_tenant_default(search_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = search_api
+    payload = {"dataset_ids": [env["dataset"], env["second"]], "question": "availability", "similarity_threshold": 0.0}
+    bundle = AsyncMock(side_effect=AssertionError("A lexical dataset must not resolve a default embedding"))
+    monkeypatch.setattr(dataset_search_service, "_bundle", bundle)
+    with Session(env["engine"]) as db, db.begin():
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["dataset"]).values(embd_id=""))
+    mixed = request(env, "POST", "/search", collection=True, json=payload).json()
+    assert mixed["code"] != 0 and "some have embedding models" in mixed["message"], mixed
+    with Session(env["engine"]) as db, db.begin():
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["second"]).values(embd_id=""))
+    for token in (env["jwt"], env["sdk_token"]):
+        result = request(env, "POST", "/search", token=token, collection=True, json=payload).json()
+        assert result["code"] == 0, result
+        assert {row["kb_id"] for row in result["data"]["chunks"]} == set(payload["dataset_ids"]), result
+    bundle.assert_not_awaited()
+    with Session(env["engine"]) as db:
+        assert list(db.scalars(sa.select(Knowledgebase.embd_id).where(Knowledgebase.id.in_(payload["dataset_ids"])))) == ["", ""]

@@ -524,24 +524,23 @@ async def async_chat_solo(
         yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, answer), "prompt": "", "created_at": time.time()}
 
 
-def get_models(db, dialog):
-    embd_mdl, chat_mdl, rerank_mdl, tts_mdl = None, None, None, None
+def _dataset_embedding(db: Session, kbs: list[Any], *, detached: bool = False) -> Any:
+    """Use only the authorized dataset owner's binding. An empty binding is lexical."""
+    if not kbs:
+        return None
+    kb = kbs[0]
+    if not (kb.tenant_embd_id or kb.embd_id):
+        return None
+    config = _resolve_model_config(db, kb.tenant_id, kb.tenant_embd_id, LLMType.EMBEDDING.value, kb.embd_id)
+    return detached_bundle(db, kb.tenant_id, config) if detached else LLMBundle(db, kb.tenant_id, config)
+
+
+def get_models(db: Session, dialog: Any) -> tuple[list[Any], Any, Any, Any, Any]:
+    rerank_mdl, tts_mdl = None, None
     kbs = KnowledgebaseService.get_by_ids(db, dialog.kb_ids)
     KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
 
-    if kbs:
-        embd_owner_tenant_id = kbs[0].tenant_id
-        embd_model_config = _resolve_model_config(
-            db,
-            embd_owner_tenant_id,
-            kbs[0].tenant_embd_id,
-            LLMType.EMBEDDING.value,
-            kbs[0].embd_id,
-        )
-        embd_mdl = LLMBundle(db, embd_owner_tenant_id, embd_model_config)
-        if not embd_mdl:
-            raise LookupError("Embedding model(%s) not found" % kbs[0].embd_id)
-
+    embd_mdl = _dataset_embedding(db, kbs)
     chat_model_config = _resolve_dialog_primary_model_config(db, dialog)
     chat_mdl = LLMBundle(db, dialog.tenant_id, chat_model_config)
 
@@ -896,7 +895,7 @@ def chat(
                     similarity_threshold=0.2,
                     vector_similarity_weight=0.3,
                     doc_ids=attachments,
-                    search_mode=_retrieval_search_mode(dialog),
+                    search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                     kb_ids=[kb.id for kb in kbs],
                 ),
                 internet_enabled=use_web_search,
@@ -914,7 +913,7 @@ def chat(
             enrich_reference_metadata(db, kbinfos["chunks"], metadata_preferences)
             knowledges = kb_prompt(kbinfos, max_tokens)
         else:
-            if embd_mdl:
+            if kbs:
                 kbinfos = asyncio.run(
                     retriever.retrieval(
                         " ".join(questions),
@@ -931,7 +930,7 @@ def chat(
                         aggs=True,
                         rerank_mdl=rerank_mdl,
                         rank_feature=label_question(db, " ".join(questions), kbs),
-                        search_mode=_retrieval_search_mode(dialog),
+                        search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                         kb_ids=[kb.id for kb in kbs],
                     )
                 )
@@ -1323,7 +1322,7 @@ async def async_chat(
                     similarity_threshold=0.2,
                     vector_similarity_weight=0.3,
                     doc_ids=attachments,
-                    search_mode=_retrieval_search_mode(dialog),
+                    search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                     kb_ids=[kb.id for kb in kbs],
                 ),
                 internet_enabled=use_web_search,
@@ -1337,7 +1336,7 @@ async def async_chat(
                         yield payload
 
         else:
-            if embd_mdl:
+            if kbs:
                 rank_feature = await db.run_sync(lambda s: label_question(s, " ".join(questions), kbs))  # TODO(async-phase4)
                 kbinfos = await retriever.retrieval(
                     " ".join(questions),
@@ -1354,7 +1353,7 @@ async def async_chat(
                     aggs=True,
                     rerank_mdl=rerank_mdl,
                     rank_feature=rank_feature,
-                    search_mode=_retrieval_search_mode(dialog),
+                    search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                     kb_ids=[kb.id for kb in kbs],
                 )
                 if prompt_config.get("toc_enhance"):
@@ -2297,15 +2296,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
     is_knowledge_graph = bool(kbs) and all(kb.parser_id == ParserType.KG for kb in kbs)
     retriever = settings.retriever if not is_knowledge_graph else settings.kg_retriever
 
-    embd_owner_tenant_id = kbs[0].tenant_id if kbs else tenant_id
-    embd_model_config = _resolve_model_config(
-        db,
-        embd_owner_tenant_id,
-        kbs[0].tenant_embd_id if kbs else None,
-        LLMType.EMBEDDING.value,
-        kbs[0].embd_id if kbs else "",
-    )
-    embd_mdl = LLMBundle(db, embd_owner_tenant_id, embd_model_config)
+    embd_mdl = _dataset_embedding(db, kbs)
     chat_model_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.CHAT.value, chat_llm_name) if chat_llm_name else get_tenant_default_model_by_type(db, tenant_id, LLMType.CHAT)
     chat_mdl = LLMBundle(db, tenant_id, chat_model_config)
     if rerank_id:
@@ -2359,8 +2350,10 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
 
     def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal knowledges, kbinfos, sys_prompt
-        asyncio.run(_hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs))
-        answer, idx = retriever.insert_citations(answer, [ck["content_ltks"] for ck in kbinfos["chunks"]], [ck["vector"] for ck in kbinfos["chunks"]], embd_mdl, tkweight=0.7, vtweight=0.3)
+        idx = set()
+        if embd_mdl is not None:
+            asyncio.run(_hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs))
+            answer, idx = retriever.insert_citations(answer, [ck["content_ltks"] for ck in kbinfos["chunks"]], [ck["vector"] for ck in kbinfos["chunks"]], embd_mdl, tkweight=0.7, vtweight=0.3)
         idx = {kbinfos["chunks"][int(i)]["doc_id"] for i in idx}
         recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
         if not recall_docs:
@@ -2413,17 +2406,7 @@ async def async_ask(
     is_knowledge_graph = all(kb.parser_id == ParserType.KG for kb in kbs)
     retriever = settings.retriever if not is_knowledge_graph else settings.kg_retriever
 
-    embd_owner_tenant_id = kbs[0].tenant_id
-    embd_model_config = await db.run_sync(  # TODO(async-phase4)
-        lambda s: _resolve_model_config(
-            s,
-            embd_owner_tenant_id,
-            kbs[0].tenant_embd_id,
-            LLMType.EMBEDDING.value,
-            kbs[0].embd_id,
-        )
-    )
-    embd_mdl = await db.run_sync(lambda s: detached_bundle(s, embd_owner_tenant_id, embd_model_config))  # TODO(async-phase4)
+    embd_mdl = await db.run_sync(lambda s: _dataset_embedding(s, kbs, detached=True))  # TODO(async-phase4)
     chat_model_config = await db.run_sync(  # TODO(async-phase4)
         lambda s: get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_llm_name) if chat_llm_name else get_tenant_default_model_by_type(s, tenant_id, LLMType.CHAT)
     )
@@ -2473,7 +2456,7 @@ async def async_ask(
             rerank_mdl=rerank_mdl,
             rank_feature=rank_feature,
             kb_ids=[kb.id for kb in kbs],
-            search_mode=saved_search_mode(search_config),
+            search_mode=saved_search_mode(search_config) if embd_mdl is not None else {"sparse": {}},
         )
 
     await enrich_reference_metadata_async(db, kbinfos["chunks"], metadata_preferences)
@@ -2484,14 +2467,16 @@ async def async_ask(
 
     def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal knowledges, kbinfos, sys_prompt
-        answer, idx = retriever.insert_citations(
-            answer,
-            [ck["content_ltks"] for ck in kbinfos["chunks"]],
-            [ck["vector"] for ck in kbinfos["chunks"]],
-            embd_mdl,
-            tkweight=1 - search_config.get("vector_similarity_weight", 0.3),
-            vtweight=search_config.get("vector_similarity_weight", 0.3),
-        )
+        idx = set()
+        if embd_mdl is not None:
+            answer, idx = retriever.insert_citations(
+                answer,
+                [ck["content_ltks"] for ck in kbinfos["chunks"]],
+                [ck["vector"] for ck in kbinfos["chunks"]],
+                embd_mdl,
+                tkweight=1 - search_config.get("vector_similarity_weight", 0.3),
+                vtweight=search_config.get("vector_similarity_weight", 0.3),
+            )
         idx = {kbinfos["chunks"][int(i)]["doc_id"] for i in idx}
         recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
         if not recall_docs:
@@ -2524,7 +2509,8 @@ async def async_ask(
     _require_search_answer(full_answer)
     # citation finalize：同步 embedding HTTP + 自开连接记账，不持有请求 Session
     # （bundles 已剥离 facade），整段外移工作线程，避免阻塞事件循环
-    await _hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs)
+    if embd_mdl is not None:
+        await _hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs)
     final = await asyncio.to_thread(decorate_answer, _extract_visible_answer(full_answer))
     final["final"] = True
     yield final
@@ -2544,17 +2530,7 @@ async def gen_mindmap(db: AsyncSession, question: str, kb_ids: list[str], tenant
     tenant_ids = [kb.tenant_id for kb in kbs]
     kb_names = [kb.name for kb in kbs]
 
-    embd_owner_tenant_id = kbs[0].tenant_id
-    embd_model_config = await db.run_sync(  # TODO(async-phase4)
-        lambda s: _resolve_model_config(
-            s,
-            embd_owner_tenant_id,
-            kbs[0].tenant_embd_id if kbs else None,
-            LLMType.EMBEDDING.value,
-            kbs[0].embd_id if kbs else "",
-        )
-    )
-    embd_mdl = await db.run_sync(lambda s: detached_bundle(s, embd_owner_tenant_id, embd_model_config))  # TODO(async-phase4)
+    embd_mdl = await db.run_sync(lambda s: _dataset_embedding(s, kbs, detached=True))  # TODO(async-phase4)
     chat_id = search_config.get("chat_id", "")
     if chat_id:
         chat_model_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)

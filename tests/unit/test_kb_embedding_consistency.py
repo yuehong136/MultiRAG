@@ -45,3 +45,16 @@ def test_base_name_for_builtin_without_tenant_registration(db: Session) -> None:
 def test_empty_and_single_kb_pass(db: Session) -> None:
     KnowledgebaseService.ensure_same_embedding_model([], db=db)
     KnowledgebaseService.ensure_same_embedding_model([_kb(embd_id="bge-m3")], db=db)
+
+
+def test_unbound_datasets_use_lexical_search_across_owners(db: Session) -> None:
+    KnowledgebaseService.ensure_same_embedding_model([_kb(), _kb(tenant="shared")], db=db)
+    with pytest.raises(EmbeddingModelMismatchError, match="some have embedding models"):
+        KnowledgebaseService.ensure_same_embedding_model([_kb(), _kb(embd_id="bge-m3")], db=db)
+
+
+def test_matching_unavailable_ids_do_not_imply_compatible_embeddings(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing_id = uuid4().hex
+    monkeypatch.setattr(db, "execute", lambda _: [])
+    with pytest.raises(EmbeddingModelMismatchError):
+        KnowledgebaseService.ensure_same_embedding_model([_kb(missing_id), _kb(missing_id)], db=db)

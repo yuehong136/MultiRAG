@@ -34,6 +34,8 @@ def model_records() -> Select[ModelRecord]:
 def model_for_id(db: Session, identifier: str, tenant_id: str | None = None, *, allowed_tenant_ids: set[str] | None = None) -> ModelRecord:
     if parse_model_id(identifier) is None:
         raise LookupError("Invalid model ID")
+    if not tenant_id and not allowed_tenant_ids:
+        raise LookupError("No authorization for tenant model.")
     if allowed_tenant_ids is not None and (not allowed_tenant_ids or (tenant_id is not None and tenant_id not in allowed_tenant_ids)):
         raise LookupError("No authorization for tenant model.")
     query = model_records().where(TenantModel.id == identifier)

@@ -1650,6 +1650,7 @@
         },
         {
             "name": "BaiChuan",
+            "url": "https://api.baichuan-ai.com/v1",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING",
             "status": "1",
@@ -2069,6 +2070,7 @@
         },
         {
             "name": "StepFun",
+            "url": "https://api.stepfun.com/v1",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
             "status": "1",
@@ -2388,6 +2390,7 @@
         },
         {
             "name": "Upstage",
+            "url": "https://api.upstage.ai/v1/solar",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING",
             "status": "1",
@@ -2415,6 +2418,7 @@
         },
         {
             "name": "NovitaAI",
+            "url": "https://api.novita.ai/v3/openai",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING",
             "status": "1",
@@ -2974,6 +2978,7 @@
         },
         {
             "name": "PPIO",
+            "url": "https://api.ppinfra.com/v3/openai",
             "logo": "",
             "tags": "LLM",
             "status": "1",
@@ -3065,6 +3070,7 @@
         },
         {
             "name": "XunFei Spark",
+            "url": "https://spark-api-open.xf-yun.com/v1",
             "logo": "",
             "tags": "LLM,TTS",
             "status": "1",
@@ -3501,6 +3507,7 @@
         },
         {
             "name": "302.AI",
+            "url": "https://api.302.ai/v1",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,IMAGE2TEXT",
             "status": "1",
@@ -3558,6 +3565,7 @@
         },
         {
             "name": "CometAPI",
+            "url": "https://api.cometapi.com/v1",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT",
             "status": "1",
@@ -3638,6 +3646,7 @@
         },
         {
             "name": "DeerAPI",
+            "url": "https://api.deerapi.com/v1",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT",
             "status": "1",
@@ -3688,6 +3697,7 @@
         },
         {
             "name": "Jiekou.AI",
+            "url": "https://api.jiekou.ai/openai",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK",
             "status": "1",
@@ -3814,6 +3824,7 @@
         },
         {
             "name": "Avian",
+            "url": "https://api.avian.io/v1",
             "logo": "",
             "tags": "LLM",
             "status": "1",
@@ -3857,6 +3868,7 @@
         },
         {
             "name": "RAGcon",
+            "url": "https://connect.ragcon.com/v1",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,TTS,TEXT RE-RANK,SPEECH2TEXT,IMAGE2TEXT",
             "status": "1",

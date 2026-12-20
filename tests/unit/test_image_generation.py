@@ -321,6 +321,7 @@ def test_a_listed_image_generation_model_says_which_parameters_its_driver_takes(
         row(8, "ep-alias", "image_generation", "VolcEngine"),
     ]
     monkeypatch.setattr(model_provider_service, "models_for_owner", AsyncMock(return_value=rows))
+    monkeypatch.setattr(model_provider_service, "inventory_owner_name", AsyncMock(return_value="fixture"))
 
     response = client.get("/api/v1/models")
 

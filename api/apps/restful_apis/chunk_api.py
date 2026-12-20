@@ -823,11 +823,13 @@ async def retrieval_test(request: RetrievalTestRequest, db: Session = Depends(ge
         if not kb:
             return get_error_data_result(retmsg="Dataset not found!")
 
-        if kb.tenant_embd_id:
-            embd_config = get_model_config_by_id(db, kb.tenant_embd_id, tenant_id=kb.tenant_id, model_type="embedding")
-        else:
-            embd_config = get_model_config_by_type_and_name(db, kb.tenant_id, LLMType.EMBEDDING.value, kb.embd_id)
-        embd_mdl = LLMBundle(db, kb.tenant_id, embd_config)
+        embd_mdl = None
+        if kb.tenant_embd_id or kb.embd_id:
+            if kb.tenant_embd_id:
+                embd_config = get_model_config_by_id(db, kb.tenant_embd_id, tenant_id=kb.tenant_id, model_type="embedding")
+            else:
+                embd_config = get_model_config_by_type_and_name(db, kb.tenant_id, LLMType.EMBEDDING.value, kb.embd_id)
+            embd_mdl = LLMBundle(db, kb.tenant_id, embd_config)
 
         rerank_mdl = None
         if rerank_config is not None:
@@ -863,7 +865,7 @@ async def retrieval_test(request: RetrievalTestRequest, db: Session = Depends(ge
             rerank_mdl=rerank_mdl,
             highlight=highlight,
             rank_feature=label_question(db, question, kbs),
-            search_mode=search_mode_dict,
+            search_mode=search_mode_dict if embd_mdl is not None else {"sparse": {}},
             kb_ids=[item.id for item in kbs],
         )
         if toc_enhance and ranks["chunks"]:

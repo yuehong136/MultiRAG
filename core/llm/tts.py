@@ -40,6 +40,7 @@ from pydantic import BaseModel, conint
 
 from common.http_client import sync_request
 from common.token_utils import num_tokens_from_string
+from common.url_utils import append_path_segment, ensure_api_version
 from core.llm.dashscope_transport import native_websocket_api_url
 
 
@@ -87,9 +88,9 @@ class HTTPBasedTTS(Base):
     Provides common HTTP request handling and response processing.
     """
 
-    def __init__(self, key, model_name, base_url, **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         self.model_name = model_name
-        self.base_url = base_url
+        self.base_url = ensure_api_version(base_url)
         self.api_key = key
         self.headers = {"Content-Type": "application/json"}
         if key and key != "x":
@@ -106,7 +107,7 @@ class HTTPBasedTTS(Base):
         """
         Send HTTP request to TTS service.
         """
-        url = f"{self.base_url}{endpoint}"
+        url = append_path_segment(self.base_url, endpoint)
         response = requests.post(url, headers=self.headers, json=payload, stream=stream, timeout=60)
 
         if response.status_code != 200:
@@ -388,7 +389,7 @@ class XinferenceTTS(HTTPBasedTTS):
     def tts(self, text, voice="中文女", stream=True):
         text = self.normalize_text(text)
         payload = self._build_payload(text, voice)
-        response = self._send_request("/v1/audio/speech", payload, stream=stream)
+        response = self._send_request("/audio/speech", payload, stream=stream)
         return self._process_response(response)
 
 
@@ -423,7 +424,7 @@ class GPUStackTTS(HTTPBasedTTS):
     def tts(self, text, voice="Chinese Female", stream=True):
         text = self.normalize_text(text)
         payload = self._build_payload(text, voice)
-        response = self._send_request("/v1/audio/speech", payload, stream=stream)
+        response = self._send_request("/audio/speech", payload, stream=stream)
         return self._process_response(response)
 
 
@@ -504,7 +505,7 @@ class StepFunTTS(OpenAITTS):
             "response_format": response_format,
         }
 
-        response = sync_request("POST", f"{self.base_url}/audio/speech", headers=self.headers, json=payload)
+        response = sync_request("POST", append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload)
 
         if response.status_code != 200:
             raise Exception(f"**Error**: {response.status_code}, {response.text}")
@@ -526,11 +527,11 @@ class RAGconTTS(Base):
 
     _FACTORY_NAME = "RAGcon"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://connect.ragcon.com/v1"
 
-        self.base_url = base_url
+        self.base_url = ensure_api_version(base_url)
         self.api_key = key
         self.model_name = model_name
         self.headers = {"accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
@@ -542,7 +543,7 @@ class RAGconTTS(Base):
 
         payload = {"model": self.model_name, "input": text, "voice": voice}
 
-        response = requests.post(f"{self.base_url}/audio/speech", headers=self.headers, json=payload, stream=stream, timeout=60)
+        response = requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, stream=stream, timeout=60)
 
         try:
             if response.status_code != 200:

@@ -2343,3 +2343,114 @@ def test_draft_targeted_model_receipts_and_changed_credentials(http: tuple[Any, 
     with Session(engine) as reader:
         row = reader.get(TenantModel, ids[1])
         assert row and row.extra["verify"] == "unknown" and row.model_type == 9 and row.max_tokens == 512 and row.is_tools
+
+
+def test_model_rank_applies_before_paging_and_empty_inventory_is_valid(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    declarations = [{"llm_name": name, "mdl_type": "chat", "rank": rank} for name, rank in (("a", "bad"), ("z", "998"), ("b", True))]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}, {"name": "Static", "llm": []}])
+    with Session(engine) as db, db.begin():
+        for name in ("a", "z", "b", "custom"):
+            register_model(db, tenant_id=owner, provider_name="OpenAI", model_name=name)
+    for route, key in (("/models", "name"), ("/providers/OpenAI/instances/fixture/models", "name"), ("/providers/OpenAI/models", "model_name")):
+        data = client.get("/api/v1" + route, params={"page_size": 2}).json()["data"]
+        assert [(row[key], row["rank"]) for row in data["items"]] == [("z", 998), ("a", 500)]
+    assert client.get("/api/v1/models").json()["data"]["items"][0]["tenant_name"] == "Provider fixture"
+    assert client.get("/api/v1/providers/Static/models").json()["data"]["items"] == []
+    assert client.post("/api/v1/providers/Static/models/discovery", json={}).json()["data"]["items"] == []
+    assert client.get("/api/v1/providers/not-known/models").status_code == 404
+
+
+def test_owner_model_inventory_requires_active_membership_and_is_read_only(http: tuple[Any, ...]) -> None:
+    from api.db.db_models import UserTenant
+
+    client, user_id, engine, _module = http
+    owner, membership_id = uuid4().hex, uuid4().hex
+    with Session(engine) as db, db.begin():
+        db.add(tenant(owner))
+        db.add(UserTenant(id=membership_id, tenant_id=owner, user_id=user_id, role="invite", invited_by=owner))
+        model = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="model", api_key="secret-probe")
+        visible = model.id
+        register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="disabled", status="inactive", api_key="secret-probe")
+    url = f"/api/v1/models?owner_tenant_id={owner}"
+    assert client.get("/api/v1/models?owner_tenant_id=").status_code == 422
+    assert client.get(url + "&owner_tenant_id=ignored").status_code == 422
+    assert client.get(url).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(role="normal"))
+    assert client.get("/api/v1/models").json()["data"]["items"] == []
+    response = client.get(url + "&active=false&model_type=chat")
+    assert response.status_code == 200 and "secret-probe" not in response.text and "base_url" not in response.text
+    assert [(row["id"], row["tenant_id"], row["tenant_name"]) for row in response.json()["data"]["items"]] == [(visible, owner, "Provider fixture")]
+    assert client.get(url + "&model_type=embedding").json()["data"]["items"] == []
+    assert client.delete(f"/api/v1/providers/OpenAI?owner_tenant_id={owner}").status_code == 404
+    with Session(engine) as db, db.begin():
+        assert db.get(TenantModel, visible) is not None
+        with pytest.raises(LookupError, match="authorization"):
+            get_model_config_by_id(db, visible, model_type="chat")
+        with pytest.raises(LookupError, match="authorized"):
+            get_model_config_by_id(db, visible, tenant_id=user_id, model_type="chat")
+        db.execute(update(UserTenant).where(UserTenant.id == membership_id).values(status="0"))
+    assert client.get(url).status_code == 403
+
+
+def test_same_embedding_name_requires_active_matching_dataset_registrations(owned_engine: Engine) -> None:
+    from api.db.db_models import Knowledgebase
+    from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
+
+    owner = uuid4().hex
+    with Session(owned_engine) as db, db.begin():
+        db.add(tenant(owner))
+        bindings = [register_model(db, tenant_id=owner, provider_name="OpenAI", instance_name=name, model_name="same", model_types=("embedding",)).id for name in ("one", "two")]
+    kbs = [Knowledgebase(tenant_id=owner, tenant_embd_id=identifier, embd_id="") for identifier in bindings]
+    with Session(owned_engine) as db, db.begin():
+        KnowledgebaseService.ensure_same_embedding_model(kbs, db=db)
+        db.execute(update(TenantModelInstance).where(TenantModelInstance.instance_name == "two").values(status="inactive"))
+    with Session(owned_engine) as reader, pytest.raises(EmbeddingModelMismatchError):
+        KnowledgebaseService.ensure_same_embedding_model(kbs, db=reader)
+
+
+def test_openai_provider_all_probe_transports_keep_proxy_and_version(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": []}])
+    use_owned_provider_probe(monkeypatch, ResourceJournal("proxy-probe"))
+    seen: list[str] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            seen.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/audio/transcriptions"):
+                reply: dict[str, Any] = {"text": "ok"}
+            elif self.path.endswith("/embeddings"):
+                reply = {"object": "list", "data": [{"embedding": [0.5, 0.6], "index": 0, "object": "embedding"}], "model": "m", "usage": {"prompt_tokens": 1, "total_tokens": 1}}
+            else:
+                reply = {
+                    "id": "probe",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "m",
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop", "index": 0}],
+                }
+            data = b"RIFF" if self.path.endswith("/audio/speech") else json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav" if data == b"RIFF" else "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    routes = {"chat": "chat/completions", "image2text": "chat/completions", "embedding": "embeddings", "speech2text": "audio/transcriptions", "tts": "audio/speech"}
+    with registered_provider(Provider, "openai-proxy-version") as base:
+        for path, expected in (("/proxy/", "/proxy/v1"), ("/mount/v3/openai", "/mount/v3/openai")):
+            for capability, route in routes.items():
+                payload = {"api_key": "fixture", "base_url": base + path, "custom_model": {"model_name": "m", "model_types": [capability], "max_tokens": 8192}}
+                verified = client.post("/api/v1/providers/OpenAI/connection", json=payload)
+                assert verified.status_code == 200, (capability, verified.text, seen)
+                assert seen[-1] == f"{expected}/{route}"
+    assert len(seen) == 2 * len(routes)
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(TenantModel)) == 0

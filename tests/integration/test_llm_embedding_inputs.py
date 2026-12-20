@@ -253,3 +253,46 @@ def test_localai_partial_batch_failure_never_bills_partial_vectors(embedding_env
         assert _read_usage(engine, model_id, sibling_id) == 0
         bundle.langfuse.start_observation.return_value.update.assert_not_called()
         bundle.langfuse.start_observation.return_value.end.assert_called_once_with()
+
+
+async def test_worker_dispatch_uses_registered_binding_and_fails_closed_before_index_creation(embedding_env: tuple[Engine, str, str, str, _Provider], monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from core.svr import task_executor
+
+    engine, owner, model_id, sibling_id, provider = embedding_env
+    task = {
+        "id": uuid.uuid4().hex,
+        "task_type": "dataflow",
+        "tenant_id": owner,
+        "doc_id": uuid.uuid4().hex,
+        "kb_id": uuid.uuid4().hex,
+        "from_page": 0,
+        "to_page": 1,
+        "language": "English",
+        "llm_id": "",
+        "tenant_embd_id": model_id,
+        "embd_id": sibling_id,
+    }
+    initialize, pipeline = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(task_executor, "has_canceled", lambda _task_id: False)
+    monkeypatch.setattr(task_executor, "set_progress", MagicMock())
+    monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *_args: SimpleNamespace(name="worker-dataset"))
+    monkeypatch.setattr(task_executor, "init_kb", initialize)
+    monkeypatch.setattr(task_executor, "run_dataflow", pipeline)
+    with Session(engine) as db:
+        await task_executor.do_handle_task(db, task)
+    initialize.assert_awaited_once()
+    assert pipeline.await_args.kwargs["expected_dim"] == 2
+    assert pipeline.await_args.kwargs["encoder"].model_config["id"] == model_id
+    assert _read_usage(engine, model_id, sibling_id) == provider.tokens
+    with Session(engine) as writer, writer.begin():
+        writer.get(TenantModel, model_id).status = "inactive"
+    for changes in ({}, {"tenant_id": uuid.uuid4().hex}, {"tenant_embd_id": uuid.uuid4().hex}):
+        with Session(engine) as db, pytest.raises(LookupError):
+            await task_executor.do_handle_task(db, {**task, **changes})
+    assert [request["input"] for request in provider.requests] == [["ok"]]
+    assert _read_usage(engine, model_id, sibling_id) == provider.tokens
+    initialize.assert_awaited_once()
+    pipeline.assert_awaited_once()

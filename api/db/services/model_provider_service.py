@@ -13,7 +13,8 @@ import httpx
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
+from api.db import UserTenantRole
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider, UserTenant
 from api.db.model_contract import (
     DEFAULT_MODEL_FIELDS,
     MODEL_TYPE_BITS,
@@ -25,11 +26,12 @@ from api.db.model_contract import (
     InstancePatch,
     ModelRegistration,
 )
-from api.db.provider_catalog import provider_order, provider_transport, public_factories, regional_provider
+from api.db.provider_catalog import model_ranks, provider_order, provider_transport, public_factories, regional_provider
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
 from common import settings
+from common.constants import StatusEnum
 from common.video_protocol import VIDEO_MODELS
 
 
@@ -138,8 +140,6 @@ async def discover_models(provider_name: str, request: DiscoveryInput) -> list[D
             )
             # Current remote capabilities replace stale static declarations as one unit.
             merged[item.model_name] = item
-    elif not merged:
-        raise ValueError("Model discovery is unavailable for this provider")
     return sorted(merged.values(), key=lambda item: item.model_name)
 
 
@@ -306,7 +306,8 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     for name in request.model_name:
         if name in registered:
             if registered[name].model_type != mask:
-                registered[name].extra = {**registered[name].extra, "verify": "unknown"}
+                if "verify" in registered[name].extra:
+                    registered[name].extra = {**registered[name].extra, "verify": "unknown"}
                 registered[name].model_type = mask
         else:
             declaration = declarations[name]
@@ -697,10 +698,26 @@ async def provider_capabilities_for_owner(db: AsyncSession, tenant_id: str) -> d
     return capabilities
 
 
+async def inventory_owner_name(db: AsyncSession, user_id: str, owner_id: str) -> str:
+    """Joined members can select active models without gaining provider management access."""
+    query = select(Tenant.name).where(Tenant.id == owner_id, Tenant.status == StatusEnum.VALID.value)
+    if owner_id != user_id:
+        query = query.join(UserTenant, UserTenant.tenant_id == Tenant.id).where(
+            UserTenant.user_id == user_id,
+            UserTenant.status == StatusEnum.VALID.value,
+            UserTenant.role.in_([UserTenantRole.OWNER, UserTenantRole.ADMIN, UserTenantRole.NORMAL]),
+        )
+    owner = (await db.execute(query)).one_or_none()
+    if owner is None:
+        raise PermissionError("Permission denied")
+    return owner[0] or ""
+
+
 async def models_for_owner(db: AsyncSession, tenant_id: str) -> list[ModelRecord]:
     query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
     rows = [(row[0], row[1], row[2]) for row in (await db.execute(query)).all()]
-    return sorted(rows, key=lambda item: (provider_order(item[2].provider_name), item[1].instance_name, item[0].model_name, item[0].id))
+    ranks = model_ranks()
+    return sorted(rows, key=lambda item: (provider_order(item[2].provider_name), item[1].instance_name, -ranks.get((item[2].provider_name, item[0].model_name), 500), item[0].model_name, item[0].id))
 
 
 async def instances_for_owner(db: AsyncSession, tenant_id: str) -> list[tuple[TenantModelInstance, TenantModelProvider]]:
