@@ -4,14 +4,14 @@ package harnesstest
 import (
 	"testing"
 
-	"multirag/internal/harness/graph/graph"
 	_ "multirag/internal/harness/graph/pregel"
+	"multirag/internal/harness/graph/types"
 )
 
 // UsePregel verifies the production runner was registered during import.
 func UsePregel(t *testing.T) {
 	t.Helper()
-	if graph.PregelRunFunc == nil || graph.PregelStreamFunc == nil {
+	if types.PregelRunFunc == nil || types.PregelStreamFunc == nil {
 		t.Fatal("Pregel not registered")
 	}
 }

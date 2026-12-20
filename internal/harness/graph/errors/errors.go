@@ -2,6 +2,7 @@
 package errors
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -411,3 +412,13 @@ type NodeNotFoundError struct {
 func (e *NodeNotFoundError) Error() string {
 	return fmt.Sprintf("node not found: %s", e.NodeName)
 }
+
+// Loop and parallel errors are shared with the Pregel retry policy.
+var (
+	ErrLoopMaxIterationsExceeded  = errors.New("graph: loop max iterations exceeded")
+	ErrLoopSubgraphInterrupted    = errors.New("graph: sub-graph interrupted")
+	ErrLoopExecutionFailed        = errors.New("graph: loop execution failed")
+	ErrLoopResumeStateInvalid     = errors.New("graph: loop resume state invalid")
+	ErrParallelResumeStateInvalid = errors.New("graph: parallel resume state invalid")
+	ErrParallelItemFailed         = errors.New("graph: parallel item failed")
+)

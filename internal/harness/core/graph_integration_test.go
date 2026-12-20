@@ -115,6 +115,43 @@ func TestGraphIntegration_LoopWorkflow(t *testing.T) {
 	}
 }
 
+func TestGraphIntegration_LoopWorkflowWithTools(t *testing.T) {
+	// Use forcedToolModel so the mock never exhausts, and disable retries.
+	body := NewReActAgent(&ReActConfig[*schema.Message]{
+		Model: &forcedToolModel{
+			toolCalls: []schema.ToolCall{{
+				ID:       "c1",
+				Function: schema.ToolCallFunction{Name: "mock_tool", Arguments: "{}"},
+			}},
+			finalResp: "loop iteration done",
+		},
+		RetryConfig: &TypedModelRetryConfig[*schema.Message]{MaxRetries: 0},
+		Tools:       []Tool{&mockTool{name: "mock_tool", desc: "mock"}},
+	}).WithName("loop_body")
+
+	gwf, err := NewLoopGraph(context.Background(), &LoopConfig{
+		Name:          "loop_graph",
+		Description:   "loop graph test",
+		SubAgents:     []Agent{body},
+		MaxIterations: 2,
+	}, checkpoint.NewMemorySaver())
+	if err != nil {
+		t.Fatalf("NewLoopGraph: %v", err)
+	}
+
+	state, err := gwf.Invoke(context.Background(), &AgentInput{
+		Messages: []*schema.Message{schema.UserMessage("run loop")},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	t.Logf("loop graph: step=%d iter=%d messages=%d done=%v",
+		state.CurrentStep, state.LoopIter, len(state.Messages), state.Done)
+	if !state.Done || state.LoopIter != 2 || len(state.Messages) != 3 || state.Messages[2].Content != "loop iteration done" {
+		t.Fatalf("loop state: %+v", state)
+	}
+}
+
 // TestGraphIntegration_SequentialGraphWithInterrupt verifies interrupt/resume
 // in a sequential graph workflow.
 func TestGraphIntegration_SequentialGraphWithInterrupt(t *testing.T) {
