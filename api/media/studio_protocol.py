@@ -206,6 +206,7 @@ class Source:
     kind: str
     frames: int
     sound: bool
+    audio_samples: int | None = None
 
 
 def validate_script(doc: Cut, ids: list[str]) -> None:
@@ -256,7 +257,7 @@ def validate_script_media(doc: Cut, sources: dict[str, Source]) -> None:
             voice = line.voice
             if voice:
                 src = sources[voice.asset_id]
-                if not src.sound or voice.in_sample + voice.samples > src.frames * TICK:
+                if not src.sound or voice.in_sample + voice.samples > (src.audio_samples if src.audio_samples is not None else src.frames * TICK):
                     raise StudioError("invalid_sound")
 
 

@@ -116,7 +116,7 @@ def asset_view(item: StudioAsset) -> Json:
 
 
 def sources(items: dict[str, StudioAsset]) -> dict[str, Source]:
-    return {k: Source(a.kind, a.properties["frames"], a.properties["sound"]) for k, a in items.items()}
+    return {k: Source(a.kind, a.properties["frames"], a.properties["sound"], a.properties.get("audio_samples")) for k, a in items.items()}
 
 
 def library_card(cut: Cut) -> Json:

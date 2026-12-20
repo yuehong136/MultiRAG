@@ -40,3 +40,12 @@ def test_normalize_source(tmp_path: Path, video: bool) -> None:
         assert media.files["poster"][0].read_bytes()[8:12] == b"WEBP"
     else:
         assert "poster" not in media.files
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="media capability disabled")
+def test_recording_retains_last_partial_frame(tmp_path: Path) -> None:
+    audio = tmp_path / "audio"
+    ffmpeg(["-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000", "-t", "0.816", "-f", "wav", str(audio)])
+    result = prepare(audio)
+    assert result.properties["frames"] == 19
+    assert result.properties["audio_samples"] == 39168

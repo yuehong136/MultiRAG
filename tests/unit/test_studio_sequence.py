@@ -50,6 +50,9 @@ def test_range_local_audio_and_lookup() -> None:
     part.audio.clear()
     with pytest.raises(StudioError, match="invalid_sound"):
         validate_sources(part, {**src, A: Source("audio", 22, True)})
+    validate_sources(part, {**src, A: Source("audio", 22, True, 45777)})
+    with pytest.raises(StudioError, match="invalid_sound"):
+        validate_sources(part, {**src, A: Source("video", 160, True, 45776)})
 
 
 def test_render_invalidation_and_version_pins() -> None:

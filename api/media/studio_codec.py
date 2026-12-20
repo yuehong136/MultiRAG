@@ -6,6 +6,7 @@ import math
 import shutil
 import subprocess
 from dataclasses import dataclass
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 from PIL import Image, ImageOps
 
 from api.media.studio_protocol import FPS, MAX_FRAMES, StudioError
+from api.media.studio_script import RATE, TICK
 
 MAX_UPLOAD = 128 * 1024 * 1024
 MAX_PROXY = 192 * 1024 * 1024
@@ -59,7 +61,13 @@ def probe(path: Path, demux: str) -> Json:
     try:
         raw = command(
             "ffprobe",
-            ["-show_entries", "stream=codec_type,codec_name,width,height,duration,nb_frames,avg_frame_rate,start_time,sample_rate:format=duration", "-of", "json", *local_input(path, demux)],
+            [
+                "-show_entries",
+                "stream=codec_type,codec_name,width,height,duration,nb_frames,avg_frame_rate,start_time,sample_rate,duration_ts,time_base:format=duration",
+                "-of",
+                "json",
+                *local_input(path, demux),
+            ],
             timeout=15,
         )
         if len(raw) > 65536:
@@ -190,6 +198,16 @@ def prepare(path: Path) -> Prepared:
         "source_seconds": seconds,
     }
     if audio:
+        # Presentation duration on the normalized proxy includes any partial
+        # video frame at the end. Do not count AAC padding as dialogue.
+        track = next(i for i in actual if i["codec_type"] == "audio")
+        try:
+            count = round(int(track["duration_ts"]) * Fraction(track["time_base"]) * RATE)
+        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+            raise StudioError("invalid_sound") from None
+        if not 0 < count <= MAX_FRAMES * TICK:
+            raise StudioError("invalid_sound")
+        props["audio_samples"] = count
         props["waveform"] = _envelope(proxy)
     mime = {"wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg", "mp3": "audio/mpeg", "matroska": "video/webm" if v else "audio/webm", "mov": "video/mp4" if v else "audio/mp4"}[demux]
     files = {"original": (path, mime), "proxy": (proxy, "video/mp4" if v else "audio/mp4")}

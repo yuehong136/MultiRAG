@@ -166,6 +166,7 @@ def test_one_line_audio_and_no_auto_adoption(image_http_api: Json, monkeypatch: 
     audio = next(a for a in snapshot["assets"] if a["id"] == row["asset_id"])
     assert audio["kind"] == "audio" and audio["origin"]["source_id"] == t.cue
     assert audio["properties"]["waveform"] and "files" not in row and "audio" not in row
+    assert audio["properties"]["audio_samples"] > audio["properties"]["frames"] * 2000
     assert t.start(body)["state"] == "complete" and len(spoken) == 1
 
 

@@ -12,6 +12,7 @@ from api.media.studio_board import paint
 from api.media.studio_codec import sha
 from api.media.studio_protocol import FPS, Cut, StudioError
 from api.media.studio_render import MAX_RESULT, render, slates
+from api.media.studio_script import TICK
 from api.media.studio_sequence import ranges
 from api.media.studio_sound import captions, sounds, voice_track
 
@@ -89,7 +90,7 @@ def _otio(doc: Cut, title: str, paths: dict[str, str], cards: dict[str, Path], m
             end = a.start + a.frames
         if len(track):
             timeline.tracks.append(track)
-    voice_track(doc, timeline, paths, {k: a.info["properties"]["frames"] for k, a in media.items()})
+    voice_track(doc, timeline, paths, {k: a.info["properties"].get("audio_samples", a.info["properties"]["frames"] * TICK) for k, a in media.items()})
     result: str = otio.adapters.write_to_string(timeline, adapter_name="otio_json")
     decoded = otio.adapters.read_from_string(result, adapter_name="otio_json")
     if decoded.duration() != rt(doc.duration()):

@@ -57,7 +57,7 @@ def captions(doc: Cut, *, web: bool = False) -> str:
     return ("WEBVTT\n\n" if web else "") + "\n".join(cues)
 
 
-def voice_track(doc: Cut, timeline: Any, paths: dict[str, str], frames: dict[str, int]) -> None:
+def voice_track(doc: Cut, timeline: Any, paths: dict[str, str], samples: dict[str, int]) -> None:
     import opentimelineio as otio
 
     def time(t: int) -> Any:
@@ -76,7 +76,7 @@ def voice_track(doc: Cut, timeline: Any, paths: dict[str, str], frames: dict[str
             continue
         if start > end:
             track.append(otio.schema.Gap(duration=time(start - end)))
-        ref = otio.schema.ExternalReference(target_url=paths[voice.asset_id], available_range=span(0, frames[voice.asset_id] * TICK))
+        ref = otio.schema.ExternalReference(target_url=paths[voice.asset_id], available_range=span(0, samples[voice.asset_id]))
         clip = otio.schema.Clip(name=line.speaker or line.text, media_reference=ref, source_range=span(voice.in_sample, voice.samples), metadata={"cairvo": line.model_dump()})
         clip.enabled = bool(voice.volume)
         track.append(clip)
