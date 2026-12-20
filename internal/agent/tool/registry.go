@@ -60,7 +60,8 @@ var registry = map[string]Factory{
 	"search_my_dataset": noConfig("search_my_dataset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"search_my_dateset": noConfig("search_my_dateset", func() einotool.BaseTool { return NewRetrievalTool() }),
 	"searxng":           noConfig("searxng", func() einotool.BaseTool { return NewSearXNGTool() }),
-	"tavily":            noConfig("tavily", func() einotool.BaseTool { return NewTavilyTool() }),
+	"tavily":            tavilyFactory(false),
+	"tavily_extract":    tavilyFactory(true),
 	"tushare":           noConfig("tushare", func() einotool.BaseTool { return NewTushareTool() }),
 	"wencai":            noConfig("wencai", func() einotool.BaseTool { return NewWencaiTool() }),
 	"web_crawler":       noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
@@ -269,4 +270,19 @@ func buildBGPTTool(params map[string]any) (einotool.BaseTool, error) {
 		}
 	}
 	return b, nil
+}
+
+// Keep credentials on each configured tool instance, outside the model schema.
+func tavilyFactory(extract bool) Factory {
+	return func(params map[string]any) (einotool.BaseTool, error) {
+		key, ok := params["api_key"].(string)
+		if len(params) > 0 && (!ok || len(params) != 1 || strings.TrimSpace(key) == "") {
+			return nil, fmt.Errorf("tavily: expected an API key")
+		}
+		credential := func() string { return strings.TrimSpace(key) }
+		if extract {
+			return NewTavilyExtractToolWithEnvKey(nil, credential), nil
+		}
+		return NewTavilyToolWithEnvKey(nil, credential), nil
+	}
 }

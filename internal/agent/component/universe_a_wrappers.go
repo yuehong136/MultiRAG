@@ -54,11 +54,15 @@ import (
 // The underlying tool makes a real HTTP call; the wrapper is the
 // canvas-facing surface.
 type tavilySearchComponent struct {
-	inner *agenttool.TavilyTool
+	inner  *agenttool.TavilyTool
+	apiKey string
 }
 
-func newTavilySearchComponent(_ map[string]any) (Component, error) {
-	return &tavilySearchComponent{inner: agenttool.NewTavilyTool()}, nil
+func newTavilySearchComponent(params map[string]any) (Component, error) {
+	return &tavilySearchComponent{
+		inner:  agenttool.NewTavilyTool(),
+		apiKey: stringParam(params["api_key"]),
+	}, nil
 }
 
 func (c *tavilySearchComponent) Name() string { return "TavilySearch" }
@@ -66,8 +70,8 @@ func (c *tavilySearchComponent) Name() string { return "TavilySearch" }
 func (c *tavilySearchComponent) Inputs() map[string]string {
 	return map[string]string{
 		"query":        "Search query.",
-		"api_key":      "Tavily API key (overrides TAVILY_API_KEY env var).",
-		"max_results":  "Maximum results to return (default 5).",
+		"api_key":      "Optional override for this request.",
+		"max_results":  "Maximum results to return (default 6).",
 		"search_depth": "\"basic\" (default) or \"advanced\".",
 	}
 }
@@ -75,12 +79,29 @@ func (c *tavilySearchComponent) Inputs() map[string]string {
 func (c *tavilySearchComponent) Outputs() map[string]string {
 	return map[string]string{
 		"formalized_content": "Rendered search results for downstream LLM prompts.",
-		"results":            "Raw result list (url, title, content).",
+		"json":               "Raw result list (url, title, content, score).",
+		"results":            "Raw search results for existing callers.",
+	}
+}
+
+func (c *tavilySearchComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"query": map[string]any{
+			"name": "Query",
+			"type": "line",
+		},
 	}
 }
 
 func (c *tavilySearchComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	argsJSON, err := json.Marshal(toolInputs(inputs))
+	inputs = toolInputs(inputs)
+	if c.apiKey != "" && strings.TrimSpace(stringParam(inputs["api_key"])) == "" {
+		inputs["api_key"] = c.apiKey
+	}
+	if strings.TrimSpace(stringParam(inputs["query"])) == "" {
+		return map[string]any{"formalized_content": "", "json": []any{}}, nil
+	}
+	argsJSON, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +109,15 @@ func (c *tavilySearchComponent) Invoke(ctx context.Context, inputs map[string]an
 	if err != nil {
 		return nil, fmt.Errorf("canvas: TavilySearch: %w", err)
 	}
-	return parseToolEnvelope(out)
+	env, err := parseToolEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	results, ok := env["results"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("canvas: TavilySearch: missing results list")
+	}
+	return map[string]any{"formalized_content": renderTavilySearchResults(results), "results": results, "json": results}, nil
 }
 
 func (c *tavilySearchComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
@@ -100,6 +129,113 @@ func (c *tavilySearchComponent) Stream(ctx context.Context, inputs map[string]an
 	ch <- out
 	close(ch)
 	return ch, nil
+}
+
+// tavilyExtractComponent delegates to internal/agent/tool/TavilyExtractTool.
+type tavilyExtractComponent struct {
+	inner  *agenttool.TavilyExtractTool
+	apiKey string
+}
+
+func newTavilyExtractComponent(params map[string]any) (Component, error) {
+	return &tavilyExtractComponent{
+		inner:  agenttool.NewTavilyExtractTool(),
+		apiKey: stringParam(params["api_key"]),
+	}, nil
+}
+
+func (c *tavilyExtractComponent) Name() string { return "TavilyExtract" }
+
+func (c *tavilyExtractComponent) Inputs() map[string]string {
+	return map[string]string{
+		"urls":          "URLs to extract content from. Accepts a comma-separated string or array.",
+		"api_key":       "Optional override for this request.",
+		"extract_depth": "\"basic\" (default) or \"advanced\".",
+		"format":        "\"markdown\" (default) or \"text\".",
+	}
+}
+
+func (c *tavilyExtractComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"urls": map[string]any{
+			"name": "URLs",
+			"type": "line",
+		},
+	}
+}
+
+func (c *tavilyExtractComponent) Outputs() map[string]string {
+	return map[string]string{
+		"json": "Raw Tavily Extract results.",
+	}
+}
+
+func (c *tavilyExtractComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	inputs = toolInputs(inputs)
+	if c.apiKey != "" && strings.TrimSpace(stringParam(inputs["api_key"])) == "" {
+		inputs["api_key"] = c.apiKey
+	}
+
+	argsJSON, err := json.Marshal(inputs)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.inner.InvokableRun(ctx, string(argsJSON))
+	if err != nil {
+		return nil, fmt.Errorf("canvas: TavilyExtract: %w", err)
+	}
+	env, err := parseToolEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	results, ok := env["results"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("canvas: TavilyExtract: missing results list")
+	}
+	return map[string]any{"json": results}, nil
+}
+
+func (c *tavilyExtractComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := c.Invoke(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan map[string]any, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
+
+func renderTavilySearchResults(results []any) string {
+	if len(results) == 0 {
+		return ""
+	}
+	blocks := make([]string, 0, len(results))
+	for _, item := range results {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		title := strings.TrimSpace(fmt.Sprint(m["title"]))
+		url := strings.TrimSpace(fmt.Sprint(m["url"]))
+		content := strings.TrimSpace(fmt.Sprint(m["raw_content"]))
+		if content == "" || content == "<nil>" {
+			content = strings.TrimSpace(fmt.Sprint(m["content"]))
+		}
+		if content == "" || content == "<nil>" {
+			continue
+		}
+		lines := []string{}
+		if title != "" && title != "<nil>" {
+			lines = append(lines, fmt.Sprintf("Title: %s", title))
+		}
+		if url != "" && url != "<nil>" {
+			lines = append(lines, fmt.Sprintf("URL: %s", url))
+		}
+		lines = append(lines, content)
+		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 // retrievalParams mirrors the Python RetrievalParam shape: the
@@ -558,6 +694,7 @@ func init() {
 	Register("search_my_dataset", newRetrievalComponent)
 	Register("search_my_dateset", newRetrievalComponent)
 	Register("TavilySearch", newTavilySearchComponent)
+	Register("TavilyExtract", newTavilyExtractComponent)
 	Register("ExeSQL", newExeSQLComponent)
 	Register("YahooFinance", newYahooFinanceComponent)
 }

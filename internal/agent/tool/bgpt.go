@@ -222,3 +222,11 @@ func firstStr(m map[string]interface{}, keys ...string) string {
 	}
 	return ""
 }
+
+// WithAPIKey creates a request-scoped credential override without adding the
+// credential to the arguments or the model-visible tool schema.
+func (b *BGPTTool) WithAPIKey(key string) *BGPTTool {
+	copy := *b
+	copy.defaults.APIKey = key
+	return &copy
+}

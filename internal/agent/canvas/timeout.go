@@ -66,6 +66,7 @@ var componentDefaults = map[string]time.Duration{
 	"MESSAGE":       600 * time.Second,
 	"AGENT":         600 * time.Second,
 	"RETRIEVAL":     60 * time.Second,
+	"TAVILYEXTRACT": 12 * time.Second,
 	"TAVILYSEARCH":  12 * time.Second,
 	"TAVILY":        12 * time.Second, // Python spelling alias
 	"DUCKDUCKGO":    12 * time.Second,
