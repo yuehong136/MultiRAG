@@ -187,3 +187,31 @@ def test_empty_pubmed_search_skips_fetch(tool_canvas: Canvas, monkeypatch: pytes
     assert node.invoke(query="missing") == ""
     pubmed.Entrez.efetch.assert_not_called()
     assert node.output("json") == []
+
+
+def test_wikipedia_retries_failed_pages_and_distinguishes_no_hits(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    wiki = wikipedia.wikipedia
+    monkeypatch.setattr(wiki, "set_lang", Mock())
+    monkeypatch.setattr(wiki, "search", Mock(return_value=["broken"]))
+    monkeypatch.setattr(wiki, "page", Mock(side_effect=RuntimeError("transport failed")))
+    param = wikipedia.WikipediaParam()
+    param.max_retries, param.delay_after_error = 1, 0
+    node = wikipedia.Wikipedia(tool_canvas, "Wikipedia:tool", param)
+    node.invoke(query="example")
+    assert wiki.page.call_count == 2
+    assert node.error() and node.output("json") == []
+    wiki.search.return_value = []
+    node.reset()
+    node.invoke(query="no match")
+    assert not node.error() and node.output("json") == []
+
+
+def test_pubmed_rejects_provider_error_and_closes_handles(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    search, fetch = BytesIO(), BytesIO(b"<PubmedArticleSet><ERROR>failed</ERROR></PubmedArticleSet>")
+    monkeypatch.setattr(pubmed, "Entrez", SimpleNamespace(esearch=Mock(return_value=search), read=Mock(return_value={"IdList": ["7"]}), efetch=Mock(return_value=fetch)))
+    param = pubmed.PubMedParam()
+    param.max_retries = 0
+    node = pubmed.PubMed(tool_canvas, "PubMed:tool", param)
+    node.invoke(query="study")
+    assert search.closed and fetch.closed
+    assert node.error() and node.output("json") == []

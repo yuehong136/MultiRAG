@@ -17,6 +17,7 @@ import os
 import time
 import xml.etree.ElementTree as ET
 from abc import ABC
+from contextlib import closing
 from typing import Any
 
 from Bio import Entrez
@@ -84,7 +85,8 @@ class PubMed(ToolBase, ABC):
             try:
                 # Entrez.email is process-global and cannot carry a per-node identity.
                 email = self._param.email or "A.N.Other@example.com"
-                pubmedids = Entrez.read(Entrez.esearch(db="pubmed", retmax=self._param.top_n, term=query, email=email))["IdList"]
+                with closing(Entrez.esearch(db="pubmed", retmax=self._param.top_n, term=query, email=email)) as search:
+                    pubmedids = Entrez.read(search)["IdList"]
                 if self.check_if_canceled("PubMed processing"):
                     return
                 if not pubmedids:

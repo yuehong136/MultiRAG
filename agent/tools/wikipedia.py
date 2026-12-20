@@ -157,6 +157,7 @@ class Wikipedia(ToolBase, ABC):
                 with _language_lock:
                     wikipedia.set_lang(self._param.language)
                     pages = []
+                    last_error: Exception | None = None
                     for p in wikipedia.search(query, results=self._param.top_n):
                         if self.check_if_canceled("Wikipedia processing"):
                             return
@@ -169,10 +170,17 @@ class Wikipedia(ToolBase, ABC):
                             logging.info("Wikipedia disambiguation for %r, options: %s", p, exc.options[:5])
                         except wikipedia.exceptions.PageError:
                             logging.info("Wikipedia page not found: %r", p)
-                        except Exception:
+                        except Exception as exc:
+                            last_error = exc
                             logging.exception("Unexpected error fetching Wikipedia page %r", p)
                 if self.check_if_canceled("Wikipedia processing"):
                     return
+                # Keep partial results, but retry a failed fetch when no
+                # usable page survived. A search with zero hits is valid.
+                if not pages:
+                    if last_error is not None:
+                        raise RuntimeError("Wikipedia page retrieval failed") from last_error
+                    return ""
                 self._retrieve_chunks(pages, get_title=lambda r: r["title"], get_url=lambda r: r["url"], get_content=lambda r: r["content"])
                 self.set_output("json", pages)
                 return self.output("formalized_content")
