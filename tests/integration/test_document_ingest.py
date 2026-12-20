@@ -201,7 +201,10 @@ def ingest_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> It
             assert db.scalar(sa.select(sa.func.count()).select_from(File2Document).where(File2Document.id.in_(manifest["link_ids"]))) == 0
             assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_(manifest["file_ids"]))) == 0
             for key in manifest.get("advisory_locks", []):
-                unsigned = key & ((1 << 64) - 1)
+                # Document finalizers lock hashtextextended(:key, 0), while recovery uses a bigint directly.
+                lock_id = db.scalar(sa.text("SELECT hashtextextended(:key, 0)"), {"key": key}) if isinstance(key, str) else key
+                assert isinstance(lock_id, int)
+                unsigned = lock_id & ((1 << 64) - 1)
                 assert (
                     db.scalar(
                         sa.text(
