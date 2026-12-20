@@ -12,164 +12,33 @@ import (
 	"multirag/internal/harness/graph/types"
 )
 
-// Node represents a node in the graph. Each node is a callable function that
-// receives the current shared state and returns a (possibly modified) state.
-// Nodes are connected by edges which determine execution order.
-type Node struct {
-	// Name is a unique identifier for this node within the graph.
-	Name string
-	// Function is the node's executable body. It receives context and state,
-	// and returns the new state or an error.
-	Function types.NodeFunc
-	// Triggers lists channel names this node reads from.
-	Triggers []string
-	// Writes lists channel names this node writes to.
-	Writes []string
-	// RetryPolicy configures automatic retry for this node.
-	RetryPolicy *types.RetryPolicy
-	// Tags are opaque labels for filtering and debugging.
-	Tags []string
-	// Metadata holds arbitrary key-value pairs for tooling.
-	Metadata map[string]interface{}
-	// FieldMapping specifies field-level routing for this node's output.
-	// Used by the engine to route only specific fields through data edges.
-	FieldMapping []FieldMapping
-}
+// Interface compliance checks.
+var _ types.StateGraph = (*stateGraph)(nil)
 
-// Edge is a directed connection between two nodes. After the From node
-// completes, execution proceeds to the To node. Use constants.Start and
-// constants.End for the virtual start/end nodes.
-//
-// Example:
-//
-//	sg.AddEdge("node_a", "node_b")    // node_a always flows to node_b
-//	sg.AddEdge("node_b", "__end__")    // node_b is a terminal node
-type Edge struct {
-	From string
-	To   string
-}
-
-// FieldMapping specifies how a field from a source node's output is mapped
-// to a target node's input. Supports dotted paths like "a.b.c" for nested access.
-//
-// Example:
-//
-//	FieldMapping{From: "response.text", To: "input.query"}
-type FieldMapping struct {
-	From string // source field path (dotted notation, empty = pass entire state)
-	To   string // target field path (dotted notation, empty = set at root)
-}
-
-// DataEdge is a directed data-flow connection with field-level mapping.
-// It allows fine-grained control over which fields flow between nodes.
-// Unlike Edge (control flow), DataEdge only routes data without affecting
-// execution order. Control flow is determined by Edge/conditionalEdge alone.
-type DataEdge struct {
-	From    string
-	To      string
-	Mapping []FieldMapping
-}
-
-// ConditionalEdge allows routing to different nodes based on a condition
-// function. The Condition function is evaluated after the From node completes;
-// its return value is looked up in Mapping to determine the next node.
-//
-// Example:
-//
-//	sg.AddConditionalEdges("router",
-//	    func(ctx context.Context, state any) (any, error) {
-//	        return state.(MyState).Route, nil
-//	    },
-//	    map[string]string{
-//	        "path_a": "node_a",
-//	        "path_b": "node_b",
-//	        "__end__": "__end__",
-//	    },
-//	)
-type ConditionalEdge struct {
-	From      string
-	Condition types.EdgeFunc
-	// Mapping from condition result to target node name.
-	Mapping map[string]string
-}
-
-// Branch provides a higher-level conditional edge. The Condition function
-// is evaluated, and Then receives the result to produce zero or more target
-// node names. Unlike ConditionalEdge, Branch supports single-source fan-out.
-type Branch struct {
-	From      string
-	Condition types.EdgeFunc
-	// Then is called with the condition result to determine next nodes.
-	Then func(interface{}) []string
-}
-
-// Send represents a dynamic node invocation. It is used with StateGraph's
-// dynamic routing to invoke a named node with a specific argument, bypassing
-// the normal state channel. This enables map-reduce and fan-out patterns
-// where different nodes receive different subsets of the state.
-type Send struct {
-	Node string
-	Arg  interface{}
-}
-
-// StateGraph is a graph whose nodes communicate by reading and writing to a shared state.
-//
-// Nodes execute sequentially or conditionally based on directed edges. Each node
-// receives the current state (a map or struct matching the schema) and returns
-// an updated state. The framework merges returned values into channels using
-// configured reducers.
-//
-// Usage:
-//
-//	// Define state schema
-//	type MyState struct { Messages []string }
-//
-//	builder := NewStateGraph(MyState{})
-//	builder.AddNode("agent", func(ctx context.Context, state interface{}) (interface{}, error) {
-//	    s := state.(MyState)
-//	    s.Messages = append(s.Messages, "hello")
-//	    return s, nil
-//	})
-//	builder.AddEdge("__start__", "agent")
-//	builder.AddEdge("agent", "__end__")
-//	compiled, err := builder.Compile()
-type StateGraph struct {
-	// Nodes in the graph
-	nodes map[string]*Node
-	// Edges between nodes
-	edges []*Edge
-	// Data edges for field-level routing
-	dataEdges []*DataEdge
-	// Conditional edges
-	conditionalEdges []*ConditionalEdge
-	// Branches
-	branches []*Branch
-	// Entry point of the graph
-	entryPoint string
-	// Finish points of the graph
-	finishPoints []string
-	// Channel definitions for the state schema
-	channels map[string]channels.Channel
-	// Reducer functions for channels
-	reducers map[string]types.ReducerFunc
-	// State schema type
-	stateSchema interface{}
-	// Input schema type
-	inputSchema interface{}
-	// Output schema type
-	outputSchema interface{}
-	// NodeTriggerMode controls how nodes are triggered for execution.
-	NodeTriggerMode types.NodeTriggerMode
+// stateGraph is a graph whose nodes communicate by reading and writing to a shared state.
+type stateGraph struct {
+	nodes            map[string]*types.Node
+	edges            []*types.Edge
+	dataEdges        []*types.DataEdge
+	conditionalEdges []*types.ConditionalEdge
+	branches         []*types.Branch
+	entryPoint       string
+	finishPoints     []string
+	channels         map[string]channels.Channel
+	reducers         map[string]types.ReducerFunc
+	stateSchema      interface{}
+	inputSchema      interface{}
+	outputSchema     interface{}
+	NodeTriggerMode  types.NodeTriggerMode
 }
 
 // NewStateGraph creates a new StateGraph with the given state schema.
-// The stateSchema defines the structure of the shared state.
-func NewStateGraph(stateSchema interface{}) *StateGraph {
-	return &StateGraph{
-		nodes:            make(map[string]*Node),
-		edges:            make([]*Edge, 0),
-		conditionalEdges: make([]*ConditionalEdge, 0),
-		branches:         make([]*Branch, 0),
+func NewStateGraph(stateSchema interface{}) types.StateGraph {
+	return &stateGraph{
+		nodes:            make(map[string]*types.Node),
+		edges:            make([]*types.Edge, 0),
+		conditionalEdges: make([]*types.ConditionalEdge, 0),
+		branches:         make([]*types.Branch, 0),
 		finishPoints:     make([]string, 0),
 		channels:         make(map[string]channels.Channel),
 		reducers:         make(map[string]types.ReducerFunc),
@@ -179,21 +48,18 @@ func NewStateGraph(stateSchema interface{}) *StateGraph {
 	}
 }
 
-// WithInputSchema sets the input schema for the graph.
-func (g *StateGraph) WithInputSchema(schema interface{}) *StateGraph {
+func (g *stateGraph) WithInputSchema(schema interface{}) types.StateGraph {
 	g.inputSchema = schema
 	return g
 }
 
-// WithOutputSchema sets the output schema for the graph.
-func (g *StateGraph) WithOutputSchema(schema interface{}) *StateGraph {
+func (g *stateGraph) WithOutputSchema(schema interface{}) types.StateGraph {
 	g.outputSchema = schema
 	return g
 }
 
-// AddNode adds a node to the graph.
-func (g *StateGraph) AddNode(name string, fn types.NodeFunc) *Node {
-	node := &Node{
+func (g *stateGraph) AddNode(name string, fn types.NodeFunc) *types.Node {
+	node := &types.Node{
 		Name:     name,
 		Function: fn,
 		Triggers: make([]string, 0),
@@ -205,9 +71,7 @@ func (g *StateGraph) AddNode(name string, fn types.NodeFunc) *Node {
 	return node
 }
 
-// AddNodeWithOptions adds a node with options.
-func (g *StateGraph) AddNodeWithOptions(name string, fn types.NodeFunc, opts NodeOptions) *Node {
-	// Apply StatePre/StatePost wrappers around the node function.
+func (g *stateGraph) AddNodeWithOptions(name string, fn types.NodeFunc, opts types.NodeOptions) *types.Node {
 	if opts.StatePre != nil || opts.StatePost != nil {
 		orig := fn
 		pre := opts.StatePre
@@ -258,62 +122,42 @@ func (g *StateGraph) AddNodeWithOptions(name string, fn types.NodeFunc, opts Nod
 	return node
 }
 
-// NodeOptions contains options for adding a node.
-type NodeOptions struct {
-	RetryPolicy  *types.RetryPolicy
-	Tags         []string
-	Metadata     map[string]interface{}
-	Triggers     []string
-	Writes       []string
-	FieldMapping []FieldMapping // field-level routing for this node's output
-	StatePre     types.NodeFunc // transforms state BEFORE node execution
-	StatePost    types.NodeFunc // transforms state AFTER node execution
-}
-
 // WithStatePreHandler wraps the node with a pre-execution state transform.
-// The handler receives the incoming state and can modify it before the node runs.
-func WithStatePreHandler(fn types.NodeFunc) func(*NodeOptions) {
-	return func(opts *NodeOptions) { opts.StatePre = fn }
+func WithStatePreHandler(fn types.NodeFunc) func(*types.NodeOptions) {
+	return func(opts *types.NodeOptions) { opts.StatePre = fn }
 }
 
 // WithStatePostHandler wraps the node with a post-execution state transform.
-// The handler receives the node's output state and can modify it before it flows downstream.
-func WithStatePostHandler(fn types.NodeFunc) func(*NodeOptions) {
-	return func(opts *NodeOptions) { opts.StatePost = fn }
+func WithStatePostHandler(fn types.NodeFunc) func(*types.NodeOptions) {
+	return func(opts *types.NodeOptions) { opts.StatePost = fn }
 }
 
 // WithFieldMapping sets field-level routing for this node's output.
-func WithFieldMapping(mappings ...FieldMapping) func(*NodeOptions) {
-	return func(opts *NodeOptions) { opts.FieldMapping = append(opts.FieldMapping, mappings...) }
+func WithFieldMapping(mappings ...types.FieldMapping) func(*types.NodeOptions) {
+	return func(opts *types.NodeOptions) { opts.FieldMapping = append(opts.FieldMapping, mappings...) }
 }
 
-// MapFields is a convenience function to create a FieldMapping from a source path to a target path.
-func MapFields(from, to string) FieldMapping {
-	return FieldMapping{From: from, To: to}
+// MapFields creates a FieldMapping from source to target path.
+func MapFields(from, to string) types.FieldMapping {
+	return types.FieldMapping{From: from, To: to}
 }
 
-// MapTo is a convenience function to create a FieldMapping that maps the entire output to a target path.
-func MapTo(to string) FieldMapping {
-	return FieldMapping{To: to}
+// MapTo creates a FieldMapping that maps entire output to a target path.
+func MapTo(to string) types.FieldMapping {
+	return types.FieldMapping{To: to}
 }
 
-// AddEdge adds an edge between two nodes.
-func (g *StateGraph) AddEdge(from, to string) error {
+func (g *stateGraph) AddEdge(from, to string) error {
 	if _, ok := g.nodes[from]; !ok && from != constants.Start {
 		return &errors.NodeNotFoundError{NodeName: from}
 	}
 	if _, ok := g.nodes[to]; !ok && to != constants.End {
 		return &errors.NodeNotFoundError{NodeName: to}
 	}
-
-	g.edges = append(g.edges, &Edge{From: from, To: to})
-
-	// If this is an edge from Start, set entry point to the target node
+	g.edges = append(g.edges, &types.Edge{From: from, To: to})
 	if from == constants.Start {
 		g.entryPoint = to
 	}
-
-	// If this is an edge to End, set the source as a finish point
 	if to == constants.End {
 		found := false
 		for _, fp := range g.finishPoints {
@@ -326,65 +170,70 @@ func (g *StateGraph) AddEdge(from, to string) error {
 			g.finishPoints = append(g.finishPoints, from)
 		}
 	}
-
 	return nil
 }
 
-// AddConditionalEdges adds conditional edges from a node.
-func (g *StateGraph) AddConditionalEdges(from string, condition types.EdgeFunc, mapping map[string]string) error {
+func (g *stateGraph) AddConditionalEdges(from string, condition types.EdgeFunc, mapping map[string]string) error {
 	if _, ok := g.nodes[from]; !ok {
 		return &errors.NodeNotFoundError{NodeName: from}
 	}
-
-	// Validate all targets exist
 	for _, target := range mapping {
 		if _, ok := g.nodes[target]; !ok && target != constants.End {
 			return &errors.NodeNotFoundError{NodeName: target}
 		}
 	}
-
-	g.conditionalEdges = append(g.conditionalEdges, &ConditionalEdge{
-		From:      from,
-		Condition: condition,
-		Mapping:   mapping,
+	g.conditionalEdges = append(g.conditionalEdges, &types.ConditionalEdge{
+		From: from, Condition: condition, Mapping: mapping,
 	})
 	return nil
 }
 
-// AddBranch adds a branch from a node.
-func (g *StateGraph) AddBranch(from string, condition types.EdgeFunc, then func(interface{}) []string) error {
+func (g *stateGraph) AddBranch(from string, condition types.EdgeFunc, then func(interface{}) []string) error {
 	if _, ok := g.nodes[from]; !ok {
 		return &errors.NodeNotFoundError{NodeName: from}
 	}
-
-	g.branches = append(g.branches, &Branch{
-		From:      from,
-		Condition: condition,
-		Then:      then,
+	g.branches = append(g.branches, &types.Branch{
+		From: from, Condition: condition, Then: then,
 	})
 	return nil
 }
 
-// AddDataEdge adds a data-flow edge with optional field-level mappings between two nodes.
-// Unlike AddEdge (control flow), AddDataEdge only routes data without affecting execution order.
-func (g *StateGraph) AddDataEdge(from, to string, mappings ...FieldMapping) error {
+func (g *stateGraph) AddDataEdge(from, to string, mappings ...types.FieldMapping) error {
 	if _, ok := g.nodes[from]; !ok && from != constants.Start {
 		return &errors.NodeNotFoundError{NodeName: from}
 	}
 	if _, ok := g.nodes[to]; !ok && to != constants.End {
 		return &errors.NodeNotFoundError{NodeName: to}
 	}
-	g.dataEdges = append(g.dataEdges, &DataEdge{From: from, To: to, Mapping: mappings})
+	g.dataEdges = append(g.dataEdges, &types.DataEdge{From: from, To: to, Mapping: mappings})
 	return nil
 }
 
-// GetDataEdges returns all data edges in the graph.
-func (g *StateGraph) GetDataEdges() []*DataEdge {
-	return g.dataEdges
+// --- types.StateGraph interface methods ---
+
+func (g *stateGraph) GetChannels() map[string]interface{} {
+	result := make(map[string]interface{}, len(g.channels))
+	for k, v := range g.channels {
+		result[k] = v
+	}
+	return result
 }
 
-// SetEntryPoint sets the entry point of the graph.
-func (g *StateGraph) SetEntryPoint(node string) error {
+func (g *stateGraph) GetEntryPoint() string { return g.entryPoint }
+func (g *stateGraph) GetNode(name string) (*types.Node, bool) {
+	n, ok := g.nodes[name]
+	return n, ok
+}
+func (g *stateGraph) GetEdges() []*types.Edge                       { return g.edges }
+func (g *stateGraph) GetConditionalEdges() []*types.ConditionalEdge { return g.conditionalEdges }
+func (g *stateGraph) GetBranches() []*types.Branch                  { return g.branches }
+func (g *stateGraph) GetNodes() map[string]*types.Node              { return g.nodes }
+func (g *stateGraph) GetNodeTriggerMode() types.NodeTriggerMode     { return g.NodeTriggerMode }
+func (g *stateGraph) SetNodeTriggerMode(mode types.NodeTriggerMode) { g.NodeTriggerMode = mode }
+func (g *stateGraph) GetDataEdges() []*types.DataEdge               { return g.dataEdges }
+func (g *stateGraph) GetStateSchema() interface{}                   { return g.stateSchema }
+
+func (g *stateGraph) SetEntryPoint(node string) error {
 	if _, ok := g.nodes[node]; !ok {
 		return &errors.NodeNotFoundError{NodeName: node}
 	}
@@ -392,8 +241,7 @@ func (g *StateGraph) SetEntryPoint(node string) error {
 	return nil
 }
 
-// SetFinishPoint sets a finish point of the graph.
-func (g *StateGraph) SetFinishPoint(node string) error {
+func (g *stateGraph) SetFinishPoint(node string) error {
 	if _, ok := g.nodes[node]; !ok {
 		return &errors.NodeNotFoundError{NodeName: node}
 	}
@@ -401,76 +249,37 @@ func (g *StateGraph) SetFinishPoint(node string) error {
 	return nil
 }
 
-// AddChannel adds a channel definition to the state schema.
-func (g *StateGraph) AddChannel(name string, channel channels.Channel) {
-	channel.SetKey(name)
-	g.channels[name] = channel
+func (g *stateGraph) AddChannel(name string, channel interface{}) {
+	if ch, ok := channel.(channels.Channel); ok {
+		ch.SetKey(name)
+		g.channels[name] = ch
+	}
 }
 
-// SetReducer sets a reducer function for a channel.
-// If the channel exists, it wraps it with a ReducerChannel.
-func (g *StateGraph) SetReducer(channelName string, reducer types.ReducerFunc) {
+func (g *stateGraph) SetReducer(channelName string, reducer types.ReducerFunc) {
 	if channel, ok := g.channels[channelName]; ok {
-		// Wrap existing channel with reducer
 		g.channels[channelName] = channels.NewReducerChannel(channel, reducer)
 	}
 	g.reducers[channelName] = reducer
 }
 
-// AddChannelWithReducer adds a channel definition with a reducer function.
-func (g *StateGraph) AddChannelWithReducer(name string, channel channels.Channel, reducer types.ReducerFunc) {
-	channel.SetKey(name)
-	if reducer != nil {
-		// Wrap channel with reducer
-		g.channels[name] = channels.NewReducerChannel(channel, reducer)
-		g.reducers[name] = reducer
-	} else {
-		g.channels[name] = channel
+func (g *stateGraph) AddChannelWithReducer(name string, channel interface{}, reducer types.ReducerFunc) {
+	if ch, ok := channel.(channels.Channel); ok {
+		ch.SetKey(name)
+		if reducer != nil {
+			g.channels[name] = channels.NewReducerChannel(ch, reducer)
+			g.reducers[name] = reducer
+		} else {
+			g.channels[name] = ch
+		}
 	}
 }
 
-// GetNode returns a node by name.
-func (g *StateGraph) GetNode(name string) (*Node, bool) {
-	node, ok := g.nodes[name]
-	return node, ok
-}
-
-// GetNodes returns all nodes.
-func (g *StateGraph) GetNodes() map[string]*Node {
-	return g.nodes
-}
-
-// GetEdges returns all edges.
-func (g *StateGraph) GetEdges() []*Edge {
-	return g.edges
-}
-
-// GetChannels returns all channels.
-func (g *StateGraph) GetChannels() map[string]channels.Channel {
-	return g.channels
-}
-
-// GetEntryPoint returns the entry point node name.
-func (g *StateGraph) GetEntryPoint() string {
-	return g.entryPoint
-}
-
-// GetConditionalEdges returns all conditional edges.
-func (g *StateGraph) GetConditionalEdges() []*ConditionalEdge {
-	return g.conditionalEdges
-}
-
-// GetBranches returns all branches.
-func (g *StateGraph) GetBranches() []*Branch {
-	return g.branches
-}
-
-// Validate validates the graph structure.
-func (g *StateGraph) Validate() error {
+func (g *stateGraph) Validate() error {
 	return g.validate(g.NodeTriggerMode)
 }
 
-func (g *StateGraph) validate(mode types.NodeTriggerMode) error {
+func (g *stateGraph) validate(mode types.NodeTriggerMode) error {
 	if g.entryPoint == "" {
 		return fmt.Errorf("no entry point set")
 	}
@@ -496,7 +305,7 @@ func (g *StateGraph) validate(mode types.NodeTriggerMode) error {
 }
 
 // computeReachable computes all reachable nodes from the entry point.
-func (g *StateGraph) computeReachable(mode types.NodeTriggerMode) map[string]bool {
+func (g *stateGraph) computeReachable(mode types.NodeTriggerMode) map[string]bool {
 	reachable := make(map[string]bool)
 	if g.entryPoint == "" {
 		return reachable
@@ -540,7 +349,7 @@ func (g *StateGraph) computeReachable(mode types.NodeTriggerMode) map[string]boo
 }
 
 // configureChannelsFromSchema configures channels and reducers based on state schema annotations.
-func (g *StateGraph) configureChannelsFromSchema() error {
+func (g *stateGraph) configureChannelsFromSchema() error {
 	// A map schema declares the keys available to subagents even when it
 	// has no custom reducers. Never replace an explicitly defined channel.
 	if fields, ok := g.stateSchema.(map[string]any); ok {
@@ -573,37 +382,37 @@ func (g *StateGraph) configureChannelsFromSchema() error {
 	return nil
 }
 
-// Compile validates the graph structure and produces an executable CompiledGraph.
-// Validation includes reachability checks (all nodes reachable from the entry point),
-// state schema validation, and channel configuration from struct annotations.
-//
-// opts configure runtime behavior:
-//   - WithCheckpointer: enable persistence for interrupt/resume
-//   - WithInterrupts: set human-in-the-loop breakpoints
-//   - WithRecursionLimit: cap Pregel iterations (default 25)
-//   - WithDebug: enable verbose execution logging
-//
-// Example:
-//
-//	cg, err := sg.Compile(
-//	    graph.WithCheckpointer(mySaver),
-//	    graph.WithInterrupts("human_review"),
-//	)
-func (g *StateGraph) Compile(opts ...CompileOption) (*CompiledGraph, error) {
-	cg := &CompiledGraph{
+// --- Compile and CompiledGraph ---
+
+// CompileOption configures CompiledGraph behavior at compile time.
+type CompileOption func(*compiledGraph)
+
+// compiledGraph is a compiled, executable graph.
+type compiledGraph struct {
+	graph           *stateGraph
+	checkpointer    checkpoint.BaseCheckpointer
+	interrupts      map[string]bool
+	interruptsAfter map[string]bool
+	recursionLimit  int
+	debug           bool
+	nodeTriggerMode types.NodeTriggerMode
+}
+
+func (g *stateGraph) Compile(opts ...interface{}) (types.CompiledGraph, error) {
+	cg := &compiledGraph{
 		graph:           g,
-		checkpointer:    nil,
 		interrupts:      make(map[string]bool),
 		interruptsAfter: make(map[string]bool),
 		recursionLimit:  constants.DefaultRecursionLimit,
-		debug:           false,
-		nodeTriggerMode: types.NodeTriggerAnyPredecessor,
+		nodeTriggerMode: g.NodeTriggerMode,
 	}
-
 	for _, opt := range opts {
-		opt(cg)
+		if fn, ok := opt.(CompileOption); ok && fn != nil {
+			fn(cg)
+		} else {
+			return nil, fmt.Errorf("invalid graph compile option %T", opt)
+		}
 	}
-
 	if err := g.validate(cg.nodeTriggerMode); err != nil {
 		return nil, fmt.Errorf("graph validation failed: %w", err)
 	}
@@ -619,154 +428,62 @@ func (g *StateGraph) Compile(opts ...CompileOption) (*CompiledGraph, error) {
 	return cg, nil
 }
 
-// CompileOption configures CompiledGraph behavior at compile time.
-type CompileOption func(*CompiledGraph)
-
-// WithCheckpointer enables checkpoint-based persistence for interrupt/resume.
-// The checkpointer is called at each Pregel step to save execution state.
-// Built-in implementations: MemorySaver, SqliteSaver, PostgresSaver.
-func WithCheckpointer(checkpointer Checkpointer) CompileOption {
-	return func(cg *CompiledGraph) {
+func WithCheckpointer(checkpointer checkpoint.BaseCheckpointer) CompileOption {
+	return func(cg *compiledGraph) {
 		cg.checkpointer = checkpointer
 	}
 }
 
-// WithInterrupts marks one or more nodes as interrupt points (human-in-the-loop
-// breakpoints). Execution pauses before these nodes and can be resumed later
-// via the checkpointer. Use "*" to interrupt before every node.
 func WithInterrupts(nodes ...string) CompileOption {
-	return func(cg *CompiledGraph) {
+	return func(cg *compiledGraph) {
 		for _, node := range nodes {
 			cg.interrupts[node] = true
 		}
 	}
 }
 
-// WithInterruptsAfter marks one or more nodes as interrupt-after points.
-// Execution pauses AFTER the named node completes, saving a checkpoint with
-// the node's output, then returns GraphInterrupt for resume.
-// Use "*" to interrupt after every node.
 func WithInterruptsAfter(nodes ...string) CompileOption {
-	return func(cg *CompiledGraph) {
+	return func(cg *compiledGraph) {
 		for _, node := range nodes {
 			cg.interruptsAfter[node] = true
 		}
 	}
 }
 
-// WithRecursionLimit sets the maximum number of Pregel iterations before the
-// graph aborts with GraphRecursionError. The default is 25. Increase for deeply
-// nested or iterative graphs, decrease to catch runaway loops early.
 func WithRecursionLimit(limit int) CompileOption {
-	return func(cg *CompiledGraph) {
+	return func(cg *compiledGraph) {
 		cg.recursionLimit = limit
 	}
 }
 
-// WithDebug enables verbose execution logging for debugging node execution
-// order, channel state transitions, and task scheduling.
 func WithDebug(debug bool) CompileOption {
-	return func(cg *CompiledGraph) {
+	return func(cg *compiledGraph) {
 		cg.debug = debug
 	}
 }
 
-// WithNodeTriggerMode sets the node trigger mode for graph execution.
-//   - NodeTriggerAnyPredecessor (default): Pregel/BSP mode, triggers when any
-//     predecessor completes. Supports cycles and loops.
-//   - NodeTriggerAllPredecessor: DAG mode, triggers only when ALL predecessors have
-//     completed. Required for fan-in/convergence patterns. Does not support cycles.
 func WithNodeTriggerMode(mode types.NodeTriggerMode) CompileOption {
-	return func(cg *CompiledGraph) {
+	return func(cg *compiledGraph) {
 		cg.nodeTriggerMode = mode
 	}
 }
 
-// Checkpointer is the interface for checkpoint persistence.
-// It is a type alias for checkpoint.BaseCheckpointer.
-type Checkpointer = checkpoint.BaseCheckpointer
-
-// ---- Pregel runner bridge ----
-//
-// PregelRunFunc is the pluggable execution function for CompiledGraph.
-// Pregel registers itself on import to break the graph → pregel → graph cycle.
-// The harness and core packages both load Pregel.
-var PregelRunFunc func(ctx context.Context, cg *CompiledGraph, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error)
-
-// PregelStreamFunc forwards the requested mode and event stream when Pregel is loaded.
-var PregelStreamFunc func(context.Context, *CompiledGraph, any, *types.RunnableConfig, types.StreamMode) (<-chan any, <-chan error)
-
-// SetPregelRunFunc replaces the default Pregel execution function.
-// Called from pregel's init() to inject a pregel.Engine-based runner.
-// External consumers should compile graphs via sg.Compile() and call Invoke/Stream;
-// they do not need to call SetPregelRunFunc directly.
-func SetPregelRunFunc(fn func(ctx context.Context, cg *CompiledGraph, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error)) {
-	PregelRunFunc = fn
+func (cg *compiledGraph) Invoke(ctx context.Context, input interface{}, config ...*types.RunnableConfig) (interface{}, error) {
+	rc := &types.RunnableConfig{}
+	if len(config) > 0 && config[0] != nil {
+		rc = config[0]
+	}
+	return cg.run(ctx, input, rc, types.StreamModeValues)
 }
 
-// CompiledGraph is a compiled, executable graph produced by StateGraph.Compile().
-//
-// It provides two execution paths:
-//   - Invoke: synchronous, returns final state
-//   - Stream: asynchronous, returns channels for streaming events
-//
-// Both paths use Pregel. Direct graph users must also import graph/pregel.
-//
-// Example:
-//
-//	cg, err := sg.Compile(graph.WithCheckpointer(memSaver))
-//	result, err := cg.Invoke(ctx, MyState{Messages: []string{"hello"}})
-type CompiledGraph struct {
-	graph           *StateGraph
-	checkpointer    Checkpointer
-	interrupts      map[string]bool // nodes to interrupt BEFORE execution
-	interruptsAfter map[string]bool // nodes to interrupt AFTER execution
-	recursionLimit  int
-	debug           bool
-	nodeTriggerMode types.NodeTriggerMode
-}
-
-// Invoke executes the graph synchronously. It applies input to the state
-// channels, runs the Pregel loop, and returns the final state after all nodes
-// complete or an interrupt/error occurs.
-//
-// config is optional; when nil, a default RunnableConfig is used. For resumable
-// execution, pass a config with ThreadID and a checkpointer configured during
-// Compile().
-func (cg *CompiledGraph) Invoke(ctx context.Context, input interface{}, config ...*types.RunnableConfig) (interface{}, error) {
+func (cg *compiledGraph) Stream(ctx context.Context, input interface{}, mode types.StreamMode, config ...*types.RunnableConfig) (<-chan interface{}, <-chan error) {
 	rc := &types.RunnableConfig{}
 	if len(config) > 0 && config[0] != nil {
 		rc = config[0]
 	}
 
-	result, err := cg.run(ctx, input, rc, types.StreamModeValues)
-	if err != nil {
-		return nil, err
-	}
-
-	return result, nil
-}
-
-// Stream executes the graph and returns channels for receiving streaming events.
-// outputCh yields stream events (checkpoint snapshots, task start/end, value updates,
-// or the final state depending on streamMode). errCh receives a single error or nil
-// when execution completes.
-//
-// streamMode controls which events are emitted:
-//   - StreamModeValues: final state only
-//   - StreamModeUpdates: per-node state updates
-//   - StreamModeTasks: task lifecycle events
-//   - StreamModeCheckpoints: checkpoint snapshots
-//   - StreamModeDebug: all event types
-func (cg *CompiledGraph) Stream(ctx context.Context, input interface{}, mode types.StreamMode, config ...*types.RunnableConfig) (<-chan interface{}, <-chan error) {
-
-	rc := &types.RunnableConfig{}
-	if len(config) > 0 && config[0] != nil {
-		rc = config[0]
-	}
-
-	if PregelStreamFunc != nil {
-		return PregelStreamFunc(ctx, cg, input, rc, mode)
+	if types.PregelStreamFunc != nil {
+		return types.PregelStreamFunc(ctx, cg, input, rc, mode)
 	}
 	outputCh := make(chan any)
 	close(outputCh)
@@ -776,43 +493,18 @@ func (cg *CompiledGraph) Stream(ctx context.Context, input interface{}, mode typ
 	return outputCh, errCh
 }
 
-// A second execution loop would silently change checkpoint and retry semantics.
-func (cg *CompiledGraph) run(ctx context.Context, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error) {
-	if PregelRunFunc == nil {
-		return nil, fmt.Errorf("graph: Pregel runner unavailable, import graph/pregel")
+func (cg *compiledGraph) run(ctx context.Context, input interface{}, config *types.RunnableConfig, streamMode types.StreamMode) (interface{}, error) {
+	if types.PregelRunFunc == nil {
+		return nil, fmt.Errorf("graph: pregel engine not installed")
 	}
-	return PregelRunFunc(ctx, cg, input, config, streamMode)
+	return types.PregelRunFunc(ctx, cg, input, config, streamMode)
 }
 
-// GetGraph returns the underlying StateGraph for read-only inspection.
-func (cg *CompiledGraph) GetGraph() *StateGraph {
-	return cg.graph
-}
+// --- types.CompiledGraph interface methods ---
 
-// GetCheckpointer returns the configured checkpointer, or nil if none was set.
-func (cg *CompiledGraph) GetCheckpointer() Checkpointer {
-	return cg.checkpointer
-}
-
-// GetInterrupts returns the set of node names that are configured to interrupt
-// execution (human-in-the-loop breakpoints) BEFORE node execution.
-func (cg *CompiledGraph) GetInterrupts() map[string]bool {
-	return cg.interrupts
-}
-
-// GetInterruptsAfter returns the set of node names that are configured to
-// interrupt execution AFTER node execution.
-func (cg *CompiledGraph) GetInterruptsAfter() map[string]bool {
-	return cg.interruptsAfter
-}
-
-// GetRecursionLimit returns the maximum number of Pregel steps before the
-// graph aborts with a GraphRecursionError.
-func (cg *CompiledGraph) GetRecursionLimit() int {
-	return cg.recursionLimit
-}
-
-// IsDebug reports whether debug mode is enabled for detailed execution logging.
-func (cg *CompiledGraph) IsDebug() bool {
-	return cg.debug
-}
+func (cg *compiledGraph) GetGraph() types.StateGraph          { return cg.graph }
+func (cg *compiledGraph) GetCheckpointer() interface{}        { return cg.checkpointer }
+func (cg *compiledGraph) GetInterrupts() map[string]bool      { return cg.interrupts }
+func (cg *compiledGraph) GetInterruptsAfter() map[string]bool { return cg.interruptsAfter }
+func (cg *compiledGraph) GetRecursionLimit() int              { return cg.recursionLimit }
+func (cg *compiledGraph) IsDebug() bool                       { return cg.debug }

@@ -94,6 +94,7 @@ type MetadataScanner interface {
 }
 
 type MessageQueue interface {
+	CheckStatus() string
 	Init() error
 	Close() error
 	InitConsumer(subject string) error

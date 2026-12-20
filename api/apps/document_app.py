@@ -687,10 +687,10 @@ def web_crawl(request_body: WebCrawlRequest, db: Session = Depends(get_db), user
     if not blob:
         return construct_error_response(ValueError("Download failure."))
 
-    root_folder = FileService.get_root_folder(db, user.id)
-    pf_id = root_folder["id"]
-    FileService.init_knowledgebase_docs(db, pf_id, user.id)
-    kb_root_folder = FileService.get_kb_folder(db, user.id)
+    if user.id == kb.tenant_id:
+        root_folder = FileService.get_root_folder(db, kb.tenant_id)
+        FileService.init_knowledgebase_docs(db, root_folder["id"], kb.tenant_id)
+    kb_root_folder = FileService.get_kb_folder(db, kb.tenant_id)
     kb_folder = FileService.new_a_file_from_kb(db, kb.tenant_id, kb.name, kb_root_folder["id"])
 
     try:

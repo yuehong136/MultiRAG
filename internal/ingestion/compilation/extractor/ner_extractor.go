@@ -18,7 +18,7 @@
 // pipeline. It mirrors the Python core/graphrag/ner package so that both
 // code paths use the same entity and relation contracts.
 //
-// The C++ ThincNER engine (internal/cpp/) loads spaCy model.ckpt+model.bin
+// The C++ ThincNER engine (internal/binding/cpp/) loads spaCy model.ckpt+model.bin
 // directly for NER inference. It prefers dependency parsing for relations and falls back to pattern matching when the parser is unavailable.
 //
 // Usage:

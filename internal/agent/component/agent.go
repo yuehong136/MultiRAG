@@ -183,23 +183,16 @@ func (c *AgentComponent) Reset() {
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
 func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	p := mergeAgentParam(c.param, inputs)
+	p := mergeAgentParam(c.param, inputs, true)
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
 	}
 	if p.ModelID == "" {
 		return nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
-	if p.UserPrompt == "" && p.SystemPrompt == "" {
-		return nil, &ParamError{Field: "user_prompt", Reason: "at least one of user_prompt or system_prompt must be set"}
+	if shouldFallbackToSysQuery(p.UserPrompt) {
+		p.UserPrompt = ""
 	}
-	// v1 fixtures sometimes ship only a system prompt. Fall back to
-	// using the system text as the user message so the underlying
-	// chat call still has something to send to the model.
-	if p.UserPrompt == "" {
-		p.UserPrompt = p.SystemPrompt
-	}
-
 	if p.MaxRounds <= 0 || p.MaxRounds > 100 {
 		return nil, &ParamError{Field: "max_rounds", Reason: "must be between 1 and 100"}
 	}
@@ -224,6 +217,21 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		return nil, fmt.Errorf("Agent user prompt: %w", err)
 	}
 	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	// Never re-interpret the user's query as a template.
+	if shouldFallbackToSysQuery(p.UserPrompt) {
+		if state != nil {
+			p.UserPrompt, _ = state.GetSys("query").(string)
+		}
+		if strings.TrimSpace(p.UserPrompt) == "" {
+			p.UserPrompt = p.SystemPrompt
+		}
+	}
+	if strings.TrimSpace(p.UserPrompt) == "" {
+		return nil, &ParamError{Field: "user_prompt", Reason: "at least one of user_prompt, sys.query or system_prompt must be set"}
+	}
+	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) {
+		p.UserPrompt = formatAgentRuntimePrompt(inputs, p.UserPrompt)
+	}
 	if p.OptimizeMultiTurn && state != nil {
 		if question := optimizeMultiTurnQuestion(ctx, p, state.HistorySnapshot()); question != "" {
 			p.UserPrompt = question
@@ -407,13 +415,88 @@ func extractToolCalls(msg *schema.Message) []map[string]any {
 	return calls
 }
 
+const agentUserPromptSchemaDefault = "This is the order you need to send to the agent."
+
+// promptMessagesFromParams extracts the Python DSL `prompts` list into
+// the single system/user prompt shape supported by the Go ReAct runner.
+func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt string, ok bool) {
+	raw, exists := params["prompts"]
+	if !exists {
+		return "", "", false
+	}
+	switch v := raw.(type) {
+	case string:
+		return "", v, true
+	case []any:
+		var systems, users []string
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			content, ok := stringFrom(m, "content")
+			if !ok {
+				continue
+			}
+			role, _ := stringFrom(m, "role")
+			switch strings.ToLower(strings.TrimSpace(role)) {
+			case "system":
+				systems = append(systems, content)
+			case "user", "":
+				users = append(users, content)
+			}
+		}
+		if len(systems) == 0 && len(users) == 0 {
+			return "", "", false
+		}
+		return strings.Join(systems, "\n"), strings.Join(users, "\n"), true
+	case []map[string]any:
+		items := make([]any, 0, len(v))
+		for _, item := range v {
+			items = append(items, item)
+		}
+		return promptMessagesFromParams(map[string]any{"prompts": items})
+	}
+	return "", "", false
+}
+
+func appendPromptText(base, extra string) string {
+	if strings.TrimSpace(extra) == "" {
+		return base
+	}
+	if strings.TrimSpace(base) == "" {
+		return extra
+	}
+	return base + "\n" + extra
+}
+
+func shouldFallbackToSysQuery(prompt string) bool {
+	p := strings.TrimSpace(prompt)
+	return p == "" || p == agentUserPromptSchemaDefault
+}
+
+func formatAgentRuntimePrompt(inputs map[string]any, userPrompt string) string {
+	var b strings.Builder
+	if reasoning, ok := stringFrom(inputs, "reasoning"); ok && reasoning != "" {
+		fmt.Fprintf(&b, "\nREASONING:\n%s\n", reasoning)
+	}
+	if contextText, ok := stringFrom(inputs, "context"); ok && contextText != "" {
+		fmt.Fprintf(&b, "\nCONTEXT:\n%s\n", contextText)
+	}
+	if b.Len() == 0 {
+		return userPrompt
+	}
+	fmt.Fprintf(&b, "\nQUERY:\n%s\n", userPrompt)
+	return b.String()
+}
+
 // mergeAgentParam layers raw inputs over the receiver's default param set.
 //
 // v1 aliases accepted alongside the v2 names: "llm_id" → "model_id",
 // "sys_prompt" → "system_prompt", "base_url" → "BaseURL". v1 fixtures
 // use the short forms; without these aliases the v1→v2 conversion
 // step would have to run before the factory builds the component.
-func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
+func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool) AgentParam {
 	p := base
 	if v, ok := inputs["thinking"].(string); ok && (v == "enabled" || v == "disabled") {
 		p.Thinking = v
@@ -428,7 +511,16 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	} else if v, ok := stringFrom(inputs, "sys_prompt"); ok {
 		p.SystemPrompt = v
 	}
-	if v, ok := stringFrom(inputs, "user_prompt"); ok {
+	// Configured prompts take precedence over the legacy user_prompt.
+	// A runtime user_prompt overrides either form for a delegated task.
+	sys, user, ok := promptMessagesFromParams(inputs)
+	if ok {
+		p.SystemPrompt = appendPromptText(p.SystemPrompt, sys)
+		if !shouldFallbackToSysQuery(user) {
+			p.UserPrompt = user
+		}
+	}
+	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || shouldFallbackToSysQuery(user)) {
 		p.UserPrompt = v
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
@@ -515,6 +607,6 @@ func init() {
 				return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
 			}
 		}
-		return NewAgentComponent(mergeAgentParam(AgentParam{}, params)), nil
+		return NewAgentComponent(mergeAgentParam(AgentParam{}, params, false)), nil
 	})
 }

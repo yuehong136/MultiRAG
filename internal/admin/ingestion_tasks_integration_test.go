@@ -142,9 +142,18 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	if err := engine.InitMessageQueueEngine("nats"); err != nil {
 		t.Fatal(err)
 	}
+	assertQueue := func(want string) {
+		t.Helper()
+		details, err := (&Service{}).GetServiceDetails(map[string]any{"name": "nats", "service_type": "message_queue"})
+		if err != nil || details["status"] != want {
+			t.Fatalf("NATS status: %v, want %s, err=%v", details, want, err)
+		}
+	}
+	assertQueue("CONNECTED")
 	if err := engine.GetMessageQueueEngine().Close(); err != nil {
 		t.Fatal(err)
 	}
+	assertQueue("CLOSED")
 	_, err := f.command(t, "STOP INGESTION TASKS 'running';")
 	if err == nil || statusOf("running") != "STOPPING" {
 		t.Fatal("failed notification did not preserve stop intent", err)

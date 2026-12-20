@@ -1,7 +1,7 @@
 # Go API 行为
 
 生产后端使用 Python/FastAPI；本目录是 Go 并行实现。构建和 native 准备见
-[开发说明](../docs/development.md#go-并行实现的本地验证)。分别构建服务入口 `multirag_main.go` 和客户端 `multirag-cli.go`。服务用 `--api`、`--admin`、`--ingestor` 或 `--syncer` 选择单个进程角色。
+[开发说明](../docs/development.md#go-并行实现的本地验证)。分别构建服务入口 `multirag_server.go` 和客户端 `multirag-cli.go`。服务用 `--api`、`--admin`、`--ingestor` 或 `--syncer` 选择单个进程角色。
 Go ingestor 的配置和消费者行为见 [摄取说明](../internal/ingestion/README.md#go-ingestor)。
 
 以下 API 使用现有认证中间件和用户状态检查：

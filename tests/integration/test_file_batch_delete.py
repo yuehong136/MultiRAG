@@ -42,9 +42,9 @@ def test_batch_delete_http_readback(image_http_api: dict[str, Any], monkeypatch:
             )
             if not folder:
                 env["storage"].put(owned[parent], name, name.encode())
-        db.add(Document(id=owned["doc"], kb_id=ids["kb"], created_by=ids["owner"], name="linked", parser_id="naive", type="doc", location="linked"))
+        db.add(Document(id=owned["doc"], kb_id=ids["kb"], created_by=ids["owner"], name="linked", parser_id="naive", type="doc", location="linked", token_num=30, chunk_num=10))
         db.add(File2Document(id=owned["relation"], file_id=owned["linked"], document_id=owned["doc"]))
-        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == ids["kb"]).values(doc_num=1))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == ids["kb"]).values(doc_num=1, token_num=30, chunk_num=10))
         db.commit()
     chunk_id = uuid4().hex
     assert (
@@ -76,7 +76,8 @@ def test_batch_delete_http_readback(image_http_api: dict[str, Any], monkeypatch:
         assert remaining == {owned[n] for n in ["root", "folder", "blocked", "denied"]}
         assert db.get(Document, owned["doc"]) is None
         assert db.get(File2Document, owned["relation"]) is None
-        assert db.get(Knowledgebase, ids["kb"]).doc_num == 0
+        kb = db.get(Knowledgebase, ids["kb"])
+        assert kb is not None and (kb.doc_num, kb.token_num, kb.chunk_num) == (0, 0, 0)
     assert _snapshot(env)["index"]["kb"]["rows"] == []
     objects = {o.object_name for o in env["client"].list_objects(env["bucket"], recursive=True)}
     assert objects == {env["adapter"]._resolve_bucket_and_path(owned[parent], name)[1] for parent, name in [("folder", "blocked"), ("root", "denied")]}

@@ -28,6 +28,7 @@ import (
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
 
+	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 )
 
@@ -168,7 +169,7 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"user_prompt": "x",
 		"tools": []any{
-			"arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
+			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
 			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		"tool_params": map[string]any{
@@ -186,8 +187,8 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if len(captured.Tools) != 16 {
-		t.Fatalf("captured.Tools len = %d, want 16", len(captured.Tools))
+	if len(captured.Tools) != 17 {
+		t.Fatalf("captured.Tools len = %d, want 17", len(captured.Tools))
 	}
 	if captured.ToolParams == nil || captured.ToolParams["execute_sql"] == nil {
 		t.Fatalf("captured.ToolParams missing execute_sql: %#v", captured.ToolParams)
@@ -220,7 +221,7 @@ func (m *fakeToolCallingChatModel) WithTools(tools []*schema.ToolInfo) (model.To
 func TestAgent_CanCreateReactAgentWithSupportedTools(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{
-			"arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
+			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
 			"qweather", "searxng", "tavily", "tushare", "wikipedia", "yahoo_finance", "execute_sql",
 		},
 		ToolParams: map[string]map[string]any{
@@ -400,7 +401,7 @@ func TestAgent_ReActExhaustsSteps(t *testing.T) {
 }
 
 func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
-	for _, name := range []string{"akshare", "code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
+	for _, name := range []string{"code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
 		calls := 0
 		ctx := WithModelResolver(context.Background(), func(context.Context, string) (model.ToolCallingChatModel, error) {
 			calls++
@@ -411,5 +412,105 @@ func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
 		if out != nil || !errors.Is(err, agenttool.ErrToolUnavailable) || calls != 0 {
 			t.Fatalf("%s: out=%v err=%v model calls=%d", name, out, err, calls)
 		}
+	}
+}
+
+func TestAgent_ResolvesUserPromptFromCanvasState(t *testing.T) {
+	var gotPrompt string
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		gotPrompt = p.UserPrompt
+		return &schema.Message{Role: schema.Assistant, Content: "ok"}, nil
+	})
+
+	state := runtime.NewCanvasState("run-1", "task-1")
+	state.SetSys("query", "what is marigold")
+	ctx := runtime.WithState(context.Background(), state)
+
+	c := NewAgentComponent(AgentParam{
+		ModelID:    "stub",
+		UserPrompt: "Question: {sys.query}",
+		MaxRounds:  1,
+	})
+	if _, err := c.Invoke(ctx, nil); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if gotPrompt != "Question: what is marigold" {
+		t.Fatalf("runner prompt = %q, want resolved sys.query", gotPrompt)
+	}
+}
+
+func TestAgent_UsesPromptsListForSysQuery(t *testing.T) {
+	var gotPrompt string
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		gotPrompt = p.UserPrompt
+		return &schema.Message{Role: schema.Assistant, Content: "ok"}, nil
+	})
+
+	cmp, err := New("Agent", map[string]any{
+		"model_id":    "stub",
+		"sys_prompt":  "act as assistant",
+		"user_prompt": "This is the order you need to send to the agent.",
+		"prompts": []any{
+			map[string]any{"role": "user", "content": "{sys.query}"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New(Agent): %v", err)
+	}
+
+	state := runtime.NewCanvasState("run-1", "task-1")
+	state.SetSys("query", "用户真正的问题")
+	ctx := runtime.WithState(context.Background(), state)
+
+	if _, err := cmp.Invoke(ctx, nil); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if gotPrompt != "用户真正的问题" {
+		t.Fatalf("runner prompt = %q, want sys.query from prompts list", gotPrompt)
+	}
+}
+
+func TestAgent_FormatsRuntimePromptLikePython(t *testing.T) {
+	var gotPrompt string
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		gotPrompt = p.UserPrompt
+		return &schema.Message{Role: schema.Assistant, Content: "ok"}, nil
+	})
+
+	c := NewAgentComponent(AgentParam{
+		ModelID:   "stub",
+		MaxRounds: 1,
+	})
+	if _, err := c.Invoke(context.Background(), map[string]any{
+		"user_prompt": "write answer",
+		"reasoning":   "selected because it can answer",
+		"context":     "known facts",
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	want := "\nREASONING:\nselected because it can answer\n\nCONTEXT:\nknown facts\n\nQUERY:\nwrite answer\n"
+	if gotPrompt != want {
+		t.Fatalf("runner prompt = %q, want %q", gotPrompt, want)
+	}
+}
+
+func TestAgent_DefaultPromptUsesLiteralSysQuery(t *testing.T) {
+	state := runtime.NewCanvasState("run", "task")
+	state.SetSys("query", "literal {sys.user_id}")
+	state.SetSys("user_id", "hidden")
+	ctx := runtime.WithState(t.Context(), state)
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		if p.UserPrompt != "literal {sys.user_id}" || p.SystemPrompt != "base\nrole" {
+			t.Fatalf("unexpected prompts %q %q", p.UserPrompt, p.SystemPrompt)
+		}
+		return schema.AssistantMessage("ok", nil), nil
+	})
+	cmp, err := New("Agent", map[string]any{"model_id": "stub", "sys_prompt": "base", "prompts": []map[string]any{{"role": "system", "content": "role"}}, "user_prompt": agentUserPromptSchemaDefault})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cmp.Invoke(ctx, nil); err != nil {
+		t.Fatal(err)
 	}
 }
