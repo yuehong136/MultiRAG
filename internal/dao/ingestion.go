@@ -184,7 +184,7 @@ func (dao *IngestionTaskDAO) RemoveOwned(ctx context.Context, userID string, tas
 	})
 }
 
-func (dao *IngestionTaskDAO) RemoveByAPIServerOrAdminServer(taskID string, userID *string) (*TaskInfo, error) {
+func (dao *IngestionTaskDAO) Delete(taskID string, userID *string) (*TaskInfo, error) {
 	info := TaskInfo{TaskID: taskID}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var task entity.IngestionTask
@@ -337,4 +337,47 @@ func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID string, total 
 	return DB.Model(&entity.Document{}).
 		Where("id=? AND status=? AND run=? AND kb_id IN (?)", documentID, "1", entity.TaskStatusRunning, active).
 		Updates(map[string]any{"progress": min(0.99, progress.Percent/100), "progress_msg": message}).Error
+}
+
+// LockDocumentIngestions protects the document deletion from active Go
+// consumers. The caller holds the dataset and document locks; job logs
+// follow the existing audit retention policy. Python-only deployments may
+// have no Go ingestion table.
+func LockDocumentIngestions(tx *gorm.DB, datasetID string, docIDs []string, retire bool) error {
+	var present bool
+	switch tx.Dialector.Name() {
+	case "postgres":
+		if err := tx.Raw("SELECT to_regclass('ingestion_task') IS NOT NULL").Scan(&present).Error; err != nil {
+			return err
+		}
+	case "mysql":
+		if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='ingestion_task')").Scan(&present).Error; err != nil {
+			return err
+		}
+	default:
+		return errors.New("ingestion task authority probe unavailable")
+	}
+	if !present {
+		return nil
+	}
+	var jobs []entity.IngestionTask
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Where("dataset_id=? AND document_id IN ?", datasetID, docIDs).Order("id").Find(&jobs).Error; err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if !slices.Contains(removableIngestionStatuses(), job.Status) {
+			return errors.New("document ingestion is still active")
+		}
+	}
+	if !retire || len(jobs) == 0 {
+		return nil
+	}
+	result := tx.Where("dataset_id=? AND document_id IN ? AND status IN ?", datasetID, docIDs, removableIngestionStatuses()).Delete(&entity.IngestionTask{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(jobs)) {
+		return errors.New("document ingestion task count changed")
+	}
+	return nil
 }

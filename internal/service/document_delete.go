@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
@@ -357,6 +358,9 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 		if _, err := readDocumentDeleteFiles(tx, kb.TenantID, ids, true); err != nil {
 			return err
 		}
+		if err := dao.LockDocumentIngestions(tx, datasetID, ids, false); err != nil {
+			return err
+		}
 		if err := s.fenceDocumentTasks(ctx, kb, documents, tasks, &receipts); err != nil {
 			return err
 		}
@@ -512,6 +516,11 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 			return errors.New("dataset index descriptor changed during cleanup preparation")
 		}
 		kb = lockedKB
+		// Retire queued/terminal jobs in the same transaction as their parent.
+		// A delivery claiming the dataset waits on this lock until commit.
+		if err := dao.LockDocumentIngestions(tx, datasetID, ids, true); err != nil {
+			return err
+		}
 		lockedFiles, err := readDocumentDeleteFiles(tx, kb.TenantID, ids, true)
 		if err != nil {
 			return err
