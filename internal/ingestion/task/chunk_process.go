@@ -129,6 +129,13 @@ func ProcessChunksForDataflow(
 	timestamp := float64(now.UnixMicro()) / 1e6
 
 	for _, ck := range chunks {
+		if ck == nil {
+			continue
+		}
+		text, err := MustGetChunkTextString(ck)
+		if err != nil {
+			continue
+		}
 		ck["doc_id"] = docID
 		ck["kb_id"] = []string{kbID}
 		ck["docnm_kwd"] = docName
@@ -136,7 +143,7 @@ func ProcessChunksForDataflow(
 		ck["create_timestamp_flt"] = timestamp
 
 		if _, exists := ck["id"]; !exists {
-			text := MustGetChunkTextString(ck, "ProcessChunksForDataflow")
+
 			ck["id"] = ChunkID(text, docID)
 		}
 

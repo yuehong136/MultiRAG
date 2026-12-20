@@ -139,15 +139,9 @@ func (dao *IngestionTaskDAO) StopOwned(ctx context.Context, userID string, ids [
 	return statuses, nil
 }
 
-type TaskletInfo struct {
-	TaskletID     string   `json:"tasklet_id"`
-	FilesToDelete []string `json:"files_to_delete"`
-}
-
 type TaskInfo struct {
-	TaskID        string        `json:"task_id"`
-	FilesToDelete []string      `json:"files_to_delete"`
-	Tasklets      []TaskletInfo `json:"tasklets"`
+	TaskID        string   `json:"task_id"`
+	FilesToDelete []string `json:"files_to_delete"`
 }
 
 // checkpointFiles returns filenames recorded in JSON checkpoints.
@@ -202,17 +196,6 @@ func (dao *IngestionTaskDAO) RemoveByAPIServerOrAdminServer(taskID string, userI
 		}
 		if !slices.Contains(removableIngestionStatuses(), task.Status) {
 			return fmt.Errorf("task %s is executing, cannot be removed", taskID)
-		}
-		var tasklets []entity.IngestionTasklet
-		if err := tx.Where("task_id = ?", taskID).Order("id").Find(&tasklets).Error; err != nil {
-			return err
-		}
-		for _, tasklet := range tasklets {
-			var checkpoints []entity.JSONMap
-			if err := tx.Model(&entity.IngestionTaskletLog{}).Where("tasklet_id = ?", tasklet.ID).Pluck("checkpoint", &checkpoints).Error; err != nil {
-				return err
-			}
-			info.Tasklets = append(info.Tasklets, TaskletInfo{TaskletID: tasklet.ID, FilesToDelete: checkpointFiles(checkpoints)})
 		}
 		var checkpoints []entity.JSONMap
 		if err := tx.Model(&entity.IngestionTaskLog{}).Where("task_id = ?", taskID).Pluck("checkpoint", &checkpoints).Error; err != nil {

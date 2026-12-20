@@ -1,6 +1,7 @@
 package task
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -260,7 +261,7 @@ func TestPrepareTexts_EmptyStringFallback(t *testing.T) {
 		{"text": ""},
 	}
 	result := PrepareTextsForDataflowEmbedding(chunks)
-	if result[0] != "" {
+	if len(result) != 0 {
 		t.Errorf("expected empty string, got %q", result[0])
 	}
 }
@@ -300,36 +301,15 @@ func TestPrepareTexts_EmptyChunks(t *testing.T) {
 	}
 }
 
-func TestPrepareTexts_MissingTextKey(t *testing.T) {
-	chunks := []map[string]any{
-		{"other_key": "value"},
+func TestPrepareTexts_InvalidOrMissingText(t *testing.T) {
+	invalid := map[string]any{"text": []string{"private payload"}}
+	if text, err := MustGetChunkTextString(invalid); err == nil || text != "" || strings.Contains(err.Error(), "private payload") {
+		t.Fatal("malformed text must return a safe error", err)
 	}
-	result := PrepareTextsForDataflowEmbedding(chunks)
-	if result[0] != "" {
-		t.Errorf("expected empty string for missing text key, got %q", result[0])
+	got := PrepareTextsForDataflowEmbedding([]map[string]any{nil, {}, invalid, {"text": "ok"}})
+	if len(got) != 1 || got[0] != "ok" {
+		t.Fatalf("valid text lost: %v", got)
 	}
-}
-
-func TestPrepareTexts_PanicOnListText(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": []any{"bad-shape"}},
-	}
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic for list-shaped text")
-		}
-	}()
-	_ = PrepareTextsForDataflowEmbedding(chunks)
-}
-
-func TestMustGetChunkTextString_PanicOnStringSlice(t *testing.T) {
-	chunk := map[string]any{"text": []string{"bad-shape"}}
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic for []string text")
-		}
-	}()
-	_ = MustGetChunkTextString(chunk, "unit-test")
 }
 
 // =============================================================================

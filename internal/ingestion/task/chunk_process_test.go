@@ -259,14 +259,12 @@ func TestProcessChunksForDataflow_GeneratesID(t *testing.T) {
 	}
 }
 
-func TestProcessChunksForDataflow_PanicOnListText(t *testing.T) {
-	chunks := []map[string]any{{"text": []any{"bad-shape"}}}
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic for list-shaped text")
-		}
-	}()
-	_ = ProcessChunksForDataflow(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+func TestProcessChunksForDataflow_InvalidTextDoesNotCreateAnID(t *testing.T) {
+	chunks := []map[string]any{nil, {"text": []any{"bad-shape"}}, {"text": "valid"}}
+	metadata := ProcessChunksForDataflow(chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
+	if metadata == nil || chunks[1]["id"] != nil || chunks[2]["id"] != ChunkID("valid", "doc-1") {
+		t.Fatal("invalid text assigned an ID or valid chunk lost", chunks)
+	}
 }
 
 func TestProcessChunksForDataflow_RemovesInternalPipelineFields(t *testing.T) {
