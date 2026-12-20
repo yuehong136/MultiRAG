@@ -642,7 +642,7 @@ func loadModelCatalog() error {
 	return dao.GetModelProviderManager().LoadAllModels(path)
 }
 
-func runIngestor(cfg *server.Config, name string, migrateDB bool) error {
+func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 	if err := engine.InitMessageQueueEngine(cfg.TaskExecutor.MessageQueueType); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
@@ -664,6 +664,7 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) error {
 	if err := storage.InitStorageFactory(); err != nil {
 		return errors.Join(err, queue.Close(), db.Close())
 	}
+	defer func() { err = errors.Join(err, storage.CloseStorage()) }()
 	if err := loadModelCatalog(); err != nil {
 		return errors.Join(err, queue.Close(), db.Close())
 	}
