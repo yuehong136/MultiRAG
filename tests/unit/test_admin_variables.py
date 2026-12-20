@@ -44,7 +44,7 @@ def test_variable_cli_rejects_unacknowledged_result(cli_modules: tuple[Any, Any]
         module._variable_response(SimpleNamespace(status_code=200, json=lambda: body))
 
 
-def test_variable_cli_mode_and_get_query(cli_modules: tuple[Any, Any]) -> None:
+def test_variable_cli_mode_and_encoded_get_path(cli_modules: tuple[Any, Any]) -> None:
     _, module = cli_modules
     client = object.__new__(module.MultiRAGClient)
     client.server_type = "user"
@@ -52,15 +52,15 @@ def test_variable_cli_mode_and_get_query(cli_modules: tuple[Any, Any]) -> None:
         client.set_variable({"var_name": "mail.server", "var_value": ""})
     calls: list[dict[str, Any]] = []
 
-    def request(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
+    def request(method: str, path: str, **kwargs: Any) -> SimpleNamespace:
+        calls.append({"method": method, "path": path, **kwargs})
         return SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": []})
 
     client.server_type = "admin"
     client.http_client = SimpleNamespace(request=request)
     client._print_table_simple = lambda rows: None
     client.show_variable({"var_name": "mail"})
-    assert calls == [{"params": {"var_name": "mail"}, "use_api_base": True, "auth_kind": "admin"}]
+    assert calls == [{"method": "GET", "path": "admin/variables/bWFpbA%3D%3D", "use_api_base": True, "auth_kind": "admin"}]
 
 
 @pytest.mark.parametrize("data", [None, "invalid", {}, [False], ["invalid"]])

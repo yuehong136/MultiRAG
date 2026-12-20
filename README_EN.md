@@ -125,7 +125,8 @@ curl -sS --fail-with-body http://127.0.0.1:8123/api/v1/system/healthz
 ```
 
 - `ping` returns `pong` when the API is reachable. `SVR_HTTP_PORT` controls the host port.
-- The `healthz` HTTP status depends on `db` and `chat`. If you get HTTP 500 with `"chat":"nok"`, check `CHAT_MODEL_FACTORY` or `LLM_FACTORY` in the template. The chat check only looks for a configured provider. Inspect `redis`, `storage`, `doc_engine` and `db_pool` individually as well.
+- The `healthz` HTTP status depends on `db` and `chat`. If you get HTTP 500 with `"chat":"nok"`, check `CHAT_MODEL_FACTORY` or `LLM_FACTORY` in the template. The chat check only looks for a configured provider. Inspect `redis`, `message_queue`, `storage`, `doc_engine` and `db_pool` individually as well.
+- On the admin port (default `8130`), `GET /live` checks process liveness. `GET /healthz` returns HTTP 500 if the database, Redis, task queues, document engine or object storage is unavailable. Both probes are public and omit internal diagnostics.
 - Run the [Web client](https://github.com/yuehong136/web#quick-start) separately. For local development, set `VITE_API_BASE_URL=http://127.0.0.1:8123` in the Web repository's `.env.local`, restart the dev server and [try retrieval](#quick-start).
 
 <details>

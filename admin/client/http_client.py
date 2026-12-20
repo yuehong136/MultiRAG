@@ -34,8 +34,11 @@ class HttpClient:
     def non_api_base(self) -> str:
         return f"{self.host}:{self.port}/{self.api_version}"
 
-    def build_url(self, path: str, use_api_base: bool = True) -> str:
-        base = self.api_base() if use_api_base else self.non_api_base()
+    def build_url(self, path: str, use_api_base: bool | None = True) -> str:
+        if use_api_base is None:
+            base = f"{self.host}:{self.port}"
+        else:
+            base = self.api_base() if use_api_base else self.non_api_base()
         if self.verify_ssl:
             return f"https://{base}/{path.lstrip('/')}"
         else:
@@ -64,7 +67,7 @@ class HttpClient:
         method: str,
         path: str,
         *,
-        use_api_base: bool = True,
+        use_api_base: bool | None = True,
         auth_kind: str | None = "api",
         headers: dict[str, str] | None = None,
         json_body: dict[str, Any] | None = None,

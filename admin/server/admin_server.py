@@ -9,7 +9,7 @@ from auth import init_default_admin
 from config import SERVICE_CONFIGS, load_configurations
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from routes import admin_router
+from routes import admin_router, probe_router
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.common.exceptions import setup_exception_handlers
@@ -106,6 +106,7 @@ def create_app() -> FastAPI:
     app.add_middleware(AccessLogMiddleware)
 
     # 注册路由
+    app.include_router(probe_router)
     app.include_router(admin_router, prefix="/api/v1/admin")
 
     # 设置异常处理器

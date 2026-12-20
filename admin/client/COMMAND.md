@@ -27,6 +27,16 @@ multirag> PING;
 
 ---
 
+### Admin server probes
+
+Run `LIVE;` to check the admin process or `HEALTH;` to see the status of its dependencies.
+In single-command mode both commands work without login. An unhealthy dependency causes `HEALTH;` to print component states and report failure.
+
+### User plans
+
+`SHOW USERS PLAN SUMMARY;` and `SHOW USERS PLAN QUOTA 50;` require an admin login.
+The quota must be an integer from 0 through 100. The community server returns HTTP 501 for both plan queries.
+
 ### show_current_user
 
 **Description**  

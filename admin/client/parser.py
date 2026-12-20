@@ -52,6 +52,10 @@ sql_command: login_user
            | list_user_model_providers
            | list_user_default_models
            | ping_server
+           | live_server
+           | health_server
+           | show_users_plan_summary
+           | show_users_plan_quota
            | ping_dependency
            | list_bucket_objects
            | register_user
@@ -267,6 +271,10 @@ list_user_default_models: LIST DEFAULT MODELS ";"
 
 login_user: LOGIN USER quoted_string ";"
 ping_server: PING ";"
+live_server: "LIVE"i ";"
+health_server: "HEALTH"i ";"
+show_users_plan_summary: SHOW USERS "PLAN"i SUMMARY ";"
+show_users_plan_quota: SHOW USERS "PLAN"i "QUOTA"i NUMBER ";"
 ping_dependency: PING DEPENDENCY ";"
 DEPENDENCY: "STORE"i | "CACHE"i | "ENGINE"i | "MQ"i
 list_bucket_objects: LIST "BUCKET"i quoted_string "OBJECTS"i ";"
@@ -549,6 +557,21 @@ class MultiRAGCLITransformer(Transformer):
 
     def list_bucket_objects(self, items: list[Any]) -> dict[str, str]:
         return {"type": "list_bucket_objects", "bucket": str(items[1].children[0])[1:-1]}
+
+    def live_server(self, items: list[object]) -> dict[str, str]:
+        return {"type": "live_server"}
+
+    def health_server(self, items: list[object]) -> dict[str, str]:
+        return {"type": "health_server"}
+
+    def show_users_plan_summary(self, items: list[object]) -> dict[str, str]:
+        return {"type": "show_users_plan_summary"}
+
+    def show_users_plan_quota(self, items: list[object]) -> dict[str, str | int]:
+        quota = int(str(items[-1]))
+        if not 0 <= quota <= 100:
+            raise ValueError("Quota must be between 0 and 100")
+        return {"type": "show_users_plan_quota", "quota": quota}
 
     def ping_server(self, items):
         return {"type": "ping_server"}

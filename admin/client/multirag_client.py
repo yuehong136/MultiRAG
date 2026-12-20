@@ -64,6 +64,8 @@ STARTUP SERVICE <service>
 SHUTDOWN SERVICE <service>
 RESTART SERVICE <service>
 LIST USERS
+SHOW USERS PLAN SUMMARY (enterprise)
+SHOW USERS PLAN QUOTA <0-100> (enterprise)
 SHOW USER <user>
 DROP USER <user>
 CREATE USER <user> <password>
@@ -92,6 +94,8 @@ LIST CHATS
 LIST MODEL PROVIDERS
 LIST DEFAULT MODELS
 PING
+LIVE
+HEALTH
 PING STORE | ENGINE | CACHE | MQ
 LIST BUCKET '<id>' OBJECTS
 SHOW CURRENT USER
@@ -1110,6 +1114,36 @@ class MultiRAGClient:
         else:
             raise RuntimeError("Invalid health check response")
         return None
+
+    def server_probe(self, command: dict[str, Any]) -> dict[str, Any] | None:
+        if self.server_type != "admin":
+            raise RuntimeError("This command is only allowed in ADMIN mode")
+        path = "live" if command["type"] == "live_server" else "healthz"
+        if "iterations" in command:
+            return self.http_client.request("GET", path, use_api_base=None, auth_kind=None, iterations=command["iterations"])
+        response = self.http_client.request("GET", path, use_api_base=None, auth_kind=None)
+        payload = response.json()
+        data = payload.get("data")
+        if path == "healthz" and isinstance(data, dict):
+            print(json.dumps(data, sort_keys=True))
+        if response.status_code != 200 or payload.get("code") != 0:
+            raise RuntimeError(payload.get("message") or "Admin server unavailable")
+        if path == "live":
+            print("Server is alive")
+        elif not isinstance(data, dict) or data.get("status") != "ok":
+            raise RuntimeError("Invalid health check response")
+        return None
+
+    def show_users_plan(self, command: dict[str, Any]) -> None:
+        if self.server_type != "admin" or not self.http_client.login_token:
+            raise RuntimeError("This command requires an admin login")
+        quota = command.get("quota")
+        path = "admin/users/plan/summary" if quota is None else "admin/users/plan"
+        response = self.http_client.request("GET", path, auth_kind="admin", params={"quota": quota} if quota is not None else None)
+        payload = response.json()
+        if response.status_code != 200 or payload.get("code") != 0:
+            raise RuntimeError(payload.get("message") or "User plan unavailable")
+        print(json.dumps(payload["data"], ensure_ascii=False))
 
     def ping_server(self, command: dict[str, Any]) -> dict[str, Any] | None:
         path = "admin/ping" if self.server_type == "admin" else "system/ping"
@@ -2136,6 +2170,10 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             client.login_user(command_dict)
         case "ping_dependency" | "list_bucket_objects":
             return client.storage_command(command_dict)
+        case "live_server" | "health_server":
+            return client.server_probe(command_dict)
+        case "show_users_plan_summary" | "show_users_plan_quota":
+            client.show_users_plan(command_dict)
         case "ping_server":
             return client.ping_server(command_dict)
         case "register_user":
