@@ -73,7 +73,7 @@ type AgentMetaParam struct {
 //
 //	"content"     string
 //	"tool_calls"  []map[string]any  (one entry per tool call observed)
-//	"artifacts"   []map[string]any  (collected from tool responses — empty in P0)
+//	"artifacts"   []map[string]any  (collected from tool responses)
 type AgentOutput struct {
 	Content   string
 	ToolCalls []map[string]any
@@ -87,14 +87,14 @@ var agentRunner = runEinoReActAgent
 
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
-func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, error) {
+func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []map[string]any, error) {
 	tools, err := buildAgentTools(p)
 	if err != nil {
-		return nil, fmt.Errorf("build tools: %w", err)
+		return nil, nil, fmt.Errorf("build tools: %w", err)
 	}
 	chatModel, err := buildAgentChatModel(ctx, p)
 	if err != nil {
-		return nil, fmt.Errorf("build model: %w", err)
+		return nil, nil, fmt.Errorf("build model: %w", err)
 	}
 
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
@@ -111,7 +111,7 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		MaxStep: p.MaxRounds,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create react agent: %w", err)
+		return nil, nil, fmt.Errorf("create react agent: %w", err)
 	}
 
 	input := toEinoMessages(buildMessagesWithImages("", p.UserPrompt, p.VisualFiles))
@@ -119,14 +119,31 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	if p.TopP != nil {
 		options = append(options, model.WithTopP(float32(*p.TopP)))
 	}
-	return agent.Generate(ctx, input, react.WithChatModelOptions(options...))
+	if len(tools) == 0 {
+		msg, err := agent.Generate(ctx, input, react.WithChatModelOptions(options...))
+		return msg, []map[string]any{}, err
+	}
+	// The final assistant message omits tool responses. Drain this invocation's
+	// future here, while the caller still has access to the ReAct run.
+	opt, future := react.WithMessageFuture()
+	msg, err := agent.Generate(ctx, input, opt, react.WithChatModelOptions(options...))
+	if err != nil {
+		return nil, nil, err
+	}
+	artifacts, err := collectArtifacts(future.GetMessages())
+	if err != nil {
+		return nil, nil, fmt.Errorf("collect tool artifacts: %w", err)
+	}
+	return msg, artifacts, nil
 }
 
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 	for _, name := range p.Tools {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "code_exec":
-			return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
+			if stub, ok := agenttool.GetSandboxClient().(interface{ IsStubSandboxClient() bool }); ok && stub.IsStubSandboxClient() {
+				return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
+			}
 		case "retrieval", "search_my_dataset", "search_my_dateset":
 			if _, ok := agenttool.GetRetrievalService().(*agenttool.NLPRetrievalAdapter); !ok {
 				return nil, fmt.Errorf("%w: authorized retrieval is unavailable", agenttool.ErrToolUnavailable)
@@ -249,7 +266,7 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		}
 	}
 	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
-	msg, err := agentRunner(ctx, p)
+	msg, artifacts, err := agentRunner(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
 	}
@@ -267,7 +284,7 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	out := map[string]any{
 		"content":    msg.Content,
 		"tool_calls": calls,
-		"artifacts":  []map[string]any{},
+		"artifacts":  artifacts,
 	}
 	if p.Cite {
 		content, status := groundAgentAnswer(ctx, p, msg.Content, state.GetRetrievalChunks())
@@ -276,6 +293,8 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 			out["grounding_status"] = status
 		}
 	}
+	content, _ := out["content"].(string)
+	out["content"] = content + artifactMarkdown(artifacts, content)
 	return out, nil
 }
 
