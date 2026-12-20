@@ -137,7 +137,7 @@ async def test_seedance_submit_once_then_stream_without_credentials(wire: _Wire,
         assert await _read(done) == _MP4
     assert wire.requests == [
         ("GET", _ARK + "/models", None),
-        ("POST", _TASKS, {"model": model, "content": content, "resolution": "720p", "ratio": "9:16" if flash else "16:9", "duration": spec.seconds}),
+        ("POST", _TASKS, {"model": model, "content": content, "resolution": "720p", "ratio": "adaptive" if flash else "16:9", "duration": spec.seconds}),
         ("GET", _TASKS + "/cgt-test", None),
         ("GET", _TASKS + "/cgt-test", None),
         ("GET", _LINK, None),
@@ -325,4 +325,38 @@ async def test_bad_inputs_are_rejected_locally(wire: _Wire) -> None:
         for spec in (VideoSpec(""), VideoSpec("test", 3), VideoSpec("test", first_frame=FirstFrame(b"bad", "image/svg+xml"))):
             with pytest.raises(VideoError):
                 await client.submit(spec)
+    assert not wire.requests
+
+
+@pytest.mark.parametrize("roles", [("first_frame", "last_frame"), ("reference_image", "reference_image")])
+async def test_seedance_four_second_direction(wire: _Wire, roles: tuple[str, str]) -> None:
+    other = FirstFrame(b"two", "image/jpeg")
+    refs = roles[0] == "reference_image"
+    spec = VideoSpec("move", 4, first_frame=None if refs else _FRAME, last_frame=None if refs else other, references=(_FRAME, other) if refs else (), resolution="480p", generate_audio=False)
+    wire.responses.extend([_Response({"id": "cgt-test"}), _Response({"id": "cgt-test", "status": "succeeded", "usage": {"completion_tokens": 12, "total_tokens": 13}})])
+    async with aclosing(get_client(_TARGET)) as client:
+        start = await client.submit(spec)
+        assert (await client.poll(start.operation_id)).total_tokens == 12
+    assert wire.requests[0][2] == {
+        "model": _TARGET.model,
+        "duration": 4,
+        "resolution": "480p",
+        "ratio": "16:9" if refs else "adaptive",
+        "generate_audio": False,
+        "content": [
+            {"type": "text", "text": "move"},
+            {"type": "image_url", "role": roles[0], "image_url": {"url": "data:image/png;base64,ZnJhbWU="}},
+            {"type": "image_url", "role": roles[1], "image_url": {"url": "data:image/jpeg;base64,dHdv"}},
+        ],
+    }
+
+
+async def test_unsupported_combinations_never_dispatch(wire: _Wire, service_account: str) -> None:
+    async with aclosing(get_client(_TARGET)) as client:
+        for spec in [VideoSpec("x", last_frame=_FRAME), VideoSpec("x", first_frame=_FRAME, references=(_FRAME,)), VideoSpec("x", references=(_FRAME,) * 5), VideoSpec("x", 31)]:
+            with pytest.raises(VideoError, match="invalid_video_request"):
+                await client.submit(spec)
+    async with aclosing(get_client(_google(service_account))) as client:
+        with pytest.raises(VideoError, match="invalid_video_request"):
+            await client.submit(VideoSpec("x", first_frame=_FRAME, last_frame=_FRAME))
     assert not wire.requests

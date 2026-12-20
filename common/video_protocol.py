@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 VIDEO_MODELS: dict[str, tuple[str, ...]] = {
     "VolcEngine": ("doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115"),
@@ -43,6 +43,10 @@ class VideoSpec:
     seconds: int = 5
     size: Literal["1280x720", "720x1280"] = "1280x720"
     first_frame: FirstFrame | None = None
+    last_frame: FirstFrame | None = None
+    references: tuple[FirstFrame, ...] = ()
+    resolution: Literal["480p", "720p"] = "720p"
+    generate_audio: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +60,7 @@ class VideoProgress:
     error_code: str | None = None
 
 
+@runtime_checkable
 class VideoClient(Protocol):
     async def submit(self, spec: VideoSpec) -> VideoProgress: ...
     async def poll(self, operation_id: str) -> VideoProgress: ...

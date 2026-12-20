@@ -12,7 +12,7 @@ import aiohttp
 from yarl import URL
 
 from common.vertex_auth import vertex_credentials
-from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, VideoClient, VideoError, VideoProgress, VideoSpec, VideoState, VideoTarget
+from common.video_protocol import MAX_FRAME_BYTES, MAX_VIDEO_BYTES, VIDEO_MODELS, FirstFrame, VideoClient, VideoError, VideoProgress, VideoSpec, VideoState, VideoTarget
 from common.volc_auth import decode_volc_key
 
 _ARK = "https://ark.cn-beijing.volces.com/api/v3"
@@ -40,21 +40,29 @@ def _tokens(result: dict[str, Any], *, ark: bool = False) -> int | None:
     usage = result.get("usage")
     if not isinstance(usage, dict):
         return None
-    total = usage.get("total_tokens")
-    if total is None and ark:
-        total = usage.get("completion_tokens")
+    total = usage.get("completion_tokens") if ark else None
+    if total is None:
+        total = usage.get("total_tokens")
     return total if type(total) is int and 0 <= total < 2**63 else None
 
 
-def _frame(spec: VideoSpec) -> str | None:
-    if spec.size not in ("1280x720", "720x1280") or type(spec.seconds) is not int or spec.seconds not in (5, 10) or not spec.prompt.strip():
-        raise VideoError("invalid_video_request")
-    frame = spec.first_frame
-    if frame is None:
-        return None
+def _image(frame: FirstFrame) -> str:
     if not frame.data or len(frame.data) > MAX_FRAME_BYTES or frame.mime_type not in ("image/jpeg", "image/png", "image/webp"):
         raise VideoError("invalid_first_frame")
     return base64.b64encode(frame.data).decode("ascii")
+
+
+def _frame(spec: VideoSpec, *, seedance: bool = False) -> str | None:
+    durations = range(4, 31) if seedance else (5, 10)
+    if spec.size not in ("1280x720", "720x1280") or type(spec.seconds) is not int or spec.seconds not in durations or not spec.prompt.strip():
+        raise VideoError("invalid_video_request")
+    if not seedance and (spec.last_frame or spec.references or spec.resolution != "720p" or spec.generate_audio is not None):
+        raise VideoError("invalid_video_request")
+    if spec.resolution not in ("480p", "720p") or (spec.generate_audio is not None and type(spec.generate_audio) is not bool):
+        raise VideoError("invalid_video_request")
+    if (spec.last_frame and not spec.first_frame) or (spec.references and spec.first_frame) or len(spec.references) > 4:
+        raise VideoError("invalid_video_request")
+    return _image(spec.first_frame) if spec.first_frame else None
 
 
 async def _bounded(response: aiohttp.ClientResponse, limit: int) -> AsyncIterator[bytes]:
@@ -142,11 +150,21 @@ class _Seedance(_Provider):
             raise _invalid()
 
     async def submit(self, spec: VideoSpec) -> VideoProgress:
-        image = _frame(spec)
+        image = _frame(spec, seedance=True)
         content: list[dict[str, Any]] = [{"type": "text", "text": spec.prompt}]
         if spec.first_frame and image:
             content.append({"type": "image_url", "role": "first_frame", "image_url": {"url": f"data:{spec.first_frame.mime_type};base64,{image}"}})
-        body = {"model": self.model, "content": content, "duration": spec.seconds, "resolution": "720p", "ratio": "16:9" if spec.size == "1280x720" else "9:16"}
+        if spec.last_frame:
+            last = spec.last_frame
+            content.append({"type": "image_url", "role": "last_frame", "image_url": {"url": f"data:{last.mime_type};base64,{_image(last)}"}})
+        for ref in spec.references:
+            content.append({"type": "image_url", "role": "reference_image", "image_url": {"url": f"data:{ref.mime_type};base64,{_image(ref)}"}})
+        # The I2V endpoints infer the ratio from the first frame. Omni references
+        # have no positional meaning and must never be mixed with keyframes.
+        ratio = "adaptive" if image else "16:9" if spec.size == "1280x720" else "9:16"
+        body: dict[str, Any] = {"model": self.model, "content": content, "duration": spec.seconds, "resolution": spec.resolution, "ratio": ratio}
+        if spec.generate_audio is not None:
+            body["generate_audio"] = spec.generate_audio
         result = await self._call("POST", _TASKS, body)
         return VideoProgress(_operation_id(result.get("id")), "queued")
 
