@@ -3457,8 +3457,8 @@ async def wiki_refine_from_plan(
                     llm_timeout,
                     example=example,
                 )
-                if not content_md_raw:
-                    content_md_raw = f"# {title}\n\n(Page generation produced no content.)"
+                if not content_md_raw or not content_md_raw.strip():
+                    raise ValueError("Page generation produced no content")
 
                 if existing_md_raw:
                     content_md_raw = await _wiki_merge_page_content(
