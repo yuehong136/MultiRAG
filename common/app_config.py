@@ -1198,6 +1198,20 @@ def _coerce_env_value(value: str) -> Any:
         return value
 
 
+def _minio_endpoint(address: str, configured: str) -> str:
+    if any(char.isspace() or char in "/?#@" for char in address) or (address.endswith(":") and address.count(":") == 1):
+        raise ValueError("Invalid MINIO_HOST")
+    if address.count(":") > 1 and not address.startswith("["):
+        address = f"[{ipaddress.IPv6Address(address)}]"
+    endpoint = urlsplit("//" + address)
+    if not endpoint.hostname or endpoint.port == 0:
+        raise ValueError("Invalid MINIO_HOST")
+    if endpoint.port is not None:
+        return address
+    port = urlsplit("//" + configured).port or 9000
+    return f"{address}:{port}"
+
+
 def _apply_env_overlay(merged: dict[str, Any]) -> None:
     """把 MULTIRAG_<SECTION>__<FIELD>[__<SUBFIELD>...] 环境变量写入合并配置。
 
@@ -1215,6 +1229,11 @@ def _apply_env_overlay(merged: dict[str, Any]) -> None:
             multirag_config = {}
             merged["multirag"] = multirag_config
         multirag_config["secret_key"] = legacy_secret_key
+
+    address = os.environ.get("MINIO_HOST", "").strip()
+    if address and "MULTIRAG_MINIO__HOST" not in os.environ:
+        storage = merged.setdefault("minio", {})
+        storage["host"] = _minio_endpoint(address, storage.get("host") or "")
 
     legacy_pool_max_size = os.environ.get("INFINITY_POOL_MAX_SIZE")
     if legacy_pool_max_size is not None:

@@ -34,7 +34,7 @@ postgresql:
 minio:
   user: '${MINIO_USER:-minioadmin}'
   password: '${MINIO_PASSWORD:-12345678}'
-  host: '${MINIO_HOST:-minio}:9000'
+  host: '${MINIO_HOST:-minio:9000}'
   region: '${MINIO_REGION:-}'
   bucket: '${MINIO_BUCKET:-}'
   prefix_path: '${MINIO_PREFIX_PATH:-}'

@@ -334,6 +334,13 @@ def replace_default(match: re.Match[str]) -> str:
     if not value:
         return match.group(2)
 
+    if variable_name == "MINIO_HOST":
+        value = value.strip()
+        if value.count(":") > 1 and not value.startswith("["):
+            value = f"[{value}]"
+        if ":" not in value or value.endswith("]"):
+            value += ":9000"
+
     context = yaml_context(template, match.start())
     if context == "comment":
         return match.group(0)

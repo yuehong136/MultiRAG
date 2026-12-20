@@ -88,3 +88,24 @@ def test_values_are_not_re_interpreted(tmp_path: Path) -> None:
 def test_gcs_namespace_and_endpoint_reach_storage_config(tmp_path: Path) -> None:
     values = {"GCS_BUCKET": "my-bucket", "GCS_PREFIX_PATH": "isolated", "GCS_ENDPOINT": "https://storage.invalid"}
     assert AppConfig.model_validate(_render(tmp_path, values)).gcs.model_dump() == {"bucket": "my-bucket", "prefix_path": "isolated", "endpoint_url": "https://storage.invalid"}
+
+
+@pytest.mark.parametrize(("address", "expected"), [("storage", "storage:9000"), ("store:12345", "store:12345"), ("::1", "[::1]:9000"), ("[::1]:9999", "[::1]:9999")])
+def test_minio_endpoint_render(tmp_path: Path, address: str, expected: str) -> None:
+    assert _render(tmp_path, {"MINIO_HOST": address})["minio"]["host"] == expected
+
+
+def test_minio_override_inherits_port_and_honors_section_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import _apply_env_overlay
+
+    config = {"minio": {"host": "storage:1234"}}
+    monkeypatch.delenv("MULTIRAG_MINIO__HOST", raising=False)
+    monkeypatch.setenv("MINIO_HOST", "::1")
+    _apply_env_overlay(config)
+    assert config["minio"]["host"] == "[::1]:1234"
+    monkeypatch.setenv("MINIO_HOST", "bad:port")
+    with pytest.raises(ValueError):
+        _apply_env_overlay(config)
+    monkeypatch.setenv("MULTIRAG_MINIO__HOST", "custom:123")
+    _apply_env_overlay(config)
+    assert config["minio"]["host"] == "custom:123"
