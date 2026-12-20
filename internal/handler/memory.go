@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,7 +77,7 @@ func NewMemoryHandler(memoryService *service.MemoryService) *MemoryHandler {
 func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	// Check if API timing is enabled
 	// If MULTIRAG_API_TIMING environment variable is set, request processing time will be logged
-	timingEnabled := os.Getenv("MULTIRAG_API_TIMING")
+	timingEnabled := common.GetEnv(common.EnvMultiRAGAPITiming)
 	var tStart time.Time
 	if timingEnabled != "" {
 		tStart = time.Now()

@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1226,11 +1225,11 @@ func (m *ModelProviderService) getBuiltinModelConfig(ctx context.Context, tenant
 		return nil, "", nil, fmt.Errorf("builtin supports the default embedding instance only")
 	}
 	configured := false
-	for _, profile := range strings.FieldsFunc(os.Getenv("COMPOSE_PROFILES"), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+	for _, profile := range strings.FieldsFunc(common.GetEnv(common.EnvComposeProfiles), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		configured = configured || strings.HasPrefix(profile, "tei-")
 	}
-	endpoint := strings.TrimSpace(os.Getenv("TEI_BASE_URL"))
-	if !configured || name != strings.TrimSpace(os.Getenv("TEI_MODEL")) || endpoint == "" {
+	endpoint := strings.TrimSpace(common.GetEnv(common.EnvTEIBaseURL))
+	if !configured || name != strings.TrimSpace(common.GetEnv(common.EnvTEIModel)) || endpoint == "" {
 		return nil, "", nil, fmt.Errorf("builtin TEI model is not configured")
 	}
 	var tenant entity.Tenant
