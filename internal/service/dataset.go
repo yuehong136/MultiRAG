@@ -207,7 +207,7 @@ func (s *DatasetService) ListDatasets(id, name string, page, pageSize int, order
 
 // CreateDataset creates a new dataset.
 func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
-	if !isValidString(req.Name) {
+	if !common.IsValidString(req.Name) {
 		return nil, common.CodeDataError, errors.New("Dataset name must be string.")
 	}
 

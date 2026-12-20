@@ -13,7 +13,7 @@ Without arguments, starts multirag and task_executor.
   all            Start all four services
 
 API_PROXY_SCHEME selects Python (default), Go, or both (hybrid) for API and admin.
-Go binaries: bin/multirag_main --api and --admin.
+Go binaries: bin/multirag_server --api and --admin.
 RAG_DICT_PATH selects a preinstalled Go dictionary.
 With no override, use ./resource or the packaged dictionary, or download to .cache/multirag-go.
 USAGE
@@ -53,12 +53,12 @@ case "$scheme" in
     *) echo "Unknown API_PROXY_SCHEME: $scheme" >&2; exit 2 ;;
 esac
 if [[ "$scheme" != python ]]; then
-    if (( start_api )) && [[ ! -x bin/multirag_main ]]; then
-        echo "Go API binary missing: bin/multirag_main" >&2
+    if (( start_api )) && [[ ! -x bin/multirag_server ]]; then
+        echo "Go API binary missing: bin/multirag_server" >&2
         exit 1
     fi
-    if (( start_admin )) && [[ ! -x bin/multirag_main ]]; then
-        echo "Go admin binary missing: bin/multirag_main" >&2
+    if (( start_admin )) && [[ ! -x bin/multirag_server ]]; then
+        echo "Go admin binary missing: bin/multirag_server" >&2
         exit 1
     fi
 fi
@@ -212,7 +212,7 @@ if (( start_api )) && [[ "$scheme" != go ]]; then
 fi
 
 if (( start_api )) && [[ "$scheme" != python ]]; then
-    run_service "Go API" bin/multirag_main --api &
+    run_service "Go API" bin/multirag_server --api &
     pids+=("$!")
 fi
 
@@ -229,7 +229,7 @@ if (( start_admin )) && [[ "$scheme" != go ]]; then
 fi
 
 if (( start_admin )) && [[ "$scheme" != python ]]; then
-    run_service "Go admin API" bin/multirag_main --admin &
+    run_service "Go admin API" bin/multirag_server --admin &
     pids+=("$!")
 fi
 

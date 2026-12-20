@@ -62,7 +62,7 @@ def run() -> None:
     environment = {
         **os.environ,
         "REQUIRE_SERVICES": "1",
-        "MULTIRAG_GO_INGESTOR_BIN": str(Path(".test-results/go/bin/multirag_main").resolve(strict=True)),
+        "MULTIRAG_GO_INGESTOR_BIN": str(Path(".test-results/go/bin/multirag_server").resolve(strict=True)),
     }
     with ExitStack() as scope:
         journal = Journal(Path(".test-results/go/ingestion-fixtures.jsonl"), create=True)

@@ -204,7 +204,7 @@ func (s *KnowledgebaseService) InsertChunksFromFile(ctx context.Context, userID 
 // This matches the Python update endpoint in kb_app.py
 func (s *KnowledgebaseService) UpdateKB(req *UpdateKBRequest, userID string) (map[string]interface{}, common.ErrorCode, error) {
 	// Validate name is a string
-	if !isValidString(req.Name) {
+	if !common.IsValidString(req.Name) {
 		return nil, common.CodeDataError, errors.New("Dataset name must be string.")
 	}
 
@@ -376,12 +376,6 @@ func (s *KnowledgebaseService) GetByID(kbID string) (*entity.Knowledgebase, erro
 // GetKBIDsByTenantID retrieves all knowledge base IDs for a tenant
 func (s *KnowledgebaseService) GetKBIDsByTenantID(tenantID string) ([]string, error) {
 	return s.kbDAO.GetKBIDsByTenantID(tenantID)
-}
-
-// isValidString checks if a value is a non-empty string
-func isValidString(v interface{}) bool {
-	str, ok := v.(string)
-	return ok && str != ""
 }
 
 // getParserConfig returns the parser configuration with defaults

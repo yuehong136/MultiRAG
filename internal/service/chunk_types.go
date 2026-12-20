@@ -35,7 +35,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 
-	"multirag/internal/service/kg"
+	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
 
@@ -448,7 +448,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 	// pipeline. They do not claim document identity or measured similarity.
 	var graphChunks []map[string]interface{}
 	if req.UseKG != nil && *req.UseKG {
-		pipeline := kg.NewPipeline(s.docEngine)
+		pipeline := graph.NewPipeline(s.docEngine)
 		for _, kb := range kbRecords {
 			graphChat := graphChats[kb.TenantID]
 			graph, err := pipeline.Retrieval(ctx, userID, []string{kb.ID}, modifiedQuestion, graphChat, embeddingModel)

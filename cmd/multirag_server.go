@@ -37,7 +37,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/router"
 	"multirag/internal/service"
-	"multirag/internal/service/kg"
+	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 )
@@ -353,7 +353,7 @@ func startServer(config *server.Config, name string) {
 		Children: func(ctx context.Context, chunks []map[string]interface{}, owner string) ([]map[string]interface{}, error) {
 			return nlp.RetrievalByChildrenChecked(ctx, chunks, []string{owner}, store)
 		},
-		KG: kg.NewPipeline(store),
+		KG: graph.NewPipeline(store),
 	})
 
 	// Initialize router

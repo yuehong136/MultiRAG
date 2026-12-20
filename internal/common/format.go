@@ -32,3 +32,9 @@ func DecodeFromBase64(encoded string) (string, error) {
 func ChunkID(docID, text string) string {
 	return fmt.Sprintf("%016x", xxhash.Sum64String(text+docID))
 }
+
+// IsValidString checks if a value is a non-empty string
+func IsValidString(v interface{}) bool {
+	str, ok := v.(string)
+	return ok && str != ""
+}

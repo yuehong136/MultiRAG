@@ -96,7 +96,7 @@ export GOTOOLCHAIN=local
 export GOFLAGS=-mod=readonly
 ```
 
-CGO 需要真实的 `internal/cpp/cmake-build-release/librag_tokenizer_c_api.a`，
+CGO 需要真实的 `internal/binding/cpp/cmake-build-release/librag_tokenizer_c_api.a`，
 以及与目标平台一致的 C/C++ 编译器和 PCRE2 开发库。当前 native 构建以 Linux amd64
 为 CI 验证平台，要求 CMake 4、PCRE2 和 SIMDe 开发头文件。依赖应预先安装。
 Go 构建阶段缺少 PCRE2 时直接报错，不自动调用系统包管理器。CLI 也依赖原生分词库，
@@ -153,11 +153,11 @@ Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-nati
 
 | 产物 | 独立源码入口 | 用途 |
 | --- | --- | --- |
-| `bin/multirag_main --api` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | Go API 服务 |
-| `bin/multirag_main --admin` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | Go 管理服务 |
+| `bin/multirag_server --api` | [`cmd/multirag_server.go`](../cmd/multirag_server.go) | Go API 服务 |
+| `bin/multirag_server --admin` | [`cmd/multirag_server.go`](../cmd/multirag_server.go) | Go 管理服务 |
 | `bin/multirag-cli` | [`cmd/multirag-cli.go`](../cmd/multirag-cli.go) | CLI 客户端 |
-| `bin/multirag_main --ingestor` | [`cmd/multirag_main.go`](../cmd/multirag_main.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
-| `bin/multirag_main --syncer` | [同步轮询](../internal/syncer/syncer.go) | 只读检查待同步任务并上报心跳 |
+| `bin/multirag_server --ingestor` | [`cmd/multirag_server.go`](../cmd/multirag_server.go) | 独立 [JetStream 消费者](../internal/ingestion/README.md#go-ingestor) |
+| `bin/multirag_server --syncer` | [同步轮询](../internal/syncer/syncer.go) | 只读检查待同步任务并上报心跳 |
 
 `cmd/` 下有多个 `main`，应逐文件构建，不能用 `go build ./cmd` 合并编译。
 `--go` 构建 API、管理服务、ingestor 和 CLI，对每个产物检查失败并返回非零状态。`GOPROXY` 可由环境覆盖。
@@ -165,11 +165,11 @@ Linux amd64 只准备 DOCX 依赖时，在上述下载命令末尾加 `--go-nati
 
 ```bash
 mkdir -p /absolute/path/to/owned-bin
-CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_main ./cmd/multirag_main.go
+CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag_server ./cmd/multirag_server.go
 CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag-cli ./cmd/multirag-cli.go
 ```
 
-`./build.sh --cpp-test` 构建 `internal/cpp/cmake-build-release/rag_analyzer_c_test`。
+`./build.sh --cpp-test` 构建 `internal/binding/cpp/cmake-build-release/rag_analyzer_c_test`。
 在含有 `./resource` 词典的目录下运行该程序。本地验证可使用独立工作目录中的词典副本，
 程序会在缺少 trie 缓存时生成缓存。
 
@@ -194,9 +194,9 @@ API 的 `-p` 或 `--port` 可覆盖端口。三个服务均支持 `--debug`、`-
 确认配置后，可从仓库根目录分别启动：
 
 ```bash
-./bin/multirag_main --admin --config /absolute/path/to/go.yaml
-./bin/multirag_main --api --config /absolute/path/to/go.yaml
-./bin/multirag_main --ingestor -f /absolute/path/to/go.yaml
+./bin/multirag_server --admin --config /absolute/path/to/go.yaml
+./bin/multirag_server --api --config /absolute/path/to/go.yaml
+./bin/multirag_server --ingestor -f /absolute/path/to/go.yaml
 ```
 
 确需初始化超级管理员时，另给管理服务传 `--init-superuser`。
