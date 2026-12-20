@@ -806,7 +806,18 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
     return flatten_parent_child_config(merged_config)
 
 
-def get_data_openai(id=None, created=None, model=None, prompt_tokens=0, completion_tokens=0, content=None, finish_reason=None, object="chat.completion", param=None, stream=False):
+def get_data_openai(
+    id: str | None = None,
+    created: int | None = None,
+    model: str | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    content: str | None = None,
+    finish_reason: str | None = None,
+    object: str = "chat.completion",
+    param: Any = None,
+    stream: bool = False,
+) -> dict[str, Any]:
     total_tokens = prompt_tokens + completion_tokens
 
     if stream:
@@ -826,7 +837,7 @@ def get_data_openai(id=None, created=None, model=None, prompt_tokens=0, completi
     return {
         "id": f"{id}",
         "object": object,
-        "created": int(time.time()) if created else None,
+        "created": created if created is not None else int(time.time()),
         "model": model,
         "param": param,
         "usage": {
