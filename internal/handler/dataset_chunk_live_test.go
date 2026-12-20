@@ -560,13 +560,13 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 			t.Fatal("retrieval highlight missing", highlighted)
 		}
 
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "outsider", write(), 403)
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", fmt.Sprintf(`{"file_path":%q}`, target), 102)
+		request(t, "POST", "/api/v1/tenant/dev_insert_chunks_from_file", "outsider", write(), 403)
+		request(t, "POST", "/api/v1/tenant/dev_insert_chunks_from_file", "owner", fmt.Sprintf(`{"file_path":%q}`, target), 102)
 		input["index_name"] = "unowned_index_should_never_be_written"
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", write(), 102)
+		request(t, "POST", "/api/v1/tenant/dev_insert_chunks_from_file", "owner", write(), 102)
 		input["index_name"] = "multirag_" + cfg.Tenant
 		input["chunks"].([]map[string]any)[0]["doc_id"] = "doc-b"
-		request(t, "POST", "/api/v1/tenant/insert_chunks_from_file", "owner", write(), 102)
+		request(t, "POST", "/api/v1/tenant/dev_insert_chunks_from_file", "owner", write(), 102)
 		row, err = store.GetChunk(ctx, "multirag_"+cfg.Tenant, "import-one", []string{a})
 		if err != nil || row.(map[string]any)["doc_id"] != "doc-a" {
 			t.Fatal("invalid imports changed original row", row, err)

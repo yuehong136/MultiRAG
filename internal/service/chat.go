@@ -136,15 +136,6 @@ func (k *ChatTopK) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// getEmbdIDs extracts embedding IDs from knowledge bases
-func getEmbdIDs(kbs []*entity.Knowledgebase) []string {
-	ids := make([]string, len(kbs))
-	for i, kb := range kbs {
-		ids[i] = kb.EmbdID
-	}
-	return ids
-}
-
 var ErrNoChatAuthorization = errors.New("no authorization")
 
 func (s *ChatService) getOwnedValidChat(userID, chatID string) (*entity.Chat, error) {
@@ -503,16 +494,8 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 		kbs = append(kbs, kb)
 	}
 
-	embedIDs := make(map[string]struct{}, len(kbs))
-	for _, kb := range kbs {
-		key := kb.EmbdID
-		if kb.TenantEmbdID != nil {
-			key = fmt.Sprintf("%s:%s", kb.TenantID, *kb.TenantEmbdID)
-		}
-		embedIDs[key] = struct{}{}
-	}
-	if len(embedIDs) > 1 {
-		return nil, fmt.Errorf("Datasets use different embedding models: %v", getEmbdIDs(kbs))
+	if _, err := validateDatasetEmbeddingModels(context.Background(), kbs, NewModelProviderService(), false); err != nil {
+		return nil, err
 	}
 	return normalizedIDs, nil
 }

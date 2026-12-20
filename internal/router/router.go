@@ -295,7 +295,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.POST("/api/v1/tenant/metadata_store", r.tenantHandler.CreateMetadataStore)   // Internal API only for GO
 		authorized.DELETE("/api/v1/tenant/metadata_store", r.tenantHandler.DeleteMetadataStore) // Internal API only for GO
 		// Tenant metadata insert from file (internal)
-		authorized.POST("/api/v1/tenant/insert_metadata_from_file", r.tenantHandler.InsertMetadataFromFile) // Internal API only for GO
+		authorized.POST("/api/v1/tenant/dev_insert_metadata_from_file", r.tenantHandler.InsertMetadataFromFile) // Internal API only for GO
 		// User settings endpoint
 		authorized.POST("/v1/user/setting", r.userHandler.Setting)
 		// User change password endpoint
@@ -529,7 +529,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.POST("/v1/kb/update_metadata_setting", r.datasetsHandler.UpdateMetadataSetting)
 		authorized.POST("/api/v1/tenant/chunk_store", r.chunkStoreHandler.CreateChunkStore)
 		authorized.DELETE("/api/v1/tenant/chunk_store", r.chunkStoreHandler.DeleteChunkStore)
-		authorized.POST("/api/v1/tenant/insert_chunks_from_file", r.chunkStoreHandler.InsertChunksFromFile)
+		authorized.POST("/api/v1/tenant/dev_insert_chunks_from_file", r.chunkStoreHandler.InsertChunksFromFile)
 
 		// Document routes (metadata-oriented, web-style)
 		doc := authorized.Group("/v1/document")

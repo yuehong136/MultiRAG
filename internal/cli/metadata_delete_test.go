@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -82,5 +85,39 @@ func TestBedrockInstanceURLDoesNotInventAWSRegion(t *testing.T) {
 	command, err := NewParser(`ADD PROVIDER 'Bedrock' INSTANCE 'office' KEY '{"bedrock_region":"us-east-1"}' URL 'http://127.0.0.1:12345';`).Parse(false)
 	if err != nil || command.Params["region"] != nil {
 		t.Fatal("instance name replaced credential region", command, err)
+	}
+}
+
+func TestDatasetImportCLIEndpoints(t *testing.T) {
+	for _, tc := range []struct{ kind, payload, path string }{
+		{"CHUNKS", `{"knowledgebase_id":"kb","chunks":[{"id":"c","kb_id":"kb","doc_id":"doc"}]}`, "/api/v1/tenant/dev_insert_chunks_from_file"},
+		{"METADATA", `{"chunks":[{"id":"doc","kb_id":"kb"}]}`, "/api/v1/tenant/dev_insert_metadata_from_file"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "import.json")
+			if err := os.WriteFile(file, []byte(tc.payload), 0600); err != nil {
+				t.Fatal(err)
+			}
+			server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if r.Method != "POST" || r.URL.Path != tc.path || r.Header.Get("Authorization") != "Bearer owned" || json.NewDecoder(r.Body).Decode(&body) != nil || body["file_path"] != nil || body["chunks"] == nil {
+					t.Errorf("invalid import %v %v", r.URL, body)
+				}
+				fmt.Fprint(w, `{"code":0,"data":true}`)
+			}))
+			defer server.Close()
+			address, _ := url.Parse(server.URL)
+			client := NewMultiRAGClient("user")
+			client.HTTPClient.Host = address.Hostname()
+			client.HTTPClient.Port, _ = strconv.Atoi(address.Port())
+			client.HTTPClient.APIKey = "owned"
+			cmd, err := NewParser(fmt.Sprintf("INSERT %s FROM FILE %q;", tc.kind, file)).Parse(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = client.ExecuteUserCommand(cmd); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

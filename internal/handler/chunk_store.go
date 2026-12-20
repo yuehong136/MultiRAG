@@ -121,7 +121,7 @@ func (h *ChunkStoreHandler) DeleteChunkStore(c *gin.Context) {
 // @Security ApiKeyAuth
 // @Param request body common.DatasetImport true "insert dataset request"
 // @Success 200 {object} map[string]interface{}
-// @Router /api/v1/tenant/insert_chunks_from_file [post]
+// @Router /api/v1/tenant/dev_insert_chunks_from_file [post]
 func (h *ChunkStoreHandler) InsertChunksFromFile(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
