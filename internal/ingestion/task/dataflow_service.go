@@ -417,18 +417,18 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			if err := tx.Clauses(lock).Where("id=? AND dataset_id=? AND document_id=? AND user_id=?", t.ID, t.DatasetID, t.DocumentID, t.UserID).Take(&current).Error; err != nil {
 				return err
 			}
-			if current.Status != common.IngestionTaskRunning {
+			if current.Status != common.IngestionTaskRunning || current.AttemptID != t.AttemptID {
 				return context.Canceled
 			}
 			counter.tx, counter.doc = tx, &doc
 			s.logCreateFunc = func(log *entity.PipelineOperationLog) error { return tx.Create(log).Error }
-			if err := tx.Model(&current).Update("status", common.IngestionTaskCompleted).Error; err != nil {
+			if err := service.NewIngestionTaskService().MarkCompleted(tx, &current); err != nil {
 				return err
 			}
 			if err := tx.Model(&doc).Updates(map[string]any{"run": entity.TaskStatusDone, "progress": 1, "progress_msg": "Indexing done"}).Error; err != nil {
 				return err
 			}
-			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
+			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, AttemptID: t.AttemptID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
 				return err
 			}
 			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, persist)
@@ -657,17 +657,6 @@ func (s *PipelineExecutor) getEmbeddingModel(tenantID, embdID string) (*models.E
 	return s.getEmbeddingModelFunc(tenantID, embdID)
 }
 
-func hasVectors(chunks []map[string]any) bool {
-	for _, ck := range chunks {
-		for k := range ck {
-			if matchQVec.MatchString(k) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
 
 func (s *PipelineExecutor) defaultLoadDSL(ctx context.Context, dataflowID string) (string, string, error) {
@@ -800,7 +789,7 @@ func (s *PipelineExecutor) defaultRunPipeline(ctx context.Context, dsl string) (
 	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
 	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
 		pipelineID = s.taskCtx.IngestionTask.ID
-		options = append(options, pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID))
+		options = append(options, pipelinepkg.WithDocumentAttempt(s.taskCtx.Doc.ID, s.taskCtx.IngestionTask.AttemptID))
 	}
 	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, options...)
 	if err != nil {

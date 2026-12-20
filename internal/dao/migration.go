@@ -56,6 +56,10 @@ func RunMigrations(db *gorm.DB) error {
 		return fmt.Errorf("failed to migrate model instance credentials: %w", err)
 	}
 
+	if err := migrateIngestionTaskDocumentIDUnique(db); err != nil {
+		return fmt.Errorf("ingestion task uniqueness: %w", err)
+	}
+
 	// Modify column types that AutoMigrate may not handle correctly
 	if err := modifyColumnTypes(db); err != nil {
 		return fmt.Errorf("failed to modify column types: %w", err)
@@ -679,4 +683,25 @@ func addColumnIfNotExists(db *gorm.DB, tableName, columnName, columnDef string) 
 		zap.String("column", columnName))
 	sql := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", tableName, columnName, columnDef)
 	return db.Exec(sql).Error
+}
+
+// Do not drop the old non-unique index or discard task history to make an
+// upgrade succeed. Existing duplicate documents require operator review.
+func migrateIngestionTaskDocumentIDUnique(db *gorm.DB) error {
+	model := &entity.IngestionTask{}
+	if !db.Migrator().HasTable(model) {
+		return nil
+	}
+	const index = "uidx_ingestion_task_document_id"
+	if db.Migrator().HasIndex(model, index) {
+		return nil
+	}
+	var duplicateCount int64
+	if err := db.Raw("SELECT COUNT(*) FROM (SELECT document_id FROM ingestion_task GROUP BY document_id HAVING COUNT(*) > 1) AS duplicate_docs").Scan(&duplicateCount).Error; err != nil {
+		return err
+	}
+	if duplicateCount > 0 {
+		return fmt.Errorf("%d documents have duplicate ingestion tasks", duplicateCount)
+	}
+	return db.Migrator().CreateIndex(model, index)
 }

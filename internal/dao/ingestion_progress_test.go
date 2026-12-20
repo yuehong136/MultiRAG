@@ -19,7 +19,7 @@ func TestIngestionProgressScopeAndRetry(t *testing.T) {
 	for _, row := range []any{
 		&entity.Document{ID: "doc", KbID: "kb", Run: &active, Status: &active, ParserConfig: entity.JSONMap{}},
 		&entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", Status: common.IngestionTaskRunning},
-		&entity.IngestionTask{ID: "other", DocumentID: "doc", DatasetID: "other", Status: common.IngestionTaskRunning},
+		&entity.IngestionTask{ID: "other", DocumentID: "doc-other", DatasetID: "other", Status: common.IngestionTaskRunning},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -32,7 +32,7 @@ func TestIngestionProgressScopeAndRetry(t *testing.T) {
 		}
 	}
 	verify := func(taskID string, want float64) {
-		if err := logs.MirrorProgress(taskID, "doc", 2, "status"); err != nil {
+		if err := logs.MirrorProgress(taskID, "doc", "", 2, "status"); err != nil {
 			t.Fatal(err)
 		}
 		var doc entity.Document
@@ -43,7 +43,7 @@ func TestIngestionProgressScopeAndRetry(t *testing.T) {
 	appendLog("one", 1)
 	appendLog("", 0)
 	appendLog("two", 2)
-	aggregate, err := logs.AggregateProgress("task", 2)
+	aggregate, err := logs.AggregateProgress("task", "", 2)
 	if err != nil || aggregate.Failed != 1 || aggregate.Done != 1 || aggregate.Running != 0 {
 		t.Fatalf("aggregate=%+v error=%v", aggregate, err)
 	}
@@ -51,10 +51,32 @@ func TestIngestionProgressScopeAndRetry(t *testing.T) {
 	verify("other", .5)
 	appendLog("two", 0)
 	appendLog("two", 1)
+	if err := db.Model(&entity.IngestionTask{}).Where("id=?", "task").Update("dataset_id", "other").Error; err != nil {
+		t.Fatal(err)
+	}
+	verify("task", .5)
+	if err := db.Model(&entity.IngestionTask{}).Where("id=?", "task").Update("dataset_id", "kb").Error; err != nil {
+		t.Fatal(err)
+	}
 	verify("task", .99)
 	if err := db.Model(&entity.IngestionTask{}).Where("id=?", "task").Update("status", common.IngestionTaskStopped).Error; err != nil {
 		t.Fatal(err)
 	}
 	appendLog("two", 2)
 	verify("task", .99)
+	if err := db.Model(&entity.IngestionTask{}).Where("id=?", "task").Updates(map[string]any{"status": common.IngestionTaskRunning, "attempt_id": "retry"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := logs.MirrorProgress("task", "doc", "retry", 2, "new"); err != nil {
+		t.Fatal(err)
+	}
+	appendLog("two", 1)
+	verify("task", 0)
+	if err := logs.Create(&entity.IngestionTaskLog{TaskID: "task", AttemptID: "retry", Component: "one", Phase: 1, Checkpoint: entity.JSONMap{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := logs.MirrorProgress("task", "doc", "retry", 2, "new"); err != nil {
+		t.Fatal(err)
+	}
+	verify("task", .5)
 }

@@ -98,3 +98,11 @@ func TestTransformChunkSnapshotMetadata(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+func TestTransformChunkDatasetID(t *testing.T) {
+	for _, kb := range []any{"abc", []string{"abc"}, []any{"abc"}} {
+		if got := transformChunkFields(map[string]any{"kb_id": kb}, nil)["kb_id"]; got != "abc" {
+			t.Fatal(kb, got)
+		}
+	}
+}

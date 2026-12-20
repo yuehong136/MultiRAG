@@ -17,10 +17,11 @@
 package admin
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"maps"
@@ -56,48 +57,46 @@ var (
 
 // Service admin service layer
 type Service struct {
-	modelCatalog        *service.ModelProviderService
-	userDAO             *dao.UserDAO
-	licenseDAO          *dao.LicenseDAO
-	timeRecordDAO       *dao.TimeRecordDAO
-	systemSettingsDAO   *dao.SystemSettingsDAO
-	tenantDAO           *dao.TenantDAO
-	userTenantDAO       *dao.UserTenantDAO
-	tenantLLMDAO        *dao.TenantLLMDAO
-	fileDAO             *dao.FileDAO
-	documentDAO         *dao.DocumentDAO
-	ingestionTaskDAO    *dao.IngestionTaskDAO
-	ingestionTaskLogDAO *dao.IngestionTaskLogDAO
-	taskDAO             *dao.TaskDAO
-	kbDAO               *dao.KnowledgebaseDAO
-	canvasDAO           *dao.UserCanvasDAO
-	chatDAO             *dao.ChatDAO
-	chatSessionDAO      *dao.ChatSessionDAO
-	apiTokenDAO         *dao.APITokenDAO
-	api4ConvDAO         *dao.API4ConversationDAO
+	modelCatalog         *service.ModelProviderService
+	userDAO              *dao.UserDAO
+	licenseDAO           *dao.LicenseDAO
+	timeRecordDAO        *dao.TimeRecordDAO
+	systemSettingsDAO    *dao.SystemSettingsDAO
+	tenantDAO            *dao.TenantDAO
+	userTenantDAO        *dao.UserTenantDAO
+	tenantLLMDAO         *dao.TenantLLMDAO
+	fileDAO              *dao.FileDAO
+	documentDAO          *dao.DocumentDAO
+	ingestionTaskService *service.IngestionTaskService
+	taskDAO              *dao.TaskDAO
+	kbDAO                *dao.KnowledgebaseDAO
+	canvasDAO            *dao.UserCanvasDAO
+	chatDAO              *dao.ChatDAO
+	chatSessionDAO       *dao.ChatSessionDAO
+	apiTokenDAO          *dao.APITokenDAO
+	api4ConvDAO          *dao.API4ConversationDAO
 }
 
 // NewService create admin service
 func NewService() *Service {
 	return &Service{
-		userDAO:             dao.NewUserDAO(),
-		licenseDAO:          dao.NewLicenseDAO(),
-		timeRecordDAO:       dao.NewTimeRecordDAO(),
-		systemSettingsDAO:   dao.NewSystemSettingsDAO(),
-		tenantDAO:           dao.NewTenantDAO(),
-		userTenantDAO:       dao.NewUserTenantDAO(),
-		tenantLLMDAO:        dao.NewTenantLLMDAO(),
-		fileDAO:             dao.NewFileDAO(),
-		documentDAO:         dao.NewDocumentDAO(),
-		ingestionTaskDAO:    dao.NewIngestionTaskDAO(),
-		ingestionTaskLogDAO: dao.NewIngestionTaskLogDAO(),
-		taskDAO:             dao.NewTaskDAO(),
-		kbDAO:               dao.NewKnowledgebaseDAO(),
-		canvasDAO:           dao.NewUserCanvasDAO(),
-		chatDAO:             dao.NewChatDAO(),
-		chatSessionDAO:      dao.NewChatSessionDAO(),
-		apiTokenDAO:         dao.NewAPITokenDAO(),
-		api4ConvDAO:         dao.NewAPI4ConversationDAO(),
+		userDAO:              dao.NewUserDAO(),
+		licenseDAO:           dao.NewLicenseDAO(),
+		timeRecordDAO:        dao.NewTimeRecordDAO(),
+		systemSettingsDAO:    dao.NewSystemSettingsDAO(),
+		tenantDAO:            dao.NewTenantDAO(),
+		userTenantDAO:        dao.NewUserTenantDAO(),
+		tenantLLMDAO:         dao.NewTenantLLMDAO(),
+		fileDAO:              dao.NewFileDAO(),
+		documentDAO:          dao.NewDocumentDAO(),
+		ingestionTaskService: service.NewIngestionTaskService(),
+		taskDAO:              dao.NewTaskDAO(),
+		kbDAO:                dao.NewKnowledgebaseDAO(),
+		canvasDAO:            dao.NewUserCanvasDAO(),
+		chatDAO:              dao.NewChatDAO(),
+		chatSessionDAO:       dao.NewChatSessionDAO(),
+		apiTokenDAO:          dao.NewAPITokenDAO(),
+		api4ConvDAO:          dao.NewAPI4ConversationDAO(),
 	}
 }
 
@@ -1702,72 +1701,16 @@ func (s *Service) addTenantForAdmin(tx *gorm.DB, userID, nickname string) error 
 	return tx.Create(userTenant).Error
 }
 
-func (s *Service) ListIngestionTasks() ([]map[string]interface{}, error) {
-	tasks, err := s.ingestionTaskDAO.GetAllTasks(0, 0)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]map[string]interface{}, 0, len(tasks))
-	for _, task := range tasks {
-		user, err := s.userDAO.GetByTenantID(task.UserID)
-		if err != nil {
-			return nil, err
-		}
-		row := map[string]any{"id": task.ID, "user_id": task.UserID, "user": user.Email, "document_id": task.DocumentID, "status": task.Status}
-		log, err := s.ingestionTaskLogDAO.LatestLogByTaskID(task.ID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-		if err == nil && log != nil && log.Checkpoint != nil {
-			if step, ok := log.Checkpoint["current_step"].(float64); ok {
-				row["step"] = int(step)
-			}
-		}
-		rows = append(rows, row)
-	}
-	return rows, nil
-}
-func (s *Service) RemoveIngestionTasks(tasks []string) ([]map[string]string, error) {
-	var deletedTasks []map[string]string
-	for _, taskID := range tasks {
-		taskRecord := map[string]string{
-			"task_id": taskID,
-		}
-		_, err := s.ingestionTaskDAO.Delete(taskID, nil)
-		if err != nil {
-			taskRecord["remove"] = fmt.Sprintf("fail: %s", err.Error())
-		} else {
-			taskRecord["remove"] = "success"
-		}
-		deletedTasks = append(deletedTasks, taskRecord)
-	}
-	return deletedTasks, nil
+func (s *Service) ListIngestionTasks() ([]map[string]any, error) {
+	return s.ingestionTaskService.ListAllForAdmin()
 }
 
-func (s *Service) StopIngestionTasks(tasks []string) ([]*entity.IngestionTask, error) {
-	result := make([]*entity.IngestionTask, 0, len(tasks))
-	for _, id := range tasks {
-		task, err := s.ingestionTaskDAO.SetStoppingByAPIServer(id)
-		if err != nil {
-			return nil, fmt.Errorf("stop task %s: %w", id, err)
-		}
-		if task.Status == common.IngestionTaskStopping {
-			// A retry after a failed publish must notify the ingestor again.
-			queue := engine.GetMessageQueueEngine()
-			if queue == nil {
-				return nil, fmt.Errorf("task %s is stopping: ingestion queue unavailable", id)
-			}
-			payload, err := json.Marshal(common.TaskMessage{TaskID: id, TaskType: common.TaskTypeIngestionTask})
-			if err != nil {
-				return nil, err
-			}
-			if err = queue.PublishTask(common.IngestionTaskSubject, payload); err != nil {
-				return nil, fmt.Errorf("notify ingestor for task %s: %w", id, err)
-			}
-		}
-		result = append(result, task)
-	}
-	return result, nil
+func (s *Service) RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error) {
+	return s.ingestionTaskService.RemoveMany(ctx, tasks, nil)
+}
+
+func (s *Service) StopIngestionTasks(ctx context.Context, tasks []string) ([]*entity.IngestionTask, error) {
+	return s.ingestionTaskService.RequestStopMany(ctx, tasks, nil)
 }
 
 func (s *Service) StartService(serviceID string) (map[string]interface{}, error) {

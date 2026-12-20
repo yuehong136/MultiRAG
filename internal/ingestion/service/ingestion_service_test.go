@@ -577,7 +577,7 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		if err := db.Create(task).Error; err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ing.ingestionTaskDAO.SetRunningByIngestor(t.Context(), tc.id)
+		claimed, err := ing.ingestionTaskService.StartRunning(t.Context(), common.TaskMessage{TaskID: tc.id})
 		if err != nil || claimed.Status != common.IngestionTaskRunning {
 			t.Fatal(err, claimed)
 		}
@@ -601,7 +601,16 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		if capture.text != "authorized text" || capture.count != 1 {
 			t.Fatalf("index side effects %+v, logs=%v", capture, logs)
 		}
-		if handle.acked != 1 || handle.nacked != 0 || row.Status != tc.status || (len(logs) == 1) != (tc.status == common.IngestionTaskFailed) {
+		if err := db.Delete(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		failures := 0
+		for _, entry := range logs {
+			if entry.Checkpoint["error"] != nil {
+				failures++
+			}
+		}
+		if handle.acked != 1 || handle.nacked != 0 || row.Status != tc.status || failures > 1 || (failures == 1) != (tc.status == common.IngestionTaskFailed) {
 			t.Fatalf("%s: state=%s ack=%d nack=%d logs=%v", tc.id, row.Status, handle.acked, handle.nacked, logs)
 		}
 	}

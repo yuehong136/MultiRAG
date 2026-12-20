@@ -28,6 +28,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity/models"
+	"multirag/internal/httputil"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -937,6 +938,15 @@ func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func respondIngestionTaskError(c *gin.Context, err error) {
+	code := httputil.IngestionTaskErrorCode(err)
+	status := http.StatusInternalServerError
+	if code == common.CodeNotFound || code == common.CodeConflict {
+		status = int(code)
+	}
+	common.ResponseWithHttpCodeData(c, status, code, nil, "ingestion task operation failed")
+}
+
 type RemoveIngestionTaskRequest struct {
 	Tasks  []string            `json:"tasks"`
 	Email  ingestionTaskFilter `json:"email"`
@@ -955,9 +965,9 @@ func (h *Handler) RemoveIngestionTasks(c *gin.Context) {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 			return
 		}
-		tasks, err := h.service.RemoveIngestionTasks(req.Tasks)
+		tasks, err := h.service.RemoveIngestionTasks(c.Request.Context(), req.Tasks)
 		if err != nil {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
+			respondIngestionTaskError(c, err)
 			return
 		}
 
@@ -990,9 +1000,9 @@ func (h *Handler) StopIngestionTasks(c *gin.Context) {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 			return
 		}
-		tasks, err := h.service.StopIngestionTasks(req.Tasks)
+		tasks, err := h.service.StopIngestionTasks(c.Request.Context(), req.Tasks)
 		if err != nil {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
+			respondIngestionTaskError(c, err)
 			return
 		}
 		var result []map[string]string

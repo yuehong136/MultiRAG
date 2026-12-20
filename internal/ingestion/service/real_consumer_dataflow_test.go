@@ -104,6 +104,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	t.Setenv("OSSDEEPDOC_URL", "")
 	defer storage.GetStorageFactory().SetStorage(old)
 	active, owner, kb, id, canvas := "1", utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	pdfName, pdfLoc := "report.pdf", "uploaded"
 	name, loc, text := "report.txt", "saved", "authorized document content"
 	if err := tokenizer.Init(&tokenizer.PoolConfig{DictPath: filepath.Join(utility.GetProjectRoot(), "resource")}); err != nil {
 		t.Fatal(err)
@@ -115,12 +116,12 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		var body struct {
 			Inputs []string `json:"inputs"`
 		}
-		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text && body.Inputs[0] != name {
+		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text && body.Inputs[0] != name && body.Inputs[0] != pdfName {
 			t.Error("bad embedding request", r.URL.Path, body.Inputs)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if body.Inputs[0] == name {
+		if body.Inputs[0] == name || body.Inputs[0] == pdfName {
 			_, _ = w.Write([]byte("[[1,0]]"))
 			return
 		}
@@ -134,7 +135,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if store.BucketExists(kb) {
 		t.Fatal("bucket collision")
 	}
-	pdfName, pdfLoc := "report.pdf", "uploaded"
+
 	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc}, "db": cfg.Database.Database, "es": endpoint})
 	defer func() {
 		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
@@ -210,20 +211,20 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if task.Schema["pipeline_id"] != canvas {
 		t.Fatalf("dataset pipeline not inherited: %v", task.Schema)
 	}
-	progress, err := dao.NewIngestionTaskLogDAO().AggregateProgress(task.ID, task.ComponentTotal)
+	progress, err := dao.NewIngestionTaskLogDAO().AggregateProgress(task.ID, task.AttemptID, task.ComponentTotal)
 	if err != nil || task.ComponentTotal != 2 || progress.Done != 2 || progress.Running != 0 || progress.Failed != 0 || progress.Percent != 100 {
 		t.Fatalf("persisted components: %+v err=%v logs=%+v", progress, err, logs)
 	}
 	if useResume {
 		r := redisengine.Get().GetClient()
-		if n, err := r.Exists(t.Context(), "agent:cp:"+task.ID).Result(); err != nil || n != 0 {
+		if n, err := r.Exists(t.Context(), "agent:cp:"+task.AttemptID).Result(); err != nil || n != 0 {
 			t.Fatalf("checkpoint leak: %d %v", n, err)
 		}
-		if state, err := r.HGetAll(t.Context(), "agent:run:"+task.ID).Result(); err != nil || state["status"] != "1" || state["interrupt_id"] != "" {
+		if state, err := r.HGetAll(t.Context(), "agent:run:"+task.AttemptID).Result(); err != nil || state["status"] != "1" || state["interrupt_id"] != "" {
 			t.Fatalf("unexpected tracker state %+v %v", state, err)
 		}
 	}
-	payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: kb})
+	payload, err := json.Marshal(common.TaskMessage{TaskID: task.ID, TaskType: common.TaskTypeIngestionTask, DatasetCommitID: kb, AttemptID: task.AttemptID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +257,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	// A separate manual run has a new task id. Its output replaces the same
 	// indexed row. Switch to a real tokenizer terminal to check its own
 	// dataset binding, token usage and vector persistence on the same data.
-	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"]}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
+	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"],"setups":{"embedding_model":"owned-tei@Builtin"}}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
 	override := utility.GenerateUUID()
 	var overrideDSL entity.JSONMap
 	if err := json.Unmarshal([]byte(tokenized), &overrideDSL); err != nil {
@@ -270,6 +271,10 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 	if _, err := docs.Ingest(t.Context(), owner, request); err == nil {
 		t.Fatal("missing canvas was replaced by dataset pipeline")
+	}
+	// Only the explicit tokenizer setup resolves to a registered model.
+	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", "unregistered@Builtin").Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Model(&entity.Document{}).Where("id=?", id).Update("pipeline_id", override).Error; err != nil {
 		t.Fatal(err)
@@ -299,6 +304,9 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("expected two distinct runs", runs, err)
 	}
 	t.Log("manual reparse replaced the indexed row with a weighted title/content vector and updated token totals")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", model+"@Builtin").Error; err != nil {
+		t.Fatal(err)
+	}
 	plain := utility.GenerateUUID()
 	empty := ""
 	if err := db.Create(&entity.Document{ID: plain, KbID: kb, Name: &pdfName, Location: &pdfLoc, Type: "pdf", ParserID: "one", PipelineID: &empty, Status: &active, ParserConfig: entity.JSONMap{"chunk_token_num": 128}}).Error; err != nil {
@@ -310,6 +318,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.Exec("ALTER TABLE t_pipeline_operation_log ADD CONSTRAINT fixture_reject CHECK (FALSE) NOT VALID").Error; err != nil {
 		t.Fatal(err)
 	}
+	var failedTaskID, failedAttemptID string
 	ingest := func(expected string) {
 		t.Helper()
 		if code, err := docs.Ingest(t.Context(), owner, request); err != nil || code != 0 {
@@ -324,6 +333,15 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 				t.Log(row.Checkpoint)
 			}
 			t.Fatal(expected, err)
+		}
+		attempt := entry.AttemptID
+		if attempt == "" {
+			t.Fatal("missing attempt ID")
+		}
+		if expected == common.IngestionTaskFailed {
+			failedTaskID, failedAttemptID = entry.ID, attempt
+		} else if entry.ID != failedTaskID || attempt == failedAttemptID {
+			t.Fatal("retry must preserve task ID and isolate delivery", entry.ID, attempt)
 		}
 	}
 	ingest(common.IngestionTaskFailed)
@@ -358,6 +376,10 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	chunk, ok = rawChunk.(map[string]any)
 	if err != nil || !ok || chunk["doc_id"] != plain || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
 		t.Fatalf("template chunk=%v err=%v", rawChunk, err)
+	}
+	rawVector, err = json.Marshal(chunk["q_2_vec"])
+	if err != nil || string(rawVector) != "[0.1,0.9]" {
+		t.Fatalf("PDF weighted title/content vector = %s, %v", rawVector, err)
 	}
 	for _, scope := range []struct {
 		id   string

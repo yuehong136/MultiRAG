@@ -2106,9 +2106,9 @@ func (s *DocumentService) ListIngestionTasks(ctx context.Context, userID string,
 	if strings.TrimSpace(userID) == "" {
 		return nil, ErrDatasetAccessDenied
 	}
-	tasks := dao.NewIngestionTaskDAO()
+	tasks := NewIngestionTaskService()
 	if datasetID == nil {
-		return tasks.ListByUserID(userID, page, pageSize)
+		return tasks.ListByUser(userID, nil, page, pageSize)
 	}
 	if strings.TrimSpace(*datasetID) == "" {
 		return nil, ErrDatasetAccessDenied
@@ -2119,7 +2119,7 @@ func (s *DocumentService) ListIngestionTasks(ctx context.Context, userID string,
 		}
 		return nil, err
 	}
-	return tasks.ListByUserIDAndDatasetID(userID, *datasetID, page, pageSize)
+	return tasks.ListByUser(userID, datasetID, page, pageSize)
 }
 
 func normalizeWebDocumentName(name, contentType string, blob []byte) string {

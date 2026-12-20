@@ -29,7 +29,7 @@ func TestRemoveIngestionTasksScratch(t *testing.T) {
 		{"other", f.Prefix + "other", "kb", common.IngestionTaskCreated},
 		{"unreadable", f.owner, "hidden", common.IngestionTaskCreated},
 	} {
-		if err := f.DB.Create(&entity.IngestionTask{ID: row.id, UserID: row.actor, DatasetID: row.kb, Status: row.status, DocumentID: "doc"}).Error; err != nil {
+		if err := f.DB.Create(&entity.IngestionTask{ID: row.id, UserID: row.actor, DatasetID: row.kb, Status: row.status, DocumentID: "doc-" + row.id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

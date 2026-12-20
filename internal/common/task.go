@@ -16,6 +16,13 @@
 
 package common
 
+import "errors"
+
+var (
+	ErrTaskNotFound      = errors.New("ingestion task not found")
+	ErrTaskStateConflict = errors.New("ingestion task state conflict")
+)
+
 const (
 	TaskTypeIngestionTask  = "ingestion_task"
 	IngestionTaskSubject   = "tasks.MULTIRAG"
@@ -28,6 +35,7 @@ const (
 )
 
 type TaskMessage struct {
+	AttemptID       string `json:"attempt_id,omitempty"`
 	DatasetCommitID string `json:"dataset_commit_id,omitempty"`
 	TaskID          string `json:"task_id" binding:"required"`
 	TaskType        string `json:"task_type" binding:"required"`
