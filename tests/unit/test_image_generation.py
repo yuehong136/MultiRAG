@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from openai import APIStatusError, AsyncOpenAI, BadRequestError
@@ -55,17 +55,17 @@ def _driver(monkeypatch: pytest.MonkeyPatch, handler: Any) -> OpenAIImage:
     """The real driver and SDK over a transport that answers in place of OpenAI."""
 
     def client(**options: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        return AsyncOpenAI(**options, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
 
     monkeypatch.setattr(driver_module, "AsyncOpenAI", client)
     return OpenAIImage("synthetic-key", "gpt-image-2", "https://api.openai.test/v1")
 
 
-def _answer(*images: bytes, usage: dict[str, Any] | None = USAGE) -> httpx.Response:
+def _answer(*images: bytes, usage: dict[str, Any] | None = USAGE) -> httpx2.Response:
     body: dict[str, Any] = {"created": 1, "data": [{"b64_json": base64.b64encode(image).decode()} for image in images]}
     if usage is not None:
         body["usage"] = usage
-    return httpx.Response(200, json=body)
+    return httpx2.Response(200, json=body)
 
 
 def test_the_image_format_is_told_from_the_bytes() -> None:
@@ -92,9 +92,9 @@ def test_the_openai_driver_says_which_parameters_its_models_take() -> None:
 
 
 async def test_a_prompt_alone_is_a_generation_with_the_providers_own_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return _answer(PNG, JPEG)
 
@@ -109,9 +109,9 @@ async def test_a_prompt_alone_is_a_generation_with_the_providers_own_parameters(
 
 
 async def test_given_images_make_the_same_call_an_edit(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return _answer(WEBP, usage=None)
 
@@ -130,9 +130,9 @@ async def test_given_images_make_the_same_call_an_edit(monkeypatch: pytest.Monke
 
 
 async def test_every_declared_parameter_may_be_set_whether_the_call_generates_or_edits(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return _answer(PNG)
 
@@ -153,8 +153,10 @@ async def test_every_declared_parameter_may_be_set_whether_the_call_generates_or
     assert sent == OpenAIImage.PARAMETERS.keys() - OpenAIImage.GENERATION_ONLY == chosen.keys() - {"moderation"}
 
 
-@pytest.mark.parametrize("answer", [httpx.Response(200, json={"created": 1, "data": []}), httpx.Response(200, json={"created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]})])
-async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
+@pytest.mark.parametrize(
+    "answer", [httpx2.Response(200, json={"created": 1, "data": []}), httpx2.Response(200, json={"created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]})]
+)
+async def test_an_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response) -> None:
     with pytest.raises(ValueError, match="without an image"):
         await _driver(monkeypatch, lambda _request: answer).async_generate("a red kite")
 
@@ -173,12 +175,12 @@ REFUSAL = {
 
 async def test_a_request_the_safety_system_refuses_is_told_apart_from_other_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ImageRefusedError, match="rejected by the safety system") as refused:
-        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=REFUSAL)).async_generate("a red kite")
+        await _driver(monkeypatch, lambda _request: httpx2.Response(400, json=REFUSAL)).async_generate("a red kite")
     assert refused.value.stage == "output"
 
     other = {"error": {"message": "Invalid size", "type": "invalid_request_error", "param": "size", "code": "invalid_value"}}
     with pytest.raises(BadRequestError, match="Invalid size"):
-        await _driver(monkeypatch, lambda _request: httpx.Response(400, json=other)).async_generate("a red kite", size="1x1")
+        await _driver(monkeypatch, lambda _request: httpx2.Response(400, json=other)).async_generate("a red kite", size="1x1")
 
 
 class _Bundle:
@@ -582,9 +584,9 @@ async def test_an_image_beside_structured_content_is_kept_and_a_broken_one_is_no
 
 async def test_the_connection_check_is_one_cheap_real_image(monkeypatch: pytest.MonkeyPatch) -> None:
     requests: list[dict[str, Any]] = []
-    outcome: dict[str, httpx.Response] = {"answer": _answer(PNG)}
+    outcome: dict[str, httpx2.Response] = {"answer": _answer(PNG)}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(json.loads(request.content))
         return outcome["answer"]
 
@@ -594,7 +596,7 @@ async def test_the_connection_check_is_one_cheap_real_image(monkeypatch: pytest.
     assert await verify_model("OpenAI", "synthetic-key", "https://api.openai.test/v1", declaration) == {"verified": True, "model_name": "gpt-image-2", "model_type": "image_generation"}
     assert requests == [{"model": "gpt-image-2", "prompt": "A plain blue square", "size": "1024x1024", "quality": "low"}]
 
-    outcome["answer"] = httpx.Response(401, json={"error": {"message": "Incorrect API key provided: synthetic-key", "type": "invalid_request_error"}})
+    outcome["answer"] = httpx2.Response(401, json={"error": {"message": "Incorrect API key provided: synthetic-key", "type": "invalid_request_error"}})
     with pytest.raises(ValueError) as failure:
         await verify_model("OpenAI", "synthetic-key", "https://api.openai.test/v1", declaration)
     assert "synthetic-key" not in str(failure.value)
@@ -678,27 +680,27 @@ def _ark(monkeypatch: pytest.MonkeyPatch, handler: Any, key: str = "synthetic-ke
     """The real driver and SDK over a transport that answers in place of Ark."""
 
     def client(**options: Any) -> AsyncOpenAI:
-        return AsyncOpenAI(**options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        return AsyncOpenAI(**options, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
 
     monkeypatch.setattr(driver_module, "AsyncOpenAI", client)
     return VolcEngineImage(key, SEEDREAM, "https://ark.test/api/v3")
 
 
-def _ark_answer(*images: tuple[bytes, dict[str, Any]], usage: dict[str, Any] | None = None) -> httpx.Response:
+def _ark_answer(*images: tuple[bytes, dict[str, Any]], usage: dict[str, Any] | None = None) -> httpx2.Response:
     """An answer as Seedream 5.5 gives it: each image with what Ark says about it, the counts in the usage."""
     data = [{"b64_json": base64.b64encode(image).decode(), **facts} for image, facts in images]
-    return httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": data, "usage": usage or {**ARK_USAGE, "generated_images": len(images)}})
+    return httpx2.Response(200, json={"model": SEEDREAM, "created": 1, "data": data, "usage": usage or {**ARK_USAGE, "generated_images": len(images)}})
 
 
-def _ark_error(status: int, code: str, message: str, param: str | None = None) -> httpx.Response:
+def _ark_error(status: int, code: str, message: str, param: str | None = None) -> httpx2.Response:
     error = {"code": code, "message": f"{message} Request id: 021781234567890abcdef0123456789abcdef", "type": "BadRequest" if status == 400 else "Error"}
-    return httpx.Response(status, json={"error": {**error, "param": param} if param else error})
+    return httpx2.Response(status, json={"error": {**error, "param": param} if param else error})
 
 
-def _recorder(answer: httpx.Response) -> tuple[list[httpx.Request], Any]:
-    requests: list[httpx.Request] = []
+def _recorder(answer: httpx2.Response) -> tuple[list[httpx2.Request], Any]:
+    requests: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return answer
 
@@ -851,12 +853,12 @@ async def test_a_split_answers_with_the_base_image_and_every_layer_as_ark_descri
 @pytest.mark.parametrize(
     "answer",
     [
-        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [], "usage": ARK_USAGE}),
-        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"url": "https://ark.test/expires-tomorrow.png", "size": "1024x1024"}]}),
-        httpx.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]}),
+        httpx2.Response(200, json={"model": SEEDREAM, "created": 1, "data": [], "usage": ARK_USAGE}),
+        httpx2.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"url": "https://ark.test/expires-tomorrow.png", "size": "1024x1024"}]}),
+        httpx2.Response(200, json={"model": SEEDREAM, "created": 1, "data": [{"b64_json": base64.b64encode(b"not an image").decode()}]}),
     ],
 )
-async def test_a_seedream_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response) -> None:
+async def test_a_seedream_answer_without_an_image_is_a_failure(monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response) -> None:
     with pytest.raises(ValueError, match="without an image"):
         await _ark(monkeypatch, lambda _request: answer).async_generate("a red kite")
 
