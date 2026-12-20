@@ -151,7 +151,7 @@ func main() {
 		os.Exit(2)
 	}
 	if args.version {
-		fmt.Printf("MultiRAG version: %s\n", utility.GetMultiRAGVersion())
+		fmt.Printf("MultiRAG version: %s\n", common.GetMultiRAGVersion())
 		return
 	}
 	if err = run(args); err != nil {
@@ -419,7 +419,7 @@ func startServer(config *server.Config, name string) {
 				"  / /  / / /_/ / / /_/ / _, _/ ___ / /_/ /  \n" +
 				" /_/  /_/\\__,_/_/\\__/_/_/ |_/_/  |_\\____/   \n",
 		)
-		common.Info(fmt.Sprintf("MultiRAG Go Version: %s", utility.GetMultiRAGVersion()))
+		common.Info(fmt.Sprintf("MultiRAG Go Version: %s", common.GetMultiRAGVersion()))
 		common.Info(fmt.Sprintf("Server starting on port: %d", config.Server.Port))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.Fatal("Failed to start server", zap.Error(err))
@@ -606,7 +606,7 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 	}
 
 	// Print version
-	common.Info("MultiRAG version", zap.String("version", utility.GetMultiRAGVersion()))
+	common.Info("MultiRAG version", zap.String("version", common.GetMultiRAGVersion()))
 
 	// Report loaded sections without printing their values.
 	server.PrintAll()
@@ -621,7 +621,7 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) {
 
 	// Start server in a goroutine
 	go func() {
-		common.Info(fmt.Sprintf("Admin Go Version: %s", utility.GetMultiRAGVersion()))
+		common.Info(fmt.Sprintf("Admin Go Version: %s", common.GetMultiRAGVersion()))
 		common.Info(fmt.Sprintf("Starting MultiRAG admin server on port: %d", cfg.Admin.Port))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.Fatal("Failed to start server", zap.Error(err))
