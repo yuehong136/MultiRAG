@@ -32,6 +32,7 @@ type ToolInvocationContext struct {
 	// internal
 	err     error
 	skipped bool
+	retries int
 	mu      sync.Mutex
 }
 
@@ -87,6 +88,11 @@ func NewRetryToolMiddleware(cfg *ToolRetryConfig) ToolInvokeMiddleware {
 			}
 			var lastErr error
 			for attempt := 0; attempt <= rc.MaxAttempts; attempt++ {
+				if attempt > 0 {
+					ictx.mu.Lock()
+					ictx.retries++
+					ictx.mu.Unlock()
+				}
 				result, err := next(ctx, ictx)
 				if err == nil {
 					return result, nil

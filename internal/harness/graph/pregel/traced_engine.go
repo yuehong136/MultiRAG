@@ -100,6 +100,9 @@ func (te *TracedEngine) SetCallbacks(cb *CallbackManager) {
 // Run executes the graph with tracing and callbacks.
 func (te *TracedEngine) Run(ctx context.Context, input any, mode types.StreamMode) (<-chan any, <-chan error) {
 	callbacks := te.callbacks.Load()
+	if callbacks == nil {
+		callbacks = te.inner.callbacks
+	}
 	if !te.cfg.enabled && callbacks == nil {
 		return te.inner.Run(ctx, input, mode)
 	}
@@ -107,6 +110,7 @@ func (te *TracedEngine) Run(ctx context.Context, input any, mode types.StreamMod
 	// Extract thread ID and graph name.
 	inner := *te.inner
 	inner.callbacks = callbacks
+	inner.tracedCallbacks = true
 	threadID := inner.getThreadID()
 	inner.config = types.NewRunnableConfig().Merge(inner.config).WithThreadID(threadID)
 	graphName := "state_graph"
@@ -243,7 +247,7 @@ func wrapErrChWithCallback(ctx context.Context, done <-chan struct{}, errCh <-ch
 		}
 		// Dispatch callbacks.
 		if callbacks != nil {
-			callbacks.RunEnd(ctx, graphName, threadID, err)
+			callbacks.RunEnd(context.WithoutCancel(ctx), graphName, threadID, err)
 		}
 		// End root span.
 		if graphSpan != nil {

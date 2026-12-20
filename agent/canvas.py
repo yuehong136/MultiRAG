@@ -25,7 +25,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from contextvars import copy_context
 from copy import deepcopy
 from functools import partial
@@ -37,6 +37,7 @@ from agent.a2ui import A2UI_EVENT
 from agent.component import component_class
 from agent.component.base import ComponentBase
 from agent.dsl_migration import normalize_chunker_dsl
+from agent.harness import CanvasRecorder
 from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
@@ -366,6 +367,8 @@ class Canvas(Graph):
         canvas_id: str | None = None,
         custom_header: Any = None,
         run_context: RunContext | None = None,
+        *,
+        event_recorder: CanvasRecorder | None = None,
     ) -> None:
         self.globals = {
             "sys.query": "",
@@ -385,6 +388,7 @@ class Canvas(Graph):
             run_context=run_context,
         )
         self._id = canvas_id
+        self._event_recorder = event_recorder
 
     def load(self) -> None:
         self._mcp_openers: list[Callable[[list[MCPToolCallSession]], None]] = []
@@ -501,7 +505,9 @@ class Canvas(Graph):
 
     async def run(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         usage = AgentRunUsage(self._tenant_id, self.artifact_session_id or self._id or self.task_id, self.artifact_owner_id)
-        async with self.mcp_sessions(), aclosing(self._run_impl(**kwargs)) as events:
+        recorder = self._event_recorder
+        observation = recorder.turn(self._tenant_id, self.artifact_owner_id) if recorder is not None else nullcontext()
+        async with observation as record, self.mcp_sessions(), aclosing(self._run_impl(**kwargs)) as events:
             while True:
                 # Do not expose this turn's context to the consumer between yields.
                 token = agent_run_usage.set(usage)
@@ -513,6 +519,8 @@ class Canvas(Graph):
                     break
                 if event.get("event") == "workflow_finished":
                     event["data"]["usage"] = usage.snapshot()
+                if record is not None:
+                    record(event)
                 yield event
 
     async def _run_impl(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:

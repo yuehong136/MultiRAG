@@ -188,6 +188,23 @@ func (m *CallbackManager) NodeEnd(ctx context.Context, nodeName string, step int
 	}
 }
 
+// StateCommitCallback is an optional observer of successful reduced channel
+// values. Receivers must not modify the map. Existing GraphCallbacks need no changes.
+type StateCommitCallback interface {
+	OnStateCommit(ctx context.Context, values map[string]any, step int)
+}
+
+func (m *CallbackManager) stateCommit(ctx context.Context, values map[string]any, step int) {
+	m.mu.RLock()
+	cbs := m.checkpointCallbacks
+	m.mu.RUnlock()
+	for _, cb := range cbs {
+		if observer, ok := cb.(StateCommitCallback); ok {
+			observer.OnStateCommit(ctx, values, step)
+		}
+	}
+}
+
 // CheckpointSave dispatches OnCheckpointSave to all checkpoint callbacks.
 func (m *CallbackManager) CheckpointSave(ctx context.Context, threadID, checkpointID string, step int) {
 	m.mu.RLock()

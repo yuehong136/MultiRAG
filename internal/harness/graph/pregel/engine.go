@@ -35,6 +35,7 @@ import (
 //	)
 type Engine struct {
 	callbacks           *CallbackManager
+	tracedCallbacks     bool // TracedEngine reports run boundaries after its forwarding loop
 	graph               types.StateGraph
 	checkpointer        checkpoint.BaseCheckpointer
 	interrupts          map[string]bool
@@ -177,6 +178,23 @@ func WithBackgroundExecutor(exec *BackgroundExecutor) EngineOption {
 	}
 }
 
+// WithCallbacks attaches lifecycle observers to graph executions.
+func WithCallbacks(cb *CallbackManager) EngineOption {
+	return func(e *Engine) { e.callbacks = cb }
+}
+
+// ResumeFork runs against a new checkpoint thread and independent observer,
+// preserving graph options and the caller's application configuration.
+func (e *Engine) ResumeFork(ctx context.Context, saver checkpoint.BaseCheckpointer, threadID, checkpointID string, callbacks *CallbackManager) (any, error) {
+	branch := *e
+	branch.config = types.NewRunnableConfig().Merge(e.config).WithThreadID(threadID).WithRunID(threadID)
+	branch.config.Set(constants.ConfigKeyThreadID, threadID)
+	branch.config.Set(constants.ConfigKeyCheckpointID, checkpointID)
+	branch.checkpointer = saver
+	branch.callbacks = callbacks
+	return branch.RunSync(ctx, nil)
+}
+
 // ExecuteResult represents the result of graph execution.
 type ExecuteResult struct {
 	// Final state of the graph.
@@ -205,6 +223,21 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 	e.dagChoices = make(map[string]map[string]bool)
 	go func() {
 		defer close(errCh)
+		threadID := e.getThreadID()
+		var exitErr error
+		// The error channel belongs to the caller. Reading it back here would
+		// race a caller consuming a failure before graph.end is dispatched.
+		defer func() {
+			if e.callbacks != nil && !e.tracedCallbacks {
+				e.callbacks.RunEnd(context.WithoutCancel(ctx), "state_graph", threadID, exitErr)
+			}
+			if exitErr != nil {
+				errCh <- exitErr
+			}
+		}()
+		if e.callbacks != nil && !e.tracedCallbacks {
+			e.callbacks.RunStart(ctx, "state_graph", threadID)
+		}
 
 		// Create stream manager for event streaming
 		streamManager := NewStreamManager(mode, 100)
@@ -264,13 +297,10 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 		// A nil input resumes a saved run without writing replacement state.
 		if input != nil {
 			if err := e.applyInput(channelRegistry, input); err != nil {
-				errCh <- fmt.Errorf("failed to apply input: %w", err)
+				exitErr = fmt.Errorf("failed to apply input: %w", err)
 				return
 			}
 		}
-
-		// Get thread ID for checkpointing
-		threadID := e.getThreadID()
 
 		pipelineCtx = context.WithValue(pipelineCtx, interrupt.ThreadIDCtxKey{}, threadID)
 		if !interrupt.IsInterruptContext(pipelineCtx) {
@@ -290,35 +320,35 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			}
 			data, err := e.checkpointer.Get(ctx, cpConfig)
 			if err != nil {
-				errCh <- fmt.Errorf("failed to load checkpoint: %w", err)
+				exitErr = fmt.Errorf("failed to load checkpoint: %w", err)
 				return
 			}
 			if data == nil {
-				errCh <- fmt.Errorf("resume checkpoint not found")
+				exitErr = fmt.Errorf("resume checkpoint not found")
 				return
 			}
 			cpData := maps.Clone(data)
 			if raw, ok := cpData["__step__"]; ok {
 				step, err = strconv.Atoi(fmt.Sprint(raw))
 				if err != nil || step < 0 {
-					errCh <- fmt.Errorf("invalid checkpoint step")
+					exitErr = fmt.Errorf("invalid checkpoint step")
 					return
 				}
 				lastCompletedNode, ok = cpData["__last_completed_node__"].(string)
 				if !ok {
-					errCh <- fmt.Errorf("invalid checkpoint last node")
+					exitErr = fmt.Errorf("invalid checkpoint last node")
 					return
 				}
 				encoded, ok := cpData["__completed_tasks__"].(string)
 				if !ok {
-					errCh <- fmt.Errorf("invalid completed tasks")
+					exitErr = fmt.Errorf("invalid completed tasks")
 					return
 				}
 				if encoded != "" {
 					completedTasks = deserializeStringSet(encoded)
 				}
 				if lastCompletedNode != "" && (!completedTasks[lastCompletedNode] || e.getNode(lastCompletedNode) == nil) {
-					errCh <- fmt.Errorf("invalid completed node")
+					exitErr = fmt.Errorf("invalid completed node")
 					return
 				}
 				if names, ok := cpData["__pending__"].(string); ok && names != "" {
@@ -328,7 +358,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				if raw, ok := cpData["__sub_state__"]; ok {
 					encoded, ok := raw.(string)
 					if !ok || json.Unmarshal([]byte(encoded), &subStates) != nil {
-						errCh <- fmt.Errorf("invalid subgraph checkpoint")
+						exitErr = fmt.Errorf("invalid subgraph checkpoint")
 						return
 					}
 				}
@@ -336,7 +366,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					dec := json.NewDecoder(strings.NewReader(encoded))
 					dec.UseNumber()
 					if err := dec.Decode(&lastState); err != nil {
-						errCh <- fmt.Errorf("invalid last state: %w", err)
+						exitErr = fmt.Errorf("invalid last state: %w", err)
 						return
 					}
 				}
@@ -346,12 +376,12 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			}
 			e.registerMapKeys(channelRegistry, cpData)
 			if err := channelRegistry.RestoreFromCheckpoint(cpData); err != nil {
-				errCh <- fmt.Errorf("failed to restore from checkpoint: %w", err)
+				exitErr = fmt.Errorf("failed to restore from checkpoint: %w", err)
 				return
 			}
 			state, err := e.buildOutput(channelRegistry, lastState)
 			if err != nil {
-				errCh <- err
+				exitErr = err
 				return
 			}
 			lastState = e.mergeStates(lastState, state)
@@ -427,14 +457,14 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			// Check context cancellation at each superstep.
 			select {
 			case <-ctx.Done():
-				errCh <- ctx.Err()
+				exitErr = ctx.Err()
 				return
 			default:
 			}
 
 			// Check recursion limit
 			if step >= e.recursionLimit {
-				errCh <- &errors.GraphRecursionError{Limit: e.recursionLimit}
+				exitErr = &errors.GraphRecursionError{Limit: e.recursionLimit}
 				return
 			}
 
@@ -449,7 +479,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				for _, name := range pending {
 					node := e.getNode(name)
 					if node == nil {
-						errCh <- &errors.NodeNotFoundError{NodeName: name}
+						exitErr = &errors.NodeNotFoundError{NodeName: name}
 						return
 					}
 					tasks = append(tasks, e.createTask(node, lastState, e.getTriggers(node), nil))
@@ -459,7 +489,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				tasks, triggers, err = e.prepareNextTasks(ctx, channelRegistry, completedTasks, lastCompletedNode, lastState)
 			}
 			if err != nil {
-				errCh <- fmt.Errorf("failed to prepare next tasks: %w", err)
+				exitErr = fmt.Errorf("failed to prepare next tasks: %w", err)
 				return
 			}
 
@@ -480,7 +510,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					names[i] = task.Name
 				}
 				if err := pause(step, names, nil); err != nil {
-					errCh <- fmt.Errorf("failed to save checkpoint: %w", err)
+					exitErr = fmt.Errorf("failed to save checkpoint: %w", err)
 					return
 				}
 				interruptNames := make([]string, len(interruptedTasks))
@@ -492,7 +522,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					e.callbacks.Interrupt(ctx, interruptNames, step)
 				}
 
-				errCh <- &errors.GraphInterrupt{}
+				exitErr = &errors.GraphInterrupt{}
 				return
 			}
 
@@ -520,13 +550,13 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				e.callbacks.StepEnd(ctx, step, stepErr)
 			}
 			if err != nil {
-				errCh <- fmt.Errorf("failed to execute tasks: %w", err)
+				exitErr = fmt.Errorf("failed to execute tasks: %w", err)
 				return
 			}
 
 			// Mark tasks as completed and track last state
 			if err := ctx.Err(); err != nil {
-				errCh <- err
+				exitErr = err
 				return
 			}
 			var interrupted error
@@ -541,7 +571,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					if value, ok := interrupt.GetInterruptValue(result.Err); ok {
 						data, err := json.Marshal(value)
 						if err != nil {
-							errCh <- fmt.Errorf("encode subgraph state: %w", err)
+							exitErr = fmt.Errorf("encode subgraph state: %w", err)
 							return
 						}
 						states[result.Name] = data
@@ -549,7 +579,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 					continue
 				}
 				if result.Err != nil {
-					errCh <- fmt.Errorf("node %s failed in step %d: %w", result.Name, step, result.Err)
+					exitErr = fmt.Errorf("node %s failed in step %d: %w", result.Name, step, result.Err)
 					return
 				}
 				completedTasks[result.Name] = true
@@ -559,14 +589,17 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 
 			_, err = e.applyWrites(channelRegistry, results, triggers)
 			if err != nil {
-				errCh <- fmt.Errorf("failed to apply writes: %w", err)
+				exitErr = fmt.Errorf("failed to apply writes: %w", err)
 				return
 			}
 
 			values, err := channelRegistry.GetValues()
 			if err != nil {
-				errCh <- fmt.Errorf("read updated channels: %w", err)
+				exitErr = fmt.Errorf("read updated channels: %w", err)
 				return
+			}
+			if e.callbacks != nil && interrupted == nil {
+				e.callbacks.stateCommit(ctx, values, step)
 			}
 			// Conditional edges must see reduced values, not just the last node's delta.
 			if _, mapState := lastState.(map[string]any); mapState && len(values) > 0 {
@@ -574,27 +607,27 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			}
 			if interrupted != nil {
 				if err := pause(step, interruptTaskNames, states); err != nil {
-					errCh <- fmt.Errorf("save interrupted tasks: %w", err)
+					exitErr = fmt.Errorf("save interrupted tasks: %w", err)
 					return
 				}
 				streamManager.EmitInterrupt(step, interruptTaskNames)
 				if e.callbacks != nil {
 					e.callbacks.Interrupt(ctx, interruptTaskNames, step)
 				}
-				errCh <- interrupted
+				exitErr = interrupted
 				return
 			}
 			streamManager.EmitValues(step, values)
 			if e.shouldInterruptAfter(results) {
 				if err := pause(step+1, nil, nil); err != nil {
-					errCh <- fmt.Errorf("save after checkpoint: %w", err)
+					exitErr = fmt.Errorf("save after checkpoint: %w", err)
 					return
 				}
 				streamManager.EmitInterrupt(step, []string{lastCompletedNode})
 				if e.callbacks != nil {
 					e.callbacks.Interrupt(ctx, []string{lastCompletedNode}, step)
 				}
-				errCh <- &errors.GraphInterrupt{}
+				exitErr = &errors.GraphInterrupt{}
 				return
 			}
 
@@ -607,12 +640,12 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				case types.DurabilitySync:
 					// Synchronous save - block until complete
 					if err := e.saveCheckpoint(ctx, threadID, checkpointID, step, checkpoint); err != nil {
-						errCh <- fmt.Errorf("failed to save checkpoint: %w", err)
+						exitErr = fmt.Errorf("failed to save checkpoint: %w", err)
 						return
 					}
 				case types.DurabilityAsync:
 					if err := waitWrite(); err != nil {
-						errCh <- err
+						exitErr = err
 						return
 					}
 					done := make(chan error, 1)
@@ -625,7 +658,7 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				default:
 					// Default to sync behavior
 					if err := e.saveCheckpoint(ctx, threadID, checkpointID, step, checkpoint); err != nil {
-						errCh <- fmt.Errorf("failed to save checkpoint: %w", err)
+						exitErr = fmt.Errorf("failed to save checkpoint: %w", err)
 						return
 					}
 				}
@@ -637,21 +670,21 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 		// Get final state
 		finalState, err := e.buildOutput(channelRegistry, lastState)
 		if err != nil {
-			errCh <- fmt.Errorf("failed to build output: %w", err)
+			exitErr = fmt.Errorf("failed to build output: %w", err)
 			return
 		}
 
 		// Save deferred checkpoints for DurabilityExit mode
 		if e.config.Durability == types.DurabilityExit {
 			if err := e.saveDeferredCheckpoints(ctx); err != nil {
-				errCh <- fmt.Errorf("failed to save deferred checkpoints: %w", err)
+				exitErr = fmt.Errorf("failed to save deferred checkpoints: %w", err)
 				return
 			}
 		}
 
 		// Emit final event
 		if err := waitWrite(); err != nil {
-			errCh <- err
+			exitErr = err
 			return
 		}
 		streamManager.EmitFinal(step, finalState)

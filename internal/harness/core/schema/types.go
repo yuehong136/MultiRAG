@@ -149,8 +149,9 @@ func RegisterName[T any](name string) {
 
 // StreamReader is a generic buffered stream reader.
 type StreamReader[M any] struct {
-	ch     chan streamFrame[M]
-	closed bool
+	ch        chan streamFrame[M]
+	closed    bool
+	onReceive func(M, error)
 }
 
 type streamFrame[M any] struct {
@@ -163,12 +164,26 @@ func NewStreamReader[M any]() *StreamReader[M] {
 	return &StreamReader[M]{ch: make(chan streamFrame[M], 64)}
 }
 
+// Observe attaches an observer before handing this reader to its consumer.
+// It observes actual reads without consuming ahead or creating a forwarding goroutine.
+func (sr *StreamReader[M]) Observe(fn func(M, error)) {
+	previous := sr.onReceive
+	sr.onReceive = func(m M, err error) {
+		if previous != nil {
+			previous(m, err)
+		}
+		fn(m, err)
+	}
+}
+
 // Recv reads the next item, blocking until available.
 func (sr *StreamReader[M]) Recv() (M, error) {
 	frame, ok := <-sr.ch
 	if !ok {
-		var zero M
-		return zero, io.EOF
+		frame.Err = io.EOF
+	}
+	if sr.onReceive != nil {
+		sr.onReceive(frame.Data, frame.Err)
 	}
 	return frame.Data, frame.Err
 }
