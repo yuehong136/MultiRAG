@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -118,7 +119,10 @@ async def test_generator_base64_matches_file_and_message_downloads(monkeypatch: 
 
     with caplog.at_level(logging.INFO):
         info = generator._invoke()
-    assert set(info) == {"doc_id", "filename", "mime_type", "size", "base64", "include_download_info_in_content"}
+    assert set(info) == {"doc_id", "filename", "mime_type", "size", "base64", "include_download_info_in_content", "preview_url"}
+    link = urlsplit(info["preview_url"])
+    assert link.path == f"/api/v1/agents/attachments/{info['doc_id']}/preview"
+    assert parse_qs(link.query) == {"ext": [output_format], "mime_type": [mime_type]}
     assert info["filename"] == generated.name and info["mime_type"] == mime_type and info["size"] == len(raw)
     assert base64.b64decode(info["base64"], validate=True) == objects[("owner", info["doc_id"])] == raw
     assert json.loads(generator.output("download")) == info
