@@ -34,7 +34,7 @@ import (
 
 const searxngPromptTokenLimit = 200000
 
-var searxngDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+var searchDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
 
 var searxngNewlinePattern = regexp.MustCompile(`\n+`)
 
@@ -138,7 +138,7 @@ func (c *searxngComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		return nil, fmt.Errorf("canvas: SearXNG: %w", invokeErr)
 	}
 
-	chunks, docAggs := buildSearXNGReferences(results)
+	chunks, docAggs := buildWebSearchReferences(results, "content", "url")
 	if state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); stateErr == nil && state != nil {
 		state.SetRetrievalReferences(chunks, docAggs)
 	}
@@ -152,7 +152,7 @@ func (c *searxngComponent) Stream(_ context.Context, _ map[string]any) (<-chan m
 	return nil, nil
 }
 
-func buildSearXNGReferences(results []any) ([]map[string]any, []map[string]any) {
+func buildWebSearchReferences(results []any, contentField, urlField string) ([]map[string]any, []map[string]any) {
 	chunks := make([]map[string]any, 0, len(results))
 	docAggs := make([]map[string]any, 0, len(results))
 	for _, result := range results {
@@ -160,11 +160,11 @@ func buildSearXNGReferences(results []any) ([]map[string]any, []map[string]any) 
 		if !ok {
 			continue
 		}
-		content, _ := item["content"].(string)
+		content, _ := item[contentField].(string)
 		if content == "" {
 			continue
 		}
-		content = searxngDataImagePattern.ReplaceAllString(content, "")
+		content = searchDataImagePattern.ReplaceAllString(content, "")
 		runes := []rune(content)
 		if len(runes) > 10000 {
 			content = string(runes[:10000])
@@ -173,10 +173,10 @@ func buildSearXNGReferences(results []any) ([]map[string]any, []map[string]any) 
 			continue
 		}
 
-		documentID := strconv.Itoa(hashSearXNGString(content, 100000000))
-		displayID := strconv.Itoa(hashSearXNGString(documentID, 500))
+		documentID := strconv.Itoa(hashWebReference(content, 100000000))
+		displayID := strconv.Itoa(hashWebReference(documentID, 500))
 		title := searxngText(item["title"])
-		resultURL := searxngText(item["url"])
+		resultURL := searxngText(item[urlField])
 		chunks = append(chunks, map[string]any{
 			"id":                displayID,
 			"chunk_id":          documentID,
@@ -250,7 +250,7 @@ func searxngPromptField(value any) string {
 	return searxngNewlinePattern.ReplaceAllString(searxngText(value), " ")
 }
 
-func hashSearXNGString(value string, modulus int) int {
+func hashWebReference(value string, modulus int) int {
 	digest := sha1.Sum([]byte(value))
 	result := 0
 	for _, part := range digest {

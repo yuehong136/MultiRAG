@@ -112,7 +112,7 @@ func TestGitHub_ParseResponse(t *testing.T) {
 	})
 	tool := NewGitHubToolWithDefaults(helper, githubParams{TopN: 17})
 	out, err := tool.InvokableRun(context.Background(),
-		`{"query":"ragflow"}`)
+		`{"query":"ragflow","top_n":101}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}

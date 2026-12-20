@@ -114,8 +114,8 @@ func TestSearXNGInvokePreservesRawJSONPromptAndReferences(t *testing.T) {
 	}
 
 	cleaned := "MultiRAG content  remains"
-	documentID := hashSearXNGString(cleaned, 100000000)
-	referenceID := hashSearXNGString(strconv.Itoa(documentID), 500)
+	documentID := hashWebReference(cleaned, 100000000)
+	referenceID := hashWebReference(strconv.Itoa(documentID), 500)
 	if documentID != 93594093 || referenceID != 94 {
 		t.Fatalf("hash parity = %d/%d, want Python 93594093/94", documentID, referenceID)
 	}

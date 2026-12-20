@@ -174,6 +174,9 @@ func TestArxiv_FullRoundtrip(t *testing.T) {
 </feed>`
 
 	srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("max_results") != "12" || r.URL.Query().Get("sortBy") != "submittedDate" {
+			t.Error("model arguments replaced saved configuration")
+		}
 		w.Header().Set("Content-Type", "application/atom+xml")
 		_, _ = w.Write([]byte(canned))
 	}))
@@ -185,7 +188,7 @@ func TestArxiv_FullRoundtrip(t *testing.T) {
 		Transport: rewriteHostTransport(srv.URL),
 	})
 	tool := NewArxivToolWith(helper)
-	out, err := tool.InvokableRun(context.Background(), `{"query":"rag"}`)
+	out, err := tool.InvokableRun(context.Background(), `{"query":"rag","top_n":5,"sort_by":"relevance"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
