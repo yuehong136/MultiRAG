@@ -10,9 +10,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"multirag/internal/common"
-	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -93,6 +91,8 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 }
 
 type customModelExtra struct {
+	Tools        *bool    `json:"is_tools,omitempty"`
+	Verify       string   `json:"verify,omitempty"`
 	MaxTokens    int      `json:"max_tokens"`
 	MaxDimension int      `json:"max_dimension"`
 	Dimensions   []int    `json:"dimensions"`
@@ -245,24 +245,6 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 		bound.ModelConfig = selected
 	}
 	return bound, common.CodeSuccess, nil
-}
-
-func createProviderInstanceRow(providerID string, instance *entity.TenantModelInstance) error {
-	return dao.DB.Transaction(func(tx *gorm.DB) error {
-		var provider entity.TenantModelProvider
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", providerID).First(&provider).Error; err != nil {
-			return err
-		}
-		var existing entity.TenantModelInstance
-		err := tx.Where("provider_id = ? AND instance_name = ?", providerID, instance.InstanceName).First(&existing).Error
-		if err == nil {
-			return errProviderInstanceExists
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		return tx.Create(instance).Error
-	})
 }
 
 // Keep the first capability in ModelType for existing single-type consumers.

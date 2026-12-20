@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
@@ -173,39 +174,51 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	common.SuccessWithData(c, model, "success")
 }
 
-type CreateProviderInstanceRequest struct {
-	InstanceName string `json:"instance_name" binding:"required"`
-	APIKey       string `json:"api_key"`
-	BaseURL      string `json:"base_url"`
-	Region       string `json:"region"`
+func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
+	h.saveInstance(c, "")
 }
 
-func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
-	providerName := c.Param("provider_name")
-	if providerName == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
-		return
-	}
-
-	var req CreateProviderInstanceRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ErrorWithCode(c, common.CodeBadRequest, err.Error())
-		return
-	}
-
+func (h *ProviderHandler) saveInstance(c *gin.Context, selector string) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
-	userID := user.ID
-
-	errorCode, err := h.modelProviderService.CreateProviderInstance(providerName, req.InstanceName, req.APIKey, userID, req.Region, req.BaseURL)
-	if err != nil {
-		common.ErrorWithCode(c, errorCode, err.Error())
+	fields, err := objectRequest(c)
+	invalid := func() { common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance changes") }
+	if err != nil || len(fields) == 0 || len(fields) == 1 && fields["verify"] != nil {
+		invalid()
 		return
 	}
-
+	for key, value := range fields {
+		switch key {
+		case "instance_name", "api_key", "region", "base_url", "model_info", "clear_api_key", "verify":
+		default:
+			invalid()
+			return
+		}
+		if bytes.Equal(value, []byte("null")) {
+			invalid()
+			return
+		}
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		invalid()
+		return
+	}
+	var req service.InstanceChange
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		invalid()
+		return
+	}
+	code, err = h.modelProviderService.SaveInstance(c.Request.Context(), user.ID, c.Param("provider_name"), selector, req)
+	if err != nil {
+		common.ResponseWithCodeData(c, code, nil, "Unable to save provider instance")
+		return
+	}
 	common.SuccessWithMessage(c, "success")
 }
 
@@ -323,49 +336,8 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 	common.SuccessNoData(c, "success")
 }
 
-type AlterProviderInstanceRequest struct {
-	InstanceName string  `json:"instance_name"`
-	APIKey       *string `json:"api_key"`
-}
-
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
-	user, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
-		return
-	}
-	fields, err := objectRequest(c)
-	if err != nil || len(fields) == 0 {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance changes")
-		return
-	}
-	var req AlterProviderInstanceRequest
-	for field, raw := range fields {
-		var value *string
-		if json.Unmarshal(raw, &value) != nil || value == nil {
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance field")
-			return
-		}
-		switch field {
-		case "instance_name":
-			if *value == "" {
-				common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Empty instance name")
-				return
-			}
-			req.InstanceName = *value
-		case "api_key":
-			req.APIKey = value
-		default:
-			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Unexpected instance field")
-			return
-		}
-	}
-	code, err = h.modelProviderService.AlterProviderInstance(user.ID, c.Param("provider_name"), c.Param("instance_name"), req.InstanceName, req.APIKey)
-	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, "Unable to update provider instance")
-		return
-	}
-	common.SuccessNoData(c, "success")
+	h.saveInstance(c, c.Param("instance_name"))
 }
 
 type DropProviderInstanceRequest struct {

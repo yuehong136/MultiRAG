@@ -174,6 +174,14 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 		return nil, common.CodeServerError, err
 	}
 
+	var names []string
+	if err := dao.DB.Model(&entity.TenantModelProvider{}).Joins("JOIN tenant_model_instance i ON i.provider_id = tenant_model_provider.id").Where("tenant_id = ?", tenantID).Distinct("provider_name").Pluck("provider_name", &names).Error; err != nil {
+		return nil, common.CodeServerError, err
+	}
+	configured := map[string]bool{}
+	for _, name := range names {
+		configured[name] = true
+	}
 	result := []map[string]interface{}{}
 	for _, providerName := range providerNames {
 		if m.providerManager == nil {
@@ -187,6 +195,7 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 			return nil, common.CodeServerError, err
 		}
 		provider["name"] = providerName
+		provider["has_instance"] = configured[providerName]
 		result = append(result, provider)
 	}
 
@@ -194,21 +203,28 @@ func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[strin
 }
 
 func (m *ModelProviderService) DeleteModelProvider(userID, providerName string) (common.ErrorCode, error) {
-	inUse := errors.New("remove provider instances first")
-	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
-		var count int64
-		if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ?", provider.ID).Count(&count).Error; err != nil {
+	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+		var instances []entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ?", provider.ID).Find(&instances).Error; err != nil {
 			return err
 		}
-		if count > 0 {
-			return inUse
+		if len(instances) > 0 {
+			var models []entity.TenantModel
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ?", provider.ID).Find(&models).Error; err != nil {
+				return err
+			}
+			if err := protectDefaultModels(tx, provider.TenantID, models); err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("provider_id = ?", provider.ID).Delete(&entity.TenantModel{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("provider_id = ?", provider.ID).Delete(&entity.TenantModelInstance{}).Error; err != nil {
+				return err
+			}
 		}
 		return tx.Unscoped().Delete(provider).Error
 	})
-	if errors.Is(err, inUse) {
-		return common.CodeConflict, err
-	}
-	return code, err
 }
 
 // ListSupportedModels keeps SQL ownership checks and remote discovery
@@ -271,59 +287,11 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 }
 
 func (m *ModelProviderService) CreateProviderInstance(providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {
-	if strings.TrimSpace(instanceName) == "" || strings.Contains(instanceName, "@") {
-		return common.CodeBadRequest, fmt.Errorf("invalid instance name")
-	}
-	providerName = strings.TrimSpace(providerName)
-	if strings.TrimSpace(apiKey) == "" && !providerAllowsEmptyModelKey(providerName) {
-		return common.CodeBadRequest, fmt.Errorf("API key is required")
-	}
-
-	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	if len(tenants) == 0 {
-		return common.CodeNotFound, errors.New("user has no tenants")
-	}
-
-	tenantID := tenants[0].TenantID
-
-	// Check if provider exists
-	provider, err := m.modelProviderDAO.GetByTenantIDAndProviderName(tenantID, providerName)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	instanceID := utility.GenerateToken()
-	baseURL := ""
+	change := InstanceChange{Name: &instanceName, Key: &apiKey, Region: &region}
 	if len(baseURLs) > 0 {
-		baseURL = baseURLs[0]
+		change.BaseURL = &baseURLs[0]
 	}
-	extra, err := encodeProviderInstanceExtra(region, baseURL)
-	if err != nil {
-		return common.CodeBadRequest, err
-	}
-
-	tenantModelProvider := &entity.TenantModelInstance{
-		ID:           instanceID,
-		InstanceName: instanceName,
-		ProviderID:   provider.ID,
-		APIKey:       apiKey,
-		Status:       "active",
-		Extra:        extra,
-	}
-	err = createProviderInstanceRow(provider.ID, tenantModelProvider)
-
-	if errors.Is(err, errProviderInstanceExists) {
-		return common.CodeConflict, err
-	}
-	if err != nil {
-		return common.CodeServerError, errors.New("fail to create model instance")
-	}
-	return common.CodeSuccess, nil
+	return m.SaveInstance(context.Background(), userID, providerName, "", change)
 }
 
 func (m *ModelProviderService) ListProviderInstances(providerName, userID string) ([]map[string]interface{}, common.ErrorCode, error) {
@@ -497,40 +465,14 @@ var errInvalidModelChange = errors.New("invalid model changes")
 
 // A nil key preserves the credential. An explicit empty key is valid for local providers.
 func (m *ModelProviderService) AlterProviderInstance(userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
-	if instanceName == "" || (newInstanceName == "" && apiKey == nil) || newInstanceName != strings.TrimSpace(newInstanceName) || len(newInstanceName) > 128 || strings.ContainsAny(newInstanceName, "@/") || apiKey != nil && len(*apiKey) > 512 {
-		return common.CodeBadRequest, errors.New("invalid instance changes")
+	if instanceName == "" || (newInstanceName == "" && apiKey == nil) {
+		return common.CodeBadRequest, errInvalidModelChange
 	}
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
-		var instance entity.TenantModelInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_name = ?", provider.ID, instanceName).First(&instance).Error; err != nil {
-			return err
-		}
-		changes := map[string]any{}
-		if apiKey != nil {
-			changes["api_key"] = *apiKey
-		}
-		if newInstanceName != "" && newInstanceName != instanceName {
-			var count int64
-			if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ? AND instance_name = ?", provider.ID, newInstanceName).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != 0 {
-				return errDuplicateInstance
-			}
-			if err := renameInstanceDefaults(tx, provider, instanceName, newInstanceName); err != nil {
-				return err
-			}
-			changes["instance_name"] = newInstanceName
-		}
-		if len(changes) == 0 {
-			return nil
-		}
-		result := tx.Model(&instance).Where("provider_id = ?", provider.ID).Updates(changes)
-		if result.Error == nil && result.RowsAffected != 1 {
-			return gorm.ErrRecordNotFound
-		}
-		return result.Error
-	})
+	change := InstanceChange{Key: apiKey}
+	if newInstanceName != "" {
+		change.Name = &newInstanceName
+	}
+	return m.SaveInstance(context.Background(), userID, providerName, instanceName, change)
 }
 
 // Model rows reference the stable instance ID. Only composite tenant defaults need rewriting.
