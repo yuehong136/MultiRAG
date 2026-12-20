@@ -246,6 +246,14 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
+				dataset, code, err := NewDatasetService().CreateDataset(&CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
+				if err != nil || code != 0 || dataset["language"] != "Dutch" {
+					t.Fatal("dataset language extension", code, err)
+				}
+				var language string
+				if err := read.QueryRow("SELECT language FROM t_ai_knowledgebases WHERE id=$1 AND tenant_id=$2", dataset["id"], user.ID).Scan(&language); err != nil || language != "Dutch" {
+					t.Fatal("dataset language readback", language, err)
+				}
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr@a@q8_0", "maxTokens": 0})
 				request := &ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
 				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
