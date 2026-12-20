@@ -29,6 +29,28 @@ import (
 	"multirag/internal/entity"
 )
 
+// ReadableDocuments applies tenant and membership checks before pagination.
+func (dao *DocumentDAO) ReadableDocuments(ctx context.Context, userID string) *gorm.DB {
+	datasets := readableKnowledgebases(ctx, userID).Select("id")
+	actor := DB.WithContext(ctx).Model(&entity.User{}).Select("id").Where("id = ? AND status = ? AND is_active = ?", userID, string(entity.StatusValid), true)
+	return DB.WithContext(ctx).Model(&entity.Document{}).Where("status = ? AND kb_id IN (?) AND EXISTS (?)", string(entity.StatusValid), datasets, actor)
+}
+
+// UpdateOwnedDocument uses the same owner restriction as UpdateDatasetDocument.
+// Check at mutation time and update only the requested columns. Save would
+// insert a stale row if a concurrent deletion completed first.
+func (dao *DocumentDAO) UpdateOwnedDocument(ctx context.Context, userID, id string, changes map[string]any) error {
+	owned := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).Select("id").Where("tenant_id = ?", userID)
+	result := dao.ReadableDocuments(ctx, userID).Where("id = ? AND kb_id IN (?)", id, owned).Updates(changes)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // GetByDocumentIDAndDatasetID locks and reloads the current parser configuration.
 // tx must be the caller's context-bearing transaction, retained until commit.
 func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(tx *gorm.DB, documentID, datasetID string) (*entity.Document, error) {
