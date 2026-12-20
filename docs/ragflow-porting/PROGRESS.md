@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 09eb9dbd 后二十项本地集成
+
+从 `3d2f60c34fe85f9afe84164a22c5618cb365fc13` 起核对 20 项、101 条路径变动与 49 个子项。已派与连续本地定向验收末项均为 `8ee3f097b94a862f81aded193f7c6894d7dfd42e`。受验后端 `61345def4f973dbb5725cc2721f98a683847fba3`，Web pin `dc96ca4fecb1a91550425cea1c9cdc54f9c014f5`。Go 功能在生产 Python 的适配、补接 `62f94cd59` 的自动 RAPTOR、同库检索与树图、既有检查限制和后续防漏步骤见[逐项账本](batch-after-09eb9dbd.md)。下一项 `3044283442b952b514d0109c4573c262c4fe6746` 涉及 Go 新租户的 resume 分块方式。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · 226d0ff7 后二十项本地集成
 
 从 `dde8b6d54c581042c73eb99e7df0cdd63b65d5db` 起核对 20 项、217 条路径变动与 50 个子项。已派与连续本地定向验收末项均为 `09eb9dbd2188c1b8470af915989f32b56ba3bcd4`。受验后端 `b24f62497b20e3fa50c6fc9fef248a4d54094b0a`，Web pin `ebaa89acb92df0d554d8c1fb63a4ea12512c0883`。团队搜索、Agent 文件与调试、摄取、DeepDoc、知识编译和生产 Python 适配见[逐项账本](batch-after-226d0ff7.md)。下一项 `3d2f60c34fe85f9afe84164a22c5618cb365fc13` 跟进 Go Agent 生成附件预览、文档访问和变量引用，复核本批 Python 与 Web 已有实现。未推送，远程 CI 待运行。
