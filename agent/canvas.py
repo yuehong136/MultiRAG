@@ -46,6 +46,7 @@ from api.utils.agent_completion import message_downloads
 from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
 from common.exceptions import TaskCanceledException
+from common.llm_request_context import reset_llm_request_context, set_llm_request_context
 from common.misc_utils import get_uuid, hash_str2int
 from common.token_utils import AgentRunUsage, agent_run_usage
 from common.variable_utils import get_variable_param_value
@@ -511,9 +512,13 @@ class Canvas(Graph):
             while True:
                 # Do not expose this turn's context to the consumer between yields.
                 token = agent_run_usage.set(usage)
+                # Only the server-bound session/owner is trustworthy. Caller
+                # inputs (including legacy user_id) are ordinary workflow data.
+                request_token = set_llm_request_context(self.artifact_session_id, self.artifact_owner_id)
                 try:
                     event = await anext(events, None)
                 finally:
+                    reset_llm_request_context(request_token)
                     agent_run_usage.reset(token)
                 if event is None:
                     break

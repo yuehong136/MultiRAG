@@ -35,6 +35,7 @@ import openai
 from openai import AsyncOpenAI, OpenAI
 
 from common.exceptions import ToolError, tool_failure_text
+from common.llm_request_context import current_llm_user
 from common.misc_utils import thread_pool_exec
 from common.token_utils import ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
@@ -1980,6 +1981,10 @@ class LiteLLMBase(ToolHistoryMixin, ABC):
             "num_retries": self.max_retries,
             **kwargs,
         }
+        # An explicit value, including an empty string, wins over the
+        # per-turn identifier and can opt out of forwarding it.
+        if "user" not in completion_args and (request_user := current_llm_user()):
+            completion_args["user"] = request_user
         if stream:
             completion_args.update(
                 {

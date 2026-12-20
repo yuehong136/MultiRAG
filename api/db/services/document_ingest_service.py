@@ -459,10 +459,13 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                 if doc.run not in {"1", "2"} and not any(0 <= (task.progress or 0) < 1 for task in old_tasks):
                     raise IngestError("Document has no active parsing task to cancel.")
                 _cancel_flags(old_tasks, flags)
+                message = f"\n{datetime.now().strftime('%H:%M:%S')} {TASK_CANCEL_MARKER} Task stopped by user."
+                history = doc.progress_msg or ""
+                values["progress_msg"] = history if doc.run == "2" and TASK_CANCEL_MARKER in history else history + message
                 for task in old_tasks:
                     if 0 <= (task.progress or 0) < 1:
                         task.progress = -1
-                        task.progress_msg = (task.progress_msg or "") + "\n" + TASK_CANCEL_MARKER + " Task stopped by user."
+                        task.progress_msg = (task.progress_msg or "") + message
             if run == "0":
                 _cancel_flags(old_tasks, flags, (lambda: recovery.update(flags=flags)) if recovery is not None else None)
                 for task in old_tasks:

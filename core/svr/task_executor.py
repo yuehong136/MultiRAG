@@ -959,13 +959,15 @@ def _owned_task_progress(task_id: str, from_page: int, to_page: int, prog: float
 
 def build_TOC(task: dict[str, Any], docs: list[dict[str, Any]], progress_callback: Callable[..., Any]) -> dict[str, Any] | None:
     progress_callback(msg="Start to generate table of content ...")
-    docs = sorted(
-        docs,
-        key=lambda d: (
-            d.get("page_num_int", 0)[0] if isinstance(d.get("page_num_int", 0), list) else d.get("page_num_int", 0),
-            d.get("top_int", 0)[0] if isinstance(d.get("top_int", 0), list) else d.get("top_int", 0),
-        ),
-    )
+
+    def coordinate(value: Any) -> int:
+        if isinstance(value, list):
+            value = value[0] if value else 0
+        return int(value or 0)
+
+    # Text chunks commonly have empty page/position lists. Image uploads can
+    # finish out of order, so retain the parser's order for equal positions.
+    docs = sorted(docs, key=lambda d: (coordinate(d.get("page_num_int")), coordinate(d.get("top_int")), coordinate(d.get("chunk_order_int"))))
 
     @llm_bundle_scope()
     async def generate() -> list[dict[str, Any]]:
@@ -977,8 +979,8 @@ def build_TOC(task: dict[str, Any], docs: list[dict[str, Any]], progress_callbac
     toc = asyncio.run(generate())
     logging.info("------------ T O C -------------\n" + json.dumps(toc, ensure_ascii=False, indent="  "))
 
-    def get_chunk_id(doc):
-        return doc.get("pk") or doc.get("id")
+    def get_chunk_id(doc: dict[str, Any]) -> str:
+        return doc.get("pk") or doc["id"]
 
     for ii, item in enumerate(toc):
         try:
@@ -987,7 +989,7 @@ def build_TOC(task: dict[str, Any], docs: list[dict[str, Any]], progress_callbac
                 logging.warning(f"Index {ii}: chunk_id is missing or empty. Skipping.")
                 continue
             curr_idx = int(chunk_val)
-            if curr_idx >= len(docs):
+            if not 0 <= curr_idx < len(docs):
                 logging.error(f"Index {ii}: chunk_id {curr_idx} exceeds docs length {len(docs)}.")
                 continue
             item["ids"] = [get_chunk_id(docs[curr_idx])]
@@ -1007,6 +1009,8 @@ def build_TOC(task: dict[str, Any], docs: list[dict[str, Any]], progress_callbac
     if toc:
         d = copy.deepcopy(docs[-1])
         d["content_with_weight"] = json.dumps(toc, ensure_ascii=False)
+        for name in ("mom", "mom_with_weight", "mom_id", "ingest_tokens_int", "img_id"):
+            d.pop(name, None)
         d["toc_kwd"] = "toc"
         d["available_int"] = 0
         d["page_num_int"] = [100000000]
@@ -1455,6 +1459,7 @@ async def run_raptor_for_kb(
     db: Session | None = None,
     *,
     automatic: bool = False,
+    schema: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, dict[str, Any]]]]:
     from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
@@ -1479,11 +1484,22 @@ async def run_raptor_for_kb(
         if callback:
             callback(**kwargs)
 
+    # A Milvus 768 collection can have both the citation vector and a
+    # separate indexed vector. Older summaries may only have the former.
+    dual_vectors = vector_field == "vector" and any(field["name"] == "q_768_vec" for field in (schema or {}).get("fields", []))
+
+    def source_vector(value: dict[str, Any]) -> Any:
+        if dual_vectors and value.get("q_768_vec") is not None:
+            return value["q_768_vec"]
+        return value.get(vector_field)
+
     def complete_target(doc: str) -> bool:
         fields = summaries[doc]
         if not fields:
             return False
         for value in fields.values():
+            if dual_vectors and (value.get("q_768_vec") is None or not np.array_equal(value["q_768_vec"], value.get("vector"))):
+                return False
             extra = _as_extra_dict(value.get("extra"))
             if automatic and doc == GRAPH_RAPTOR_FAKE_DOC_ID and extra.get("raptor_sources") != signature:
                 return False
@@ -1499,13 +1515,15 @@ async def run_raptor_for_kb(
         if should_skip_raptor(details.get("type"), details.get("parser_id", ""), details.get("parser_config", {}), config):
             report(msg=f"[RAPTOR] doc:{doc} skipped: {get_skip_reason(details.get('type'), details.get('parser_id', ''), details.get('parser_config', {}))}")
             continue
-        rows = sorted(snapshots[doc], key=lambda value: value.get("chunk_order_int", 0))
+        # Manually added chunks may have a nullable order even when the
+        # field exists. Keep those sources usable beside ordinary worker rows.
+        rows = sorted(snapshots[doc], key=lambda value: value.get("chunk_order_int") or 0)
         sources[doc] = [
-            (value.get("content_with_weight", value.get("content")), np.asarray(value[vector_field]), str(value.get("id") or value.get("pk") or ""))
+            (value.get("content_with_weight", value.get("content")), np.asarray(source_vector(value)), str(value.get("id") or value.get("pk") or ""))
             for value in rows
             if str(value.get("id", value.get("pk"))) not in summaries[doc]
             and value.get("content_with_weight", value.get("content"))
-            and value.get(vector_field) is not None
+            and source_vector(value) is not None
             and value.get("available_int", 1) != 0
             and not any(value.get(key) for key in ("knowledge_graph_kwd", "compile_kwd", "toc_kwd"))
         ]
@@ -1594,10 +1612,29 @@ async def run_raptor_for_kb(
 
 def _prepare_raptor_chunks(chunks: list[dict[str, Any]], schema: dict[str, Any]) -> list[dict[str, Any]]:
     """Preserve summary identity and JSON metadata through legacy conversion."""
-    converted = [convert_data_types(chunk, schema) for chunk in chunks]
-    for source, chunk in zip(chunks, converted, strict=True):
+    # A summary has no source positions, tags or page metadata. Keep absent
+    # fields absent so the connector can use its native defaults instead of
+    # comparing synthesized JSON strings with decoded database values.
+    fields = {field["name"]: field for field in schema["fields"]}
+    converted = []
+    for source in chunks:
+        chunk = convert_data_types(source, {"fields": [fields[name] for name in source if name in fields]})
+        # The 768-dimensional Milvus schema reads citations from vector but
+        # dense retrieval searches q_768_vec. Store the same embedding in both.
+        if "vector" in chunk and "q_768_vec" in fields:
+            indexed = fields["q_768_vec"]
+            if indexed["type"] != DataType.FLOAT_VECTOR or int(indexed["params"]["dim"]) != 768 or len(chunk["vector"]) != 768:
+                raise ValueError("RAPTOR summary embedding does not match the indexed 768-dimensional field")
+            chunk["q_768_vec"] = chunk["vector"]
+        # Match single precision columns exactly without reducing the precision
+        # of dynamic fields or DOUBLE columns during independent verification.
+        for name in fields.keys() & chunk.keys():
+            if fields[name]["type"] == DataType.FLOAT:
+                chunk[name] = float(np.float32(chunk[name]))
         chunk["id"] = chunk["pk"] = source["pk"]
         chunk["extra"] = copy.deepcopy(source["extra"])
+        chunk["available_int"] = 1
+        converted.append(chunk)
     return converted
 
 
@@ -2981,7 +3018,7 @@ async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, sc
     async with kg_limiter:
         chat = await bundle("chat", config.get("llm_id") or task.get("kb_llm_id"))
         embedding = await bundle("embedding", embedding_id or task.get("embd_id"))
-        chunks, _, previous = await run_raptor_for_kb(task, config, chat, embedding, dim, doc_ids=docs, db=db, automatic=True)
+        chunks, _, previous = await run_raptor_for_kb(task, config, chat, embedding, dim, doc_ids=docs, db=db, automatic=True, schema=schema)
     if previous:
         await _write_raptor_summaries(db.get_bind(), task["id"], tenant, task["kb_id"], collection, _prepare_raptor_chunks(chunks, schema), previous, document_id=doc)
 
@@ -3153,7 +3190,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
         chat_model = LLMBundle(None, task_tenant_id, raptor_chat_config, lang=task_language)
         raptor_embd_config = get_model_config_by_type_and_name(db, task_tenant_id, LLMType.EMBEDDING.value, task_embedding_id)
         raptor_embedding_model = LLMBundle(None, task_tenant_id, raptor_embd_config, lang=task_language)
-        # run RAPTOR
+        raptor_schema = await get_schema(search.index_name_one(task_tenant_id, kb_name))
         async with kg_limiter:
             chunks, token_count, raptor_previous = await run_raptor_for_kb(
                 row=task,
@@ -3164,6 +3201,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
                 callback=progress_callback,
                 doc_ids=task.get("doc_ids", []),
                 db=db,
+                schema=raptor_schema,
             )
         if fake_doc_ids := task.get("doc_ids", []):
             task_doc_id = fake_doc_ids[0]  # use the first document ID to represent this task for logging purposes
@@ -3238,8 +3276,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
     if task_type == "raptor":
         collection_name = search.index_name_one(task_tenant_id, kb_name)
         if raptor_previous:
-            schema = await get_schema(collection_name)
-            converted = _prepare_raptor_chunks(chunks, schema)
+            converted = _prepare_raptor_chunks(chunks, raptor_schema)
             await _write_raptor_summaries(db.get_bind(), task_id, task_tenant_id, task_dataset_id, collection_name, converted, raptor_previous)
         progress_callback(prog=1.0, msg=f"RAPTOR done: {len(chunks)} summaries")
         return

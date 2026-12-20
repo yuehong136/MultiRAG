@@ -110,6 +110,7 @@ class SearchDatasetRequest(BaseModel):
     similarity_threshold: float = Field(default=0, ge=0, le=1)
     vector_similarity_weight: float = Field(default=0.3, ge=0, le=1)
     use_kg: bool = False
+    toc_enhance: bool = False
     rerank_id: str | None = None
     tenant_rerank_id: ModelID | None = None
     highlight: bool = False
@@ -146,7 +147,9 @@ class SearchDatasetsRequest(SearchDatasetRequest):
     dataset_ids: list[str] = Field(min_length=1)
 
 
-SEARCH_CONFIG_FIELDS = frozenset({"similarity_threshold", "vector_similarity_weight", "top_k", "use_kg", "cross_languages", "rerank_id", "tenant_rerank_id", "keyword", "doc_ids", "search_mode"})
+SEARCH_CONFIG_FIELDS = frozenset(
+    {"similarity_threshold", "vector_similarity_weight", "top_k", "use_kg", "toc_enhance", "cross_languages", "rerank_id", "tenant_rerank_id", "keyword", "doc_ids", "search_mode"}
+)
 
 
 def validate_search_config(config: Any) -> dict[str, Any]:

@@ -674,6 +674,7 @@ class RetrievalTestRequest(BaseModel):
     keyword: bool = Field(default=False)
     highlight: bool = Field(default=False)
     use_kg: bool = Field(default=False)
+    toc_enhance: bool = Field(default=False)
     cross_languages: list[str] = Field(default_factory=list)
     metadata_condition: dict[str, Any] = Field(default_factory=dict)
     search_mode: SearchModeType | None = None
@@ -865,10 +866,10 @@ async def retrieval_test(request: RetrievalTestRequest, db: Session = Depends(ge
             search_mode=search_mode_dict,
             kb_ids=[item.id for item in kbs],
         )
-        if toc_enhance:
+        if toc_enhance and ranks["chunks"]:
             toc_chat_config = get_tenant_default_model_by_type(db, kb.tenant_id, LLMType.CHAT)
             chat_mdl = LLMBundle(db, kb.tenant_id, toc_chat_config)
-            cks = await settings.retriever.retrieval_by_toc(question, ranks["chunks"], tenant_ids, chat_mdl, size)
+            cks = await settings.retriever.retrieval_by_toc(question, ranks["chunks"], tenant_ids, kb_names, chat_mdl, size)
             if cks:
                 ranks["chunks"] = cks
         ranks["chunks"] = settings.retriever.retrieval_by_children(ranks["chunks"], tenant_ids)
