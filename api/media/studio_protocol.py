@@ -1,0 +1,266 @@
+"""Cairvo Studio v1. An edit addresses a use, never a mutable file or a provider URL."""
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+Id = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
+Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+Coord = Annotated[int, Field(ge=0, le=1000)]
+Format = Literal["wide", "square", "tall"]
+Fit = Literal["cover", "contain"]
+SIZES = {"wide": (1280, 720), "square": (1080, 1080), "tall": (720, 1280)}
+FPS = 24
+MAX_FRAMES = 60 * 30 * FPS
+Frame = Annotated[int, Field(ge=0, le=MAX_FRAMES)]
+Span = Annotated[int, Field(ge=1, le=MAX_FRAMES)]
+MAX_ITEMS = 2048
+
+
+class StudioError(Exception):
+    def __init__(self, code: str, status: int = 422) -> None:
+        self.code = code
+        self.status = status
+        super().__init__(code)
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, allow_inf_nan=False)
+
+
+class Layer(Strict):
+    """Back to front. Coordinates are thousandths of the artboard. Font and pen sizes are pixels."""
+
+    id: Id
+    kind: Literal["image", "text", "rect", "ink"]
+    asset_id: Id | None = None
+    text: str = Field(default="", max_length=280, pattern=r"^[^\x00\r]*$")
+    color: Color = "#ffffff"
+    font: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_]*$")
+    size: int = Field(default=60, ge=1, le=300)
+    x: int = Field(default=0, ge=-1000, le=1000)
+    y: int = Field(default=0, ge=-1000, le=1000)
+    width: int = Field(default=1000, ge=1, le=2000)
+    height: int = Field(default=1000, ge=1, le=2000)
+    fit: Fit = "contain"
+    visible: bool = True
+    opacity: int = Field(default=100, ge=0, le=100)
+    locked: bool = False
+    points: list[list[Coord]] = Field(default_factory=list, max_length=800)
+
+    @model_validator(mode="after")
+    def shape(self) -> Self:
+        if bool(self.asset_id) != (self.kind == "image"):
+            raise ValueError("image source")
+        if self.kind == "text" and (not self.font or not self.text.strip() or self.text.count("\n") > 10):
+            raise ValueError("caption")
+        if self.kind == "ink":
+            if len(self.points) < 2 or any(len(p) != 2 for p in self.points):
+                raise ValueError("stroke")
+        elif self.points:
+            raise ValueError("unexpected path")
+        return self
+
+
+class Board(Strict):
+    format: Format = "wide"
+    color: Color = "#141718"
+    layers: list[Layer] = Field(default_factory=list, max_length=48)
+
+
+class Take(Strict):
+    id: Id
+    asset_id: Id
+
+
+class Shot(Strict):
+    id: Id
+    title: Name
+    scene: str = Field(default="", max_length=64, pattern=r"^[^\x00-\x1f]*$")
+    note: str = Field(default="", max_length=1000, pattern=r"^[^\x00]*$")
+    takes: list[Take] = Field(default_factory=list, max_length=32)
+
+
+class Clip(Strict):
+    id: Id
+    shot_id: Id
+    take_id: Id | None = None
+    in_frame: Frame = 0
+    frames: Span
+    fit: Fit = "contain"
+    locked: bool = False
+
+
+class Audio(Strict):
+    id: Id
+    asset_id: Id
+    track: Literal["a1", "a2"]
+    start: Frame
+    in_frame: Frame = 0
+    frames: Span
+    volume: int = Field(default=100, ge=0, le=200)
+    locked: bool = False
+
+
+class Cut(Strict):
+    schema_version: Literal["studio/1"] = "studio/1"
+    format: Format = "wide"
+    board: Board = Field(default_factory=Board)
+    shots: list[Shot] = Field(default_factory=list, max_length=MAX_ITEMS)
+    clips: list[Clip] = Field(default_factory=list, max_length=MAX_ITEMS)
+    audio: list[Audio] = Field(default_factory=list, max_length=512)
+
+    def duration(self) -> int:
+        return max([sum(c.frames for c in self.clips), *(a.start + a.frames for a in self.audio)])
+
+    def media(self) -> set[str]:
+        return {t.asset_id for s in self.shots for t in s.takes} | {c.asset_id for c in self.audio} | {l.asset_id for l in self.board.layers if l.asset_id}
+
+    def selected(self) -> dict[str, str]:
+        return {t.id: t.asset_id for s in self.shots for t in s.takes}
+
+    @model_validator(mode="after")
+    def graph(self) -> Self:
+        ids = [s.id for s in self.shots] + [a.id for a in self.audio] + [c.id for c in self.clips] + [layer.id for layer in self.board.layers]
+        takes = {s.id: {t.id for t in s.takes} for s in self.shots}
+        ids.extend(t.id for s in self.shots for t in s.takes)
+        if len(set(ids)) != len(ids) or len(ids) > 10000:
+            raise ValueError("duplicate or excessive objects")
+        for c in self.clips:
+            if c.shot_id not in takes or (c.take_id and c.take_id not in takes[c.shot_id]) or (not c.take_id and c.in_frame):
+                raise ValueError("invalid clip source")
+        for track in ("a1", "a2"):
+            end = 0
+            for a in sorted((v for v in self.audio if v.track == track), key=lambda v: v.start):
+                if a.start < end:
+                    raise ValueError("overlap")
+                end = a.start + a.frames
+        if self.duration() > MAX_FRAMES:
+            raise ValueError("sequence too long")
+        return self
+
+
+class Create(Strict):
+    title: Name
+    format: Format = "wide"
+
+
+class Fork(Strict):
+    revision_id: Id
+    title: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+
+
+class Edit(Strict):
+    label: Name
+    document: Cut
+
+
+class Commit(Edit):
+    proof: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Freeze(Strict):
+    revision_id: Id
+    name: Name
+
+
+class ImportSource(Strict):
+    kind: Literal["gallery", "video", "artwork"]
+    source_id: Id
+    file_id: Id
+    name: Name
+
+
+class Export(Strict):
+    revision_id: Id
+    kind: Literal["review", "package"]
+
+
+class Plan(Strict):
+    revision_id: Id
+    model_id: Id
+    goal: str = Field(min_length=1, max_length=1800, pattern=r"^[^\x00]*$")
+    clip_id: Id | None = None
+    assets: list[Id] = Field(default_factory=list, max_length=24)
+    language: Literal["zh", "en"]
+    confirm_one_call: Literal[True]
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    kind: str
+    frames: int
+    sound: bool
+
+
+def validate_sources(doc: Cut, sources: dict[str, Source]) -> None:
+    if not doc.media() <= sources.keys():
+        raise StudioError("source_missing", 404)
+    selected = doc.selected()
+    if any(sources[k].kind == "audio" for k in selected.values()) or any(l.asset_id and sources[l.asset_id].kind != "image" for l in doc.board.layers):
+        raise StudioError("invalid_source")
+    for clip in doc.clips:
+        if clip.take_id:
+            src = sources[selected[clip.take_id]]
+            if (src.kind == "image" and clip.in_frame) or (src.kind == "video" and clip.in_frame + clip.frames > src.frames):
+                raise StudioError("source_too_short")
+    for sound in doc.audio:
+        src = sources[sound.asset_id]
+        if not src.sound or sound.in_frame + sound.frames > src.frames:
+            raise StudioError("invalid_sound")
+
+
+def uses(doc: Cut) -> list[dict[str, Any]]:
+    selected = doc.selected()
+    result: list[dict[str, Any]] = []
+    start = 0
+    for clip in doc.clips:
+        result.append(dict(track="v1", start=start, asset_id=selected[clip.take_id] if clip.take_id else None, **clip.model_dump()))
+        start += clip.frames
+    result.extend(a.model_dump() for a in doc.audio)
+    result.extend(dict(track="board", position=i, **l.model_dump()) for i, l in enumerate(doc.board.layers))
+    return result
+
+
+def impact(previous: Cut, proposal: Cut) -> dict[str, Any]:
+    """Compare *resolved* placements. Moving a locked shot via an earlier ripple also fails."""
+    old_takes = previous.selected()
+    new_takes = proposal.selected()
+    if any(old_takes[t] != new_takes[t] for t in old_takes.keys() & new_takes.keys()):
+        raise StudioError("take_changed", 409)
+    before = {u["id"]: u for u in uses(previous)}
+    after = {u["id"]: u for u in uses(proposal)}
+    old_titles = {s.id: s.title for s in previous.shots}
+    new_titles = {s.id: s.title for s in proposal.shots}
+    result = []
+    counts = Counter(u["asset_id"] for u in before.values() if u.get("asset_id"))
+    for key in sorted(before.keys() | after.keys()):
+        a, b = before.get(key), after.get(key)
+        item = a or b
+        assert item is not None
+        video = item["track"] == "v1"
+        shape_changed = video and previous.format != proposal.format
+        canvas_changed = item["track"] == "board" and previous.board.format != proposal.board.format
+        slate_changed = video and not item.get("take_id") and old_titles.get(item["shot_id"]) != new_titles.get(item["shot_id"])
+        if a == b and not (shape_changed or canvas_changed or slate_changed):
+            continue
+        lock_only = bool(a and b and dict(a, locked=b["locked"]) == b and not (shape_changed or canvas_changed or slate_changed))
+        if a and a["locked"] and not lock_only:
+            raise StudioError("placement_locked", 409)
+        result.append(
+            {
+                "id": key,
+                "track": item["track"],
+                "change": "added" if not a else "removed" if not b else "lock" if lock_only else "changed",
+                "before": a.get("asset_id") if a else None,
+                "after": b.get("asset_id") if b else None,
+                "uses": counts[a.get("asset_id")] if a else 0,
+                "start": item.get("start"),
+                "frames": item.get("frames"),
+            }
+        )
+    return {"placements": result, "duration": proposal.duration(), "previous_duration": previous.duration(), "board": previous.board != proposal.board, "shots": previous.shots != proposal.shots}

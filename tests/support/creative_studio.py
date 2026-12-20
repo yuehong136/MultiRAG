@@ -1,0 +1,49 @@
+"""Studio tests use real HTTP, PostgreSQL, a private file bucket and web identities."""
+
+from typing import Any
+from uuid import uuid4
+
+import pytest
+import requests
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from api.db import db_models
+from common import resources
+from common.app_config import CreativeStudioConfig, get_app_config
+
+ROOT = "/creative/projects"
+
+
+def key() -> str:
+    return uuid4().hex
+
+
+class Workbench:
+    def __init__(self, env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+        self.env = env
+        allowed = frozenset([env["ids"]["owner"], env["ids"]["other"]])
+        monkeypatch.setattr(get_app_config(), "creative_studio", CreativeStudioConfig(enabled=allowed, planner=allowed))
+        monkeypatch.setattr(db_models, "async_session_factory", async_sessionmaker(env["async_engine"], expire_on_commit=False))
+        monkeypatch.setattr(resources, "media_storage", lambda: env["storage"])
+
+    def request(self, method: str, path: str, expected: int = 200, actor: str = "owner", **opts: Any) -> requests.Response:
+        headers = {"Authorization": "Bearer " + self.env["tokens"][actor], **opts.pop("headers", {})}
+        response = requests.request(method, self.env["base"] + "/api/v1" + path, headers=headers, timeout=40, **opts)
+        assert response.status_code == expected, (response.status_code, response.text[:180])
+        if expected < 400:
+            assert "no-store" in response.headers["cache-control"]
+        return response
+
+    def data(self, method: str, path: str, expected: int = 200, **opts: Any) -> dict[str, Any]:
+        result: dict[str, Any] = self.request(method, path, expected, **opts).json()["data"]
+        return result
+
+    def start(self) -> str:
+        return ROOT + "/" + self.data("POST", ROOT, 201, json={"title": "A cut"}, headers={"Idempotency-Key": key()})["id"]
+
+    def save(self, path: str, rev: dict[str, Any], label: str = "v2") -> dict[str, Any]:
+        base = path + "/branches/" + rev["branch_id"]
+        body = {"label": label, "document": rev["document"]}
+        headers = {"If-Match": '"' + rev["id"] + '"'}
+        plan = self.data("POST", base + "/preview", json=body, headers=headers)
+        return self.data("POST", base + "/commits", 201, headers={**headers, "Idempotency-Key": key()}, json={**body, "proof": plan["proof"]})
