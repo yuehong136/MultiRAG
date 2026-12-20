@@ -21,6 +21,7 @@ from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
 from core.advanced_rag.knowlege_compile._common import encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
+from core.advanced_rag.knowlege_compile.runner import run_structure_compile_over_batches
 from core.svr.dataset_skill_generator import generate_skills
 from core.utils.compilation_store import CompilationStore
 
@@ -197,11 +198,15 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
-            docs = await structure.compile_structure_from_text(source["chunks"], config, chat, embedding, source["id"], language=task["language"], compilation_template_id=key)
-            docs = await structure.validate_and_correct_chain(docs, texts, chat, config.get("kind", template["kind"]))
-            stats = await structure.merge_compiled_structures(docs, chat, embedding, store.tenant_id, store.kb_id, compilation_template_id=key, cancel_check=lambda: has_canceled(task["id"]))
-            if not stats.get("graphs") or stats["inserted"] + stats["updated"] + stats["duplicates_dropped"] != len(docs):
-                raise ValueError("Incomplete structure compilation")
+            chunks = source["chunks"]
+            if "pipeline_chunk_ids" in template:
+                indexed = {row["id"]: row for row in chunks}
+                if not indexed.keys() >= set(template["pipeline_chunk_ids"]):
+                    raise TaskCanceledException("Pipeline source chunks changed")
+                chunks = [indexed[cid] for cid in template["pipeline_chunk_ids"]]
+            await run_structure_compile_over_batches(
+                chunks, template, chat, embedding, store.tenant_id, store.kb_id, source["id"], template.get("pipeline_language") or task["language"], lambda: has_canceled(task["id"])
+            )
             if config.get("synthesis", {}).get("enabled"):
                 await synthesize_graph(store, source, task, template, chat, embedding)
         for row in store.rows.values():
@@ -329,7 +334,9 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
     if domain == "structure" and pipeline_templates:
         source = sources[0]
         source["bound_templates"] = source["templates"]
-        source["templates"] = [*source["templates"], *pipeline_templates]
+        by_id = {template["id"]: template for template in source["templates"]}
+        by_id.update({template["id"]: template for template in pipeline_templates})
+        source["templates"] = list(by_id.values())
     if domain == "structure" and all(t["kind"] == "artifacts" for t in sources[0]["templates"]):
         return
     for source in sources:
@@ -343,7 +350,8 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             if (domain == "artifact") != (template["kind"] == "artifacts") or template["id"] in bundles:
                 continue
             ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
-            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
+            options = {"lang": template.get("pipeline_language") or task["language"], **template.get("pipeline_options", {})}
+            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, **options) if ref else await build_default_bundle_async(tenant, "chat", **options)
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
     from core.utils.compilation_index import CompilationIndex
 

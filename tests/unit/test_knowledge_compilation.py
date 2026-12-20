@@ -196,3 +196,32 @@ def test_wiki_topic_names_and_slugs() -> None:
     assert worker._wiki_topic_slug("Earth & Mars") == "topic/earth-mars"
     assert worker._wiki_topic_slug("中文") == worker._wiki_topic_slug("中文") != worker._wiki_topic_slug("星球")
     assert worker._wiki_topic_slug("x" * 90) == "topic/" + "x" * 80
+
+
+async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.exceptions import TaskCanceledException
+    from core.advanced_rag.knowlege_compile import runner
+
+    chunks = [{"id": str(i), "content_with_weight": str(i)} for i in range(9)]
+    template = source("timeline")["templates"][0]
+    batches: list[int] = []
+    merges: list[list[str]] = []
+
+    async def extract(rows: list[Row], *args: Any, **kwargs: Any) -> list[Row]:
+        batches.append(len(rows))
+        return rows
+
+    async def merge(rows: list[Row], *args: Any, **kwargs: Any) -> Row:
+        merges.append([row["id"] for row in rows])
+        return {"graphs": 1, "inserted": len(rows), "updated": 0, "duplicates_dropped": 0}
+
+    correct = AsyncMock(side_effect=lambda rows, *_: rows)
+    monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 5)
+    monkeypatch.setattr(structure, "compile_structure_from_text", extract)
+    monkeypatch.setattr(structure, "merge_compiled_structures", merge)
+    monkeypatch.setattr(structure, "validate_and_correct_chain", correct)
+    await runner.run_structure_compile_over_batches(chunks, template, None, None, "t", "kb", "doc", "en", lambda: False)
+    assert batches == [4, 4, 1] and merges == [list("01234"), list("5678")] and correct.await_count == 2
+    with pytest.raises(TaskCanceledException):
+        await runner.run_structure_compile_over_batches(chunks, template, None, None, "t", "kb", "doc", "en", lambda: True)
+    assert batches == [4, 4, 1]

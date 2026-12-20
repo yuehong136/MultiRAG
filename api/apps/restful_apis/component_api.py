@@ -25,11 +25,13 @@ def _components(categories: set[str]) -> list[Descriptor]:
     from core import flow
     from core.flow.chunker.schema import TokenChunkerFromUpstream
     from core.flow.chunker.title_chunker.schema import TitleChunkerFromUpstream
+    from core.flow.compiler.schema import CompilerFromUpstream
     from core.flow.parser.schema import ParserFromUpstream
     from core.flow.tokenizer.schema import TokenizerFromUpstream
 
     schemas = {
         "Parser": ParserFromUpstream,
+        "Compiler": CompilerFromUpstream,
         "TokenChunker": TokenChunkerFromUpstream,
         "TitleChunker": TitleChunkerFromUpstream,
         "Tokenizer": TokenizerFromUpstream,
@@ -42,6 +44,7 @@ def _components(categories: set[str]) -> list[Descriptor]:
         "TitleChunker": chunk_outputs,
         "Tokenizer": {**chunk_outputs, "embedding_token_consumption": "Token count if embedded"},
         "Extractor": chunk_outputs,
+        "Compiler": chunk_outputs,
     }
     result: list[Descriptor] = []
     for category, registry in (("agent", component), ("ingestion", flow)):

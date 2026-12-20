@@ -30,7 +30,7 @@ from core.utils.task_runtime import require_runtime_finish
 
 
 class Pipeline(Graph):
-    def __init__(self, dsl: str | dict, tenant_id: str | None = None, doc_id: str | None = None, task_id: str | None = None, flow_id: str | None = None) -> None:
+    def __init__(self, dsl: str | dict, tenant_id: str | None = None, doc_id: str | None = None, task_id: str | None = None, flow_id: str | None = None, language: str | None = None) -> None:
         if isinstance(dsl, dict):
             dsl = json.dumps(dsl, ensure_ascii=False)
         super().__init__(dsl, tenant_id, task_id)
@@ -41,6 +41,7 @@ class Pipeline(Graph):
         self._source_document_id = doc_id
         self._doc_id = doc_id
         self._flow_id = flow_id
+        self._language = language
         self._kb_id = None
         if self._doc_id:
             with db_connection() as db:

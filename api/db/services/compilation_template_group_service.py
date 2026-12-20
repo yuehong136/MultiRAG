@@ -122,7 +122,7 @@ def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lo
         return []
     query = select(Group).where(Group.tenant_id == tenant_id, Group.id.in_(ids)).order_by(Group.id)
     if lock:
-        query = query.with_for_update(read=True)
+        query = query.with_for_update(read=True).execution_options(populate_existing=True)
     groups = {g.id: g for g in db.scalars(query)}
     if set(ids) != set(groups):
         raise ValueError("Unknown compilation group")
@@ -138,6 +138,11 @@ def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lo
             templates.append(template)
     validate_combination(templates)
     return deepcopy(templates)
+
+
+def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *, lock: bool = False) -> list[dict[str, Any]]:
+    templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
+    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] not in {"tree", "artifacts"}]
 
 
 @lru_cache(maxsize=1)

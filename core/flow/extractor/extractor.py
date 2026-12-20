@@ -102,7 +102,9 @@ class Extractor(ProcessBase, LLM):
                 chunks_key = k
 
         if chunks:
-            if self._param.field_name in {"toc", "set", "list", "graph"}:
+            # Only explicitly saved legacy inline templates trigger compilation.
+            legacy = self._param.knowledge_compilation and self._param.field_name in {"set", "list", "graph"}
+            if self._param.field_name == "toc" or legacy:
                 for ck in chunks:
                     ck["doc_id"] = self._canvas._doc_id
                     ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()

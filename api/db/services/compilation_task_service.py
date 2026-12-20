@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
 from api.db.services.compilation_service import page_version
-from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.compilation_template_group_service import resolve_pipeline_templates, resolve_templates
 from api.db.services.document_ingest_service import writable_kb
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, has_canceled
 from common import settings
@@ -160,6 +160,18 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
             raise TaskCanceledException("Compilation input no longer current")
         if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source.get("bound_templates", source["templates"])):
             raise TaskCanceledException("Compilation source changed")
+        snapshots: dict[tuple[str, ...], dict[str, Row]] = {}
+        for template in source["templates"]:
+            groups = tuple(template.get("pipeline_groups", ()))
+            if not groups:
+                continue
+            if groups not in snapshots:
+                active = resolve_pipeline_templates(db, tenant, list(groups), lock=True)
+                snapshots[groups] = {t["id"]: t for t in active}
+            snapshot = snapshots[groups]
+            saved = snapshot.get(template["id"])
+            if list(snapshot) != template["pipeline_template_ids"] or not saved or saved != {k: v for k, v in template.items() if not k.startswith("pipeline_")}:
+                raise TaskCanceledException("Pipeline compilation group changed")
     scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
     if domain == "structure":
         if current.doc_id != task["doc_id"] or ids != {task["doc_id"]}:
