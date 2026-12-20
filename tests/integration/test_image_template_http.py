@@ -98,6 +98,20 @@ def test_freeze_scope_immutable_rules_and_independent_lifetimes(image_http_api: 
     changed = s.data("PATCH", path, json={"state": state}, headers=match)
     assert changed["revision"] == 2
     s.request("PATCH", path, 412, json={"state": state}, headers=match)
+    # Resolving a stale write must work after removing the library entry.
+    # Only a surviving owner-scoped draft can vouch for the frozen rules.
+    state["template"]["fields"][0]["caption"]["value"] = "Local"
+    fork = {"base_version_id": base, "request_id": key(), "fork": True, "state": state}
+    s.request("POST", w + "/drafts", 404, "other", json=fork)
+    copy = s.request("POST", w + "/drafts", 201, json=fork)
+    local_row = copy.json()["data"]
+    assert local_row["id"] != row["id"] and local_row["state"] == state
+    assert s.data("GET", path)["state"] == changed["state"]
+    assert not s.data("GET", end)["items"]
+    s.request("POST", w + "/drafts", 422, json={**fork, "request_id": key(), "state": bad})
+    s.request("DELETE", path, headers={"If-Match": f'"draft-{row["id"]}-2"'})
+    s.request("DELETE", w + "/drafts/" + local_row["id"], headers={"If-Match": copy.headers["ETag"]})
+    s.request("POST", w + "/drafts", 404, json={**fork, "request_id": key()})
 
 
 @pytest.mark.parametrize("flat", [False, True])

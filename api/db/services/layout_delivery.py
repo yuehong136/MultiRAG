@@ -78,7 +78,7 @@ def _review(owner: Owner, source: Source) -> list[dict[str, Any]]:
         try:
             proof = layout(source.content, board, source.base, source.candidate, read, preview=True)
             info.update(png=base64.b64encode(proof.result).decode("ascii"), warnings=proof.warnings, positions=proof.placements, error=OVERLAP if proof.overlap else None)
-            if proof.overlap:
+            if proof.overlap and source.content.template and any(field.layer_id == proof.overlap for field in source.content.template.fields):
                 info["issue_layer_id"] = proof.overlap
         except PixelError as exc:
             info.update(png=None, warnings=[], positions=[], error=str(exc))
