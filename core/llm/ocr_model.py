@@ -199,9 +199,8 @@ class OpenDataLoaderOcrModel(Base, OpenDataLoaderParser):
             except (TypeError, json.JSONDecodeError):
                 raw_config = {}
 
-        config = raw_config.get("api_key", raw_config)
-        if not isinstance(config, dict):
-            config = {}
+        nested = raw_config.get("api_key")
+        config = nested if isinstance(nested, dict) else raw_config
 
         def resolve_config(config_key: str, env_key: str, default: Any = "") -> Any:
             return config.get(config_key, config.get(env_key, os.environ.get(env_key, default)))
@@ -265,9 +264,8 @@ class SoMarkOcrModel(Base, SoMarkParser):
         # flat {"SOMARK_*": "..."} payload auto-provisioned from env vars
         if not isinstance(raw_config, dict):
             raw_config = {}
-        config = raw_config.get("api_key", raw_config)
-        if not isinstance(config, dict):
-            config = {}
+        nested = raw_config.get("api_key")
+        config = nested if isinstance(nested, dict) else raw_config
 
         key_as_secret = key if isinstance(key, str) and key and not key.lstrip().startswith("{") else ""
 
@@ -292,7 +290,9 @@ class SoMarkOcrModel(Base, SoMarkParser):
             return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
         base_url = kwargs.get("base_url") or _resolve("somark_base_url", "SOMARK_BASE_URL", self.SAAS_BASE_URL)
-        api_key = _resolve("somark_api_key", "SOMARK_API_KEY", key_as_secret)
+        api_key = config.get("api_key") or _resolve("somark_api_key", "SOMARK_API_KEY", key_as_secret)
+        if not isinstance(api_key, str):
+            raise ValueError("Invalid SoMark API key")
         image_format = _resolve("somark_image_format", "SOMARK_IMAGE_FORMAT", "url")
         formula_format = _resolve("somark_formula_format", "SOMARK_FORMULA_FORMAT", "latex")
         table_format = _resolve("somark_table_format", "SOMARK_TABLE_FORMAT", "html")

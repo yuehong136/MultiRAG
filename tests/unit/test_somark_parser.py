@@ -355,3 +355,14 @@ def test_probe_deadline_bounds_polling_and_submission(monkeypatch: pytest.Monkey
     with pytest.raises(m.SoMarkAPIError, match="timed out"):
         parser._submit_task(tmp_path / "unopened.pdf", stop_at=0.0)
     assert not post.called
+
+
+def test_somark_accepts_verification_and_saved_credentials_with_options() -> None:
+    import json
+
+    fields = {"api_key": "key", "somark_base_url": "https://example.invalid", "somark_table_format": "latex"}
+    for key in (fields, json.dumps(fields), {"api_key": {"somark_api_key": "key", "somark_table_format": "latex"}}):
+        model = SoMarkOcrModel(key, "test", base_url="https://endpoint.invalid")
+        assert model.api_key == "key"
+        assert model.base_url == "https://endpoint.invalid"
+        assert model.element_formats["table"] == "latex"
