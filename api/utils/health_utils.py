@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 from datetime import datetime
 from timeit import default_timer as timer
 from typing import Any
@@ -422,6 +423,18 @@ def check_minio_alive():
             "status": "timeout",
             "message": f"error: {e!s}",
         }
+
+
+def get_nats_info(host: str, port: int) -> dict[str, str]:
+    """Check the configured broker's initial INFO frame without creating a consumer."""
+    try:
+        with socket.create_connection((host, port), timeout=2) as conn, conn.makefile("rb") as reader:
+            line = reader.readline(65537)
+            if len(line) <= 65536 and line.startswith(b"INFO ") and line.endswith(b"\r\n") and isinstance(json.loads(line[5:]), dict):
+                return {"status": "alive"}
+    except (OSError, ValueError):
+        return {"status": "timeout"}
+    return {"status": "unknown"}
 
 
 def get_redis_info():
