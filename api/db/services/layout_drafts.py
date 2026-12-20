@@ -158,12 +158,23 @@ async def create(db: AsyncSession, owner: Owner, work: str, command: NewDraft, *
     if binding:
         if not command.fork:
             raise ImageGenerationError("template_locked")
-        saved = await template_row(db, owner, work, binding.id)
-        if saved.base_version_id != parent.id:
-            raise missing()
-        bound = saved.content
-        if apply and saved.background_batch_id:
-            candidate = {"id": uuid4().hex, "batch_id": saved.background_batch_id, "revision": 1, "accepted": True}
+        if not apply:
+            # Every copy of this binding has the same frozen rules. An existing
+            # draft can still vouch for them after the library entry is removed.
+            bound = await db.scalar(
+                select(ImageLayoutDraft.content)
+                .where(
+                    owner.scope(ImageLayoutDraft), ImageLayoutDraft.artwork_id == work, ImageLayoutDraft.base_version_id == parent.id, ImageLayoutDraft.content["template"]["id"].astext == binding.id
+                )
+                .limit(1)
+            )
+        if bound is None:
+            saved = await template_row(db, owner, work, binding.id)
+            if saved.base_version_id != parent.id:
+                raise missing()
+            bound = saved.content
+            if apply and saved.background_batch_id:
+                candidate = {"id": uuid4().hex, "batch_id": saved.background_batch_id, "revision": 1, "accepted": True}
     row = ImageLayoutDraft(
         id=uuid4().hex, **owner.keys(), artwork_id=work, base_version_id=parent.id, updated_at=now(), content=_state_from_parent(parent, command.state, bound=bound), candidate=candidate
     )

@@ -70,6 +70,10 @@ def collision(binding: TemplateBinding, manifest: Layers, load: Load) -> str | N
     text = [layer for layer in visible if layer.text]
     if not text:
         return None
+    # Overlap is symmetric. Accumulate fixed captions first so the reported
+    # layer can be edited, independent of the order used to paint the artwork.
+    editable = {field.layer_id: 2 if field.movable else 1 for field in binding.fields}
+    text.sort(key=lambda layer: editable.get(layer.layer_id, 0))
     deadline = time.monotonic() + 45
     fixed = [layer for layer in visible if layer.layer_id in binding.protected_ids]
     with Image.new("L", size) as occupied:

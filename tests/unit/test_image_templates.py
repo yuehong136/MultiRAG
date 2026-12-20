@@ -106,6 +106,18 @@ def test_overlap_measures_glyph_alpha_not_just_bounding_rectangles() -> None:
     assert layout(state, board, {}, None, load, preview=True).overlap is None
 
 
+def test_overlap_points_to_editable_text_underneath_an_unbound_caption() -> None:
+    original = with_title()
+    assert original.output
+    upper = original.output.layers[-1].model_copy(deep=True)
+    upper.layer_id, upper.z_index = "7" * 32, 3
+    original.output.layers.append(upper)
+    original.locked.clear()
+    frozen = template(original, FieldChoice(role="headline", layer_id=original.headline_id))
+    assert frozen.template and original.headline_id
+    assert layout(frozen, frozen.boards[0], {}, None, load, preview=True).overlap == original.headline_id
+
+
 def test_flat_template_gets_independent_text_and_never_hallucinates_a_subject() -> None:
     state = design()
     state.output = None
