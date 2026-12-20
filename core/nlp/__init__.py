@@ -280,8 +280,8 @@ def random_choices(arr, k):
     return random.choices(arr, k=k)
 
 
-def not_bullet(line):
-    patt = [r"0", r"[0-9]+ +[0-9~个只-]", r"[0-9]+\.{2,}"]
+def not_bullet(line: str) -> bool:
+    patt = [r"0", r"[0-9]+ +[0-9~个只-]", r"[0-9]+\.{2,}", r"[0-9]+(?:\.[0-9]+){2,}[的中]"]
     return any(re.match(r, line) for r in patt)
 
 
@@ -1000,7 +1000,7 @@ def not_title(txt):
     return re.search(r"[,;，。；！!]", txt)
 
 
-def tree_merge(bull, sections, depth):
+def tree_merge(bull: int, sections: list[str] | list[tuple[str, str]], depth: int) -> list:
     if not sections or bull < 0:
         return sections
     if isinstance(sections[0], str):
@@ -1009,12 +1009,12 @@ def tree_merge(bull, sections, depth):
     # filter out position information in pdf sections
     sections = [(t, o) for t, o in sections if t and len(t.split("@")[0].strip()) > 1 and not re.match(r"[0-9]+$", t.split("@")[0].strip())]
 
-    def get_level(bull, section):
+    def get_level(bull: int, section: tuple[str, str]) -> tuple[int, str]:
         text, layout = section
         text = re.sub(r"\u3000", " ", text).strip()
 
         for i, title in enumerate(BULLET_PATTERN[bull]):
-            if re.match(title, text.strip()):
+            if re.match(title, text) and not not_bullet(text):
                 return i + 1, text
         else:
             if re.search(r"(title|head)", layout) and not not_title(text):
