@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase
-from api.db.joint_services.tenant_model_service import build_bundle_by_id_async, build_default_bundle_async, build_named_bundle_async
+from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
 from api.db.services.compilation_task_service import last_shard, publish
 from api.db.services.compilation_template_group_service import resolve_templates
 from api.db.services.task_service import has_canceled
@@ -156,7 +156,7 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
         store.insert([retained.get(slug, row)], store.kb_id, store.kb_id)
 
 
-async def run_compilation(db: Session, task: Row, domain: str) -> None:
+async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templates: list[Row] | None = None) -> None:
     check_task(task)
     kb_id, tenant = task["kb_id"], task["tenant_id"]
     if domain == "structure" and not last_shard(db, task):
@@ -177,6 +177,10 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
     if domain == "artifact":
         previous = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain)))
     db.commit()
+    if domain == "structure" and pipeline_templates:
+        source = sources[0]
+        source["bound_templates"] = source["templates"]
+        source["templates"] = [*source["templates"], *pipeline_templates]
     if domain == "structure" and all(t["kind"] == "artifacts" for t in sources[0]["templates"]):
         return
     for source in sources:
@@ -189,10 +193,8 @@ async def run_compilation(db: Session, task: Row, domain: str) -> None:
         for template in source["templates"]:
             if (domain == "artifact") != (template["kind"] == "artifacts") or template["id"] in bundles:
                 continue
-            ref = template["config"].get("llm_id") or source["llm_id"]
-            bundles[template["id"]] = (
-                await build_bundle_by_id_async(tenant, ref, model_type="chat", lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
-            )
+            ref = template["config"].get("llm_id") or template.get("pipeline_model") or source["llm_id"]
+            bundles[template["id"]] = await build_named_bundle_async(tenant, "chat", ref, lang=task["language"]) if ref else await build_default_bundle_async(tenant, "chat", lang=task["language"])
     signature = stable_row_id(json.dumps([task["language"], embedding_id, name, description, [(s["id"], s["llm_id"], s["templates"]) for s in sources]], sort_keys=True))
     from core.utils.compilation_index import CompilationIndex
 

@@ -50,3 +50,24 @@ async def test_extractor_emits_directory_chunk_only_when_generated(monkeypatch: 
     assert result["chunks"] == expected_chunks
     assert source == original
     generate.assert_awaited_once_with(["第一段", "第二段", "第三段"], model)
+
+
+@pytest.mark.parametrize(("field", "kind"), [("set", "set"), ("graph", "hypergraph"), ("list", "list")])
+async def test_extractor_defers_compilation_until_source_write(monkeypatch: pytest.MonkeyPatch, field: str, kind: str) -> None:
+    source = [{"text": "one"}]
+    canvas = Mock(spec=Graph)
+    canvas._doc_id = "doc"
+    canvas.compilation_templates = {}
+    canvas.get_variable_value.return_value = source
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda self: (object(), None))
+    param = extractor.ExtractorParam()
+    param.field_name = field
+    param.llm_id = "unit-model"
+    param.knowledge_compilation = {"global_rules": "rules"}
+    component = extractor.Extractor(canvas, "flow", param)
+    result = await component.invoke()
+    assert result["chunks"] == [{"text": "one", "doc_id": "doc", "id": xxhash.xxh64(b"onedoc").hexdigest()}]
+    assert source == [{"text": "one"}]
+    (template,) = canvas.compilation_templates.values()
+    assert template["kind"] == kind and template["config"] == {"kind": kind, "global_rules": "rules"}
+    assert template["pipeline_model"] == "unit-model"

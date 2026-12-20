@@ -100,7 +100,7 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         doc = docs[source["id"]]
         if domain != "structure" and (doc.run != TaskStatus.DONE.value or source.get("update_time", doc.update_time) != doc.update_time):
             raise TaskCanceledException("Compilation input no longer current")
-        if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source["templates"]):
+        if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source.get("bound_templates", source["templates"])):
             raise TaskCanceledException("Compilation source changed")
     scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
     if domain == "structure":

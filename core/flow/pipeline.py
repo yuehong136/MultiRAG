@@ -37,6 +37,7 @@ class Pipeline(Graph):
         self._debug = doc_id == CANVAS_DEBUG_DOC_ID
         if self._debug:
             doc_id = None
+        self.compilation_templates: dict[str, dict[str, Any]] = {}
         self._source_document_id = doc_id
         self._doc_id = doc_id
         self._flow_id = flow_id

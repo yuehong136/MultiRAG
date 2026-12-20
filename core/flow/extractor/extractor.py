@@ -26,9 +26,10 @@ from core.prompts.generator import run_toc_from_text
 
 
 class ExtractorParam(ProcessParamBase, LLMParam):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.field_name = ""
+        self.knowledge_compilation: dict[str, Any] = {}
 
     def check(self):
         super().check()
@@ -74,6 +75,19 @@ class Extractor(ProcessBase, LLM):
             return d
         return None
 
+    def _register_structure(self) -> None:
+        """Declare work for the ingestion worker after source indexing succeeds."""
+        from api.db.services.compilation_template_group_service import Template
+
+        cfg = deepcopy(self._param.knowledge_compilation)
+        kind = cfg.get("kind") or self._param.field_name
+        cfg["kind"] = "hypergraph" if kind == "graph" else kind
+        if cfg["kind"] in {"artifacts", "tree"}:
+            raise ValueError("Use a document compilation group for this template kind")
+        key = "flow-" + xxhash.xxh64(self._id.encode()).hexdigest()
+        template = Template.model_validate({"id": key, "name": self._id, "kind": cfg["kind"], "config": cfg})
+        self._canvas.compilation_templates[key] = {**template.model_dump(), "pipeline_model": self._param.llm_id}
+
     async def _invoke(self, **kwargs: Any) -> None:
         self.set_output("output_format", "chunks")
         self.callback(random.randint(1, 5) / 100.0, "Start to generate.")
@@ -88,13 +102,16 @@ class Extractor(ProcessBase, LLM):
                 chunks_key = k
 
         if chunks:
-            if self._param.field_name == "toc":
+            if self._param.field_name in {"toc", "set", "list", "graph"}:
                 for ck in chunks:
                     ck["doc_id"] = self._canvas._doc_id
                     ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()
-                toc = await self._build_TOC(chunks)
-                if toc is not None:
-                    chunks.append(toc)
+                if self._param.field_name == "toc":
+                    toc = await self._build_TOC(chunks)
+                    if toc is not None:
+                        chunks.append(toc)
+                elif self._canvas._doc_id:
+                    self._register_structure()
                 self.set_output("chunks", chunks)
                 return
 
