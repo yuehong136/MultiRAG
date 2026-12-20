@@ -44,9 +44,10 @@ def public_agent_event(event: dict[str, Any]) -> dict[str, Any]:
     elif event.get("event") == "workflow_finished":
         data.pop("inputs", None)
         data.pop("outputs", None)
-    elif event.get("event") == "node_started":
+    elif event.get("event") in {"node_started", "node_finished"}:
         # A model step's thoughts quote the prompt it starts from.
         data.pop("thoughts", None)
+        data.pop("inputs", None)
     return event
 
 

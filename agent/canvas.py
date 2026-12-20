@@ -676,13 +676,29 @@ class Canvas(Graph):
                 await asyncio.gather(*tasks)
             return t
 
+        def _node_inputs(cpn_obj: ComponentBase, *, finished: bool = False) -> dict[str, Any]:
+            # Resolve prompt references before invocation, without exporting the
+            # canvas state, webhook payload, credentials or uploaded files.
+            values = {key: item.get("value") for key, item in cpn_obj.get_input_elements().items() if isinstance(item, dict)}
+            if finished:
+                values.update(cpn_obj.get_input_values())
+            values = {
+                key: value
+                for key, value in values.items()
+                if not key.lower().startswith(("env.", "_"))
+                and key.lower() not in {"state", "webhook_payload", "files", "sys.files", "sys.file_refs", "sys.user_id"}
+                and not key.lower().endswith("@download")
+                and not any(part in key.lower() for part in ("password", "secret", "token", "api_key", "auth", "cookie"))
+            }
+            return self.redact_sensitive_data(values)
+
         def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
             outputs = cpn_obj.output()
             _logger.debug("Component finished: type=%s outputs=%d failed=%s", cpn_obj.component_name, len(outputs), bool(cpn_obj.error()))
             return decorate(
                 "node_finished",
                 {
-                    "inputs": self.redact_sensitive_data(cpn_obj.get_input_values()),
+                    "inputs": _node_inputs(cpn_obj, finished=True),
                     "outputs": self.redact_sensitive_data(outputs),
                     "component_id": cpn_obj._id,
                     "component_name": self.get_component_name(cpn_obj._id),
@@ -708,7 +724,7 @@ class Canvas(Graph):
                 yield decorate(
                     "node_started",
                     {
-                        "inputs": None,
+                        "inputs": _node_inputs(self.get_component_obj(self.path[i])),
                         "created_at": int(time.time()),
                         "component_id": self.path[i],
                         "component_name": self.get_component_name(self.path[i]),
