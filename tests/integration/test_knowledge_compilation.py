@@ -170,3 +170,65 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             env["save"]()
     finally:
         await engine.dispose()
+
+
+async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a queued wiki twice with a live source, SQL publication and independent ANN reads."""
+    from types import SimpleNamespace
+
+    from api.db.db_models import CompilationTemplateGroup
+    from core.advanced_rag.knowlege_compile import wiki
+    from core.svr import knowledge_compilation as worker
+    from core.utils.compilation_index import CompilationIndex
+
+    env = raptor_storage
+    tenant, kb, doc, chunk, group_id, template = (uuid4().hex for _ in range(6))
+    name = "wiki_owned"
+    queue = Mock(return_value=True)
+    monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
+    monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(search, "index_name_one", lambda *args: env["collection"])
+    monkeypatch.setattr(search, "db_connection", lambda: Session(env["engine"]))
+    monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
+    monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Mars\n\nA planet."))
+    monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=Embedding()))
+    monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=chat))
+    extract = AsyncMock(
+        side_effect=[
+            {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
+            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
+        ]
+    )
+    monkeypatch.setattr(wiki, "gen_json", extract)
+    config = {"compilation_template_group_id": [group_id]}
+    with Session(env["engine"]) as db:
+        db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
+        db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "artifacts", "config": {}}]))
+        db.add(Document(id=doc, kb_id=kb, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
+        db.commit()
+    source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Mars is a planet.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
+    assert not env["store"].insert([source], env["collection"], kb)
+    old = []
+    for _ in range(2):
+        with Session(env["engine"]) as db:
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            assert ok
+            message = queue.call_args.kwargs["message"]
+            assert tasks.admit_compilation(db, message)
+            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            db.get(Task, message["id"]).progress = 1
+            db.commit()
+        with Session(env["engine"]) as reader:
+            live = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+            assert live and all("content_with_weight" not in m for m in live)
+        index = CompilationIndex(tenant, kb, name)
+        assert not index.rank(old, [0.0, 1.0], 1)
+        (page,) = index.read(index.rank(live, [0.0, 1.0], 1, 0.9))
+        assert page["compile_kwd"] == "artifact_page" and page["source_chunk_ids"] == [chunk] and "A planet" in page["content_with_weight"]
+        physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
+        assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
+        old = live
+    assert extract.await_count == 2 and chat.async_chat.await_count == 1
