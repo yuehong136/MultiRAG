@@ -162,11 +162,11 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
 
     encoder = Encoder(dtype)
     monkeypatch.setattr(task_executor.settings, "EMBEDDING_BATCH_SIZE", 2)
-    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(dsl={}))
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl={}))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
     monkeypatch.setattr(Pipeline, "run", AsyncMock(return_value={"embedding_token_consumption": 7, "chunks": [{"text": str(i)} for i in range(size)]}))
-    monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *a: SimpleNamespace(embd_id="embedding", name="dataset"))
+    monkeypatch.setattr(task_executor.KnowledgebaseService, "get_by_id", lambda *a: SimpleNamespace(tenant_embd_id=None, embd_id="embedding", name="dataset"))
     monkeypatch.setattr(task_executor, "get_model_config_by_type_and_name", lambda *a: {})
     monkeypatch.setattr(task_executor, "LLMBundle", lambda *a: encoder)
     progress: list[dict[str, Any]] = []
@@ -189,3 +189,24 @@ async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatc
         inserted.assert_not_called()
         assert encoder.calls == []
     assert copies == ([(size * 3, dtype)] if size > 2 else [])
+
+
+@pytest.mark.parametrize("field,vector", [("q_2_vec", [1.0]), ("q_2_vec", [float("nan"), 1.0]), ("vector", [0.0, 1.0, 0.0])])
+async def test_invalid_or_conflicting_vectors_stop_before_index(monkeypatch: pytest.MonkeyPatch, db: Session, field: str, vector: list[float]) -> None:
+    from api.db.services.canvas_service import UserCanvasService
+    from core.flow.pipeline import Pipeline
+
+    chunks = [{"text": "valid", "q_2_vec": [0.0, 1.0]}, {"text": "invalid", field: vector}]
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl={}))
+    monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
+    monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
+    monkeypatch.setattr(Pipeline, "run", AsyncMock(return_value={"chunks": chunks}))
+    progress: list[dict[str, Any]] = []
+    monkeypatch.setattr(task_executor, "set_progress", lambda *a, **k: progress.append(k))
+    monkeypatch.setattr(task_executor, "record_task_pipeline", lambda *a: None)
+    monkeypatch.setattr(db, "get_bind", lambda: None)
+    inserted = AsyncMock()
+    monkeypatch.setattr(task_executor, "insert_chunks", inserted)
+    await task_executor.run_dataflow(db, {"id": "task", "dataflow_id": "flow", "doc_id": "doc", "kb_id": "kb", "tenant_id": "tenant", "task_type": "dataflow", "name": "document"})
+    assert progress[-1]["prog"] == -1 and progress[-1]["msg"].startswith("Embedding failed")
+    inserted.assert_not_called()

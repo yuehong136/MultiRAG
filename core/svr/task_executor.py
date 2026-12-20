@@ -22,7 +22,7 @@ from datetime import datetime
 from functools import partial
 from multiprocessing.context import TimeoutError as ProcessTimeoutError
 from timeit import default_timer as timer
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import xxhash
@@ -459,8 +459,8 @@ async def collect(db: Session) -> tuple[Any, Any]:
                         task["kb_id"] = kb.id
                         task["tenant_id"] = tenant.id
                         task["language"] = kb.language
-                        task["embd_id"] = kb.embd_id
-                        task["llm_id"] = tenant.llm_id
+                        task["embd_id"] = kb.tenant_embd_id or kb.embd_id
+                        task["llm_id"] = tenant.tenant_llm_id or tenant.llm_id
                         task["parser_id"] = kb.parser_id
                         task["parser_config"] = kb.parser_config
                         logging.info(f"Task {msg['id']}: loaded kb config (kb_id={kb_id}, tenant_id={tenant.id})")
@@ -487,8 +487,8 @@ async def collect(db: Session) -> tuple[Any, Any]:
                         ut, tenant = user_tenant
                         task["tenant_id"] = tenant.id
                         task["language"] = "Chinese"  # 默认中文
-                        task["llm_id"] = tenant.llm_id
-                        task["embd_id"] = tenant.embd_id
+                        task["llm_id"] = tenant.tenant_llm_id or tenant.llm_id
+                        task["embd_id"] = tenant.tenant_embd_id or tenant.embd_id
                         logging.info(f"Task {msg['id']}: loaded user config (user_id={user_id}, tenant_id={tenant.id})")
                 except Exception as e:
                     logging.warning(f"Task {msg['id']}: failed to load user config: {e}")
@@ -546,9 +546,16 @@ async def collect(db: Session) -> tuple[Any, Any]:
 
     task["task_type"] = task_type
     if task_type[:8] == "dataflow":
-        task["tenant_id"] = msg["tenant_id"]
+        # A document task is bound by SQL. Never let a queued copy redirect
+        # reads or writes into a different tenant, document or dataset.
+        if task.get("doc_id") != CANVAS_DEBUG_DOC_ID:
+            mismatch = any(msg.get(key) and msg[key] != task[key] for key in ("tenant_id", "kb_id", "doc_id"))
+            if mismatch or (task_type == "dataflow" and task.get("pipeline_id") and task["pipeline_id"] != msg.get("dataflow_id")):
+                set_progress(db, task["id"], prog=-1, msg="Dataflow task scope changed.")
+                redis_msg.ack()
+                return None, None
         task["dataflow_id"] = msg["dataflow_id"]
-        task["kb_id"] = msg.get("kb_id", "")
+        task.setdefault("kb_id", "")
     if task_type == PipelineTaskType.MEMORY.lower():
         task["memory_id"] = msg["memory_id"]
         task["source_id"] = msg["source_id"]
@@ -1298,8 +1305,15 @@ async def embedding(docs: list[dict[str, Any]], mdl: Any, parser_config: dict[st
     return tk_count
 
 
+@runtime_checkable
+class _PipelineEncoder(Protocol):
+    max_length: int
+
+    def encode(self, texts: list[str]) -> tuple[Any, int]: ...
+
+
 @llm_bundle_scope()
-async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
+async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineEncoder | None = None, expected_dim: int | None = None) -> Any:
     from api.db.services.canvas_service import UserCanvasService
     from core.flow.pipeline import Pipeline
 
@@ -1311,11 +1325,13 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
 
     if task["task_type"] == "dataflow":
         cvs = UserCanvasService.get_by_id(db, dataflow_id)
-        assert cvs, "User pipeline not found."
+        if not cvs or (cvs.user_id != task["tenant_id"] and not UserCanvasService.accessible(db, dataflow_id, task["tenant_id"])):
+            raise LookupError("User pipeline not found.")
         dsl = cvs.dsl
     else:
         pipeline_log = PipelineOperationLogService.get_by_id(db, dataflow_id)
-        assert pipeline_log, "Pipeline log not found."
+        if not pipeline_log or (pipeline_log.tenant_id, pipeline_log.kb_id, pipeline_log.document_id) != (task["tenant_id"], task_dataset_id, doc_id):
+            raise LookupError("Pipeline log not found.")
         dsl = pipeline_log.dsl
         dataflow_id = pipeline_log.pipeline_id
     pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id)
@@ -1348,14 +1364,40 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
         # Scalar parser outputs form one document chunk. The embedder, hash
         # and index all consume its text as a string.
         chunks[0]["text"] = payload
-    keys = [k for o in chunks for k in list(o.keys())]
-    if not any(re.match(r"q_[0-9]+_vec", k) for k in keys):
-        try:
+    try:
+        pending: list[dict[str, Any]] = []
+        dimensions: set[int] = set()
+        for chunk in chunks:
+            if "text" not in chunk and isinstance(chunk.get("content_with_weight"), str):
+                chunk["text"] = chunk["content_with_weight"]
+            if not isinstance(chunk.get("text"), str):
+                raise ValueError("Missing pipeline text")
+            fields = [key for key in chunk if re.fullmatch(r"q_[0-9]+_vec", key)]
+            if len(fields) > 1:
+                raise ValueError("Multiple pipeline embedding dimensions")
+            field = fields[0] if fields else "vector"
+            value = chunk.get(field)
+            if value is None or (isinstance(value, list) and not value):
+                chunk.pop(field, None)
+                pending.append(chunk)
+                continue
+            vector = np.asarray(value)
+            if vector.ndim != 1 or not vector.size or not np.isfinite(vector).all() or (fields and int(field[2:-4]) != vector.size):
+                raise ValueError("Invalid pipeline embedding")
+            dimensions.add(len(vector))
+            chunk["vector"] = chunk[f"q_{len(vector)}_vec"] = vector.tolist()
+        if pending:
             set_progress(db, task_id, prog=0.82, msg="\n-------------------------------------\nStart to embedding...")
-            kb = KnowledgebaseService.get_by_id(db, task["kb_id"])
-            embedding_id = kb.embd_id
-            model_config = get_model_config_by_type_and_name(db, task["tenant_id"], LLMType.EMBEDDING.value, embedding_id)
-            embedding_model = LLMBundle(db, task["tenant_id"], model_config)
+            if encoder is None:
+                kb = KnowledgebaseService.get_by_id(db, task_dataset_id)
+                embedding_id = kb.tenant_embd_id or kb.embd_id
+                if embedding_id:
+                    model_config = get_model_config_by_type_and_name(db, task["tenant_id"], LLMType.EMBEDDING.value, embedding_id)
+                else:
+                    model_config = get_tenant_default_model_by_type(db, task["tenant_id"], LLMType.EMBEDDING.value)
+                embedding_model: _PipelineEncoder = LLMBundle(db, task["tenant_id"], model_config)
+            else:
+                embedding_model = encoder
 
             @timeout(60)
             def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
@@ -1363,7 +1405,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
                 return embedding_model.encode([truncate(c, embedding_model.max_length - 10) for c in txts])
 
             vects_batches = []
-            texts = [o.get("questions", o.get("summary", o["text"])) for o in chunks]
+            texts = [o.get("questions") or o.get("summary") or o["text"] for o in pending]
             delta = 0.20 / (len(texts) // settings.EMBEDDING_BATCH_SIZE + 1)
             prog = 0.8
             for i in range(0, len(texts), settings.EMBEDDING_BATCH_SIZE):
@@ -1377,16 +1419,22 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
 
             vects = np.concatenate(vects_batches, axis=0) if len(vects_batches) > 1 else vects_batches[0]
 
-            assert len(vects) == len(chunks)
-            for i, ck in enumerate(chunks):
-                v = vects[i].tolist()
-                ck["q_%d_vec" % len(v)] = v
-        except TaskCanceledException:
-            raise
-        except Exception as e:
-            set_progress(db, task_id, prog=-1, msg=f"Embedding failed ({type(e).__name__}).")
-            await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
-            return
+            if len(vects) != len(pending):
+                raise ValueError("Incomplete pipeline embedding response")
+            for ck, encoded in zip(pending, vects, strict=True):
+                v = np.asarray(encoded)
+                if v.ndim != 1 or not v.size or not np.isfinite(v).all():
+                    raise ValueError("Invalid embedding response")
+                dimensions.add(len(v))
+                ck["vector"] = ck[f"q_{len(v)}_vec"] = v.tolist()
+        if len(dimensions) != 1 or (expected_dim is not None and expected_dim not in dimensions):
+            raise ValueError("Inconsistent pipeline embedding dimensions")
+    except TaskCanceledException:
+        raise
+    except Exception as e:
+        set_progress(db, task_id, prog=-1, msg=f"Embedding failed ({type(e).__name__}).")
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
+        return
 
     metadata = {}
     for ck in chunks:
@@ -1441,7 +1489,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     collection_name = search.index_name_one(task["tenant_id"], kb_name)
     schema = await get_schema(collection_name)
 
-    vector_size = next((int(k[2:-4]) for k in chunks[0] if re.fullmatch(r"q_\d+_vec", k)), 0)
+    vector_size = next(iter(dimensions))
     chunks[0]["ingest_tokens_int"] = embedding_token_consumption
     e = await insert_chunks(db, task_id, task["tenant_id"], task["kb_id"], chunks, partial(set_progress, db, task_id, 0, MAXIMUM_TASK_PAGE_NUMBER), collection_name, schema)
     if not e:
@@ -3096,7 +3144,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
     if task_type == "analyze_v2":
         task_id = task["id"]
         task_tenant_id = task["tenant_id"]
-        task_embedding_id = task["embd_id"]
+        task_embedding_id = task.get("tenant_embd_id") or task["embd_id"]
         task_language = task["language"]
         task_data = json.loads(task.get("chunk_ids", "{}"))
         config = task_data.get("config", {}) or {}
@@ -3136,10 +3184,11 @@ async def do_handle_task(db: Session, task: Any) -> None:
     task_from_page = task["from_page"]
     task_to_page = task["to_page"]
     task_tenant_id = task["tenant_id"]
-    task_embedding_id = task["embd_id"]
+    task_embedding_id = task.get("tenant_embd_id") or task["embd_id"]
     task_language = task["language"]
-    doc_task_llm_id = (task.get("parser_config") or {}).get("llm_id") or task["llm_id"]
-    kb_task_llm_id = (task.get("kb_parser_config") or {}).get("llm_id") or task["llm_id"]
+    tenant_chat = task.get("tenant_llm_id") or task["llm_id"]
+    doc_task_llm_id = (task.get("parser_config") or {}).get("llm_id") or tenant_chat
+    kb_task_llm_id = (task.get("kb_parser_config") or {}).get("llm_id") or tenant_chat
     task["llm_id"] = kb_task_llm_id
     task["kb_llm_id"] = kb_task_llm_id
     task_dataset_id = task.get("kb_id")  # analyze_v2 之外的任务必须有 kb_id
@@ -3199,7 +3248,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
     await init_kb(task, kb_name, vector_size)
 
     if task_type[: len("dataflow")] == "dataflow":
-        await run_dataflow(db, task)
+        await run_dataflow(db, task, encoder=embedding_model, expected_dim=vector_size)
         return
 
     if task_type == "raptor":

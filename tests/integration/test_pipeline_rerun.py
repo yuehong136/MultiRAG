@@ -180,7 +180,7 @@ def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkey
         indexed.extend(chunks)
         return True
 
-    monkeypatch.setattr(task_executor, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(task_executor, "get_tenant_default_model_by_type", lambda *args: {})
     monkeypatch.setattr(task_executor, "LLMBundle", lambda *args: Embedding())
     monkeypatch.setattr(task_executor, "get_schema", AsyncMock(return_value={}))
     monkeypatch.setattr(task_executor, "insert_chunks", index)
@@ -217,3 +217,14 @@ def test_worker_writes_only_pipeline_definition(logs_api: dict[str, Any], monkey
         result = env["client"].get(f"{env['base']}/api/v1/datasets/{kb}/ingestions/{row.id}", timeout=30).json()
         assert result["code"] == 0 and result["data"]["dsl"] == row.dsl
         print("operation log SQL and GET", case, row.operation_status, row.progress, "chunks", len(indexed), "static definition reload OK")
+
+
+@pytest.mark.parametrize("key", ["outside", "crossed", "dataset"])
+def test_worker_rejects_history_from_another_scope(logs_api: dict[str, Any], key: str) -> None:
+    env = logs_api
+    task = {"id": uuid4().hex, "task_type": "dataflow_rerun", "dataflow_id": env[key], "doc_id": env["doc"], "tenant_id": env["owners"][0], "kb_id": env["kb"]}
+    with Session(env["engine"]) as db, pytest.raises(LookupError, match="Pipeline log not found"):
+        asyncio.run(task_executor.run_dataflow(db, task))
+    with Session(env["engine"]) as db:
+        assert db.get(Document, env["doc"]).chunk_num == 0
+        assert db.get(PipelineOperationLog, env[key]).dsl == env["legacy"]

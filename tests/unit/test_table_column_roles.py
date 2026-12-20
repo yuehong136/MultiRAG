@@ -164,7 +164,7 @@ async def test_dataflow_keywords_use_the_same_delimiters_and_whitespace_filter(m
         return True
 
     monkeypatch.setattr(pipeline_module, "Pipeline", Pipeline)
-    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(dsl="{}"))
+    monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", dsl="{}"))
     monkeypatch.setattr(task_executor, "set_progress", lambda *a, **kw: None)
     monkeypatch.setattr(task_executor, "get_schema", AsyncMock(return_value={}))
     monkeypatch.setattr(task_executor, "insert_chunks", insert)

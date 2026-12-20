@@ -47,7 +47,7 @@ async def test_task_reuses_single_probe_for_new_and_existing_indexes(db: Session
     bundle.assert_called_once()
     assert bundle.call_args.args[2] == {"explicit": explicit_model}
     encode.assert_called_once_with(["ok"])
-    flow.assert_awaited_once()
+    flow.assert_awaited_once_with(db, task, encoder=bundle.return_value, expected_dim=5)
     if backend == "milvus":
         assert create_milvus.await_args_list == ([] if existing else [(("owned-index", 5), {})])
         assert store.ensure_collection_loaded.call_count == int(existing)
