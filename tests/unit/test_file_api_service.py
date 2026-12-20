@@ -47,27 +47,27 @@ def _file(**kw):
 # ============================ create_folder ============================
 
 
-def test_create_folder_parent_missing(monkeypatch, db):
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: False)
+def test_create_folder_parent_missing(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: False)
     ok, msg = svc.create_folder(db, "t1", "docs", pf_id="pf1")
     assert ok is False
     assert "Parent Folder Doesn't Exist" in msg
 
 
-def test_create_folder_duplicate(monkeypatch, db):
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: True)
+def test_create_folder_duplicate(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: tenant == "t1")
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [_file(name="docs")])
     ok, msg = svc.create_folder(db, "t1", "docs", pf_id="pf1")
     assert ok is False
     assert "Duplicated folder name" in msg
 
 
-def test_create_folder_success_virtual(monkeypatch, db):
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: True)
+def test_create_folder_success_virtual(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: tenant == "t1")
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
     captured = {}
 
-    def _insert(d, data):
+    def _insert(d: Session, data: dict[str, Any]) -> Any:
         captured.update(data)
         return _file(**data)
 
@@ -79,8 +79,8 @@ def test_create_folder_success_virtual(monkeypatch, db):
     assert data["name"] == "note"
 
 
-def test_create_folder_success_folder_type(monkeypatch, db):
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: True)
+def test_create_folder_success_folder_type(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: tenant == "t1")
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
     captured = {}
     monkeypatch.setattr(svc.FileService, "insert", lambda d, data: (captured.update(data), _file(**data))[1])
@@ -90,9 +90,9 @@ def test_create_folder_success_folder_type(monkeypatch, db):
 
 
 @pytest.mark.parametrize("file_type", ["FOLDER", "Folder"])
-def test_create_folder_accepts_folder_type_case_insensitively(monkeypatch, db, file_type):
+def test_create_folder_accepts_folder_type_case_insensitively(monkeypatch: pytest.MonkeyPatch, db: Session, file_type: str) -> None:
     """调用方按枚举名大写传 FOLDER 时，不能悄悄建成 VIRTUAL 文件。"""
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: True)
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: tenant == "t1")
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
     captured = {}
     monkeypatch.setattr(svc.FileService, "insert", lambda d, data: (captured.update(data), _file(**data))[1])
@@ -101,8 +101,8 @@ def test_create_folder_accepts_folder_type_case_insensitively(monkeypatch, db, f
     assert captured["type"] == svc.FileType.FOLDER.value
 
 
-def test_create_folder_without_file_type_stays_virtual(monkeypatch, db):
-    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid: True)
+def test_create_folder_without_file_type_stays_virtual(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "is_parent_folder_exist", lambda d, pid, tenant: tenant == "t1")
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
     captured = {}
     monkeypatch.setattr(svc.FileService, "insert", lambda d, data: (captured.update(data), _file(**data))[1])
@@ -268,13 +268,14 @@ def test_move_pure_rename_syncs_document_name(monkeypatch, db):
     assert doc_updates == [("doc1", {"name": "new.txt"})]
 
 
-def test_move_to_folder_triggers_storage_move(monkeypatch, db):
+def test_move_to_folder_triggers_storage_move(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     """移动到新文件夹（无改名）：跨父目录时调用存储层 move 并更新 parent_id/location。"""
-    f = _file(id="f1", name="a.txt", type="1", parent_id="pf1", location="a.txt")
-    dest = _file(id="pf2", type=svc.FileType.FOLDER.value)
+    f = File(id="f1", name="a.txt", type="1", parent_id="pf1", location="a.txt", tenant_id="t1")
+    dest = File(id="pf2", type=svc.FileType.FOLDER.value, tenant_id="t1")
     monkeypatch.setattr(svc.FileService, "get_by_ids", lambda d, ids: [f])
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, fo, uid: True)
     monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, fid: dest)
+    monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
     moved, updated = [], []
     monkeypatch.setattr(
         svc.settings,
@@ -330,9 +331,9 @@ def test_upload_folder_not_found(monkeypatch, db):
     assert "Can't find this folder" in msg
 
 
-def test_upload_exceeds_max_file_num(monkeypatch, db):
+def test_upload_exceeds_max_file_num(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     monkeypatch.setenv("MAX_FILE_NUM_PER_USER", "1")
-    monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: _file(id=pid))
+    monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: _file(id=pid, type=svc.FileType.FOLDER.value))
     monkeypatch.setattr(svc.DocumentService, "get_doc_count", lambda d, uid: 5)
     ok, msg = svc.upload_file(db, "t1", "pf1", [(b"x", "a.txt")])
     assert ok is False
@@ -404,3 +405,21 @@ def test_move_folder_rejects_invalid_destination_before_mutation(db: Session, mo
     monkeypatch.setattr(svc, "check_file_team_permission", lambda _db, file, uid: file.tenant_id == uid)
     monkeypatch.setattr(svc.FileService, "query", lambda *_a, **_kw: pytest.fail("unexpected recursive move"))
     assert svc.move_files(db, "t1", ["self"], dest_file_id=target) == (False, expected)
+
+
+def test_upload_rejects_foreign_parent_before_storage(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: _file(id=pid, tenant_id="other", type="folder"))
+    assert svc.upload_file(db, "t1", "pf1", [(b"x", "a.txt")]) == (False, "Can't find this folder!")
+
+
+def test_move_rejects_same_tenant_collision_before_storage(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    monkeypatch.setattr(svc.FileService, "get_by_ids", lambda d, ids: [_file()])
+    monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, pid: _file(id=pid, type=svc.FileType.FOLDER.value))
+    monkeypatch.setattr(svc, "check_file_team_permission", lambda *args: True)
+
+    def siblings(session: Session, **filters: Any) -> list[File]:
+        assert filters == {"name": "old.txt", "parent_id": "pf2", "tenant_id": "t1"}
+        return [_file(id="f2")]
+
+    monkeypatch.setattr(svc.FileService, "query", siblings)
+    assert svc.move_files(db, "member", ["f1"], dest_file_id="pf2") == (False, "Duplicated file name in the same folder.")
