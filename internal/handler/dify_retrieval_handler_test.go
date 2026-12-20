@@ -16,7 +16,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/kg"
+	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
 
@@ -38,7 +38,7 @@ type difyTestDependencies struct {
 	metadata    common.MetaData
 	chunks      []map[string]interface{}
 	documents   []*entity.Document
-	graph       *kg.Result
+	graph       *graph.Result
 	request     *nlp.RetrievalRequest
 	childrenFn  DifyChildrenRetriever
 	metaFn      func(context.Context)
@@ -112,7 +112,7 @@ func (d *difyTestDependencies) GetByIDs(_ context.Context, ids []string) ([]*ent
 
 type difyTestGraph struct{ deps *difyTestDependencies }
 
-func (g difyTestGraph) Retrieval(_ context.Context, user string, ids []string, question string, _ *models.ChatModel, _ *models.EmbeddingModel, _ ...kg.Option) (*kg.Result, error) {
+func (g difyTestGraph) Retrieval(_ context.Context, user string, ids []string, question string, _ *models.ChatModel, _ *models.EmbeddingModel, _ ...graph.Option) (*graph.Result, error) {
 	g.deps.calls = append(g.deps.calls, "graph")
 	if user != "user" || !reflect.DeepEqual(ids, []string{"kb"}) || question != "question" {
 		return nil, errors.New("unexpected graph scope")
@@ -126,7 +126,7 @@ func newDifyTestHandler(t *testing.T, user *entity.User) (*difyTestDependencies,
 		kb:        &entity.Knowledgebase{ID: "kb", TenantID: "owner"},
 		chunks:    []map[string]interface{}{{"doc_id": "doc", "kb_id": "kb", "similarity": 0.8, "content_with_weight": "ordinary", "docnm_kwd": "title", "vector": []float64{1}}},
 		documents: []*entity.Document{{ID: "doc", KbID: "kb"}},
-		graph:     &kg.Result{Content: "graph aggregate", KBID: "kb"},
+		graph:     &graph.Result{Content: "graph aggregate", KBID: "kb"},
 	}
 	children := func(ctx context.Context, chunks []map[string]interface{}, owner string) ([]map[string]interface{}, error) {
 		d.calls = append(d.calls, "children")

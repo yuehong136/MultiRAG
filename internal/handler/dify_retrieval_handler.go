@@ -16,7 +16,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service/kg"
+	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
 
@@ -48,7 +48,7 @@ type DifyDocumentReader interface {
 }
 
 type DifyKGRetriever interface {
-	Retrieval(context.Context, string, []string, string, *models.ChatModel, *models.EmbeddingModel, ...kg.Option) (*kg.Result, error)
+	Retrieval(context.Context, string, []string, string, *models.ChatModel, *models.EmbeddingModel, ...graph.Option) (*graph.Result, error)
 }
 
 // DifyChildrenRetriever propagates parent lookup failures and cancellation.

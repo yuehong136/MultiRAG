@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"multirag/internal/harness/core/schema"
+	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/types"
@@ -67,7 +68,7 @@ func (s *WorkflowGraphState) MessagesLen() int {
 
 // WorkflowGraph wraps a CompiledGraph that runs sub-agents as graph nodes.
 type WorkflowGraph struct {
-	compiled *graph.CompiledGraph
+	compiled types.CompiledGraph
 	threadID string
 }
 
@@ -79,7 +80,7 @@ type WorkflowGraph struct {
 //
 // Each sub-agent boundary is a checkpoint point. Interrupt can be enabled
 // before any sub-agent via WithInterrupts.
-func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.Checkpointer, interrupts ...string) (*WorkflowGraph, error) {
+func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr checkpoint.BaseCheckpointer, interrupts ...string) (*WorkflowGraph, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("SequentialConfig is nil")
 	}
@@ -138,7 +139,7 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.C
 	for _, n := range sg.GetNodes() {
 		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
 	}
-	compileOpts := []graph.CompileOption{
+	compileOpts := []any{
 		graph.WithRecursionLimit(len(cfg.SubAgents) + 2),
 	}
 	if cptr != nil {
@@ -164,7 +165,7 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr graph.C
 //	start → __wf_split__ ─┬→ sub_0 ─┬→ end
 //	                      ├→ sub_1 ─┤
 //	                      └→ sub_n ─┘
-func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Checkpointer, interrupts ...string) (*WorkflowGraph, error) {
+func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr checkpoint.BaseCheckpointer, interrupts ...string) (*WorkflowGraph, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("ParallelConfig is nil")
 	}
@@ -226,7 +227,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 	for _, n := range sg.GetNodes() {
 		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
 	}
-	compileOpts := []graph.CompileOption{
+	compileOpts := []any{
 		graph.WithRecursionLimit(3),
 	}
 	if cptr != nil {
@@ -251,7 +252,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr graph.Check
 //
 //	start → sub_0 → sub_1 → ... → sub_n → [iter < max?] → back to sub_0
 //	                                        ↘ end
-func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer, interrupts ...string) (*WorkflowGraph, error) {
+func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr checkpoint.BaseCheckpointer, interrupts ...string) (*WorkflowGraph, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("LoopConfig is nil")
 	}
@@ -339,7 +340,7 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr graph.Checkpointer,
 	for _, n := range sg.GetNodes() {
 		n.RetryPolicy = &types.RetryPolicy{MaxAttempts: 1}
 	}
-	compileOpts := []graph.CompileOption{
+	compileOpts := []any{
 		graph.WithRecursionLimit(maxIter*len(cfg.SubAgents) + 5),
 	}
 	if cptr != nil {
@@ -454,6 +455,6 @@ func (wg *WorkflowGraph) Resume(ctx context.Context) (*WorkflowGraphState, error
 }
 
 // Compile returns the underlying CompiledGraph.
-func (wg *WorkflowGraph) Compile() *graph.CompiledGraph { return wg.compiled }
+func (wg *WorkflowGraph) Compile() types.CompiledGraph { return wg.compiled }
 
 // ---- helpers ----

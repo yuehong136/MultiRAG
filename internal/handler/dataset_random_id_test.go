@@ -80,8 +80,8 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	if err != nil || code != 0 || total != 1 || len(rows) != 1 || rows[0]["id"] != id {
 		t.Fatal("list rejected generated v4", rows, total, code, err)
 	}
-	kb := service.NewKnowledgebaseService()
-	if _, code, err := kb.UpdateKB(&service.UpdateKBRequest{KBID: id, Name: "renamed random dataset", ParserID: "naive"}, "dataset-owner"); err != nil || code != 0 {
+	rename := "renamed random dataset"
+	if _, code, err := datasets.UpdateDataset(t.Context(), id, "dataset-owner", service.UpdateDatasetRequest{Name: &rename}, nil); err != nil || code != 0 {
 		t.Fatal("update rejected generated v4", code, err)
 	}
 	if err := read.QueryRow("SELECT name FROM t_ai_knowledgebases WHERE id=$1", id).Scan(&storedName); err != nil || storedName != "renamed random dataset" {
@@ -141,7 +141,8 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	denied("GET", code, err)
 	_, _, code, err = datasets.ListDatasets(id, "", 1, 30, "create_time", true, "", nil, "", "dataset-other")
 	denied("list", code, err)
-	_, code, err = kb.UpdateKB(&service.UpdateKBRequest{KBID: id, Name: "forbidden", ParserID: "naive"}, "dataset-other")
+	rename = "forbidden"
+	_, code, err = datasets.UpdateDataset(t.Context(), id, "dataset-other", service.UpdateDatasetRequest{Name: &rename}, nil)
 	denied("update", code, err)
 	_, code, err = datasets.UpdateMetadataConfig(t.Context(), id, "dataset-other", service.MetadataConfigRequest{Enabled: &enabled})
 	denied("metadata update", code, err)

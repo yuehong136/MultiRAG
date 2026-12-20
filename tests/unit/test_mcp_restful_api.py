@@ -19,6 +19,7 @@ def public_mcp_dns(client: object, monkeypatch: pytest.MonkeyPatch) -> None:
     # These orchestration contracts replace the external MCP/DNS boundary.
     monkeypatch.setattr(_route_module(), "validate_mcp_url", AsyncMock())
     monkeypatch.setattr(TenantService, "get_by_id", classmethod(lambda *_a: Obj(id="user-unit")))
+    monkeypatch.setattr(MCPServerService, "claim_name", classmethod(lambda *_a: True))
 
 
 class Obj(SimpleNamespace):
@@ -179,7 +180,8 @@ def test_mcp_create_validates_probes_and_persists_tools(client, monkeypatch):
 def test_mcp_update_uses_path_id_and_preserves_omitted_fields(client, monkeypatch):
     sessions = []
     updates = []
-    updated = _server(name="renamed", variables={"tools": {"search": {"name": "search"}}})
+    updated = _server(name="renamed")
+    monkeypatch.setattr(MCPServerService, "get_by_name_and_tenant", classmethod(lambda *_a, **_k: (False, None)))
     get_calls = 0
 
     def _get_by_id(cls, session, mcp_id):
@@ -214,6 +216,8 @@ def test_mcp_update_uses_path_id_and_preserves_omitted_fields(client, monkeypatc
     assert updates[0]["url"] == "https://example.test/mcp"
     assert updates[0]["server_type"] == "sse"
     assert "description" not in updates[0]
+    assert "variables" not in updates[0]
+    assert body["data"]["variables"]["tools"] == {"old": {"name": "old"}}
     _assert_sync_facades(sessions)
 
 
@@ -269,6 +273,7 @@ def test_mcp_import_accepts_standard_config_and_renames_duplicates(client, monke
     assert body["retcode"] == 0
     assert body["data"]["results"][0]["new_name"] == "server-one_0"
     assert inserted[0]["id"] == "imported-id"
+    assert inserted[0]["headers"] == {"Authorization": "Bearer ${authorization_token}"}
     assert inserted[0]["variables"] == {
         "authorization_token": "secret",
         "tools": {"search": {"name": "search"}},

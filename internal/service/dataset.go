@@ -207,7 +207,7 @@ func (s *DatasetService) ListDatasets(id, name string, page, pageSize int, order
 
 // CreateDataset creates a new dataset.
 func (s *DatasetService) CreateDataset(req *CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
-	if !isValidString(req.Name) {
+	if !common.IsValidString(req.Name) {
 		return nil, common.CodeDataError, errors.New("Dataset name must be string.")
 	}
 
@@ -2410,4 +2410,63 @@ func (s *DatasetService) GetKnowledgebaseByID(ctx context.Context, datasetID str
 // CheckKBTeamPermission mirrors Python check_kb_team_permission.
 func (s *DatasetService) CheckKBTeamPermission(ctx context.Context, kb *entity.Knowledgebase, userID string) bool {
 	return hasKBTeamPermission(dao.DB.WithContext(ctx), kb, userID) == nil
+}
+
+// UpdateMetadataSettingRequest represents the request for updating metadata settings
+type UpdateMetadataSettingRequest struct {
+	KBID           string                 `json:"kb_id" binding:"required"`
+	Metadata       map[string]interface{} `json:"metadata" binding:"required"`
+	EnableMetadata *bool                  `json:"enable_metadata,omitempty"`
+}
+
+// UpdateMetadataSetting updates the metadata settings for a knowledge base
+func (s *DatasetService) UpdateMetadataSetting(ctx context.Context, req *UpdateMetadataSettingRequest, userID string) (map[string]interface{}, common.ErrorCode, error) {
+	if userID == "" {
+		return nil, common.CodeAuthenticationError, errors.New("No authorization.")
+	}
+	if req == nil || strings.TrimSpace(req.KBID) == "" || req.Metadata == nil {
+		return nil, common.CodeArgumentError, errors.New("kb_id and metadata are required")
+	}
+	var kb entity.Knowledgebase
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock membership before the dataset to serialize revocation with a write.
+		var membership entity.UserTenant
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("user_id = ? AND status = ? AND role IN ? AND tenant_id = (SELECT tenant_id FROM t_ai_knowledgebases WHERE id = ?)", userID, "1", []string{"owner", "admin", "normal"}, req.KBID).Take(&membership).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				code = common.CodeAuthenticationError
+				return errors.New("No authorization.")
+			}
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND (created_by = ? OR permission = ?)", req.KBID, string(entity.StatusValid), userID, string(entity.TenantPermissionTeam)).Take(&kb).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				code = common.CodeAuthenticationError
+				return errors.New("No authorization.")
+			}
+			return err
+		}
+		config := kb.ParserConfig
+		if config == nil {
+			config = entity.JSONMap{}
+		}
+		config["metadata"] = req.Metadata
+		enabled := true
+		if req.EnableMetadata != nil {
+			enabled = *req.EnableMetadata
+		}
+		config["enable_metadata"] = enabled
+		if err := tx.Model(&kb).Update("parser_config", config).Error; err != nil {
+			return err
+		}
+		kb.ParserConfig = config
+		return nil
+	})
+	if err != nil {
+		if code == common.CodeAuthenticationError {
+			return nil, code, errors.New("No authorization.")
+		}
+		return nil, code, errors.New("Unable to update metadata setting.")
+	}
+	return kb.ToMap(), common.CodeSuccess, nil
 }

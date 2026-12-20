@@ -236,3 +236,32 @@ def test_collector_skips_unparsed_upload_descriptors(workflow: tuple[list[Canvas
     assert node._collect_sys_files() == (["parsed"], [])
     node._param.prompts = "Review {sys.files}"
     assert node._collect_sys_files() == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("prompts", "expected"),
+    [
+        ("Ask {sys.query}", "Ask question"),
+        ([], "question"),
+        ([{"role": "system", "content": "policy"}, {"role": "user", "content": "This is the order you need to send to the agent."}], "question"),
+    ],
+)
+async def test_agent_resolves_current_query_without_reusing_a_supervisor_order(workflow: tuple[list[Canvas], Model], prompts: Any, expected: str) -> None:
+    canvases, model = workflow
+    configured = {"llm_id": "model", "sys_prompt": "base", "prompts": prompts, "max_retries": 0}
+    nodes = {
+        "begin": {"obj": {"component_name": "Begin", "params": {"prologue": ""}}, "upstream": [], "downstream": ["Agent:test"]},
+        "Agent:test": {"obj": {"component_name": "Agent", "params": configured}, "upstream": ["begin"], "downstream": []},
+    }
+    canvas = load(canvases, "normal", json.dumps({"components": nodes, "path": [], "history": [], "retrieval": []}))
+    events = [event async for event in canvas.run(query="question")]
+    assert events[-1]["event"] == "workflow_finished" and not canvas.error
+    system, history = model.prompts[-1]
+    assert history[-1]["content"] == expected
+    if isinstance(prompts, list) and prompts:
+        assert "base\npolicy" in system
+    node = canvas.get_component_obj("Agent:test")
+    await node._invoke_async(user_prompt="one-off", reasoning="why", context="facts")
+    assert "REASONING:\nwhy" in model.prompts[-1][1][-1]["content"] and "QUERY:\none-off" in model.prompts[-1][1][-1]["content"]
+    await node._invoke_async(user_prompt="This is the order you need to send to the agent.")
+    assert model.prompts[-1][1][-1]["content"] == expected

@@ -18,7 +18,6 @@ import (
 	"multirag/internal/harness/graph/checkpoint"
 	"multirag/internal/harness/graph/constants"
 	"multirag/internal/harness/graph/errors"
-	"multirag/internal/harness/graph/graph"
 	"multirag/internal/harness/graph/interrupt"
 	"multirag/internal/harness/graph/types"
 )
@@ -36,8 +35,8 @@ import (
 //	)
 type Engine struct {
 	callbacks           *CallbackManager
-	graph               *graph.StateGraph
-	checkpointer        graph.Checkpointer
+	graph               types.StateGraph
+	checkpointer        checkpoint.BaseCheckpointer
 	interrupts          map[string]bool
 	interruptsAfter     map[string]bool
 	recursionLimit      int
@@ -67,7 +66,7 @@ type deferredCheckpoint struct {
 //
 // The engine is reusable across multiple Run calls. Each call creates its own
 // background executor for isolation.
-func NewEngine(g *graph.StateGraph, opts ...EngineOption) *Engine {
+func NewEngine(g types.StateGraph, opts ...EngineOption) *Engine {
 	eng := &Engine{
 		graph:           g,
 		interrupts:      make(map[string]bool),
@@ -101,7 +100,7 @@ func NewEngine(g *graph.StateGraph, opts ...EngineOption) *Engine {
 type EngineOption func(*Engine)
 
 // WithCheckpointer sets the checkpointer.
-func WithCheckpointer(cp graph.Checkpointer) EngineOption {
+func WithCheckpointer(cp checkpoint.BaseCheckpointer) EngineOption {
 	return func(e *Engine) {
 		e.checkpointer = cp
 	}
@@ -693,7 +692,7 @@ func (e *Engine) prepareNextTasksWithMode(
 
 	// AllPredecessor (DAG) mode: scan all uncompleted nodes and check if
 	// ALL of their incoming-edge source nodes have completed.
-	if e.graph.NodeTriggerMode == types.NodeTriggerAllPredecessor {
+	if e.graph.GetNodeTriggerMode() == types.NodeTriggerAllPredecessor {
 		return e.prepareNextTasksDAG(ctx, completedTasks, currentState, forExecution)
 	}
 
@@ -746,6 +745,9 @@ func (e *Engine) prepareNextTasksWithMode(
 
 		// Determine triggers for this node
 		triggers := e.getTriggers(node)
+		if len(triggers) == 0 {
+			triggers = registry.Names()
+		}
 
 		// BSP mode: always schedule, even if previously completed (supports loops).
 		var task *Task
@@ -859,6 +861,13 @@ func (e *Engine) prepareNextTasksDAG(
 		}
 
 		triggers := e.getTriggers(n)
+		if len(triggers) == 0 {
+			chMap := e.graph.GetChannels()
+			triggers = make([]string, 0, len(chMap))
+			for name := range chMap {
+				triggers = append(triggers, name)
+			}
+		}
 		var task *Task
 		if forExecution {
 			task = e.createTask(n, currentState, triggers, []string{})
@@ -1008,36 +1017,49 @@ func (e *Engine) applyWrites(
 
 	// Apply writes to channels with version management
 	for channelName, values := range writesByChannel {
-		if ch, ok := registry.Get(channelName); ok {
-			// Filter out nil values
-			filtered := make([]any, 0, len(values))
-			for _, val := range values {
-				if val != nil {
-					filtered = append(filtered, val)
-				}
+		ch, ok := registry.Get(channelName)
+		if !ok {
+			// Auto-create a LastValue channel for map-based schemas where no
+			// channels were pre-configured (e.g. map[string]any{} schema).
+			newCh := channels.NewLastValue(nil)
+			registry.Register(channelName, newCh)
+			ch = newCh
+		}
+
+		// Filter out nil values
+		filtered := make([]any, 0, len(values))
+		for _, val := range values {
+			if val != nil {
+				filtered = append(filtered, val)
+			}
+		}
+
+		// Parallel LastValue writes resolve in task order. Let aggregates and
+		// other channels retain their own multi-write semantics.
+		if _, ok := ch.(*channels.LastValue); ok && len(filtered) > 1 {
+			filtered = filtered[len(filtered)-1:]
+		}
+
+		// Update channel
+		updated, err := ch.Update(filtered)
+		if err != nil {
+			return nil, fmt.Errorf("failed to update channel %s: %w", channelName, err)
+		}
+
+		if updated && ch.IsAvailable() {
+			updatedChannels[channelName] = struct{}{}
+
+			// Increment channel version (engine-level tracking).
+			e.channelVersions[channelName]++
+
+			// Also bump the version on the channel itself for ChannelChangedTrigger.
+			if vc, ok := ch.(interface{ SetVersion(int) }); ok {
+				vc.SetVersion(e.channelVersions[channelName])
 			}
 
-			// Update channel
-			updated, err := ch.Update(filtered)
-			if err != nil {
-				return nil, fmt.Errorf("failed to update channel %s: %w", channelName, err)
-			}
-
-			if updated && ch.IsAvailable() {
-				updatedChannels[channelName] = struct{}{}
-
-				// Increment channel version (engine-level tracking).
-				e.channelVersions[channelName]++
-
-				// Also bump the version on the channel itself for ChannelChangedTrigger.
-				if vc, ok := ch.(interface{ SetVersion(int) }); ok {
-					vc.SetVersion(e.channelVersions[channelName])
-				}
-
-				// Update checkpoint if available
-				if e.currentCheckpoint != nil {
-					e.currentCheckpoint.IncrementChannel(channelName)
-				}
+			// Update checkpoint if available
+			if e.currentCheckpoint != nil {
+				e.currentCheckpoint.IncrementChannel(channelName)
 			}
 		}
 	}
@@ -1402,14 +1424,21 @@ func BuildTaskPath(components ...any) []string {
 
 // Helper methods that access the StateGraph
 func (e *Engine) getGraphChannels() map[string]channels.Channel {
-	return e.graph.GetChannels()
+	raw := e.graph.GetChannels()
+	result := make(map[string]channels.Channel, len(raw))
+	for k, v := range raw {
+		if ch, ok := v.(channels.Channel); ok {
+			result[k] = ch
+		}
+	}
+	return result
 }
 
 func (e *Engine) getEntryPoint() string {
 	return e.graph.GetEntryPoint()
 }
 
-func (e *Engine) getNode(name string) *graph.Node {
+func (e *Engine) getNode(name string) *types.Node {
 	node, _ := e.graph.GetNode(name)
 	return node
 }
@@ -1505,7 +1534,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) (map[
 	return nextNodes, nil
 }
 
-func (e *Engine) getTriggers(node *graph.Node) []string {
+func (e *Engine) getTriggers(node *types.Node) []string {
 	if node == nil {
 		return []string{}
 	}
@@ -1523,7 +1552,7 @@ func (e *Engine) resolveRetryPolicy(task *Task) *types.RetryPolicy {
 	return &defaultPolicy
 }
 
-func (e *Engine) createTask(node *graph.Node, state any, channels []string, triggers []string) *Task {
+func (e *Engine) createTask(node *types.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
 		ID:          uuid.New().String(),
 		Name:        node.Name,
@@ -1542,7 +1571,7 @@ func (e *Engine) createTask(node *graph.Node, state any, channels []string, trig
 
 // createTaskInfo creates a task info object for inspection/planning (for_execution=false mode).
 // This is similar to Python's prepare_next_tasks with for_execution=False.
-func (e *Engine) createTaskInfo(node *graph.Node, state any, channels []string, triggers []string) *Task {
+func (e *Engine) createTaskInfo(node *types.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
 		ID:          uuid.New().String(),
 		Name:        node.Name,
@@ -1582,7 +1611,6 @@ func (e *Engine) registerMapKeys(registry *channels.Registry, values map[string]
 }
 
 func (e *Engine) applyInput(registry *channels.Registry, input any) error {
-	// Convert input to map
 	inputMap, err := toMap(input)
 	if err != nil {
 		return err
@@ -1595,7 +1623,10 @@ func (e *Engine) applyInput(registry *channels.Registry, input any) error {
 		writes[key] = []any{value}
 	}
 
-	return registry.UpdateChannels(writes)
+	if len(writes) > 0 {
+		return registry.UpdateChannels(writes)
+	}
+	return nil
 }
 
 func (e *Engine) getThreadID() string {
@@ -1785,7 +1816,7 @@ func (e *Engine) RunSync(ctx context.Context, input any) (any, error) {
 // applyFieldMapping filters and remaps an output map according to FieldMapping rules.
 // If no mappings are specified, the entire output map is passed through unchanged.
 // Each mapping specifies a source field path (From) and a target field path (To).
-func applyFieldMapping(output map[string]any, mappings []graph.FieldMapping) map[string]any {
+func applyFieldMapping(output map[string]any, mappings []types.FieldMapping) map[string]any {
 	if len(mappings) == 0 {
 		return output
 	}

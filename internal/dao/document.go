@@ -101,20 +101,6 @@ func (dao *DocumentDAO) GetByIDs(ctx context.Context, ids []string) ([]*entity.D
 	return documents, err
 }
 
-// GetByAuthorID get documents by author ID
-func (dao *DocumentDAO) GetByAuthorID(authorID string, offset, limit int) ([]*entity.Document, int64, error) {
-	var documents []*entity.Document
-	var total int64
-
-	query := DB.Model(&entity.Document{}).Where("created_by = ?", authorID)
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	err := query.Preload("Author").Offset(offset).Limit(limit).Find(&documents).Error
-	return documents, total, err
-}
-
 // Update update document
 func (dao *DocumentDAO) Update(document *entity.Document) error {
 	return DB.Save(document).Error

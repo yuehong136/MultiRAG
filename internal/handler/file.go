@@ -63,7 +63,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	}
 	mode := query.Get("mode")
 	if len(query) == 0 {
-		mode = "replace"
+		mode = "add"
 	}
 	var req service.LinkToDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

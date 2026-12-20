@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from api.constants import MEMORY_NAME_LIMIT
-from api.db.db_models import Memory, User, UserTenant
+from api.db.db_models import Memory, Tenant, User, UserTenant
 from api.db.memory_revision_models import ManagedMemoryState
 from api.db.services import duplicate_name
 from api.db.services.common_service import CommonService
@@ -184,9 +184,12 @@ class MemoryService(CommonService):
             cls.model.create_date,
         ).join(User, cls.model.tenant_id == User.id)
 
-        # Authorization precedes count and pagination; filters only narrow it.
-        stmt = stmt.where(
-            cls.active_clause(), (cls.model.tenant_id == user_id) | ((cls.model.tenant_id.in_(cls.accessible_tenant_ids(db, user_id))) & (cls.model.permissions == TenantPermission.TEAM.value))
+        # Count and rows both require an active tenant and current membership.
+        joined = exists().where(
+            UserTenant.user_id == user_id, UserTenant.tenant_id == cls.model.tenant_id, UserTenant.status == StatusEnum.VALID.value, UserTenant.role.in_(["owner", "admin", "normal"])
+        )
+        stmt = stmt.join(Tenant, Tenant.id == cls.model.tenant_id).where(
+            cls.active_clause(), Tenant.status == StatusEnum.VALID.value, (cls.model.tenant_id == user_id) | (joined & (cls.model.permissions == TenantPermission.TEAM.value))
         )
         if "tenant_id" in filter_dict:
             tenant_ids = filter_dict["tenant_id"]

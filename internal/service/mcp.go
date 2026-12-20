@@ -51,14 +51,21 @@ type MCPService struct {
 
 // NewMCPService creates an MCP service.
 func NewMCPService() *MCPService {
+	return NewMCPServiceWithDiscovery(utility.FetchTools)
+}
+
+// NewMCPServiceWithDiscovery accepts a discovery transport. Production uses
+// utility.FetchTools, which validates and pins every remote address.
+func NewMCPServiceWithDiscovery(fetch func(context.Context, utility.FetchOptions) ([]utility.Tool, error)) *MCPService {
 	return &MCPService{
 		mcpServerDAO:  dao.NewMCPServerDAO(),
-		fetchMCPTools: utility.FetchTools,
+		fetchMCPTools: fetch,
 	}
 }
 
 // CreateMCPServerRequest is the request payload for creating an MCP server.
 type CreateMCPServerRequest struct {
+	Timeout     float64         `json:"timeout,omitempty"`
 	Name        string          `json:"name"`
 	URL         string          `json:"url"`
 	ServerType  string          `json:"server_type"`
@@ -110,7 +117,9 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, tenantID string, req C
 			return nil, common.CodeArgumentError, errors.New("Invalid MCP headers.")
 		}
 	}
-	variables["tools"] = map[string]interface{}{}
+	if _, err := mcpDiscoveryTimeout(req.Timeout); err != nil {
+		return nil, common.CodeDataError, err
+	}
 	server := &entity.MCPServer{
 		ID:          common.GenerateUUID(),
 		Name:        req.Name,
@@ -122,9 +131,36 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, tenantID string, req C
 		Headers:     headers,
 	}
 
-	err = s.mcpServerDAO.CreateMCPServer(ctx, server)
-	if err != nil {
+	db := dao.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard})
+	if err := authorizeMCPManagement(db, tenantID, false); err != nil {
+		return nil, mcpDiscoveryCode(err), errors.New("MCP server unavailable.")
+	}
+	if taken, err := s.mcpServerDAO.NameTaken(db, tenantID, server.Name, ""); err != nil {
+		return nil, common.CodeServerError, errors.New("Unable to check MCP name.")
+	} else if taken {
+		return nil, common.CodeDataError, ErrMCPDuplicateName
+	}
+	if err := s.refreshMCPTools(ctx, server, nil, req.Timeout); err != nil {
 		return nil, common.CodeDataError, err
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := authorizeMCPManagement(tx, tenantID, true); err != nil {
+			return err
+		}
+		taken, err := s.mcpServerDAO.LockAndCheckName(tx, tenantID, server.Name, "")
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrMCPDuplicateName
+		}
+		return tx.Create(server).Error
+	})
+	if errors.Is(err, ErrMCPDuplicateName) {
+		return nil, common.CodeDataError, ErrMCPDuplicateName
+	}
+	if err != nil {
+		return nil, mcpDiscoveryCode(err), errors.New("Unable to create MCP server.")
 	}
 
 	return &CreateMCPServerResponse{

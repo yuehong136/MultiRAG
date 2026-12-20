@@ -205,7 +205,13 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	modelService := service.NewModelProviderServiceWithCatalog(manager, nil)
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
+	mcpService := service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
+		if opts.URL != "https://example.invalid/mcp?token=secret-query" {
+			return nil, fmt.Errorf("unexpected MCP endpoint")
+		}
+		return []utility.Tool{{Name: "search"}}, nil
+	})
+	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
 	api := start("127.0.0.1:18931", app)
 	tokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {
@@ -352,6 +358,15 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	})
 	t.Run("MCP update secret preservation conflict and rollback", func(t *testing.T) {
 		path := "/api/v1/mcp/servers/one"
+		duplicate, _ := request("POST", "/api/v1/mcp/servers", "owner", `{"name":"one","url":"https://example.invalid/mcp?token=secret-query","server_type":"sse"}`)
+		if duplicate["error_code"] != "MCP_DUPLICATE_NAME" || duplicate["message"] != "Duplicated MCP server name." || duplicate["code"] != float64(common.CodeDataError) {
+			t.Fatal("missing duplicate create response", duplicate)
+		}
+		duplicate, _ = request("PUT", path, "owner", `{"name":"two"}`)
+		if duplicate["error_code"] != "MCP_DUPLICATE_NAME" || duplicate["code"] != float64(common.CodeArgumentError) {
+			t.Fatal("missing duplicate edit response", duplicate)
+		}
+
 		before := snapshot()
 		for _, test := range []struct{ user, body string }{{"member", `{"name":"new"}`}, {"foreign", `{"headers":{}}`}, {"revoked", `{"name":"new"}`}, {"owner", `{"name":"two"}`}, {"owner", `{"headers":null}`}, {"owner", `{"headers":{"A":"bad\r\nvalue"}}`}, {"owner", `{"url":"file:///tmp/a"}`}, {"owner", `{"variables":false}`}, {"owner", `{"unknown":true}`}} {
 			p, _ := request("PUT", path, test.user, test.body)
@@ -390,6 +405,9 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 			go func(id string) {
 				defer wg.Done()
 				p, _ := request("PUT", "/api/v1/mcp/servers/"+id, "owner", `{"name":"same-name"}`)
+				if p["code"] != float64(0) && p["error_code"] != "MCP_DUPLICATE_NAME" {
+					t.Errorf("missing duplicate contention response: %v", p)
+				}
 				codes <- p["code"] == float64(0)
 			}(id)
 		}

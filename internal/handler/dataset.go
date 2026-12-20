@@ -977,3 +977,53 @@ func validateSearchParams(page, size, topK *int, similarityThreshold, vectorSimi
 	}
 	return nil
 }
+
+// jsonResponse sends a JSON response with code and message
+func jsonResponse(c *gin.Context, code common.ErrorCode, data interface{}, message string) {
+	c.JSON(http.StatusOK, gin.H{
+		"code":    code,
+		"data":    data,
+		"message": message,
+	})
+}
+
+// jsonError sends a JSON error response
+func jsonError(c *gin.Context, code common.ErrorCode, message string) {
+	c.JSON(http.StatusOK, gin.H{
+		"code":    code,
+		"data":    nil,
+		"message": message,
+	})
+}
+
+// UpdateMetadataSetting handles the update metadata setting request
+// @Summary Update Metadata Setting
+// @Description Update metadata settings for a knowledge base
+// @Tags knowledgebase
+// @Accept json
+// @Produce json
+// @Security ApiKeyAuth
+// @Param request body service.UpdateMetadataSettingRequest true "metadata setting info"
+// @Success 200 {object} map[string]interface{}
+// @Router /v1/kb/update_metadata_setting [post]
+func (h *DatasetsHandler) UpdateMetadataSetting(c *gin.Context) {
+	user, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		jsonError(c, errorCode, errorMessage)
+		return
+	}
+
+	var req service.UpdateMetadataSettingRequest
+	if err := bindObjectJSON(c, &req); err != nil {
+		jsonError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	result, code, err := h.datasetsService.UpdateMetadataSetting(c.Request.Context(), &req, user.ID)
+	if err != nil {
+		jsonError(c, code, err.Error())
+		return
+	}
+
+	jsonResponse(c, common.CodeSuccess, result, "success")
+}

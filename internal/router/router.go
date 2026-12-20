@@ -33,7 +33,7 @@ type Router struct {
 	documentHandler      *handler.DocumentHandler
 	datasetsHandler      *handler.DatasetsHandler
 	systemHandler        *handler.SystemHandler
-	knowledgebaseHandler *handler.KnowledgebaseHandler
+	chunkStoreHandler    *handler.ChunkStoreHandler
 	chunkHandler         *handler.ChunkHandler
 	openaiChatHandler    *handler.OpenAIChatHandler
 	chatHandler          *handler.ChatHandler
@@ -65,7 +65,7 @@ func NewRouter(
 	documentHandler *handler.DocumentHandler,
 	datasetsHandler *handler.DatasetsHandler,
 	systemHandler *handler.SystemHandler,
-	knowledgebaseHandler *handler.KnowledgebaseHandler,
+	chunkStoreHandler *handler.ChunkStoreHandler,
 	chunkHandler *handler.ChunkHandler,
 	chatHandler *handler.ChatHandler,
 	chatChannelHandler *handler.ChatChannelHandler,
@@ -82,29 +82,32 @@ func NewRouter(
 	botHandler *handler.BotHandler,
 ) *Router {
 	return &Router{
-		agentHandler:         agentHandler,
-		botHandler:           botHandler,
-		openaiChatHandler:    openaiChatHandler,
-		authHandler:          authHandler,
-		userHandler:          userHandler,
-		tenantHandler:        tenantHandler,
-		documentHandler:      documentHandler,
-		datasetsHandler:      datasetsHandler,
-		systemHandler:        systemHandler,
-		knowledgebaseHandler: knowledgebaseHandler,
-		chunkHandler:         chunkHandler,
-		chatHandler:          chatHandler,
-		chatChannelHandler:   chatChannelHandler,
-		langfuseHandler:      langfuseHandler,
-		chatSessionHandler:   chatSessionHandler,
-		connectorHandler:     connectorHandler,
-		searchHandler:        searchHandler,
-		fileHandler:          fileHandler,
-		memoryHandler:        memoryHandler,
-		providerHandler:      providerHandler,
-		taskHandler:          taskHandler,
+		agentHandler:       agentHandler,
+		botHandler:         botHandler,
+		openaiChatHandler:  openaiChatHandler,
+		authHandler:        authHandler,
+		userHandler:        userHandler,
+		tenantHandler:      tenantHandler,
+		documentHandler:    documentHandler,
+		datasetsHandler:    datasetsHandler,
+		systemHandler:      systemHandler,
+		chunkStoreHandler:  chunkStoreHandler,
+		chunkHandler:       chunkHandler,
+		chatHandler:        chatHandler,
+		chatChannelHandler: chatChannelHandler,
+		langfuseHandler:    langfuseHandler,
+		chatSessionHandler: chatSessionHandler,
+		connectorHandler:   connectorHandler,
+		searchHandler:      searchHandler,
+		fileHandler:        fileHandler,
+		memoryHandler:      memoryHandler,
+		providerHandler:    providerHandler,
+		taskHandler:        taskHandler,
 	}
 }
+
+// SetMCPHandler configures the remote MCP management routes before Setup.
+func (r *Router) SetMCPHandler(h *handler.MCPHandler) { r.mcpHandler = h }
 
 // SetMCPServerHandler connects the embedded tools to the configured search service.
 func (r *Router) SetMCPServerHandler(h *handler.MCPServerHandler) { r.mcpServerHandler = h }
@@ -376,12 +379,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("/:dataset_id/tags", r.datasetsHandler.RemoveTags)
 			}
 
-			// Author routes
-			authors := v1.Group("/authors")
-			{
-				authors.GET("/:author_id/documents", r.documentHandler.GetDocumentsByAuthorID)
-			}
-
 			// Memory routes
 			memory := v1.Group("/memories")
 			{
@@ -523,28 +520,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.PUT("/messages/:memory_message", r.memoryHandler.UpdateMessage)
 		}
 
-		// Knowledge base routes
-		kb := authorized.Group("/v1/kb")
-		{
-			kb.POST("/update", r.knowledgebaseHandler.UpdateKB)
-			kb.POST("/update_metadata_setting", r.knowledgebaseHandler.UpdateMetadataSetting)
-			kb.GET("/detail", r.knowledgebaseHandler.GetDetail)
-			kb.GET("/tags", r.knowledgebaseHandler.ListTagsFromKbs)
-			kb.GET("/get_meta", r.knowledgebaseHandler.GetMeta)
-			kb.GET("/basic_info", r.knowledgebaseHandler.GetBasicInfo)
-			authorized.POST("/api/v1/tenant/chunk_store", r.knowledgebaseHandler.CreateChunkStore)                 // Internal API only for GO
-			authorized.DELETE("/api/v1/tenant/chunk_store", r.knowledgebaseHandler.DeleteChunkStore)               // Internal API only for GO
-			authorized.POST("/api/v1/tenant/insert_chunks_from_file", r.knowledgebaseHandler.InsertChunksFromFile) // Internal API only for GO
-
-			// KB ID specific routes
-			kbByID := kb.Group("/:kb_id")
-			{
-				kbByID.GET("/tags", r.knowledgebaseHandler.ListTags)
-				kbByID.POST("/rename_tag", r.knowledgebaseHandler.RenameTag)
-				kbByID.GET("/knowledge_graph", r.knowledgebaseHandler.KnowledgeGraph)
-				kbByID.DELETE("/knowledge_graph", r.knowledgebaseHandler.DeleteKnowledgeGraph)
-			}
-		}
+		// The metadata writer shares the Python API's team authorization contract.
+		authorized.POST("/v1/kb/update_metadata_setting", r.datasetsHandler.UpdateMetadataSetting)
+		authorized.POST("/api/v1/tenant/chunk_store", r.chunkStoreHandler.CreateChunkStore)
+		authorized.DELETE("/api/v1/tenant/chunk_store", r.chunkStoreHandler.DeleteChunkStore)
+		authorized.POST("/api/v1/tenant/insert_chunks_from_file", r.chunkStoreHandler.InsertChunksFromFile)
 
 		// Document routes (metadata-oriented, web-style)
 		doc := authorized.Group("/v1/document")

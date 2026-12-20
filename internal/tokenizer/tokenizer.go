@@ -110,7 +110,7 @@ func Init(cfg *PoolConfig) error {
 				"./resource",                   // relative to working directory
 				"/usr/share/infinity/resource", // Docker container path
 			}
-			// Also try relative to executable location (for ./bin/multirag_main)
+			// Also try relative to executable location (for ./bin/multirag_server)
 			if exePath, err := os.Executable(); err == nil {
 				exeDir := filepath.Dir(exePath)
 				candidates = append([]string{

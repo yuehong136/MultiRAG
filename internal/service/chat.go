@@ -63,12 +63,8 @@ type ListChatsResponse struct {
 
 // ListChats list chats for a user
 func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderby string, desc bool) (*ListChatsResponse, error) {
-	// Only active chats in the caller's own or joined workspaces may appear.
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
-	if err != nil {
-		return nil, err
-	}
-	chats, total, err := s.chatDAO.ListByTenantIDs(tenantIDs, userID, page, pageSize, orderby, desc, keywords)
+	// Resolve membership in the same SQL scope used by count and pagination.
+	chats, total, err := s.chatDAO.ListByTenantIDs(nil, userID, page, pageSize, orderby, desc, keywords)
 	if err != nil {
 		return nil, err
 	}

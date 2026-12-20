@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import File, Skill, SkillOperation, SkillSearchConfig, SkillSpace, SkillVersion, SkillVersionFile
-from api.skills.file_guard import SKILL_SOURCES
+from api.skills.file_guard import file_folder_lock, ordinary_folders
 from api.skills.package import SkillPackage
 from api.skills.schemas import ActivateVersion, CreateSpace, SkillError, UpdateConfig, UpdateSpace, default_fields, idempotency_key
 from api.skills.storage import SkillStorage, zip_files
@@ -100,8 +100,8 @@ class SkillService:
 
     async def create_space(self, tenant: str, request: CreateSpace) -> dict[str, Any]:
         # A transaction-scoped advisory lock also serializes creation of the tenant root.
-        await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended("skills-root:" + tenant, 0))))
-        root = await self.db.scalar(select(File).where(File.tenant_id == tenant, File.parent_id == File.id, or_(File.source_type.is_(None), File.source_type.not_in(SKILL_SOURCES))))
+        await self.db.execute(file_folder_lock(tenant))
+        root = await self.db.scalar(ordinary_folders(tenant).where(File.parent_id == File.id).limit(1))
         if root is None:
             root = folder(tenant, "/", None, "")
             self.db.add(root)
