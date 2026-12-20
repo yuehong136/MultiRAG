@@ -26,8 +26,8 @@ func TestBuildAll_KnownTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools[1].Info: %v", err)
 	}
-	if info1.Name != "wikipedia" {
-		t.Errorf("tools[1].Info().Name = %q, want wikipedia", info1.Name)
+	if info1.Name != "wikipedia_search" {
+		t.Errorf("tools[1].Info().Name = %q, want wikipedia_search", info1.Name)
 	}
 }
 
@@ -47,7 +47,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 		"akshare", "arxiv", "crawler", "web_crawler", "deepl", "duckduckgo",
 		"email", "github", "google", "google_scholar", "google_scholar_search", "keenable", "pubmed",
 		"qweather", "searxng", "tavily", "tavily_extract", "tushare",
-		"wikipedia", "yahoo_finance", "execute_sql",
+		"wikipedia", "wikipedia_search", "yahoo_finance", "execute_sql",
 	}
 	params := map[string]map[string]any{
 		"execute_sql": {
@@ -109,7 +109,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"email", "execute_sql", "exesql", "github", "google",
 		"google_scholar", "google_scholar_search", "keenable", "pubmed", "qweather",
 		"searxng", "tavily", "tavily_extract", "tushare",
-		"wikipedia", "yahoo_finance",
+		"wikipedia", "wikipedia_search", "yahoo_finance",
 	}
 	params := map[string]map[string]any{
 		"execute_sql": {
@@ -162,6 +162,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	// search_my_dateset and crawler/web_crawler. A bug here would mean
 	// an alias was accidentally pointed at a different tool.
 	canonicalByAlias := map[string]string{
+		"wikipedia": "wikipedia_search", "wikipedia_search": "wikipedia_search",
 		"google_scholar": "google_scholar", "google_scholar_search": "google_scholar",
 		"execute_sql":       "execute_sql",
 		"exesql":            "execute_sql",

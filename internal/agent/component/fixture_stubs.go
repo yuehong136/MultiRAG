@@ -61,4 +61,8 @@ func buildLLMParamFromV1Params(p map[string]any) (LLMParam, error) {
 	}
 	return out, nil
 }
-func init() { Register(componentNameGenerate, NewGenerateComponent) }
+func init() {
+	Register(componentNameGenerate, NewGenerateComponent)
+	Register("Wikipedia", newWikipediaComponent)
+	Register("PubMed", newPubMedComponent)
+}
