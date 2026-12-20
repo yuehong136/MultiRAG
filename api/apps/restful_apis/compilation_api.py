@@ -57,6 +57,23 @@ def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
     return Row.tenant_id == kb.tenant_id, Row.kb_id == kb.id
 
 
+@router.get("/navigation")
+async def navigation(db: DB, kb: Read) -> Data:
+    from core.advanced_rag.knowlege_compile.dataset_nav import MAX_DATASET_NAV_DOCS, _render_md
+
+    # Select one summary per document. Reading the current manifests avoids
+    # lost updates from independent document workers finishing concurrently.
+    query = (
+        select(Row.payload)
+        .where(*_scope(kb), Row.kind == "dataset_nav", Row.domain == "structure")
+        .distinct(Row.doc_id)
+        .order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
+        .limit(MAX_DATASET_NAV_DOCS)
+    )
+    rows = await _read(kb, list(await db.scalars(query)))
+    return success({"doc_count_int": len(rows), "doc_ids_kwd": [r["doc_id"] for r in rows], "md_with_weight": _render_md([(r["doc_id"], r["md_with_weight"]) for r in rows])})
+
+
 @router.get("/any_artifact")
 async def has_artifact(db: DB, kb: Read) -> Data:
     return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "artifact_page").limit(1)))})
