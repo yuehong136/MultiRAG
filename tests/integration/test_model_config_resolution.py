@@ -168,8 +168,8 @@ def test_invalid_openrouter_credentials_fail_before_runtime_without_rewriting_st
         assert reader.scalar(select(func.count()).select_from(TenantModel).where(model_owner() == credential_owner)) == 1
 
 
-@pytest.mark.parametrize("limit,tools", [(0, False), (32768, True)])
-def test_model_record_metadata_survives_commit_all_resolvers_and_bundle(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, limit: int, tools: bool) -> None:
+@pytest.mark.parametrize("limit,budget,tools", [(0, 8192, False), (32768, 32768, True)])
+def test_model_record_metadata_survives_commit_all_resolvers_and_bundle(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, limit: int, budget: int, tools: bool) -> None:
     from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantModelProvider
     from api.db.joint_services.tenant_model_service import get_tenant_default_model_by_type
     from api.db.services.llm_service import LLMBundle
@@ -204,7 +204,8 @@ def test_model_record_metadata_survives_commit_all_resolvers_and_bundle(bootstra
                 assert config["max_tokens"] == limit and config["is_tools"] is tools
                 assert config["tenant_id"] == owner and config["api_key"] == "fixture"
                 bundle = LLMBundle(db, owner, config)
-                assert bundle.max_length == limit and bundle.is_tools is tools
+                assert bundle.model_config["max_tokens"] == limit
+                assert bundle.max_length == budget and bundle.is_tools is tools
             with pytest.raises(LookupError):
                 get_model_config_by_id(db, identifier, tenant_id=foreign, model_type="chat")
             with pytest.raises(LookupError):

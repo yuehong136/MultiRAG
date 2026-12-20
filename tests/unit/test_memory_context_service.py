@@ -218,7 +218,8 @@ async def test_prepared_trace_payload_zero_limit_and_usage_identity(db: Session,
     with bundle_trace_scope("tenant", {"trace_id": "server-trace"}, "server-session", "server-user"):
         async with llm_bundle_scope():
             bundle = LLMBundle.from_prepared(prepared)
-            assert bundle.db is None and bundle.max_length == 0
+            assert bundle.db is None and bundle.model_config["max_tokens"] == 0
+            assert bundle.max_length == 8192
             assert bundle.trace_context == {"trace_id": "server-trace"}
             assert bundle.langfuse_session_id == "server-session"
             assert bundle.langfuse_user_id == "server-user"
