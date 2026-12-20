@@ -708,14 +708,16 @@ Local transformations require user mode and work without a login or HTTP server:
 ```sql
 PARSE FILE 'document.docx';
 PARSE FILE 'document.xlsx' WITH 'parser.json';
-CHUNK 'document.txt' WITH 'pipeline.json';
-EXPLAIN CHUNK 'document.txt' WITH 'pipeline.json';
+CHUNK 'document.txt' WITH 'options.json';
+EXPLAIN CHUNK 'document.txt' WITH 'options.json';
 ```
 
 Parser configuration is a JSON string map, for example `{"lib_type":"builtin"}`.
-The default builtin backend extracts DOCX, PPTX and XLSX content. An explicitly
-selected `office_oxide` backend requires its native build. Unsupported formats or
-configuration return an error. `EXPLAIN` compiles the DSL without reading the
-input document. Input documents are bounded at 32 MiB and DSL/config files at
+The builtin backend extracts DOCX, PPTX and XLSX content. Office defaults to
+`office_oxide`, which requires its native build. Unsupported formats and
+invalid options return an error. For `CHUNK`, use a JSON options object such
+as `{"SplitStrategy":"paragraph"}`. `EXPLAIN` validates and prints the
+[chunk options](../ingestion/README.md#local-parsing-and-chunking) without
+reading the input document. Documents are bounded at 32 MiB and config files at
 1 MiB. Results use the selected output formatter. Provider parsing uses the
 separate `PARSE WITH '<model reference or numeric ID>' FILE/URL ...` form.
