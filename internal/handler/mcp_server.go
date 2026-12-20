@@ -50,7 +50,7 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, errorCode, _ := GetUser(c)
 	if user == nil || user.ID == "" || errorCode != common.CodeSuccess {
-		jsonError(c, common.CodeUnauthorized, "Authorization required")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authorization required")
 		return
 	}
 
@@ -58,10 +58,7 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxMCPBodyBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": "Failed to read request body",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Failed to read request body")
 		return
 	}
 
@@ -77,10 +74,7 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 	server := mcp.NewServer(connector)
 	respBody, hasResponse, err := server.HandleRequest(c.Request.Context(), body)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    common.CodeServerError,
-			"message": "MCP server error",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "MCP server error")
 		return
 	}
 

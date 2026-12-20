@@ -33,20 +33,20 @@ import (
 func (h *AgentHandler) GetComponentInputForm(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	canvasID := c.Param("agent_id")
 	componentID := c.Param("component_id")
 	if canvasID == "" || componentID == "" {
-		jsonError(c, common.CodeArgumentError, "`agent_id` and `component_id` are required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`agent_id` and `component_id` are required.")
 		return
 	}
 
 	cv, err := h.loader.LoadCanvasByID(c.Request.Context(), user.ID, canvasID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			jsonError(c, common.CodeOperatingError, "Make sure you have permission to access the agent.")
+			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Make sure you have permission to access the agent.")
 			return
 		}
 		jsonInternalError(c, err)
@@ -58,11 +58,7 @@ func (h *AgentHandler) GetComponentInputForm(c *gin.Context) {
 		mapDSLError(c, componentID, err)
 		return
 	}
-	c.JSON(200, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    form,
-		"message": "success",
-	})
+	common.SuccessWithData(c, form, "success")
 }
 
 // Static forms override component-generated forms. A malformed form must not
@@ -118,13 +114,13 @@ func componentDebugState(componentID, userID string, inputs map[string]any) *can
 func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	canvasID := c.Param("agent_id")
 	componentID := c.Param("component_id")
 	if canvasID == "" || componentID == "" {
-		jsonError(c, common.CodeArgumentError, "`agent_id` and `component_id` are required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`agent_id` and `component_id` are required.")
 		return
 	}
 
@@ -132,18 +128,18 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		Params map[string]map[string]any `json:"params"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 		return
 	}
 	if body.Params == nil {
-		jsonError(c, common.CodeArgumentError, "`params` is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`params` is required.")
 		return
 	}
 
 	cv, err := h.loader.LoadCanvasByID(c.Request.Context(), user.ID, canvasID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			jsonError(c, common.CodeOperatingError, "Make sure you have permission to access the agent.")
+			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Make sure you have permission to access the agent.")
 			return
 		}
 		jsonInternalError(c, err)
@@ -158,7 +154,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	// Debug invokes nodes directly, bypassing canvas.realComponentBody.
 	// Ingestion nodes require the document scope bound by the task runner.
 	if _, category, _, ok := runtime.DefaultRegistry.Lookup(name); ok && category == runtime.CategoryIngestion {
-		jsonError(c, common.CodeArgumentError, "Component requires an ingestion pipeline.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Component requires an ingestion pipeline.")
 		return
 	}
 	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
@@ -170,12 +166,12 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	inputs := make(map[string]any, len(body.Params))
 	for k, v := range body.Params {
 		if v == nil {
-			jsonError(c, common.CodeArgumentError, "`params."+k+".value` is required.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`params."+k+".value` is required.")
 			return
 		}
 		value, ok := v["value"]
 		if !ok {
-			jsonError(c, common.CodeArgumentError, "`params."+k+".value` is required.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`params."+k+".value` is required.")
 			return
 		}
 		inputs[k] = value
@@ -183,12 +179,12 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 
 	factory := runtime.DefaultFactory()
 	if factory == nil {
-		jsonError(c, common.CodeServerError, "component factory not initialised")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "component factory not initialised")
 		return
 	}
 	comp, err := factory(name, dslParams)
 	if err != nil {
-		jsonError(c, common.CodeDataError, "component factory: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component factory: "+err.Error())
 		return
 	}
 
@@ -204,11 +200,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		return
 	}
 
-	c.JSON(200, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    outputs,
-		"message": "success",
-	})
+	common.SuccessWithData(c, outputs, "success")
 }
 
 // mapDSLError translates a dsl extractor error into a 102 envelope.
@@ -219,11 +211,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 func mapDSLError(c *gin.Context, componentID string, err error) {
 	switch {
 	case errors.Is(err, dsl.ErrComponentNotFound):
-		jsonError(c, common.CodeDataError, "component not found: "+componentID)
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component not found: "+componentID)
 	case errors.Is(err, dsl.ErrMissingInputForm):
-		jsonError(c, common.CodeDataError, "component has no input_form: "+componentID)
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component has no input_form: "+componentID)
 	case errors.Is(err, dsl.ErrMalformedDSL):
-		jsonError(c, common.CodeDataError, "malformed dsl: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "malformed dsl: "+err.Error())
 	default:
 		jsonInternalError(c, err)
 	}

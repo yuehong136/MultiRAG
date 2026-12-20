@@ -17,8 +17,6 @@
 package handler
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
@@ -30,7 +28,7 @@ import (
 func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 
@@ -38,29 +36,25 @@ func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	userTenantDAO := dao.NewUserTenantDAO()
 	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
-		jsonError(c, common.CodeDataError, "Tenant not found")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return
 	}
 	tenantID := tenants[0].TenantID
 
 	keys, err := h.systemService.ListAPIKeys(tenantID)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to list keys")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to list keys")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    keys,
-	})
+	common.SuccessWithData(c, keys, "success")
 }
 
 // CreateKey creates a new API key for the current user's tenant
 func (h *SystemHandler) CreateKey(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 
@@ -68,7 +62,7 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 	userTenantDAO := dao.NewUserTenantDAO()
 	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
-		jsonError(c, common.CodeDataError, "Tenant not found")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return
 	}
 	tenantID := tenants[0].TenantID
@@ -77,29 +71,25 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 	var req service.CreateAPIKeyRequest
 	if c.Request.ContentLength != 0 {
 		if err := c.ShouldBind(&req); err != nil {
-			jsonError(c, common.CodeArgumentError, "Invalid key request")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid key request")
 			return
 		}
 	}
 
 	key, err := h.systemService.CreateAPIKey(tenantID, &req)
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to create key")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to create key")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    key,
-	})
+	common.SuccessWithData(c, key, "success")
 }
 
 // DeleteKey deletes an API key
 func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 
@@ -107,7 +97,7 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	userTenantDAO := dao.NewUserTenantDAO()
 	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
-		jsonError(c, common.CodeDataError, "Tenant not found")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return
 	}
 	tenantID := tenants[0].TenantID
@@ -115,18 +105,14 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	// Get key from path parameter
 	key := c.Param("key")
 	if key == "" {
-		jsonError(c, common.CodeArgumentError, "Key is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Key is required")
 		return
 	}
 
 	if err := h.systemService.DeleteAPIKey(tenantID, key); err != nil {
-		jsonError(c, common.CodeServerError, "Failed to delete key")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to delete key")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    true,
-	})
+	common.SuccessWithData(c, true, "success")
 }

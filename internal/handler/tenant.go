@@ -43,28 +43,20 @@ func NewTenantHandler(tenantService *service.TenantService, userService *service
 func (h *TenantHandler) GetModels(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	defaultModels, err := h.tenantService.ListTenantDefaultModelsWithContext(c.Request.Context(), user.ID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeExceptionError,
-			"message": err.Error(),
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
 	}
 	if defaultModels == nil {
 		defaultModels = []service.ModelItem{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    gin.H{"models": defaultModels},
-	})
+	common.SuccessWithData(c, gin.H{"models": defaultModels}, "success")
 }
 
 // SetModelRequest is the payload used to select a tenant default model.
@@ -80,24 +72,20 @@ type SetModelRequest struct {
 func (h *TenantHandler) SetModels(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	var req SetModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"data":    nil,
-			"message": "Invalid request body: " + err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
 		return
 	}
 
 	var err error
 	if req.ModelID.binding != nil {
 		if e := validateModelSelection(req.ModelID.binding, req.ModelProvider, req.ModelInstance, req.ModelName); e != nil {
-			jsonError(c, common.CodeBadRequest, e.Error())
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, e.Error())
 			return
 		}
 		err = h.tenantService.SetTenantDefaultModelByID(c.Request.Context(), user.ID, req.ModelType, *req.ModelID.binding)
@@ -105,15 +93,11 @@ func (h *TenantHandler) SetModels(c *gin.Context) {
 		err = h.tenantService.SetTenantDefaultModels(user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType, req.ModelID.registered)
 	}
 	if err != nil {
-		jsonError(c, common.CodeDataError, "default model unavailable")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "default model unavailable")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    nil,
-	})
+	common.SuccessNoData(c, "success")
 }
 
 // TenantInfo get tenant information
@@ -128,34 +112,22 @@ func (h *TenantHandler) SetModels(c *gin.Context) {
 func (h *TenantHandler) TenantInfo(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantInfo, err := h.tenantService.GetTenantInfo(user.ID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeExceptionError,
-			"message": err.Error(),
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
 	}
 
 	if tenantInfo == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"message": "Tenant not found!",
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, common.CodeDataError, false, "Tenant not found!")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    tenantInfo,
-	})
+	common.SuccessWithData(c, tenantInfo, "success")
 }
 
 // TenantList get tenant list for current user
@@ -170,25 +142,17 @@ func (h *TenantHandler) TenantInfo(c *gin.Context) {
 func (h *TenantHandler) TenantList(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantList, err := h.tenantService.GetTenantList(user.ID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeExceptionError,
-			"message": err.Error(),
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    tenantList,
-	})
+	common.SuccessWithData(c, tenantList, "success")
 }
 
 // CreateMetadataStore handles the create doc meta table request
@@ -203,7 +167,7 @@ func (h *TenantHandler) TenantList(c *gin.Context) {
 func (h *TenantHandler) CreateMetadataStore(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -212,15 +176,11 @@ func (h *TenantHandler) CreateMetadataStore(c *gin.Context) {
 
 	code, err := h.tenantService.CreateMetadataStore(c.Request.Context(), tenantID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    nil,
-	})
+	common.SuccessNoData(c, "success")
 }
 
 // DeleteMetadataStore handles the delete doc meta table request
@@ -235,7 +195,7 @@ func (h *TenantHandler) CreateMetadataStore(c *gin.Context) {
 func (h *TenantHandler) DeleteMetadataStore(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -244,15 +204,11 @@ func (h *TenantHandler) DeleteMetadataStore(c *gin.Context) {
 
 	code, err := h.tenantService.DeleteMetadataStore(c.Request.Context(), tenantID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    nil,
-	})
+	common.SuccessNoData(c, "success")
 }
 
 // InsertMetadataFromFile handles inserting document metadata from a JSON file
@@ -268,23 +224,23 @@ func (h *TenantHandler) DeleteMetadataStore(c *gin.Context) {
 func (h *TenantHandler) InsertMetadataFromFile(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	req, err := common.DecodeDatasetImport(c.Request.Body, true)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	result, code, err := h.tenantService.InsertMetadataFromFile(c.Request.Context(), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // ListTenantMembers lists all non-owner members of a tenant.
@@ -296,22 +252,22 @@ func (h *TenantHandler) InsertMetadataFromFile(c *gin.Context) {
 func (h *TenantHandler) ListTenantMembers(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantID := c.Param("tenant_id")
 	if tenantID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "tenant_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
 		return
 	}
 
 	members, code, err := h.tenantService.ListMembers(c.Request.Context(), user.ID, tenantID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": code, "data": nil, "message": err.Error()})
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": members, "message": "success"})
+	common.SuccessWithData(c, members, "success")
 }
 
 // AddTenantMember invites a user (by email) to the tenant.
@@ -325,28 +281,28 @@ func (h *TenantHandler) ListTenantMembers(c *gin.Context) {
 func (h *TenantHandler) AddTenantMember(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantID := c.Param("tenant_id")
 	if tenantID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "tenant_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
 		return
 	}
 
 	var req service.AddMemberRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "invalid request body: " + err.Error()})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid request body: "+err.Error())
 		return
 	}
 
 	resp, code, err := h.tenantService.AddMember(c.Request.Context(), user.ID, tenantID, &req)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": code, "data": nil, "message": err.Error()})
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": resp, "message": "success"})
+	common.SuccessWithData(c, resp, "success")
 }
 
 // RemoveTenantMember removes a user from the tenant.
@@ -360,13 +316,13 @@ func (h *TenantHandler) AddTenantMember(c *gin.Context) {
 func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantID := c.Param("tenant_id")
 	if tenantID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "tenant_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
 		return
 	}
 
@@ -374,16 +330,16 @@ func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
 		UserID string `json:"user_id"`
 	}
 	if err := bindObjectJSON(c, &body); err != nil || body.UserID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "user_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "user_id is required")
 		return
 	}
 
 	code, err := h.tenantService.RemoveMember(c.Request.Context(), user.ID, tenantID, body.UserID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": code, "data": nil, "message": err.Error()})
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": true, "message": "success"})
+	common.SuccessWithData(c, true, "success")
 }
 
 // AcceptTenantInvite accepts a pending team invitation, transitioning role invite → normal.
@@ -395,20 +351,20 @@ func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
 func (h *TenantHandler) AcceptTenantInvite(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	tenantID := c.Param("tenant_id")
 	if tenantID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "data": nil, "message": "tenant_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
 		return
 	}
 
 	code, err := h.tenantService.AcceptInvite(c.Request.Context(), user.ID, tenantID)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": code, "data": nil, "message": err.Error()})
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": true, "message": "success"})
+	common.SuccessWithData(c, true, "success")
 }

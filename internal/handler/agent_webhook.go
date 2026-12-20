@@ -56,7 +56,7 @@ type canvasLoader interface {
 func (h *AgentHandler) Webhook(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 
@@ -71,7 +71,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	cv, err := h.loader.LoadCanvasByID(c.Request.Context(), user.ID, canvasID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			jsonError(c, common.CodeDataError, "Canvas not found.")
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Canvas not found.")
 			return
 		}
 		jsonInternalError(c, err)
@@ -79,35 +79,34 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	}
 
 	if isTest && cv.UserID != user.ID {
-		jsonError(c, common.CodeDataError, "Only the owner of the agent is authorized for this operation.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Only the owner of the agent is authorized for this operation.")
 		return
 	}
 	if strings.EqualFold(cv.CanvasCategory, "DataFlow") || strings.EqualFold(cv.CanvasCategory, "dataflow_canvas") {
-		jsonError(c, common.CodeDataError, "Dataflow can not be triggered by webhook.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Dataflow can not be triggered by webhook.")
 		return
 	}
 
 	webhookCfg := findWebhookBegin(cv.DSL)
 	if webhookCfg == nil {
-		jsonError(c, common.CodeDataError, "Webhook not configured for this agent.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Webhook not configured for this agent.")
 		return
 	}
 
 	if !methodAllowed(webhookCfg["methods"], c.Request.Method) {
-		jsonError(c, common.CodeDataError,
-			fmt.Sprintf("HTTP method '%s' not allowed for this webhook.", c.Request.Method))
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, fmt.Sprintf("HTTP method '%s' not allowed for this webhook.", c.Request.Method))
 		return
 	}
 
 	securityCfg := stringMap(webhookCfg["security"])
 	if err := validateWebhookSecurity(securityCfg, c, canvasID); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	limit, err := parseMaxBodySize(securityCfg)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	if limit == 0 {
@@ -124,17 +123,13 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			// 501 — multipart/form-data uploads are not yet
 			// supported. Body is short so operators see exactly what
 			// is missing.
-			c.JSON(http.StatusNotImplemented, gin.H{
-				"code":    http.StatusNotImplemented,
-				"data":    false,
-				"message": parseErr.Error(),
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, parseErr.Error())
 			return
 		case errors.Is(parseErr, ErrWebhookContentTypeMismatch):
-			jsonError(c, common.CodeDataError, parseErr.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, parseErr.Error())
 			return
 		default:
-			jsonError(c, common.CodeDataError, parseErr.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, parseErr.Error())
 			return
 		}
 	}
@@ -152,7 +147,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	schema, _ := webhookCfg["schema"].(map[string]any)
 	clean, schemaErr := applyWebhookSchema(parsed, schema)
 	if schemaErr != nil {
-		jsonError(c, common.CodeDataError, schemaErr.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, schemaErr.Error())
 		return
 	}
 
@@ -163,7 +158,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	if mode == "Immediately" {
 		status, contentType, payload, perr := renderImmediatelyResponse(stringMap(webhookCfg["response"]))
 		if perr != nil {
-			jsonError(c, common.CodeDataError, perr.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, perr.Error())
 			return
 		}
 		// Detached background run — does NOT inherit c.Request.Context()

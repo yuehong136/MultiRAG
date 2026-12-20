@@ -67,18 +67,11 @@ func (h *SystemHandler) Health(c *gin.Context) {
 func (h *SystemHandler) GetConfig(c *gin.Context) {
 	config, err := h.systemService.GetConfig()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "Failed to get system configuration",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to get system configuration")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    config,
-	})
+	common.SuccessWithData(c, config, "success")
 }
 
 // GetConfigs get all system configurations
@@ -92,15 +85,15 @@ func (h *SystemHandler) GetConfig(c *gin.Context) {
 func (h *SystemHandler) GetConfigs(c *gin.Context) {
 	_, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	config, err := h.systemService.GetPublicConfigs()
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Configuration unavailable.")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Configuration unavailable.")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, config, "success")
+	common.SuccessWithData(c, config, "success")
 }
 
 // GetVersion get MultiRAG version
@@ -115,33 +108,22 @@ func (h *SystemHandler) GetConfigs(c *gin.Context) {
 func (h *SystemHandler) GetVersion(c *gin.Context) {
 	version, err := h.systemService.GetVersion()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "Failed to get version",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to get version")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    version.Version,
-	})
+	common.SuccessWithData(c, version.Version, "success")
 }
 
 // GetLogLevel returns the current log level
 func (h *SystemHandler) GetLogLevel(c *gin.Context) {
 	_, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	level := common.GetLevel()
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    gin.H{"level": level},
-	})
+	common.SuccessWithData(c, gin.H{"level": level}, "success")
 }
 
 // SetLogLevelRequest set log level request
@@ -154,31 +136,21 @@ type SetLogLevelRequest struct {
 func (h *SystemHandler) SetLogLevel(c *gin.Context) {
 	_, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req SetLogLevelRequest
 	if err := bindObjectJSON(c, &req); err != nil || req.Level == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"message": "level is required",
-		})
+		common.ErrorWithCode(c, int(common.CodeDataError), "level is required")
 		return
 	}
 
 	if err := common.SetLevel(req.Level); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeDataError,
-			"message": "Invalid log level",
-		})
+		common.ErrorWithCode(c, int(common.CodeDataError), "Invalid log level")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    gin.H{"level": req.Level},
-	})
+	common.SuccessWithData(c, gin.H{"level": req.Level}, "success")
 }
 
 // Healthz returns failure status whenever any required dependency fails.
@@ -194,24 +166,24 @@ func (h *SystemHandler) Healthz(c *gin.Context) {
 func (h *SystemHandler) GetStatus(c *gin.Context) {
 	_, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, h.systemService.GetStatus(c.Request.Context()), "success")
+	common.SuccessWithData(c, h.systemService.GetStatus(c.Request.Context()), "success")
 }
 
 // ListVariables returns typed settings only through the administrator group.
 func (h *SystemHandler) ListVariables(c *gin.Context) {
 	if c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
-		jsonError(c, common.CodeBadRequest, "Invalid variable list request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid variable list request")
 		return
 	}
 	rows, err := h.systemService.ListAllVariables()
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to read settings")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to read settings")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }
 
 type SetVariableHTTPRequest struct {
@@ -222,35 +194,35 @@ type SetVariableHTTPRequest struct {
 func (h *SystemHandler) SetVariable(c *gin.Context) {
 	var req SetVariableHTTPRequest
 	if err := bindObjectJSON(c, &req); err != nil || req.VarValue == nil || strings.TrimSpace(req.VarName) == "" {
-		jsonError(c, common.CodeBadRequest, "Variable name and value required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Variable name and value required")
 		return
 	}
 	if err := h.systemService.SetVariable(req.VarName, *req.VarValue); err != nil {
-		jsonError(c, common.CodeDataError, "Failed to set variable")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to set variable")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 func (h *SystemHandler) ShowVariable(c *gin.Context) {
 	name, err := common.DecodeFromBase64(strings.TrimPrefix(c.Param("var_name"), "/"))
 	if err != nil || strings.TrimSpace(name) == "" || c.Request.ContentLength != 0 || len(c.Request.TransferEncoding) > 0 || c.Request.URL.RawQuery != "" {
-		jsonError(c, common.CodeBadRequest, "Invalid variable selector")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid variable selector")
 		return
 	}
 	rows, err := h.systemService.ShowVariable(name)
 	if err != nil {
-		jsonError(c, common.CodeDataError, "Failed to read variable")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to read variable")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }
 
 func (h *SystemHandler) ListEnvironments(c *gin.Context) {
 	rows, err := h.systemService.ListEnvironments()
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Failed to read environments")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to read environments")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }

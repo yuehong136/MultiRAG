@@ -35,10 +35,10 @@ func RegisterFileCommitRoutes(group *gin.RouterGroup, h *FileCommitHandler) {
 func commitHTTPError(c *gin.Context, err error) {
 	var failure *service.FileCommitError
 	if errors.As(err, &failure) {
-		c.JSON(failure.Status, gin.H{"code": failure.Status, "message": failure.Message, "data": nil})
+		common.ResponseWithHttpCodeData(c, failure.Status, common.ErrorCode(failure.Status), nil, failure.Message)
 		return
 	}
-	c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "message": "File snapshot operation failed", "data": nil})
+	common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "File snapshot operation failed")
 }
 func parseCommitRequest(c *gin.Context) (entity.CreateFileCommit, error) {
 	var req entity.CreateFileCommit
@@ -67,7 +67,7 @@ func parseCommitRequest(c *gin.Context) (entity.CreateFileCommit, error) {
 func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	ctx := c.Request.Context()
@@ -78,7 +78,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		var req entity.CreateFileCommit
 		req, err = parseCommitRequest(c)
 		if err != nil {
-			c.JSON(422, gin.H{"code": 422, "message": "Invalid commit request", "data": nil})
+			common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid commit request")
 			return
 		}
 		data, err = svc.Create(ctx, prefix, id, user.ID, req)
@@ -112,7 +112,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 				desc, err = strconv.ParseBool(raw)
 			}
 			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
-				c.JSON(422, gin.H{"code": 422, "message": "Invalid pagination", "data": nil})
+				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
 				return
 			}
 			var commits []entity.FileCommit
@@ -159,5 +159,5 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		commitHTTPError(c, err)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }

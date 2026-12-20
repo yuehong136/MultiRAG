@@ -38,79 +38,79 @@ func bindAgentRequest(c *gin.Context, target any, nullable map[string]bool, fiel
 func (h *AgentHandler) CreateAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.SaveAgentRequest
 	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent request.")
 		return
 	}
 	row, code, err := h.agentService.CreateAgent(c.Request.Context(), user.ID, &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, row, "success")
+	common.ResponseWithCodeData(c, code, row, "success")
 }
 func (h *AgentHandler) GetAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	row, code, err := h.agentService.GetAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, row, "success")
+	common.ResponseWithCodeData(c, code, row, "success")
 }
 func (h *AgentHandler) DeleteAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	code, err := h.agentService.DeleteAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, true, "success")
+	common.ResponseWithCodeData(c, code, true, "success")
 }
 func (h *AgentHandler) PublishAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if c.Request.ContentLength != 0 {
 		var req struct{}
 		if err := bindAgentRequest(c, &req, nil); err != nil {
-			jsonError(c, common.CodeArgumentError, "Publish accepts the saved draft only.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Publish accepts the saved draft only.")
 			return
 		}
 	}
 	row, code, err := h.agentService.PublishAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, row, "success")
+	common.ResponseWithCodeData(c, code, row, "success")
 }
 func (h *AgentHandler) DeleteAgentVersion(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	code, err := h.agentService.DeleteVersion(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("version_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, true, "success")
+	common.ResponseWithCodeData(c, code, true, "success")
 }
 
 func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
@@ -165,12 +165,12 @@ func bindAgentRunRequest(c *gin.Context) (service.AgentRunRequest, error) {
 func (h *AgentHandler) RunAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	req, err := bindAgentRunRequest(c)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid Go agent run request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid Go agent run request.")
 		return
 	}
 	runCtx, cancel := context.WithCancel(c.Request.Context())
@@ -178,9 +178,9 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 	events, code, err := h.agentService.RunAgent(runCtx, user.ID, c.Param("agent_id"), &req)
 	if err != nil {
 		if code == common.CodeNotImplemented {
-			jsonError(c, code, "Agent DSL cannot execute.")
+			common.ResponseWithCodeData(c, code, nil, "Agent DSL cannot execute.")
 		} else {
-			jsonError(c, code, err.Error())
+			common.ResponseWithCodeData(c, code, nil, err.Error())
 		}
 		return
 	}
@@ -253,42 +253,42 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 func (h *AgentHandler) CancelAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req struct {
 		RunID string `json:"run_id"`
 	}
 	if err := bindAgentRequest(c, &req, nil, "run_id"); err != nil {
-		jsonError(c, common.CodeArgumentError, "run_id is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "run_id is required.")
 		return
 	}
 	code, err := h.agentService.CancelAgent(c.Request.Context(), user.ID, c.Param("agent_id"), req.RunID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, true, "success")
+	common.ResponseWithCodeData(c, code, true, "success")
 }
 
 func (h *AgentHandler) ResetAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if c.Request.ContentLength != 0 {
 		if err := bindAgentRequest(c, &struct{}{}, nil); err != nil {
-			jsonError(c, common.CodeArgumentError, "Reset accepts the saved draft only.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Reset accepts the saved draft only.")
 			return
 		}
 	}
 	value, code, err := h.agentService.ResetAgent(c.Request.Context(), user.ID, c.Param("agent_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, value, "success")
+	common.ResponseWithCodeData(c, code, value, "success")
 }
 
 type agentChatCompletionsRequest struct {
@@ -344,21 +344,21 @@ func (f *agentFiles) UnmarshalJSON(data []byte) error {
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	var req agentChatCompletionsRequest
 	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
-		jsonError(c, common.CodeArgumentError, "Invalid agent completion request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent completion request.")
 		return
 	}
 	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	if req.OpenAICompat && len(req.Messages) == 0 && question == "" {
-		jsonError(c, common.CodeDataError, "At least one message is required in openai-compatible mode.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "At least one message is required in openai-compatible mode.")
 		return
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
@@ -387,7 +387,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 	writeAgentEventStream(c, events, run.SessionID)

@@ -62,31 +62,27 @@ func NewBotHandler(svc *service.BotService) *BotHandler {
 func (h *BotHandler) ChatbotInfo(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	dialogID := c.Param("dialog_id")
 	if dialogID == "" {
-		jsonError(c, common.CodeArgumentError, "`dialog_id` is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`dialog_id` is required.")
 		return
 	}
 	title, avatar, prologue, llmID, hasTavily, ec, err := h.botService.ChatbotInfo(
 		c.Request.Context(), user.ID, dialogID)
 	if err != nil {
-		jsonError(c, ec, err.Error())
+		common.ResponseWithCodeData(c, ec, nil, err.Error())
 		return
 	}
-	c.JSON(200, gin.H{
-		"code": common.CodeSuccess,
-		"data": gin.H{
-			"title":          title,
-			"avatar":         avatar,
-			"prologue":       prologue,
-			"has_tavily_key": hasTavily,
-			"llm_id":         llmID,
-		},
-		"message": "success",
-	})
+	common.SuccessWithData(c, gin.H{
+		"title":          title,
+		"avatar":         avatar,
+		"prologue":       prologue,
+		"has_tavily_key": hasTavily,
+		"llm_id":         llmID,
+	}, "success")
 }
 
 // AgentbotInputs GET /api/v1/agentbots/<agent_id>/inputs
@@ -96,12 +92,12 @@ func (h *BotHandler) ChatbotInfo(c *gin.Context) {
 func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	agentID := c.Param("agent_id")
 	if agentID == "" {
-		jsonError(c, common.CodeArgumentError, "`agent_id` is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`agent_id` is required.")
 		return
 	}
 	release, ok := botRelease(c)
@@ -111,20 +107,16 @@ func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 	title, avatar, prologue, mode, inputs, ec, err := h.botService.AgentbotInputs(
 		c.Request.Context(), user.ID, agentID, release)
 	if err != nil {
-		jsonError(c, ec, err.Error())
+		common.ResponseWithCodeData(c, ec, nil, err.Error())
 		return
 	}
-	c.JSON(200, gin.H{
-		"code": common.CodeSuccess,
-		"data": gin.H{
-			"title":    title,
-			"avatar":   avatar,
-			"inputs":   inputs,
-			"prologue": prologue,
-			"mode":     mode,
-		},
-		"message": "success",
-	})
+	common.SuccessWithData(c, gin.H{
+		"title":    title,
+		"avatar":   avatar,
+		"inputs":   inputs,
+		"prologue": prologue,
+		"mode":     mode,
+	}, "success")
 }
 
 // AgentbotCompletion POST /api/v1/agentbots/<agent_id>/completions
@@ -137,12 +129,12 @@ func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	agentID := c.Param("agent_id")
 	if agentID == "" {
-		jsonError(c, common.CodeArgumentError, "`agent_id` is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`agent_id` is required.")
 		return
 	}
 	release, ok := botRelease(c)
@@ -156,14 +148,14 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	// then ran with empty inputs.
 	if c.Request.ContentLength != 0 {
 		if err := bindObjectJSONNullable(c, &body, map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "files": true}); err != nil {
-			jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 			return
 		}
 	}
 	events, ec, err := h.botService.AgentbotCompletion(
 		c.Request.Context(), user.ID, agentID, body)
 	if err != nil {
-		jsonError(c, ec, err.Error())
+		common.ResponseWithCodeData(c, ec, nil, err.Error())
 		return
 	}
 	if body.Stream {
@@ -191,7 +183,7 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 				}
 				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
-				jsonResponse(c, common.CodeSuccess, gin.H{"answer": answer.String(), "session_id": ev.SessionID, "reference": gin.H{}}, "success")
+				common.SuccessWithData(c, gin.H{"answer": answer.String(), "session_id": ev.SessionID, "reference": gin.H{}}, "success")
 			}
 			return
 		case "waiting_for_user", "user_inputs":
@@ -204,7 +196,7 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
 				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
-				jsonResponse(c, common.CodeSuccess, data, "success")
+				common.SuccessWithData(c, data, "success")
 			}
 			return
 		case "error", "cancelled":
@@ -220,7 +212,7 @@ func agentbotCompletionError(c *gin.Context, stream bool) {
 		_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "error"})
 		return
 	}
-	jsonError(c, common.CodeServerError, "Completion failed.")
+	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")
 }
 
 func botCompletionError(c *gin.Context, stream bool) {
@@ -228,7 +220,7 @@ func botCompletionError(c *gin.Context, stream bool) {
 		_ = service.WriteChatbotFrame(c.Writer, service.ChatbotSSEFrame{Err: errors.New("Completion failed.")})
 		return
 	}
-	jsonError(c, common.CodeServerError, "Completion failed.")
+	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")
 }
 
 // ChatbotCompletion POST /api/v1/chatbots/<dialog_id>/completions
@@ -239,12 +231,12 @@ func botCompletionError(c *gin.Context, stream bool) {
 func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	dialogID := c.Param("dialog_id")
 	if dialogID == "" {
-		jsonError(c, common.CodeArgumentError, "`dialog_id` is required.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`dialog_id` is required.")
 		return
 	}
 	body := service.ChatbotCompletionRequest{Stream: true}
@@ -254,14 +246,14 @@ func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 	// then ran with empty session_id/question.
 	if c.Request.ContentLength != 0 {
 		if err := bindObjectJSONNullable(c, &body, map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "files": true}); err != nil {
-			jsonError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 			return
 		}
 	}
 	frames, ec, err := h.botService.ChatbotCompletion(
 		c.Request.Context(), user.ID, dialogID, body)
 	if err != nil {
-		jsonError(c, ec, err.Error())
+		common.ResponseWithCodeData(c, ec, nil, err.Error())
 		return
 	}
 	if !body.Stream {
@@ -271,7 +263,7 @@ func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 				break
 			}
 			if frame.Done && result != nil {
-				jsonResponse(c, common.CodeSuccess, gin.H{"answer": result.Data, "session_id": result.SessionID, "reference": result.Reference, "audio_binary": nil, "id": nil}, "success")
+				common.SuccessWithData(c, gin.H{"answer": result.Data, "session_id": result.SessionID, "reference": result.Reference, "audio_binary": nil, "id": nil}, "success")
 				return
 			}
 			result = &frame
@@ -308,7 +300,7 @@ func botRelease(c *gin.Context) (bool, bool) {
 			return false, true
 		}
 	}
-	jsonError(c, common.CodeArgumentError, "release must be true or false")
+	common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "release must be true or false")
 	return false, false
 }
 
@@ -316,13 +308,13 @@ func (h *BotHandler) GetAgentbotLogs(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, _ := GetUser(c)
 	if code != common.CodeSuccess || user == nil || !c.GetBool("bot_beta") {
-		jsonError(c, common.CodeUnauthorized, "Invalid share credentials")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Invalid share credentials")
 		return
 	}
 	data, code, err := h.botService.GetAgentbotLogs(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("message_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }

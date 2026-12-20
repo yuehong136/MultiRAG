@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -62,11 +61,11 @@ type CreateChatChannelRequest struct {
 func (h *ChatChannelHandler) CreateChatChannel(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
@@ -74,7 +73,7 @@ func (h *ChatChannelHandler) CreateChatChannel(c *gin.Context) {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF || binding.Validator.ValidateStruct(&req) != nil {
-		jsonError(c, common.CodeDataError, "Invalid chat channel request.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid chat channel request.")
 		return
 	}
 
@@ -96,18 +95,18 @@ func (h *ChatChannelHandler) CreateChatChannel(c *gin.Context) {
 		writeChatChannelError(c, code, chatChannelErrMsg(code, err))
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, row, "success")
+	common.SuccessWithData(c, row, "success")
 }
 
 // ListChatChannel handles GET /chat-channels.
 func (h *ChatChannelHandler) ListChatChannel(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
@@ -117,21 +116,21 @@ func (h *ChatChannelHandler) ListChatChannel(c *gin.Context) {
 			writeChatChannelError(c, common.CodeAuthenticationError, dao.ErrChannelAccess.Error())
 			return
 		}
-		jsonError(c, common.CodeServerError, common.CodeServerError.Message())
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, common.CodeServerError.Message())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }
 
 // GetChatChannel handles GET /chat-channels/:channel_id.
 func (h *ChatChannelHandler) GetChatChannel(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
@@ -139,7 +138,7 @@ func (h *ChatChannelHandler) GetChatChannel(c *gin.Context) {
 
 	channelID := strings.TrimSpace(c.Param("channel_id"))
 	if channelID == "" {
-		jsonError(c, common.CodeArgumentError, "channel_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "channel_id is required")
 		return
 	}
 
@@ -149,22 +148,18 @@ func (h *ChatChannelHandler) GetChatChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    channel,
-		"message": "success",
-	})
+	common.SuccessWithData(c, channel, "success")
 }
 
 // UpdateChatChannel handles PATCH /chat-channels/:channel_id.
 func (h *ChatChannelHandler) UpdateChatChannel(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
@@ -172,14 +167,14 @@ func (h *ChatChannelHandler) UpdateChatChannel(c *gin.Context) {
 
 	channelID := strings.TrimSpace(c.Param("channel_id"))
 	if channelID == "" {
-		jsonError(c, common.CodeArgumentError, "channel_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "channel_id is required")
 		return
 	}
 
 	var request map[string]interface{}
 	decoder := json.NewDecoder(c.Request.Body)
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
-		jsonError(c, common.CodeDataError, "Invalid chat channel request.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Invalid chat channel request.")
 		return
 	}
 
@@ -189,22 +184,18 @@ func (h *ChatChannelHandler) UpdateChatChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteChatChannel handles DELETE /chat-channels/:channel_id.
 func (h *ChatChannelHandler) DeleteChatChannel(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeArgumentError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 
@@ -212,7 +203,7 @@ func (h *ChatChannelHandler) DeleteChatChannel(c *gin.Context) {
 
 	channelID := strings.TrimSpace(c.Param("channel_id"))
 	if channelID == "" {
-		jsonError(c, common.CodeArgumentError, "channel_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "channel_id is required")
 		return
 	}
 
@@ -222,11 +213,7 @@ func (h *ChatChannelHandler) DeleteChatChannel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 func unwrapChatChannelPayload(payload map[string]interface{}) map[string]interface{} {
@@ -238,14 +225,10 @@ func unwrapChatChannelPayload(payload map[string]interface{}) map[string]interfa
 
 func writeChatChannelError(c *gin.Context, code common.ErrorCode, message string) {
 	if code == common.CodeAuthenticationError && message == "No authorization." {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    code,
-			"data":    false,
-			"message": message,
-		})
+		common.ResponseWithCodeData(c, code, false, message)
 		return
 	}
-	jsonError(c, code, message)
+	common.ResponseWithCodeData(c, code, nil, message)
 }
 
 func chatChannelErrMsg(code common.ErrorCode, err error) string {

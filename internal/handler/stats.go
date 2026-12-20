@@ -21,24 +21,24 @@ func parseStatsDate(value string, end bool) (time.Time, error) {
 func (h *SystemHandler) GetStats(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	for _, key := range []string{"from_date", "to_date", "canvas_id"} {
 		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || values[0] == "") {
-			jsonError(c, common.CodeArgumentError, "Invalid stats query.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid stats query.")
 			return
 		}
 	}
 	now := time.Now().UTC()
 	from, err := parseStatsDate(c.DefaultQuery("from_date", now.AddDate(0, 0, -7).Format("2006-01-02")), false)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid from_date.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid from_date.")
 		return
 	}
 	to, err := parseStatsDate(c.DefaultQuery("to_date", now.Format(time.RFC3339)), true)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid to_date.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid to_date.")
 		return
 	}
 	var canvas *string
@@ -47,8 +47,8 @@ func (h *SystemHandler) GetStats(c *gin.Context) {
 	}
 	result, code, err := h.systemService.GetStats(c.Request.Context(), user.ID, from, to, canvas)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }

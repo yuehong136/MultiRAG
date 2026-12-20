@@ -11,50 +11,50 @@ func (h *ConnectorHandler) StartGoogleWebOAuth(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var request service.StartGoogleWebOAuthRequest
 	if bindObjectRequest(c, &request) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid OAuth request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid OAuth request")
 		return
 	}
 	source, valid := connectorOAuthSourceQuery(c)
 	if !valid {
-		jsonError(c, common.CodeBadRequest, "One Google source is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "One Google source is required")
 		return
 	}
 	result, code, err := h.connectorService.StartGoogleWebOAuth(c.Request.Context(), user.ID, source, &request)
 	if err != nil {
-		jsonError(c, code, "Unable to start connector authorization")
+		common.ResponseWithCodeData(c, code, nil, "Unable to start connector authorization")
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 func (h *ConnectorHandler) PollGoogleWebOAuthResult(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var request service.PollGoogleWebOAuthResultRequest
 	if bindObjectRequest(c, &request) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid OAuth result request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid OAuth result request")
 		return
 	}
 	source, valid := connectorOAuthSourceQuery(c)
 	if !valid {
-		jsonError(c, common.CodeBadRequest, "One Google source is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "One Google source is required")
 		return
 	}
 	result, code, err := h.connectorService.PollGoogleWebOAuthResult(c.Request.Context(), user.ID, source, &request)
 	if err != nil {
-		jsonError(c, code, "Unable to read connector authorization")
+		common.ResponseWithCodeData(c, code, nil, "Unable to read connector authorization")
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 func (h *ConnectorHandler) GoogleDriveWebOAuthCallback(c *gin.Context) {
@@ -67,40 +67,40 @@ func (h *ConnectorHandler) StartBoxWebOAuth(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var request service.StartBoxWebOAuthRequest
 	if bindObjectRequest(c, &request) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid OAuth request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid OAuth request")
 		return
 	}
 	result, code, err := h.connectorService.StartBoxWebOAuth(c.Request.Context(), user.ID, &request)
 	if err != nil {
-		jsonError(c, code, "Unable to start connector authorization")
+		common.ResponseWithCodeData(c, code, nil, "Unable to start connector authorization")
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 func (h *ConnectorHandler) PollBoxWebOAuthResult(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var request service.PollBoxWebOAuthResultRequest
 	if bindObjectRequest(c, &request) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid OAuth result request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid OAuth result request")
 		return
 	}
 	result, code, err := h.connectorService.PollBoxWebOAuthResult(c.Request.Context(), user.ID, &request)
 	if err != nil {
-		jsonError(c, code, "Unable to read connector authorization")
+		common.ResponseWithCodeData(c, code, nil, "Unable to read connector authorization")
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 func (h *ConnectorHandler) BoxWebOAuthCallback(c *gin.Context) {

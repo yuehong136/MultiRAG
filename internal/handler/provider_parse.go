@@ -19,11 +19,11 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 		return
 	}
 	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	if (req.Content == nil) == (req.URL == nil) {
-		jsonError(c, common.CodeBadRequest, "provide content or URL exclusively")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "provide content or URL exclusively")
 		return
 	}
 	var content []byte
@@ -32,7 +32,7 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 		var err error
 		content, err = models.DecodeMediaData(*req.Content)
 		if err != nil {
-			jsonError(c, common.CodeBadRequest, err.Error())
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 			return
 		}
 	} else {
@@ -40,36 +40,36 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 	}
 	result, code, err := h.modelProviderService.ParseFile(req.ProviderName, req.InstanceName, req.ModelName, user, content, documentURL, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered})
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ProviderHandler) ListTasks(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	result, code, err := h.modelProviderService.ListProviderTasks(c.Param("provider_name"), c.Param("instance_name"), user.ID, &models.APIConfig{Context: c.Request.Context()})
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *ProviderHandler) ShowTask(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	result, code, err := h.modelProviderService.ShowProviderTask(c.Param("provider_name"), c.Param("instance_name"), c.Param("task_id"), user.ID, &models.APIConfig{Context: c.Request.Context()})
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }

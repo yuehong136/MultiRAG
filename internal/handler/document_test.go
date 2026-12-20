@@ -668,11 +668,11 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 	app := gin.New()
 	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: actor}) })
 	app.POST("/:dataset_id/documents", handler.NewDocumentHandler(service.NewDocumentService()).UploadDocuments)
-	send := func(raw bool, want common.ErrorCode) map[string]any {
+	send := func(raw bool, want common.ErrorCode, names ...string) map[string]any {
 		t.Helper()
 		var buf bytes.Buffer
 		form := multipart.NewWriter(&buf)
-		for _, name := range []string{"doc.txt", "bad.not_supported"} {
+		for _, name := range names {
 			part, err := form.CreateFormFile("file", name)
 			if err != nil {
 				t.Fatal(err)
@@ -692,12 +692,12 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 		req.Header.Set("Content-Type", form.FormDataContentType())
 		app.ServeHTTP(rec, req)
 		var response map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response["code"] != float64(want) {
-			t.Fatal(rec.Body.String())
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK || response["code"] != float64(want) {
+			t.Fatal(rec.Code, rec.Body.String())
 		}
 		return response
 	}
-	send(false, common.CodeAuthenticationError)
+	send(false, common.CodeAuthenticationError, "doc.txt", "bad.not_supported")
 	if len(f.ObjectKeys(t)) != 0 {
 		t.Fatal("unauthorized upload persisted bytes")
 	}
@@ -705,15 +705,30 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range []bool{true, false} {
-		response := send(raw, common.CodeServerError)
+		response := send(raw, common.CodeServerError, "doc.txt", "bad.not_supported", "again.not_supported")
 		rows, ok := response["data"].([]any)
-		if !ok || len(rows) != 1 || !strings.Contains(response["message"].(string), "bad.not_supported") {
+		message, _ := response["message"].(string)
+		failures := strings.Split(message, "\n")
+		if !ok || len(rows) != 1 || len(failures) != 2 || !strings.Contains(failures[0], "bad.not_supported") || !strings.Contains(failures[1], "again.not_supported") {
 			t.Fatal(response)
 		}
 		doc := rows[0].(map[string]any)
 		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["chunk_method"] != "manual") || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
 			t.Fatal(doc)
 		}
+		var name string
+		if err := f.Read.QueryRow("SELECT name FROM t_ai_documents WHERE id=$1 AND kb_id=$2", doc["id"], kb).Scan(&name); err != nil || name == "" || doc["name"] != name {
+			t.Fatalf("successful document not readable by returned ID and name: %v, %v", doc, err)
+		}
+	}
+	if response := send(false, common.CodeServerError, "bad.not_supported"); response["data"] != nil || !strings.Contains(response["message"].(string), "bad.not_supported") {
+		t.Fatal(response)
+	}
+	if response := send(false, common.CodeSuccess, "success.txt"); len(response["data"].([]any)) != 1 || response["message"] != nil {
+		t.Fatal(response)
+	}
+	if keys := f.ObjectKeys(t); len(keys) != 3 {
+		t.Fatalf("stored objects do not match successful uploads: %v", keys)
 	}
 }
 

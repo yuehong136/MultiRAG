@@ -35,7 +35,7 @@ func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	id := c.Param("attachment_id")
@@ -45,7 +45,7 @@ func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Unable to download attachment.")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Unable to download attachment.")
 		return
 	}
 	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.DefaultQuery("ext", "markdown"))), ".")

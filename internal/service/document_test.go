@@ -566,6 +566,18 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	}
 	svc := NewDocumentService()
 	ctx := t.Context()
+	// Read through the independent connection so the constructor alone cannot
+	// hide a disabled document or an unexpected parsing state on commit.
+	checkEnabled := func(id string) {
+		t.Helper()
+		var status, run string
+		if err := f.Read.QueryRow("SELECT status, run FROM t_ai_documents WHERE id=$1 AND kb_id=$2", id, kb.ID).Scan(&status, &run); err != nil {
+			t.Fatal(err)
+		}
+		if status != "1" || run != "0" {
+			t.Fatalf("new document %s has status=%q run=%q", id, status, run)
+		}
+	}
 	upload := func(name string) ([]map[string]any, []string) {
 		return svc.UploadLocalDocuments(ctx, kb, owner, []*multipart.FileHeader{makeTestFileHeader(t, "file", name, []byte("abc"))}, "nested/path", map[string]any{"table_column_mode": "manual"})
 	}
@@ -578,6 +590,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 		if doc["parser_id"] != "presentation" || doc["pipeline_id"] != pipeline || doc["name"] != want || doc["size"] != int64(3) || doc["location"] != "nested/path/"+want || doc["content_hash"] != "06b05ab6733a618578af5f94892f3950" || doc["parser_config"].(map[string]any)["extra"] != "keep" || doc["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
 			t.Fatal(doc)
 		}
+		checkEnabled(doc["id"].(string))
 		f.ReadObject(t, kb.ID, "nested/path/"+want, []byte("abc"))
 	}
 	// A lost acknowledgement and a key reused by another upload must both
@@ -603,6 +616,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	if err != nil || code != 0 || doc["type"] != "virtual" || doc["location"] != "" || doc["parser_id"] != "manual" {
 		t.Fatal(doc, code, err)
 	}
+	checkEnabled(doc["id"].(string))
 	if _, code, err = svc.UploadEmptyDocument(ctx, kb, owner, "virtual"); code != common.CodeDataError || err == nil {
 		t.Fatal("duplicate virtual document accepted")
 	}
@@ -626,6 +640,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	if err != nil || code != 0 || web["source_type"] != "web" || web["name"] != "网页.html" {
 		t.Fatal(web, code, err)
 	}
+	checkEnabled(web["id"].(string))
 	req := &CreateDocumentRequest{Name: "registered.doc", KbID: kb.ID, ParserID: "manual", Type: "virtual", CreatedBy: "foreign"}
 	if _, err := svc.CreateDocument(ctx, req); err == nil {
 		t.Fatal("foreign create")
@@ -635,6 +650,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	if err != nil || registered.ID == "" || registered.ParserConfig == nil {
 		t.Fatal(registered, err)
 	}
+	checkEnabled(registered.ID)
 	before := f.ObjectKeys(t)
 	f.Store.PutFailure = true
 	if rows, fail := upload("failed.txt"); len(rows) != 0 || len(fail) != 1 {

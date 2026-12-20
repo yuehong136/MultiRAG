@@ -101,7 +101,7 @@ func documentMetadataReadError(c *gin.Context, err error) {
 	} else if errors.Is(err, service.ErrChunkNotFound) {
 		status, code = http.StatusNotFound, common.CodeDataError
 	}
-	c.JSON(status, gin.H{"code": code, "message": "Document metadata is unavailable.", "data": nil})
+	common.ResponseWithHttpCodeData(c, status, code, nil, "Document metadata is unavailable.")
 }
 
 // CreateDocument create document
@@ -116,7 +116,7 @@ func documentMetadataReadError(c *gin.Context, err error) {
 func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -137,10 +137,7 @@ func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "created successfully",
-		"data":    document,
-	})
+	common.SuccessWithData(c, document, "created successfully")
 }
 
 // GetDocumentByID get document by ID
@@ -155,7 +152,7 @@ func (h *DocumentHandler) CreateDocument(c *gin.Context) {
 func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -193,7 +190,7 @@ func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
 func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -216,18 +213,16 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	if err := h.documentService.UpdateDocument(c.Request.Context(), user.ID, id, &req); err != nil {
 		switch {
 		case errors.Is(err, service.ErrDatasetAccessDenied):
-			jsonError(c, common.CodeForbidden, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization.")
 		case errors.Is(err, service.ErrInvalidChunkScope):
-			jsonError(c, common.CodeArgumentError, "No document changes.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "No document changes.")
 		default:
 			jsonInternalError(c, err)
 		}
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "updated successfully",
-	})
+	common.SuccessWithMessage(c, "updated successfully")
 }
 
 // ListDocuments document list
@@ -243,7 +238,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
@@ -290,11 +285,11 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 func (h *DocumentHandler) ListDocumentsByKB(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 	if user == nil || user.ID == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 
@@ -304,11 +299,7 @@ func (h *DocumentHandler) ListDocumentsByKB(c *gin.Context) {
 		kbID = c.Query("kb_id")
 	}
 	if kbID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    1,
-			"message": "Lack of KB ID",
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, 1, false, "Lack of KB ID")
 		return
 	}
 
@@ -347,14 +338,10 @@ func (h *DocumentHandler) ListDocumentsByKB(c *gin.Context) {
 		})
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data": gin.H{
-			"total": total,
-			"docs":  docs,
-		},
-	})
+	common.SuccessWithData(c, gin.H{
+		"total": total,
+		"docs":  docs,
+	}, "success")
 }
 
 // MetadataSummary handles the metadata summary request
@@ -370,11 +357,11 @@ func (h *DocumentHandler) ListDocumentsByKB(c *gin.Context) {
 func (h *DocumentHandler) MetadataSummary(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	if user == nil || user.ID == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 
@@ -384,19 +371,13 @@ func (h *DocumentHandler) MetadataSummary(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&requestBody); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": "kb_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "kb_id is required")
 		return
 	}
 
 	kbID := requestBody.KBID
 	if kbID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": "kb_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "kb_id is required")
 		return
 	}
 
@@ -406,13 +387,9 @@ func (h *DocumentHandler) MetadataSummary(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data": gin.H{
-			"summary": summary,
-		},
-	})
+	common.SuccessWithData(c, gin.H{
+		"summary": summary,
+	}, "success")
 }
 
 // SetMetaRequest represents the request for setting document metadata
@@ -434,42 +411,30 @@ type SetMetaRequest struct {
 func (h *DocumentHandler) SetMeta(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req SetMetaRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, err.Error())
 		return
 	}
 
 	if req.DocID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": "doc_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "doc_id is required")
 		return
 	}
 
 	// Parse meta JSON string
 	var meta map[string]interface{}
 	if err := json.Unmarshal([]byte(req.Meta), &meta); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": "Json syntax error: " + err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "Json syntax error: "+err.Error())
 		return
 	}
 
 	if meta == nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    1,
-			"message": "meta is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "meta is required")
 		return
 	}
 
@@ -482,19 +447,13 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 			for _, item := range val {
 				if _, ok := item.(string); !ok {
 					if _, ok := item.(float64); !ok {
-						c.JSON(http.StatusBadRequest, gin.H{
-							"code":    1,
-							"message": fmt.Sprintf("Unsupported type in list for key %s: %T", k, item),
-						})
+						common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, fmt.Sprintf("Unsupported type in list for key %s: %T", k, item))
 						return
 					}
 				}
 			}
 		default:
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    1,
-				"message": fmt.Sprintf("Unsupported type for key %s: %T", k, v),
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, fmt.Sprintf("Unsupported type for key %s: %T", k, v))
 			return
 		}
 	}
@@ -503,28 +462,18 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 	if err != nil {
 		errMsg := err.Error()
 		if errors.Is(err, service.ErrDatasetAccessDenied) {
-			jsonError(c, common.CodeForbidden, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization.")
 			return
 		}
 		if errors.Is(err, service.ErrChunkNotFound) || strings.Contains(errMsg, "no such document") || strings.Contains(errMsg, "document not found") {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    1,
-				"message": errMsg,
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, errMsg)
 		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code":    1,
-				"message": "Failed to set metadata: " + errMsg,
-			})
+			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata: "+errMsg)
 		}
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    true,
-	})
+	common.SuccessWithData(c, true, "success")
 }
 
 func parseThumbnailDocIDs(c *gin.Context) []string {
@@ -555,12 +504,12 @@ func (h *DocumentHandler) GetThumbnails(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	docIDs := parseThumbnailDocIDs(c)
 	if len(docIDs) == 0 {
-		jsonError(c, common.CodeArgumentError, "Provide between 1 and 100 document IDs.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Provide between 1 and 100 document IDs.")
 		return
 	}
 	data, err := h.documentService.GetThumbnails(c.Request.Context(), user.ID, docIDs)
@@ -569,10 +518,10 @@ func (h *DocumentHandler) GetThumbnails(c *gin.Context) {
 		if errors.Is(err, service.ErrInvalidImage) {
 			code = common.CodeArgumentError
 		}
-		jsonError(c, code, "Thumbnails could not be read.")
+		common.ResponseWithCodeData(c, code, nil, "Thumbnails could not be read.")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }
 
 // GetDocumentImage serves registered raster bytes after active membership authorization.
@@ -581,7 +530,7 @@ func (h *DocumentHandler) GetDocumentImage(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	data, mime, err := h.documentService.GetDocumentImage(c.Request.Context(), user.ID, strings.TrimPrefix(c.Param("image_id"), "/"))
@@ -593,7 +542,7 @@ func (h *DocumentHandler) GetDocumentImage(c *gin.Context) {
 		if errors.Is(err, service.ErrInvalidImage) {
 			code = common.CodeArgumentError
 		}
-		jsonError(c, code, "Image could not be read.")
+		common.ResponseWithCodeData(c, code, nil, "Image could not be read.")
 		return
 	}
 	c.Data(http.StatusOK, mime, data)
@@ -604,27 +553,27 @@ func (h *DocumentHandler) GetDocumentImage(c *gin.Context) {
 func (h *DocumentHandler) MetadataSummaryByDataset(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if user == nil || user.ID == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	datasetID := c.Param("dataset_id")
 	if strings.TrimSpace(datasetID) == "" {
-		jsonError(c, common.CodeArgumentError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "dataset_id is required")
 		return
 	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid metadata query")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid metadata query")
 		return
 	}
 	var docIDs []string
 	for key, values := range query {
 		if key != "doc_ids" || len(values) != 1 {
-			jsonError(c, common.CodeArgumentError, "Invalid metadata query")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid metadata query")
 			return
 		}
 	}
@@ -632,7 +581,7 @@ func (h *DocumentHandler) MetadataSummaryByDataset(c *gin.Context) {
 		docIDs = strings.Split(value, ",")
 		for _, id := range docIDs {
 			if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
-				jsonError(c, common.CodeArgumentError, "doc_ids must contain non-empty document IDs")
+				common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "doc_ids must contain non-empty document IDs")
 				return
 			}
 		}
@@ -642,30 +591,30 @@ func (h *DocumentHandler) MetadataSummaryByDataset(c *gin.Context) {
 		documentMetadataReadError(c, err)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, gin.H{"summary": summary}, "success")
+	common.SuccessWithData(c, gin.H{"summary": summary}, "success")
 }
 
 func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeArgumentError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "dataset_id is required")
 		return
 	}
 	documentID := strings.TrimSpace(c.Param("document_id"))
 	if documentID == "" {
-		jsonError(c, common.CodeArgumentError, "document_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "document_id is required")
 		return
 	}
 
 	raw, err := objectRequest(c)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	present := make(map[string]bool, len(raw))
@@ -679,27 +628,24 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	}
 	body, err := json.Marshal(raw)
 	if err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	var req service.UpdateDatasetDocumentRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	data, code, err := h.documentService.UpdateDatasetDocument(c.Request.Context(), user.ID, datasetID, documentID, &req, present)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": common.CodeSuccess,
-		"data": data,
-	})
+	common.SuccessNoMessage(c, data)
 }
 
 type batchDocumentStatusRequest struct {
@@ -721,7 +667,7 @@ func parseDocumentStatus(raw json.RawMessage) (string, error) {
 func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req batchDocumentStatusRequest
@@ -732,7 +678,7 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 		valid = valid && strings.TrimSpace(id) != ""
 	}
 	if !valid {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": common.CodeArgumentError, "message": "doc_ids must be non-empty strings and status must be 0 or 1", "data": gin.H{}})
+		common.ResponseWithHttpCodeData(c, http.StatusUnprocessableEntity, common.CodeArgumentError, gin.H{}, "doc_ids must be non-empty strings and status must be 0 or 1")
 		return
 	}
 	result, code, err := h.documentService.BatchUpdateDocumentStatus(c.Request.Context(), user.ID, c.Param("dataset_id"), status, req.DocIDs)
@@ -743,19 +689,19 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 			result = map[string]interface{}{}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"code": code, "message": message, "data": result})
+	common.ResponseWithCodeData(c, code, result, message)
 }
 
 func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	form, err := c.MultipartForm()
 	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		jsonError(c, common.CodeArgumentError, "Failed to parse multipart form: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Failed to parse multipart form: "+err.Error())
 		return
 	}
 
@@ -764,37 +710,33 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 		fileHeaders = form.File["file"]
 	}
 	if form != nil && len(form.Value["file"]) != 0 {
-		jsonError(c, common.CodeArgumentError, "No file selected: every file field must have a filename.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "No file selected: every file field must have a filename.")
 		return
 	}
 	rawURL := strings.TrimSpace(c.Query("url"))
 
 	if len(fileHeaders) > 0 && c.Request.URL.Query().Has("url") {
-		jsonError(c, common.CodeArgumentError, "Provide either multipart file(s) or ?url=..., not both.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Provide either multipart file(s) or ?url=..., not both.")
 		return
 	}
 	if len(fileHeaders) == 0 && rawURL == "" {
-		jsonError(c, common.CodeArgumentError, "Missing input: provide multipart file(s) or url")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Missing input: provide multipart file(s) or url")
 		return
 	}
 
 	if rawURL != "" {
 		data, code, err := h.documentService.UploadDocumentInfoByURL(c.Request.Context(), user.ID, rawURL)
 		if err != nil {
-			jsonError(c, code, err.Error())
+			common.ErrorWithCode(c, int(code), err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeSuccess,
-			"data":    data,
-			"message": "success",
-		})
+		common.SuccessWithData(c, data, "success")
 		return
 	}
 
 	data, code, err := h.documentService.UploadDocumentInfos(c.Request.Context(), user.ID, fileHeaders)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
@@ -804,11 +746,7 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 	} else {
 		payload = data
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    payload,
-		"message": "success",
-	})
+	common.SuccessWithData(c, payload, "success")
 }
 
 type documentMetadataBatchRequest struct {
@@ -828,62 +766,54 @@ func (h *DocumentHandler) UpdateDocumentMetadatas(c *gin.Context) {
 func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeArgumentError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "dataset_id is required")
 		return
 	}
 	var req documentMetadataBatchRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	resp, code, err := h.documentService.BatchUpdateDocumentMetadatas(c.Request.Context(), user.ID, datasetID, req.Selector, req.Updates, req.Deletes)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    resp,
-		"message": "success",
-	})
+	common.SuccessWithData(c, resp, "success")
 }
 
 func (h *DocumentHandler) Ingest(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeAuthenticationError, "No Authentication")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No Authentication")
 		return
 	}
 
 	var req service.IngestDocumentRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
 		return
 	}
 
 	if code, err := h.documentService.Ingest(c.Request.Context(), userID, &req); err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    true,
-	})
+	common.SuccessWithData(c, true, "success")
 }
 
 type ListIngestionsRequest struct {
@@ -893,80 +823,80 @@ type ListIngestionsRequest struct {
 func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req ListIngestionsRequest
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"dataset_id": true}); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	tasks, err := h.documentService.ListIngestionTasks(c.Request.Context(), user.ID, req.DatasetID, 0, 0)
 	if errors.Is(err, service.ErrDatasetAccessDenied) {
-		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization to access the dataset.")
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeExceptionError, "Failed to list ingestion tasks.")
+		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "Failed to list ingestion tasks.")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, tasks, "success")
+	common.SuccessWithData(c, tasks, "success")
 }
 
 func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req struct {
 		Tasks []string `json:"tasks"`
 	}
 	if bindObjectJSON(c, &req) != nil || !common.ValidIngestionTaskIDs(req.Tasks) {
-		jsonError(c, common.CodeBadRequest, "invalid ingestion task IDs")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
 		return
 	}
 	stopped, err := h.documentService.StopIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
 	if errors.Is(err, service.ErrIngestionTaskUnavailable) {
-		jsonError(c, common.CodeConflict, "one or more ingestion tasks cannot be stopped")
+		common.ResponseWithCodeData(c, common.CodeConflict, nil, "one or more ingestion tasks cannot be stopped")
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeExceptionError, "failed to stop ingestion tasks")
+		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "failed to stop ingestion tasks")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, stopped, "success")
+	common.SuccessWithData(c, stopped, "success")
 }
 
 func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req struct {
 		Tasks []string `json:"tasks"`
 	}
 	if bindObjectJSON(c, &req) != nil || !common.ValidIngestionTaskIDs(req.Tasks) {
-		jsonError(c, common.CodeBadRequest, "invalid ingestion task IDs")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
 		return
 	}
 	removed, err := h.documentService.RemoveIngestionTasks(c.Request.Context(), user.ID, req.Tasks)
 	if errors.Is(err, service.ErrIngestionTaskUnavailable) {
-		jsonError(c, common.CodeConflict, "one or more ingestion tasks cannot be removed")
+		common.ResponseWithCodeData(c, common.CodeConflict, nil, "one or more ingestion tasks cannot be removed")
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeExceptionError, "failed to remove ingestion tasks")
+		common.ResponseWithCodeData(c, common.CodeExceptionError, nil, "failed to remove ingestion tasks")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, removed, "success")
+	common.SuccessWithData(c, removed, "success")
 }
 
 func (h *DocumentHandler) UploadDocuments(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	tenantID := user.ID
@@ -975,11 +905,11 @@ func (h *DocumentHandler) UploadDocuments(c *gin.Context) {
 
 	kb, err := h.datasetService.GetKnowledgebaseByID(c.Request.Context(), datasetID)
 	if err != nil || kb == nil {
-		jsonError(c, common.CodeDataError, fmt.Sprintf("Can't find the dataset with ID %s!", datasetID))
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, fmt.Sprintf("Can't find the dataset with ID %s!", datasetID))
 		return
 	}
 	if !h.datasetService.CheckKBTeamPermission(c.Request.Context(), kb, tenantID) {
-		jsonError(c, common.CodeAuthenticationError, "No authorization.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		return
 	}
 
@@ -991,24 +921,24 @@ func (h *DocumentHandler) UploadDocuments(c *gin.Context) {
 	case "local":
 		h.uploadLocalDocuments(c, kb, tenantID)
 	default:
-		jsonError(c, common.CodeArgumentError, `"type" must be one of "local", "web", or "empty".`)
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, `"type" must be one of "local", "web", or "empty".`)
 	}
 }
 
 func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowledgebase, tenantID string) {
 	form, err := c.MultipartForm()
 	if err != nil || form == nil || len(form.File["file"]) == 0 {
-		jsonError(c, common.CodeArgumentError, "No file part!")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "No file part!")
 		return
 	}
 	files := form.File["file"]
 	for _, fh := range files {
 		if fh == nil || fh.Filename == "" {
-			jsonError(c, common.CodeArgumentError, "No file selected!")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "No file selected!")
 			return
 		}
 		if len([]byte(fh.Filename)) > 255 {
-			jsonError(c, common.CodeArgumentError, "File name must be 255 bytes or less.")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "File name must be 255 bytes or less.")
 			return
 		}
 	}
@@ -1033,31 +963,25 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 
 	data, errMsgs := h.documentService.UploadLocalDocuments(c.Request.Context(), kb, tenantID, files, c.PostForm("parent_path"), override)
 	if len(data) == 0 && len(errMsgs) > 0 {
-		jsonError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, strings.Join(errMsgs, "\n"))
 		return
 	}
 	if len(data) == 0 {
-		jsonError(c, common.CodeDataError, "There seems to be an issue with your file format. please verify it is correct and not corrupted.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "There seems to be an issue with your file format. please verify it is correct and not corrupted.")
 		return
 	}
 
-	if strings.ToLower(c.DefaultQuery("return_raw_files", "false")) == "true" {
-		if len(errMsgs) > 0 {
-			jsonResponse(c, common.CodeServerError, data, strings.Join(errMsgs, "\n"))
-			return
+	if !strings.EqualFold(c.DefaultQuery("return_raw_files", "false"), "true") {
+		for i, doc := range data {
+			data[i] = mapDocKeysWithRunStatus(doc)
 		}
-		jsonSuccess(c, data)
-		return
 	}
-	mapped := make([]map[string]interface{}, len(data))
-	for i, d := range data {
-		mapped[i] = mapDocKeysWithRunStatus(d)
-	}
+	// A partial failure keeps the successfully persisted documents in data.
 	if len(errMsgs) > 0 {
-		jsonResponse(c, common.CodeServerError, mapped, strings.Join(errMsgs, "\n"))
+		common.ResponseWithCodeData(c, common.CodeServerError, data, strings.Join(errMsgs, "\n"))
 		return
 	}
-	jsonSuccess(c, mapped)
+	common.SuccessNoMessage(c, data)
 }
 
 func (h *DocumentHandler) uploadEmptyDocument(c *gin.Context, kb *entity.Knowledgebase, tenantID string) {
@@ -1068,60 +992,51 @@ func (h *DocumentHandler) uploadEmptyDocument(c *gin.Context, kb *entity.Knowled
 	// a non-empty but malformed body should report the syntax error, not a
 	// misleading "File name can't be empty."
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		jsonError(c, common.CodeArgumentError, "Invalid JSON body: "+err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid JSON body: "+err.Error())
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		jsonError(c, common.CodeArgumentError, "File name can't be empty.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "File name can't be empty.")
 		return
 	}
 	if len([]byte(name)) > 255 {
-		jsonError(c, common.CodeArgumentError, "File name must be 255 bytes or less.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "File name must be 255 bytes or less.")
 		return
 	}
 	data, code, err := h.documentService.UploadEmptyDocument(c.Request.Context(), kb, tenantID, name)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonSuccess(c, mapDocKeysWithRunStatus(data))
+	common.SuccessNoMessage(c, mapDocKeysWithRunStatus(data))
 }
 
 func (h *DocumentHandler) uploadWebDocument(c *gin.Context, kb *entity.Knowledgebase, tenantID string) {
 	name := strings.TrimSpace(c.PostForm("name"))
 	rawURL := c.PostForm("url")
 	if name == "" {
-		jsonError(c, common.CodeArgumentError, `Lack of "name"`)
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, `Lack of "name"`)
 		return
 	}
 	if rawURL == "" {
-		jsonError(c, common.CodeArgumentError, `Lack of "url"`)
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, `Lack of "url"`)
 		return
 	}
 	if len([]byte(name)) > 255 {
-		jsonError(c, common.CodeArgumentError, "File name must be 255 bytes or less.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "File name must be 255 bytes or less.")
 		return
 	}
 	if !isValidHTTPURL(rawURL) {
-		jsonError(c, common.CodeArgumentError, "The URL format is invalid")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "The URL format is invalid")
 		return
 	}
 	data, code, err := h.documentService.UploadWebDocument(c.Request.Context(), kb, tenantID, name, rawURL)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonSuccess(c, mapDocKeysWithRunStatus(data))
-}
-
-// jsonSuccess writes the standard {code:0,message:"success",data} envelope.
-func jsonSuccess(c *gin.Context, data interface{}) {
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    data,
-	})
+	common.SuccessNoMessage(c, mapDocKeysWithRunStatus(data))
 }
 
 // mapDocKeysWithRunStatus renames a freshly-created document's raw keys to the
@@ -1156,39 +1071,39 @@ func isValidHTTPURL(raw string) bool {
 func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if err != nil {
-		jsonError(c, common.CodeBadRequest, "invalid page")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid page")
 		return
 	}
 	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "10"))
 	if err != nil {
-		jsonError(c, common.CodeBadRequest, "invalid page_size")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid page_size")
 		return
 	}
 
 	opts, errMsg := parseDocumentListOptions(c, c.Param("dataset_id"))
 	if errMsg != "" {
-		jsonError(c, common.CodeDataError, errMsg)
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, errMsg)
 		return
 	}
 	result, code, err := h.documentService.ListDocumentsByDatasetIDWithOptions(c.Request.Context(), user.ID, opts, page, pageSize)
 	if errors.Is(err, service.ErrDatasetAccessDenied) {
-		jsonError(c, common.CodeAuthenticationError, "No authorization to access the dataset.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization to access the dataset.")
 		return
 	}
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 	if opts.ForFilter {
-		jsonResponse(c, common.CodeSuccess, gin.H{"total": result.Total, "filter": result.Filter}, "success")
+		common.SuccessWithData(c, gin.H{"total": result.Total, "filter": result.Filter}, "success")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentListOptions, string) {

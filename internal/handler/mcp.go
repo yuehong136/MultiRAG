@@ -51,20 +51,20 @@ func mcpWriteError(c *gin.Context, code common.ErrorCode, err error) {
 		c.JSON(http.StatusOK, gin.H{"code": code, "message": err.Error(), "data": nil, "error_code": "MCP_DUPLICATE_NAME"})
 		return
 	}
-	jsonError(c, code, err.Error())
+	common.ResponseWithCodeData(c, code, nil, err.Error())
 }
 
 // CreateMCPServer creates an MCP server for the current user.
 func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.CreateMCPServerRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid MCP payload.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid MCP payload.")
 		return
 	}
 
@@ -74,26 +74,22 @@ func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    result,
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // DeleteMCPServer deletes only an owned, unreferenced configuration.
 func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	result, code, err := h.mcpService.DeleteMCPServer(c.Request.Context(), user.ID, c.Param("mcp_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 func parseMCPListQuery(query url.Values) (dao.MCPListQuery, string, error) {
@@ -178,17 +174,17 @@ func parseMCPListQuery(query url.Values) (dao.MCPListQuery, string, error) {
 func (h *MCPHandler) ListMCPServers(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid MCP list query.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid MCP list query.")
 		return
 	}
 	opts, tenant, err := parseMCPListQuery(query)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	if tenant == "" {
@@ -196,22 +192,22 @@ func (h *MCPHandler) ListMCPServers(c *gin.Context) {
 	}
 	result, code, err := h.mcpService.ListMCPServers(c.Request.Context(), user.ID, tenant, opts)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // UpdateMCPServer changes explicit settings and returns a credential-free view.
 func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.UpdateMCPServerRequest
 	if bindObjectJSONNullable(c, &req, map[string]bool{"description": true}) != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid MCP payload.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid MCP payload.")
 		return
 	}
 	result, code, err := h.mcpService.UpdateMCPServer(c.Request.Context(), user.ID, c.Param("mcp_id"), req)
@@ -219,7 +215,7 @@ func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 		mcpWriteError(c, code, err)
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 type mcpServerResponse struct {
@@ -241,7 +237,7 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -252,11 +248,7 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 			mcpDetailError(c, code, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeSuccess,
-			"message": "success",
-			"data":    result,
-		})
+		common.SuccessWithData(c, result, "success")
 		return
 	}
 
@@ -265,26 +257,15 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 		mcpDetailError(c, code, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"message": "success",
-		"data":    newMCPServerResponse(result),
-	})
+	common.SuccessWithData(c, newMCPServerResponse(result), "success")
 }
 
 func mcpDetailError(c *gin.Context, code common.ErrorCode, err error) {
 	if code == common.CodeDataError {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    code,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeExceptionError,
-		"message": err.Error(),
-		"data":    nil,
-	})
+	common.ResponseWithCodeData(c, common.CodeExceptionError, nil, err.Error())
 }
 
 func newMCPServerResponse(server *entity.MCPServer) *mcpServerResponse {

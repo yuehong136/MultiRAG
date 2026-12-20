@@ -45,13 +45,13 @@ type OCRFileRequest struct {
 func bindMedia(c *gin.Context, req any) (string, bool) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return "", false
 	}
 	// JSON byte fields are base64; enforce the encoded bound before binding/allocating.
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(base64.StdEncoding.EncodedLen(models.MaxMediaBytes)+64*1024))
 	if err := c.ShouldBindJSON(req); err != nil {
-		jsonError(c, common.CodeBadRequest, "invalid media request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid media request")
 		return "", false
 	}
 	return user.ID, true
@@ -102,12 +102,12 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 		return
 	}
 	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	audio, err := models.DecodeMediaData(req.File)
 	if err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
@@ -117,28 +117,28 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 	}
 	if req.Format != "" {
 		if config.Format != "" && config.Format != req.Format {
-			jsonError(c, common.CodeBadRequest, "conflicting ASR formats")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "conflicting ASR formats")
 			return
 		}
 		config.Format = req.Format
 	}
 	if req.Prompt != "" {
 		if config.Prompt != "" && config.Prompt != req.Prompt {
-			jsonError(c, common.CodeBadRequest, "conflicting ASR prompts")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "conflicting ASR prompts")
 			return
 		}
 		config.Prompt = req.Prompt
 	}
 	if len(req.Language) > 0 {
 		if len(config.Language) > 0 && !slices.Equal(config.Language, req.Language) {
-			jsonError(c, common.CodeBadRequest, "conflicting ASR languages")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "conflicting ASR languages")
 			return
 		}
 		config.Language = req.Language
 	}
 	if req.Stream {
 		if code, err := h.modelProviderService.ValidateUserInferenceSelection(req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeSpeech2Text, api); err != nil {
-			jsonError(c, code, "media model unavailable")
+			common.ResponseWithCodeData(c, code, nil, "media model unavailable")
 			return
 		}
 		mediaStream(c, func(send func(any) error) (common.ErrorCode, error) {
@@ -148,10 +148,10 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 	}
 	data, code, err := h.modelProviderService.TranscribeAudio(req.ProviderName, req.InstanceName, req.ModelName, user, audio, api, config)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }
 func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 	var req AudioSpeechRequest
@@ -160,7 +160,7 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 		return
 	}
 	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
@@ -170,21 +170,21 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 	}
 	if req.Format != "" {
 		if config.Format != "" && config.Format != req.Format {
-			jsonError(c, common.CodeBadRequest, "conflicting speech formats")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "conflicting speech formats")
 			return
 		}
 		config.Format = req.Format
 	}
 	if req.Voice != "" {
 		if config.Voice != "" && config.Voice != req.Voice {
-			jsonError(c, common.CodeBadRequest, "conflicting speech voices")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "conflicting speech voices")
 			return
 		}
 		config.Voice = req.Voice
 	}
 	if req.Stream {
 		if code, err := h.modelProviderService.ValidateUserInferenceSelection(req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeTTS, api); err != nil {
-			jsonError(c, code, "media model unavailable")
+			common.ResponseWithCodeData(c, code, nil, "media model unavailable")
 			return
 		}
 		mediaStream(c, func(send func(any) error) (common.ErrorCode, error) {
@@ -194,10 +194,10 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 	}
 	data, code, err := h.modelProviderService.AudioSpeech(req.ProviderName, req.InstanceName, req.ModelName, user, req.Text, api, config)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }
 func (h *ProviderHandler) OCRFile(c *gin.Context) {
 	var req OCRFileRequest
@@ -206,11 +206,11 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 		return
 	}
 	if err := req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName); err != nil {
-		jsonError(c, common.CodeBadRequest, err.Error())
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	if (req.Content == nil) == (req.URL == nil) {
-		jsonError(c, common.CodeBadRequest, "provide content or URL, exclusively")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "provide content or URL, exclusively")
 		return
 	}
 	var data *models.OCRResponse
@@ -224,14 +224,14 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 		var content []byte
 		content, err = models.DecodeMediaData(*req.Content)
 		if err != nil {
-			jsonError(c, common.CodeBadRequest, err.Error())
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 			return
 		}
 		data, code, err = h.modelProviderService.OCRFile(req.ProviderName, req.InstanceName, req.ModelName, user, content, api, config)
 	}
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }

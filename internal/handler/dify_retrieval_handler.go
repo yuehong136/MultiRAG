@@ -448,5 +448,6 @@ func difyScore(value interface{}) (float64, bool) {
 
 // HealthCheck reports reachability without resolving identity or dependencies.
 func (h *DifyRetrievalHandler) HealthCheck(c *gin.Context) {
+	// Dify expects only the code and data fields on its health endpoint.
 	c.JSON(http.StatusOK, gin.H{"code": 0, "data": true})
 }

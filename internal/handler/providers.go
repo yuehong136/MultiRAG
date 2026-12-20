@@ -58,10 +58,7 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"code":    common.CodeNotFound,
-				"message": err.Error(),
-			})
+			common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
 			return
 		}
 
@@ -70,11 +67,7 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 			delete(provider, "tags")
 		}
 
-		c.JSON(http.StatusOK, gin.H{
-			"code":    0,
-			"message": "success",
-			"data":    providers,
-		})
+		common.SuccessWithData(c, providers, "success")
 		return
 	}
 
@@ -83,19 +76,11 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// list tenant providers
 	providers, errorCode, err := h.modelProviderService.ListProvidersOfTenant(userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-			"data":    nil,
-		})
+		common.ResponseWithCodeData(c, errorCode, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    providers,
-	})
+	common.SuccessWithData(c, providers, "success")
 	return
 }
 
@@ -107,11 +92,7 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 
 	var req AddProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-			"data":    false,
-		})
+		common.ResponseWithCodeData(c, common.CodeBadRequest, false, err.Error())
 		return
 	}
 
@@ -119,26 +100,17 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 
 	errorCode, err := h.modelProviderService.AddModelProvider(req.ProviderName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(errorCode), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-	})
+	common.SuccessWithMessage(c, "success")
 }
 
 func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
@@ -146,98 +118,59 @@ func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 
 	errorCode, err := h.modelProviderService.DeleteModelProvider(userID, providerName)
 	if err != nil || errorCode != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(errorCode), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-	})
+	common.SuccessWithMessage(c, "success")
 }
 
 func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    provider,
-	})
+	common.SuccessWithData(c, provider, "success")
 }
 
 func (h *ProviderHandler) ListModels(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 	models, err := dao.GetModelProviderManager().ListModels(providerName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    models,
-	})
+	common.SuccessWithData(c, models, "success")
 }
 
 func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 	modelName := strings.TrimPrefix(c.Param("model_name"), "/")
 	if modelName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Model name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Model name is required")
 		return
 	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    model,
-	})
+	common.SuccessWithData(c, model, "success")
 }
 
 type CreateProviderInstanceRequest struct {
@@ -250,51 +183,36 @@ type CreateProviderInstanceRequest struct {
 func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
 	var req CreateProviderInstanceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeBadRequest), err.Error())
 		return
 	}
 
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	userID := user.ID
 
 	errorCode, err := h.modelProviderService.CreateProviderInstance(providerName, req.InstanceName, req.APIKey, userID, req.Region, req.BaseURL)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(errorCode), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-	})
+	common.SuccessWithMessage(c, "success")
 }
 
 func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
@@ -302,36 +220,23 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 
 	instances, errorCode, err := h.modelProviderService.ListProviderInstances(providerName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(errorCode), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    instances,
-	})
+	common.SuccessWithData(c, instances, "success")
 }
 
 func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
 	instanceName := c.Param("instance_name")
 	if instanceName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Instance name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Instance name is required")
 		return
 	}
 
@@ -340,36 +245,23 @@ func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 	// Get tenant ID from user
 	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(providerName, instanceName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    errorCode,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(errorCode), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    instance,
-	})
+	common.SuccessWithData(c, instance, "success")
 }
 
 func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 
 	instanceName := c.Param("instance_name")
 	if instanceName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Instance name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Instance name is required")
 		return
 	}
 
@@ -381,58 +273,54 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 		if err != nil && errorCode != common.CodeServerError {
 			message = err.Error()
 		}
-		c.JSON(http.StatusOK, gin.H{"code": errorCode, "message": message})
+		common.ErrorWithCode(c, int(errorCode), message)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    balance,
-	})
+	common.SuccessWithData(c, balance, "success")
 }
 
 // CheckConnection validates submitted credentials without creating an instance.
 func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.CheckConnectionRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid provider check payload.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid provider check payload.")
 		return
 	}
 	code, err := h.modelProviderService.CheckConnection(c.Request.Context(), c.Param("provider_name"), user.ID, req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		jsonError(c, common.CodeArgumentError, "Provider name is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Provider name is required")
 		return
 	}
 	instanceName := c.Param("instance_name")
 	if instanceName == "" {
-		jsonError(c, common.CodeArgumentError, "Instance name is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Instance name is required")
 		return
 	}
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 	if errorCode, err := h.modelProviderService.CheckProviderConnection(providerName, instanceName, user.ID); err != nil {
-		jsonError(c, errorCode, "Provider connection failed")
+		common.ResponseWithCodeData(c, errorCode, nil, "Provider connection failed")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 type AlterProviderInstanceRequest struct {
@@ -443,41 +331,41 @@ type AlterProviderInstanceRequest struct {
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	fields, err := objectRequest(c)
 	if err != nil || len(fields) == 0 {
-		jsonError(c, common.CodeBadRequest, "Invalid instance changes")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance changes")
 		return
 	}
 	var req AlterProviderInstanceRequest
 	for field, raw := range fields {
 		var value *string
 		if json.Unmarshal(raw, &value) != nil || value == nil {
-			jsonError(c, common.CodeBadRequest, "Invalid instance field")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance field")
 			return
 		}
 		switch field {
 		case "instance_name":
 			if *value == "" {
-				jsonError(c, common.CodeBadRequest, "Empty instance name")
+				common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Empty instance name")
 				return
 			}
 			req.InstanceName = *value
 		case "api_key":
 			req.APIKey = value
 		default:
-			jsonError(c, common.CodeBadRequest, "Unexpected instance field")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Unexpected instance field")
 			return
 		}
 	}
 	code, err = h.modelProviderService.AlterProviderInstance(user.ID, c.Param("provider_name"), c.Param("instance_name"), req.InstanceName, req.APIKey)
 	if err != nil {
-		jsonError(c, code, "Unable to update provider instance")
+		common.ResponseWithCodeData(c, code, nil, "Unable to update provider instance")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 type DropProviderInstanceRequest struct {
@@ -487,12 +375,12 @@ type DropProviderInstanceRequest struct {
 func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	var req DropProviderInstanceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid instance deletion request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance deletion request")
 		return
 	}
 	code, err := h.modelProviderService.DropProviderInstances(c.Param("provider_name"), user.ID, req.Instances)
@@ -501,51 +389,38 @@ func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 		if code == common.CodeServerError {
 			message = "Unable to delete provider instances"
 		}
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	providerName := c.Param("provider_name")
 	if providerName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Provider name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider name is required")
 		return
 	}
 	instanceName := c.Param("instance_name")
 	if instanceName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Instance name is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Instance name is required")
 		return
 	}
 	if strings.EqualFold(c.Query("supported"), "true") {
 		models, err := h.modelProviderService.ListSupportedModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{"code": common.CodeServerError, "message": "Provider model listing failed"})
+			common.ErrorWithCode(c, int(common.CodeServerError), "Provider model listing failed")
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "message": "success", "data": models})
+		common.SuccessWithData(c, models, "success")
 		return
 	}
 	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeNotFound,
-			"message": err.Error(),
-		})
+		common.ErrorWithCode(c, int(common.CodeNotFound), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"message": "success",
-		"data":    models,
-	})
+	common.SuccessWithData(c, models, "success")
 }
 
 type AlterModelRequest struct {
@@ -559,30 +434,30 @@ type AlterModelRequest struct {
 func (h *ProviderHandler) AlterModel(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	var req AlterModelRequest
 	fields, err := objectRequest(c)
 	for key, value := range fields {
 		if string(value) == "null" || (key != "model_id" && key != "model_type" && key != "max_tokens" && key != "extra" && key != "status") {
-			c.JSON(400, gin.H{"code": common.CodeBadRequest, "message": "Invalid model field"})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid model field")
 			return
 		}
 	}
 	data, _ := json.Marshal(fields)
 	if err != nil || json.Unmarshal(data, &req) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Invalid model status request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid model status request")
 		return
 	}
 	name := strings.TrimSpace(strings.TrimPrefix(c.Param("model_name"), "/"))
 	id, status := strings.TrimSpace(req.ModelID), strings.TrimSpace(req.Status)
 	if name == "" && id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "model_name or model_id is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_name or model_id is required")
 		return
 	}
 	if _, present := fields["status"]; present && status != "active" && status != "inactive" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "Status must be active or inactive"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Status must be active or inactive")
 		return
 	}
 	changes := map[string]any{}
@@ -604,10 +479,10 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 		if code == common.CodeServerError {
 			message = "Unable to update model status"
 		}
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 type DropInstanceModelRequest struct {
@@ -618,16 +493,16 @@ type DropInstanceModelRequest struct {
 func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	var req DropInstanceModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid model deletion request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid model deletion request")
 		return
 	}
 	if len(req.ModelIDs) == 0 && len(req.Models) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": "model_ids or models is required"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_ids or models is required")
 		return
 	}
 	code, err := h.modelProviderService.DropInstanceModels(c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
@@ -636,10 +511,10 @@ func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 		if code == common.CodeServerError {
 			message = "Unable to delete instance models"
 		}
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "success")
+	common.SuccessNoData(c, "success")
 }
 
 type ChatToModelRequest struct {
@@ -658,21 +533,18 @@ type ChatToModelRequest struct {
 func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	var req ChatToModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": "Provider, instance, model and message are required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider, instance, model and message are required")
 		return
 	}
 	messages, err := req.chatMessages()
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeBadRequest, "message": err.Error()})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 
@@ -687,7 +559,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 
 	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": errorCode, "message": "Model request failed"})
+		common.ErrorWithCode(c, int(errorCode), "Model request failed")
 		return
 	}
 	// Check if it's a stream request
@@ -745,10 +617,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	// Non-stream response
 	response, err := bound.ChatWithMessages(messages, nil)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeServerError,
-			"message": "Model request failed",
-		})
+		common.ErrorWithCode(c, int(common.CodeServerError), "Model request failed")
 		return
 	}
 

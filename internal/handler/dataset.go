@@ -81,7 +81,7 @@ func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines
 func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -117,7 +117,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	if extStr := c.Query("ext"); extStr != "" {
 		var ext listDatasetsExt
 		if err := json.Unmarshal([]byte(extStr), &ext); err != nil {
-			jsonError(c, common.CodeDataError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 			return
 		}
 		keywords = ext.Keywords
@@ -138,7 +138,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		user.ID,
 	)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
@@ -153,33 +153,30 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.CreateDatasetRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	result, code, err := h.datasetsService.CreateDataset(&req, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": common.CodeSuccess,
-		"data": result,
-	})
+	common.SuccessNoMessage(c, result)
 }
 
 // DeleteDatasets handles DELETE /api/v1/datasets.
 func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -189,7 +186,7 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 	}
 	if c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
-			jsonError(c, common.CodeDataError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 			return
 		}
 	}
@@ -201,70 +198,67 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 
 	result, code, err := h.datasetsService.DeleteDatasets(ids, req.DeleteAll, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": common.CodeSuccess,
-		"data": result,
-	})
+	common.SuccessNoMessage(c, result)
 }
 
 // GetDataset handles GET /api/v1/datasets/:dataset_id.
 func (h *DatasetsHandler) GetDataset(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	data, code, err := h.datasetsService.GetDataset(c.Request.Context(), c.Param("dataset_id"), user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": data})
+	common.SuccessNoMessage(c, data)
 }
 
 // GetKnowledgeGraph handles GET /api/v1/datasets/:dataset_id/graph.
 func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	dataset, code, err := h.datasetsService.GetDataset(c.Request.Context(), datasetID, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
 	canonicalID, _ := dataset["id"].(string)
 	if canonicalID == "" {
-		jsonError(c, common.CodeServerError, "authorized dataset identity is missing")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "authorized dataset identity is missing")
 		return
 	}
 	datasetID = canonicalID
 	tenantID, _ := dataset["tenant_id"].(string)
 	if tenantID == "" {
-		jsonError(c, common.CodeDataError, "tenant_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "tenant_id is required")
 		return
 	}
 
 	if strings.TrimSpace(c.Query("doc_id")) != "" {
-		jsonError(c, common.CodeBadRequest, "document subgraphs are unavailable in this Go engine")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "document subgraphs are unavailable in this Go engine")
 		return
 	}
 	docEngine := h.documentEngine()
 	if docEngine == nil {
-		jsonError(c, common.CodeServerError, "Document engine is not initialized")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Document engine is not initialized")
 		return
 	}
 
@@ -280,7 +274,7 @@ func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 		"mind_map": map[string]interface{}{},
 	}
 	if !exists {
-		jsonResponse(c, common.CodeSuccess, result, "success")
+		common.SuccessWithData(c, result, "success")
 		return
 	}
 
@@ -300,39 +294,39 @@ func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 		return
 	}
 	if searchResult == nil {
-		jsonError(c, common.CodeServerError, "invalid graph search response")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "invalid graph search response")
 		return
 	}
 	if len(searchResult.Chunks) == 0 {
-		jsonResponse(c, common.CodeSuccess, result, "success")
+		common.SuccessWithData(c, result, "success")
 		return
 	}
 
 	if len(searchResult.Chunks) != 1 {
-		jsonError(c, common.CodeServerError, "duplicate dataset graph records")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "duplicate dataset graph records")
 		return
 	}
 	chunk := searchResult.Chunks[0]
 	if !graphChunkBelongs(chunk["kb_id"], datasetID) || firstStringValue(chunk["knowledge_graph_kwd"]) != "graph" {
-		jsonError(c, common.CodeServerError, "graph query returned an invalid scope")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "graph query returned an invalid scope")
 		return
 	}
 	graphType := firstStringValue(chunk["knowledge_graph_kwd"])
 	contentWithWeight, _ := chunk["content_with_weight"].(string)
 	if strings.TrimSpace(contentWithWeight) == "" {
-		jsonError(c, common.CodeServerError, "stored graph content is empty")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "stored graph content is empty")
 		return
 	}
 	var graphData map[string]interface{}
 	decoder := json.NewDecoder(strings.NewReader(contentWithWeight))
 	decoder.UseNumber()
 	if err := decoder.Decode(&graphData); err != nil || graphData == nil {
-		jsonError(c, common.CodeServerError, "stored graph must be a JSON object")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "stored graph must be a JSON object")
 		return
 	}
 	var trailing interface{}
 	if err := decoder.Decode(&trailing); err != io.EOF {
-		jsonError(c, common.CodeServerError, "stored graph has trailing data")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "stored graph has trailing data")
 		return
 	}
 	if err := sortKnowledgeGraph(graphData); err != nil {
@@ -341,7 +335,7 @@ func (h *DatasetsHandler) GetKnowledgeGraph(c *gin.Context) {
 	}
 	result[graphType] = graphData
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func firstStringValue(value interface{}) string {
@@ -488,126 +482,119 @@ func graphChunkBelongs(value interface{}, datasetID string) bool {
 func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeDataError, "user id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "user id is required")
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeBadRequest, "dataset id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "dataset id is required")
 		return
 	}
 
 	var req service.UpdateDatasetRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	result, code, err := h.datasetsService.UpdateDataset(c.Request.Context(), datasetID, userID, req, h.documentEngine())
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 	if code != common.CodeSuccess {
-		jsonError(c, code, "dataset updated failed")
+		common.ResponseWithCodeData(c, code, nil, "dataset updated failed")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": common.CodeSuccess,
-		"data": result,
-	})
+	common.SuccessNoMessage(c, result)
 }
 
 // RunIndex Run an indexing task (graph/raptor/mindmap) for a dataset.
 func (h *DatasetsHandler) RunIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeDataError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "user_id is required")
 		return
 	}
 
 	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
 	data, code, err := h.datasetsService.RunIndex(c.Request.Context(), userID, datasetID, indexType)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }
 
 // TraceIndex Trace an indexing task (graph/raptor/mindmap) for a dataset.
 func (h *DatasetsHandler) TraceIndex(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeDataError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "user_id is required")
 		return
 	}
 
 	indexType := strings.ToLower(strings.TrimSpace(c.Query("type")))
 	result, code, err := h.datasetsService.TraceIndex(c.Request.Context(), datasetID, userID, indexType)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 	if result == nil {
-		jsonResponse(c, common.CodeSuccess, map[string]interface{}{}, "success")
+		common.SuccessWithData(c, map[string]interface{}{}, "success")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // AggregateTags handles GET /api/v1/datasets/tags/aggregation.
 func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	ids := c.Request.URL.Query()["dataset_ids"]
 	if len(ids) == 0 || strings.Trim(ids[0], " ,\t\r\n") == "" {
-		jsonError(c, common.CodeDataError, "Lack of dataset_ids in query parameters")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Lack of dataset_ids in query parameters")
 		return
 	}
 	if len(ids) != 1 {
-		jsonError(c, common.CodeDataError, "one dataset_ids query parameter is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "one dataset_ids query parameter is required")
 		return
 	}
 	result, code, err := h.datasetsService.AggregateTags(c.Request.Context(), strings.Split(ids[0], ","), user.ID, h.documentEngine())
@@ -616,31 +603,31 @@ func (h *DatasetsHandler) AggregateTags(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, code, result, "success")
+	common.ResponseWithCodeData(c, code, result, "success")
 }
 
 // DeleteIndex accepts both /index?type=... and /:index_type.
 func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	indexType := strings.ToLower(strings.TrimSpace(c.Param("index_type")))
 	query := c.Request.URL.Query()
 	if len(query["type"]) > 1 || len(query["task_id"]) > 1 || len(query["wipe"]) > 1 || query.Has("doc_id") {
-		jsonError(c, common.CodeArgumentError, "Expected a single dataset index selection")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Expected a single dataset index selection")
 		return
 	}
 	arg := strings.ToLower(strings.TrimSpace(query.Get("type")))
 	if indexType == "" {
 		indexType = arg
 	} else if query.Has("type") && arg != indexType {
-		jsonError(c, common.CodeArgumentError, "Conflicting index types")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Conflicting index types")
 		return
 	}
 	wipe := true
@@ -649,12 +636,12 @@ func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 	case "false", "0", "no", "off":
 		wipe = false
 	default:
-		jsonError(c, common.CodeArgumentError, "Invalid wipe flag")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid wipe flag")
 		return
 	}
 	expected := strings.TrimSpace(query.Get("task_id"))
 	if query.Has("task_id") && expected == "" {
-		jsonError(c, common.CodeArgumentError, "task_id must not be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "task_id must not be empty")
 		return
 	}
 	code, err := h.datasetsService.DeleteIndex(c.Request.Context(), user.ID, datasetID, indexType, wipe, expected, h.documentEngine())
@@ -663,10 +650,10 @@ func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, map[string]interface{}{}, "success")
+	common.SuccessWithData(c, map[string]interface{}{}, "success")
 }
 
 // ListTags handles GET /api/v1/datasets/:dataset_id/tags.
@@ -681,7 +668,7 @@ func (h *DatasetsHandler) DeleteIndex(c *gin.Context) {
 func (h *DatasetsHandler) ListTags(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -692,11 +679,11 @@ func (h *DatasetsHandler) ListTags(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 type renameTagRequest struct {
@@ -707,31 +694,31 @@ type renameTagRequest struct {
 func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 
 	var payload map[string]interface{}
 	if err := bindObjectJSON(c, &payload); err != nil {
-		jsonError(c, common.CodeDataError, "Lack of from_tag or to_tag in request body")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Lack of from_tag or to_tag in request body")
 		return
 	}
 	fromTagValue, hasFrom := payload["from_tag"]
 	toTagValue, hasTo := payload["to_tag"]
 	if !hasFrom || !hasTo {
-		jsonError(c, common.CodeDataError, "Lack of from_tag or to_tag in request body")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Lack of from_tag or to_tag in request body")
 		return
 	}
 	fromTag, okFrom := fromTagValue.(string)
 	toTag, okTo := toTagValue.(string)
 	if !okFrom || !okTo {
-		jsonError(c, common.CodeArgumentError, "from_tag and to_tag must be strings")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "from_tag and to_tag must be strings")
 		return
 	}
 	req := renameTagRequest{FromTag: fromTag, ToTag: toTag}
 	if strings.TrimSpace(req.FromTag) == "" || strings.TrimSpace(req.ToTag) == "" {
-		jsonError(c, common.CodeArgumentError, "from_tag and to_tag must not be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "from_tag and to_tag must not be empty")
 		return
 	}
 
@@ -741,11 +728,11 @@ func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 // CheckEmbedding Check embedding model compatibility by sampling random chunks,
@@ -753,42 +740,42 @@ func (h *DatasetsHandler) RenameTag(c *gin.Context) {
 func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		jsonError(c, common.CodeDataError, "user_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "user_id is required")
 		return
 	}
 
 	var req service.CheckEmbeddingRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.EmbeddingID) == "" {
-		jsonError(c, common.CodeDataError, "`embd_id` is required.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "`embd_id` is required.")
 		return
 	}
 
 	data, code, err := h.datasetsService.CheckEmbedding(c.Request.Context(), userID, datasetID, &req, h.documentEngine())
 	if err != nil {
 		if code == common.CodeNotEffective {
-			jsonResponse(c, code, data, err.Error())
+			common.ResponseWithCodeData(c, code, data, err.Error())
 			return
 		}
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, data, "success")
+	common.SuccessWithData(c, data, "success")
 }
 
 // SearchDatasets searches chunks across datasets based on a question
@@ -803,13 +790,13 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.SearchDatasetsRequest
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true, "search_mode": true, "reference_metadata": true, "metadata_condition": true}); err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -832,20 +819,20 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 
 	req.Question = strings.TrimSpace(req.Question)
 	if req.Question == "" {
-		jsonError(c, common.CodeArgumentError, "question is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "question is required")
 		return
 	}
 	if req.DatasetIDs == nil {
-		jsonError(c, common.CodeArgumentError, "dataset_ids is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "dataset_ids is required")
 		return
 	}
 
 	if len(req.DatasetIDs) == 0 {
-		jsonError(c, common.CodeArgumentError, "dataset_ids array cannot be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "dataset_ids array cannot be empty")
 		return
 	}
 	if err := validateSearchDatasetsRequest(&req); err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -854,7 +841,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		searchService = h.datasetsService
 	}
 	if searchService == nil {
-		jsonError(c, common.CodeDataError, "dataset service is not initialized")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset service is not initialized")
 		return
 	}
 
@@ -862,19 +849,16 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrDatasetAccessDenied):
-			jsonError(c, common.CodeForbidden, err.Error())
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, err.Error())
 		case errors.Is(err, service.ErrRetrievalArgument):
-			jsonError(c, common.CodeArgumentError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		default:
-			jsonError(c, common.CodeDataError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		}
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"data": resp,
-	})
+	common.SuccessNoMessage(c, resp)
 }
 
 // SearchDataset searches chunks within a single dataset based on a question.
@@ -890,28 +874,28 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	var req service.SearchDatasetRequest
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true, "search_mode": true, "reference_metadata": true, "metadata_condition": true}); err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	req.Question = strings.TrimSpace(req.Question)
 	if req.Question == "" {
-		jsonError(c, common.CodeArgumentError, "question is required")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "question is required")
 		return
 	}
 	if err := validateSearchDatasetRequest(datasetID, &req); err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -920,7 +904,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		searchService = h.datasetsService
 	}
 	if searchService == nil {
-		jsonError(c, common.CodeDataError, "dataset service is not initialized")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset service is not initialized")
 		return
 	}
 
@@ -928,19 +912,16 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrDatasetAccessDenied):
-			jsonError(c, common.CodeForbidden, err.Error())
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, err.Error())
 		case errors.Is(err, service.ErrRetrievalArgument):
-			jsonError(c, common.CodeArgumentError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		default:
-			jsonError(c, common.CodeDataError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		}
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"data": resp,
-	})
+	common.SuccessNoMessage(c, resp)
 }
 
 func validateSearchDatasetsRequest(req *service.SearchDatasetsRequest) error {
@@ -978,24 +959,6 @@ func validateSearchParams(page, size, topK *int, similarityThreshold, vectorSimi
 	return nil
 }
 
-// jsonResponse sends a JSON response with code and message
-func jsonResponse(c *gin.Context, code common.ErrorCode, data interface{}, message string) {
-	c.JSON(http.StatusOK, gin.H{
-		"code":    code,
-		"data":    data,
-		"message": message,
-	})
-}
-
-// jsonError sends a JSON error response
-func jsonError(c *gin.Context, code common.ErrorCode, message string) {
-	c.JSON(http.StatusOK, gin.H{
-		"code":    code,
-		"data":    nil,
-		"message": message,
-	})
-}
-
 // UpdateMetadataSetting handles the update metadata setting request
 // @Summary Update Metadata Setting
 // @Description Update metadata settings for a knowledge base
@@ -1009,21 +972,21 @@ func jsonError(c *gin.Context, code common.ErrorCode, message string) {
 func (h *DatasetsHandler) UpdateMetadataSetting(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	var req service.UpdateMetadataSettingRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 
 	result, code, err := h.datasetsService.UpdateMetadataSetting(c.Request.Context(), &req, user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }

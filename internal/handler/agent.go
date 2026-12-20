@@ -50,12 +50,12 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil || len(query) != 1 || len(query["id"]) != 1 {
-		jsonError(c, common.CodeArgumentError, "Provide one upload id.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Provide one upload id.")
 		return
 	}
 	blob, err := h.fileService.DownloadAgentFile(c.Request.Context(), user.ID, query.Get("id"))
@@ -64,7 +64,7 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeServerError, "Unable to download agent file.")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Unable to download agent file.")
 		return
 	}
 	c.Data(http.StatusOK, "application/octet-stream", blob)
@@ -74,27 +74,27 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 func (h *AgentHandler) ListTemplates(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	rows, code, err := h.agentService.ListTemplates(c.Request.Context(), user.ID)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "success")
+	common.SuccessWithData(c, rows, "success")
 }
 
 // UpdateAgentTags requires a present string or array of strings; [] clears tags.
 func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonResponse(c, code, false, message)
+		common.ResponseWithCodeData(c, code, false, message)
 		return
 	}
 	var request map[string]json.RawMessage
 	if err := bindObjectJSON(c, &request); err != nil || len(request) != 1 || len(request["tags"]) == 0 {
-		jsonResponse(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
 		return
 	}
 	var tags any
@@ -104,13 +104,13 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 	} else {
 		var values []json.RawMessage
 		if err = json.Unmarshal(request["tags"], &values); err != nil {
-			jsonResponse(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
 			return
 		}
 		stringsOnly := make([]string, len(values))
 		for i, value := range values {
 			if strings.TrimSpace(string(value)) == "null" || json.Unmarshal(value, &stringsOnly[i]) != nil {
-				jsonResponse(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
+				common.ResponseWithCodeData(c, common.CodeArgumentError, false, "tags must be a string or array of strings")
 				return
 			}
 		}
@@ -118,10 +118,10 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 	}
 	updated, code, err := h.agentService.UpdateAgentTags(c.Request.Context(), user.ID, c.Param("agent_id"), tags)
 	if err != nil {
-		jsonResponse(c, code, false, err.Error())
+		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, updated, "success")
+	common.SuccessWithData(c, updated, "success")
 }
 
 // ListAgents lists agent canvases for the current user.
@@ -142,13 +142,13 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 func (h *AgentHandler) ListAgents(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords", "tags"} {
 		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "tags" && key != "keywords" && key != "canvas_type" && strings.TrimSpace(values[0]) == "")) {
-			jsonError(c, common.CodeArgumentError, "invalid query parameter")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid query parameter")
 			return
 		}
 	}
@@ -158,7 +158,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		if raw, ok := c.GetQuery(key); ok {
 			value, err := strconv.Atoi(raw)
 			if err != nil {
-				jsonError(c, common.CodeArgumentError, "invalid pagination")
+				common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid pagination")
 				return
 			}
 			*dest = value
@@ -168,7 +168,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 	desc := true
 	if raw, ok := c.GetQuery("desc"); ok {
 		if raw != "true" && raw != "false" {
-			jsonError(c, common.CodeArgumentError, "invalid desc")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid desc")
 			return
 		}
 		desc = raw == "true"
@@ -181,7 +181,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			for _, id := range strings.Split(values[0], ",") {
 				id = strings.TrimSpace(id)
 				if id == "" || seen[id] {
-					jsonError(c, common.CodeArgumentError, "invalid owner_ids")
+					common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid owner_ids")
 					return
 				}
 				seen[id] = true
@@ -210,49 +210,41 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		tags,
 	)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    code,
-			"data":    false,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    result,
-		"message": "success",
-	})
+	common.SuccessWithData(c, result, "success")
 }
 
 // ListAgentVersions returns an array of summaries after authorizing the path agent.
 func (h *AgentHandler) ListAgentVersions(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	rows, code, err := h.agentService.ListVersions(c.Request.Context(), user.ID, c.Param("agent_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, rows, "")
+	common.SuccessWithData(c, rows, "")
 }
 
 // GetAgentVersion returns DSL only for a version belonging to the authorized agent.
 func (h *AgentHandler) GetAgentVersion(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	row, code, err := h.agentService.GetVersion(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("version_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, row, "")
+	common.SuccessWithData(c, row, "")
 }
 
 // ParseQuery reports malformed escapes that URL.Query silently drops.
@@ -275,17 +267,17 @@ func agentUploadURL(u *url.URL) (string, bool) {
 func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	// Authorize before parsing a body that may spill to temporary files.
 	if _, code, err := h.agentService.AuthorizeUpload(c.Request.Context(), user.ID, c.Param("agent_id")); err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 	rawURL, valid := agentUploadURL(c.Request.URL)
 	if !valid {
-		jsonError(c, common.CodeArgumentError, "Invalid upload parameters.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid upload parameters.")
 		return
 	}
 	err := c.Request.ParseMultipartForm(32 << 20)
@@ -293,29 +285,29 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		defer c.Request.MultipartForm.RemoveAll()
 	}
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid multipart form.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid multipart form.")
 		return
 	}
 	form := c.Request.MultipartForm
 	if len(form.Value) != 0 || len(form.File) != 1 || len(form.File["file"]) == 0 {
-		jsonError(c, common.CodeArgumentError, "Provide multipart file fields only.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Provide multipart file fields only.")
 		return
 	}
 	if rawURL != "" && len(form.File["file"]) == 1 {
 		result, code, err := h.agentService.UploadURL(c.Request.Context(), user.ID, c.Param("agent_id"), rawURL)
 		if err != nil {
-			jsonError(c, code, err.Error())
+			common.ResponseWithCodeData(c, code, nil, err.Error())
 			return
 		}
-		jsonResponse(c, common.CodeSuccess, result, "")
+		common.SuccessWithData(c, result, "")
 		return
 	}
 	result, code, err := h.agentService.UploadFiles(c.Request.Context(), user.ID, c.Param("agent_id"), form.File["file"])
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "")
+	common.SuccessWithData(c, result, "")
 }
 
 // parseAgentSessionQuery rejects malformed escapes and repeated controls before DB access.
@@ -366,59 +358,59 @@ func parseAgentSessionQuery(raw string) (service.ListAgentSessionsRequest, error
 func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	req, err := parseAgentSessionQuery(c.Request.URL.RawQuery)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	result, code, err := h.agentService.ListAgentSessions(c.Request.Context(), user.ID, c.Param("agent_id"), req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *AgentHandler) GetAgentSession(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	result, code, err := h.agentService.GetAgentSession(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("session_id"))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ErrorWithCode(c, int(code), err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, result, "success")
+	common.SuccessWithData(c, result, "success")
 }
 
 func (h *AgentHandler) DeleteAgentSessionItem(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonResponse(c, code, false, message)
+		common.ResponseWithCodeData(c, code, false, message)
 		return
 	}
 	deleted, code, err := h.agentService.DeleteAgentSessionItem(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("session_id"))
 	if err != nil {
-		jsonResponse(c, code, false, err.Error())
+		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, deleted, "success")
+	common.SuccessWithData(c, deleted, "success")
 }
 
 // GetPrompts returns the default agent prompts after authenticating the actor.
 func (h *AgentHandler) GetPrompts(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if user == nil || user.ID == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	load := h.loadPrompt
@@ -430,12 +422,12 @@ func (h *AgentHandler) GetPrompts(c *gin.Context) {
 	for i, name := range names {
 		value, err := load(name)
 		if err != nil {
-			jsonError(c, common.CodeServerError, "Agent prompts are unavailable.")
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Agent prompts are unavailable.")
 			return
 		}
 		prompts[i] = value
 	}
-	jsonResponse(c, common.CodeSuccess, map[string]string{
+	common.SuccessWithData(c, map[string]string{
 		"task_analysis":   prompts[0] + "\n\n" + prompts[1],
 		"plan_generation": prompts[2], "reflection": prompts[3], "citation_guidelines": prompts[4],
 	}, "success")
@@ -444,36 +436,36 @@ func (h *AgentHandler) GetPrompts(c *gin.Context) {
 func (h *AgentHandler) ListAgentTags(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	if len(c.QueryArray("canvas_category")) > 1 {
-		jsonError(c, common.CodeArgumentError, "invalid canvas_category")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid canvas_category")
 		return
 	}
 	tags, code, err := h.agentService.ListAgentTags(c.Request.Context(), user.ID, strings.TrimSpace(c.Query("canvas_category")))
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": common.CodeSuccess, "data": tags, "message": "success"})
+	common.SuccessWithData(c, tags, "success")
 }
 
 func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	var req service.SaveAgentRequest
 	if err := bindAgentRequest(c, &req, nil, "title", "avatar", "canvas_category", "description", "permission", "canvas_type", "dsl"); err != nil {
-		jsonError(c, common.CodeArgumentError, "Invalid agent request.")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent request.")
 		return
 	}
 	code, err := h.agentService.UpdateAgent(c.Request.Context(), user.ID, c.Param("agent_id"), &req)
 	if err != nil {
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	jsonResponse(c, code, true, "success")
+	common.ResponseWithCodeData(c, code, true, "success")
 }

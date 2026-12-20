@@ -61,62 +61,53 @@ func NewChunkHandler(chunkService chunkService, userService *service.UserService
 func (h *ChunkHandler) Get(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	req := &service.GetChunkRequest{DatasetID: c.Param("dataset_id"), DocumentID: c.Param("document_id"), ChunkID: c.Param("chunk_id")}
 	response, err := h.chunkService.Get(c.Request.Context(), req, user.ID)
 	if errors.Is(err, service.ErrInvalidChunkScope) {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	if errors.Is(err, service.ErrDatasetAccessDenied) {
-		jsonError(c, common.CodeForbidden, err.Error())
+		common.ResponseWithCodeData(c, common.CodeForbidden, nil, err.Error())
 		return
 	}
 	if errors.Is(err, service.ErrChunkNotFound) {
-		jsonError(c, common.CodeNotFound, err.Error())
+		common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
 		return
 	}
 	if err != nil {
-		jsonError(c, common.CodeServerError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, err.Error())
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, response.Chunk, "success")
+	common.SuccessWithData(c, response.Chunk, "success")
 }
 
 // ListChunks retrieves chunks for a document from path/query parameters.
 func (h *ChunkHandler) ListChunks(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := c.Param("dataset_id")
 	documentID := c.Param("document_id")
 	if datasetID == "" || documentID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": "dataset_id and document_id are required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "dataset_id and document_id are required")
 		return
 	}
 
 	page, err := parsePositiveQueryInt(c, "page", 1)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	size, err := parsePositiveQueryInt(c, "page_size", 30)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
@@ -129,10 +120,7 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 	}
 	available, ok, err := parseAvailableQuery(c.Query("available"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeArgumentError,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	if ok {
@@ -144,7 +132,7 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 		chunkManagementError(c, err)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, resp, "success")
+	common.SuccessWithData(c, resp, "success")
 }
 func parsePositiveQueryInt(c *gin.Context, name string, defaultValue int) (int, error) {
 	raw := strings.TrimSpace(c.Query(name))
@@ -174,22 +162,22 @@ func parseAvailableQuery(raw string) (int, bool, error) {
 func chunkManagementError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrDocumentDisabled):
-		jsonError(c, common.CodeDataError, service.ErrDocumentDisabled.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, service.ErrDocumentDisabled.Error())
 	case errors.Is(err, service.ErrDatasetAccessDenied):
-		jsonError(c, common.CodeForbidden, "Dataset unavailable")
+		common.ResponseWithCodeData(c, common.CodeForbidden, nil, "Dataset unavailable")
 	case errors.Is(err, service.ErrChunkNotFound):
-		jsonError(c, common.CodeNotFound, "Chunk or document unavailable")
+		common.ResponseWithCodeData(c, common.CodeNotFound, nil, "Chunk or document unavailable")
 	case errors.Is(err, service.ErrInvalidChunkScope):
-		jsonError(c, common.CodeArgumentError, "Invalid chunk request")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid chunk request")
 	default:
-		jsonError(c, common.CodeServerError, "Chunk operation failed")
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Chunk operation failed")
 	}
 }
 
 func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	datasetID, documentID := c.Param("dataset_id"), c.Param("document_id")
@@ -199,12 +187,12 @@ func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
 		Available    *bool    `json:"available"`
 	}
 	if bindObjectJSON(c, &body) != nil || strings.TrimSpace(datasetID) == "" || strings.TrimSpace(documentID) == "" || len(body.ChunkIDs) == 0 || (body.Available == nil && body.AvailableInt == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Expected chunk_ids and availability"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "Expected chunk_ids and availability")
 		return
 	}
 	for _, id := range body.ChunkIDs {
 		if strings.TrimSpace(id) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid chunk ID"})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "Invalid chunk ID")
 			return
 		}
 	}
@@ -214,7 +202,7 @@ func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
 	}
 	if body.AvailableInt != nil {
 		if *body.AvailableInt < 0 || *body.AvailableInt > 1 || body.Available != nil && value != *body.AvailableInt {
-			c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid availability"})
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "Invalid availability")
 			return
 		}
 		value = *body.AvailableInt
@@ -223,19 +211,19 @@ func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
 		chunkManagementError(c, err)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, true, "success")
+	common.SuccessWithData(c, true, "success")
 }
 
 // UpdateChunk takes all three identities from the authenticated path.
 func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	req := service.UpdateChunkRequest{DatasetID: c.Param("dataset_id"), DocumentID: c.Param("document_id"), ChunkID: c.Param("chunk_id")}
 	if bindObjectJSON(c, &req) != nil || req.DatasetID == "" || req.DocumentID == "" || req.ChunkID == "" || (req.Content == nil && req.Available == nil && req.Questions == nil && req.ImportantKwd == nil && req.Positions == nil && req.TagKwd == nil && req.TagFeas == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid chunk update"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "Invalid chunk update")
 		return
 	}
 	if err := h.chunkService.UpdateChunk(c.Request.Context(), &req, user.ID); err != nil {
@@ -250,36 +238,30 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		chunkManagementError(c, err)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, nil, "chunk updated successfully")
+	common.SuccessNoData(c, "chunk updated successfully")
 }
 
 func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	var req service.RemoveChunksRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 
 	if req.DocID != "" && req.DocID != c.Param("document_id") {
-		jsonError(c, common.CodeDataError, "document identity mismatch")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "document identity mismatch")
 		return
 	}
 	req.DocID = c.Param("document_id")
 	req.DatasetID = c.Param("dataset_id")
 	if req.DocID == "" || req.DatasetID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "doc_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "doc_id is required")
 		return
 	}
 
@@ -294,15 +276,11 @@ func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 		case errors.Is(err, service.ErrInvalidChunkScope):
 			code = common.CodeDataError
 		}
-		jsonError(c, code, err.Error())
+		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    deletedCount,
-		"message": "success",
-	})
+	common.SuccessWithData(c, deletedCount, "success")
 }
 
 // Parse reparse the datasets' files
@@ -319,78 +297,59 @@ func (h *ChunkHandler) ParseDocuments(c *gin.Context) {
 func (h *ChunkHandler) parse(c *gin.Context, includeCount bool) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
 
 	userID := strings.TrimSpace(user.ID)
 	if userID == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    common.CodeArgumentError,
-			"data":    nil,
-			"message": "user_id is required",
-		})
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
 		return
 	}
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeBadRequest,
-			"message": "dataset_id is required",
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "dataset_id is required")
 		return
 	}
 
 	var req service.ParseFileRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    common.CodeArgumentError,
-			"data":    nil,
-			"message": err.Error(),
-		})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
 	data, code, err := h.chunkService.Parse(c.Request.Context(), userID, datasetID, &req)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusOK, gin.H{
-			"code":    code,
-			"data":    data,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, code, data, err.Error())
 		return
 	}
 
 	if includeCount && data == nil {
 		data = map[string]any{"success_count": len(req.DocumentIDs)}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"code":    code,
-		"data":    data,
-		"message": "success",
-	})
+	common.ResponseWithCodeData(c, code, data, "success")
 }
 
 func (h *ChunkHandler) StopParsing(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
-		jsonError(c, common.CodeDataError, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "dataset_id is required")
 		return
 	}
 
 	var req service.StopParsingRequest
 	if err := bindObjectJSON(c, &req); err != nil {
-		jsonError(c, common.CodeDataError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
 	if len(req.DocumentIDs) == 0 {
-		jsonError(c, common.CodeDataError, "`document_ids` is required")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "`document_ids` is required")
 		return
 	}
 
@@ -400,11 +359,7 @@ func (h *ChunkHandler) StopParsing(c *gin.Context) {
 		if resp != nil {
 			data = resp.Data
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"code":    code,
-			"data":    data,
-			"message": err.Error(),
-		})
+		common.ResponseWithCodeData(c, code, data, err.Error())
 		return
 	}
 
@@ -417,11 +372,7 @@ func (h *ChunkHandler) StopParsing(c *gin.Context) {
 		data = resp.Data
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    common.CodeSuccess,
-		"data":    data,
-		"message": message,
-	})
+	common.SuccessWithData(c, data, message)
 }
 
 func addChunkStringField(rawBody map[string]json.RawMessage, field string) (string, error) {
@@ -479,7 +430,7 @@ func addChunkResponseMessage(code common.ErrorCode, err error) string {
 func (h *ChunkHandler) AddChunk(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
-		jsonError(c, errorCode, errorMessage)
+		common.ErrorWithCode(c, int(errorCode), errorMessage)
 		return
 	}
 
@@ -489,38 +440,38 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 	var rawBody map[string]json.RawMessage
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<20))
 	if err := decoder.Decode(&rawBody); err != nil || rawBody == nil || decoder.Decode(new(any)) != io.EOF {
-		jsonError(c, common.CodeArgumentError, "invalid request payload")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid request payload")
 		return
 	}
 	content, err := addChunkStringField(rawBody, "content")
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	importantKeywords, err := addChunkStringListField(rawBody, "important_keywords", "`important_keywords` is required to be a list", "`important_keywords` must be a list of strings")
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	questions, err := addChunkStringListField(rawBody, "questions", "`questions` is required to be a list", "`questions` must be a list of strings")
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	tagKwd, err := addChunkStringListField(rawBody, "tag_kwd", "`tag_kwd` is required to be a list", "`tag_kwd` must be a list of strings")
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	imageBase64, err := addChunkStringPtrField(rawBody, "image_base64")
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	var tagFeas interface{}
 	if raw, ok := rawBody["tag_feas"]; ok {
 		if err := json.Unmarshal(raw, &tagFeas); err != nil {
-			jsonError(c, common.CodeArgumentError, err.Error())
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 			return
 		}
 	}
@@ -538,17 +489,14 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 
 	resp, err := h.chunkService.AddChunk(c.Request.Context(), &req, userID)
 	if err != nil {
-		if codedErr, ok := err.(service.ErrorCoder); ok {
-			jsonError(c, codedErr.Code(), addChunkResponseMessage(codedErr.Code(), err))
+		var codedErr service.ErrorCoder
+		if errors.As(err, &codedErr) {
+			common.ResponseWithCodeData(c, codedErr.Code(), nil, addChunkResponseMessage(codedErr.Code(), codedErr))
 			return
 		}
-		jsonError(c, common.CodeServerError, addChunkResponseMessage(common.CodeServerError, err))
+		common.ResponseWithCodeData(c, common.CodeServerError, nil, addChunkResponseMessage(common.CodeServerError, err))
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
-		"data":    resp,
-		"message": "success",
-	})
+	common.SuccessWithData(c, resp, "success")
 }

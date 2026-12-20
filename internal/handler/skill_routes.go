@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"time"
 
@@ -86,10 +85,10 @@ func AttachSkillCore(r *gin.Engine, cfg *server.Config, authenticate func(contex
 			user, _, _ := GetUser(c)
 			rows, e := listModels(c.Request.Context(), user.ID)
 			if e != nil {
-				jsonError(c, common.CodeOperatingError, "Models unavailable")
+				common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Models unavailable")
 				return
 			}
-			jsonResponse(c, common.CodeSuccess, gin.H{"models": rows}, "success")
+			common.SuccessWithData(c, gin.H{"models": rows}, "success")
 		})
 	}
 	register("/api/v1/skill-core")
@@ -167,6 +166,6 @@ func (h *SkillSearchHandler) coreBoundary(c *gin.Context) {
 
 func registerSkillProtocols(r *gin.Engine, protocol string, available bool) {
 	r.GET("/api/v1/skill-protocols", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"code": 0, "message": "success", "data": gin.H{"default_protocol": protocol, "backend": "go", "protocols": []gin.H{{"protocol": server.SkillsCoreProtocol, "base_path": "/api/v1/skill-core", "writable": available, "capabilities": gin.H{"available": available, "rerank": false, "operations": false, "writable": available}}, {"protocol": server.SkillsAssetsProtocol, "base_path": "/api/v1/skill-assets", "writable": protocol == server.SkillsAssetsProtocol, "capabilities": gin.H{"rerank": true, "operations": true, "writable": protocol == server.SkillsAssetsProtocol}}}}})
+		common.SuccessWithData(c, gin.H{"default_protocol": protocol, "backend": "go", "protocols": []gin.H{{"protocol": server.SkillsCoreProtocol, "base_path": "/api/v1/skill-core", "writable": available, "capabilities": gin.H{"available": available, "rerank": false, "operations": false, "writable": available}}, {"protocol": server.SkillsAssetsProtocol, "base_path": "/api/v1/skill-assets", "writable": protocol == server.SkillsAssetsProtocol, "capabilities": gin.H{"rerank": true, "operations": true, "writable": protocol == server.SkillsAssetsProtocol}}}}, "success")
 	})
 }

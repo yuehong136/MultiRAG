@@ -46,30 +46,30 @@ type mindMapRunConfig struct {
 func runMindMap(c *gin.Context, searchSvc *service.SearchService, chunks chunkRetriever, llm chatLLM, mergeSaved bool) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, msg)
+		common.ResponseWithCodeData(c, code, nil, msg)
 		return
 	}
 	if user == nil || !validActor(user.ID) {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req mindMapRunConfig
 	if err := bindObjectJSON(c, &req); err != nil || strings.TrimSpace(req.Question) == "" || len(req.Question) > 100000 || len(req.KBIDs) > 100 || (len(req.KBIDs) == 0 && !mergeSaved) {
-		c.JSON(http.StatusBadRequest, gin.H{"code": common.CodeArgumentError, "message": "Invalid mind map request"})
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "Invalid mind map request")
 		return
 	}
 	if searchSvc == nil || chunks == nil || llm == nil {
-		jsonError(c, common.CodeOperatingError, "Mind map unavailable")
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Mind map unavailable")
 		return
 	}
 	fail := func(err error) {
 		switch {
 		case errors.Is(err, service.ErrSearchbotAccessDenied), errors.Is(err, service.ErrDatasetAccessDenied):
-			jsonError(c, common.CodeForbidden, "No authorization for the selected resources")
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization for the selected resources")
 		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
-			jsonError(c, common.CodeArgumentError, "Invalid mind map request")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid mind map request")
 		default:
-			jsonError(c, common.CodeServerError, "Mind map unavailable")
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Mind map unavailable")
 		}
 	}
 	ctx := c.Request.Context()
@@ -105,7 +105,7 @@ func runMindMap(c *gin.Context, searchSvc *service.SearchService, chunks chunkRe
 	}
 	sections := mindMapSections(ranks)
 	if len(sections) == 0 {
-		jsonResponse(c, common.CodeSuccess, mindMapNode{ID: "root", Children: []mindMapNode{}}, "success")
+		common.SuccessWithData(c, mindMapNode{ID: "root", Children: []mindMapNode{}}, "success")
 		return
 	}
 	answer, err := llm.Chat(ctx, owner, cfg["chat_id"], []models.Message{{Role: "user", Content: mindMapPrompt(strings.Join(sections, "\n"))}, {Role: "user", Content: "Output:"}}, map[string]interface{}{"thinking": false})
@@ -118,7 +118,7 @@ func runMindMap(c *gin.Context, searchSvc *service.SearchService, chunks chunkRe
 		fail(service.ErrNoVisibleAnswer)
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, tree, "success")
+	common.SuccessWithData(c, tree, "success")
 }
 
 func mindMapRetrievalRequest(question string, kbIDs common.StringSlice, searchID string, searchConfig map[string]interface{}) *service.RetrievalTestRequest {

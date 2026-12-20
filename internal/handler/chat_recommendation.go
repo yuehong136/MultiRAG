@@ -44,36 +44,36 @@ func (h *ChatHandler) Recommendation(c *gin.Context) {
 func runRecommendation(c *gin.Context, svc relatedQuestionsService) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	if user == nil || strings.TrimSpace(user.ID) == "" {
-		jsonError(c, common.CodeUnauthorized, "User not found")
+		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "User not found")
 		return
 	}
 	var req ChatRecommendationRequest
 	if err := bindObjectJSON(c, &req); err != nil || strings.TrimSpace(req.Question) == "" || req.SearchID != strings.TrimSpace(req.SearchID) {
-		jsonError(c, common.CodeArgumentError, "Invalid related questions request")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid related questions request")
 		return
 	}
 	if svc == nil {
-		jsonError(c, common.CodeOperatingError, "Related questions are unavailable")
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Related questions are unavailable")
 		return
 	}
 	questions, err := svc.GenerateRelatedQuestions(c.Request.Context(), user.ID, req.Question, req.SearchID)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrSearchbotArgument):
-			jsonError(c, common.CodeArgumentError, "Invalid related questions request")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid related questions request")
 		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			jsonError(c, common.CodeAuthenticationError, "No authorization for the selected search")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization for the selected search")
 		default:
-			jsonError(c, common.CodeOperatingError, "Related questions are unavailable")
+			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Related questions are unavailable")
 		}
 		return
 	}
 	if questions == nil {
 		questions = []string{}
 	}
-	jsonResponse(c, common.CodeSuccess, questions, "")
+	common.SuccessWithData(c, questions, "")
 }

@@ -19,20 +19,20 @@ type EmbedTextRequest struct {
 func (h *ProviderHandler) EmbedText(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	var req EmbedTextRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid embedding request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid embedding request")
 		return
 	}
 	response, code, err := h.modelProviderService.EmbedText(req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Texts, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.EmbeddingConfig{Dimension: req.Dimension})
 	if err != nil {
-		jsonError(c, code, "Unable to embed texts")
+		common.ResponseWithCodeData(c, code, nil, "Unable to embed texts")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, response, "success")
+	common.SuccessWithData(c, response, "success")
 }
 
 type RerankDocumentRequest struct {
@@ -48,18 +48,18 @@ type RerankDocumentRequest struct {
 func (h *ProviderHandler) RerankDocument(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": code, "message": message})
+		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, message)
 		return
 	}
 	var req RerankDocumentRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.ModelID.validate(req.ProviderName, req.InstanceName, req.ModelName) != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid rerank request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid rerank request")
 		return
 	}
 	response, code, err := h.modelProviderService.RerankDocument(req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Query, req.Documents, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.RerankConfig{TopN: req.TopN})
 	if err != nil {
-		jsonError(c, code, "Unable to rerank documents")
+		common.ResponseWithCodeData(c, code, nil, "Unable to rerank documents")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, response.Data, "success")
+	common.SuccessWithData(c, response.Data, "success")
 }

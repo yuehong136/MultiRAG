@@ -99,19 +99,19 @@ func ingestionQuery(values url.Values) (dao.IngestionQuery, error) {
 }
 func ingestionResponse(c *gin.Context, data map[string]any, err error) {
 	if err == nil {
-		jsonResponse(c, common.CodeSuccess, data, "success")
+		common.SuccessWithData(c, data, "success")
 		return
 	}
 	if errors.Is(err, service.ErrDatasetAccessDenied) || errors.Is(err, gorm.ErrRecordNotFound) {
-		jsonError(c, common.CodeDataError, "Log or dataset is unavailable.")
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Log or dataset is unavailable.")
 		return
 	}
-	jsonError(c, common.CodeServerError, "Database operation failed")
+	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Database operation failed")
 }
 func (h *DatasetsHandler) GetIngestionSummary(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	data, err := h.datasetsService.GetIngestionSummary(c.Request.Context(), c.Param("dataset_id"), user.ID)
@@ -120,12 +120,12 @@ func (h *DatasetsHandler) GetIngestionSummary(c *gin.Context) {
 func (h *DatasetsHandler) ListIngestionLogs(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	q, err := ingestionQueryFromRaw(c.Request.URL.RawQuery)
 	if err != nil {
-		jsonError(c, common.CodeArgumentError, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	data, err := h.datasetsService.ListIngestionLogs(c.Request.Context(), c.Param("dataset_id"), user.ID, q)
@@ -134,7 +134,7 @@ func (h *DatasetsHandler) ListIngestionLogs(c *gin.Context) {
 func (h *DatasetsHandler) GetIngestionLog(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	data, err := h.datasetsService.GetIngestionLog(c.Request.Context(), c.Param("dataset_id"), user.ID, c.Param("log_id"))

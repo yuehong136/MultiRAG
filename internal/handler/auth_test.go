@@ -51,7 +51,7 @@ func TestBetaAuthMiddleware_MissingHeader(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	// jsonError writes 200 with a CodeUnauthorized body. Confirm the
+	// Beta authentication returns 200 with a CodeUnauthorized body. Confirm the
 	// body shape matches the wire contract used by the rest of the
 	// bot handlers by decoding the JSON envelope and asserting the
 	// code field rather than just checking for a non-empty body.

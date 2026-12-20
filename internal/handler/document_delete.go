@@ -13,36 +13,36 @@ import (
 func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
-		jsonError(c, code, message)
+		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" || strings.TrimSpace(datasetID) != datasetID {
-		jsonError(c, common.CodeBadRequest, "dataset_id is required")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "dataset_id is required")
 		return
 	}
 	fields, err := objectRequest(c)
 	if err != nil {
-		jsonError(c, common.CodeBadRequest, "Invalid document deletion request")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid document deletion request")
 		return
 	}
 	var ids []string
 	raw, hasIDs := fields["ids"]
 	if hasIDs {
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &ids) != nil || ids == nil {
-			jsonError(c, common.CodeBadRequest, "ids must be an array")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "ids must be an array")
 			return
 		}
 	}
 	deleteAll := false
 	if raw, ok := fields["delete_all"]; ok {
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &deleteAll) != nil {
-			jsonError(c, common.CodeBadRequest, "delete_all must be boolean")
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "delete_all must be boolean")
 			return
 		}
 	}
 	if deleteAll && hasIDs || !deleteAll && !hasIDs {
-		jsonError(c, common.CodeBadRequest, "Provide ids or delete_all exclusively")
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Provide ids or delete_all exclusively")
 		return
 	}
 	deleted, err := h.documentService.DeleteDocuments(c.Request.Context(), datasetID, user.ID, ids, deleteAll)
@@ -55,11 +55,11 @@ func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 			code = common.CodeBadRequest
 		}
 		if deleted > 0 {
-			c.JSON(200, gin.H{"code": code, "message": "Documents deleted; cleanup confirmation is incomplete", "data": gin.H{"deleted": deleted}})
+			common.ResponseWithCodeData(c, code, gin.H{"deleted": deleted}, "Documents deleted; cleanup confirmation is incomplete")
 			return
 		}
-		jsonError(c, code, "Unable to delete documents; canceled documents remain available for retry")
+		common.ResponseWithCodeData(c, code, nil, "Unable to delete documents; canceled documents remain available for retry")
 		return
 	}
-	jsonResponse(c, common.CodeSuccess, gin.H{"deleted": deleted}, "success")
+	common.SuccessWithData(c, gin.H{"deleted": deleted}, "success")
 }
