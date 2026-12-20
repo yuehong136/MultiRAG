@@ -60,7 +60,11 @@ func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pag
 
 	query := DB.Model(&entity.Chat{}).
 		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_dialogs.tenant_id AND t_ai_tenants.status = ?", "1").
-		Where("t_ai_dialogs.tenant_id IN ? AND t_ai_dialogs.status = ?", tenantIDs, string(entity.StatusValid))
+		Where("t_ai_dialogs.status = ?", string(entity.StatusValid)).
+		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=t_ai_dialogs.tenant_id AND ut.user_id=? AND ut.status='1' AND ut.role IN ?)", userID, []string{"owner", "admin", "normal"})
+	if tenantIDs != nil {
+		query = query.Where("t_ai_dialogs.tenant_id IN ?", tenantIDs)
+	}
 	if keywords != "" {
 		query = query.Where("LOWER(t_ai_dialogs.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	}

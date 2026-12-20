@@ -70,22 +70,22 @@ import (
 // Re-export main types for convenience.
 type (
 	// StateGraph is a graph whose nodes communicate by reading and writing to a shared state.
-	StateGraph = graph.StateGraph
+	StateGraph = types.StateGraph
 
 	// CompiledGraph is a compiled, executable graph.
-	CompiledGraph = graph.CompiledGraph
+	CompiledGraph = types.CompiledGraph
 
 	// Node represents a node in the graph.
-	Node = graph.Node
+	Node = types.Node
 
 	// Edge represents an edge in the graph.
-	Edge = graph.Edge
+	Edge = types.Edge
 
 	// Send represents a dynamic node invocation.
-	Send = graph.Send
+	Send = types.Send
 
 	// Checkpointer is the interface for checkpoint savers.
-	Checkpointer = graph.Checkpointer
+	Checkpointer = checkpoint.BaseCheckpointer
 
 	// MemorySaver is an in-memory checkpoint saver.
 	MemorySaver = checkpoint.MemorySaver
@@ -331,7 +331,7 @@ type (
 )
 
 // NewStateGraph creates a new StateGraph with the given state schema.
-func NewStateGraph(stateSchema interface{}) *StateGraph {
+func NewStateGraph(stateSchema interface{}) StateGraph {
 	return graph.NewStateGraph(stateSchema)
 }
 

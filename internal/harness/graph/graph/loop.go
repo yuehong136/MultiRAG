@@ -20,14 +20,14 @@
 //     incorporates the sub-checkpoint namespace, so the sub-graph's
 //     own checkpointer can resume the interrupted sub-iteration.
 //   - Termination: when shouldQuit returns true the last output is returned.
-//     The iteration limit raises ErrLoopMaxIterationsExceeded.
+//     The iteration limit raises errors.ErrLoopMaxIterationsExceeded.
 package graph
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"multirag/internal/harness/graph/errors"
 
 	"multirag/internal/harness/graph/checkpoint"
 
@@ -81,14 +81,6 @@ func getLoopOptions(opts []LoopOption) *loopOptions {
 	return o
 }
 
-// Sentinel errors.
-var (
-	ErrLoopMaxIterationsExceeded = errors.New("graph: loop max iterations exceeded")
-	ErrLoopSubgraphInterrupted   = errors.New("graph: sub-graph interrupted")
-	ErrLoopExecutionFailed       = errors.New("graph: loop execution failed")
-	ErrLoopResumeStateInvalid    = errors.New("graph: loop resume state invalid")
-)
-
 // loopStateCtxKey is the context key for storing loop sub-graph state
 // during checkpoint restore. It is separate from the interrupt resume
 // values so that UserFillUp's consumeNextResumeValue doesn't accidentally
@@ -118,7 +110,7 @@ type loopInterruptState struct {
 // shouldQuit is the termination predicate (called after each iteration).
 func NewLoopNodeFunc(
 	key string,
-	sub *CompiledGraph,
+	sub types.CompiledGraph,
 	shouldQuit LoopCondition,
 	opts ...LoopOption,
 ) (types.NodeFunc, error) {
@@ -146,7 +138,7 @@ func NewLoopNodeFunc(
 func runLoop(
 	ctx context.Context,
 	key string,
-	sub *CompiledGraph,
+	sub types.CompiledGraph,
 	input interface{},
 	shouldQuit LoopCondition,
 	options *loopOptions,
@@ -156,7 +148,7 @@ func runLoop(
 
 	parent, _ := ctx.Value(interrupt.ThreadIDCtxKey{}).(string)
 	if isResume && (snap.Iteration <= 0 || (parent != "" && parent != snap.ThreadID)) {
-		return nil, ErrLoopResumeStateInvalid
+		return nil, errors.ErrLoopResumeStateInvalid
 	}
 	if isResume {
 		parent = snap.ThreadID
@@ -172,7 +164,7 @@ func runLoop(
 		if snap.CurrentInput != nil {
 			decoded, err := checkpoint.DecodeCheckpointJSON(snap.CurrentInput)
 			if err != nil {
-				return nil, fmt.Errorf("%w: decode current input: %v", ErrLoopResumeStateInvalid, err)
+				return nil, fmt.Errorf("%w: decode current input: %v", errors.ErrLoopResumeStateInvalid, err)
 			}
 			current = decoded
 		} else {
@@ -193,7 +185,7 @@ func runLoop(
 			return nil, err
 		}
 		if iteration > options.maxIterations {
-			return nil, ErrLoopMaxIterationsExceeded
+			return nil, errors.ErrLoopMaxIterationsExceeded
 		}
 		subCheckpointID := fmt.Sprintf("%s:loop:%q:%q:iter:%d", parent, options.checkpointIDPrefix, key, iteration)
 		next, saved, invokeErr := invokeSubgraph(ctx, sub, subCheckpointID, current, snap.Checkpoint)
@@ -230,7 +222,7 @@ func runLoop(
 				_, interruptErr := interrupt.Interrupt(interrupt.WithInterruptContext(ctx), loopState)
 				return nil, interruptErr
 			}
-			return nil, fmt.Errorf("%w: iteration %d: %w", ErrLoopExecutionFailed, iteration, invokeErr)
+			return nil, fmt.Errorf("%w: iteration %d: %w", errors.ErrLoopExecutionFailed, iteration, invokeErr)
 		}
 
 		// Evaluate the quit predicate.
@@ -239,14 +231,14 @@ func runLoop(
 			return nil, err
 		}
 		if qErr != nil {
-			return nil, fmt.Errorf("%w: condition iteration %d: %w", ErrLoopExecutionFailed, iteration, qErr)
+			return nil, fmt.Errorf("%w: condition iteration %d: %w", errors.ErrLoopExecutionFailed, iteration, qErr)
 		}
 		if quit {
 			return next, nil
 		}
 
 		if iteration >= options.maxIterations {
-			return nil, fmt.Errorf("%w: %d", ErrLoopMaxIterationsExceeded, options.maxIterations)
+			return nil, fmt.Errorf("%w: %d", errors.ErrLoopMaxIterationsExceeded, options.maxIterations)
 		}
 
 		iteration++
@@ -294,8 +286,16 @@ func loadLoopSnapshot(ctx context.Context) (loopInterruptState, bool) {
 // A subgraph without its own saver must still resume at the interrupted node.
 // Persist its temporary checkpoint in the parent snapshot. With a configured
 // saver only a resume marker is needed; the saver owns the actual state.
-func invokeSubgraph(ctx context.Context, sub *CompiledGraph, id string, input any, saved []byte) (any, []byte, error) {
-	child := *sub
+func invokeSubgraph(ctx context.Context, sub types.CompiledGraph, id string, input any, saved []byte) (any, []byte, error) {
+	var child compiledGraph
+	switch v := sub.(type) {
+	case *compiledGraph:
+		child = *v
+	case *CompiledStateGraph:
+		child = *v.compiledGraph
+	default:
+		return nil, nil, fmt.Errorf("unsupported child graph %T", sub)
+	}
 	config := map[string]any{constants.ConfigKeyThreadID: id}
 	if child.checkpointer == nil {
 		child.checkpointer = checkpoint.NewMemorySaver()
@@ -323,7 +323,7 @@ func invokeSubgraph(ctx context.Context, sub *CompiledGraph, id string, input an
 	if !interrupt.IsInterrupt(err) {
 		return out, nil, err
 	}
-	if sub.checkpointer != nil {
+	if sub.GetCheckpointer() != nil {
 		return nil, []byte("true"), err
 	}
 	cp, readErr := child.checkpointer.Get(ctx, config)

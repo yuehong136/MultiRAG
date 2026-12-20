@@ -23,8 +23,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"multirag/internal/harness/graph/errors"
 	"sync"
 
 	"github.com/google/uuid"
@@ -59,12 +59,6 @@ func getParallelOptions(opts []ParallelOption) *parallelOptions {
 	return o
 }
 
-// Sentinel errors.
-var (
-	ErrParallelResumeStateInvalid = errors.New("graph: parallel resume state invalid")
-	ErrParallelItemFailed         = errors.New("graph: parallel item failed")
-)
-
 // parallelInterruptState is persisted when a parallel node is interrupted.
 type parallelInterruptState struct {
 	ThreadID           string            `json:"thread_id"`
@@ -92,7 +86,7 @@ type parallelItemResult struct {
 // sub is the already-compiled sub-graph to invoke per item.
 func NewParallelNodeFunc(
 	key string,
-	sub *CompiledGraph,
+	sub types.CompiledGraph,
 	opts ...ParallelOption,
 ) (types.NodeFunc, error) {
 	if key == "" {
@@ -134,7 +128,7 @@ func NewParallelNodeFunc(
 func runParallel(
 	ctx context.Context,
 	key string,
-	sub *CompiledGraph,
+	sub types.CompiledGraph,
 	items []interface{},
 	options *parallelOptions,
 ) (interface{}, error) {
@@ -145,31 +139,31 @@ func runParallel(
 	completedResults := make(map[int]any)
 	if isResume {
 		if prev == nil || prev.TotalCount <= 0 || (parent != "" && prev.ThreadID != parent) {
-			return nil, ErrParallelResumeStateInvalid
+			return nil, errors.ErrParallelResumeStateInvalid
 		}
 		parent = prev.ThreadID
 		raw, err := checkpoint.DecodeCheckpointJSON(prev.OriginalInputsJSON)
 		original, ok := raw.([]any)
 		if err != nil || !ok || len(original) != prev.TotalCount {
-			return nil, ErrParallelResumeStateInvalid
+			return nil, errors.ErrParallelResumeStateInvalid
 		}
 		items = original
 		seen := map[int]bool{}
 		for idx, v := range prev.CompletedResults {
 			if idx < 0 || idx >= len(items) {
-				return nil, ErrParallelResumeStateInvalid
+				return nil, errors.ErrParallelResumeStateInvalid
 			}
 			seen[idx] = true
 			completedResults[idx] = v
 		}
 		for _, idx := range prev.InterruptedIndices {
 			if idx < 0 || idx >= len(items) || seen[idx] {
-				return nil, ErrParallelResumeStateInvalid
+				return nil, errors.ErrParallelResumeStateInvalid
 			}
 			seen[idx] = true
 		}
 		if len(seen) != len(items) {
-			return nil, ErrParallelResumeStateInvalid
+			return nil, errors.ErrParallelResumeStateInvalid
 		}
 	}
 	if parent == "" {
@@ -225,7 +219,7 @@ func runParallel(
 			continue
 		}
 		if normalErr == nil {
-			normalErr = fmt.Errorf("%w: item %d: %w", ErrParallelItemFailed, r.index, r.err)
+			normalErr = fmt.Errorf("%w: item %d: %w", errors.ErrParallelItemFailed, r.index, r.err)
 		}
 	}
 
@@ -268,7 +262,7 @@ func runParallel(
 func fanOutItems(
 	ctx context.Context,
 	key string,
-	sub *CompiledGraph,
+	sub types.CompiledGraph,
 	items []interface{},
 	indices []int,
 	options *parallelOptions,

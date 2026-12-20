@@ -4,7 +4,7 @@ Run against the real vendored OpenCC C sources and C++ POS table, without the fu
 tokenizer or Go runtime:
 
 ```sh
-cmake -S internal/cpp/tests -B /absolute/owned/opencc-tests -DENABLE_SANITIZERS=ON
+cmake -S internal/binding/cpp/tests -B /absolute/owned/opencc-tests -DENABLE_SANITIZERS=ON
 cmake --build /absolute/owned/opencc-tests --parallel 2
 ctest --test-dir /absolute/owned/opencc-tests --output-on-failure --output-junit /absolute/owned/opencc-tests.xml
 ```

@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -331,7 +332,6 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 
 	// Parse query parameters
 	memoryTypesParam := c.Query("memory_type")
-	tenantIDsParam := c.Query("tenant_id")
 	storageType := c.Query("storage_type")
 	keywords := c.Query("keywords")
 	pageStr := c.DefaultQuery("page", "1")
@@ -359,14 +359,17 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 		}
 	}
 
-	// Parse tenant_id parameter
-	// If not specified, service will get all tenants associated with the user
+	// An omitted filter means all authorized tenants. An explicit empty
+	// filter or an empty intersection must never default back to that scope.
 	var tenantIDs []string
-	if tenantIDsParam != "" {
-		if strings.Contains(tenantIDsParam, ",") {
-			tenantIDs = strings.Split(tenantIDsParam, ",")
-		} else {
-			tenantIDs = []string{tenantIDsParam}
+	for _, name := range []string{"tenant_id", "owner_ids"} {
+		if raw, ok := c.GetQueryArray(name); ok {
+			values := messageFilterValues(raw)
+			if tenantIDs == nil {
+				tenantIDs = append([]string{}, values...)
+			} else {
+				tenantIDs = slices.DeleteFunc(tenantIDs, func(id string) bool { return !slices.Contains(values, id) })
+			}
 		}
 	}
 

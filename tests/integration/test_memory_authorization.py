@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.apps.services import memory_context_service
-from api.db.db_models import Memory, Task, UserTenant
+from api.db.db_models import Memory, Task, Tenant, UserTenant
 from api.db.memory_revision_models import MemorySourceState
 from api.db.memory_writer_models import MemoryWriterAdmission
 from api.db.model_contract import parse_model_id
@@ -238,6 +238,15 @@ def test_visible_count_filters_and_pages(memory_api: dict[str, Any]) -> None:
     for filters in [f"tenant_id={env['owners'][2]}", f"owner_ids={env['owners'][2]}", f"tenant_id={env['owners'][0]}&owner_ids={env['owners'][1]}", "owner_ids="]:
         assert request(env, "GET", "/memories?" + filters)["data"] == {"memory_list": [], "total_count": 0}
     assert request(env, "GET", "/memories", actor=0)["data"]["total_count"] == 2
+    owner = env["owners"][0]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == owner).values(status="0"))
+    try:
+        assert request(env, "GET", f"/memories?tenant_id={owner}")["data"] == {"memory_list": [], "total_count": 0}
+        assert request(env, "GET", "/memories")["data"]["total_count"] == 1
+    finally:
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Tenant).where(Tenant.id == owner).values(status="1"))
 
 
 @pytest.mark.parametrize("key", ["private", "foreign"])

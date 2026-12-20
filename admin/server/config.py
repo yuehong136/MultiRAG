@@ -528,6 +528,11 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
                 configurations.append(config)
                 id_count += 1
 
+            case "nats":
+                configurations.append(
+                    MessageQueueConfig(id=id_count, name="nats", host=v["host"], port=v.get("port", 4222), service_type="message_queue", mq_type="nats", detail_func_name="get_nats_info")
+                )
+                id_count += 1
             case "redis":
                 # Redis 配置
                 name = "redis"

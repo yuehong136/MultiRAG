@@ -32,7 +32,7 @@
 //   - Component factories that require non-empty params to construct
 //     (e.g. Retrieval, ExeSQL) are skipped with a "⏭" annotation; their
 //     parity is captured in the hand-written matrix.
-//   - The script does not import cmd/multirag_main.go to avoid pulling
+//   - The script does not import cmd/multirag_server.go to avoid pulling
 //     in the full boot path (Redis, MySQL, etc.).
 package main
 
@@ -163,7 +163,7 @@ func sortedToolNames() []string {
 		"email", "execute_sql", "exesql", "github", "google", "google_scholar",
 		"jin10", "pubmed", "qweather", "retrieval", "search_my_dataset",
 		"search_my_dateset", "searxng", "tavily", "tushare", "wencai",
-		"wikipedia", "yahoo_finance",
+		"web_crawler", "wikipedia", "yahoo_finance",
 	}
 	sort.Strings(known)
 	return known

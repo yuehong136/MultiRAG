@@ -91,7 +91,7 @@ func TestCheckpoint_InterruptAndResume(t *testing.T) {
 	if s.Step != 3 || s.Visits != 3 || s.Message != "finalized" {
 		t.Errorf("unexpected resumed state: %+v", s)
 	}
-	t.Logf("resumed: step=%d msg=%s", s.Step, s.Message)
+	t.Logf("resumed: step=%v msg=%v", s.Step, s.Message)
 }
 
 // TestCheckpoint_MultiStepRecovery verifies multi-step state is preserved across interrupts.

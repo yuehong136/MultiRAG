@@ -129,12 +129,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          build=internal/cpp/cmake-build-release
+          build=internal/binding/cpp/cmake-build-release
           if [[ "$GOOS" == darwin ]]; then
             export CMAKE_PREFIX_PATH="$(brew --prefix pcre2):$(brew --prefix simde)"
             export CXXFLAGS="-I$(brew --prefix simde)/include"
           fi
-          cmake -S internal/cpp -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake -S internal/binding/cpp -B "$build" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$build" --target rag_tokenizer_c_api --parallel 2
           test -s "$build/librag_tokenizer_c_api.a"
       - name: Prepare office_oxide for Linux and macOS
@@ -260,8 +260,8 @@ jobs:
           cp -R "$simde_dir/simde" "$MINGW_PREFIX/include/"
           test -s "$MINGW_PREFIX/include/simde/x86/sse4.1.h"
           toolchain_include="$(cygpath -am "$MINGW_PREFIX/include")"
-          build=internal/cpp/cmake-build-release
-          cmake -S internal/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          build=internal/binding/cpp/cmake-build-release
+          cmake -S internal/binding/cpp -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
             "-DCMAKE_C_FLAGS=-I\"$toolchain_include\"" \
             "-DCMAKE_CXX_FLAGS=-DPCRE2_STATIC -I\"$toolchain_include\" -I\"$pcre_include\""
@@ -270,7 +270,7 @@ jobs:
           test -s "$tokenizer"
           # Reference the C API independently: a CLI with no tokenizer imports can
           # otherwise link successfully even when the archive has unresolved symbols.
-          "$CXX" -static internal/cpp/rag_analyzer_c_test.cpp "$tokenizer" "$pcre_libdir/libpcre2-8.a" \
+          "$CXX" -static internal/binding/cpp/rag_analyzer_c_test.cpp "$tokenizer" "$pcre_libdir/libpcre2-8.a" \
             -o "$build/tokenizer-link-test.exe"
           linker_env="CARGO_TARGET_${RUST_TARGET^^}_LINKER"
           export "${linker_env//-/_}=$CC"

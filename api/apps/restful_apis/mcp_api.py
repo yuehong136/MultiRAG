@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import JSONResponse
@@ -15,7 +16,7 @@ from api.db.services.mcp_server_service import MCPServerService
 from api.db.services.user_service import TenantService
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, get_mcp_tools, server_error_response
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
-from api.utils.web_utils import get_float, safe_json_parse
+from api.utils.web_utils import safe_json_parse
 from common.constants import VALID_MCP_SERVER_TYPES, RetCode
 from common.mcp_outbound import MCPDestinationError, MCPFailure
 from common.mcp_tool_call_conn import MCPToolCallSession, close_multiple_mcp_toolcall_sessions, mcp_failure
@@ -26,6 +27,10 @@ router = APIRouter()
 
 JsonObject = dict[str, Any]
 JsonObjectInput = JsonObject | str
+
+
+def _duplicate_name() -> JSONResponse:
+    return JSONResponse({"retcode": int(RetCode.DATA_ERROR), "retmsg": "Duplicated MCP server name.", "error_code": "MCP_DUPLICATE_NAME"})
 
 
 def _mcp_error(reason: MCPFailure) -> JSONResponse:
@@ -45,7 +50,7 @@ class CreateMCPServerRequest(BaseModel):
     description: str | None = None
     variables: JsonObjectInput | None = None
     headers: JsonObjectInput | None = None
-    timeout: float = 10.0
+    timeout: float = Field(default=10.0, ge=0, le=60)
 
 
 class UpdateMCPServerRequest(BaseModel):
@@ -57,14 +62,14 @@ class UpdateMCPServerRequest(BaseModel):
     description: str | None = None
     variables: JsonObjectInput | None = None
     headers: JsonObjectInput | None = None
-    timeout: float = 10.0
+    timeout: float = Field(default=10.0, ge=0, le=60)
 
 
 class ImportMCPServersRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     mcp_servers: dict[str, JsonObject] = Field(alias="mcpServers")
-    timeout: float = 10.0
+    timeout: float = Field(default=10.0, ge=0, le=60)
 
 
 class TestMCPServerRequest(BaseModel):
@@ -183,13 +188,12 @@ async def create(
     db: AsyncSession = Depends(get_async_db),
     user: Principal = Depends(async_current_user),
 ) -> Response:
-    request_data = request.model_dump()
     server_type = request.server_type
     if server_type not in VALID_MCP_SERVER_TYPES:
         return get_data_error_result(retmsg="Unsupported MCP server type.")
 
     server_name = request.name
-    if not server_name or len(server_name.encode("utf-8")) > 255:
+    if not server_name.strip() or len(server_name.encode("utf-8")) > 255:
         return get_data_error_result(retmsg=f"Invalid MCP name or length is {len(server_name)} which is large than 255.")
     if not request.url:
         return _mcp_error(MCPFailure.MCP_INVALID_URL)
@@ -202,14 +206,14 @@ async def create(
             )
         )
         if duplicate:
-            return get_data_error_result(retmsg="Duplicated MCP server name.")
+            return _duplicate_name()
         if not tenant_exists:
             return get_data_error_result(retmsg="Tenant not found.")
 
         headers = safe_json_parse(request.headers or {})
         variables = safe_json_parse(request.variables or {})
         variables.pop("tools", None)
-        timeout = get_float(request_data, "timeout", 10)
+        timeout = request.timeout or 10
 
         try:
             await validate_mcp_url(request.url)
@@ -233,7 +237,14 @@ async def create(
             "headers": headers,
         }
 
-        created = await db.run_sync(lambda session: MCPServerService.insert(session, **create_data))  # TODO(async-phase4)
+        def _create(session: Session) -> bool | None:
+            if not MCPServerService.claim_name(session, server_name, user.id):
+                return None
+            return bool(MCPServerService.insert(session, **create_data))
+
+        created = await db.run_sync(_create)  # TODO(async-phase4)
+        if created is None:
+            return _duplicate_name()
         if not created:
             return get_data_error_result(retmsg="Failed to create MCP server.")
         return get_json_result(data=create_data)
@@ -255,51 +266,55 @@ async def update(
         if existing is None:
             return get_data_error_result(retmsg=f"Cannot find MCP server {mcp_id} for user {user.id}")
 
-        request_data = request.model_dump(exclude_unset=True)
-        request_data.pop("timeout", None)
         server_type = request.server_type or existing["server_type"]
         if server_type not in VALID_MCP_SERVER_TYPES:
             return get_data_error_result(retmsg="Unsupported MCP server type.")
 
-        server_name = request.name or existing["name"]
-        if len(server_name.encode("utf-8")) > 255:
+        server_name = request.name if request.name is not None else existing["name"]
+        if not server_name.strip() or len(server_name.encode("utf-8")) > 255:
             return get_data_error_result(retmsg=f"Invalid MCP name or length is {len(server_name)} which is large than 255.")
         url = request.url if "url" in request.model_fields_set else existing["url"]
         if not url:
             return _mcp_error(MCPFailure.MCP_INVALID_URL)
 
-        headers = safe_json_parse(request.headers if request.headers is not None else existing.get("headers") or {})
-        variables = safe_json_parse(request.variables if request.variables is not None else existing.get("variables") or {})
+        rename = server_name != existing["name"]
+        if rename and await db.run_sync(lambda session: MCPServerService.get_by_name_and_tenant(session, name=server_name, tenant_id=user.id)[0]):
+            return _duplicate_name()
+
+        headers = safe_json_parse(request.headers) if request.headers is not None else existing.get("headers") or {}
+        previous = dict(existing.get("variables") or {})
+        cached = previous.pop("tools", {})
+        variables = safe_json_parse(request.variables) if request.variables is not None else dict(previous)
         variables.pop("tools", None)
-        timeout = request.timeout
-
-        try:
-            await validate_mcp_url(url)
-        except MCPDestinationError as error:
-            return _mcp_error(error.reason)
-        probe = MCPServer(id=server_name, name=server_name, url=url, server_type=server_type, variables=variables, headers=headers)
-        server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], timeout)
-        if failure:
-            return _mcp_error(failure)
-
-        tools = server_tools[server_name]
-        variables["tools"] = {tool["name"]: tool for tool in tools if isinstance(tool, dict) and "name" in tool}
-        request_data.update(
-            {
-                "id": mcp_id,
-                "tenant_id": user.id,
-                "name": server_name,
-                "url": url,
-                "server_type": server_type,
-                "variables": variables,
-                "headers": headers,
-            }
-        )
+        refresh = url != existing["url"] or server_type != existing["server_type"] or headers != (existing.get("headers") or {}) or variables != previous
+        request_data = {"id": mcp_id, "tenant_id": user.id, "name": server_name, "url": url, "server_type": server_type}
+        if "description" in request.model_fields_set:
+            request_data["description"] = request.description
+        if refresh:
+            try:
+                await validate_mcp_url(url)
+            except MCPDestinationError as error:
+                return _mcp_error(error.reason)
+            if url != existing["url"]:
+                old, new = urlsplit(existing["url"]), urlsplit(url)
+                if (old.scheme, old.netloc) != (new.scheme, new.netloc):
+                    if (headers and request.headers is None) or (previous and request.variables is None):
+                        return get_data_error_result(retmsg="Provide replacement headers and variables when changing MCP origin.")
+                    cached = {}
+            variables["tools"] = cached
+            probe = MCPServer(id=server_name, name=server_name, url=url, server_type=server_type, variables=variables, headers=headers)
+            server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], request.timeout or 10)
+            if failure:
+                return _mcp_error(failure)
+            variables["tools"] = {tool["name"]: tool for tool in server_tools[server_name] if isinstance(tool, dict) and "name" in tool}
+            request_data.update(variables=variables, headers=headers)
 
         def _update(session: Session) -> JsonObject | None:
+            if rename and not MCPServerService.claim_name(session, server_name, user.id):
+                return {}
             updated = MCPServerService.filter_update(
                 session,
-                [MCPServer.id == mcp_id, MCPServer.tenant_id == user.id],
+                [MCPServer.id == mcp_id, MCPServer.tenant_id == user.id, MCPServer.name == existing["name"], MCPServer.url == existing["url"]],
                 request_data,
             )
             if not updated:
@@ -308,6 +323,8 @@ async def update(
             return server.to_dict() if server is not None else None
 
         updated_payload = await db.run_sync(_update)  # TODO(async-phase4)
+        if updated_payload == {}:
+            return _duplicate_name()
         if updated_payload is None:
             return get_data_error_result(retmsg="Failed to update MCP server.")
         return get_json_result(data=updated_payload)
@@ -356,7 +373,7 @@ async def import_multiple(
             if not all(key in config for key in {"type", "url"}):
                 results.append({"server": server_name, "success": False, "message": "Missing required fields (type or url)"})
                 continue
-            if not server_name or len(server_name.encode("utf-8")) > 255:
+            if not server_name.strip() or len(server_name.encode("utf-8")) > 255:
                 results.append(
                     {
                         "server": server_name,
@@ -385,8 +402,16 @@ async def import_multiple(
                 counter += 1
 
             authorization_token = config.get("authorization_token", "")
-            headers = {"authorization_token": authorization_token} if authorization_token else {}
-            variables = {key: value for key, value in config.items() if key not in {"type", "url", "headers"}}
+            headers = config.get("headers", {})
+            variables = config.get("variables", {})
+            if not isinstance(variables, dict) or not isinstance(authorization_token, str) or not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
+                results.append({"server": server_name, "success": False, "message": "Invalid MCP headers or variables."})
+                continue
+            variables = {k: v for k, v in variables.items() if k != "tools"}
+            if authorization_token.strip():
+                variables["authorization_token"] = authorization_token
+                if "headers" not in config:
+                    headers = {"Authorization": "Bearer ${authorization_token}"}
             probe = MCPServer(
                 id=new_name,
                 name=new_name,
@@ -395,7 +420,7 @@ async def import_multiple(
                 variables=variables,
                 headers=headers,
             )
-            server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], request.timeout)
+            server_tools, failure = await thread_pool_exec(get_mcp_tools, [probe], request.timeout or 10)
             if failure:
                 results.append(_import_error(base_name, failure))
                 continue
@@ -407,12 +432,15 @@ async def import_multiple(
                 "name": new_name,
                 "url": config["url"],
                 "server_type": config["type"],
+                "headers": headers,
                 "variables": {
-                    "authorization_token": authorization_token,
+                    **variables,
                     "tools": {tool["name"]: tool for tool in tools if isinstance(tool, dict) and "name" in tool},
                 },
             }
-            created = await db.run_sync(lambda session, data=create_data: MCPServerService.insert(session, **data))  # TODO(async-phase4)
+            created = await db.run_sync(
+                lambda session, data=create_data: MCPServerService.claim_name(session, data["name"], user.id) and MCPServerService.insert(session, **data)
+            )  # TODO(async-phase4)
             if not created:
                 results.append({"server": server_name, "success": False, "message": "Failed to create MCP server."})
                 continue

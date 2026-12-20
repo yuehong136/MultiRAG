@@ -232,3 +232,63 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
         old = live
     assert extract.await_count == 2 and chat.async_chat.await_count == 1
+
+
+async def test_session_essence_replaces_only_its_document_in_milvus(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from api.db.db_models import CompilationTemplateGroup
+    from api.db.services.compilation_template_group_service import builtin_templates
+    from core.advanced_rag.knowlege_compile import structure, wiki
+    from core.svr import knowledge_compilation as worker
+    from core.utils.compilation_index import CompilationIndex
+
+    class SessionEmbedding:
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            return [[0.0, 1.0] if "synthesized" in text else [1.0, 0.0] for text in texts], len(texts)
+
+    env = raptor_storage
+    tenant, kb, doc, chunk, group_id, template = (uuid4().hex for _ in range(6))
+    name = "session_owned"
+    monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(search, "index_name_one", lambda *args: env["collection"])
+    monkeypatch.setattr(search, "db_connection", lambda: Session(env["engine"]))
+    monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
+    monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
+    chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(side_effect=["First synthesized decision.", "Second synthesized decision."]))
+    monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=SessionEmbedding()))
+    monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=chat))
+    monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Migration", "type": "topic"}]}, {"items": []}] * 2))
+    monkeypatch.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"slug": "topic/migration", "title": "Migration", "page_type": "topic", "entity_names": ["Migration"]}]}))
+    cfg = next(t["config"] for t in builtin_templates() if t["kind"] == "session_essence")
+    with Session(env["engine"]) as db:
+        db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Decisions", scope="dataset", templates=[{"name": "Decisions", "id": template, "kind": "session_essence", "config": cfg}]))
+        db.add(Document(id=doc, kb_id=kb, name="session.txt", type="txt", parser_id="naive", parser_config={"compilation_template_group_id": [group_id]}, created_by=tenant))
+        db.commit()
+    source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Migration begins in May.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
+    assert not env["store"].insert([source], env["collection"], kb)
+    old = []
+    for expected in ("First", "Second"):
+        task = {"id": uuid4().hex, "doc_id": doc, "tenant_id": tenant, "kb_id": kb, "language": "en"}
+        with Session(env["engine"]) as db:
+            db.add(Task(id=task["id"], doc_id=doc))
+            db.commit()
+            await worker.run_compilation(db, task, "structure")
+            db.get(Task, task["id"]).progress = 1
+            db.commit()
+        with Session(env["engine"]) as reader:
+            live = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+            assert {r["compile_kwd"] for r in live} == {"timeline", "essence"}
+            assert all("content_with_weight" not in r and "q_2_vec" not in r for r in live)
+        index = CompilationIndex(tenant, kb, name)
+        assert not index.rank(old, [0.0, 1.0], 1)
+        (hit,) = index.read(index.rank(live, [0.0, 1.0], 5, 0.95))
+        assert hit["compile_kwd"] == "essence" and hit["source_chunk_ids"] == [chunk] and hit["doc_id"] == doc
+        assert expected in hit["content_with_weight"] and hit["compilation_template_ids"] == [template]
+        physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk", "compile_kwd", "q_2_vec"], consistency_level="Strong")
+        assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
+        assert [list(r["q_2_vec"]) for r in physical if r["compile_kwd"] == "essence"] == [[0.0, 1.0]]
+        assert worker.load_chunks(tenant, kb, doc) == [{"id": chunk, "doc_id": doc, "content_with_weight": source["content_with_weight"]}]
+        old = live
