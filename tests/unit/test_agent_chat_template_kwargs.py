@@ -265,3 +265,14 @@ async def test_agent_resolves_current_query_without_reusing_a_supervisor_order(w
     assert "REASONING:\nwhy" in model.prompts[-1][1][-1]["content"] and "QUERY:\none-off" in model.prompts[-1][1][-1]["content"]
     await node._invoke_async(user_prompt="This is the order you need to send to the agent.")
     assert model.prompts[-1][1][-1]["content"] == expected
+
+
+@pytest.mark.parametrize("mode", ["enabled", "disabled"])
+def test_agent_inherits_explicit_thinking_and_clears_on_default(mode: str) -> None:
+    from agent.component.agent_with_tools import AgentParam
+
+    param = AgentParam()
+    param.update({"thinking": mode})
+    assert param.gen_conf()["thinking"] == mode
+    param.update({"thinking": "default"})
+    assert "thinking" not in param.gen_conf()
