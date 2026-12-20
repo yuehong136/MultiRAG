@@ -103,6 +103,11 @@ def test_authorized_scope_pagination_and_denied_zero_business_reads(app_lists: d
     assert multi["code"] == 0 and multi["data"]["total"] == 6 and len(multi["data"][payload_key]) == 2
     assert request({"keywords": "nOrMaL aPP 2"})["data"]["total"] == 1
     assert request({"keywords": "missing"})["data"]["total"] == 0
+    if family == "searches":
+        aliases = request({"owner_id": f"{ids['owner']}, {ids['normal']}"})
+        assert aliases["code"] == 0 and aliases["data"]["total"] == 6
+        explicit = request({"owner_id": ids["owner"], "owner_ids": ids["normal"]})
+        assert explicit["code"] == 0 and {row["tenant_id"] for row in explicit["data"][payload_key]} == {ids["normal"]}
     if family == "chats":
         row = default["data"][payload_key][0]
         for field in ["id", "name"]:
