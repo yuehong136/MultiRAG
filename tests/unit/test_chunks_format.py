@@ -50,3 +50,21 @@ def test_weighted_citation_and_scores_survive_session_storage() -> None:
     assert second["similarity"] == 0.0 and second["vector_similarity"] == 0.25 and second["term_similarity"] is None
     assert np.isnan(raw["similarity"]) and np.isinf(raw["vector_similarity"])
     assert chunks_format(stored) == stored["chunks"]
+
+
+def test_figure_aliases_survive_null_public_fields_and_reopen() -> None:
+    raw = {
+        "chunk_id": "figure",
+        "doc_id": "report",
+        "kb_id": "dataset",
+        "image_id": None,
+        "img_id": "dataset-figure",
+        "positions": None,
+        "position_int": [[1, 2, 3, 4, 5]],
+        "doc_type_kwd": "image",
+    }
+    result = structure_answer(None, {"answer": "fig. 1", "reference": {"chunks": [raw]}}, "message", "session")
+    chunk = result["reference"]["chunks"][0]
+    assert chunk["id"] == "figure" and chunk["dataset_id"] == "dataset" and chunk["document_id"] == "report"
+    assert chunk["image_id"] == "dataset-figure" and chunk["positions"] == raw["position_int"]
+    assert chunks_format(result["reference"]) == [chunk]
