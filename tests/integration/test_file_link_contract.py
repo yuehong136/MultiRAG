@@ -53,10 +53,10 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
             links = [link.to_dict() for link in db.scalars(sa.select(File2Document).where(File2Document.file_id.in_([leaf, foreign_leaf])))]
             return docs, links
 
-    def link(files: list[str], datasets: list[str], token: str | None = None, mode: str = "replace") -> Any:
+    def link(files: list[str], datasets: list[str], token: str | None = None, mode: str | None = None) -> Any:
         return env["client"].post(
             f"{env['base']}/api/v1/files/link-to-datasets",
-            params={"mode": mode},
+            params={"mode": mode} if mode else {},
             json={"file_ids": files, "kb_ids": datasets},
             headers={"Authorization": f"Bearer {token or env['keys'][0]}"},
             timeout=30,
@@ -106,11 +106,17 @@ def test_file_link_http_sql_preflight(release_api: dict[str, Any], monkeypatch: 
         finally:
             sa.event.remove(env["engine"], "before_cursor_execute", fail_new_link)
         assert snapshot() == before_failure
-        assert link([leaf], [additional_dataset], mode="add").json()["retcode"] == 0
+        assert link([leaf, leaf], [additional_dataset, additional_dataset]).json()["retcode"] == 0
         deadline = time.monotonic() + 10
         while len(snapshot()[0]) != 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert len(snapshot()[0]) == 2 and first_doc in snapshot()[0]
+        after_add = snapshot()
+        assert len(after_add[0]) == len(after_add[1]) == 2 and first_doc in after_add[0]
+        assert links[0] in after_add[1]
+        with Session(env["engine"]) as db:
+            file_convert_service.convert_files(db, [leaf], [dataset], owner)
+            assert db.get(Knowledgebase, dataset).doc_num == db.get(Knowledgebase, additional_dataset).doc_num == 1
+        assert snapshot() == after_add
         assert link([leaf], [dataset], mode="invalid").status_code == 422
         assert link([leaf], [dataset], mode="replace").json()["retcode"] == 0
         deadline = time.monotonic() + 10
