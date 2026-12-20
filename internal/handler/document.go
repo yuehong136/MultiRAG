@@ -886,7 +886,15 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 	var req struct {
 		Tasks []string `json:"tasks"`
 	}
-	if bindObjectJSON(c, &req) != nil || !common.ValidIngestionTaskIDs(req.Tasks) {
+	if bindObjectJSON(c, &req) != nil {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
+		return
+	}
+	if len(req.Tasks) == 0 {
+		common.ResponseWithCodeData(c, common.CodeLackResources, nil, "task_ids is required")
+		return
+	}
+	if !common.ValidIngestionTaskIDs(req.Tasks) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "invalid ingestion task IDs")
 		return
 	}
