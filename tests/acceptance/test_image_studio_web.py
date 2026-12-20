@@ -66,7 +66,7 @@ def _seed(studio: Studio, patch: pytest.MonkeyPatch, edits: bool = False) -> tup
     return work, final, studio.image(file_id)
 
 
-@pytest.mark.parametrize("scenario", ["delivery", "editing", "batch", "recovery"])
+@pytest.mark.parametrize("scenario", ["delivery", "editing", "batch", "recovery", "templates"])
 def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str) -> None:
     root = Path(os.environ["WEB_COMPLETION_CHECKOUT"]).resolve()
     script = root / "scripts/browser/verify-image-studio.mjs"
@@ -75,6 +75,9 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     directory.mkdir(parents=True, exist_ok=False, mode=0o700)
     studio = Studio(image_http_api, monkeypatch)
     work, base, exported = _seed(studio, monkeypatch, edits=scenario in ("batch", "recovery"))
+    if scenario == "templates":
+        access = get_app_config().image_artwork
+        monkeypatch.setattr(access, "templates", access.read)
     spec = {"base": studio.env["base"], "token": studio.env["tokens"]["owner"], "dir": str(directory), "scenario": scenario}
     subprocess.run(["node", str(script)], cwd=root, input=json.dumps(spec), text=True, timeout=180, check=True)
     result = json.loads((directory / "result.json").read_text())
@@ -108,6 +111,25 @@ def test_image_studio_web(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
             assert first["state"] == "accepted" and second["state"] == "discarded"
             assert sum(event["status"] == 412 for event in result["events"]) == 1
             assert len(drafts) == 2
+    elif scenario == "templates":
+        assert result["attempts"] == 0 and after["version_count"] == 5
+        (template,) = studio.data("GET", work + "/templates")["items"]
+        assert template["base_version_id"] == base and template["fields"] == ["headline", "date"] and template["protected_count"] == 1
+        original = studio.data("GET", work + "/versions/" + base)["output"]["layers"]
+        assert original[1]["text"]["value"] == "FORGE"
+        children = [item for item in after["versions"]["items"] if item["number"] > 3]
+        assert len(children) == 2
+        widths = set()
+        for item in children:
+            published = studio.data("GET", work + "/versions/" + item["id"])
+            assert published["operation"] == "compose" and published["parent_version_id"] == base and not published["inputs"]
+            layers = published["output"]["layers"]
+            assert len(layers) == 4 and {layer["text"]["value"] for layer in layers if "text" in layer} == {"GOLD", "10.01"}
+            assert {layer["source_file_id"] for layer in original[1:]} <= {layer["source_file_id"] for layer in layers}
+            with Image.open(BytesIO(studio.image(item["file_id"]))) as exported_image:
+                assert exported_image.height == 1080
+                widths.add(exported_image.width)
+        assert widths == {1080, 1920}
     elif scenario == "editing":
         assert result["attempts"] == 0 and after["version_count"] == 3
         assert sum(event["status"] == 412 for event in result["events"]) == 1
