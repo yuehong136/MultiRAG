@@ -39,6 +39,8 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 	text := write("source.txt", []byte("one\n\n二"))
 	dsl := write("pipeline.json", []byte(`{"SplitStrategy":"paragraph"}`))
 	characters := write("characters.json", []byte(`{"NormalizeNewlines":true,"SplitStrategy":"char"}`))
+	windows := write("windows.json", []byte(`{"SplitStrategy":"length","ChunkSize":2,"Overlap":1,"DropEmpty":true,"DropDuplicates":true}`))
+	repeated := write("repeated.txt", []byte("甲🙂甲🙂"))
 	bad := write("bad.json", []byte(`{"pipeline":[{"operator":"split","typo":true}]}`))
 	cfg := write("config.json", []byte(`{"lib_type":"builtin"}`))
 	var buffer bytes.Buffer
@@ -52,7 +54,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := write("source.docx", buffer.Bytes())
-	commands := []string{"CHUNK '" + text + "' WITH '" + dsl + "';", "EXPLAIN CHUNK 'missing.txt' WITH '" + dsl + "';", "PARSE FILE '" + doc + "' WITH '" + cfg + "';", "CHUNK '" + text + "' WITH '" + characters + "';"}
+	commands := []string{"CHUNK '" + text + "' WITH '" + dsl + "';", "EXPLAIN CHUNK 'missing.txt' WITH '" + dsl + "';", "PARSE FILE '" + doc + "' WITH '" + cfg + "';", "CHUNK '" + text + "' WITH '" + characters + "';", "CHUNK '" + repeated + "' WITH '" + windows + "';"}
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.client.Transport = &registryTransport{}
 	for i, input := range commands {
@@ -80,6 +82,11 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		case 2:
 			if !strings.Contains(result.(*CommonDataResponse).Data["text"].(string), "Actual Office text") {
 				t.Fatal(result)
+			}
+		case 4:
+			rows := result.(*CommonResponse).Data
+			if len(rows) != 2 || rows[0]["content"] != "甲🙂" || rows[1]["content"] != "🙂甲" || rows[1]["size"] != 2 {
+				t.Fatal(rows)
 			}
 		case 3:
 			rows := result.(*CommonResponse).Data

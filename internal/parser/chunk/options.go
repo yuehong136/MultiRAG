@@ -36,6 +36,11 @@ type ChunkOptions struct {
 	// Split configuration. Callers must select a strategy; an unset
 	// strategy degrades to "sentence" inside the operator.
 	SplitStrategy string
+	// ChunkSize and Overlap count Unicode code points in length mode.
+	ChunkSize      int
+	Overlap        int
+	DropEmpty      bool
+	DropDuplicates bool
 
 	// Postprocess configuration. Zero values mean "do not run that
 	// step"; non-zero values enable it.
@@ -50,7 +55,7 @@ type ChunkOptions struct {
 // produce meaningful results at run time.
 func (o ChunkOptions) Validate() error {
 	switch o.SplitStrategy {
-	case "", "sentence", "char", "paragraph":
+	case "", "sentence", "char", "paragraph", "length":
 	default:
 		return fmt.Errorf("chunk: unknown split strategy %q", o.SplitStrategy)
 	}

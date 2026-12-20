@@ -326,3 +326,23 @@ func TestTokenChunker_NewAcceptsDefaults(t *testing.T) {
 		t.Errorf("default delimiter_mode = %q, want token_size", got)
 	}
 }
+
+func TestTokenChunkerLengthAndStableFilter(t *testing.T) {
+	for _, payload := range []map[string]any{
+		{"name": "source.txt", "output_format": "text", "text": "甲🙂甲🙂"},
+		{"name": "source.pdf", "output_format": "json", "json": []any{map[string]any{"text": "甲🙂甲🙂"}, map[string]any{"text": "  "}}},
+	} {
+		c, err := NewTokenChunker(map[string]any{"delimiter_mode": "length", "chunk_size": 2, "overlap": 1, "drop_empty": true, "drop_duplicates": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(context.Background(), payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := out["chunks"].([]map[string]any)
+		if len(rows) != 2 || rows[0]["text"] != "甲🙂" || rows[1]["text"] != "🙂甲" {
+			t.Fatal(out)
+		}
+	}
+}

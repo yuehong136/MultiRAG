@@ -16,6 +16,7 @@
 import random
 import re
 from copy import deepcopy
+from typing import Any
 
 from common.float_utils import normalize_overlapped_percent
 from common.token_utils import num_tokens_from_string
@@ -31,18 +32,26 @@ from core.nlp import naive_merge
 
 
 class TokenChunkerParam(ProcessParamBase):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.delimiter_mode = "token_size"
         self.chunk_token_size = 512
+        self.chunk_size = 256
+        self.overlap = 0
+        self.drop_empty = False
+        self.drop_duplicates = False
         self.delimiters = ["\n"]
         self.overlapped_percent = 0
         self.children_delimiters = []
         self.table_context_size = 0
         self.image_context_size = 0
 
-    def check(self):
-        self.check_valid_value(self.delimiter_mode, "Delimiter mode abnormal.", ["token_size", "delimiter", "one"])
+    def check(self) -> None:
+        self.check_valid_value(self.delimiter_mode, "Delimiter mode abnormal.", ["token_size", "delimiter", "one", "length"])
+        if type(self.chunk_size) is not int or type(self.overlap) is not int:
+            raise ValueError("chunk_size and overlap must be integers")
+        if type(self.drop_empty) is not bool or type(self.drop_duplicates) is not bool:
+            raise ValueError("drop_empty and drop_duplicates must be booleans")
         if self.delimiters is None:
             self.delimiters = []
         elif isinstance(self.delimiters, str):
@@ -93,7 +102,35 @@ def _split_text_by_pattern(text, pattern):
     return chunks
 
 
-def _build_json_chunks(json_result, delimiter_pattern):
+def _split_by_length(text: str, chunk_size: int, overlap: int) -> list[str]:
+    size = chunk_size if chunk_size > 0 else 256
+    step = size - min(max(overlap, 0), size - 1)
+    windows = []
+    for start in range(0, len(text), step):
+        windows.append(text[start : start + size])
+        if start + size >= len(text):
+            break
+    return windows
+
+
+def _filter_chunks(docs: list[dict[str, Any]], drop_empty: bool, drop_duplicates: bool) -> list[dict[str, Any]]:
+    if not drop_empty and not drop_duplicates:
+        return docs
+    seen: set[str] = set()
+    kept = []
+    for doc in docs:
+        # Equal captions do not imply that two source figures or tables are identical.
+        if doc.get("doc_type_kwd", "text") == "text":
+            text = doc["text"]
+            if (drop_empty and not text.strip()) or text in seen:
+                continue
+            if drop_duplicates:
+                seen.add(text)
+        kept.append(doc)
+    return kept
+
+
+def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: str | None, *, length: tuple[int, int] | None = None) -> list[dict[str, Any]]:
     chunks = []
     for item in json_result:
         doc_type = str(item.get("doc_type_kwd") or "").strip().lower()
@@ -115,9 +152,12 @@ def _build_json_chunks(json_result, delimiter_pattern):
         image = item.get("image")
 
         if ck_type == "text":
-            text_segments = _split_text_by_pattern(text, delimiter_pattern) if delimiter_pattern else [text]
+            if length is not None:
+                text_segments = _split_by_length(text, *length)
+            else:
+                text_segments = _split_text_by_pattern(text, delimiter_pattern) if delimiter_pattern else [text]
             for segment in text_segments:
-                if not segment or not segment.strip():
+                if not segment or (length is None and not segment.strip()):
                     continue
                 chunk = {
                     "text": segment,
@@ -240,11 +280,11 @@ def _merge_text_chunks_by_token_size(chunks, chunk_token_size, overlapped_percen
     return merged
 
 
-def _finalize_json_chunks(chunks):
+def _finalize_json_chunks(chunks: list[dict[str, Any]], *, keep_whitespace: bool = False) -> list[dict[str, Any]]:
     docs = []
     for chunk in chunks:
         text = (chunk.get("context_above") or "") + (chunk.get("text") or "") + (chunk.get("context_below") or "")
-        if not text.strip():
+        if not text or (not keep_whitespace and not text.strip()):
             continue
 
         doc = {
@@ -290,13 +330,14 @@ def _split_chunk_docs_by_children(chunks, pattern):
 class TokenChunker(ProcessBase):
     component_name = "TokenChunker"
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         try:
             from_upstream = TokenChunkerFromUpstream.model_validate(kwargs)
         except Exception as e:
             self.set_output("_ERROR", f"Input error: {e!s}")
             return
 
+        length = (self._param.chunk_size, self._param.overlap) if self._param.delimiter_mode == "length" else None
         delimiter_pattern = _compile_delimiter_pattern(self._param.delimiters)
         custom_pattern = "|".join(re.escape(t) for t in sorted(set(self._param.children_delimiters), key=len, reverse=True))
 
@@ -309,16 +350,12 @@ class TokenChunker(ProcessBase):
                 self.set_output("chunks", [{"text": payload}] if payload.strip() else [])
                 self.callback(1, "Done.")
                 return
-            cks = (
-                _split_text_by_pattern(payload, delimiter_pattern)
-                if delimiter_pattern
-                else naive_merge(
-                    payload,
-                    self._param.chunk_token_size,
-                    "",
-                    overlapped_percent,
-                )
-            )
+            if length is not None:
+                cks = _split_by_length(payload, *length)
+            elif delimiter_pattern:
+                cks = _split_text_by_pattern(payload, delimiter_pattern)
+            else:
+                cks = naive_merge(payload, self._param.chunk_token_size, "", overlapped_percent)
             if custom_pattern:
                 docs = []
                 for c in cks:
@@ -328,9 +365,11 @@ class TokenChunker(ProcessBase):
                         if not text.strip():
                             continue
                         docs.append({"text": text, "mom": c})
-                self.set_output("chunks", docs)
+            elif length is not None:
+                docs = [{"text": c} for c in cks]
             else:
-                self.set_output("chunks", [{"text": c.strip()} for c in cks if c.strip()])
+                docs = [{"text": c.strip()} for c in cks if c.strip()]
+            self.set_output("chunks", _filter_chunks(docs, self._param.drop_empty, self._param.drop_duplicates))
 
             self.callback(1, "Done.")
             return
@@ -348,14 +387,14 @@ class TokenChunker(ProcessBase):
             self.set_output("chunks", [{"text": merged_text}] if merged_text.strip() else [])
             self.callback(1, "Done.")
             return
-        chunks = _build_json_chunks(json_result, delimiter_pattern)
+        chunks = _build_json_chunks(json_result, delimiter_pattern, length=length)
         _attach_context_to_media_chunks(chunks, self._param.table_context_size, self._param.image_context_size)
-        if not delimiter_pattern:
+        if length is None and not delimiter_pattern:
             chunks = _merge_text_chunks_by_token_size(chunks, self._param.chunk_token_size, overlapped_percent)
 
         if custom_pattern:
             chunks = _split_chunk_docs_by_children(chunks, custom_pattern)
 
         await restore_pdf_text_previews(chunks, from_upstream, self._canvas)
-        self.set_output("chunks", _finalize_json_chunks(chunks))
+        self.set_output("chunks", _filter_chunks(_finalize_json_chunks(chunks, keep_whitespace=length is not None), self._param.drop_empty, self._param.drop_duplicates))
         self.callback(1, "Done.")

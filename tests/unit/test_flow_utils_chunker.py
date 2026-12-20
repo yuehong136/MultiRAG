@@ -86,6 +86,11 @@ def test_analyze_document_request_preserves_chunker_config_fields():
     )
 
     assert request.splitter_config.model_dump() == {
+        "chunk_size": 256,
+        "overlap": 0,
+        "drop_empty": False,
+        "drop_duplicates": False,
+        "delimiter_mode": "token_size",
         "chunk_token_size": 512,
         "delimiters": ["\n\n", "\n"],
         "overlapped_percent": 0.1,

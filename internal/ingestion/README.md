@@ -33,8 +33,15 @@ The CLI reads a JSON options object for `CHUNK` and `EXPLAIN CHUNK`.
 ```
 
 `chunk.Run` preprocesses text, splits it by sentence (default), paragraph or
-character, then applies optional merging and minimum-length filtering.
-Sizes are Unicode code point counts. Unknown fields and negative sizes fail.
+character or fixed length, then applies optional merging and filtering.
+Use `{"SplitStrategy":"length","ChunkSize":256,"Overlap":32,"DropEmpty":true,"DropDuplicates":true}`
+for overlapping windows measured in Unicode code points. The size defaults to
+256 and overlap is clamped to zero through size minus one. The two filters are
+opt-in. They remove whitespace-only text and keep the first exact occurrence.
+
+In an ingestion canvas set `delimiter_mode` to `length` on TokenChunker and use
+`chunk_size`, `overlap`, `drop_empty` and `drop_duplicates`. Structured text
+windows stay inside each input item. Images and tables keep their own identity.
 
 `parser.GetParser(utility.GetFileType(filename), config)` requires `lib_type`.
 The CLI consumes the structured result of `ParseWithResult`. `builtin` supports body

@@ -66,6 +66,12 @@ class TitleChunkerConfig(BaseModel):
 class TokenChunkerConfig(BaseModel):
     """TokenChunker 配置"""
 
+    delimiter_mode: Literal["token_size", "delimiter", "length"] = "token_size"
+    chunk_size: int = Field(default=256, ge=1, le=4096, description="固定窗口的字符数")
+    overlap: int = Field(default=0, ge=0, description="相邻窗口重叠的字符数")
+    drop_empty: bool = False
+    drop_duplicates: bool = False
+
     chunk_token_size: int = Field(default=512, ge=100, le=4096, description="切片大小（tokens）")
     delimiters: list[str] = Field(default=["\n\n", "\n", "。", "！", "？"], description="分隔符列表")
     overlapped_percent: float = Field(default=0.1, ge=0.0, le=0.5, description="重叠比例（0.0-0.5）")

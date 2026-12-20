@@ -205,3 +205,48 @@ def test_title_chunker_can_promote_root_chunk_to_heading():
     assert len(chunks) == 2
     assert chunks[0]["text"] == "Document root\n\n1 First\nFirst body\n"
     assert chunks[1]["text"] == "Document root\n\n2 Second\nSecond body\n"
+
+
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize(
+    ("text", "size", "overlap", "expected"),
+    [
+        ("甲🙂甲🙂", 2, 1, ["甲🙂", "🙂甲"]),
+        ("ABCDE", 3, 5, ["ABC", "BCD", "CDE"]),
+        ("AABB  AA", 2, -1, ["AA", "BB"]),
+        ("x" * 257, 0, 0, ["x" * 256, "x"]),
+        ("", 3, 1, []),
+    ],
+)
+async def test_length_chunks_match_preview_and_keep_first_occurrence(structured: bool, text: str, size: int, overlap: int, expected: list[str]) -> None:
+    from core.flow.utils import split_chunks
+
+    param = TokenChunkerParam()
+    config = {"delimiter_mode": "length", "chunk_size": size, "overlap": overlap, "drop_empty": True, "drop_duplicates": True}
+    param.update(config)
+    param.check()
+    chunker = _make_process(TokenChunker, param)
+    source = (
+        {"name": "source.pdf", "output_format": "json", "json": [{"text": text, "position_int": [[1, 2, 3, 4, 5]]}]} if structured else {"name": "source.txt", "output_format": "text", "text": text}
+    )
+    await chunker._invoke(**source)
+    chunks = _outputs(chunker)["chunks"]
+    assert [row["text"] for row in chunks] == expected
+    assert [row["text"] for row in await split_chunks(source, **config)] == expected
+    if structured and expected:
+        assert chunks[0]["position_int"] == [(1, 2, 3, 4, 5)]
+
+
+async def test_length_preserves_whitespace_and_repetitions_until_filter_is_requested() -> None:
+    param = TokenChunkerParam()
+    param.update({"delimiter_mode": "length", "chunk_size": 2})
+    param.check()
+    chunker = _make_process(TokenChunker, param)
+    from core.flow.utils import split_chunks
+
+    structured = {"name": "source.pdf", "output_format": "json", "json": [{"text": " a a  "}]}
+    await chunker._invoke(**structured)
+    assert [doc["text"] for doc in _outputs(chunker)["chunks"]] == [" a", " a", "  "]
+    assert await split_chunks(structured, delimiter_mode="length", chunk_size=2) == _outputs(chunker)["chunks"]
+    await chunker._invoke(name="example.txt", output_format="text", text=" a a  ")
+    assert _outputs(chunker)["chunks"] == [{"text": " a"}, {"text": " a"}, {"text": "  "}]

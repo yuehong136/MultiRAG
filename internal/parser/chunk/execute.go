@@ -49,6 +49,7 @@ func Run(text string, opts ChunkOptions) (*ChunkContext, error) {
 
 	split, err := NewSplitOperator(map[string]interface{}{
 		"strategy": opts.SplitStrategy,
+		"params":   map[string]any{"chunk_size": opts.ChunkSize, "overlap": opts.Overlap},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("chunk: build split: %w", err)
@@ -63,9 +64,11 @@ func Run(text string, opts ChunkOptions) (*ChunkContext, error) {
 			"strategy":    "greedy",
 		}
 	}
-	if opts.FilterMinLength > 0 {
+	if opts.FilterMinLength > 0 || opts.DropEmpty || opts.DropDuplicates {
 		postCfg["filter"] = map[string]interface{}{
-			"min_length": float64(opts.FilterMinLength),
+			"min_length":      float64(opts.FilterMinLength),
+			"drop_empty":      opts.DropEmpty,
+			"drop_duplicates": opts.DropDuplicates,
 		}
 	}
 	if len(postCfg) > 0 {

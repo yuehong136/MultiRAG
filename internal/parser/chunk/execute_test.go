@@ -58,3 +58,17 @@ func TestFilteredEmptyOutputIsNotRepopulated(t *testing.T) {
 		t.Fatal(ctx, err)
 	}
 }
+
+func TestTypedLengthAndFilters(t *testing.T) {
+	got, err := Run("甲🙂甲🙂", ChunkOptions{SplitStrategy: "length", ChunkSize: 2, Overlap: 1, DropDuplicates: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ResultChunks) != 2 || got.ResultChunks[0].Content != "甲🙂" || got.ResultChunks[1].Content != "🙂甲" || got.ResultChunks[1].Index != 1 {
+		t.Fatal(got)
+	}
+	empty, err := Run("   ", ChunkOptions{SplitStrategy: "length", ChunkSize: 1, DropEmpty: true})
+	if err != nil || len(empty.ResultChunks) != 0 {
+		t.Fatal(empty, err)
+	}
+}

@@ -17,7 +17,7 @@
 // SCOPE (honest) for token.go (Phase 2.3a):
 //
 //   - WHITELIST mirrors rag/flow/chunker/token_chunker.py:TokenChunkerParam.check
-//     exactly: delimiter_mode ∈ {"token_size","delimiter","one"},
+//     exactly: delimiter_mode ∈ {"token_size","delimiter","length","one"},
 //     chunk_token_size > 0, overlapped_percent ∈ [0, 1), table_context_size ≥ 0,
 //     image_context_size ≥ 0. enum/range checks live in param.Check.
 //
@@ -81,6 +81,14 @@ func (p *tokenChunkerParam) Update(conf map[string]any) {
 	if v, ok := conf["delimiter_mode"].(string); ok {
 		p.TokenChunkerParam.DelimiterMode = v
 	}
+	if v, ok := numericFromAny(conf["chunk_size"]); ok {
+		p.ChunkSize = int(v)
+	}
+	if v, ok := numericFromAny(conf["overlap"]); ok {
+		p.Overlap = int(v)
+	}
+	p.DropEmpty, _ = conf["drop_empty"].(bool)
+	p.DropDuplicates, _ = conf["drop_duplicates"].(bool)
 	if v, ok := numericFromAny(conf["chunk_token_size"]); ok {
 		p.TokenChunkerParam.ChunkTokenSize = int(v)
 	}
@@ -153,7 +161,33 @@ func (c *TokenChunkerComponent) Outputs() map[string]string { return ChunkerOutp
 // decorator equivalent (plan §8 R1).
 func (c *TokenChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	return runtime.TrackElapsed(ComponentNameTokenChunker, func() (map[string]any, error) {
-		return c.invoke(ctx, inputs)
+		out, err := c.invoke(ctx, inputs)
+		if err != nil || (!c.param.DropDuplicates && !c.param.DropEmpty) {
+			return out, err
+		}
+		docs, ok := out["chunks"].([]map[string]any)
+		if !ok {
+			return out, nil
+		}
+		var seen map[string]bool
+		if c.param.DropDuplicates {
+			seen = make(map[string]bool)
+		}
+		kept := docs[:0]
+		for _, doc := range docs {
+			text, _ := doc["text"].(string)
+			if doc["doc_type_kwd"] != "image" && doc["doc_type_kwd"] != "table" {
+				if (c.param.DropEmpty && strings.TrimSpace(text) == "") || seen[text] {
+					continue
+				}
+				if seen != nil {
+					seen[text] = true
+				}
+			}
+			kept = append(kept, doc)
+		}
+		out["chunks"] = kept
+		return out, nil
 	})
 }
 
@@ -170,7 +204,10 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 		}, nil
 	}
 
-	delimPattern := compileDelimPattern(c.param.Delimiters)
+	var delimPattern *regexp.Regexp
+	if c.param.DelimiterMode != "length" {
+		delimPattern = compileDelimPattern(c.param.Delimiters)
+	}
 	childrenPattern := compileChildrenPattern(c.param.ChildrenDelimiters)
 
 	switch upstream.OutputFormat {
@@ -232,6 +269,14 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 		return chunkOutputs([]schema.ChunkDoc{{Text: text}})
 	}
 
+	if mode == "length" {
+		parts, err := c.lengthWindows(text)
+		if err != nil {
+			return map[string]any{"_ERROR": err.Error()}
+		}
+		return chunkOutputs(applyChildrenDelim(parts, childrenPattern))
+	}
+
 	if !hasActiveDelimiter(delimPattern) {
 		// No primary delimiter hit — fall back to a token-size merge.
 		return c.mergeByTokenSize(text, childrenPattern)
@@ -250,6 +295,18 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 	}
 	docs := applyChildrenDelim(cleaned, childrenPattern)
 	return chunkOutputs(docs)
+}
+
+func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
+	result, err := chunk.Run(text, chunk.ChunkOptions{SplitStrategy: "length", ChunkSize: c.param.ChunkSize, Overlap: c.param.Overlap})
+	if err != nil {
+		return nil, err
+	}
+	windows := make([]string, len(result.ResultChunks))
+	for i, ck := range result.ResultChunks {
+		windows[i] = ck.Content
+	}
+	return windows, nil
 }
 
 // mergeByTokenSize uses the chunk library's split + postprocess-merge
@@ -313,6 +370,10 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	}
 	lanes := partition(len(items), workers)
 	perItem := make([][]schema.ChunkDoc, len(items))
+	var splitErrors []error
+	if mode == "length" {
+		splitErrors = make([]error, len(items))
+	}
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -325,7 +386,16 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 					perItem[i] = nil
 					continue
 				}
-				perItem[i] = chunkFromItem(items[i], delimPattern)
+				it := items[i]
+				if mode != "length" || itemDocType(it) != "text" {
+					perItem[i] = chunkFromItem(it, delimPattern)
+					continue
+				}
+				windows, err := c.lengthWindows(itemTextOrFallback(it))
+				splitErrors[i] = err
+				for _, text := range windows {
+					perItem[i] = append(perItem[i], buildChunkDoc(it, "text", text, "", ""))
+				}
 			}
 		}(lane.start, lane.end)
 	}
@@ -338,11 +408,16 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		}
 	}
 
+	for _, err := range splitErrors {
+		if err != nil {
+			return map[string]any{"_ERROR": err.Error()}
+		}
+	}
 	// Attach surrounding media context (token_chunker.py:358).
 	attached := attachMediaContext(perItem, c.param.TableContextSize, c.param.ImageContextSize)
 
 	// Optional token-size merge (only when no working delimiter).
-	if !hasActiveDelimiter(delimPattern) {
+	if mode != "length" && !hasActiveDelimiter(delimPattern) {
 		attached = mergeByTokenSizeFromJSON(attached, c.param.ChunkTokenSize, c.param.OverlappedPercent)
 	}
 
@@ -353,7 +428,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 
 	out := make([]schema.ChunkDoc, 0, len(flat))
 	for _, m := range flat {
-		if strings.TrimSpace(m.Text) == "" {
+		if mode != "length" && strings.TrimSpace(m.Text) == "" {
 			continue
 		}
 		out = append(out, m)

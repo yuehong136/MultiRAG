@@ -148,8 +148,12 @@ type ChunkerOutputs struct {
 
 type TokenChunkerParam struct {
 	// DelimiterMode selects the chunking strategy.
-	// Allowed values: "token_size", "delimiter", "one".
-	DelimiterMode string `json:"delimiter_mode"`
+	// Allowed values: "token_size", "delimiter", "length", "one".
+	DelimiterMode  string `json:"delimiter_mode"`
+	ChunkSize      int    `json:"chunk_size"`
+	Overlap        int    `json:"overlap"`
+	DropEmpty      bool   `json:"drop_empty"`
+	DropDuplicates bool   `json:"drop_duplicates"`
 
 	// ChunkTokenSize is the target chunk size in tokens.
 	ChunkTokenSize int `json:"chunk_token_size"`
@@ -177,6 +181,7 @@ type TokenChunkerParam struct {
 func (TokenChunkerParam) Defaults() TokenChunkerParam {
 	return TokenChunkerParam{
 		DelimiterMode:      "token_size",
+		ChunkSize:          256,
 		ChunkTokenSize:     512,
 		Delimiters:         []string{"\n"},
 		OverlappedPercent:  0,
@@ -190,7 +195,7 @@ func (TokenChunkerParam) Defaults() TokenChunkerParam {
 // at construction time, keeping the schema and component decoder aligned.
 func (p TokenChunkerParam) Validate() error {
 	switch p.DelimiterMode {
-	case "token_size", "delimiter", "one":
+	case "token_size", "delimiter", "one", "length":
 	default:
 		return errInvalidValue{Field: "delimiter_mode", Value: p.DelimiterMode}
 	}

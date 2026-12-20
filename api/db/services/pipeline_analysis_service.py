@@ -334,7 +334,7 @@ class PipelineAnalysisService:
 
         return []
 
-    async def _parse_uploaded_file(self, file, filename: str | None, parse_method: str = "auto", output_format: str = "json", token_chunker_config: dict | None = None) -> list[dict]:
+    async def _parse_uploaded_file(self, file: Any, filename: str | None, parse_method: str = "auto", output_format: str = "json", token_chunker_config: dict | None = None) -> list[dict]:
         """
         使用 core/flow 逻辑解析上传文件（保留位置信息）
 
@@ -420,7 +420,17 @@ class PipelineAnalysisService:
             delimiters = token_chunker_config.get("delimiters")
             overlapped_percent = token_chunker_config.get("overlapped_percent", 0.1)  # 默认 10% 重叠
 
-            chunked_result = await split_chunks(parsed_result=parsed_result, chunk_token_size=chunk_token_size, delimiters=delimiters, overlapped_percent=overlapped_percent)
+            chunked_result = await split_chunks(
+                parsed_result=parsed_result,
+                chunk_token_size=chunk_token_size,
+                delimiters=delimiters,
+                overlapped_percent=overlapped_percent,
+                delimiter_mode=token_chunker_config.get("delimiter_mode", "token_size"),
+                chunk_size=token_chunker_config.get("chunk_size", 256),
+                overlap=token_chunker_config.get("overlap", 0),
+                drop_empty=token_chunker_config.get("drop_empty", False),
+                drop_duplicates=token_chunker_config.get("drop_duplicates", False),
+            )
 
             # 3. 转换格式
             chunks = []
@@ -735,6 +745,11 @@ class PipelineAnalysisService:
             children_delimiters=children_delimiters,
             table_context_size=table_context_size,
             image_context_size=image_context_size,
+            delimiter_mode=config.get("delimiter_mode", "token_size"),
+            chunk_size=config.get("chunk_size", 256),
+            overlap=config.get("overlap", 0),
+            drop_empty=config.get("drop_empty", False),
+            drop_duplicates=config.get("drop_duplicates", False),
         )
 
         # 转换为标准格式
