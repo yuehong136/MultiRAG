@@ -150,7 +150,7 @@ def prepare(path: Path) -> Prepared:
             "-map",
             f"0:{streams.index(v)}",
             "-vf",
-            f"fps={FPS},scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,setsar=1",
+            f"fps={FPS},scale=w='if(gte(dar,16/9),1280,max(2,trunc(360*dar)*2))':h='if(gte(dar,16/9),max(2,trunc(640/dar)*2),720)',setsar=1",
             "-c:v",
             "libx264",
             "-threads",
