@@ -536,8 +536,8 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 			if err != nil {
 				return nil, err
 			}
+			updateDict["name"] = memoryName
 		}
-		updateDict["name"] = memoryName
 	}
 
 	if req.Permissions != nil {
