@@ -36,5 +36,28 @@ def test_wiki_rejects_unknown_chunk_references_and_scaffolding() -> None:
 
 
 def test_nav_round_trip_preserves_document_identity() -> None:
-    rows = [("a" * 32, "甲"), ("b" * 32, "乙")]
+    rows = [(doc_id, dataset_nav._format_line(doc_id, text)) for doc_id, text in [("a" * 32, "甲"), ("b" * 32, "乙")]]
     assert dataset_nav._parse_existing_lines(dataset_nav._render_md(rows)) == rows
+
+
+async def test_skill_folders_are_unique_and_link_source_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from unittest.mock import AsyncMock
+
+    from common.exceptions import TaskCanceledException
+    from core.svr.dataset_skill_generator import generate_skills
+
+    chat = SimpleNamespace(max_length=4096, async_chat=AsyncMock(return_value="same-label"))
+    docs = [{"id": str(i), "chunks": [{"content_with_weight": f"Doc {i}"}]} for i in range(10)]
+    monkeypatch.setattr(Raptor, "_summarize_texts", AsyncMock(return_value=("topic", np.array([1.0, 2.0]))))
+    monkeypatch.setattr(Raptor, "clustering", lambda self, vecs, seed: (2, [i % 2 for i in range(len(vecs))]))
+    rows = await generate_skills("kb", docs, chat, None, lambda: False)
+    assert len({r["id"] for r in rows}) == len(rows) == 13
+    tree = json.loads(rows[-1]["skill_with_weight"])
+    assert [len(n["children_kwd"]) for n in tree] == [5, 5]
+    assert {r["skill_kwd"] for r in rows[:-1] if not r["children_kwd"]} == {c["skill_kwd"] for n in tree for c in n["children_kwd"]}
+    assert {doc for r in rows[:-1] for doc in r["source_doc_ids"]} == {d["id"] for d in docs}
+    with pytest.raises(TaskCanceledException):
+        await generate_skills("kb", docs, chat, None, lambda: True)
+    with pytest.raises(ValueError, match="No source text"):
+        await generate_skills("kb", [], chat, None, lambda: False)

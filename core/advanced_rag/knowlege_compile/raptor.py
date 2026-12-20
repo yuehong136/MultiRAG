@@ -319,11 +319,11 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                 self._check_task_canceled(task_id, "before LLM call")
 
                 cnt = await self._chat(
-                    "You're a helpful assistant.",
+                    "You're a helpful assistant. Give the summary a title on its first line in the language of the source.",
                     [
                         {
                             "role": "user",
-                            "content": self._prompt.format(cluster_content=cluster_content) + "\nGive the summary a title on its first line in the language of the source.",
+                            "content": self._prompt.format(cluster_content=cluster_content),
                         }
                     ],
                     {"max_tokens": max(self._max_token, 512)},  # fix issue:  #10235
@@ -649,6 +649,52 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
         return chunks, layers
 
+    def clustering(self, embeddings: np.ndarray, random_state: int, task_id: str = "") -> tuple[int, list[int]]:
+        """Run one bounded clustering step for both retrieval and skill trees."""
+        if len(embeddings) < 3:
+            return int(bool(len(embeddings))), [0] * len(embeddings)
+        n_neighbors = int((len(embeddings) - 1) ** 0.8)
+        reduced_embeddings = umap.UMAP(
+            n_neighbors=max(2, n_neighbors),
+            n_components=min(12, len(embeddings) - 2),
+            metric="cosine",
+            random_state=random_state,
+            init="random" if len(embeddings) < 4 else "spectral",
+        ).fit_transform(embeddings)
+        if self._clustering_method == AHC_CLUSTERING_METHOD:
+            logging.info("RAPTOR: using clustering_method=%s before _get_clusters_ahc", self._clustering_method)
+            raw_labels = self._get_clusters_ahc(reduced_embeddings, task_id=task_id)
+            raw_cluster_count = np.unique(raw_labels).size
+            logging.info("RAPTOR AHC: _get_clusters_ahc produced n_clusters=%d", raw_cluster_count)
+            if raw_cluster_count > 1:
+                adjusted = self._adjust_tree_nodes(reduced_embeddings, raw_labels)
+                adjusted_cluster_count = np.unique(adjusted).size
+                logging.info("RAPTOR AHC: _adjust_tree_nodes adjusted n_clusters=%d", adjusted_cluster_count)
+            else:
+                adjusted = raw_labels
+                logging.warning("RAPTOR AHC: _adjust_tree_nodes skipped because _get_clusters_ahc returned one cluster")
+            unique_labels = np.unique(adjusted)
+            label_map = {old: idx for idx, old in enumerate(unique_labels)}
+            lbls = [label_map[int(lbl)] for lbl in adjusted]
+            n_clusters = len(unique_labels)
+        else:
+            n_clusters = self._get_optimal_clusters(reduced_embeddings, random_state, task_id=task_id)
+        # A singleton per input cannot shrink the tree. Collapse before
+        # fitting the final model or scheduling any summaries for this layer.
+        if n_clusters >= len(embeddings):
+            logging.warning("RAPTOR: collapsing %d clusters for %d inputs into one summary", n_clusters, len(embeddings))
+            n_clusters = 1
+
+        if n_clusters == 1:
+            lbls = [0] * len(embeddings)
+        elif self._clustering_method == GMM_CLUSTERING_METHOD:
+            gm = GaussianMixture(n_components=n_clusters, random_state=random_state, covariance_type="diag", reg_covar=_GMM_REG_COVAR)
+            gm.fit(reduced_embeddings)
+            probs = gm.predict_proba(reduced_embeddings)
+            lbls = [int(np.flatnonzero(prob > self._threshold)[0]) if np.any(prob > self._threshold) else int(np.argmax(prob)) for prob in probs]
+
+        return int(n_clusters), lbls
+
     async def __call__(
         self,
         chunks: list[tuple[Any, ...]],
@@ -721,45 +767,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                 end = len(chunks)
                 continue
 
-            n_neighbors = int((len(embeddings) - 1) ** 0.8)
-            reduced_embeddings = umap.UMAP(
-                n_neighbors=max(2, n_neighbors),
-                n_components=min(12, len(embeddings) - 2),
-                metric="cosine",
-                random_state=random_state,
-                init="random" if len(embeddings) < 4 else "spectral",
-            ).fit_transform(embeddings)
-            if self._clustering_method == AHC_CLUSTERING_METHOD:
-                logging.info("RAPTOR: using clustering_method=%s before _get_clusters_ahc", self._clustering_method)
-                raw_labels = self._get_clusters_ahc(reduced_embeddings, task_id=task_id)
-                raw_cluster_count = np.unique(raw_labels).size
-                logging.info("RAPTOR AHC: _get_clusters_ahc produced n_clusters=%d", raw_cluster_count)
-                if raw_cluster_count > 1:
-                    adjusted = self._adjust_tree_nodes(reduced_embeddings, raw_labels)
-                    adjusted_cluster_count = np.unique(adjusted).size
-                    logging.info("RAPTOR AHC: _adjust_tree_nodes adjusted n_clusters=%d", adjusted_cluster_count)
-                else:
-                    adjusted = raw_labels
-                    logging.warning("RAPTOR AHC: _adjust_tree_nodes skipped because _get_clusters_ahc returned one cluster")
-                unique_labels = np.unique(adjusted)
-                label_map = {old: idx for idx, old in enumerate(unique_labels)}
-                lbls = [label_map[int(lbl)] for lbl in adjusted]
-                n_clusters = len(unique_labels)
-            else:
-                n_clusters = self._get_optimal_clusters(reduced_embeddings, random_state, task_id=task_id)
-            # A singleton per input cannot shrink the tree. Collapse before
-            # fitting the final model or scheduling any summaries for this layer.
-            if n_clusters >= len(embeddings):
-                logging.warning("RAPTOR: collapsing %d clusters for %d inputs into one summary", n_clusters, len(embeddings))
-                n_clusters = 1
-
-            if n_clusters == 1:
-                lbls = [0] * len(embeddings)
-            elif self._clustering_method == GMM_CLUSTERING_METHOD:
-                gm = GaussianMixture(n_components=n_clusters, random_state=random_state, covariance_type="diag", reg_covar=_GMM_REG_COVAR)
-                gm.fit(reduced_embeddings)
-                probs = gm.predict_proba(reduced_embeddings)
-                lbls = [int(np.flatnonzero(prob > self._threshold)[0]) if np.any(prob > self._threshold) else int(np.argmax(prob)) for prob in probs]
+            n_clusters, lbls = self.clustering(np.asarray(embeddings), random_state, task_id)
 
             tasks = []
             try:
