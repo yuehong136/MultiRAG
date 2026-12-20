@@ -18,6 +18,7 @@ from api.db.db_models import (
     ImageFavorite,
     ImageLayoutDraft,
     ImageLayoutTemplate,
+    ImageProjectAsset,
     ImageRender,
     ImageVersion,
     ImageVersionRef,
@@ -61,6 +62,14 @@ async def _impact(db: AsyncSession, owner: Owner, artwork_id: str, primary: str 
     templates = await db.scalar(
         select(func.count()).select_from(ImageLayoutTemplate).where(owner.scope(ImageLayoutTemplate), ImageLayoutTemplate.artwork_id == artwork_id, ImageLayoutTemplate.base_version_id.in_(ids))
     )
+    pins = await db.scalar(
+        select(func.count())
+        .select_from(ImageProjectAsset)
+        .where(
+            owner.scope(ImageProjectAsset),
+            or_(ImageProjectAsset.version_id.in_(ids), ImageProjectAsset.artwork_id == artwork_id) if not version_id else ImageProjectAsset.version_id.in_(ids),
+        )
+    )
     editing = await db.scalar(
         select(func.count())
         .select_from(ImageEditItem)
@@ -87,6 +96,7 @@ async def _impact(db: AsyncSession, owner: Owner, artwork_id: str, primary: str 
     return (
         {
             **({"templates": templates} if templates else {}),
+            **({"project_assets": pins} if pins else {}),
             "related_artworks": works,
             "children": children,
             "chats": (chats or 0) + (agents or 0),
@@ -120,6 +130,8 @@ async def remove(db: AsyncSession, owner: Owner, artwork_id: str, version_id: st
     counts, ids, files = await _impact(db, owner, artwork_id, work.primary_version_id, version_id)
     if counts["affects_primary"]:
         raise ImageGenerationError("primary_in_use", 409)
+    if counts.get("project_assets"):
+        raise ImageGenerationError("asset_in_use", 409)
     if counts.get("templates"):
         raise ImageGenerationError("template_in_use", 409)
     if counts["pending_tasks"]:

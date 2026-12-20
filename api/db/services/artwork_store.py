@@ -37,8 +37,8 @@ def enabled_tenants(feature: str) -> frozenset[str] | None:
     branch: tuple[tuple[str, frozenset[str]], ...]
     if feature == "edits":
         branch = (("edits", scope.edits),)
-    elif feature == "templates":
-        branch = (("layouts", scope.layouts), ("templates", scope.templates))
+    elif feature in ("templates", "series", "project_assets"):
+        branch = (("layouts", scope.layouts), ("templates", scope.templates), ("series", scope.series), ("project_assets", scope.project_assets))
     else:
         branch = (("layouts", scope.layouts), ("background", scope.background))
     for name, allowed in (("read", scope.read), ("write", scope.write), ("render", scope.render), *branch):

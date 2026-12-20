@@ -28,7 +28,7 @@ def extra_layer(field: BoundField, board: Board, depth: int) -> tuple[Layer, dic
         x, y, scale = position.x, position.y, position.scale
     caption = field.caption.model_copy(update={"value": field.overrides.get(board.id, field.caption.value)})
     if min(x, 1 - x) < w * scale / width / 2 - 1e-6 or min(y, 1 - y) < h * scale / height / 2 - 1e-6:
-        raise PixelError("layer_outside")
+        raise PixelError("layer_outside", field.layer_id)
     # This ID exists only inside the compositor, like the transient board matte.
     # Delivery replaces it with a read-back, owner-scoped source before publishing.
     source = hashlib.sha256(f"caption/{field.layer_id}/{board.id}".encode()).hexdigest()[:32]

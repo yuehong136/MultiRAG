@@ -26,6 +26,10 @@ Load = Callable[[str], tuple[bytes, str]]
 class PixelError(ValueError):
     """Only stable, non-content-bearing codes may cross the rendering boundary."""
 
+    def __init__(self, code: str, layer_id: str | None = None) -> None:
+        super().__init__(code)
+        self.layer_id = layer_id
+
 
 @dataclass(frozen=True)
 class Font:
@@ -163,9 +167,12 @@ def composite(output: Layers, load: Load, purpose: str) -> Image.Image | None:
         with decode(raw, mime, (item.source_width, item.source_height)) as source:
             if item.text:
                 left, top, right, bottom = item.bounds
-                with caption_image(item.text, right - left, bottom - top) as text:
-                    if canvas and item.visible:
-                        _place(canvas, text, item, (size[0] / width, size[1] / height))
+                try:
+                    with caption_image(item.text, right - left, bottom - top) as text:
+                        if canvas and item.visible:
+                            _place(canvas, text, item, (size[0] / width, size[1] / height))
+                except PixelError as exc:
+                    raise PixelError(str(exc), item.layer_id) from None
             elif canvas and item.visible:
                 _place(canvas, source, item, (size[0] / width, size[1] / height))
     return canvas

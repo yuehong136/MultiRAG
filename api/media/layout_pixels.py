@@ -166,7 +166,7 @@ def _place(state: DraftState, board: Board, item: Layer, pair: bool) -> tuple[La
     issues = []
     if output.visible and output.opacity and state.output:
         if margin < -0.000001:
-            raise PixelError("layer_outside")
+            raise PixelError("layer_outside", item.layer_id)
         if margin < SAFE:
             issues.append("safe_area")
     return output, {"layer_id": item.layer_id, "x": x, "y": y, "scale": scale, "width": 2 * rx, "height": 2 * ry}, issues
