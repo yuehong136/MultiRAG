@@ -3148,12 +3148,12 @@ class CompilationTemplateGroup(BaseModel):
 
 
 class CompilationRow(Base):
-    """Compiled graphs, pages and intermediate rows live outside the source vector index."""
+    """Only manifests in this table are visible to compiled document readers."""
 
     __tablename__ = "t_ai_compilation_rows"
     __table_args__ = (sa.Index("ix_compilation_scope", "tenant_id", "kb_id", "domain", "doc_id"), {"schema": "usr_ai"})
     tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    kb_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kb_id: Mapped[str] = mapped_column(String(32), sa.ForeignKey("usr_ai.t_ai_knowledgebases.id", ondelete="CASCADE"), primary_key=True)
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     domain: Mapped[str] = mapped_column(String(16), nullable=False)
     doc_id: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -3168,7 +3168,7 @@ class CompilationVersion(Base):
     __table_args__ = (sa.Index("ix_compilation_version_file", "tenant_id", "kb_id", "file_id", "create_time"), {"schema": "usr_ai"})
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
-    kb_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    kb_id: Mapped[str] = mapped_column(String(32), sa.ForeignKey("usr_ai.t_ai_knowledgebases.id", ondelete="CASCADE"), nullable=False)
     file_id: Mapped[str] = mapped_column(String(128), nullable=False)
     author_id: Mapped[str] = mapped_column(String(32), nullable=False)
     message: Mapped[str] = mapped_column(String(512), nullable=False)

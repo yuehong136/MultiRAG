@@ -18,6 +18,7 @@ from api.apps.restful_apis import compilation_api, compilation_template_api, fil
 from api.db.db_models import CompilationRow, CompilationVersion, Document, Knowledgebase, Task, UserTenant, get_async_db
 from api.db.joint_services import tenant_model_service
 from api.db.services import compilation_task_service as tasks
+from api.db.services.compilation_service import detach_compilation, restore_compilation
 from api.db.services.compilation_template_group_service import resolve_templates
 from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, TenantMembershipEvidence, build_principal_from_authenticated_actor
 from api.utils.api_utils import async_current_tenant_id, async_current_user
@@ -127,6 +128,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 db.get(Task, task["id"]).progress = 1.0
                 db.commit()
+            assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
             body = {"content_md": "New [[concept/earth]]", "title": "Update"}
             for _ in range(2):
@@ -144,10 +146,25 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert (await client.get(base + "/commits")).status_code == 404
             assert (await client.delete(base + "/artifacts")).status_code == 404
             current[0] = tenant
+            with Session(env["engine"]) as db:
+                assert detach_compilation(db, tenant, dataset, uuid4().hex) == []
+                retired = detach_compilation(db, tenant, dataset, document)
+                assert len(retired) == 1 and retired[0]["payload"]["parts"] == [readback[0]["pk"]]
+                db.commit()
+            assert (await client.get(url)).status_code == 404
+            with Session(env["engine"]) as db:
+                restore_compilation(db, db.get(Knowledgebase, dataset), document, retired)
+                db.commit()
+            assert (await client.get(url)).json()["data"]["content_md_rendered"] == latest["content_after"]
             assert (await client.delete(base + "/artifacts")).json()["data"]["deleted"] == {"artifact_page": 1}
             assert (await client.get(url)).status_code == 404
             with Session(env["engine"]) as db:
                 assert db.scalar(select(CompilationRow.id)) is None
+                assert db.scalar(select(CompilationVersion.id)) is not None
+                db.delete(db.get(Knowledgebase, dataset))
+                db.commit()
+            with Session(env["engine"]) as db:
+                assert db.scalar(select(CompilationVersion.id)) is None
             assert not stored()
             env["record"]["readbacks"].append({"dataset": dataset, "edited_key": readback[0]["pk"], "revisions": revisions["total"], "remaining_keys": []})
             env["save"]()

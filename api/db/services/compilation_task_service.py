@@ -98,6 +98,8 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         raise TaskCanceledException("Superseded compilation")
     for source in sources:
         doc = docs[source["id"]]
+        if domain != "structure" and (doc.run != TaskStatus.DONE.value or source.get("update_time", doc.update_time) != doc.update_time):
+            raise TaskCanceledException("Compilation input no longer current")
         if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source["templates"]):
             raise TaskCanceledException("Compilation source changed")
     scope = [CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain]
@@ -119,6 +121,11 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         if has_canceled(current.id):
             raise TaskCanceledException("Compilation cancelled during publication")
         db.execute(delete(CompilationRow).where(*scope))
+        if domain != "structure":
+            # Keep one input receipt per published dataset, even for sources
+            # which produced no entities or wiki pages.
+            receipt = next((m for m in manifest if m["compile_kwd"] in {"artifact_compilation_plan", "skill_all"}), manifest[0])
+            receipt["input_document_ids"] = sorted(ids)
         for row, entry in zip(rows, manifest, strict=True):
             if row["compile_kwd"] == "artifact_page":
                 old = previous.get(row["id"], {}).get("content_with_weight", "")

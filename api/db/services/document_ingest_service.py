@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, Task, UserCanvas, UserTenant, db_connection
+from api.db.services.compilation_service import detach_compilation, restore_compilation
 from api.db.services.document_image_lock import image_reference_key, image_write_locks, retire_task_image_reservations
 from api.db.services.document_ingest_recovery import RecoveryOwner, StoredRecovery, recovery_owner_active
 from api.db.services.document_status_service import finish_status_write
@@ -250,6 +251,7 @@ def _recover_locked_history(db: Session, doc: Document, kb: Knowledgebase, tasks
     if owned and not unchanged:
         _set_document(db, doc, kb, {**{key: value for key, value in data["original_doc"].items() if key not in {"id", "status"}}, "status": status})
         _restore_kb_configuration(db, kb, data.get("original_kb_config"), data.get("applied_kb_config"))
+        restore_compilation(db, kb, doc.id, data.get("retired_compilation", []))
         db.execute(delete(Task).where(Task.doc_id == doc.id))
         if data["original_tasks"]:
             db.execute(Task.__table__.insert(), data["original_tasks"])
@@ -375,6 +377,8 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
     image_guard = ExitStack()
     image_keys: set[tuple[str, str]] = set()
     completed = False
+    retired: list[dict[str, Any]] = []
+    compilation_scope: tuple[str, str, str] | None = None
     with _ingest_connection(selection.document_id, outcome) as db:
         try:
             doc = db.scalar(select(Document).where(Document.id == selection.document_id).with_for_update().execution_options(populate_existing=True))
@@ -578,6 +582,14 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     db.execute(delete(Task).where(Task.doc_id == doc.id))
                 values.update(chunk_num=0, token_num=0, process_duration=0)
             _set_document(db, doc, kb, values)
+            previous_groups = original_doc["parser_config"].get("compilation_template_group_id")
+            current_groups = values.get("parser_config", doc.parser_config).get("compilation_template_group_id")
+            if clear or obsolete or (run == "1" and values.get("run") == "1") or previous_groups != current_groups or values.get("status") == "0":
+                retired = detach_compilation(db, kb.tenant_id, kb.id, doc.id)
+                if retired:
+                    compilation_scope = (kb.tenant_id, kb.id, kb.name)
+                    if recovery is not None:
+                        recovery.update(retired_compilation=retired)
             applied_doc = copy.deepcopy(dict(db.execute(select(Document.__table__).where(Document.id == doc.id)).mappings().one()))
             if mutation:
                 applied_doc_version = sql_row_version(db, Document, doc.id)
@@ -677,6 +689,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                             raise RuntimeError("Document recovery resource unavailable.")
                         _set_document(db, current, kb, {**{key: value for key, value in original_doc.items() if key not in {"id", "status"}}, "status": status})
                         _restore_kb_configuration(db, kb, original_kb_config, applied_kb_config)
+                        restore_compilation(db, kb, current.id, retired)
                         db.execute(delete(Task).where(Task.doc_id == current.id))
                         if original_tasks:
                             db.execute(Task.__table__.insert(), original_tasks)
@@ -741,6 +754,12 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                 # Do not retire during compensation: its original Task may
                 # become current again. Confirmed SQL retirement comes first.
                 retire_task_image_reservations(db, selection.task_ids, document_id=selection.document_id)
+                if compilation_scope is not None:
+                    from core.utils.compilation_index import CompilationIndex
+
+                    # Reader visibility was removed in the source transaction.
+                    # Delete native keys only after compensation can no longer run.
+                    CompilationIndex(*compilation_scope).remove([entry["payload"] for entry in retired])
 
 
 def ingest_selected(selected: list[Selection], principal_id: str, run: str, clear: bool, apply_kb: bool) -> bool | dict[str, Any]:

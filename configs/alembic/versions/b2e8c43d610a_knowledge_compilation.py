@@ -41,7 +41,7 @@ def upgrade() -> None:
         op.create_table(
             ROWS,
             sa.Column("tenant_id", sa.String(32), primary_key=True),
-            sa.Column("kb_id", sa.String(32), primary_key=True),
+            sa.Column("kb_id", sa.String(32), sa.ForeignKey(f"{SCHEMA}.{KB}.id", ondelete="CASCADE"), primary_key=True),
             sa.Column("id", sa.String(128), primary_key=True),
             sa.Column("domain", sa.String(16), nullable=False),
             sa.Column("doc_id", sa.String(32), nullable=False),
@@ -55,7 +55,7 @@ def upgrade() -> None:
             VERSIONS,
             sa.Column("id", sa.String(32), primary_key=True),
             sa.Column("tenant_id", sa.String(32), nullable=False),
-            sa.Column("kb_id", sa.String(32), nullable=False),
+            sa.Column("kb_id", sa.String(32), sa.ForeignKey(f"{SCHEMA}.{KB}.id", ondelete="CASCADE"), nullable=False),
             sa.Column("file_id", sa.String(128), nullable=False),
             sa.Column("author_id", sa.String(32), nullable=False),
             sa.Column("message", sa.String(512), nullable=False),

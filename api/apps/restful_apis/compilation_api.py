@@ -201,6 +201,8 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
         key = (kb.tenant_id, kb.id, row.id)
         manifests = await thread_pool_exec(index.write, [page])
         try:
+            if "input_document_ids" in prior:
+                manifests[0]["input_document_ids"] = prior["input_document_ids"]
             row.payload = manifests[0]
             db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit artifact", body.comments or ""))
             await db.commit()

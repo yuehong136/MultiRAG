@@ -102,10 +102,14 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     with store.activate():
         for _ in range(2):
             await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
+        page = next(r for r in store.rows.values() if r["compile_kwd"] == "artifact_page")
+        page.update(manual_edit=True, content_with_weight=page["content_with_weight"] + " edited")
+        await worker.compile_artifacts(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
     assert extractor.await_count == 2
     assert chat.async_chat.await_count == 1
     pages = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
     assert len(pages) == 1
+    assert pages[0]["content_with_weight"].endswith(" edited")
     assert pages[0]["outlinks_kwd"] == ["concept/space"]
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]

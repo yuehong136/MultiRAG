@@ -141,6 +141,7 @@ def _successful_delete_side_effects(*, remaining_refs: int = 0, delete_file_rowc
         [
             _FakeMutationResult(1),  # delete document
             _FakeMutationResult(1),  # update kb counters
+            _FakeMappingResult(rows=[]),  # retire derived rows
         ]
     )
     return side_effects
@@ -187,7 +188,8 @@ def test_delete_document_db_state_keeps_referenced_file_rows() -> None:
 
     assert snapshot is not None
     assert snapshot.orphan_file_payloads == ()
-    assert len(db.executed_statements) == 9
+    assert len(db.executed_statements) == 10
+    assert db.executed_statements[-1].table.name == "t_ai_compilation_rows"
 
 
 def test_delete_document_db_state_retries_transient_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
