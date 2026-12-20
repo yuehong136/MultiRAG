@@ -330,10 +330,14 @@ class PaddleOCRParser(RAGFlowPdfParser):
         algorithm: AlgorithmType = "PaddleOCR-VL",
         *,
         base_url: str | None = None,
+        sync_auth_scheme: str = "token",
         request_timeout: int = 600,
         algorithm_config: dict[str, Any] | None = None,
     ) -> None:
         """Initialize PaddleOCR parser."""
+        if sync_auth_scheme not in ("token", "Bearer"):
+            raise ValueError("PaddleOCR sync authentication must use token or Bearer")
+        self.sync_auth_scheme = sync_auth_scheme
         # Remote OCR does not use DeepDOC's local OCR/layout/table models.
         config = PaddleOCRConfig.from_kwargs(
             base_url=base_url or (os.getenv("PADDLEOCR_BASE_URL", "") if api_url is None else ""),
@@ -538,10 +542,13 @@ class PaddleOCRParser(RAGFlowPdfParser):
         payload = self._build_payload(config)
         payload.update(file=base64.b64encode(data).decode("ascii"), fileType=file_type)
 
+        if urlsplit(config.api_url).path.rstrip("/").endswith("/layout-parsing"):
+            payload["algorithm"] = config.algorithm
+
         # Prepare headers
         headers = {"Content-Type": "application/json", "Client-Platform": "ragflow"}
         if config.access_token:
-            headers["Authorization"] = f"token {config.access_token}"
+            headers["Authorization"] = f"{self.sync_auth_scheme} {config.access_token}"
 
         self.logger.info("[PaddleOCR] invoking API")
         if callback:
@@ -746,6 +753,10 @@ class PaddleOCRParser(RAGFlowPdfParser):
                 if not isinstance(layout, dict) or not isinstance(layout.get("prunedResult", {}), dict):
                     raise ValueError("[PaddleOCR] invalid layout page result")
                 layout_blocks = layout.get("prunedResult", {}).get("parsing_res_list", [] if ocr is not None else None)
+                markdown = layout.get("markdown")
+                if layout_blocks is None and isinstance(markdown, dict) and isinstance(markdown.get("text"), str):
+                    # Local layout services can return only Markdown for a page.
+                    layout_blocks = [{"block_content": markdown["text"], "block_label": "text"}]
                 if not isinstance(layout_blocks, list):
                     raise ValueError("[PaddleOCR] response missing parsing_res_list array")
                 for block in layout_blocks:

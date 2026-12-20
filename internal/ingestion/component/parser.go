@@ -292,7 +292,13 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 	}
 
-	dispatched := dispatchParse(ctx, fileTypeExt, filename, binary, c.Param.Setups)
+	dispatched, handledVision, err := maybeDispatchPDFVision(ctx, fileTypeExt, filename, binary, inputs, c.Param.Setups)
+	if err != nil {
+		return nil, err
+	}
+	if !handledVision {
+		dispatched = dispatchParse(ctx, fileTypeExt, filename, binary, c.Param.Setups)
+	}
 	if dispatched.Err != nil {
 		return nil, dispatched.Err
 	}

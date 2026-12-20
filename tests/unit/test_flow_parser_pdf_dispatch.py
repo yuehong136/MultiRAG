@@ -1,0 +1,233 @@
+import json
+from contextlib import nullcontext
+from io import BytesIO
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+import requests
+from pypdf.errors import PdfReadError
+from reportlab.pdfgen import canvas
+
+from core.flow.chunker.token_chunker import TokenChunker, TokenChunkerParam
+from core.flow.parser import parser as flow
+from core.flow.parser.parser import Parser, ParserParam
+from deepdoc.parser.pdf_parser import RAGFlowPdfParser
+
+
+def pdf_fixture() -> bytes:
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=(200, 100))
+    for number in range(1, 4):
+        if number != 2:
+            pdf.drawString(10, 60, f"TEXT-{number}")
+        pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
+
+
+def pipeline_parser(method: str, **options: Any) -> Parser:
+    parser = Parser.__new__(Parser)
+    param = ParserParam()
+    param.setups = {"pdf": param.setups["pdf"] | {"parse_method": method} | options}
+    param.check()
+    parser._param = param
+    parser._canvas = SimpleNamespace(_tenant_id="owner", _doc_id="")
+    parser._id = "pdf"
+    parser.callback = lambda *_args, **_kwargs: None
+    return parser
+
+
+@pytest.mark.parametrize("method", ["plain text", "plaintext", "plain_text"])
+async def test_plain_pages_to_chunker(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    parser = pipeline_parser(method)
+    monkeypatch.setattr(flow.FileService, "get_blob", lambda *_: pdf_fixture())
+    await parser._invoke(name="input.pdf", file={"created_by": "reader", "id": "file"})
+    items = parser.output("json")
+    assert [(item["page_number"], item["text"].strip()) for item in items] == [(1, "TEXT-1"), (2, ""), (3, "TEXT-3")]
+    meta = parser.output("file")
+    assert meta["page_count"] == 3 and meta["parse_method"] == "plain_text" and meta["id"] == "file"
+    chunker = TokenChunker.__new__(TokenChunker)
+    chunker._id = "chunker"
+    chunker.callback = parser.callback
+    chunker._param = TokenChunkerParam()
+    chunker._param.delimiter_mode = "one"
+    await chunker._invoke(name="input.pdf", file=meta, output_format=parser.output("output_format"), json=items)
+    assert chunker.output("chunks")[0]["text"].split() == ["TEXT-1", "TEXT-3"]
+
+
+def test_plain_invalid_document_fails() -> None:
+    parser = pipeline_parser("plain_text")
+    with pytest.raises(PdfReadError):
+        parser._pdf("invalid.pdf", b"not a PDF")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_vision_real_pages_and_blank_answer(monkeypatch: pytest.MonkeyPatch, fail: bool) -> None:
+    parser = pipeline_parser("model:" + "a" * 32)
+    monkeypatch.setattr(flow, "resolve_pdf_parser", lambda _tenant, ref: (ref, None))
+    monkeypatch.setattr(flow, "db_connection", nullcontext)
+    lookup = Mock(return_value={"llm_factory": "fixture"})
+    monkeypatch.setattr(flow, "get_model_config_by_type_and_name", lookup)
+    vision = Mock()
+    vision.describe_with_prompt.side_effect = ["First", RuntimeError("private details") if fail else "", "Third"]
+    monkeypatch.setattr(flow, "LLMBundle", Mock(return_value=vision))
+    monkeypatch.setattr(RAGFlowPdfParser, "__init__", lambda _self: None)
+    if fail:
+        with pytest.raises(RuntimeError, match="Vision model failed"):
+            parser._pdf("input.pdf", pdf_fixture())
+        assert vision.describe_with_prompt.call_count == 2
+        return
+    parser._pdf("input.pdf", pdf_fixture())
+    lookup.assert_called_once_with(None, "owner", "image2text", "model:" + "a" * 32)
+    assert vision.describe_with_prompt.call_count == 3
+    assert parser.output("file")["page_count"] == 3
+    items = parser.output("json")
+    assert [i["text"] for i in items] == ["First", "", "Third"]
+    for i, item in enumerate(items, 1):
+        assert item["page_number"] == i
+        assert item["positions"] == item["_pdf_positions"] == [[i, 0, 200, 0, 100]]
+
+
+@pytest.mark.parametrize(
+    ("provider", "setup", "expected"),
+    [
+        ("PaddleOCR", {"paddleocr_algorithm": "PP-StructureV3"}, {"algorithm": "PP-StructureV3"}),
+        ("OpenDataLoader", {"hybrid": "local", "image_output": "embed", "sanitize": False, "opendataloader_timeout": 42}, {"hybrid": "local", "image_output": "embed", "sanitize": False}),
+        ("SoMark", {"somark_formula_format": "mathml", "somark_keep_header_footer": True}, {}),
+        ("MinerU", {"mineru_backend": "vlm-http-client", "mineru_timeout_seconds": 23}, {"request_timeout": 23}),
+    ],
+)
+def test_ocr_options_reach_registered_driver(monkeypatch: pytest.MonkeyPatch, provider: str, setup: dict[str, Any], expected: dict[str, Any]) -> None:
+    model_id = "model:" + "a" * 32
+    parser = pipeline_parser(model_id, **setup)
+    lookup = Mock(return_value={"llm_factory": provider})
+    monkeypatch.setattr(flow, "get_model_config_by_type_and_name", lookup)
+    monkeypatch.setattr(flow, "resolve_pdf_parser", lambda _tenant, ref: (provider, ref))
+    monkeypatch.setattr(flow, "db_connection", nullcontext)
+
+    class Driver:
+        mineru_backend = "pipeline"
+        element_formats = {"image": "url"}
+        feature_config = {"keep_header_footer": False}
+        timeout = 600
+        extract_positions = staticmethod(RAGFlowPdfParser.extract_positions)
+
+        def parse_pdf(self, **kwargs: Any) -> tuple[list[tuple[str, str, str]], list[Any]]:
+            assert kwargs["parse_method"] == "pipeline" and kwargs["binary"] == b"pdf"
+            assert expected.items() <= kwargs.items()
+            if provider == "MinerU":
+                assert self.mineru_backend == "vlm-http-client"
+            if provider == "SoMark":
+                assert self.feature_config["keep_header_footer"] is True
+                assert self.element_formats == {"image": "url", "formula": "mathml"}
+            if provider == "OpenDataLoader":
+                assert self.timeout == 42
+            return [("Recognized", "text", "@@3\t1\t2\t3\t4##")], []
+
+        def crop(self, *_args: Any) -> None:
+            return None
+
+    driver = Driver()
+    monkeypatch.setattr(flow, "LLMBundle", Mock(return_value=SimpleNamespace(mdl=driver)))
+    parser._pdf("sample.pdf", b"pdf")
+    lookup.assert_called_once_with(None, "owner", "ocr", model_id)
+    item = parser.output("json")[0]
+    assert item["text"] == "Recognized" and item["_pdf_positions"] == [[3, 1, 2, 3, 4]]
+    assert item["page_number"] == 3
+    assert driver.timeout == 600 and driver.mineru_backend == "pipeline" and driver.feature_config == {"keep_header_footer": False}
+
+
+def task_response(payload: dict[str, Any], status: int = 200) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = "application/json"
+    response._content = json.dumps(payload).encode()
+    response._content_consumed = True
+    return response
+
+
+@pytest.mark.parametrize("scenario", ["success", "wrong-id", "missing-id", "failure", "timeout"])
+def test_mineru_json_task_protocol(monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    from deepdoc.parser.mineru_parser import MinerUParser
+
+    server = "http://mineru.invalid"
+    monkeypatch.setenv("MINERU_API_KEY", "key")
+    monkeypatch.setenv("MINERU_APISERVER", server)
+    post = Mock(return_value=task_response({"data": {"task_id": "../oops" if scenario == "missing-id" else "task-1"}}, 202))
+    get = Mock(
+        side_effect=[
+            task_response({"status": "pending"}, 202),
+            task_response(
+                {"task_id": "other" if scenario == "wrong-id" else "task-1", "status": "failed" if scenario == "failure" else "success", "results": {"document": {"md_content": "### Content"}}}
+            ),
+        ]
+    )
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests, "get", get)
+    parser = MinerUParser(mineru_api=server)
+
+    def parse() -> Any:
+        return parser.parse_pdf("input.pdf", pdf_fixture(), parse_method="pipeline", request_timeout=0.05 if scenario == "timeout" else 5.0)
+
+    if scenario == "success":
+        sections, tables = parse()
+        assert sections == [("### Content", "text", "")] and not tables
+        assert get.call_count == 2
+        assert get.call_args.args[0] == f"{server}/tasks/task-1/result"
+        for call in [post.call_args, get.call_args]:
+            assert call.kwargs["headers"]["Authorization"] == "Bearer key"
+            assert call.kwargs["allow_redirects"] is False
+    else:
+        with pytest.raises((RuntimeError, TimeoutError), match=r"task ID|task failed|timed out"):
+            parse()
+        if scenario == "missing-id":
+            get.assert_not_called()
+
+
+def test_docling_api_key_stays_on_configured_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deepdoc.parser.docling_parser import DoclingParser
+
+    monkeypatch.setenv("DOCLING_SERVER_URL", "https://operator.invalid")
+    monkeypatch.setenv("DOCLING_API_KEY", "key")
+    post = Mock(side_effect=[task_response({"results": [{"text": "body"}]}) for _ in range(2)])
+    monkeypatch.setattr(requests, "post", post)
+    parser = DoclingParser()
+    for url in ["https://operator.invalid", "https://other.invalid"]:
+        parser._parse_pdf_remote("sample.pdf", binary=b"pdf", docling_server_url=url)
+    first, second = post.call_args_list
+    assert first.kwargs["headers"] == {"Authorization": "Bearer key"}
+    assert first.kwargs["allow_redirects"] is False
+    assert "headers" not in second.kwargs
+
+
+def test_paddleocr_local_bearer_algorithm_and_markdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.llm.ocr_model import PaddleOCROcrModel
+
+    endpoint = "http://ocr.invalid/layout-parsing"
+    config = {"paddleocr_api_url": endpoint, "paddleocr_access_token": "fixture", "paddleocr_auth_scheme": "Bearer"}
+    post = Mock(return_value=task_response({"errorCode": 0, "result": {"layoutParsingResults": [{"markdown": {"text": "# Title"}}]}}))
+    monkeypatch.setattr(requests, "post", post)
+    model = PaddleOCROcrModel(config, "fixture")
+    sections, _ = model.parse_pdf("input.pdf", binary=pdf_fixture(), parse_method="pipeline", algorithm="PP-StructureV3")
+    assert sections[0][0] == "# Title"
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer fixture"
+    assert post.call_args.kwargs["json"]["algorithm"] == "PP-StructureV3"
+    assert post.call_args.kwargs["allow_redirects"] is False
+    for bad in ("Basic", "Bearer\nX-Other: bad", "bearer"):
+        with pytest.raises(ValueError, match="token or Bearer"):
+            PaddleOCROcrModel(config | {"paddleocr_auth_scheme": bad}, "fixture")
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("mode", ["TCADP", "tcadp_parser", "tcadp parser"])
+def test_tcadp_alias_forwards_format_and_positions(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    driver = Mock(outlines=[], page_images=[])
+    driver.parse_pdf.return_value = ([("recognized", "@@2\t0\t100\t5\t20##")], [])
+    constructor = Mock(return_value=driver)
+    monkeypatch.setattr(flow, "TCADPParser", constructor)
+    parser = pipeline_parser(mode, table_result_type="2", markdown_image_response_type="0")
+    parser._pdf("sample.pdf", b"pdf")
+    constructor.assert_called_once_with(table_result_type="2", markdown_image_response_type="0")
+    assert parser.output("json")[0]["_pdf_positions"] == [[2, 0.0, 100.0, 5.0, 20.0]]

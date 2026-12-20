@@ -3,10 +3,11 @@
 package parser
 
 import (
+	"context"
 	"fmt"
 )
 
-func (p *PDFParser) ParseWithResult(filename string, data []byte) ParseResult {
+func (p *PDFParser) parseDeepDoc(ctx context.Context, filename string, data []byte) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}

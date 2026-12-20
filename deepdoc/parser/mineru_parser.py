@@ -23,6 +23,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -255,6 +256,53 @@ class MinerUParser(RAGFlowPdfParser):
     def _run_mineru(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None, *, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER) -> Path:
         return self._run_mineru_api(input_path, output_dir, options, callback, page_from=page_from, page_to=page_to)
 
+    @staticmethod
+    def _task_payload(response: requests.Response) -> dict[str, Any]:
+        # Always bound the decompressed size and keep the provider body out of errors.
+        raw = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            raw.extend(chunk)
+            if len(raw) > 64 * 1024 * 1024:
+                raise RuntimeError("[MinerU] task response too large")
+        try:
+            payload = json.loads(raw)
+        except (UnicodeError, ValueError):
+            raise RuntimeError("[MinerU] invalid task response") from None
+        if not isinstance(payload, dict) or payload.get("error") or payload.get("code") not in (None, 0, 200, "0", "200"):
+            raise RuntimeError("[MinerU] task rejected")
+        return payload
+
+    def _poll_markdown_task(self, response: requests.Response, headers: dict[str, str], deadline: float) -> str:
+        payload = self._task_payload(response)
+        data = payload.get("data")
+        nested_id = data.get("task_id") if isinstance(data, dict) else None
+        task_id = payload.get("task_id", nested_id)
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", task_id) or nested_id not in (None, task_id):
+            raise RuntimeError("[MinerU] invalid task ID")
+        endpoint = f"{self.mineru_api}/tasks/{task_id}/result"
+        while (remaining := deadline - time.monotonic()) > 0:
+            with requests.get(endpoint, headers=headers, timeout=remaining, allow_redirects=False, stream=True) as result:
+                if result.status_code not in (200, 202):
+                    raise RuntimeError(f"[MinerU] task lookup HTTP {result.status_code}")
+                payload = self._task_payload(result)
+                state = payload.get("status", "pending" if result.status_code == 202 else "success")
+            if payload.get("task_id", task_id) != task_id:
+                raise RuntimeError("[MinerU] task ID mismatch")
+            if state in ("pending", "processing", "running"):
+                time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+                continue
+            files = payload.get("results")
+            if state != "success" or not isinstance(files, dict) or not files:
+                raise RuntimeError("[MinerU] task failed")
+            sections = []
+            for key in sorted(files):
+                entry = files[key]
+                if not isinstance(entry, dict) or not isinstance(entry.get("md_content"), str) or not entry["md_content"].strip():
+                    raise RuntimeError("[MinerU] empty task result")
+                sections.append(entry["md_content"])
+            return "\n\n".join(sections)
+        raise TimeoutError("[MinerU] task timed out")
+
     def _run_mineru_api(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Callable | None = None, *, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER) -> Path:
         pdf_file_path = str(input_path)
 
@@ -293,6 +341,9 @@ class MinerUParser(RAGFlowPdfParser):
         self.logger.info(f"[MinerU] request {options=}")
 
         headers = {"Accept": "application/json"}
+        if self.mineru_api and self.mineru_api == os.getenv("MINERU_APISERVER", "").rstrip("/") and (api_key := os.getenv("MINERU_API_KEY", "").strip()):
+            headers["Authorization"] = f"Bearer {api_key}"
+        deadline = time.monotonic() + options.request_timeout
         try:
             self.logger.info(f"[MinerU] invoke api: {self.mineru_api}/file_parse backend={options.backend} server_url={data.get('server_url')}")
             if callback:
@@ -305,10 +356,19 @@ class MinerUParser(RAGFlowPdfParser):
                     data=data,
                     headers=headers,
                     timeout=options.request_timeout,
+                    allow_redirects=False,
                     stream=True,
                 ) as response:
                     response.raise_for_status()
                     content_type = response.headers.get("Content-Type", "")
+                    if options.parse_method == "pipeline" and content_type.split(";", 1)[0].strip().lower() == "application/json":
+                        if response.status_code not in (200, 202):
+                            raise RuntimeError(f"[MinerU] task submit HTTP {response.status_code}")
+                        markdown = self._poll_markdown_task(response, headers, deadline)
+                        # Asynchronous servers supply Markdown only, without page coordinates.
+                        dest = Path(output_path) / f"{pdf_file_name}_content_list.json"
+                        dest.write_text(json.dumps([{"type": "text", "text": markdown}]), encoding="utf-8")
+                        return Path(output_path)
                     if not content_type.startswith("application/zip"):
                         raise RuntimeError(f"[MinerU] not zip returned from api: {content_type}")
                     self.logger.info(f"[MinerU] zip file returned, saving to {output_zip_path}...")
