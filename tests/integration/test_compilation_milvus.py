@@ -124,6 +124,7 @@ def test_partial_write_is_removed(compiled: tuple[CompilationIndex, dict[str, An
 def test_current_mapping_mixed_vectors_and_bm25(compiled: tuple[CompilationIndex, dict[str, Any]]) -> None:
     index, env = compiled
     store, reader, kb = index.store, env["reader"], index.kb_id
+    store.search_field_configs = store._load_search_field_configs()
     name = index.collection + "_mapped"
     assert not reader.has_collection(name)
     env["record"].update(mapped_collection=name, mapped_absent=False)
