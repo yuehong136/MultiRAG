@@ -1,11 +1,26 @@
 """Protect managed skill trees from generic File mutations."""
 
-from sqlalchemy import select
+from typing import Any
+
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import File, PythonSkillCoreSpace
 
 SKILL_SOURCES = ("skill_space", "skill", "skill_version", "skill_file", "skill_space_core")
+
+
+def file_folder_lock(tenant: str) -> Select[Any]:
+    """Serialize File and both Skills root creators using the Go FileDAO namespace."""
+    return select(func.pg_advisory_xact_lock(func.hashtextextended("multirag:file-folder:" + tenant, 0)))
+
+
+def ordinary_folders(tenant: str) -> Select[tuple[File]]:
+    return (
+        select(File)
+        .where(File.tenant_id == tenant, File.type == "folder", or_(File.source_type.is_(None), File.source_type.in_(("", "local", "system", "knowledgebase"))))
+        .order_by(File.create_time, File.id)
+    )
 
 
 def is_skill_managed(db: Session, identity: str, *, descendants: bool = False) -> bool:

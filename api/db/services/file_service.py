@@ -25,7 +25,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
-from api.skills.file_guard import SKILL_SOURCES
+from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
 from common import settings
@@ -217,18 +217,17 @@ class FileService(CommonService):
             raise ValueError("Tenant ID is required")
         if parent_id is not None and not cls.is_parent_folder_exist(db, parent_id, tenant_id):
             raise PermissionError("Folder not found")
-        stmt = select(File).where(File.tenant_id == tenant_id, File.type == FileType.FOLDER.value, File.source_type.in_(("", "local", "system", FileSource.KNOWLEDGEBASE)))
+        stmt = ordinary_folders(tenant_id)
         if parent_id is None:
             stmt = stmt.where(File.parent_id == File.id)
         else:
             stmt = stmt.where(File.parent_id == parent_id, File.name == name, File.id != parent_id)
-        stmt = stmt.order_by(File.create_time, File.id)
         candidates = db.scalars(stmt.limit(2)).all()
         if len(candidates) == 1 or (parent_id is None and candidates):
             return candidates[0].to_dict(), False
 
         # A row lock alone cannot protect a missing root. The key is shared with Go FileDAO.
-        db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended("multirag:file-folder:" + tenant_id, 0))))
+        db.execute(file_folder_lock(tenant_id))
         folders = db.scalars(stmt.with_for_update().execution_options(populate_existing=True)).all()
         if folders:
             keep = folders[0]
@@ -237,7 +236,8 @@ class FileService(CommonService):
                     # Local blobs use the parent ID as their bucket. Keep that ID for
                     # such children and never rewrite another tenant's ancestry.
                     children = select(File.id).where(
-                        File.parent_id == duplicate.id, or_(File.tenant_id != tenant_id, (File.type != FileType.FOLDER.value) & (File.source_type != FileSource.KNOWLEDGEBASE) & (File.location != ""))
+                        File.parent_id == duplicate.id,
+                        or_(File.tenant_id != tenant_id, (File.type != FileType.FOLDER.value) & File.source_type.is_distinct_from(FileSource.KNOWLEDGEBASE) & (File.location != "")),
                     )
                     if db.scalar(children.limit(1)) or db.scalar(select(File2Document.id).where(File2Document.file_id == duplicate.id).limit(1)):
                         duplicate.name = f"Recovered folder {duplicate.id}"
@@ -350,7 +350,10 @@ class FileService(CommonService):
         return db.query(cls.model).filter_by(tenant_id=tenant_id).count()
 
     @classmethod
-    def get_folder_size(cls, db: Session, folder_id: str, tenant_id: str) -> int:
+    def get_folder_size(cls, db: Session, folder_id: str, tenant_id: str | None = None) -> int:
+        if tenant_id is None:
+            # Legacy roots used the tenant ID directly without a parent row.
+            tenant_id = db.scalar(select(File.tenant_id).where(File.id == folder_id)) or folder_id
         size = 0
 
         def dfs(parent_id: str) -> None:
