@@ -2930,6 +2930,31 @@ class StudioShoot(_StudioRecord, Base):
     receipt: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
+class StudioSceneRun(_StudioRecord, Base):
+    """A frozen selection of scene or cue IDs. Only sanitized outputs survive a pause."""
+
+    __tablename__ = "t_ai_studio_scene_run"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_scene_run_request"),
+        sa.CheckConstraint("epoch >= 0 AND stored_bytes >= 0", name="ck_studio_scene_run_progress"),
+        sa.Index("ix_studio_scene_run_recent", "project_id", "updated_at", "id"),
+        sa.Index("ix_studio_scene_run_active", "tenant_id", "state", "due_at", postgresql_where=sa.text("state IN ('queued','running','pausing','stopping')")),
+        sa.CheckConstraint("state IN ('queued','running','pausing','stopping','paused','complete','partial','stopped')", name="ck_studio_scene_run_state"),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    revision_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    model_id: Mapped[str | None] = mapped_column(String(32))
+    epoch: Mapped[int] = mapped_column(Integer)
+    stored_bytes: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(16))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(32))
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    receipt: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class _ArtworkRecord:
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
     tenant_id: Mapped[str] = mapped_column(String(32))
