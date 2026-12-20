@@ -259,6 +259,8 @@ def change_password(username: str, password_data: PasswordUpdate, user=Depends(a
 def alter_user_activate_status(username: str, status_data: ActivateStatusUpdate, user=Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[None]:
     """更新用户激活状态"""
     try:
+        if user.email == username:
+            return error_response(f"can't alter current user status: {username}", 409)
         msg = UserMgr.update_user_activate_status(db, username, status_data.activate_status)
         return success_response(None, msg)
     except AdminException as e:

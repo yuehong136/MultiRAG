@@ -81,3 +81,21 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
         store.conn.remove_bucket(physical)
         assert not store.conn.bucket_exists(physical)
         journal.event("bucket-cleanup-readback", bucket=physical, absent=True)
+
+
+def test_admin_cannot_toggle_own_activation(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    from api.db.db_models import User
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    path = "/api/v1/admin/users/admin@sandbox.invalid/activate"
+    for denied in ({}, headers["user"]):
+        assert http.put(path, headers=denied, json={"activate_status": "off"}).status_code in (401, 403)
+    for value in ("on", "off"):
+        rejected = http.put(path, headers=headers["admin"], json={"activate_status": value})
+        assert rejected.json()["code"] == 409
+    with sessions() as reader:
+        assert reader.get(User, "owned-sandbox-admin").is_active is True
+    other = http.put("/api/v1/admin/users/user@sandbox.invalid/activate", headers=headers["admin"], json={"activate_status": "off"})
+    assert other.json()["code"] == 0
+    with sessions() as reader:
+        assert reader.get(User, "owned-sandbox-user").is_active is False
