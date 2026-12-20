@@ -86,6 +86,7 @@ def test_pinned_assets_remain_private_and_require_release(image_http_api: dict[s
     s.request("POST", shelf, 404, json={**add, "version_id": initial["base_version_id"]})
     s.request("POST", shelf, 404, json={**add, "layer_id": key()})
     item = s.data("POST", shelf, 201, json=add)
+    assert item["thumbnail_file_id"] and "file_id" not in item
     assert s.data("POST", shelf, 201, json={**add, "request_id": key()}) == item
     assert s.data("GET", shelf)["items"] == [item]
     s.request("GET", shelf, 404, "other")

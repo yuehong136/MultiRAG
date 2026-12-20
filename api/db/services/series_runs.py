@@ -11,6 +11,7 @@ from api.db.db_models import ImageSeries, ImageSeriesRun, ImageVersion
 from api.db.services import layout_drafts, series_drafts, series_plans
 from api.db.services.artwork_store import Owner, digest, missing, now
 from api.db.services.image_request import ImageGenerationError
+from api.media.layout_protocol import SIZES
 from api.media.series_protocol import RetryRow, Sheet, StartRun
 
 
@@ -33,7 +34,7 @@ async def status(db: AsyncSession, owner: Owner, work: str, key: str, run_id: st
     items = []
     for row in run.items:
         item = {k: row[k] for k in ("id", "alias", "state", "error", "attempts")}
-        item["selected"] = list(row["cells"])
+        item["selected"] = [slot for slot in SIZES if slot in row["cells"]]
         item["outputs"] = [{k: v for k, v in out.items() if k not in {"file_id", "spec", "input"}} | {"available": out["version_id"] in available} for out in row["outputs"]]
         items.append(item)
     return {

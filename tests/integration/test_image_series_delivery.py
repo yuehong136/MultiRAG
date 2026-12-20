@@ -77,6 +77,7 @@ def test_six_layered_versions_and_verified_pack(image_http_api: dict[str, Any], 
     run = end + "/" + a
     result = s.wait(run)
     assert result["state"] == "complete" and len(outputs(result)) == 6, result["items"]
+    assert all(item["selected"] == ["square", "wide", "story"] for item in result["items"])
     s.request("GET", run, 404, "other")
     s.request("POST", end, 409, json={**command, "revision": 3})
     assert s.data("GET", path)["runs"][0]["id"] == a
@@ -124,7 +125,7 @@ def test_row_atomic_cleanup_and_retry_does_not_reissue_success(image_http_api: d
     command = plans(s, path, data)
     start = s.data("GET", w)["version_count"]
     count = len(s.calls)
-    writes = []
+    writes: list[str] = []
     original = layout_delivery.store_runtime_image
 
     def fail(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -244,7 +245,8 @@ def test_cross_work_product_and_background_are_verified_before_and_after_use(ima
         s.request("POST", archive, 403, json=pack)
         s.request("GET", run, 403)
     with Image.open(BytesIO(s.request("POST", archive, json=pack).content)) as png:
-        assert png.getpixel((5, 5))[:3] == (255, 255, 0)
+        pixel = png.getpixel((5, 5))
+        assert isinstance(pixel, tuple) and pixel[:3] == (255, 255, 0)
     render = s.data("POST", w + "/versions/" + output["version_id"] + "/renders", 202, json={"request_id": key(), "purpose": "video_frame", "format": "png"})
     ready = s.wait(w + "/renders/" + render["id"])
     s.image(ready["file_id"], 404, "other")

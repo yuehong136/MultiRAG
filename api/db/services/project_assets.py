@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from api.db.db_models import ImageArtwork, ImageProjectAsset, ImageRender, ImageSeries, ImageVersion
+from api.db.services.artwork_queries import version_file
 from api.db.services.artwork_renders import _capacity, _load
 from api.db.services.artwork_store import Owner, digest, missing, now, touch
 from api.db.services.file_service import RuntimeAttachmentError
@@ -96,6 +97,7 @@ async def _summaries(db: AsyncSession, owner: Owner, work: str, key: str | None 
             ImageArtwork.title,
             ImageProjectAsset.version_id,
             number.label("number"),
+            version_file(owner, "thumbnail").label("thumbnail_file_id"),
             ImageProjectAsset.layer_id,
             ImageProjectAsset.role,
             ImageProjectAsset.digest,
