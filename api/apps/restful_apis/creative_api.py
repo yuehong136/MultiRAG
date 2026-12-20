@@ -5,7 +5,7 @@ import shutil
 from collections.abc import Callable, Coroutine
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -14,11 +14,13 @@ from starlette.datastructures import UploadFile
 
 from api.db.db_models import get_async_db
 from api.db.services import studio_assets as assets
+from api.db.services import studio_jobs as jobs
+from api.db.services import studio_planner as planner
 from api.db.services import studio_store as store
 from api.identity.principal import AuthenticationSource, Principal
 from api.media.artwork_pixels import fonts
 from api.media.studio_codec import MAX_UPLOAD
-from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Fork, Freeze, Id, ImportSource, Key, StudioError
+from api.media.studio_protocol import FPS, SIZES, Commit, Create, Edit, Export, Fork, Freeze, Id, ImportSource, Key, Plan, StudioError
 from api.utils.api_utils import async_current_user
 
 
@@ -165,3 +167,54 @@ async def freeze(project_id: Id, key: RequestKey, body: Freeze, owner: Owner, db
 @router.get("/projects/{project_id}/assets/{asset_id}/content/{variant}")
 async def asset_content(project_id: Id, asset_id: Id, variant: Literal["original", "proxy", "poster"], request: Request, owner: Owner, db: Database) -> Response:
     return await assets.read(db, owner, project_id, asset_id, variant, request.headers.get("range"), request.method == "HEAD")
+
+
+@router.get("/planners")
+async def planners(owner: Owner, db: Database) -> dict[str, Any]:
+    owner.require(True)
+    return _ok({"items": await planner.choices(db, owner.tenant_id), "max_output": planner.MAX_OUTPUT})
+
+
+@router.post("/projects/{project_id}/plans", status_code=202)
+async def propose(project_id: Id, body: Plan, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    item, start = await jobs.reserve(db, owner, project_id, key, body)
+    if start:
+        tasks.add_task(jobs.run, owner, project_id, item["id"], body)
+    return _ok(item)
+
+
+@router.post("/projects/{project_id}/exports", status_code=202)
+async def export(project_id: Id, body: Export, key: RequestKey, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    item, start = await jobs.reserve(db, owner, project_id, key, body)
+    if start:
+        tasks.add_task(jobs.run, owner, project_id, item["id"])
+    return _ok(item)
+
+
+@router.get("/projects/{project_id}/jobs")
+async def receipts(project_id: Id, owner: Owner, db: Database, branch_id: Id | None = None) -> dict[str, Any]:
+    return _ok(await jobs.recent(db, owner, project_id, branch_id))
+
+
+@router.get("/projects/{project_id}/jobs/{job_id}")
+async def status(project_id: Id, job_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(jobs.view(await jobs.find(db, owner, project_id, job_id)))
+
+
+@router.post("/projects/{project_id}/jobs/{job_id}/cancel")
+async def cancel(project_id: Id, job_id: Id, owner: Owner, db: Database) -> dict[str, Any]:
+    return _ok(await jobs.cancel(db, owner, project_id, job_id))
+
+
+@router.post("/projects/{project_id}/jobs/{job_id}/resume", status_code=202)
+async def resume(project_id: Id, job_id: Id, owner: Owner, db: Database, tasks: BackgroundTasks) -> dict[str, Any]:
+    item, start = await jobs.resume(db, owner, project_id, job_id)
+    if start:
+        tasks.add_task(jobs.run, owner, project_id, item["id"])
+    return _ok(item)
+
+
+@router.head("/projects/{project_id}/jobs/{job_id}/content", include_in_schema=False)
+@router.get("/projects/{project_id}/jobs/{job_id}/content")
+async def delivery(project_id: Id, job_id: Id, owner: Owner, db: Database, request: Request) -> Response:
+    return await jobs.content(db, owner, project_id, job_id, request.headers.get("range"), request.method == "HEAD")

@@ -1,0 +1,277 @@
+"""Durable project receipts and lease-checked publication. No paid retry after process loss."""
+
+import asyncio
+import logging
+import shutil
+import threading
+from contextlib import suppress
+from datetime import UTC, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import Response
+
+from api.db.db_models import StudioJob, StudioRevision, async_db_connection
+from api.db.services import studio_planner as planner
+from api.db.services.artwork_store import digest, now
+from api.db.services.studio_store import Actor, Json, asset_view, replay, required
+from api.media import studio_storage as storage
+from api.media.model_use import hold_registration
+from api.media.studio_handoff import Media, budget, deliver, selected
+from api.media.studio_protocol import Cut, Export, Plan, StudioError
+from common.asyncio_utils import LoopLocalSemaphore, finish_owned_work
+
+_log = logging.getLogger(__name__)
+_queue = timedelta(minutes=5)
+_lease = timedelta(minutes=3)
+_renders = LoopLocalSemaphore(2)
+_plans = LoopLocalSemaphore(5)
+_ACTIVE = ("queued", "running")
+
+
+def state(job: StudioJob) -> str:
+    return "interrupted" if job.state in _ACTIVE and job.due_at and job.due_at <= now() else job.state
+
+
+def view(job: StudioJob) -> Json:
+    meta = job.result.get("file", {})
+    return {
+        "id": job.id,
+        "revision_id": job.revision_id,
+        "kind": job.kind,
+        "state": state(job),
+        "created_at": job.created_at.astimezone(UTC),
+        "model": job.payload.get("model"),
+        "clip_id": job.payload.get("clip_id"),
+        "items": job.result.get("items", []),
+        "error": job.result.get("error"),
+        "bytes": meta.get("bytes"),
+        "sha256": meta.get("sha256"),
+        "tokens": job.result.get("tokens"),
+        "cost_usd": job.result.get("cost_usd"),
+        "price_source": job.result.get("price_source"),
+    }
+
+
+async def recent(db: AsyncSession, owner: Actor, pid: str, bid: str | None) -> Json:
+    await owner.project(db, pid)
+    query = owner.rows(StudioJob).where(StudioJob.project_id == pid)
+    if bid:
+        await owner.branch(db, pid, bid)
+        revisions = owner.rows(StudioRevision).with_only_columns(StudioRevision.id).where(StudioRevision.branch_id == bid)
+        query = query.where(StudioJob.revision_id.in_(revisions))
+    return {"items": [view(j) for j in await db.scalars(query.order_by(StudioJob.created_at.desc()).limit(50))]}
+
+
+async def find(db: AsyncSession, owner: Actor, pid: str, jid: str, *, lock: bool = False) -> StudioJob:
+    return await required(db, owner.rows(StudioJob).where(StudioJob.id == jid, StudioJob.project_id == pid), lock=lock)
+
+
+async def _available(db: AsyncSession, owner: Actor, pid: str, kind: str) -> None:
+    query = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.state.in_(_ACTIVE), StudioJob.due_at > now())
+    if await db.scalar(query.where(StudioJob.kind == kind)):
+        raise StudioError("job_busy", 409)
+
+
+async def _current(db: AsyncSession, owner: Actor, pid: str, rev: StudioRevision) -> None:
+    if (await owner.branch(db, pid, rev.branch_id)).head != rev.number:
+        raise StudioError("revision_changed", 412)
+
+
+async def _inputs(db: AsyncSession, owner: Actor, pid: str, kind: str, doc: Cut) -> dict[str, Media]:
+    items = await owner.assets(db, pid, doc.media() if kind == "package" else selected(doc))
+    inputs = {k: Media(asset_view(v), v.files) for k, v in items.items()}
+    budget(doc, kind, inputs)
+    return inputs
+
+
+async def reserve(db: AsyncSession, owner: Actor, pid: str, key: str, body: Plan | Export) -> tuple[Json, bool]:
+    kind = "plan" if isinstance(body, Plan) else body.kind
+    owner.require(kind == "plan")
+    await owner.project(db, pid, lock=True)
+    fp = digest([kind, body.model_dump()])
+    existing = await db.scalar(owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.request_id == key))
+    if existing:
+        replay(existing, fp)
+        return view(existing), False
+    await _available(db, owner, pid, kind)
+    revision = await owner.revision(db, pid, body.revision_id)
+    doc = Cut.model_validate(revision.document)
+    payload: Json = {}
+    if isinstance(body, Plan):
+        await _current(db, owner, pid, revision)
+        planner.context(body, doc, await owner.assets(db, pid, set(body.assets)))
+        if not await hold_registration(db, body.model_id):
+            raise StudioError("model_unavailable", 404)
+        config, _ = await planner.configure(db, owner.tenant_id, body.model_id)
+        # The brief stays in memory only, including while waiting for a slot.
+        payload = {"model": config["llm_name"], "registration": planner.registration(config), "clip_id": body.clip_id}
+    else:
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            raise StudioError("media_unavailable", 503)
+        await _inputs(db, owner, pid, kind, doc)
+        # Also bound retained derivatives, separately from the original media quota.
+        delivered = owner.rows(StudioJob).where(StudioJob.project_id == pid, StudioJob.kind != "plan", StudioJob.state == "complete")
+        used = await db.scalar(delivered.with_only_columns(func.sum(StudioJob.result["file"]["bytes"].as_integer())))
+        if (used or 0) >= 8 * 1024**3:
+            raise StudioError("delivery_limit", 413)
+    row = StudioJob(**owner.fields(key, fp), project_id=pid, revision_id=revision.id, kind=kind, state="queued", due_at=now() + _queue, payload=payload, result={})
+    db.add(row)
+    await db.commit()
+    return view(row), True
+
+
+async def cancel(db: AsyncSession, owner: Actor, pid: str, jid: str) -> Json:
+    job = await find(db, owner, pid, jid, lock=True)
+    if state(job) in _ACTIVE:
+        if job.kind == "plan" and job.state == "running":
+            raise StudioError("already_dispatched", 409)
+        job.state = "cancelled"
+        job.lease = job.due_at = None
+        await db.commit()
+    return view(job)
+
+
+async def resume(db: AsyncSession, owner: Actor, pid: str, jid: str) -> tuple[Json, bool]:
+    await owner.project(db, pid, lock=True)
+    job = await find(db, owner, pid, jid, lock=True)
+    if job.kind == "plan":
+        raise StudioError("paid_retry_forbidden", 409)
+    if state(job) != "interrupted":
+        return view(job), False
+    await _available(db, owner, pid, job.kind)
+    job.state = "queued"
+    job.lease = None
+    job.due_at = now() + _queue
+    job.result = {}
+    await db.commit()
+    return view(job), True
+
+
+async def content(db: AsyncSession, owner: Actor, pid: str, jid: str, header: str | None, head: bool) -> Response:
+    job = await find(db, owner, pid, jid)
+    if job.state != "complete" or "file" not in job.result:
+        raise StudioError("delivery_missing", 404)
+    await db.commit()
+    return await storage.content(storage.bucket(owner.tenant_id, owner.owner_id), job.result["file"], header, head, "handoff.zip" if job.kind == "package" else "review.mp4")
+
+
+async def _claim(owner: Actor, pid: str, jid: str, lease: str) -> StudioJob | None:
+    async with async_db_connection() as db:
+        job = await find(db, owner, pid, jid, lock=True)
+        if state(job) != "queued":
+            return None
+        job.lease = lease
+        job.due_at = now() + _lease
+        job.state = "running"
+        await db.commit()
+        return job
+
+
+async def _heartbeat(owner: Actor, pid: str, jid: str, lease: str, stop: threading.Event) -> None:
+    try:
+        while not stop.is_set():
+            await asyncio.sleep(10)
+            async with async_db_connection() as db:
+                job = await find(db, owner, pid, jid, lock=True)
+                if state(job) != "running" or job.lease != lease or not owner.allowed():
+                    return
+                job.due_at = now() + _lease
+                await db.commit()
+    finally:
+        stop.set()
+
+
+async def _plan(owner: Actor, job: StudioJob, body: Plan) -> Json:
+    async with async_db_connection() as db:
+        revision = await owner.revision(db, job.project_id, job.revision_id)
+        await _current(db, owner, job.project_id, revision)
+        doc = Cut.model_validate(revision.document)
+        assets = await owner.assets(db, job.project_id, set(body.assets))
+        content = planner.context(body, doc, assets)
+        config, price = await planner.configure(db, owner.tenant_id, body.model_id)
+        if planner.registration(config) != job.payload["registration"] or job.fingerprint != digest(["plan", body.model_dump()]):
+            raise StudioError("model_unavailable", 409)
+        await db.commit()
+    owner.require(True)
+    raw, meter = await planner.invoke(config, content)
+    result = await planner.bill(body.model_id, meter, price)
+    try:
+        result["items"] = planner.proposal(raw, body, doc, assets)
+    except StudioError as exc:
+        result["error"] = exc.code
+    return result
+
+
+async def _export(owner: Actor, job: StudioJob, space: str, pending: list[Json], stop: threading.Event) -> Json:
+    async with async_db_connection() as db:
+        revision = await owner.revision(db, job.project_id, job.revision_id)
+        doc = Cut.model_validate(revision.document)
+        inputs = await _inputs(db, owner, job.project_id, job.kind, doc)
+        await db.commit()
+
+    def check() -> None:
+        if stop.is_set():
+            raise StudioError("job_interrupted", 409)
+
+    def work() -> Json:
+        with TemporaryDirectory(prefix="studio-cut-") as folder:
+            file = deliver(Path(folder), space, job.kind, revision.id, revision.label, doc, inputs, check)
+            check()
+            return {"file": storage.put(space, file, "application/zip" if job.kind == "package" else "video/mp4", pending)}
+
+    return await finish_owned_work(asyncio.to_thread(work))
+
+
+async def _publish(owner: Actor, pid: str, jid: str, lease: str, result: Json, pending: list[Json]) -> None:
+    async with async_db_connection() as db:
+        job = await find(db, owner, pid, jid, lock=True)
+        if job.lease != lease or state(job) != "running":
+            return
+        if not owner.allowed(job.kind == "plan"):
+            result = {"error": "studio_disabled"}
+        error = result.get("error")
+        job.state = "interrupted" if error in ("dispatch_unknown", "job_interrupted") else "failed" if error else "complete"
+        job.lease = job.due_at = None
+        job.result = result
+        await db.flush()
+        if "file" in result:
+            pending.clear()
+        await db.commit()
+
+
+async def run(owner: Actor, pid: str, jid: str, plan: Plan | None = None) -> None:
+    """Run only the reservation this process won. A killed planner is never automatically redispatched."""
+    lease = uuid4().hex
+    pending: list[Json] = []
+    space = storage.bucket(owner.tenant_id, owner.owner_id)
+    stop = threading.Event()
+    try:
+        async with _plans if plan else _renders:
+            job = await _claim(owner, pid, jid, lease)
+            if not job:
+                return
+            worker = asyncio.create_task(_heartbeat(owner, pid, jid, lease, stop))
+            try:
+                owner.require(plan is not None)
+                if (job.kind == "plan") != (plan is not None):
+                    raise StudioError("invalid_plan")
+                result = await _plan(owner, job, plan) if plan else await _export(owner, job, space, pending, stop)
+            except StudioError as exc:
+                result = {"error": exc.code}
+            except Exception as exc:
+                _log.warning("Studio execution unavailable type=%s", type(exc).__name__)
+                result = {"error": "dispatch_unknown" if plan else "delivery_failed"}
+            finally:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+            await _publish(owner, pid, jid, lease, result, pending)
+    except Exception as exc:
+        _log.warning("Studio receipt interrupted type=%s", type(exc).__name__)
+    finally:
+        if pending:
+            await finish_owned_work(storage.discard(space, pending))
