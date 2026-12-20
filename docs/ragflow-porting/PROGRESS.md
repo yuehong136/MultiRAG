@@ -3,6 +3,10 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-20 · 83540185 后二十项本地集成
+
+从 `918229613ae8d013920c91a758c7b18639f2a27d` 起核对 20 项、854 条路径变动与 51 个子项。已派与连续本地定向验收末项均为 `226d0ff77c47799669402ba5026b5bc32dff3dac`。受验后端 `fcbb51f9e328280662690e21bb5b2a3c7ad68bd4`，Web pin `cbc6b3415e56d6275d0e5649d5858f169df8ed91`。Go 行为在生产 Python 的适配、会话编译与 Milvus 检索、Web 体验和本地验收限制见[逐项账本](batch-after-83540185.md)。下一项 `dde8b6d54c581042c73eb99e7df0cdd63b65d5db` 修复个人搜索列表中的团队搜索可见性。未推送，远程 CI 待运行。
+
 ## 2026-12-20 · ce8941de 后二十项本地集成
 
 从 `3e7e5f4f6a55ce7a702dd3c6eba881e6d6bf5711` 起核对 20 项、162 条路径变动与 47 个子项。已派与连续本地定向验收末项均为 `83540185e137ea9d61af08ac7cbb28fc747fa05d`。受验后端 `dd136aabb41bef0b2c18cac0633d4fc2b39d7253`，Web pin `d2a357b54cc64c1264dec411b1d134a9e56fd63b`。Go 功能的生产 Python 适配、Milvus 同库编译与向量召回、Web 体验和本地验收限制见[逐项账本](batch-after-ce8941de.md)。下一项 `918229613ae8d013920c91a758c7b18639f2a27d` 修复并发创建 skills 和 .knowledgebase 目录时的重复问题。未推送，远程 CI 待运行。
