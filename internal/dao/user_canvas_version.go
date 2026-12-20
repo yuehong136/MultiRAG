@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
+	"time"
 
 	"gorm.io/gorm"
 	"multirag/internal/entity"
@@ -88,4 +91,96 @@ func (d *UserCanvasVersionDAO) CountTenantDocuments(ctx context.Context, tenantI
 	err := DB.WithContext(ctx).Model(&entity.Document{}).
 		Joins("JOIN t_ai_knowledgebases AS kb ON kb.id = t_ai_documents.kb_id").Where("kb.tenant_id = ?", tenantID).Count(&count).Error
 	return count, err
+}
+
+// SaveOrReplaceLatestVersionOptions describes a normalized draft or release.
+type SaveOrReplaceLatestVersionOptions struct {
+	NewID, UserCanvasID string
+	Title, Description  *string
+	DSL                 entity.JSONMap
+	Release             bool
+	KeepUnpublished     int
+	SameDSL             func(entity.JSONMap) (bool, error)
+}
+
+// SaveOrReplaceLatestTx runs under the parent lock held by mutateAgent. A
+// version error rolls back the canvas patch as well. Released rows are immutable.
+func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(tx *gorm.DB, opts SaveOrReplaceLatestVersionOptions) (*entity.UserCanvasVersion, error) {
+	var latest struct {
+		entity.UserCanvasVersion
+		DSL json.RawMessage `gorm:"column:dsl"`
+	}
+	err := tx.Model(&entity.UserCanvasVersion{}).Where("user_canvas_id = ?", opts.UserCanvasID).
+		Order("create_time IS NULL, create_time DESC, id DESC").Take(&latest).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	replace := false
+	if err == nil && !latest.Release && len(latest.DSL) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(latest.DSL))
+		dec.UseNumber()
+		var stored entity.JSONMap
+		if err := dec.Decode(&stored); err != nil {
+			return nil, err
+		}
+		if opts.SameDSL != nil {
+			replace, err = opts.SameDSL(stored)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			replace = reflect.DeepEqual(stored, opts.DSL)
+		}
+	}
+	// PostgreSQL can commit several serialized updates in the same millisecond.
+	now := time.Now()
+	stamp := now.UnixMilli()
+	saved := &entity.UserCanvasVersion{ID: opts.NewID, UserCanvasID: opts.UserCanvasID, Title: opts.Title, Description: opts.Description, DSL: opts.DSL, Release: opts.Release}
+	if replace {
+		saved.ID = latest.ID
+		saved.BaseModel = latest.BaseModel
+		if latest.UpdateTime != nil {
+			stamp = max(stamp, *latest.UpdateTime)
+		}
+		saved.UpdateTime, saved.UpdateDate = &stamp, &now
+		if opts.Description == nil {
+			saved.Description = latest.Description
+		}
+		updates := map[string]any{"dsl": opts.DSL, "title": opts.Title, "description": saved.Description, "release": opts.Release, "update_time": stamp, "update_date": now}
+		result := tx.Model(&entity.UserCanvasVersion{}).Where("id = ? AND user_canvas_id = ? AND release = ?", latest.ID, opts.UserCanvasID, false).Updates(updates)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected != 1 {
+			return nil, gorm.ErrRecordNotFound
+		}
+	} else {
+		if latest.CreateTime != nil {
+			stamp = max(stamp, *latest.CreateTime+1)
+		}
+		saved.CreateTime, saved.UpdateTime = &stamp, &stamp
+		if err := tx.Create(saved).Error; err != nil {
+			return nil, err
+		}
+	}
+	if opts.KeepUnpublished <= 0 {
+		opts.KeepUnpublished = 20
+	}
+	if err := d.deleteAllUnpublishedExcessTx(tx, opts.UserCanvasID, opts.KeepUnpublished); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+// deleteAllUnpublishedExcessTx keeps releases outside the draft budget.
+func (d *UserCanvasVersionDAO) deleteAllUnpublishedExcessTx(tx *gorm.DB, canvasID string, keep int) error {
+	var ids []string
+	if err := tx.Model(&entity.UserCanvasVersion{}).Where("user_canvas_id = ? AND release = ?", canvasID, false).
+		Order("create_time IS NULL, create_time DESC, id DESC").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) <= keep {
+		return nil
+	}
+	return tx.Where("user_canvas_id = ? AND release = ? AND id IN ?", canvasID, false, ids[keep:]).Delete(&entity.UserCanvasVersion{}).Error
 }

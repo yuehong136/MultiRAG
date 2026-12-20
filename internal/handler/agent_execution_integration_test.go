@@ -514,15 +514,27 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 			return result.Data
 		}
-		expectOK("PUT", "", "{\"dsl\":"+draft+"}")
+		var draftID string
+		for range 2 {
+			expectOK("PUT", "", "{\"dsl\":"+draft+"}")
+			var current string
+			if err := read.QueryRow("SELECT id FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND NOT release AND dsl#>>'{components,p,obj,component_name}'='Iteration' ORDER BY create_time DESC LIMIT 1", id).Scan(&current); err != nil || draftID != "" && draftID != current {
+				t.Fatal("draft missing or duplicated", err)
+			}
+			draftID = current
+		}
 		expectOK("POST", "/publish", "")
+		var promoted bool
+		if err := read.QueryRow("SELECT release FROM t_ai_user_canvas_version WHERE id=$1", draftID).Scan(&promoted); err != nil || !promoted {
+			t.Fatal("matching draft did not become the release", err)
+		}
 		reset := expectOK("POST", "/reset", "")
 		var persisted string
 		var versions int
 		if err := read.QueryRow("SELECT dsl FROM t_ai_user_canvases WHERE id=$1", id).Scan(&persisted); err != nil {
 			t.Fatal(err)
 		}
-		if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1", id).Scan(&versions); err != nil || versions != 1 {
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND release", id).Scan(&versions); err != nil || versions != 1 {
 			t.Fatalf("versions=%d: %v", versions, err)
 		}
 		for _, raw := range []string{string(reset), persisted} {

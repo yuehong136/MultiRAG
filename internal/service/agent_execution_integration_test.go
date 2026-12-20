@@ -454,13 +454,13 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	}
 	code, err = s.DeleteVersion(t.Context(), f.owner, row.ID, secondVersion.ID)
 	assertAgentSuccess(t, code, err)
-	if f.versionCount(t, row.ID) != 1 || f.canvasRelease(t, row.ID) {
-		t.Fatal("deleting a published snapshot re-released edited draft")
+	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
+		t.Fatal("deleting a published snapshot lost or re-released the edited draft")
 	}
 	code, err = s.DeleteVersion(t.Context(), f.owner, row.ID, version.ID)
 	assertAgentSuccess(t, code, err)
-	if f.versionCount(t, row.ID) != 0 || f.canvasRelease(t, row.ID) {
-		t.Fatal("last published version removal left release state")
+	if f.versionCount(t, row.ID) != 1 || f.canvasRelease(t, row.ID) {
+		t.Fatal("last published version removal lost the draft or left release state")
 	}
 	// A disabled owner/tenant never remains readable through a TEAM membership.
 	f.exec(t, "UPDATE t_ai_users SET is_active=false WHERE id=?", f.owner)
@@ -944,5 +944,90 @@ func TestAgentExecutionIntegrationWebhookUsesAuthorizedSnapshot(t *testing.T) {
 	rec := f.record(t, runID)
 	if !received || rec.ActorID != f.team || rec.Status != "succeeded" || rec.Input["webhook_payload"] == nil || !bytes.Contains(rec.DSL, []byte("9007199254740993")) {
 		t.Fatal("invalid actor, payload, terminal status or rounded DSL")
+	}
+}
+
+func TestAgentExecutionIntegrationDraftVersions(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	row := f.create(t, s, f.owner, agentMessageDSL("initial"), "team")
+	save := func(text, title string) {
+		t.Helper()
+		code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL(text), Title: &title})
+		assertAgentSuccess(t, code, err)
+	}
+	code, err := s.UpdateAgent(t.Context(), f.team, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unauthorized")})
+	assertAgentDenied(t, code, err)
+	if f.versionCount(t, row.ID) != 0 {
+		t.Fatal("non-owner created a draft")
+	}
+	save("edited", "first")
+	var first string
+	if err := f.read.QueryRow("SELECT id FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND NOT release", row.ID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	save("edited", "renamed")
+	var title, exact string
+	if err := f.read.QueryRow("SELECT title,dsl#>>'{globals,exact_id}' FROM t_ai_user_canvas_version WHERE id=$1 AND NOT release", first).Scan(&title, &exact); err != nil || !strings.HasPrefix(title, "agent-test_renamed_") || exact != "9007199254740993" || f.versionCount(t, row.ID) != 1 {
+		t.Fatalf("draft not replaced with exact values %s %s %v", title, exact, err)
+	}
+	published, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	if !published.Release || published.ID != first || f.versionCount(t, row.ID) != 1 || !f.canvasRelease(t, row.ID) {
+		t.Fatal("publish did not promote matching draft atomically")
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited")})
+			if code != common.CodeSuccess || err != nil {
+				t.Errorf("concurrent draft %d %v", code, err)
+			}
+		})
+	}
+	wg.Wait()
+	if f.canvasRelease(t, row.ID) || f.versionCount(t, row.ID) != 2 {
+		t.Fatal("concurrent same-DSL saves should keep one draft beside the release")
+	}
+	for n := 0; n < 22; n++ {
+		save(fmt.Sprint(n), strings.Repeat("字", 255))
+	}
+	rows, code, err := s.ListVersions(t.Context(), f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	if len(rows) != 21 || rows[0].Release {
+		t.Fatalf("expected newest draft, 20 drafts and 1 release, got %d", len(rows))
+	}
+	var messages string
+	if err := f.read.QueryRow("SELECT string_agg(dsl #>> '{components,message,obj,params,text}', ',' ORDER BY create_time) FROM t_ai_user_canvas_version WHERE user_canvas_id=$1 AND NOT release", row.ID).Scan(&messages); err != nil || messages != "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21" {
+		t.Fatalf("wrong retained drafts %q: %v", messages, err)
+	}
+	var original string
+	if err := f.read.QueryRow("SELECT dsl#>>'{components,message,obj,params,text}' FROM t_ai_user_canvas_version WHERE id=$1 AND release", first).Scan(&original); err != nil || original != "edited" {
+		t.Fatal("release overwritten or removed", err)
+	}
+	f.journal.Event("draft-version-readback", map[string]any{"exact": exact, "matching_writers": 6, "retained": messages, "release_unchanged": true})
+}
+
+func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	row := f.create(t, s, f.owner, agentMessageDSL("before"), "me")
+	_, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	f.journal.Event("reserve-version-failure", map[string]any{"table": "usr_ai.t_ai_user_canvas_version", "constraint": "draft_failure"})
+	f.exec(t, "ALTER TABLE t_ai_user_canvas_version ADD CONSTRAINT draft_failure CHECK (release)")
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("failed"), Title: agentTestString("wrong")})
+	if err == nil || code != common.CodeServerError {
+		t.Fatal("draft failure not reported", code, err)
+	}
+	var before, title string
+	if err := f.read.QueryRow("SELECT dsl#>>'{components,message,obj,params,text}',title FROM t_ai_user_canvases WHERE id=$1 AND release", row.ID).Scan(&before, &title); err != nil || before != "before" || title != *row.Title || f.versionCount(t, row.ID) != 1 {
+		t.Fatal("failed draft was partially committed", err)
+	}
+	f.exec(t, "ALTER TABLE t_ai_user_canvas_version DROP CONSTRAINT draft_failure")
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("retry")})
+	assertAgentSuccess(t, code, err)
+	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
+		t.Fatal("retry lost the release or failed to save draft")
 	}
 }
