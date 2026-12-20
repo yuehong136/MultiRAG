@@ -1097,6 +1097,20 @@ class ModelGatewayConfig(_Section):
 # ---------------------------------------------------------------------------
 
 
+class CreativeStudioConfig(_Section):
+    """Studio is independent of legacy drawing flags. Planning has its own opt-in."""
+
+    enabled: frozenset[str] = frozenset()
+    planner: frozenset[str] = frozenset()
+
+    @field_validator("enabled", "planner", mode="before")
+    @classmethod
+    def parse_tenants(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return [] if value is None else value
+
+
 class ImageArtworkConfig(_Section):
     """Per-tenant rollout. Empty lists disable each stage by default."""
 
@@ -1154,6 +1168,7 @@ class AppConfig(BaseModel):
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     model_gateway: ModelGatewayConfig = Field(default_factory=ModelGatewayConfig)
     image_artwork: ImageArtworkConfig = Field(default_factory=ImageArtworkConfig)
+    creative_studio: CreativeStudioConfig = Field(default_factory=CreativeStudioConfig)
     mcp_outbound: McpOutboundConfig = Field(default_factory=McpOutboundConfig)
 
     _raw: dict[str, Any] = PrivateAttr(default_factory=dict)

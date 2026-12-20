@@ -2815,6 +2815,97 @@ class ImageBatch(Base):
     next_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class _StudioRecord:
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    owner_id: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_id: Mapped[str] = mapped_column(String(96))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+
+
+class StudioProject(_StudioRecord, Base):
+    __tablename__ = "t_ai_studio_project"
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "owner_id", "request_id", name="uq_studio_project_request"),
+        sa.Index("ix_studio_project_recent", "tenant_id", "owner_id", "updated_at", "id"),
+        {"schema": "usr_ai"},
+    )
+    title: Mapped[str] = mapped_column(String(140))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudioBranch(_StudioRecord, Base):
+    __tablename__ = "t_ai_studio_branch"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_branch_request"),
+        sa.UniqueConstraint("project_id", "title", name="uq_studio_branch_title"),
+        sa.CheckConstraint("head > 0", name="ck_studio_branch_head"),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    title: Mapped[str] = mapped_column(String(80))
+    head: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudioRevision(_StudioRecord, Base):
+    """Immutable cut. A branch starts with a new revision pointing to the fork point."""
+
+    __tablename__ = "t_ai_studio_revision"
+    __table_args__ = (
+        sa.UniqueConstraint("branch_id", "request_id", name="uq_studio_revision_request"),
+        sa.UniqueConstraint("branch_id", "number", name="uq_studio_revision_number"),
+        sa.CheckConstraint("number > 0", name="ck_studio_revision_number"),
+        {"schema": "usr_ai"},
+    )
+    branch_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_branch.id"))
+    parent_id: Mapped[str | None] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    number: Mapped[int] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(120))
+    document: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    impact: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class StudioAsset(_StudioRecord, Base):
+    """Immutable original with optional proxy, poster and layered recipe."""
+
+    __tablename__ = "t_ai_studio_asset"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_asset_request"),
+        sa.Index("ix_studio_asset_recent", "project_id", "created_at"),
+        sa.CheckConstraint("kind IN ('image','video','audio') AND size > 0", name="ck_studio_asset_kind"),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    kind: Mapped[str] = mapped_column(String(12))
+    name: Mapped[str] = mapped_column(String(160))
+    size: Mapped[int] = mapped_column(BigInteger)
+    digest: Mapped[str] = mapped_column(String(64))
+    properties: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    files: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    origin: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class StudioJob(_StudioRecord, Base):
+    __tablename__ = "t_ai_studio_job"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "request_id", name="uq_studio_job_request"),
+        sa.Index("ix_studio_job_recent", "project_id", "created_at"),
+        sa.Index("ix_studio_job_due", "state", "due_at", postgresql_where=sa.text("state IN ('queued','running')")),
+        sa.CheckConstraint("kind IN ('plan','review','package') AND state IN ('queued','running','complete','failed','interrupted','cancelled')", name="ck_studio_job_state"),
+        {"schema": "usr_ai"},
+    )
+    project_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_project.id"))
+    revision_id: Mapped[str] = mapped_column(sa.ForeignKey("usr_ai.t_ai_studio_revision.id"))
+    kind: Mapped[str] = mapped_column(String(12))
+    state: Mapped[str] = mapped_column(String(16))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(32))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class _ArtworkRecord:
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
     tenant_id: Mapped[str] = mapped_column(String(32))
