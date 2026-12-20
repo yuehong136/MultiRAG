@@ -103,19 +103,39 @@ def validate_combination(templates: list[dict[str, Any]], *, single_group: bool 
         raise ValueError("Only one tree may enable rechunking")
 
 
+def compilation_group_ids(config: object) -> list[str]:
+    """An explicit root selection, even an empty list, overrides legacy ext."""
+    if not isinstance(config, dict):
+        return []
+    ext = config.get("ext")
+    raw = config.get(GROUP_FIELD, ext.get(GROUP_FIELD) if isinstance(ext, dict) else None)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(key.strip() for key in raw if isinstance(key, str) and key.strip()))
+
+
 def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lock: bool = False) -> list[dict[str, Any]]:
-    ids = config.get(GROUP_FIELD, (config.get("ext") or {}).get(GROUP_FIELD) if isinstance(config.get("ext"), dict) else None)
+    ids = compilation_group_ids(config)
     if not ids:
         return []
-    if isinstance(ids, str):
-        ids = [ids]
     query = select(Group).where(Group.tenant_id == tenant_id, Group.id.in_(ids)).order_by(Group.id)
     if lock:
         query = query.with_for_update(read=True)
     groups = {g.id: g for g in db.scalars(query)}
     if set(ids) != set(groups):
         raise ValueError("Unknown compilation group")
-    templates = [tpl for group_id in dict.fromkeys(ids) for tpl in groups[group_id].templates]
+    templates = []
+    seen: set[str] = set()
+    for group_id in ids:
+        for template in groups[group_id].templates:
+            key = template.get("id")
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            templates.append(template)
     validate_combination(templates)
     return deepcopy(templates)
 

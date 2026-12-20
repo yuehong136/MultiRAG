@@ -298,3 +298,23 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
         assert [list(r["q_2_vec"]) for r in physical if r["compile_kwd"] == "essence"] == [[0.0, 1.0]]
         assert worker.load_chunks(tenant, kb, doc) == [{"id": chunk, "doc_id": doc, "content_with_weight": source["content_with_weight"]}]
         old = live
+
+
+def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dict[str, Any]) -> None:
+    from api.db.db_models import CompilationTemplateGroup
+
+    tenant, a, b, shared, unique = (uuid4().hex for _ in range(5))
+    first = {"id": shared, "name": "one", "kind": "list", "config": {}}
+    second = {"id": unique, "name": "two", "kind": "set", "config": {}}
+    field = "compilation_template_group_id"
+    with Session(raptor_storage["engine"]) as db:
+        db.add(CompilationTemplateGroup(id=a, tenant_id=tenant, name="First", scope="dataset", templates=[first]))
+        db.add(CompilationTemplateGroup(id=b, tenant_id=tenant, name="Second", scope="dataset", templates=[second, first]))
+        db.commit()
+    with Session(raptor_storage["engine"]) as db:
+        assert resolve_templates(db, tenant, {"ext": {field: [f" {a} ", None, b, a]}}) == [first, second]
+        assert resolve_templates(db, tenant, {field: [b, a]}) == [second, first]
+        assert resolve_templates(db, tenant, {field: [], "ext": {field: b}}) == []
+        assert resolve_templates(db, tenant, {"compilation_template_ids": [a]}) == []
+        with pytest.raises(ValueError, match="Unknown compilation group"):
+            resolve_templates(db, uuid4().hex, {field: a})

@@ -1413,7 +1413,7 @@ async def run_dataflow(db: Session, task: dict[str, Any]) -> Any:
     task_time_cost = timer() - task_start_ts
     await finish_status_write(asyncio.to_thread(increment_task_document, db.get_bind(), task_id, doc_id, task_dataset_id, embedding_token_consumption, len(chunks), task_time_cost))
     templates = getattr(pipeline, "compilation_templates", None)
-    await _compile_document(db, task, list(templates.values()) if isinstance(templates, dict) else [])
+    await _compile_document(db, task, collection_name, schema, list(templates.values()) if isinstance(templates, dict) else [])
     set_progress(db, task_id, prog=1.0, msg=f"Indexing done ({time_cost:.2f}s). Task done ({task_time_cost:.2f}s)")
     logging.info(f"[Done], chunks({len(chunks)}), token({embedding_token_consumption}), elapsed:{task_time_cost:.2f}")
     await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
@@ -1451,6 +1451,8 @@ async def run_raptor_for_kb(
     callback: Callable[..., Any] | None = None,
     doc_ids: list[str] | None = None,
     db: Session | None = None,
+    *,
+    document_only: bool = False,
 ) -> tuple[list[dict[str, Any]], int, dict[str, dict[str, dict[str, Any]]]]:
     from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
@@ -1465,7 +1467,7 @@ async def run_raptor_for_kb(
         info = {doc.id: {"name": doc.name, "type": doc.type, "parser_id": doc.parser_id, "parser_config": doc.parser_config or {}} for doc in DocumentService.get_by_ids(db, doc_ids)}
         # LLM/embedding work must not keep a business transaction open.
         db.commit()
-    snapshots = {doc: await _raptor_history(doc, row["tenant_id"], row["kb_id"]) for doc in [*doc_ids, GRAPH_RAPTOR_FAKE_DOC_ID]}
+    snapshots = {doc: await _raptor_history(doc, row["tenant_id"], row["kb_id"]) for doc in (doc_ids if document_only else [*doc_ids, GRAPH_RAPTOR_FAKE_DOC_ID])}
     summaries = {doc: summary_rows(rows) for doc, rows in snapshots.items()}
     previous: dict[str, dict[str, dict[str, Any]]] = {}
     results: list[dict[str, Any]] = []
@@ -1500,7 +1502,8 @@ async def run_raptor_for_kb(
             if str(value.get("id", value.get("pk"))) not in summaries[doc]
             and value.get("content_with_weight", value.get("content"))
             and value.get(vector_field) is not None
-            and not value.get("knowledge_graph_kwd")
+            and value.get("available_int", 1) != 0
+            and not any(value.get(key) for key in ("knowledge_graph_kwd", "compile_kwd", "toc_kwd"))
         ]
 
     async def generate(inputs: list[tuple[str, np.ndarray]], doc: str) -> bool:
@@ -1551,7 +1554,7 @@ async def run_raptor_for_kb(
             tokens += num_tokens_from_string(content)
         return True
 
-    if config.get("scope", "file") == "file":
+    if document_only or config.get("scope", "file") == "file":
         all_available = bool(sources)
         for doc, inputs in sources.items():
             available = complete_target(doc)
@@ -1561,7 +1564,7 @@ async def run_raptor_for_kb(
                 available = await generate(inputs, doc)
             all_available = all_available and available
         # Do not remove a dataset tree if any eligible file failed to produce a tree.
-        if all_available and summaries[GRAPH_RAPTOR_FAKE_DOC_ID]:
+        if not document_only and all_available and summaries[GRAPH_RAPTOR_FAKE_DOC_ID]:
             previous[GRAPH_RAPTOR_FAKE_DOC_ID] = summaries[GRAPH_RAPTOR_FAKE_DOC_ID]
     else:
         target = GRAPH_RAPTOR_FAKE_DOC_ID
@@ -1595,37 +1598,49 @@ def _commit_raptor_summaries(
     chunks: list[dict[str, Any]],
     previous: dict[str, dict[str, dict[str, Any]]],
     cancellation: threading.Event | None = None,
+    document_id: str | None = None,
 ) -> None:
     from sqlalchemy import select
 
-    from api.db.db_models import Knowledgebase, Task
+    from api.db.db_models import Document, Knowledgebase, Task
     from common.doc_store.document_history import document_history, restore_document_history
+
+    def owned_task(session: Session) -> Task:
+        kb = session.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == tenant).with_for_update())
+        if kb is None or index != search.index_name_one(tenant, kb.name):
+            raise ValueError("RAPTOR task/dataset binding unavailable")
+        if document_id is not None:
+            doc = session.scalar(select(Document).where(Document.kb_id == dataset, Document.id == document_id, Document.status == "1").with_for_update())
+            if doc is None or set(previous) != {document_id}:
+                raise TaskCanceledException("RAPTOR document binding unavailable")
+        elif kb.raptor_task_id != task_id:
+            raise ValueError("RAPTOR task/dataset binding unavailable")
+        task = session.scalar(select(Task).where(Task.id == task_id).with_for_update())
+        if task is None or task.doc_id != (document_id or GRAPH_RAPTOR_FAKE_DOC_ID) or task.progress < 0:
+            raise TaskCanceledException("RAPTOR task no longer active")
+        return task
 
     native_complete = False
     native_snapshot: dict[str, dict[str, dict[str, Any]]] = {}
     original_chunk_ids = ""
     try:
         with Session(bind) as writer:
-            kb = writer.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == tenant).with_for_update())
-            task = writer.scalar(select(Task).where(Task.id == task_id).with_for_update())
-            if kb is None or kb.raptor_task_id != task_id or task is None or task.doc_id != GRAPH_RAPTOR_FAKE_DOC_ID or index != search.index_name_one(tenant, kb.name):
-                raise ValueError("RAPTOR task/dataset binding unavailable")
+            task = owned_task(writer)
             original_chunk_ids = task.chunk_ids or ""
             native_snapshot = replace_raptor_summaries(
                 settings.docStoreConn, index, dataset, chunks, previous, lambda: bool(cancellation and cancellation.is_set()) or has_canceled(task_id), settings.DOC_BULK_SIZE
             )
             native_complete = True
-            task.chunk_ids = " ".join(str(chunk.get("id", chunk.get("pk"))) for chunk in chunks)
+            # The ingestion task already owns source chunks. A dataset RAPTOR job owns only summaries.
+            kept = [key for key in original_chunk_ids.split() if key not in previous[document_id]] if document_id is not None else []
+            task.chunk_ids = " ".join([*kept, *(str(chunk.get("id", chunk.get("pk"))) for chunk in chunks)])
             writer.commit()
     except BaseException:
         if native_complete:
             # A failed/lost SQL commit is recovered only while the same task still
             # owns the dataset and its native tree has not changed since our write.
             with Session(bind) as recovery:
-                kb = recovery.scalar(select(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.tenant_id == tenant).with_for_update())
-                task = recovery.scalar(select(Task).where(Task.id == task_id).with_for_update())
-                if kb is None or kb.raptor_task_id != task_id or task is None:
-                    raise RuntimeError("RAPTOR SQL recovery lost task ownership") from None
+                task = owned_task(recovery)
                 current = {doc: summary_rows(document_history(settings.docStoreConn, index, dataset, doc)) for doc in previous}
                 if current != native_snapshot:
                     raise RuntimeError("RAPTOR SQL recovery conflict: native payload changed") from None
@@ -1638,9 +1653,11 @@ def _commit_raptor_summaries(
         raise
 
 
-async def _write_raptor_summaries(bind: Engine | Connection, task_id: str, tenant: str, dataset: str, index: str, chunks: list[dict[str, Any]], previous: dict[str, dict[str, dict[str, Any]]]) -> None:
+async def _write_raptor_summaries(
+    bind: Engine | Connection, task_id: str, tenant: str, dataset: str, index: str, chunks: list[dict[str, Any]], previous: dict[str, dict[str, dict[str, Any]]], *, document_id: str | None = None
+) -> None:
     cancellation = threading.Event()
-    owned = asyncio.create_task(asyncio.to_thread(_commit_raptor_summaries, bind, task_id, tenant, dataset, index, chunks, previous, cancellation))
+    owned = asyncio.create_task(asyncio.to_thread(_commit_raptor_summaries, bind, task_id, tenant, dataset, index, chunks, previous, cancellation, document_id))
     try:
         await asyncio.shield(owned)
     except asyncio.CancelledError:
@@ -2860,12 +2877,43 @@ async def _shutdown_toc_executor(executor: concurrent.futures.ThreadPoolExecutor
     await finish_status_write(asyncio.create_task(drain()))
 
 
-async def _compile_document(db: Session, task: dict[str, Any], pipeline_templates: list[dict[str, Any]] | None = None) -> None:
+async def _compile_document(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], pipeline_templates: list[dict[str, Any]] | None = None) -> None:
+    from api.db.services.compilation_template_group_service import compilation_group_ids
+
     config = task.get("parser_config") or {}
-    if pipeline_templates or config.get("compilation_template_group_id") or (isinstance(config.get("ext"), dict) and config["ext"].get("compilation_template_group_id")):
+    raptor = config.get("raptor") or {}
+    if raptor.get("do_raptor") is True:
+        from api.db.services.compilation_task_service import last_shard
+
+        if not last_shard(db, task):
+            return
+        await _run_document_raptor(db, task, index, schema, raptor)
+    if pipeline_templates or compilation_group_ids(config):
         from core.svr.knowledge_compilation import run_compilation
 
         await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates)
+
+
+async def _run_document_raptor(db: Session, task: dict[str, Any], index: str, schema: dict[str, Any], raptor: dict[str, Any]) -> None:
+    """Only replace this document's summaries. Dataset trees belong to explicit RAPTOR jobs."""
+    from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
+
+    tenant, doc = task["tenant_id"], task["doc_id"]
+    dim = next(int(f["params"]["dim"]) for f in schema["fields"] if f["name"] == "vector" or re.fullmatch(r"q_\d+_vec", f["name"]))
+
+    async def bundle(kind: str, model_id: str | None) -> LLMBundle:
+        lang = task.get("language") or "Chinese"
+        if model_id:
+            return await build_named_bundle_async(tenant, kind, model_id, lang=lang)
+        return await build_default_bundle_async(tenant, kind, lang=lang)
+
+    cfg = {"prompt": "{cluster_content}", "max_token": 256, "threshold": 0.1, **raptor}
+    async with kg_limiter:
+        chat = await bundle("chat", task["parser_config"].get("llm_id") or task.get("llm_id"))
+        embedding = await bundle("embedding", task.get("embd_id"))
+        chunks, _, previous = await run_raptor_for_kb(task, {"raptor": cfg}, chat, embedding, dim, doc_ids=[doc], db=db, document_only=True)
+    if previous:
+        await _write_raptor_summaries(db.get_bind(), task["id"], tenant, task["kb_id"], index, _prepare_raptor_chunks(chunks, schema), previous, document_id=doc)
 
 
 @timeout(60 * 60 * 3, 1)
@@ -3189,7 +3237,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
             progress_callback(-1, msg="Task has been canceled.")
             return
 
-        await _compile_document(db, task)
+        await _compile_document(db, task, collection_name, schema)
         task_time_cost = timer() - task_start_ts
         progress_callback(prog=1.0, msg=f"Task done ({task_time_cost:.2f}s)")
         logging.info(f"Chunk doc({task_document_name}), page({task_from_page}-{task_to_page}), chunks({len(chunks)}), token({token_count}), elapsed:{task_time_cost:.2f}")

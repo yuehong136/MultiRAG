@@ -315,3 +315,43 @@ async def test_clear_invalid_receipt_keeps_task_binding(migration: dict[str, Any
         assert db.get(Task, task) is not None
         assert db.get(Knowledgebase, env["dataset"]).raptor_task_id == task
     assert _read(env) == before
+
+
+async def test_auto_raptor_is_opt_in_last_shard_and_keeps_dataset_tree(migration: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from api.db.joint_services import tenant_model_service
+    from api.db.services import compilation_task_service
+
+    env = migration
+    monkeypatch.setattr(compilation_task_service, "has_canceled", lambda _: False)
+    factory = AsyncMock(return_value=SimpleNamespace(max_length=4096))
+    monkeypatch.setattr(tenant_model_service, "build_default_bundle_async", factory)
+    doc = env["doc"]
+    _insert(env, {"id": "dataset-tree", "doc_id": "graph_raptor_x", "kb_id": env["dataset"], "content_with_weight": "dataset", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]})
+    dataset_tree = _read(env, doc="graph_raptor_x")
+    before = _read(env)
+    other = _read(env, env["other"])
+    schema = env["reader"].describe_collection(env["collection"])
+    cfg = {"use_raptor": True, "scope": "dataset", "ext": {"tree_builder": "psi"}}
+    task = {"doc_id": doc, "tenant_id": env["tenant"], "kb_id": env["dataset"], "name": "source.txt", "parser_config": {"raptor": cfg}}
+    first, last = uuid4().hex, uuid4().hex
+    with Session(env["engine"]) as db:
+        for i, key in enumerate((first, last)):
+            db.add(Task(id=key, doc_id=doc, progress=0.5, chunk_ids=f"{doc}-{i}"))
+        db.commit()
+        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema)
+        assert db.get(Task, first).progress == 0.5
+        cfg["do_raptor"] = True
+        await task_executor._compile_document(db, {**task, "id": first}, env["collection"], schema)
+        factory.assert_not_awaited()
+        assert _read(env) == before
+        await task_executor._compile_document(db, {**task, "id": last}, env["collection"], schema)
+    after = _read(env)
+    summaries = [row for row in after if row["raptor_kwd"]]
+    assert len(summaries) == 1 and summaries[0]["extra"]["raptor_method"] == "psi"
+    assert [row for row in after if not row["raptor_kwd"]] == [row for row in before if not row["raptor_kwd"]]
+    assert _read(env, doc="graph_raptor_x") == dataset_tree and _read(env, env["other"]) == other
+    with Session(env["engine"]) as reader:
+        assert reader.get(Task, first).chunk_ids == f"{doc}-0"
+        assert reader.get(Task, last).chunk_ids.split() == [f"{doc}-1", summaries[0]["pk"]]

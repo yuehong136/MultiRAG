@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, Task, UserCanvas, UserTenant, db_connection
 from api.db.services.compilation_service import detach_compilation, restore_compilation
+from api.db.services.compilation_template_group_service import compilation_group_ids
 from api.db.services.document_image_lock import image_reference_key, image_write_locks, retire_task_image_reservations
 from api.db.services.document_ingest_recovery import RecoveryOwner, StoredRecovery, recovery_owner_active
 from api.db.services.document_status_service import finish_status_write
@@ -582,8 +583,8 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     db.execute(delete(Task).where(Task.doc_id == doc.id))
                 values.update(chunk_num=0, token_num=0, process_duration=0)
             _set_document(db, doc, kb, values)
-            previous_groups = original_doc["parser_config"].get("compilation_template_group_id")
-            current_groups = values.get("parser_config", doc.parser_config).get("compilation_template_group_id")
+            previous_groups = compilation_group_ids(original_doc["parser_config"])
+            current_groups = compilation_group_ids(values.get("parser_config", doc.parser_config))
             if clear or obsolete or (run == "1" and values.get("run") == "1") or previous_groups != current_groups or values.get("status") == "0":
                 retired = detach_compilation(db, kb.tenant_id, kb.id, doc.id)
                 if retired:

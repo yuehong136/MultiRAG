@@ -23,6 +23,7 @@ class _Patch(BaseModel):
 
 
 class DocumentRaptorPatch(_Patch):
+    do_raptor: bool = False
     use_raptor: bool = False
     prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = "{cluster_content}"
     max_token: Annotated[int, Field(ge=1, le=2048)] = 256
