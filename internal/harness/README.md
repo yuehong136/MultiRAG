@@ -6,7 +6,7 @@ A Go framework for building **stateful, multi-agent applications** with LLMs. It
 ---
 
 - [Quick Start](#quick-start)
-- [Two-Layer Architecture](#two-layer-architecture)
+- [Architecture Overview](#architecture-overview)
 - [Layer 1: Graph Engine (graphengine)](#layer-1-graph-engine-graphengine)
 - [Layer 2: Agent Development Kit (agentcore)](#layer-2-agent-development-kit-agentcore)
 - [Layer 3: Push-Based AgentLoop](#layer-3-push-based-agentloop)
@@ -15,6 +15,7 @@ A Go framework for building **stateful, multi-agent applications** with LLMs. It
 - [Cancellation System](#cancellation-system)
 - [Prebuilt Components](#prebuilt-components)
 - [Observability (OpenTelemetry)](#observability-opentelemetry)
+- [Event Sourcing and Replay](#event-sourcing-and-replay)
 - [Project Structure](#project-structure)
 - [Examples](#examples)
 - [Contributing](#contributing)
@@ -116,7 +117,7 @@ func main() {
 
 ---
 
-## Two-Layer Architecture
+## Architecture Overview
 
 The framework is organized into three logical layers:
 
@@ -877,8 +878,109 @@ The ReAct state machine runs: **Input → Model.Generate → ParseAction → (An
 
 ---
 
+## Event Sourcing and Replay
+
+Recording is opt-in. Give each run a separate recorder and keep the log in
+a private directory or JetStream stream with permissions scoped to the owner.
+Model messages, tool arguments, results and selected channel values can contain
+sensitive data. Only enable the corresponding observers on approved inputs.
+
+### Recording a graph
+
+```go
+store := events.NewMemoryEventStore()
+rec := events.NewEventRecorder(store, events.WithStateChannels("answer"))
+callbacks := pregel.NewCallbackManager()
+callbacks.AddCallback(rec)
+collector := metrics.NewAutoCollector()
+callbacks.AddCallback(collector)
+
+engine := pregel.NewEngine(sg, pregel.WithCallbacks(callbacks))
+ctx = events.ContextWithRecorder(ctx, rec)
+output, runErr := engine.RunSync(ctx, input)
+recordErr := rec.Err()
+snapshot := collector.Snapshot()
+```
+
+Check both errors. A recording failure stops the log and leaves the graph's
+outcome intact. Retrying completed tools can duplicate side effects. State
+capture records the named channels after reduction. Omit `WithStateChannels`
+to keep channel values private. To record ReAct calls, configure
+`core.NewEventRecorderModelWrapper[*schema.Message]()` in `Middlewares` and
+`core.NewEventRecorderToolMiddleware()` in `ToolsConfig.ToolInvokeMiddlewares`.
+The streaming recorder observes chunks as the consumer reads them. The
+generic model interface lacks provider, model ID and token usage. Call
+`RecordModelCall` directly when these are available. Memory, approval and
+session events have explicit recorder methods.
+
+The [event stores](events) support range filters, ordered reads, snapshots,
+subscriptions and retention. `NewLocalFileEventStore` uses private rotating
+JSONL files and supports one writer per directory. `NewNATSEventStore` uses
+a dedicated JetStream stream, seven days of default retention and the
+server's message size limit for events and snapshots. Its range reader scans
+to a fixed sequence. Live subscriptions are best effort. Use `Range` to
+catch up and check iterator `Close` for read errors. `Snapshot.Data` holds
+the selected trace through its saved clock. `RestoreSnapshot` reads later
+events in the same trace.
+
+### Replaying and comparing runs
+
+```go
+player := replay.NewReplayEngine(store)
+result, err := player.Replay(ctx, &replay.ReplayConfig{
+    TraceID: rec.TraceID(),
+    DiffEnabled: true,
+    ModelOverride: replay.ReplaySubstituteModel(func(recorded string) string {
+        return "candidate"
+    }),
+})
+```
+
+[Replay](replay) returns detached events. Offline forks copy the prefix,
+insert a branch marker and apply overrides from the chosen event onward.
+Nil overrides preserve the recorded results. Offline replay never invokes
+a tool, including when given the legacy `ReplayLiveTools` nil sentinel.
+For regression tests, inspect `result.Divergences` or write to another store
+and compare traces with `replay.Diff`.
+
+Supplying `ForkConfig.ForkEngine` explicitly enables live execution. Use
+a complete trusted trace and select the start of a new step after all
+required state channels were recorded. The branch resumes a new checkpoint
+thread using the supplied graph. Ensure its remaining nodes are safe to run.
+Channel replay reconstructs JSON state and completed nodes. For suspended
+subgraphs and pending interrupts, use native checkpoint resume.
+
+[Metrics](metrics) collects graph steps, nodes, checkpoint and interrupt
+counts and elapsed time. Supply tool outcomes, approvals, memory scores,
+costs and recovered errors to the collector through its `Record*` methods.
+Use `MetricsWindow`, `MetricsAggregator` and `Exporter` for summaries and
+Prometheus text or CSV output.
+
+### Canvas recording in Python
+
+Pass a trusted `agent.harness.CanvasRecorder(tenant_id=..., owner_id=...)`
+as `event_recorder` to the [Canvas constructor](../../agent/canvas.py).
+Drain or close `Canvas.run`, check `recorder.error` and read `recorder.trace`.
+The [trace](../../agent/harness.py) keeps structural metadata by default.
+An explicit server-side `project` function can select approved output fields.
+Review free text before opting in. Field filtering cannot sanitize arbitrary
+prose. Use `trace.replay(after=clock)`, `trace.fork(replacements)`,
+`trace.diff(other)` and `trace.metrics()` for offline analysis. Save a finished
+turn with `await trace.save(redis, ttl=3600)`. Load by UUID using
+`CanvasTrace.load` with the authenticated tenant and owner. Normal requests
+cannot turn on recording or trigger live replay.
+
+To exercise JetStream with a dedicated test server, run
+
+```sh
+HARNESS_TEST_NATS_URL=nats://127.0.0.1:4222 go test -race -count=1 -tags harness_nats ./internal/harness/events
+```
+
+---
+
 ## Project Structure
 
+- [Events](events), [replay](replay) and [metrics](metrics) record and compare executions.
 - [Harness entry point](harness.go) connects compiled graphs to Pregel.
 - [Graph engine](graph) handles channels, state graphs, execution, checkpoint storage, interrupts, and tasks.
 - [Prebuilt graph nodes](prebuilt) provide common node factories.
