@@ -16,10 +16,6 @@
 
 // runtime — {{...}} variable reference parser shared by canvas and
 // component packages.
-//
-// The regex is byte-for-byte identical to agent/component/base.py:368
-// — any drift must be coordinated with the Python regex in the same
-// line.
 package runtime
 
 import (
@@ -28,24 +24,9 @@ import (
 )
 
 // VarRefPattern matches the RAGFlow variable reference syntax.
-// Mirrors agent/component/base.py:368 in spirit with one deviation: the
-// cpn_id part includes '_' (real RAGFlow cpn_ids are like "begin_0",
-// "llm_0", "cpn_0"). The Python regex as documented in the plan
-// (`[a-zA-Z:0-9]+`) would not match those — this looks like a documentation
-// bug in the plan; the Python source likely has the underscore too. This
-// deviation is recorded in plan §1.1 and §2.11 with a TODO to confirm
-// against the live Python source during Phase 2 cross-validation.
-//
-// Pattern:
-//
-//	\{+\s*(<ref>)\s*\}+
-//	where <ref> = cpn_id@param | sys.x | env.x | item | index
-//	cpn_id = [a-zA-Z:0-9_]+   (note: underscore added; see deviation note)
-//	param  = [A-Za-z0-9_.-]+
-//
-// Capture group 1 holds the bare ref without braces (e.g. "cpn_0@content",
-// "sys.query", "env.max_tokens", "item", "index").
-var VarRefPattern = regexp.MustCompile(`\{+\s*([a-zA-Z:0-9_]+@[A-Za-z0-9_.-]+|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+|item|index)\s*\}+`)
+// Like Python ComponentBase, only the first @ separates the node and field.
+// Remaining @ characters belong to the output name.
+var VarRefPattern = regexp.MustCompile(`\{+\s*([a-zA-Z:0-9_]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+|item|index)\s*\}+`)
 
 // ExtractRefs returns the unique ref strings (without the surrounding
 // braces) appearing in s, in first-occurrence order. Pure regex — does not

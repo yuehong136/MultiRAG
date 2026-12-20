@@ -332,7 +332,8 @@ class ComponentParamBase(ABC):
 class ComponentBase(ABC):
     component_name: str
     thread_limiter = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_CHATS", 10)))
-    variable_ref_patt = r"\{* *\{([a-zA-Z_:0-9]+@[A-Za-z0-9_.-]+|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\} *\}*"
+    # Spaces between double braces belong to the reference. Preserve the surrounding prose.
+    variable_ref_patt = r"(?:\{+ *)?\{([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\}(?: *\}+)?"
     iteration_alias_patt = r"\{* *\{(item|index|result)\} *\}*"
 
     def __str__(self):
