@@ -101,7 +101,7 @@ func Init(cfg *PoolConfig) error {
 
 		// Set default values with fallback search (similar to Python's rag_tokenizer)
 		if cfg.DictPath == "" {
-			cfg.DictPath = os.Getenv("RAG_DICT_PATH")
+			cfg.DictPath = common.GetEnv(common.EnvRAGDictPath)
 		}
 		if cfg.DictPath == "" {
 			// Search for dictionary files in common locations

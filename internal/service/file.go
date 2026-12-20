@@ -17,6 +17,8 @@
 package service
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/base64"
 	"errors"
@@ -27,7 +29,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -339,7 +340,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 			return nil, fmt.Errorf("No file selected!")
 		}
 
-		maxFileNumPerUser := os.Getenv("MAX_FILE_NUM_PER_USER")
+		maxFileNumPerUser := common.GetEnv(common.EnvMaxFileNumPerUser)
 		if maxFileNumPerUser != "" {
 			var maxNum int64
 			if _, err := fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
@@ -1422,7 +1423,7 @@ func (s *FileService) checkUploadInfoHealth(userID, filename string) error {
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(filename) == "" || len(filename) > agentUploadFilenameLimit || !utf8.ValidString(filename) {
 		return errors.New("Invalid upload filename or owner.")
 	}
-	if raw := os.Getenv("MAX_FILE_NUM_PER_USER"); raw != "" {
+	if raw := common.GetEnv(common.EnvMaxFileNumPerUser); raw != "" {
 		limit, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return errors.New("Invalid upload quota configuration.")

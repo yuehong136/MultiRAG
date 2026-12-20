@@ -36,7 +36,7 @@ func TestPublishedMinioPortDoesNotReplaceServicePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MINIO_PORT", "19000")
-	t.Setenv("MINIO_IP", "::1")
+	t.Setenv("MINIO_HOST", "::1")
 	if err := FromConfigFile(path); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +45,14 @@ func TestPublishedMinioPortDoesNotReplaceServicePort(t *testing.T) {
 	}
 	if got := globalConfig.StorageEngine.Minio.Host; got != "[::1]:9000" {
 		t.Fatal(got)
+	}
+	t.Setenv("MINIO_HOST", "Service:12345")
+	if err := FromEnvironments(); err != nil || globalConfig.StorageEngine.Minio.Host != "service:12345" {
+		t.Fatalf("explicit host and port: %q, %v", globalConfig.StorageEngine.Minio.Host, err)
+	}
+	t.Setenv("MINIO_HOST", "broken:port")
+	if err := FromEnvironments(); err == nil || globalConfig.StorageEngine.Minio.Host != "service:12345" {
+		t.Fatal("invalid port replaced storage endpoint")
 	}
 	if globalConfig.FileSyncer.SyncInterval != 7 || globalConfig.FileSyncer.MaxConcurrentSyncs != 4 {
 		t.Fatal(globalConfig.FileSyncer)

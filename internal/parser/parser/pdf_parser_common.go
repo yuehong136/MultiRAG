@@ -17,12 +17,13 @@
 package parser
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -292,9 +293,9 @@ func emptyPDFResult(filename string) ParseResult {
 }
 
 func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
-	baseURL := strings.TrimSpace(os.Getenv("DEEPDOC_URL"))
+	baseURL := strings.TrimSpace(common.GetEnv(common.EnvDeepDocURL))
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("OSSDEEPDOC_URL"))
+		baseURL = strings.TrimSpace(common.GetEnv(common.EnvOSSDeepDocURL))
 	}
 	if baseURL == "" {
 		// Unconfigured builds can still extract a PDF's embedded text.

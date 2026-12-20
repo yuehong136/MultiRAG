@@ -17,8 +17,9 @@
 package sandbox
 
 import (
+	"multirag/internal/common"
+
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -256,7 +257,7 @@ func makeFakeCommandResult(stdout string) *e2bsdk.CommandResult {
 
 // Use the live service when configured and the SDK protocol fixture in ordinary CI.
 func TestE2BProvider_PythonRoundTrip(t *testing.T) {
-	if os.Getenv("E2B_API_KEY") == "" {
+	if common.GetEnv(common.EnvE2BAPIKey) == "" {
 		startE2BProtocolFixture(t)
 		t.Log("using the loopback E2B protocol fixture")
 	} else {

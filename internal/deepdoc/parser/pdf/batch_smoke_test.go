@@ -3,6 +3,8 @@
 package pdf
 
 import (
+	"multirag/internal/common"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,14 +46,14 @@ func TestBatchResults(t *testing.T) {
 	pdfDir := filepath.Join("testdata", "real_pdfs")
 	all := listRealPDFs(t, pdfDir)
 
-	count := countFromEnv("BATCH_COUNT", len(all))
-	if single := os.Getenv("BATCH_SINGLE"); single != "" {
+	count := countFromEnv(common.EnvBatchCount, len(all))
+	if single := common.GetEnv(common.EnvBatchSingle); single != "" {
 		all = filterSingle(all, single, t)
 		count = 1
 	}
 	pdfs := all[:min(count, len(all))]
 
-	ddClient, err := inf.NewClient(os.Getenv("DEEPDOC_URL"))
+	ddClient, err := inf.NewClient(common.GetEnv(common.EnvDeepDocURL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func TestBatchResults(t *testing.T) {
 
 func setupLogger() {
 	level := slog.LevelInfo
-	switch os.Getenv("BATCH_LOG_LEVEL") {
+	switch common.GetEnv(common.EnvBatchLogLevel) {
 	case "debug":
 		level = slog.LevelDebug
 	case "warn":
@@ -83,7 +85,7 @@ func setupLogger() {
 }
 
 func variantFromEnv() string {
-	if os.Getenv("BATCH_SKIP_OCR") == "1" {
+	if common.GetEnv(common.EnvBatchSkipOCR) == "1" {
 		return "noocr"
 	}
 	return "ocr"
@@ -108,7 +110,7 @@ func mkOutputDirs(variant string) outputDirs {
 }
 
 func countFromEnv(key string, ceiling int) int {
-	if s := os.Getenv(key); s != "" {
+	if s := common.GetEnv(key); s != "" {
 		n, err := strconv.Atoi(s)
 		if err == nil && n > 0 && n < ceiling {
 			return n
@@ -180,7 +182,7 @@ func processPDFs(t *testing.T, pdfDir string, pdfs []string, deepDoc pdf.DocAnal
 	t.Helper()
 	var results []tool.BatchResult
 	totalChars := 0
-	skipOCR := os.Getenv("BATCH_SKIP_OCR") == "1"
+	skipOCR := common.GetEnv(common.EnvBatchSkipOCR) == "1"
 
 	for i, name := range pdfs {
 		label := fmt.Sprintf("[%d/%d] %s", i+1, len(pdfs), name)

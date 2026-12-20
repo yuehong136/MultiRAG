@@ -490,7 +490,7 @@ func Init(configPath string) error {
 
 func FromEnvironments() error {
 	// Doc engine
-	docEngine := strings.ToLower(os.Getenv("DOC_ENGINE"))
+	docEngine := common.GetEnvSmall(common.EnvDocEngine)
 	switch docEngine {
 	case "infinity":
 		globalConfig.DocEngine.Type = EngineInfinity
@@ -512,7 +512,7 @@ func FromEnvironments() error {
 
 	// Default super user email
 	globalConfig.DefaultSuperUser.Email = "admin@multirag.com"
-	superUserEmail := os.Getenv("DEFAULT_SUPERUSER_EMAIL")
+	superUserEmail := common.GetEnv(common.EnvDefaultSuperuserEmail)
 	if superUserEmail != "" {
 		_, err := mail.ParseAddress(superUserEmail)
 		if err != nil {
@@ -522,19 +522,19 @@ func FromEnvironments() error {
 	}
 
 	globalConfig.DefaultSuperUser.Password = "admin"
-	superUserPassword := os.Getenv("DEFAULT_SUPERUSER_PASSWORD")
+	superUserPassword := common.GetEnv(common.EnvDefaultSuperuserPassword)
 	if superUserPassword != "" {
 		globalConfig.DefaultSuperUser.Password = superUserPassword
 	}
 
 	globalConfig.DefaultSuperUser.Nickname = "admin"
-	superUserNickname := os.Getenv("DEFAULT_SUPERUSER_NICKNAME")
+	superUserNickname := common.GetEnv(common.EnvDefaultSuperuserNickname)
 	if superUserNickname != "" {
 		globalConfig.DefaultSuperUser.Nickname = superUserNickname
 	}
 
 	// Meta database
-	databaseType := strings.ToLower(os.Getenv("DB_TYPE"))
+	databaseType := common.GetEnvSmall(common.EnvDBType)
 	switch databaseType {
 	case "mysql":
 		globalConfig.Database.Driver = "mysql"
@@ -550,7 +550,7 @@ func FromEnvironments() error {
 	}
 
 	// Storage
-	storageType := strings.ToLower(os.Getenv("STORAGE_IMPL"))
+	storageType := common.GetEnvSmall(common.EnvStorageImpl)
 	switch storageType {
 	case "minio":
 		globalConfig.StorageEngine.Type = StorageMinio
@@ -581,19 +581,29 @@ func FromEnvironments() error {
 			}
 		}
 	}
-	minioIP := strings.ToLower(os.Getenv("MINIO_IP"))
-	if minioIP != "" {
-		if globalConfig.StorageEngine.Minio == nil {
+	// Deployment templates also accept a bare service name. Keep the
+	// configured internal port in that case, never the host-published port.
+	if address := strings.TrimSpace(common.GetEnvSmall(common.EnvMinioHost)); address != "" {
+		cfg := globalConfig.StorageEngine.Minio
+		if cfg == nil {
 			return fmt.Errorf("Minio config not found")
 		}
-		_, port, err := net.SplitHostPort(globalConfig.StorageEngine.Minio.Host)
-		if err != nil {
-			return fmt.Errorf("Error parsing host address %s: %v\n", globalConfig.StorageEngine.Minio.Host, err)
+		if !strings.Contains(address, ":") || net.ParseIP(address) != nil {
+			_, port, err := net.SplitHostPort(cfg.Host)
+			if err != nil {
+				return fmt.Errorf("invalid configured MinIO host: %w", err)
+			}
+			address = net.JoinHostPort(address, port)
 		}
-		globalConfig.StorageEngine.Minio.Host = net.JoinHostPort(minioIP, port)
+		host, port, err := net.SplitHostPort(address)
+		num, parseErr := strconv.ParseUint(port, 10, 16)
+		if err != nil || host == "" || strings.ContainsAny(host, " /?#@") || parseErr != nil || num == 0 {
+			return fmt.Errorf("invalid MINIO_HOST")
+		}
+		cfg.Host = address
 	}
 
-	minioRegion := strings.ToLower(os.Getenv("MINIO_REGION"))
+	minioRegion := common.GetEnvSmall(common.EnvMinioRegion)
 	if minioRegion != "" {
 		if globalConfig.StorageEngine.Minio == nil {
 			return fmt.Errorf("Minio config not found")
@@ -671,18 +681,18 @@ func FromConfigFile(configPath string) error {
 	if globalConfig.Server.SecretKey == "" {
 		globalConfig.Server.SecretKey = v.GetString("multirag.secret_key")
 	}
-	for _, name := range []string{"MULTIRAG_SECRET_KEY", "MULTIRAG_MULTIRAG__SECRET_KEY"} {
+	for _, name := range []string{common.EnvMultiRAGSecretKey, "MULTIRAG_MULTIRAG__SECRET_KEY"} {
 		if value, ok := os.LookupEnv(name); ok && (len(value) >= 32 || name == "MULTIRAG_MULTIRAG__SECRET_KEY") {
 			globalConfig.Server.SecretKey = value
 		}
 	}
-	for _, name := range []string{"REGISTER_ENABLED", "DISABLE_PASSWORD_LOGIN"} {
+	for _, name := range []string{common.EnvRegisterEnabled, common.EnvDisablePasswordLogin} {
 		if value, ok := os.LookupEnv(name); ok {
 			enabled, err := parseAuthSwitch(value)
 			if err != nil {
 				return fmt.Errorf("invalid authentication switch: %s", name)
 			}
-			if name == "REGISTER_ENABLED" {
+			if name == common.EnvRegisterEnabled {
 				globalConfig.Authentication.EnableRegister = enabled
 				globalConfig.RegisterEnabled = 0
 				if enabled {
@@ -1045,9 +1055,9 @@ func getInt(m map[string]interface{}, key string) int {
 }
 
 func GetLanguage() string {
-	lang := os.Getenv("LANG")
+	lang := common.GetEnv(common.EnvLang)
 	if lang == "" {
-		lang = os.Getenv("LANGUAGE")
+		lang = common.GetEnv(common.EnvLanguage)
 	}
 
 	lang = strings.ToLower(lang)

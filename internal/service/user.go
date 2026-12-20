@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/server"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -135,7 +134,7 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 	loginChannel := "password"
 	isSuperuser := false
 	language, colorSchema, timezone := "English", "Bright", "UTC+8\tAsia/Shanghai"
-	if strings.Contains(os.Getenv("LANG"), "zh_CN") {
+	if strings.Contains(common.GetEnv(common.EnvLang), "zh_CN") {
 		language = "Chinese"
 	}
 	now := time.Now().Truncate(time.Second)
