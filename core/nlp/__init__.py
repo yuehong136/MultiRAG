@@ -1171,7 +1171,8 @@ def naive_merge_with_images(texts: list, images: list, chunk_token_num: int = 12
             text = entry[0]
             pos = entry[1] if len(entry) > 1 else ""
         # Explicit backtick separators define independent chunks regardless of size.
-        pieces = re.split(pattern, text or "") if custom else _sentence_pieces(text or "", delimiters, chunk_token_num)
+        text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+        pieces = re.split(pattern, text) if custom else _sentence_pieces(text, delimiters, chunk_token_num)
         for index, piece in enumerate(pieces):
             if not custom and not piece and index:
                 continue

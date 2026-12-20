@@ -210,3 +210,15 @@ def test_sentence_split_keeps_original_punctuation_and_positions() -> None:
     assert len(chunks) >= 2
     assert all(chunk.count(tag) == 1 for chunk in chunks)
     assert "".join(chunks).replace(tag, "").strip() == sentence * 4
+
+
+@pytest.mark.parametrize("delimiter", ["\n", "`\n`"])
+def test_mixed_windows_lines_match_lf_for_text_positions_and_images(delimiter: str) -> None:
+    raw = "one two three four five six seven eight\r\nnext paragraph\rlast paragraph"
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    tag = "@@1\t0\t0\t0\t0##"
+    image = object()
+    assert naive_merge(raw, 3, delimiter) == naive_merge(normalized, 3, delimiter)
+    actual = naive_merge_with_images([(raw, tag)], [image], 3, delimiter)
+    assert actual == naive_merge_with_images([(normalized, tag)], [image], 3, delimiter)
+    assert tag in "".join(actual[0]) and image in actual[1] and "\r" not in "".join(actual[0])
