@@ -249,6 +249,9 @@ func TestMCPDiscoverySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.fetchMCPTools = originalFetch
+	t.Run("discover before write", func(t *testing.T) {
+		testMCPDiscoverBeforeWrite(t, read)
+	})
 	t.Log("preview read-only; inactive/member/foreign denial; per-entry failure atomicity; serialized duplicate rename; disabled tools and arbitrary JSON variables; rollback and cancellation/revocation independently read back")
 }
 
@@ -268,5 +271,84 @@ func TestMCPImportAuthorizationToken(t *testing.T) {
 		if err != nil || !maps.Equal(req.Headers, tc.want) || req.Variables["authorization_token"] != vars["authorization_token"] || vars["authorization_token"] == nil {
 			t.Fatalf("incorrect import: %v %v", err, req.Headers)
 		}
+	}
+}
+
+func testMCPDiscoverBeforeWrite(t *testing.T, read *sql.DB) {
+	const owner = "s-owner"
+	var calls int
+	var options utility.FetchOptions
+	fetch := func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
+		calls++
+		options = opts
+		if strings.Contains(opts.URL, "fail") {
+			return nil, errors.New("secret error")
+		}
+		return []utility.Tool{{Name: "search", Description: "live"}}, nil
+	}
+	svc := NewMCPServiceWithDiscovery(fetch)
+	req := CreateMCPServerRequest{Name: "created", URL: "https://example.invalid/mcp", ServerType: "sse", Headers: json.RawMessage(`{"Authorization":"Bearer ${key}"}`), Variables: json.RawMessage(`{"key":"abc","tools":{"injected":{}}}`)}
+	if _, code, err := svc.CreateMCPServer(t.Context(), "s-member", req); err == nil || code != common.CodeForbidden || calls != 0 {
+		t.Fatal("unauthorized create reached discovery")
+	}
+	req.Timeout = 61
+	if _, _, err := svc.CreateMCPServer(t.Context(), owner, req); err == nil || calls != 0 {
+		t.Fatal("invalid timeout reached discovery")
+	}
+	req.Timeout = 0
+	fail := req
+	fail.URL = "https://example.invalid/fail"
+	if _, code, err := svc.CreateMCPServer(t.Context(), owner, fail); err == nil || code != common.CodeDataError || strings.Contains(err.Error(), "secret") {
+		t.Fatal("failed discovery accepted or leaked")
+	}
+	created, code, err := svc.CreateMCPServer(t.Context(), owner, req)
+	if err != nil || code != common.CodeSuccess || calls != 2 || options.Timeout != 10*time.Second || options.Headers["Authorization"] != "Bearer ${key}" || options.Variables["key"] != "abc" {
+		t.Fatal("create discovery contract", code, err)
+	}
+	if _, _, err := svc.CreateMCPServer(t.Context(), owner, req); !errors.Is(err, ErrMCPDuplicateName) || calls != 2 {
+		t.Fatal("known duplicate reached remote", err)
+	}
+	snapshot := func() string {
+		var raw string
+		if err := read.QueryRow("SELECT to_jsonb(m)::text FROM t_ai_mcp_server m WHERE id=$1", created.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if raw := snapshot(); !strings.Contains(raw, "live") || strings.Contains(raw, "injected") {
+		t.Fatal("tool cache did not come from discovery")
+	}
+	if _, err := read.Exec("UPDATE t_ai_mcp_server SET variables=jsonb_set(variables,'{tools,search,enabled}','false'::jsonb) WHERE id=$1", created.ID); err != nil {
+		t.Fatal(err)
+	}
+	renamed := "renamed"
+	if _, _, err := svc.UpdateMCPServer(t.Context(), owner, created.ID, UpdateMCPServerRequest{Name: &renamed}); err != nil || calls != 2 || !strings.Contains(snapshot(), "live") {
+		t.Fatal("rename touched discovery or lost tools", err)
+	}
+	before := snapshot()
+	foreign := "https://other.invalid/mcp"
+	for _, edit := range []UpdateMCPServerRequest{{URL: &foreign}, {Timeout: json.RawMessage(`"NaN"`)}, {Timeout: json.RawMessage(`61`)}, {Timeout: json.RawMessage(`"invalid"`)}} {
+		if _, _, err := svc.UpdateMCPServer(t.Context(), owner, created.ID, edit); err == nil || calls != 2 || snapshot() != before {
+			t.Fatal("unsafe edit reached remote or changed state")
+		}
+	}
+	if _, _, err = svc.UpdateMCPServer(t.Context(), owner, created.ID, UpdateMCPServerRequest{URL: &fail.URL}); err == nil || snapshot() != before {
+		t.Fatal("failed refresh mutated row")
+	}
+	if _, _, err = svc.UpdateMCPServer(t.Context(), owner, created.ID, UpdateMCPServerRequest{Variables: json.RawMessage(`{"key":"rotated","tools":{"forged":{}}}`), Timeout: json.RawMessage(`"1.25"`)}); err != nil || calls != 4 || options.Timeout != 1250*time.Millisecond || options.Variables["key"] != "rotated" || options.Headers["Authorization"] != "Bearer ${key}" {
+		t.Fatal("edit did not merge connection settings", err)
+	}
+	if raw := snapshot(); strings.Contains(raw, "forged") || !strings.Contains(raw, "rotated") || !strings.Contains(raw, `"enabled": false`) {
+		t.Fatal("refresh replaced disabled tool or trusted supplied cache")
+	}
+	// A concurrent connection change must survive the slower network response.
+	svc.fetchMCPTools = func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
+		if _, err := read.Exec("UPDATE t_ai_mcp_server SET url='https://example.invalid/concurrent' WHERE id=$1", created.ID); err != nil {
+			return nil, err
+		}
+		return []utility.Tool{{Name: "stale"}}, nil
+	}
+	if _, _, err = svc.UpdateMCPServer(t.Context(), owner, created.ID, UpdateMCPServerRequest{URL: &req.URL}); !errors.Is(err, errMCPConnectionChanged) || !strings.Contains(snapshot(), "concurrent") || strings.Contains(snapshot(), "stale") {
+		t.Fatal("stale discovery overwrote newer settings", err)
 	}
 }

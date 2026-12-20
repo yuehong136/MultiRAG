@@ -145,8 +145,12 @@ func (s *MCPService) GetMCPServerTools(ctx context.Context, userID, id string, s
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("MCP discovery failed.")
 	}
+	return mcpToolViewsWithSettings(tools, row.Variables), common.CodeSuccess, nil
+}
+
+func mcpToolViewsWithSettings(tools []utility.Tool, variables entity.JSONMap) []map[string]any {
 	views := mcpToolViews(tools)
-	if saved, ok := row.Variables["tools"].(map[string]any); ok {
+	if saved, ok := variables["tools"].(map[string]any); ok {
 		for _, tool := range views {
 			if previous, ok := saved[tool["name"].(string)].(map[string]any); ok {
 				if enabled, ok := previous["enabled"].(bool); ok {
@@ -155,7 +159,32 @@ func (s *MCPService) GetMCPServerTools(ctx context.Context, userID, id string, s
 			}
 		}
 	}
-	return views, common.CodeSuccess, nil
+	return views
+}
+
+func mcpToolsByName(tools []utility.Tool, saved entity.JSONMap) map[string]any {
+	out := map[string]any{}
+	for _, tool := range mcpToolViewsWithSettings(tools, saved) {
+		out[tool["name"].(string)] = tool
+	}
+	return out
+}
+
+func (s *MCPService) refreshMCPTools(ctx context.Context, row *entity.MCPServer, saved entity.JSONMap, seconds float64) error {
+	headers, err := mcpStringMap(row.Headers, false)
+	if err != nil {
+		return errors.New("Invalid MCP headers.")
+	}
+	if row.Variables == nil {
+		row.Variables = entity.JSONMap{}
+	}
+	delete(row.Variables, "tools")
+	tools, err := s.discoverMCP(ctx, MCPDiscoveryRequest{URL: row.URL, ServerType: row.ServerType, Headers: headers, Variables: row.Variables, Timeout: seconds})
+	if err != nil {
+		return errors.New("MCP discovery failed.")
+	}
+	row.Variables["tools"] = mcpToolsByName(tools, saved)
+	return nil
 }
 
 func mcpStringMap(value map[string]any, skipTools bool) (map[string]string, error) {
@@ -295,11 +324,7 @@ func (s *MCPService) ImportMCPServers(ctx context.Context, userID string, req Im
 			results = append(results, result)
 			continue
 		}
-		toolMap := map[string]any{}
-		for _, tool := range mcpToolViews(tools) {
-			toolMap[tool["name"].(string)] = tool
-		}
-		vars["tools"] = toolMap
+		vars["tools"] = mcpToolsByName(tools, nil)
 		headers := entity.JSONMap{}
 		for k, v := range candidate.Headers {
 			headers[k] = v
@@ -318,11 +343,11 @@ func (s *MCPService) ImportMCPServers(ctx context.Context, userID string, req Im
 				if len([]byte(row.Name)) > mcpServerNameLimit {
 					return errors.New("MCP name conflict.")
 				}
-				var count int64
-				if err := tx.Model(&entity.MCPServer{}).Where("tenant_id = ? AND name = ?", userID, row.Name).Count(&count).Error; err != nil {
+				taken, err := s.mcpServerDAO.LockAndCheckName(tx, userID, row.Name, "")
+				if err != nil {
 					return err
 				}
-				if count != 0 {
+				if taken {
 					continue
 				}
 				return tx.Create(&row).Error
