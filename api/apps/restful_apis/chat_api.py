@@ -484,13 +484,10 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if err := _normalize_search_mode_field(req):
         return False, err
 
-    llm_id_provided = bool(req.get("llm_id"))
     if not req.get("llm_id"):
-        req["llm_id"] = tenant.llm_id
-    if llm_id_provided:
-        err = _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting"))
-        if err:
-            return False, err
+        req["llm_id"] = tenant.tenant_llm_id
+    if err := _validate_llm_id(db, tenant_id, req.get("llm_id"), req.get("llm_setting")):
+        return False, err
 
     req.setdefault("description", "A helpful Assistant")
     req.setdefault("icon", "")

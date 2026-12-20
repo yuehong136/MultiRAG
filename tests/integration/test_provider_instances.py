@@ -1139,7 +1139,9 @@ def test_real_model_http_and_worker_rebind_keep_instance_identity(http: tuple[An
 
 
 def test_default_ocr_and_parser_model_reference_preserve_model_tool_override(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import UserTenant
     from api.db.joint_services.tenant_model_service import resolve_parser_reference
+    from api.db.services.user_service import TenantService
 
     client, owner, engine, _module = http
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "PaddleOCR", "llm": []}])
@@ -1153,6 +1155,11 @@ def test_default_ocr_and_parser_model_reference_preserve_model_tool_override(htt
     model = client.get("/api/v1/providers/PaddleOCR/instances/local/models").json()["data"]["items"][0]
     assert client.patch("/api/v1/models/default", json={"model_type": "ocr", "model_id": model["id"]}).status_code == 200
     with Session(engine) as db:
+        db.add(UserTenant(id=uuid4().hex, tenant_id=owner, user_id=owner, role="owner", invited_by=owner))
+        db.commit()
+    with Session(engine) as db:
+        (info,) = TenantService.get_info_by(db, owner)
+        assert info["tenant_ocr_id"] == info["ocr_id"] == model["id"]
         config = get_tenant_default_model_by_type(db, owner, "ocr")
         assert config["mdl_type"] == "ocr" and config["max_tokens"] == 0 and config["is_tools"] is False
         assert json.loads(config["api_key_payload"])["PADDLEOCR_API_TOKEN"] == "fixture-token"
