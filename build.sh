@@ -310,7 +310,7 @@ OPTIONS:
     --cpp-test      Build the C++ analyzer test executable
     --go, -g        Build Go services and CLI (requires C++ library to be built)
     --strip, -s     Strip debug symbols from Go binaries (off by default)
-    --test, -t      Run Go tests. Forward go test flags and packages after --.
+    --test, -t      Run Go tests. Forward go test flags and packages directly or after --.
     --clean, -C     Clean all build artifacts
     --run, -r       Build and run the Go services [--config PATH]
     --help, -h      Show this help message
@@ -321,7 +321,7 @@ EXAMPLES:
     ./build.sh --cpp-test   # Build the C++ analyzer test executable
     ./build.sh --go         # Build Go services and CLI
     ./build.sh --test       # Run all Go tests with native dependencies and test services ready
-    ./build.sh --test -- -race -run TestWorkflow ./internal/harness/core
+    ./build.sh --test -race -run TestWorkflow ./internal/harness/core
     ./build.sh --run --config /absolute/path/to/go.yaml  # Build and run with a private Go configuration
     ./build.sh --clean      # Clean build artifacts
 
@@ -341,6 +341,7 @@ main() {
     local args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --test|-t) args+=("$@"); break ;;
             --strip|-s) STRIP_SYMBOLS=1 ;;
             --) args+=("$@"); break ;;
             --config)

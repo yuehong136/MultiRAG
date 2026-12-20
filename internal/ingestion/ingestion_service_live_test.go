@@ -144,7 +144,7 @@ func TestIngestorJetStreamRedelivery(t *testing.T) {
 	if err := read.QueryRowContext(ctx, "SELECT status FROM ingestion_task WHERE id=$1", taskID).Scan(&status); err != nil || status != common.IngestionTaskFailed {
 		t.Fatalf("task after retry: %q %v", status, err)
 	}
-	if err := read.QueryRowContext(ctx, "SELECT count(*) FROM ingestion_task_log WHERE task_id=$1 AND checkpoint LIKE '%not implemented%'", taskID).Scan(&logs); err != nil || logs != 1 {
+	if err := read.QueryRowContext(ctx, "SELECT count(*) FROM ingestion_task_log WHERE task_id=$1 AND checkpoint LIKE '%missing canonical ingestion DSL%'", taskID).Scan(&logs); err != nil || logs != 1 {
 		t.Fatalf("retry produced %d explicit failure logs: %v", logs, err)
 	}
 	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
