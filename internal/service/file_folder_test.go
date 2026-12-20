@@ -6,6 +6,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/testsupport/scratch"
+	"multirag/internal/utility"
 )
 
 func TestFileFolderConcurrentInitialization(t *testing.T) {
@@ -39,7 +40,7 @@ func TestFileFolderConcurrentInitialization(t *testing.T) {
 	}
 	late := int64(9000000000000)
 	newRow := func(name, parent, tenant, kind, location string) string {
-		id := generateSpaceID()
+		id := utility.GenerateUUID()
 		row := entity.File{ID: id, Name: name, TenantID: tenant, CreatedBy: tenant, ParentID: parent, Type: kind, Location: &location, BaseModel: entity.BaseModel{CreateTime: &late}}
 		if err := f.DB.Create(&row).Error; err != nil {
 			t.Fatal(err)

@@ -535,7 +535,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		if response.Beta == nil || len(*response.Beta) != 32 || len(response.Token) != len("multirag-")+43 {
 			t.Fatal("invalid token shape")
 		}
-		if *response.Beta == utility.GenerateBetaAPIToken(response.Token) {
+		if strings.HasPrefix(strings.TrimPrefix(response.Token, "multirag-"), *response.Beta) {
 			t.Fatal("beta derived from primary token")
 		}
 		var beta string

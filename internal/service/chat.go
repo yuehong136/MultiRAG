@@ -28,6 +28,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // ChatService chat service
@@ -627,7 +628,7 @@ func buildCreateChatEntity(req map[string]interface{}, tenantID string) *entity.
 	}
 
 	chat := &entity.Chat{
-		ID:                     common.GenerateUUID(),
+		ID:                     utility.GenerateUUID(),
 		TenantID:               tenantID,
 		Name:                   &name,
 		Description:            &description,

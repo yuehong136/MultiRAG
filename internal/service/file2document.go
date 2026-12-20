@@ -12,7 +12,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"multirag/internal/common"
+
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	redisengine "multirag/internal/engine/redis"
@@ -407,7 +407,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 				if err != nil {
 					return err
 				}
-				location := common.GenerateUUID()
+				location := utility.GenerateUUID()
 				if err = copyLinkSource(ctx, store, file.ParentID, location, source.Data, &created); err != nil {
 					return err
 				}
@@ -420,7 +420,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					continue
 				}
 				kb := kbs[kbID]
-				docID := common.GenerateUUID()
+				docID := utility.GenerateUUID()
 				location := ""
 				if file.Location != nil {
 					location = *file.Location
@@ -464,7 +464,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					return err
 				}
 				fileID := id
-				if err = dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: common.GenerateUUID(), FileID: &fileID, DocumentID: &doc.ID}); err != nil {
+				if err = dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateUUID(), FileID: &fileID, DocumentID: &doc.ID}); err != nil {
 					return err
 				}
 				result := tx.Model(&entity.Knowledgebase{}).Where("id=?", kbID).Update("doc_num", gorm.Expr("doc_num + 1"))

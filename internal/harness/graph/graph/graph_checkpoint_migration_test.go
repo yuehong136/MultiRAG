@@ -5,6 +5,8 @@ package graph
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
+	"strings"
 	"testing"
 
 	"multirag/internal/harness/graph/checkpoint"
@@ -31,8 +33,8 @@ func TestCheckpointMigration_ParentChild_Mapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateCheckpoint to sub: %v", err)
 	}
-	if subCPID == "" {
-		t.Fatal("expected non-empty subgraph checkpoint ID")
+	if !strings.HasPrefix(subCPID, "ckp_") || uuid.Validate(strings.TrimPrefix(subCPID, "ckp_")) != nil {
+		t.Fatal("invalid subgraph checkpoint ID")
 	}
 
 	// Migrate back via the subgraph object (mapping stored in subgraph.checkpointMap).

@@ -16,6 +16,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 func TestChatChannelServiceRejectsInvalidInput(t *testing.T) {
@@ -76,8 +77,8 @@ func setupChatChannelServiceTestDB(t *testing.T) *sql.DB {
 func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 	reader := setupChatChannelServiceTestDB(t)
 	svc := NewChatChannelService()
-	owner, outsider, member := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
-	first, second, foreign := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
+	owner, outsider, member := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	first, second, foreign := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := reader.ExecContext(t.Context(), query, args...); err != nil {
@@ -97,7 +98,7 @@ func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 		}
 	})
 	for _, id := range []string{owner, outsider, member} {
-		exec(`INSERT INTO t_ai_user_tenants (id,user_id,tenant_id,invited_by,role,status) VALUES ($1,$2,$2,$2,'owner','1')`, common.GenerateUUID(), id)
+		exec(`INSERT INTO t_ai_user_tenants (id,user_id,tenant_id,invited_by,role,status) VALUES ($1,$2,$2,$2,'owner','1')`, utility.GenerateUUID(), id)
 		exec(`INSERT INTO t_ai_tenants (id,llm_id,embd_id,asr_id,img2txt_id,parser_ids,credit,status)
 			VALUES ($1,'model','model','model','model','',512,'1')`, id)
 	}
@@ -150,7 +151,7 @@ func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 	}
 	check("bot-b", "en", nil)
 	// A secretless binding (including a QR-based provider) is still managed.
-	bindingID := common.GenerateUUID()
+	bindingID := utility.GenerateUUID()
 	exec(`INSERT INTO t_ai_channel_bindings (id,channel_id,target_type,target_id,generation)
 		VALUES ($1,$2,'multirag.dialog',$3,7)`, bindingID, row.ID, second)
 	if _, code, err := svc.GetChatChannel(member, row.ID); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"multirag/internal/common"
@@ -18,9 +19,11 @@ import (
 	"multirag/internal/ingestion/pipeline"
 	_ "multirag/internal/ingestion/wire"
 	"multirag/internal/service"
+	"multirag/internal/utility"
 )
 
 type Ingestor struct {
+	id               string
 	name             string
 	maxConcurrency   int
 	ctx              context.Context
@@ -39,6 +42,7 @@ type TaskContext struct {
 func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Ingestor{
+		id:   utility.GenerateUUID(),
 		name: name, maxConcurrency: maxConcurrency, ctx: ctx, cancel: cancel,
 		taskChan:         make(chan *TaskContext, maxConcurrency),
 		ingestionTaskDAO: dao.NewIngestionTaskDAO(),
@@ -53,7 +57,7 @@ func (e *Ingestor) Start() error {
 	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
 		return err
 	}
-	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject))
+	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.id))
 
 	e.startWorkerPool()
 	defer e.workers.Wait()

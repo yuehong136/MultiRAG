@@ -13,16 +13,17 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/service"
+	"multirag/internal/utility"
 )
 
 func checkLiveFences(t *testing.T, s *Service) {
 	t.Helper()
 	ctx := context.Background()
-	tenant := newID()
-	goOp := makeOperation(tenant, "reindex", newID(), JSON{})
-	foreign := makeOperation(tenant, "reindex", newID(), JSON{})
+	tenant := utility.GenerateUUID()
+	goOp := makeOperation(tenant, "reindex", utility.GenerateUUID(), JSON{})
+	foreign := makeOperation(tenant, "reindex", utility.GenerateUUID(), JSON{})
 	foreign.BackendOwner = "python"
-	staging := makeOperation(tenant, "install", newID(), JSON{})
+	staging := makeOperation(tenant, "install", utility.GenerateUUID(), JSON{})
 	staging.Phase = "staging"
 	for _, op := range []Operation{goOp, foreign, staging} {
 		if e := s.DB.Create(&op).Error; e != nil {
@@ -55,7 +56,7 @@ func checkLiveFences(t *testing.T, s *Service) {
 }
 func checkLiveFileGuards(t *testing.T, s *Service) {
 	t.Helper()
-	tenant := newID()
+	tenant := utility.GenerateUUID()
 	root, e := createFolder(s.DB, tenant, "", "root", "")
 	if e != nil {
 		t.Fatal(e)
@@ -114,7 +115,7 @@ func checkLiveFileGuards(t *testing.T, s *Service) {
 // Recovery cannot discard queued work, but terminal operations cannot pin orphan generations forever.
 func checkLiveOrphanGenerations(t *testing.T, s *Service) {
 	t.Helper()
-	tenant := newID()
+	tenant := utility.GenerateUUID()
 	sp, e := s.CreateSpace(context.Background(), tenant, "orphan fixture", "")
 	if e != nil {
 		t.Fatal(e)
@@ -128,14 +129,14 @@ func checkLiveOrphanGenerations(t *testing.T, s *Service) {
 	}()
 	gs := []Generation{}
 	for i := 0; i < 2; i++ {
-		id := newID()
+		id := utility.GenerateUUID()
 		g := Generation{ID: id, TenantID: tenant, SpaceID: sp.ID, IndexName: "skill_" + id, State: "building", Config: defaultConfig(tenant, sp.ID).Snapshot(), ConfigRevision: 1, SourceRevision: 1, Times: nowTimes()}
 		if e := s.DB.Create(&g).Error; e != nil {
 			t.Fatal(e)
 		}
 		gs = append(gs, g)
 	}
-	op := makeOperation(tenant, "reindex", newID(), JSON{"generation_id": gs[0].ID})
+	op := makeOperation(tenant, "reindex", utility.GenerateUUID(), JSON{"generation_id": gs[0].ID})
 	if e := s.DB.Create(&op).Error; e != nil {
 		t.Fatal(e)
 	}

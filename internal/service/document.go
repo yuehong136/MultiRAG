@@ -26,7 +26,6 @@ import (
 	"io"
 	"math"
 	"mime/multipart"
-	"multirag/internal/utility"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -47,6 +46,7 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -2127,7 +2127,7 @@ func normalizeWebDocumentName(name, contentType string, blob []byte) string {
 // newDatasetDocument builds a Document row for an upload, deriving parser_id,
 // suffix and content hash. blob may be nil for the empty/virtual document.
 func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
-	docID := common.GenerateUUID()
+	docID := utility.GenerateUUID()
 	zero, enabled := "0", "1"
 	suffix := ""
 	if i := strings.LastIndex(filename, "."); i >= 0 {
@@ -2457,7 +2457,7 @@ func (s *DocumentService) ensureKBFolder(tx *gorm.DB, kb *entity.Knowledgebase, 
 	var root entity.File
 	err := dao.ExcludeSkillFiles(tx).Where("tenant_id=? AND parent_id=id AND type=?", tenantID, FileTypeFolder).First(&root).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		id := common.GenerateUUID()
+		id := utility.GenerateUUID()
 		root = entity.File{ID: id, ParentID: id, TenantID: tenantID, CreatedBy: tenantID, Name: "/", Type: FileTypeFolder}
 		err = tx.Create(&root).Error
 	}
@@ -2481,16 +2481,16 @@ func (s *DocumentService) newAFileFromKB(tx *gorm.DB, tenantID, name, parentID s
 		return nil, err
 	}
 	loc := ""
-	folder = entity.File{ID: common.GenerateUUID(), ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: FileTypeFolder, Location: &loc, SourceType: string(entity.FileSourceKnowledgebase)}
+	folder = entity.File{ID: utility.GenerateToken(), ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: FileTypeFolder, Location: &loc, SourceType: string(entity.FileSourceKnowledgebase)}
 	return &folder, tx.Create(&folder).Error
 }
 
 func (s *DocumentService) addFileFromKB(tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID string) error {
-	file := entity.File{ID: common.GenerateUUID(), ParentID: kbFolderID, TenantID: tenantID, CreatedBy: doc.CreatedBy, Name: *doc.Name, Type: doc.Type, Size: doc.Size, Location: doc.Location, SourceType: string(entity.FileSourceKnowledgebase)}
+	file := entity.File{ID: utility.GenerateToken(), ParentID: kbFolderID, TenantID: tenantID, CreatedBy: doc.CreatedBy, Name: *doc.Name, Type: doc.Type, Size: doc.Size, Location: doc.Location, SourceType: string(entity.FileSourceKnowledgebase)}
 	if err := tx.Create(&file).Error; err != nil {
 		return err
 	}
-	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: common.GenerateUUID(), FileID: &file.ID, DocumentID: &doc.ID})
+	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &file.ID, DocumentID: &doc.ID})
 }
 
 // GetThumbnails returns SQL-registered thumbnails after fresh active membership checks.

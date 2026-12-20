@@ -558,8 +558,8 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	}
 	owner, active := f.Prefix, "1"
 	pipeline := "pipeline"
-	kb := &entity.Knowledgebase{ID: common.GenerateUUID(), TenantID: owner, CreatedBy: owner, Status: &active, Name: "reports", ParserID: "manual", PipelineID: &pipeline, ParserConfig: entity.JSONMap{"extra": "keep"}}
-	for _, row := range []any{&entity.User{ID: owner, Email: owner + "@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: common.GenerateUUID(), UserID: owner, TenantID: owner, Role: "owner", Status: &active}, kb} {
+	kb := &entity.Knowledgebase{ID: utility.GenerateUUID(), TenantID: owner, CreatedBy: owner, Status: &active, Name: "reports", ParserID: "manual", PipelineID: &pipeline, ParserConfig: entity.JSONMap{"extra": "keep"}}
+	for _, row := range []any{&entity.User{ID: owner, Email: owner + "@example.invalid", IsActive: true, Status: &active}, &entity.Tenant{ID: owner, Status: &active}, &entity.UserTenant{ID: utility.GenerateUUID(), UserID: owner, TenantID: owner, Role: "owner", Status: &active}, kb} {
 		if err := f.DB.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -601,7 +601,7 @@ func TestUploadDocumentsScratch(t *testing.T) {
 	}
 	for _, own := range []bool{true, false} {
 		if !own {
-			saved.ID = common.GenerateUUID()
+			saved.ID = utility.GenerateUUID()
 		}
 		committed, err := svc.reconcileUpload(ctx, f.Store, &saved, []linkObject{{bucket: kb.ID, key: *saved.Location}})
 		if err != nil || committed != own {

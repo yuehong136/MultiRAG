@@ -27,6 +27,7 @@ import (
 	"multirag/internal/entity/models"
 	"multirag/internal/parser/parser"
 	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
 
 	"go.uber.org/zap"
 )
@@ -433,7 +434,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			defer done()
 			_ = releaseAgentExecution(cleanup, client, runID, token)
 		}()
-		messageID := strings.ReplaceAll(uuid.NewString(), "-", "")
+		messageID := utility.GenerateToken()
 		emit := func(event string, data map[string]any) {
 			if data == nil {
 				data = map[string]any{}
@@ -574,7 +575,7 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 	}
 	sessionID := chat.SessionID
 	if sessionID == "" {
-		sessionID = uuid.NewString()
+		sessionID = utility.GenerateToken()
 	}
 	if len(sessionID) > 256 {
 		return nil, common.CodeArgumentError, errors.New("Invalid agent session.")

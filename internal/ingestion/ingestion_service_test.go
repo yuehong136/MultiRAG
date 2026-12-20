@@ -578,3 +578,10 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerIDs(t *testing.T) {
+	a, b := NewIngestor("worker", 1), NewIngestor("worker", 1)
+	if a.id == b.id || len(a.id) != 32 || len(b.id) != 32 {
+		t.Fatal("worker identities must be independent")
+	}
+}

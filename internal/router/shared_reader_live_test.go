@@ -11,11 +11,12 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"multirag/internal/common"
+
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 type sharedRetrievalProbe struct {
@@ -36,17 +37,17 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	if err := f.DB.AutoMigrate(&entity.Document{}, &entity.File2Document{}); err != nil {
 		t.Fatal(err)
 	}
-	kb, doc, active, name, key := common.GenerateUUID(), common.GenerateUUID(), "1", "doc.txt", "preview-part-no-extension"
-	empty, base64ID, foreignID := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
+	kb, doc, active, name, key := utility.GenerateUUID(), utility.GenerateUUID(), "1", "doc.txt", "preview-part-no-extension"
+	empty, base64ID, foreignID := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
 	dataURI := "data:image/png;base64,AAAA"
-	bound, source := common.GenerateUUID(), "agent"
+	bound, source := utility.GenerateUUID(), "agent"
 	for _, row := range []any{
 		&entity.Knowledgebase{ID: kb, Name: "example", TenantID: f.owner, Permission: "me", CreatedBy: f.owner, EmbdID: "none", ParserConfig: entity.JSONMap{}, Status: &active},
 		&entity.Document{ID: doc, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Name: &name, Location: &name, Thumbnail: &key, Status: &active},
 		&entity.Document{ID: empty, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Status: &active},
 		&entity.Document{ID: base64ID, KbID: kb, CreatedBy: f.owner, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Thumbnail: &dataURI, Status: &active},
-		&entity.Document{ID: foreignID, KbID: common.GenerateUUID(), CreatedBy: "foreign", ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Thumbnail: &key, Status: &active},
-		&entity.APIToken{Token: common.GenerateUUID(), Beta: &bound, TenantID: f.owner, Source: &source, DialogID: &doc},
+		&entity.Document{ID: foreignID, KbID: utility.GenerateUUID(), CreatedBy: "foreign", ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "txt", Thumbnail: &key, Status: &active},
+		&entity.APIToken{Token: utility.GenerateUUID(), Beta: &bound, TenantID: f.owner, Source: &source, DialogID: &doc},
 	} {
 		if err := f.DB.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -119,7 +120,7 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	check(preview, 401, nil, bound)
 	check(preview, 401, nil, f.beta, f.jwt)
 	check("documents/"+doc+"/download", 401, nil, f.beta)
-	if err := f.DB.Create(&entity.APIToken{Token: common.GenerateUUID(), TenantID: f.owner, Beta: &f.beta}).Error; err != nil {
+	if err := f.DB.Create(&entity.APIToken{Token: utility.GenerateUUID(), TenantID: f.owner, Beta: &f.beta}).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(preview, 401, nil, f.beta)

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 func TestBotLifecycleScratch(t *testing.T) {
@@ -54,12 +54,12 @@ func TestBotLifecycleScratch(t *testing.T) {
 	original := provider.URL["default"]
 	provider.URL["default"] = model.URL
 	t.Cleanup(func() { provider.URL["default"] = original })
-	id, other, agent := common.GenerateUUID(), common.GenerateUUID(), common.GenerateUUID()
-	active, title, beta, source := "1", "Scoped Bot", common.GenerateUUID(), "dialog"
+	id, other, agent := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	active, title, beta, source := "1", "Scoped Bot", utility.GenerateUUID(), "dialog"
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: f.Prefix, TenantID: f.owner, ProviderName: "Moonshot"},
-		&entity.TenantModelInstance{ID: f.Prefix + "instance", ProviderID: f.Prefix, InstanceName: "default", APIKey: common.GenerateUUID(), Extra: "{}"},
-		&entity.APIToken{Token: common.GenerateUUID(), Beta: &beta, TenantID: f.owner, Source: &source, DialogID: &id},
+		&entity.TenantModelInstance{ID: f.Prefix + "instance", ProviderID: f.Prefix, InstanceName: "default", APIKey: utility.GenerateUUID(), Extra: "{}"},
+		&entity.APIToken{Token: utility.GenerateUUID(), Beta: &beta, TenantID: f.owner, Source: &source, DialogID: &id},
 		&entity.Chat{ID: id, TenantID: f.owner, Name: &title, LLMID: "kimi-k2.5@default@Moonshot", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"system": "rules", "prologue": "welcome", "tavily_api_key": "not-for-readback"}, KBIDs: entity.JSONSlice{}, Status: &active},
 		&entity.Chat{ID: other, TenantID: f.owner, LLMID: "chat", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &active},
 	} {
@@ -73,7 +73,7 @@ func TestBotLifecycleScratch(t *testing.T) {
 	if err := f.DB.Create(&entity.UserCanvas{ID: agent, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("draft")}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.DB.Create(&entity.UserCanvasVersion{ID: common.GenerateUUID(), UserCanvasID: agent, Release: true, DSL: dsl("published")}).Error; err != nil {
+	if err := f.DB.Create(&entity.UserCanvasVersion{ID: utility.GenerateUUID(), UserCanvasID: agent, Release: true, DSL: dsl("published")}).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.router.botHandler = handler.NewBotHandler(service.NewBotService(service.NewAgentService(), service.NewChatSessionService()))
@@ -90,7 +90,7 @@ func TestBotLifecycleScratch(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	message, task := common.GenerateUUID(), common.GenerateUUID()
+	message, task := utility.GenerateUUID(), utility.GenerateUUID()
 	logs := "agentbots/" + agent + "/logs/" + message
 	for _, auth := range []string{f.key, f.jwt, beta, f.foreign, ""} {
 		call("GET", logs, auth, "", false)
@@ -131,9 +131,9 @@ func TestBotLifecycleScratch(t *testing.T) {
 	}
 	call("GET", "chatbots/"+other+"/info", beta, "", false)
 	// A matching beta must never be chosen arbitrarily across tenants.
-	ambiguous := common.GenerateUUID()
+	ambiguous := utility.GenerateUUID()
 	for _, tenant := range []string{f.owner, "other-tenant"} {
-		if err := f.DB.Create(&entity.APIToken{Token: common.GenerateUUID(), Beta: &ambiguous, TenantID: tenant, Source: &source, DialogID: &id}).Error; err != nil {
+		if err := f.DB.Create(&entity.APIToken{Token: utility.GenerateUUID(), Beta: &ambiguous, TenantID: tenant, Source: &source, DialogID: &id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

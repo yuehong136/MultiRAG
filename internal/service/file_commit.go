@@ -11,12 +11,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/storage"
+	"multirag/internal/utility"
 )
 
 const snapshotMaxFiles = 1000
@@ -59,7 +59,6 @@ func (s *FileCommitService) store() (snapshotStore, error) {
 	return st, nil
 }
 func snapshotHash(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
-func snapshotID() string              { return strings.ReplaceAll(uuid.NewString(), "-", "") }
 func snapshotPtr(s string) *string    { return &s }
 func snapshotRole(db *gorm.DB, tenant, user string) (string, error) {
 	var m entity.UserTenant
@@ -478,7 +477,7 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 	}
 	written := [][2]string{}
 	committing := false
-	commitID := snapshotID()
+	commitID := utility.GenerateUUID()
 	fail := func(cause error) (*entity.FileCommit, error) {
 		tx.Rollback()
 		if committing {
@@ -680,7 +679,7 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 		if c.FileID == folder.ID {
 			continue
 		}
-		items = append(items, entity.FileCommitItem{ID: snapshotID(), CommitID: commitID, FileID: c.FileID, Operation: c.Operation, OldHash: c.OldHash, NewHash: c.NewHash, OldLocation: c.OldLocation, NewLocation: c.NewLocation, OldName: c.OldName, NewName: c.NewName})
+		items = append(items, entity.FileCommitItem{ID: utility.GenerateUUID(), CommitID: commitID, FileID: c.FileID, Operation: c.Operation, OldHash: c.OldHash, NewHash: c.NewHash, OldLocation: c.OldLocation, NewLocation: c.NewLocation, OldName: c.OldName, NewName: c.NewName})
 	}
 	commit := &entity.FileCommit{ID: commitID, TenantID: folder.TenantID, FolderID: folder.ID, Sequence: sequence, Message: req.Message, AuthorID: user, FileCount: len(items), TreeState: state}
 	if latest != nil {

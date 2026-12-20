@@ -129,10 +129,10 @@ func parseArgs(argv []string, output io.Writer) (serverArgs, error) {
 		}
 	}
 	if args.name == "" && args.mode == "ingestor" {
-		args.name = "default_ingestion"
+		args.name = "ingestor_server_" + utility.GenerateUUID()
 	}
 	if args.name == "" && args.mode == "syncer" {
-		args.name = "default_syncer"
+		args.name = "syncer_server_" + utility.GenerateUUID()
 	}
 	return args, nil
 }
@@ -226,7 +226,7 @@ func runSyncer(cfg *server.Config, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
 	defer stop()
 	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
-	reporter := startHeartbeat(common.ServerTypeFileSyncer, "syncer-"+name)
+	reporter := startHeartbeat(common.ServerTypeFileSyncer, name)
 	if reporter != nil {
 		defer reporter.Stop()
 	}
@@ -643,7 +643,7 @@ func runIngestor(cfg *server.Config, name string) error {
 	defer stop()
 	ingestor := ingestion.NewIngestor(name, 2)
 
-	reporter := startHeartbeat(common.ServerTypeWorker, "ingestor-"+name)
+	reporter := startHeartbeat(common.ServerTypeWorker, name)
 	if reporter != nil {
 		defer reporter.Stop()
 	}

@@ -8,6 +8,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 	"net/mail"
 	"strings"
 )
@@ -101,7 +102,7 @@ func (s *TenantService) AddMember(ctx context.Context, userID, tenantID string, 
 			return errTenantMemberInvalid
 		}
 		status := "1"
-		row := entity.UserTenant{ID: common.GenerateUUID(), UserID: invitee.ID, TenantID: tenantID, Role: "invite", InvitedBy: userID, Status: &status}
+		row := entity.UserTenant{ID: utility.GenerateUUID(), UserID: invitee.ID, TenantID: tenantID, Role: "invite", InvitedBy: userID, Status: &status}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}

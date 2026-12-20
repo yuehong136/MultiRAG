@@ -142,7 +142,10 @@ func GenerateSecretKey() (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
-func GenerateToken() string {
+func GenerateToken() string { return GenerateUUID() }
+
+// GenerateUUID returns a lowercase, 32-character UUID without dashes.
+func GenerateUUID() string {
 	return strings.ReplaceAll(uuid.New().String(), "-", "")
 }
 
@@ -154,22 +157,15 @@ func GenerateAPIToken() string {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
 		// Fallback to UUID if random generation fails
-		return "multirag-" + strings.ReplaceAll(uuid.New().String(), "-", "")
+		return "multirag-" + GenerateUUID()
 	}
 	// Use URL-safe base64 encoding (same as Python's token_urlsafe)
 	return "multirag-" + base64.RawURLEncoding.EncodeToString(bytes)
 }
 
-// GenerateBetaAPIToken generates a beta access key
-// Equivalent to Python's: generate_confirmation_token().replace("multirag-", "")[:32]
-func GenerateBetaAPIToken(accessKey string) string {
-	// Remove "multirag-" prefix
-	withoutPrefix := strings.TrimPrefix(accessKey, "multirag-")
-	// Take first 32 characters
-	if len(withoutPrefix) > 32 {
-		return withoutPrefix[:32]
-	}
-	return withoutPrefix
+// GenerateBetaAPIToken creates an identifier independent of the primary credential.
+func GenerateBetaAPIToken() string {
+	return GenerateUUID()
 }
 
 // NewSessionToken creates an account session generation shared with the Python API.

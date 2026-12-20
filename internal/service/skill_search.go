@@ -31,7 +31,6 @@ import (
 	"multirag/internal/utility"
 	"strings"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -759,9 +758,6 @@ func sortResults(results []entity.SkillSearchResult) {
 }
 
 // GenerateID generates a unique ID
-func generateID() string {
-	return strings.ReplaceAll(uuid.New().String(), "-", "")[:32]
-}
 
 // CalculateContentHash calculates SHA256 hash of skill content
 func CalculateContentHash(name, description string, tags []string, content string) string {

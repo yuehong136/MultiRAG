@@ -44,7 +44,7 @@ func (s *SystemService) ListAPIKeys(tenantID string) ([]*APIKeyResponse, error) 
 	responses := make([]*APIKeyResponse, len(keys))
 	for i, key := range keys {
 		if key.Beta == nil || *key.Beta == "" {
-			beta, err := apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken(utility.GenerateAPIToken()))
+			beta, err := apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken())
 			if err != nil {
 				return nil, err
 			}
@@ -77,7 +77,7 @@ func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) 
 	// key: "multirag-" + secrets.token_urlsafe(32)
 	apiToken := utility.GenerateAPIToken()
 	// beta: generate_confirmation_token().replace("multirag-", "")[:32]
-	betaAPIKey := utility.GenerateBetaAPIToken(utility.GenerateAPIToken())
+	betaAPIKey := utility.GenerateBetaAPIToken()
 
 	apiTokenData := &entity.APIToken{
 		TenantID: tenantID,

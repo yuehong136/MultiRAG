@@ -32,7 +32,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
@@ -43,6 +42,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // AgentService agent service
@@ -72,7 +72,7 @@ func NewAgentService() *AgentService {
 		userTenantDAO: dao.NewUserTenantDAO(),
 		runClient:     agentRedisClient,
 		modelResolver: resolveAgentModel,
-		runID:         func() string { return strings.ReplaceAll(uuid.NewString(), "-", "") },
+		runID:         utility.GenerateToken,
 	}
 }
 
@@ -810,7 +810,7 @@ func (s *AgentService) saveOrReplaceVersion(tx *gorm.DB, actorID, canvasID strin
 		return nil, err
 	}
 	return s.versionDAO.SaveOrReplaceLatestTx(tx, dao.SaveOrReplaceLatestVersionOptions{
-		NewID: strings.ReplaceAll(uuid.NewString(), "-", ""), UserCanvasID: canvasID, Title: &versionTitle, Description: description,
+		NewID: utility.GenerateUUID(), UserCanvasID: canvasID, Title: &versionTitle, Description: description,
 		DSL: draft, Release: release, KeepUnpublished: 20,
 		SameDSL: func(stored entity.JSONMap) (bool, error) {
 			// Synthesized graph positions use float64, persisted positions use

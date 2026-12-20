@@ -39,6 +39,7 @@ import (
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
+	"multirag/internal/utility"
 )
 
 // The hook reserves every exact key before the actual public service writes it.
@@ -358,7 +359,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	}
 	t.Run("session keyword search", func(t *testing.T) {
 		for _, content := range []string{"中文😃 50%_off", `\u4E2D\u6587\ud83d\ude03 50aboff`} {
-			sid := common.GenerateUUID()
+			sid := utility.GenerateUUID()
 			j.Event("reserve-agent-search-row", map[string]any{"session_id": sid, "agent_id": id})
 			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,'agent',jsonb_build_array($4::text),'[]')`, sid, id, owner, content); err != nil {
 				t.Fatal(err)
@@ -413,7 +414,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		}{
 			{"other", "agent", "[]", 404}, {owner, "chat", "[]", 404}, {owner, "agent", "{}", 500}, {owner, "agent", "[]", 200},
 		} {
-			sid := common.GenerateUUID()
+			sid := utility.GenerateUUID()
 			j.Event("reserve-agent-session-boundary", map[string]any{"session_id": sid, "agent_id": id})
 			if _, err := pool.ExecContext(t.Context(), `INSERT INTO t_ai_api4conversations(id,dialog_id,user_id,source,message,reference) VALUES ($1,$2,$3,$4,$5::jsonb,'[]')`, sid, id, tc.user, tc.source, tc.history); err != nil {
 				t.Fatal(err)

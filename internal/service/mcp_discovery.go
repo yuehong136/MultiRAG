@@ -329,7 +329,7 @@ func (s *MCPService) ImportMCPServers(ctx context.Context, userID string, req Im
 		for k, v := range candidate.Headers {
 			headers[k] = v
 		}
-		row := entity.MCPServer{ID: common.GenerateUUID(), TenantID: userID, URL: candidate.URL, ServerType: candidate.ServerType, Variables: vars, Headers: headers}
+		row := entity.MCPServer{ID: utility.GenerateUUID(), TenantID: userID, URL: candidate.URL, ServerType: candidate.ServerType, Variables: vars, Headers: headers}
 		err = dao.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 			if err := authorizeMCPManagement(tx, userID, true); err != nil {
 				return err

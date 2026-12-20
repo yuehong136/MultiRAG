@@ -13,6 +13,7 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 // Exercise the registered authentication middleware and handlers, then read
@@ -61,7 +62,7 @@ func TestSearchAvatarAndSessionMessagesHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := "original"
-	search := entity.Search{ID: common.GenerateUUID(), Name: "demo", TenantID: f.owner, CreatedBy: f.owner, Avatar: &original, Status: &active, SearchConfig: entity.JSONMap{"keep": true}}
+	search := entity.Search{ID: utility.GenerateUUID(), Name: "demo", TenantID: f.owner, CreatedBy: f.owner, Avatar: &original, Status: &active, SearchConfig: entity.JSONMap{"keep": true}}
 	if err := f.DB.Create(&search).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func TestSearchAvatarAndSessionMessagesHTTPAndSQL(t *testing.T) {
 		checkAvatar(step.want)
 	}
 
-	chatID, otherID := common.GenerateUUID(), common.GenerateUUID()
+	chatID, otherID := utility.GenerateUUID(), utility.GenerateUUID()
 	for _, id := range []string{chatID, otherID} {
 		chat := entity.Chat{ID: id, TenantID: f.owner, LLMID: "example", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &active}
 		if err := f.DB.Create(&chat).Error; err != nil {
@@ -119,7 +120,7 @@ func TestSearchAvatarAndSessionMessagesHTTPAndSQL(t *testing.T) {
 		map[string]any{"chunks": []any{map[string]any{"chunk_id": "hit", "kb_id": "kb", "vector": []int{1, 2}}}},
 		map[string]any{"chunks": []any{}, "doc_aggs": []string{"keep"}},
 	}
-	row := entity.ChatSession{ID: common.GenerateUUID(), DialogID: chatID, UserID: &f.owner, Message: encode(messages), Reference: encode(refs)}
+	row := entity.ChatSession{ID: utility.GenerateUUID(), DialogID: chatID, UserID: &f.owner, Message: encode(messages), Reference: encode(refs)}
 	if err := f.DB.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}

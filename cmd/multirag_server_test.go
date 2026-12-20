@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"flag"
+	"github.com/google/uuid"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +27,16 @@ func TestParseServiceModes(t *testing.T) {
 	a, err := parseArgs([]string{"--api", "--admin-host", "[::1]:9001", "--port", "8123"}, io.Discard)
 	if err != nil || a.adminHost != "::1" || a.adminPort != 9001 || a.port != 8123 {
 		t.Fatal(a, err)
+	}
+}
+
+func TestWorkerNameDefaults(t *testing.T) {
+	for _, mode := range []string{"ingestor", "syncer"} {
+		a, err := parseArgs([]string{"--" + mode}, io.Discard)
+		b, secondErr := parseArgs([]string{"--" + mode}, io.Discard)
+		prefix := mode + "_server_"
+		if err != nil || secondErr != nil || a.name == b.name || !strings.HasPrefix(a.name, prefix) || uuid.Validate(strings.TrimPrefix(a.name, prefix)) != nil {
+			t.Fatalf("bad worker identity %s %s", a.name, b.name)
+		}
 	}
 }

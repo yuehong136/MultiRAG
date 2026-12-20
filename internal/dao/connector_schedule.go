@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // ScheduleConnectorTasks keeps authorization, binding checks and work creation atomic.
@@ -64,5 +65,5 @@ func scheduleConnectorTask(tx *gorm.DB, connectorID, kbID, taskType string) erro
 	}
 	now := time.Now().UTC()
 	beginning := "0"
-	return tx.Create(&entity.SyncLogs{ID: generateUUID(), ConnectorID: connectorID, KbID: kbID, TaskType: taskType, Status: string(entity.TaskStatusSchedule), FromBeginning: &beginning, TimeStarted: &now, PollRangeStart: start, ErrorMsg: "", TotalDocsIndexed: total}).Error
+	return tx.Create(&entity.SyncLogs{ID: utility.GenerateToken(), ConnectorID: connectorID, KbID: kbID, TaskType: taskType, Status: string(entity.TaskStatusSchedule), FromBeginning: &beginning, TimeStarted: &now, PollRangeStart: start, ErrorMsg: "", TotalDocsIndexed: total}).Error
 }

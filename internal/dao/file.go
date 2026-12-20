@@ -22,9 +22,8 @@ import (
 	"gorm.io/gorm/clause"
 	"strings"
 
-	"github.com/google/uuid"
-
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // FileDAO file data access object
@@ -261,7 +260,7 @@ func (dao *FileDAO) GetIDListByID(id, tenantID string, names []string, count int
 // CreateFolder creates a folder in the database
 func (dao *FileDAO) CreateFolder(parentID, tenantID, name, fileType string) (*entity.File, error) {
 	file := &entity.File{
-		ID:         generateUUID(),
+		ID:         utility.GenerateToken(),
 		ParentID:   parentID,
 		TenantID:   tenantID,
 		CreatedBy:  tenantID,
@@ -339,12 +338,6 @@ func (dao *FileDAO) GetDatasetIDByFileID(fileID string) ([]string, error) {
 	}
 
 	return datasetIDs, nil
-}
-
-// generateUUID generates a UUID
-func generateUUID() string {
-	id := uuid.New().String()
-	return strings.ReplaceAll(id, "-", "")
 }
 
 // DatasetFolderName is the virtual folder that mirrors dataset documents.
@@ -447,7 +440,7 @@ func (dao *FileDAO) ensureFolder(tenantID, parentID, name, source string) (*enti
 			}
 			return nil
 		}
-		id := generateUUID()
+		id := utility.GenerateToken()
 		result = entity.File{ID: id, ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: "folder", SourceType: source}
 		if parentID == "" {
 			result.ParentID = id
@@ -511,12 +504,12 @@ func (dao *FileDAO) addFileFromKB(doc *entity.Document, datasetFolderID, tenantI
 		if current.Location != nil {
 			location = *current.Location
 		}
-		fileID := generateUUID()
+		fileID := utility.GenerateToken()
 		file := &entity.File{ID: fileID, ParentID: datasetFolderID, TenantID: tenantID, CreatedBy: tenantID, Name: name, Type: current.Type, Size: current.Size, Location: &location, SourceType: "knowledgebase"}
 		if err := tx.Create(file).Error; err != nil {
 			return err
 		}
 		docID := current.ID
-		return NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: generateUUID(), FileID: &fileID, DocumentID: &docID})
+		return NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &fileID, DocumentID: &docID})
 	})
 }

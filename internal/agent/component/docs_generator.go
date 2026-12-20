@@ -37,7 +37,6 @@ import (
 	"strings"
 	"time"
 
-	"multirag/internal/common"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 
@@ -298,7 +297,7 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		mime = "text/html; charset=utf-8"
 	}
 
-	docID := common.GenerateUUID()
+	docID := utility.GenerateUUID()
 	size := len(payload)
 
 	output := map[string]any{

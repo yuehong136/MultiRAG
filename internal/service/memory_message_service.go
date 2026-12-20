@@ -27,11 +27,11 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"multirag/internal/common"
 	"multirag/internal/dao"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 type memoryQueue struct {
@@ -185,7 +185,7 @@ func buildRawMessage(
 
 func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {
 	return map[string]any{
-		"id":        common.GenerateUUID(),
+		"id":        utility.GenerateUUID(),
 		"doc_id":    memoryID,
 		"task_type": "memory",
 		"progress":  0.0,

@@ -8,13 +8,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"multirag/internal/agent/dsl"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 // SaveAgentRequest has no caller-controlled owner or primary key.
@@ -95,7 +95,7 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 	if err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	row := &entity.UserCanvas{ID: strings.ReplaceAll(uuid.NewString(), "-", ""), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", DSL: dsl}
+	row := &entity.UserCanvas{ID: utility.GenerateUUID(), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", DSL: dsl}
 	if req.Permission != nil {
 		row.Permission = *req.Permission
 	}

@@ -11,15 +11,17 @@ import (
 	"gorm.io/gorm"
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/utility"
 )
 
 type Syncer struct {
+	id       string
 	limit    int
 	interval time.Duration
 }
 
 func NewSyncer(limit int, interval time.Duration) *Syncer {
-	return &Syncer{limit: limit, interval: interval}
+	return &Syncer{id: utility.GenerateUUID(), limit: limit, interval: interval}
 }
 
 func (s *Syncer) Run(ctx context.Context, db *gorm.DB) error {
@@ -27,7 +29,7 @@ func (s *Syncer) Run(ctx context.Context, db *gorm.DB) error {
 		var ids []string
 		err := db.WithContext(ctx).Model(&entity.SyncLogs{}).Where("status = ?", string(entity.TaskStatusSchedule)).Limit(s.limit).Pluck("id", &ids).Error
 		if err == nil {
-			common.Debug("Scheduled connector tasks in poll window", zap.Int("count", len(ids)))
+			common.Debug("Scheduled connector tasks in poll window", zap.String("syncer_id", s.id), zap.Int("count", len(ids)))
 		}
 		return err
 	})
