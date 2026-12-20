@@ -20,6 +20,7 @@ import socket
 from abc import ABC
 from typing import Any
 
+from bs4 import BeautifulSoup
 from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
@@ -106,5 +107,6 @@ class Crawler(ToolBase, ABC):
         if self._param.extract_type == "html":
             return result.cleaned_html
         if self._param.extract_type == "content":
-            return result.extracted_content or result.markdown
+            # Crawl4AI leaves extracted_content empty without an extraction strategy.
+            return result.extracted_content or BeautifulSoup(result.cleaned_html or "", "html.parser").get_text(" ", strip=True)
         return result.markdown

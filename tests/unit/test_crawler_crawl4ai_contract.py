@@ -11,7 +11,7 @@ from agent.tools import crawler as module
 
 
 @pytest.mark.parametrize("extract_type", ["html", "markdown", "content"])
-@pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
+@pytest.mark.parametrize("outcome", ["success", "no_extractor", "failure", "cancelled"])
 async def test_crawler_uses_current_config_and_closes(monkeypatch: pytest.MonkeyPatch, extract_type: str, outcome: str) -> None:
     events: list[str] = []
     monkeypatch.setattr(module, "assert_url_is_safe", lambda _: ("public.example", "93.184.216.34"))
@@ -41,6 +41,8 @@ async def test_crawler_uses_current_config_and_closes(monkeypatch: pytest.Monkey
                 raise RuntimeError("crawl failed")
             if outcome == "cancelled":
                 raise asyncio.CancelledError
+            if outcome == "no_extractor":
+                return SimpleNamespace(success=True, status_code=200, cleaned_html="<p>body <strong>text</strong></p>", markdown="body **text**", extracted_content=None)
             return SimpleNamespace(success=True, status_code=200, cleaned_html="<p>page</p>", markdown="markdown page", extracted_content="content page")
 
     monkeypatch.setattr(module, "AsyncWebCrawler", ControlledCrawler)
@@ -49,6 +51,8 @@ async def test_crawler_uses_current_config_and_closes(monkeypatch: pytest.Monkey
     monkeypatch.setattr(tool, "check_if_canceled", lambda _context: False)
     if outcome == "success":
         assert await tool.get_web("https://public.example/article") == {"html": "<p>page</p>", "markdown": "markdown page", "content": "content page"}[extract_type]
+    elif outcome == "no_extractor":
+        assert await tool.get_web("https://public.example/article") == {"html": "<p>body <strong>text</strong></p>", "markdown": "body **text**", "content": "body text"}[extract_type]
     else:
         with pytest.raises(RuntimeError if outcome == "failure" else asyncio.CancelledError):
             await tool.get_web("https://public.example/article")
