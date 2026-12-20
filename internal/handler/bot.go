@@ -195,15 +195,15 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			}
 			return
 		case "waiting_for_user", "user_inputs":
-			data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
 			if body.Stream {
 				ev.Event = "user_inputs"
-				ev.Data = map[string]any{"waiting_for_user": data["waiting_for_user"]}
+				ev.Data = agentInputEventData(ev)
 				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 					return
 				}
 				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
+				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
 				jsonResponse(c, common.CodeSuccess, data, "success")
 			}
 			return

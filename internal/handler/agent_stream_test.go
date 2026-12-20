@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/gin-gonic/gin"
 	"multirag/internal/service"
 	"net/http/httptest"
@@ -56,5 +57,12 @@ func TestAgentStreamSessionAndCallbacks(t *testing.T) {
 	raw = render("session", false, service.AgentRunEvent{Event: "error", Data: map[string]any{"message": "private-err"}})
 	if strings.Contains(raw, "private-err") || strings.Contains(raw, "[DONE]") || !strings.Contains(raw, `"code":500`) || !strings.Contains(raw, `"data":false`) {
 		t.Fatal(raw)
+	}
+
+	raw = render("session", false, service.AgentRunEvent{Event: "waiting_for_user", Data: map[string]any{"interrupt_id": "i", "input_spec": map[string]any{"tips": "confirm", "inputs": map[string]any{"approve": true}}}})
+	var form service.AgentRunEvent
+	line, _, _ := strings.Cut(raw, "\n")
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &form); err != nil || form.Data["tips"] != "confirm" || form.Data["inputs"] == nil || form.Data["interrupt_id"] != "i" || form.Data["input_spec"] == nil {
+		t.Fatalf("form or resume state lost: %s", raw)
 	}
 }
