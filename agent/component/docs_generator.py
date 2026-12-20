@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape
 
 from agent.component.base import ComponentParamBase
 from api.utils.api_utils import timeout
+from api.utils.file_response import agent_attachment_preview_path
 from common import settings
 from common.misc_utils import get_uuid
 
@@ -133,7 +134,7 @@ class DocGenerator(Message, ABC):
 
                 file_size = len(file_bytes)
                 doc_id = get_uuid()
-                settings.STORAGE_IMPL.put(self._canvas.get_tenant_id(), doc_id, file_bytes)
+                settings.STORAGE_IMPL.put(self._canvas.artifact_owner_id, doc_id, file_bytes)
 
                 logging.info(
                     "Successfully generated %s: %s (Size: %s bytes)",
@@ -144,6 +145,7 @@ class DocGenerator(Message, ABC):
 
                 download_info = {
                     "doc_id": doc_id,
+                    "preview_url": agent_attachment_preview_path(doc_id, ext=output_format, mime_type=mime_type),
                     "filename": filename,
                     "mime_type": mime_type,
                     "size": file_size,

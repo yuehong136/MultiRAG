@@ -229,11 +229,15 @@ async def list_searches(
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
+    owner_id: list[str] | None = Query(None, description="Alias for owner_ids"),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     try:
-        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids)
+        requested = owner_ids if owner_ids is not None else owner_id
+        if requested is not None:
+            requested = [part.strip() for value in requested for part in value.split(",") if part.strip()]
+        owners = await resolve_list_owner_ids(db, principal.platform_user_id, requested)
         success, result, retcode = await db.run_sync(  # TODO(async-phase4)
             lambda s: _list_searches(
                 s,

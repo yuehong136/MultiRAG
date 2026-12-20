@@ -1,11 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"multirag/internal/ingestion"
-	"multirag/internal/ingestion/parser"
+	"multirag/internal/parser/chunk"
+	"multirag/internal/parser/parser"
 	"multirag/internal/utility"
 	"os"
 	"path/filepath"
@@ -69,7 +70,7 @@ func (p *Parser) parseDevChunk() (*Command, error) {
 	p.nextToken()
 	dsl, err := p.parseQuotedString()
 	if err != nil || dsl == "" {
-		return nil, fmt.Errorf("DSL filename required")
+		return nil, fmt.Errorf("chunk options file required")
 	}
 	p.nextToken()
 	if err := p.finishParseCommand(); err != nil {
@@ -110,12 +111,12 @@ func (c *MultiRAGClient) APIParseLocalFileCommand(cmd *Command) (ResponseIf, err
 	if err != nil {
 		return nil, err
 	}
-	if err := fileParser.Parse(filename, data); err != nil {
-		return nil, err
+	parsed := fileParser.ParseWithResult(filename, data)
+	if parsed.Err != nil {
+		return nil, parsed.Err
 	}
-	if officeParser, ok := fileParser.(interface{ Result() *parser.Result }); ok {
-		result := officeParser.Result()
-		return &CommonDataResponse{Data: map[string]any{"format": result.Format, "text": result.Text, "markdown": result.Markdown, "backend": result.Backend}}, nil
+	if office := parsed.Office; office != nil {
+		return &CommonDataResponse{Data: map[string]any{"format": office.Format, "text": office.Text, "markdown": office.Markdown, "backend": office.Backend}}, nil
 	}
 	result := &SimpleResponse{Message: fmt.Sprintf("Success to parse local file %q", filepath.Base(filename))}
 	fmt.Println(result.Message)
@@ -131,13 +132,12 @@ func (c *MultiRAGClient) DevChunkCommand(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	engine := ingestion.NewChunkEngine()
-	plan, err := engine.Compile(string(raw))
+	options, err := parseChunkOptions(raw)
 	if err != nil {
 		return nil, err
 	}
 	if cmd.Type == "dev_explain_chunk" {
-		text, err := engine.Explain(plan)
+		text, err := explainChunkOptions(options)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +147,7 @@ func (c *MultiRAGClient) DevChunkCommand(cmd *Command) (ResponseIf, error) {
 	if err != nil {
 		return nil, err
 	}
-	result, err := engine.Execute(plan, string(raw))
+	result, err := chunk.Run(string(raw), options)
 	if err != nil {
 		return nil, err
 	}
@@ -156,4 +156,28 @@ func (c *MultiRAGClient) DevChunkCommand(cmd *Command) (ResponseIf, error) {
 		rows = append(rows, map[string]any{"content": chunk.Content, "size": chunk.Size, "index": chunk.Index, "metadata": chunk.Metadata})
 	}
 	return &CommonResponse{Data: rows}, nil
+}
+
+func parseChunkOptions(raw []byte) (chunk.ChunkOptions, error) {
+	var options chunk.ChunkOptions
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return options, fmt.Errorf("chunk options must be an object")
+	}
+	if err := dec.Decode(&options); err != nil {
+		return options, fmt.Errorf("failed to parse chunk options file: %w", err)
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return options, fmt.Errorf("unexpected trailing chunk options")
+	}
+	return options, options.Validate()
+}
+
+func explainChunkOptions(options chunk.ChunkOptions) (string, error) {
+	formatted, err := json.MarshalIndent(options, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(formatted), nil
 }

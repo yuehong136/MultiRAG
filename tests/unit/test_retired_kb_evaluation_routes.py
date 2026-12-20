@@ -28,6 +28,10 @@ RETIRED_KB_OPERATIONS = [
     ("method", "path"),
     [
         *RETIRED_KB_OPERATIONS,
+        ("GET", "/v1/canvas/templates"),
+        ("POST", "/v1/canvas/set"),
+        ("POST", "/v1/canvas/completion"),
+        ("POST", "/v1/canvas/agent1/completion"),
         ("POST", "/v1/evaluation/dataset/create"),
         ("GET", "/v1/evaluation/dataset/list"),
         ("GET", "/v1/evaluation/dataset/dataset1"),
@@ -53,11 +57,14 @@ def test_retired_operations_return_not_found(client: TestClient, method: str, pa
 
 def test_openapi_omits_retired_operations_and_keeps_replacements(client: TestClient) -> None:
     paths = client.app.openapi()["paths"]
-    assert not any(path.startswith("/v1/evaluation") for path in paths)
+    assert not any(path.startswith(("/v1/evaluation", "/v1/canvas/")) for path in paths)
     for method, path in RETIRED_KB_OPERATIONS:
         schema_path = path.replace("/kb1/", "/{kb_id}/")
         assert method.lower() not in paths.get(schema_path, {})
     for path, methods in {
+        "/api/v1/agents": {"post"},
+        "/api/v1/agents/templates": {"get"},
+        "/api/v1/agents/chat/completions": {"post"},
         "/api/v1/datasets": {"get", "post", "delete"},
         "/api/v1/datasets/{dataset_id}": {"get", "put"},
         "/api/v1/datasets/{dataset_id}/graph/search": {"get"},

@@ -101,7 +101,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	for _, verb := range []string{"LIST", "STOP", "REMOVE"} {
 		for _, suffix := range []string{"", " 'running'"} {
 			_, err := f.command(t, verb+" USER 'member@example.invalid' INGESTION TASKS"+suffix+";")
-			if err == nil || !strings.Contains(err.Error(), "enterprise edition") {
+			if err == nil || !strings.Contains(err.Error(), "not supported") {
 				t.Fatal(verb, err)
 			}
 		}
@@ -110,7 +110,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 		for _, filter := range []string{`{"email":"member@example.invalid"}`, `{"status":"RUNNING"}`} {
 			result := f.request(t, method, "/ingestion/tasks", filter, token, 200)
 			notice := result["data"].([]any)[0].(map[string]any)
-			if !strings.Contains(fmt.Sprint(notice["error"]), "enterprise edition") {
+			if !strings.Contains(fmt.Sprint(notice["error"]), "not supported") {
 				t.Fatal(result)
 			}
 		}
@@ -122,7 +122,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	for _, method := range []string{"PUT", "DELETE"} {
 		data := f.request(t, method, "/ingestion/tasks", `{"tasks":["queued"],"status":"CREATED"}`, token, 200)
-		if !strings.Contains(fmt.Sprint(data["data"]), "enterprise edition") {
+		if !strings.Contains(fmt.Sprint(data["data"]), "not supported") {
 			t.Fatal(data)
 		}
 		for _, filter := range []string{`{"tasks":["queued"],"status":null}`, `{"tasks":["queued"],"email":null}`} {

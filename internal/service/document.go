@@ -147,42 +147,43 @@ func (s *DocumentService) CreateDocument(ctx context.Context, req *CreateDocumen
 }
 
 // GetDocumentByID get document by ID
-func (s *DocumentService) GetDocumentByID(id string) (*DocumentResponse, error) {
-	document, err := s.documentDAO.GetByID(id)
-	if err != nil {
+func (s *DocumentService) GetDocumentByID(ctx context.Context, userID, id string) (*DocumentResponse, error) {
+	var document entity.Document
+	if err := s.documentDAO.ReadableDocuments(ctx, userID).Where("id = ?", id).Take(&document).Error; err != nil {
 		return nil, err
 	}
-
-	return s.toResponse(document), nil
+	return s.toResponse(&document), nil
 }
 
-// UpdateDocument update document
-func (s *DocumentService) UpdateDocument(id string, req *UpdateDocumentRequest) error {
-	document, err := s.documentDAO.GetByID(id)
-	if err != nil {
-		return err
-	}
-
+// UpdateDocument only allows the authenticated dataset owner to mutate a document.
+func (s *DocumentService) UpdateDocument(ctx context.Context, userID, id string, req *UpdateDocumentRequest) error {
+	changes := map[string]any{}
 	if req.Name != nil {
-		document.Name = req.Name
+		changes["name"] = *req.Name
 	}
 	if req.Run != nil {
-		document.Run = req.Run
+		changes["run"] = *req.Run
 	}
 	if req.TokenNum != nil {
-		document.TokenNum = *req.TokenNum
+		changes["token_num"] = *req.TokenNum
 	}
 	if req.ChunkNum != nil {
-		document.ChunkNum = *req.ChunkNum
+		changes["chunk_num"] = *req.ChunkNum
 	}
 	if req.Progress != nil {
-		document.Progress = *req.Progress
+		changes["progress"] = *req.Progress
 	}
 	if req.ProgressMsg != nil {
-		document.ProgressMsg = req.ProgressMsg
+		changes["progress_msg"] = *req.ProgressMsg
 	}
-
-	return s.documentDAO.Update(document)
+	if len(changes) == 0 {
+		return ErrInvalidChunkScope
+	}
+	err := s.documentDAO.UpdateOwnedDocument(ctx, userID, id, changes)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrDatasetAccessDenied
+	}
+	return err
 }
 
 // SetDocumentDeleteService supplies explicit lifecycle dependencies before serving.
@@ -203,10 +204,15 @@ func (s *DocumentService) DeleteDocuments(ctx context.Context, datasetID, userID
 }
 
 // ListDocuments list documents
-func (s *DocumentService) ListDocuments(page, pageSize int) ([]*DocumentResponse, int64, error) {
+func (s *DocumentService) ListDocuments(ctx context.Context, userID string, page, pageSize int) ([]*DocumentResponse, int64, error) {
 	offset := (page - 1) * pageSize
-	documents, total, err := s.documentDAO.List(offset, pageSize)
-	if err != nil {
+	var documents []*entity.Document
+	var total int64
+	scope := s.documentDAO.ReadableDocuments(ctx, userID)
+	if err := scope.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := scope.Order("id").Offset(offset).Limit(pageSize).Find(&documents).Error; err != nil {
 		return nil, 0, err
 	}
 

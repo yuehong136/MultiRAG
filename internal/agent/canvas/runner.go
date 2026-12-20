@@ -121,6 +121,30 @@ func WithRunMeta(ctx context.Context, emit func(string, map[string]any)) context
 	return context.WithValue(ctx, runMetaKey{}, emit)
 }
 
+// nodeInputs captures public scalar inputs before invocation. Nested values can
+// contain canvas checkpoints, file bodies, webhook headers or tool credentials.
+func nodeInputs(input map[string]any) map[string]any {
+	out := map[string]any{}
+	for key, value := range input {
+		k := strings.ToLower(key)
+		if strings.HasPrefix(k, "_") || strings.HasPrefix(k, "env.") {
+			continue
+		}
+		switch k {
+		case "state", "user_id", "tenant_id", "webhook_payload", "files", "headers", "content", "audio", "system_prompt", "reasoning_content":
+			continue
+		}
+		if strings.Contains(k, "token") || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "key") || strings.Contains(k, "auth") || strings.Contains(k, "cookie") {
+			continue
+		}
+		switch value.(type) {
+		case nil, string, bool, int, int64, float64:
+			out[key] = value
+		}
+	}
+	return out
+}
+
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
 		emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any))
@@ -129,9 +153,10 @@ func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 		}
 		common.Debug("node_started", zap.String("cpnID", id), zap.String("componentName", name))
 		started := time.Now()
-		emit("node_started", map[string]any{"component_id": id, "component_name": name, "component_type": name, "created_at": started.Unix()})
+		inputs := nodeInputs(input)
+		emit("node_started", map[string]any{"inputs": inputs, "component_id": id, "component_name": name, "component_type": name, "created_at": started.Unix()})
 		out, err := body(ctx, input)
-		data := map[string]any{"component_id": id, "component_name": name, "component_type": name, "created_at": time.Now().Unix(), "elapsed_time": time.Since(started).Seconds()}
+		data := map[string]any{"inputs": inputs, "component_id": id, "component_name": name, "component_type": name, "created_at": time.Now().Unix(), "elapsed_time": time.Since(started).Seconds()}
 		if err != nil {
 			if IsInterruptError(err) {
 				return out, err

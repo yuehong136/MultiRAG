@@ -1718,7 +1718,7 @@ func (s *Service) ListIngestionTasks() ([]map[string]interface{}, error) {
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
-		if err == nil {
+		if err == nil && log != nil && log.Checkpoint != nil {
 			if step, ok := log.Checkpoint["current_step"].(float64); ok {
 				row["step"] = int(step)
 			}

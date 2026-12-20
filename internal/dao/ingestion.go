@@ -258,6 +258,6 @@ func NewIngestionTaskLogDAO() *IngestionTaskLogDAO {
 
 func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID string) (*entity.IngestionTaskLog, error) {
 	var task *entity.IngestionTaskLog
-	err := DB.Where("task_id = ?", taskID).Order("create_time DESC, id DESC").First(&task).Error
+	err := DB.Where("task_id = ?", taskID).Order("id DESC").First(&task).Error
 	return task, err
 }

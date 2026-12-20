@@ -210,7 +210,7 @@ def test_published_viewer_learns_the_tool_and_its_outcome_only() -> None:
         "data": {"call_id": "c", "tool": "image_generation_0", "status": "running", "args": {"prompt": "a kite"}, "args_truncated": True, "expected_output": {"type": "image"}},
     }
     ended = {"event": "tool_result", "data": {"call_id": "c", "status": "failed", "duration_ms": 3, "error": "provider wording", "error_code": "moderation_blocked", "files": []}}
-    step = {"event": "node_started", "data": {"component_id": "Agent:one", "thoughts": "starting from the prompt"}}
+    step = {"event": "node_started", "data": {"component_id": "Agent:one", "thoughts": "starting from the prompt", "inputs": {"query": "private"}}}
     answer = {"event": "message", "data": {"content": "args error thoughts"}}
 
     assert public_agent_event(started)["data"] == {"call_id": "c", "tool": "image_generation_0", "status": "running", "expected_output": {"type": "image"}}

@@ -261,7 +261,7 @@ def revoke_admin(username: str, user=Depends(admin_manager), db: Session = Depen
 @admin_router.get("/users/plan/summary", status_code=501, response_model=APIResponse[None], summary="用户套餐汇总（仅企业版）")
 def show_users_plan_summary(_user: User = Depends(admin_manager)) -> APIResponse[None]:
     """An authorized client can distinguish an unsupported report from an empty one."""
-    return error_response("User plan summary requires the enterprise edition", 501)
+    return error_response("User plan summary is not supported", 501)
 
 
 @admin_router.get("/users/{username}", response_model=APIResponse[UserDetail], summary="获取用户详情", description="获取指定用户的详细信息")

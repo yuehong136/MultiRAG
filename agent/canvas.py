@@ -41,6 +41,7 @@ from agent.persondata_input import redact_persondata_inputs
 from api.db.joint_services.tenant_model_service import build_default_bundle_async
 from api.db.services.file_service import FileService
 from api.db.services.task_service import has_canceled
+from api.utils.agent_completion import message_downloads
 from common.asyncio_utils import finish_owned_work
 from common.constants import LLMType
 from common.exceptions import TaskCanceledException
@@ -294,7 +295,7 @@ class Graph:
         exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
         if exp.find("@") < 0:
             return self.globals[exp]
-        cpn_id, var_nm = exp.split("@")
+        cpn_id, var_nm = exp.split("@", 1)
         cpn = self.get_component(cpn_id)
         if not cpn:
             raise Exception(f"Can't find variable: '{cpn_id}@{var_nm}'")
@@ -310,12 +311,12 @@ class Graph:
     def get_variable_param_value(self, obj: Any, path: str) -> Any:
         return get_variable_param_value(obj, path)
 
-    def set_variable_value(self, exp: str, value):
+    def set_variable_value(self, exp: str, value: Any) -> None:
         exp = exp.strip("{").strip("}").strip(" ").strip("{").strip("}")
         if exp.find("@") < 0:
             self.globals[exp] = value
             return
-        cpn_id, var_nm = exp.split("@")
+        cpn_id, var_nm = exp.split("@", 1)
         cpn = self.get_component(cpn_id)
         if not cpn:
             raise Exception(f"Can't find variable: '{cpn_id}@{var_nm}'")
@@ -676,13 +677,29 @@ class Canvas(Graph):
                 await asyncio.gather(*tasks)
             return t
 
+        def _node_inputs(cpn_obj: ComponentBase, *, finished: bool = False) -> dict[str, Any]:
+            # Resolve prompt references before invocation, without exporting the
+            # canvas state, webhook payload, credentials or uploaded files.
+            values = {key: item.get("value") for key, item in cpn_obj.get_input_elements().items() if isinstance(item, dict)}
+            if finished:
+                values.update(cpn_obj.get_input_values())
+            values = {
+                key: value
+                for key, value in values.items()
+                if not key.lower().startswith(("env.", "_"))
+                and key.lower() not in {"state", "webhook_payload", "files", "sys.files", "sys.file_refs", "sys.user_id"}
+                and not key.lower().endswith("@download")
+                and not any(part in key.lower() for part in ("password", "secret", "token", "api_key", "auth", "cookie"))
+            }
+            return self.redact_sensitive_data(values)
+
         def _node_finished(cpn_obj: ComponentBase) -> dict[str, Any]:
             outputs = cpn_obj.output()
             _logger.debug("Component finished: type=%s outputs=%d failed=%s", cpn_obj.component_name, len(outputs), bool(cpn_obj.error()))
             return decorate(
                 "node_finished",
                 {
-                    "inputs": self.redact_sensitive_data(cpn_obj.get_input_values()),
+                    "inputs": _node_inputs(cpn_obj, finished=True),
                     "outputs": self.redact_sensitive_data(outputs),
                     "component_id": cpn_obj._id,
                     "component_name": self.get_component_name(cpn_obj._id),
@@ -708,7 +725,7 @@ class Canvas(Graph):
                 yield decorate(
                     "node_started",
                     {
-                        "inputs": None,
+                        "inputs": _node_inputs(self.get_component_obj(self.path[i])),
                         "created_at": int(time.time()),
                         "component_id": self.path[i],
                         "component_name": self.get_component_name(self.path[i]),
@@ -907,7 +924,7 @@ class Canvas(Graph):
         exp = exp.strip("{").strip("}")
         if exp.find("@") < 0:
             return exp in self.globals
-        arr = exp.split("@")
+        arr = exp.split("@", 1)
         if len(arr) != 2:
             return False
         if self.get_component(arr[0]) is None:
@@ -1062,12 +1079,14 @@ class Canvas(Graph):
             return False
         return bool(ref.get("chunks") or ref.get("doc_aggs"))
 
-    def _build_message_end(self, cpn_obj) -> dict:
+    def _build_message_end(self, cpn_obj: ComponentBase) -> dict[str, Any]:
         message_end = {}
         if cpn_obj.get_param("status"):
             message_end["status"] = cpn_obj.get_param("status")
         if isinstance(cpn_obj.output("attachment"), dict):
             message_end["attachment"] = cpn_obj.output("attachment")
+        if downloads := message_downloads(cpn_obj.output("downloads")):
+            message_end["downloads"] = downloads
         if self._has_reference():
             message_end["reference"] = self.get_reference()
         return message_end

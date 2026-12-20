@@ -63,3 +63,24 @@ func TestSiliconFlowProviderConfigLoadsLatestProModels(t *testing.T) {
 		t.Fatalf("unexpected bge-m3 definition: %+v", model)
 	}
 }
+
+func TestProviderRankSortIsStableAndDoesNotReorderRegistry(t *testing.T) {
+	pm, err := NewProviderManager("../../../configs/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := pm.Providers[0].Name
+	listed, err := pm.ListProviders()
+	if err != nil || len(listed) < 17 || listed[0]["name"] != "OpenAI" || listed[0]["rank"] != 999 || listed[1]["rank"] != 998 {
+		t.Fatal("unexpected ranked catalog", err)
+	}
+	if original != pm.Providers[0].Name {
+		t.Fatal("catalog was mutated")
+	}
+	for i, item := range listed[1:] {
+		prev := listed[i]
+		if prev["rank"].(int) < item["rank"].(int) || prev["rank"] == item["rank"] && prev["name"].(string) > item["name"].(string) {
+			t.Fatalf("incorrect order at %d", i)
+		}
+	}
+}

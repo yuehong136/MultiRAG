@@ -38,12 +38,6 @@ func PrintTableSimple(data []map[string]interface{}) {
 // - Numeric columns right-aligned
 // - URI/path columns not truncated
 func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat) {
-	PrintTableSimpleByFormatWithOrder(data, nil, format)
-}
-
-// PrintTableSimpleByFormatWithOrder preserves an explicit column order for
-// human-readable output. Without an order use the normal sorted column set.
-func PrintTableSimpleByFormatWithOrder(data []map[string]interface{}, columns []string, format OutputFormat) {
 	if len(data) == 0 {
 		if format == OutputFormatJSON {
 			fmt.Println("[]")
@@ -66,18 +60,17 @@ func PrintTableSimpleByFormatWithOrder(data []map[string]interface{}, columns []
 		return
 	}
 
-	if len(columns) == 0 {
-		seen := map[string]bool{}
-		for _, item := range data {
-			for key := range item {
-				if !seen[key] {
-					columns = append(columns, key)
-					seen[key] = true
-				}
+	var columns []string
+	seen := map[string]bool{}
+	for _, item := range data {
+		for key := range item {
+			if !seen[key] {
+				columns = append(columns, key)
+				seen[key] = true
 			}
 		}
-		sort.Strings(columns)
 	}
+	sort.Strings(columns)
 	// Analyze columns: check if numeric and if URI column
 	colIsNumeric := make(map[string]bool)
 	colIsURI := make(map[string]bool)
@@ -277,46 +270,4 @@ func isHalfWidth(r rune) bool {
 		return true
 	}
 	return false
-}
-
-// ExtractColumnsAndCleanData applies the first row's column order, appends
-// other fields deterministically, and never mutates the response envelope.
-func ExtractColumnsAndCleanData(data []map[string]any) ([]string, []map[string]any, bool) {
-	if len(data) == 0 {
-		return nil, nil, false
-	}
-	columns, ok := data[0]["_columns"].([]any)
-	if !ok || len(columns) == 0 {
-		return nil, nil, false
-	}
-	names := make([]string, 0, len(columns))
-	seen := map[string]bool{}
-	for _, raw := range columns {
-		name, ok := raw.(string)
-		if !ok || strings.TrimSpace(name) == "" || name == "_columns" || seen[name] {
-			return nil, nil, false
-		}
-		names = append(names, name)
-		seen[name] = true
-	}
-	extra := len(names)
-	clean := make([]map[string]any, 0, len(data))
-	for _, row := range data {
-		copyRow := make(map[string]any, len(row))
-		for key, value := range row {
-			if key == "_columns" {
-				continue
-			}
-			copyRow[key] = value
-			if !seen[key] {
-				seen[key] = true
-				names = append(names, key)
-			}
-		}
-		if len(copyRow) > 0 {
-			clean = append(clean, copyRow)
-		}
-	}
-	sort.Strings(names[extra:])
-	return names, clean, true
 }

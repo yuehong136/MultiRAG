@@ -897,11 +897,11 @@ SQL Commands (Admin Mode):
   LIST USER 'email' PROVIDER 'name' INSTANCES;
   LIST USER 'email' PROVIDER 'name' INSTANCE 'name' MODELS;
   LIST USER 'email' DEFAULT MODELS;
-  SHOW USER 'email' STORAGE|INDEX|QUOTA;                 - Enterprise usage reports
+  SHOW USER 'email' STORAGE|INDEX|QUOTA;                 - Admin usage reports
   SHOW ROLE 'name' [PERMISSION];  ALTER ROLE 'name' SET DESCRIPTION 'description';
   LIST MODELS;  SHOW MODEL 'name';  LIST AVAILABLE PROVIDERS;  LIST PROVIDERS;
   SHOW PROVIDER 'p' [MODEL 'm']; LIST PROVIDER 'p' MODELS;
-  Enterprise edition:
+  Unsupported admin commands:
   SHOW ROLE 'r' DEFAULT MODELS; SET ROLE 'r' DEFAULT CHAT '42'; RESET ROLE 'r' DEFAULT CHAT;
   ADD PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']]; DELETE PROVIDER 'p' [INSTANCE 'i' [MODEL 'm']];
   LIST PROVIDER 'p' INSTANCES; LIST PROVIDER 'p' INSTANCE 'i' MODELS;

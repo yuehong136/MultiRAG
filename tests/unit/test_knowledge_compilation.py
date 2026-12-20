@@ -1,6 +1,7 @@
 """Exercise the real compilation pipeline against deterministic provider responses."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -26,7 +27,7 @@ class Embedding:
 
 def test_group_validation_and_partial_patch() -> None:
     builtins = builtin_templates()
-    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "artifacts", "session_graph", "session_essence"}
+    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "wiki", "session_graph", "session_essence"}
     for item in builtins:
         if item["kind"] == "empty":
             continue
@@ -167,3 +168,20 @@ async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch:
 def test_invalid_synthesis_settings(config: Row) -> None:
     with pytest.raises(ValidationError, match="synthesis"):
         GroupCreate(name="Test", templates=[{"name": "Test", "kind": "session_essence", "config": {"kind": "knowledge_graph", "synthesis": config}}])
+
+
+def test_wiki_presets_are_file_backed_and_isolate_invalid_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services import compilation_template_group_service as service
+
+    monkeypatch.setattr(service, "TEMPLATES_DIR", tmp_path)
+    assert service.load_wiki_presets_from_files() == []
+    directory = tmp_path / "wiki"
+    directory.mkdir()
+    source = directory / "new.yml"
+    source.write_text('topic: " space "\ninstruction: |\n  First\n')
+    (directory / "bad.yaml").write_text("[broken")
+    (directory / "list.yaml").write_text("[]")
+    (directory / "ignored.txt").write_text("topic: ignored")
+    assert service.load_wiki_presets_from_files() == [{"id": "new", "topic": "space", "instruction": "First\n", "page_example": ""}]
+    source.write_text("page_example: updated")
+    assert service.load_wiki_presets_from_files()[0]["page_example"] == "updated"

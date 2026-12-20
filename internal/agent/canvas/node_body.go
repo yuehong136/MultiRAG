@@ -39,9 +39,20 @@ func buildNodeBody(cpnID, name string, params map[string]any) (nodeBodyFn, error
 	return realComponentBody(cpnID, name, comp), nil
 }
 
+type ingestionContextKey struct{}
+
+// WithIngestion marks workflows compiled by the ingestion runner. Agent
+// canvases share the component registry but may not read ingestion storage.
+func WithIngestion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ingestionContextKey{}, true)
+}
+
 func realComponentBody(cpnID, componentClass string, comp runtime.Component) nodeBodyFn {
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
-		callCtx, cancel := context.WithTimeout(ctx, resolveTimeout(componentClass))
+		if _, category, _, ok := runtime.DefaultRegistry.Lookup(componentClass); ok && category == runtime.CategoryIngestion && ctx.Value(ingestionContextKey{}) != true {
+			return nil, fmt.Errorf("canvas: component %q requires an ingestion pipeline", cpnID)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, resolveTimeoutFromContext(ctx, componentClass))
 		defer cancel()
 		out, err := comp.Invoke(callCtx, in)
 		if err == nil {

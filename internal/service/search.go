@@ -71,42 +71,19 @@ type SearchShareDetail struct {
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
 func (s *SearchService) ListSearches(userID string, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string) (*ListSearchAppsResponse, error) {
-	var searches []*entity.Search
-	var total int64
-	var err error
-
-	if len(ownerIDs) == 0 {
-		// Get tenant IDs by user ID (joined tenants)
-		tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+	if ownerIDs != nil {
+		var err error
+		ownerIDs, err = s.filterAccessibleSearchOwnerIDs(userID, ownerIDs)
 		if err != nil {
 			return nil, err
 		}
-
-		// Use database pagination
-		searches, total, err = s.searchDAO.ListByTenantIDs(tenantIDs, userID, page, pageSize, orderby, desc, keywords)
-		if err != nil {
-			return nil, err
+		if len(ownerIDs) == 0 {
+			return &ListSearchAppsResponse{SearchApps: []map[string]any{}}, nil
 		}
-	} else {
-		// Filter by owner IDs, manual pagination
-		searches, total, err = s.searchDAO.ListByOwnerIDs(ownerIDs, userID, orderby, desc, keywords)
-		if err != nil {
-			return nil, err
-		}
-
-		// Manual pagination
-		if page > 0 && pageSize > 0 {
-			start := (page - 1) * pageSize
-			end := start + pageSize
-			if start < int(total) {
-				if end > int(total) {
-					end = int(total)
-				}
-				searches = searches[start:end]
-			} else {
-				searches = []*entity.Search{}
-			}
-		}
+	}
+	searches, total, err := s.searchDAO.ListByTenantIDs(ownerIDs, userID, page, pageSize, orderby, desc, keywords)
+	if err != nil {
+		return nil, err
 	}
 
 	// Convert to response format
@@ -119,6 +96,39 @@ func (s *SearchService) ListSearches(userID string, keywords string, page, pageS
 		SearchApps: searchApps,
 		Total:      total,
 	}, nil
+}
+
+func (s *SearchService) filterAccessibleSearchOwnerIDs(userID string, ownerIDs []string) ([]string, error) {
+	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+	if err != nil {
+		return nil, err
+	}
+
+	allowed := map[string]struct{}{}
+	for _, tenantID := range tenantIDs {
+		tenantID = strings.TrimSpace(tenantID)
+		if tenantID != "" {
+			allowed[tenantID] = struct{}{}
+		}
+	}
+
+	filtered := make([]string, 0, len(ownerIDs))
+	seen := make(map[string]struct{}, len(ownerIDs))
+	for _, ownerID := range ownerIDs {
+		ownerID = strings.TrimSpace(ownerID)
+		if ownerID == "" {
+			continue
+		}
+		if _, ok := allowed[ownerID]; !ok {
+			continue
+		}
+		if _, ok := seen[ownerID]; ok {
+			continue
+		}
+		seen[ownerID] = struct{}{}
+		filtered = append(filtered, ownerID)
+	}
+	return filtered, nil
 }
 
 // toSearchAppResponse converts search model to response format

@@ -37,8 +37,8 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		return p
 	}
 	text := write("source.txt", []byte("one\n\n二"))
-	dsl := write("pipeline.json", []byte(`{"pipeline":[{"operator":"split","strategy":"paragraph"}]}`))
-	repeated := write("repeated.json", []byte(`{"pipeline":[{"operator":"preprocess"},{"operator":"preprocess"},{"operator":"split","strategy":"paragraph"},{"operator":"split","strategy":"char"}]}`))
+	dsl := write("pipeline.json", []byte(`{"SplitStrategy":"paragraph"}`))
+	characters := write("characters.json", []byte(`{"NormalizeNewlines":true,"SplitStrategy":"char"}`))
 	bad := write("bad.json", []byte(`{"pipeline":[{"operator":"split","typo":true}]}`))
 	cfg := write("config.json", []byte(`{"lib_type":"builtin"}`))
 	var buffer bytes.Buffer
@@ -52,7 +52,7 @@ func TestLocalIngestionCLIExecutesActualContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := write("source.docx", buffer.Bytes())
-	commands := []string{"CHUNK '" + text + "' WITH '" + dsl + "';", "EXPLAIN CHUNK 'missing.txt' WITH '" + dsl + "';", "PARSE FILE '" + doc + "' WITH '" + cfg + "';", "CHUNK '" + text + "' WITH '" + repeated + "';"}
+	commands := []string{"CHUNK '" + text + "' WITH '" + dsl + "';", "EXPLAIN CHUNK 'missing.txt' WITH '" + dsl + "';", "PARSE FILE '" + doc + "' WITH '" + cfg + "';", "CHUNK '" + text + "' WITH '" + characters + "';"}
 	client := NewMultiRAGClient("user")
 	client.HTTPClient.client.Transport = &registryTransport{}
 	for i, input := range commands {

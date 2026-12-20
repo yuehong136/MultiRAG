@@ -21,6 +21,7 @@ import (
 	"multirag/internal/common"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -42,6 +43,25 @@ func NewSearchHandler(searchService *service.SearchService, userService *service
 	}
 }
 
+func getSearchOwnerIDs(c *gin.Context) []string {
+	values, ok := c.GetQueryArray("owner_ids")
+	if !ok {
+		values, ok = c.GetQueryArray("owner_id")
+	}
+	if !ok {
+		return nil
+	}
+	owners := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, id := range strings.Split(value, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				owners = append(owners, id)
+			}
+		}
+	}
+	return owners
+}
+
 // ListSearches list search apps
 // @Summary List Search Apps
 // @Description Get list of search apps for the current user with filtering, pagination and sorting
@@ -53,7 +73,7 @@ func NewSearchHandler(searchService *service.SearchService, userService *service
 // @Param page_size query int false "items per page"
 // @Param orderby query string false "order by field (default: create_time)"
 // @Param desc query bool false "descending order (default: true)"
-// @Param request body service.ListSearchAppsRequest true "filter options including owner_ids"
+// @Param owner_ids query []string false "owner IDs"
 // @Success 200 {object} service.ListSearchAppsResponse
 // @Router /api/v1/searches [get]
 func (h *SearchHandler) ListSearches(c *gin.Context) {
@@ -88,9 +108,10 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		desc = descStr != "false"
 	}
 
-	// Parse request body for owner_ids
+	// Only an omitted query may fall back to the legacy GET body.
+	ownerIDs := getSearchOwnerIDs(c)
 	var req service.ListSearchAppsRequest
-	if c.Request.ContentLength > 0 {
+	if ownerIDs == nil && c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code":    400,
@@ -98,10 +119,11 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 			})
 			return
 		}
+		ownerIDs = req.OwnerIDs
 	}
 
 	// List search apps with filtering
-	result, err := h.searchService.ListSearches(userID, keywords, page, pageSize, orderby, desc, req.OwnerIDs)
+	result, err := h.searchService.ListSearches(userID, keywords, page, pageSize, orderby, desc, ownerIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,

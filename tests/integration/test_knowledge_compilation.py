@@ -75,7 +75,13 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
     url = base + "/artifacts/concept/mars"
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            group = (await client.post(groups, json={"name": "wiki", "templates": [{"name": "Mars", "kind": "artifacts", "config": {}}]})).json()["data"]
+            presets = (await client.get("/api/v1/compilation_templates/wiki_presets")).json()["data"]
+            assert [row["id"] for row in presets] == ["brand", "engineering", "general", "market", "product", "user_interview"]
+            preset = presets[1]
+            config = {"global_rules": preset["instruction"], "example": preset["page_example"]}
+            assert all(config.values())
+            group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "artifacts", "name": "Mars", "kind": "artifacts", "config": config}]})).json()["data"]
+            assert group["templates"][0]["config"].items() >= config.items()
             group_id = group["id"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
             assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"

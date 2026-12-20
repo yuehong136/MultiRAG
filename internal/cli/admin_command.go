@@ -1685,19 +1685,8 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 	if decoder.Decode(&result) != nil || result.Data == nil {
 		return result, fmt.Errorf("invalid %s response", key)
 	}
-	if _, found := result.Data["error"]; found {
-		return result, fmt.Errorf("%s requires the enterprise edition", cmd.Type)
-	}
-	if raw, ok := result.Data["_order"]; ok {
-		order, ok := raw.([]any)
-		if !ok {
-			return result, fmt.Errorf("invalid metric order")
-		}
-		for _, name := range order {
-			if _, ok := name.(string); !ok {
-				return result, fmt.Errorf("invalid metric name")
-			}
-		}
+	if err := adminResultError(cmd.Type, result.Data, true); err != nil {
+		return result, err
 	}
 	if raw, ok := result.Data[key]; ok {
 		rows, ok := raw.([]any)
@@ -1710,7 +1699,7 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 				return result, fmt.Errorf("invalid %s row", key)
 			}
 		}
-	} else if key == "rows" || len(result.orderedMetricTable()) == 0 {
+	} else if key == "rows" || len(result.metricTable()) == 0 {
 		return result, fmt.Errorf("missing %s data", key)
 	}
 	result.Duration = resp.Duration
