@@ -14,7 +14,7 @@ import requests
 
 from agent.canvas import Canvas
 from agent.component.agent_with_tools import Agent
-from agent.tools import arxiv, deepl, github, pubmed, searxng, wikipedia
+from agent.tools import arxiv, deepl, github, pubmed, qweather, searxng, wikipedia
 from agent.tools.base import LLMToolPluginCallSession
 from core.utils.redis_conn import REDIS_CONN
 
@@ -291,3 +291,62 @@ def test_searxng_uses_pinned_saved_url_and_raw_data(tool_canvas: Canvas, monkeyp
     params.searxng_url = "http://127.0.0.1"
     assert "blocked" in node.invoke(query="blocked")
     assert get.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "kind,period,endpoint,payload,expected",
+    [
+        ("weather", "now", "weather/now", {"now": {"temp": 10}}, "{'temp': 10}"),
+        ("weather", "3d", "weather/3d", {"daily": [{"temp": 1}, {"temp": 2}]}, "{'temp': 1}\n{'temp': 2}"),
+        ("indices", "now", "indices/1d", {"daily": [{"date": "day", "name": "UV", "category": "low", "text": "fine"}]}, "day\nUV: low, fine"),
+        ("airquality", "now", "air/now", {"now": {"aqi": 1}}, "{'aqi': 1}"),
+    ],
+)
+async def test_qweather_agent_tool_keeps_credentials_out_of_calls(
+    tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str, period: str, endpoint: str, payload: dict[str, Any], expected: str
+) -> None:
+    parent = object.__new__(Agent)
+    parent._canvas = tool_canvas
+    parent._id = "Agent:parent"
+    params = {"web_apikey": "test-credential", "user_type": "paid", "lang": "en", "type": kind, "time_period": period}
+    tool = parent._load_tool_obj({"component_name": "QWeather", "name": "weather", "params": params})
+    meta = tool.get_meta()["function"]
+    assert meta["name"] == "qweather" and list(meta["parameters"]["properties"]) == ["query"]
+    assert tool.get_input_form()["query"]["name"] == "Location"
+    calls: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({"qweather": tool}, partial(Mock()), emit=lambda event, data: calls.append(data))
+    get = Mock(side_effect=[requests.ConnectionError("https://test/?key=test-credential"), _json_response({"code": "200", "location": [{"id": "42"}]}), _json_response({"code": "200", **payload})])
+    monkeypatch.setattr(requests, "get", get)
+    query = {"query": "City &key=other + #"}
+    assert await session.tool_call_async("qweather", query) == "QWeather request failed"
+    assert calls[-1]["status"] == "failed" and calls[-1]["error_code"] == "weather_request_failed"
+    assert await session.tool_call_async("qweather", query) == expected
+    assert calls[-1]["status"] == "completed"
+    assert "test-credential" not in caplog.text + str(calls) + str(meta)
+    assert get.call_args_list[1].kwargs["params"] == {"key": "test-credential", "location": query["query"]}
+    req = get.call_args.kwargs
+    assert req["url"] == "https://api.qweather.com/v7/" + endpoint and req["allow_redirects"] is False
+    assert req["params"] == {"key": "test-credential", "location": "42", "lang": "en", **({"type": "0"} if kind == "indices" else {})}
+    assert tool.output("formalized_content") == expected
+    assert tool.invoke(query="") == "" and tool.output("formalized_content") == ""
+
+
+def test_qweather_validates_parameters_retries_and_cancels(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    params = qweather.QWeatherParam()
+    with pytest.raises(ValueError, match="API key"):
+        params.check()
+    params.web_apikey = "fixture"
+    params.max_retries, params.delay_after_error = 1, 0
+    tool = qweather.QWeather(tool_canvas, "QWeather:test", params)
+
+    def cancel(*args: Any, **kwargs: Any) -> requests.Response:
+        monkeypatch.setattr(tool_canvas, "is_canceled", lambda: True)
+        return _json_response({"code": "200", "location": [{"id": "42"}]})
+
+    get = Mock(side_effect=[requests.Timeout(), _json_response({"code": "404"}), _json_response({"code": "200", "location": [{"id": "42"}]}), _json_response({"code": "555"})])
+    monkeypatch.setattr(requests, "get", get)
+    assert tool.invoke(query="unknown") == "**Error** " + params.error_code["404"] and get.call_count == 2
+    assert tool.invoke(query="bad") == "**Error** QWeather API returned code 555."
+    get.side_effect = cancel
+    assert tool.invoke(query="late") is None and "canceled" in tool.error()
+    assert get.call_count == 5 and tool.output("formalized_content") == ""
