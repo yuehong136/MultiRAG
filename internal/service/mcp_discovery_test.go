@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -162,6 +163,10 @@ func TestMCPDiscoverySQL(t *testing.T) {
 		t.Fatal("failure semantics", results)
 	}
 	id := results[1].ID
+	var template, token string
+	if err := read.QueryRow("SELECT headers->>'Authorization',variables->>'authorization_token' FROM t_ai_mcp_server WHERE id=$1", id).Scan(&template, &token); err != nil || template != "Bearer ${authorization_token}" || token != "secret" {
+		t.Fatal("MCP auth import did not persist template and variable separately", err)
+	}
 	if _, code, err := s.GetMCPServerTools(t.Context(), "s-other", id, 0); err == nil || code != common.CodeForbidden {
 		t.Fatal("foreign discovery permitted")
 	}
@@ -245,4 +250,23 @@ func TestMCPDiscoverySQL(t *testing.T) {
 	}
 	s.fetchMCPTools = originalFetch
 	t.Log("preview read-only; inactive/member/foreign denial; per-entry failure atomicity; serialized duplicate rename; disabled tools and arbitrary JSON variables; rollback and cancellation/revocation independently read back")
+}
+
+func TestMCPImportAuthorizationToken(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   MCPHeaders
+	}{
+		{`"authorization_token":"token"`, MCPHeaders{"Authorization": "Bearer ${authorization_token}"}},
+		{`"authorization_token":"token","headers":{"authorization":"Basic abc"}`, MCPHeaders{"authorization": "Basic abc"}},
+		{`"authorization_token":"token","headers":{"X-Key":"${authorization_token}"}`, MCPHeaders{"X-Key": "${authorization_token}"}},
+		{`"authorization_token":"token","headers":{}`, MCPHeaders{}},
+		{`"authorization_token":"   "`, MCPHeaders{}},
+	} {
+		raw := json.RawMessage(`{"type":"sse","url":"https://example.invalid",` + tc.config + "}")
+		req, vars, err := decodeMCPImport("test", raw, 10)
+		if err != nil || !maps.Equal(req.Headers, tc.want) || req.Variables["authorization_token"] != vars["authorization_token"] || vars["authorization_token"] == nil {
+			t.Fatalf("incorrect import: %v %v", err, req.Headers)
+		}
+	}
 }

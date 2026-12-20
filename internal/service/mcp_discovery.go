@@ -220,8 +220,9 @@ func decodeMCPImport(name string, raw json.RawMessage, timeout float64) (MCPDisc
 	if json.Unmarshal(cfg["type"], &req.ServerType) != nil || json.Unmarshal(cfg["url"], &req.URL) != nil || req.URL == "" || !isValidMCPServerType(req.ServerType) {
 		return req, nil, errors.New("Invalid MCP discovery settings.")
 	}
-	if value, ok := cfg["headers"]; ok {
-		if json.Unmarshal(value, &req.Headers) != nil || req.Headers == nil {
+	headerConfig, headersProvided := cfg["headers"]
+	if headersProvided {
+		if json.Unmarshal(headerConfig, &req.Headers) != nil || req.Headers == nil {
 			return req, nil, errors.New("Invalid MCP headers.")
 		}
 	}
@@ -241,8 +242,10 @@ func decodeMCPImport(name string, raw json.RawMessage, timeout float64) (MCPDisc
 			if !ok {
 				return req, nil, errors.New("Invalid MCP authorization token.")
 			}
-			if _, ok := req.Headers[key]; !ok {
-				req.Headers[key] = text
+			// An explicit header map (including {}) is authoritative. Only
+			// legacy imports without headers need a generated Bearer template.
+			if !headersProvided && strings.TrimSpace(text) != "" {
+				req.Headers["Authorization"] = "Bearer ${authorization_token}"
 			}
 		}
 	}
