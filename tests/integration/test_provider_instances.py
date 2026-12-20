@@ -2343,3 +2343,18 @@ def test_draft_targeted_model_receipts_and_changed_credentials(http: tuple[Any, 
     with Session(engine) as reader:
         row = reader.get(TenantModel, ids[1])
         assert row and row.extra["verify"] == "unknown" and row.model_type == 9 and row.max_tokens == 512 and row.is_tools
+
+
+def test_model_rank_applies_before_paging_and_empty_inventory_is_valid(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    declarations = [{"llm_name": name, "mdl_type": "chat", "rank": rank} for name, rank in (("a", "bad"), ("z", "998"), ("b", True))]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}, {"name": "New API", "llm": []}])
+    with Session(engine) as db, db.begin():
+        for name in ("a", "z", "b", "custom"):
+            register_model(db, tenant_id=owner, provider_name="OpenAI", model_name=name)
+    for route, key in (("/models", "name"), ("/providers/OpenAI/instances/fixture/models", "name"), ("/providers/OpenAI/models", "model_name")):
+        data = client.get("/api/v1" + route, params={"page_size": 2}).json()["data"]
+        assert [(row[key], row["rank"]) for row in data["items"]] == [("z", 998), ("a", 500)]
+    assert client.get("/api/v1/providers/New%20API/models").json()["data"]["items"] == []
+    assert client.post("/api/v1/providers/New%20API/models/discovery", json={}).json()["data"]["items"] == []
+    assert client.get("/api/v1/providers/not-known/models").status_code == 404

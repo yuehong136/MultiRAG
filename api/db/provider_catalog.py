@@ -28,14 +28,21 @@ def public_factories() -> list[dict[str, Any]]:
     return [item for item in settings.FACTORY_LLM_INFOS if item["name"] not in {"siliconflow_intl", "FastEmbed"}]
 
 
+def catalog_rank(value: object) -> int:
+    try:
+        return int(value) if isinstance(value, str) or type(value) is int else 500
+    except ValueError:
+        return 500
+
+
 def provider_order(name: str) -> tuple[int, str]:
     factory: dict[str, Any] = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == name), {})
-    rank = factory.get("rank", 500)
-    try:
-        rank = int(rank) if type(rank) in {str, int} else 500
-    except (TypeError, ValueError, OverflowError):
-        rank = 500
-    return -rank, name
+    return -catalog_rank(factory.get("rank")), name
+
+
+def model_ranks() -> dict[tuple[str, str], int]:
+    """Build once per inventory so regional and custom names cannot borrow another provider's rank."""
+    return {(factory["name"], item["llm_name"]): catalog_rank(item.get("rank")) for factory in settings.FACTORY_LLM_INFOS for item in factory.get("llm", [])}
 
 
 def regional_provider(provider: str, region: str) -> str:

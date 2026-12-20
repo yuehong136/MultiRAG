@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -29,9 +29,10 @@ from api.db.model_contract import (
     ModelID,
     ModelInput,
     ModelPatch,
+    ModelRegistration,
     ProviderInput,
 )
-from api.db.provider_catalog import provider_order, provider_urls, public_factories
+from api.db.provider_catalog import model_ranks, provider_order, provider_urls, public_factories, regional_provider
 from api.db.services import model_provider_service as service
 from api.db.services.image_capabilities import image_capabilities
 from api.db.services.provider_model_resolution import model_records
@@ -92,9 +93,16 @@ def page(items: list[Any], request: Request) -> dict[str, Any]:
     return result({"items": items[start : start + values["page_size"]], "total": len(items), **values})
 
 
-def listed_model(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
+def catalog_page(provider: str, declarations: Sequence[ModelRegistration], request: Request) -> dict[str, Any]:
+    ranks = model_ranks()
+    items = [{**model.model_dump(), "rank": ranks.get((provider, model.model_name), 500)} for model in declarations]
+    return page(sorted(items, key=lambda item: (-item["rank"], item["model_name"])), request)
+
+
+def listed_model(model: TenantModel, instance: TenantModelInstance, provider: TenantModelProvider, *, ranks: dict[tuple[str, str], int]) -> dict[str, Any]:
     """A model as a list shows it; an image generation model also says which parameters its driver takes."""
     item = service.model_projection(model, instance, provider)
+    item["rank"] = ranks.get((provider.provider_name, model.model_name), 500)
     if "image_generation" in item["model_types"]:
         driver = ImageGenerationModel.get(provider.provider_name)
         item["image_generation"] = image_capabilities(driver, model.model_name).describe(driver)
@@ -193,7 +201,8 @@ async def catalog_models(provider_name: str, request: Request, db: AsyncSession 
         if len(regions) > 1:
             raise failure(422, "Duplicate region parameter")
         name = await service.catalog_provider_name(db, user.id, provider_name)
-        return page([model.model_dump() for model in service.public_catalog(name, regions[0] if regions else "")], request)
+        region = regions[0] if regions else ""
+        return catalog_page(regional_provider(name, region), service.public_catalog(name, region), request)
     except ValueError:
         raise failure(422, "Invalid provider region") from None
     except LookupError:
@@ -230,7 +239,7 @@ async def discover_models(
     try:
         name = await service.catalog_provider_name(db, user.id, provider_name)
         await db.rollback()
-        return page([model.model_dump() for model in await service.discover_models(name, body)], request)
+        return catalog_page(regional_provider(name, body.region), await service.discover_models(name, body), request)
     except LookupError:
         raise failure(404, "Provider not found") from None
     except DiscoveryError as error:
@@ -313,8 +322,10 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
     except LookupError:
         raise failure(404, "Instance not found") from None
     if flag(request, "supported"):
-        return page([model.model_dump() for model in service.catalog(_provider.provider_name, service.instance_projection(instance, _provider)["region"])], request)
-    return page([listed_model(*row) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+        region = service.instance_projection(instance, _provider)["region"]
+        return catalog_page(regional_provider(_provider.provider_name, region), service.catalog(_provider.provider_name, region), request)
+    ranks = model_ranks()
+    return page([listed_model(*row, ranks=ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -457,5 +468,6 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     capabilities = request.query_params.getlist("model_type")
     if len(capabilities) > 1 or (capabilities and capabilities[0] not in MODEL_TYPE_BITS):
         raise failure(422, "Invalid model capability")
-    items = [listed_model(*row) for row in await service.models_for_owner(db, user.id)]
+    ranks = model_ranks()
+    items = [listed_model(*row, ranks=ranks) for row in await service.models_for_owner(db, user.id)]
     return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

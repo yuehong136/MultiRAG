@@ -25,7 +25,7 @@ from api.db.model_contract import (
     InstancePatch,
     ModelRegistration,
 )
-from api.db.provider_catalog import provider_order, provider_transport, public_factories, regional_provider
+from api.db.provider_catalog import model_ranks, provider_order, provider_transport, public_factories, regional_provider
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
@@ -138,8 +138,6 @@ async def discover_models(provider_name: str, request: DiscoveryInput) -> list[D
             )
             # Current remote capabilities replace stale static declarations as one unit.
             merged[item.model_name] = item
-    elif not merged:
-        raise ValueError("Model discovery is unavailable for this provider")
     return sorted(merged.values(), key=lambda item: item.model_name)
 
 
@@ -700,7 +698,8 @@ async def provider_capabilities_for_owner(db: AsyncSession, tenant_id: str) -> d
 async def models_for_owner(db: AsyncSession, tenant_id: str) -> list[ModelRecord]:
     query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
     rows = [(row[0], row[1], row[2]) for row in (await db.execute(query)).all()]
-    return sorted(rows, key=lambda item: (provider_order(item[2].provider_name), item[1].instance_name, item[0].model_name, item[0].id))
+    ranks = model_ranks()
+    return sorted(rows, key=lambda item: (provider_order(item[2].provider_name), item[1].instance_name, -ranks.get((item[2].provider_name, item[0].model_name), 500), item[0].model_name, item[0].id))
 
 
 async def instances_for_owner(db: AsyncSession, tenant_id: str) -> list[tuple[TenantModelInstance, TenantModelProvider]]:
