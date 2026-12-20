@@ -124,11 +124,21 @@ def library_card(cut: Cut) -> Json:
 
 
 async def list_projects(db: AsyncSession, actor: Actor) -> Json:
-    """Two owner-scoped reads for the library. No per-tile asset, revision or history reads."""
+    """Two owner-scoped reads for the library. No per-tile queries or full history."""
     projects = await db.scalars(actor.rows(StudioProject).order_by(StudioProject.updated_at.desc(), StudioProject.id).limit(100))
     items: dict[str, Json] = {p.id: {**project_view(p), "branches": []} for p in projects}
     if not items:
         return {"items": []}
+    # A single-image project should show the actual typography and framing once frozen.
+    # Snapshots are private to one revision. Never use the newest snapshot of a different branch.
+    source_id = StudioAsset.origin["revision_id"].as_string()
+    covers = (
+        actor.rows(StudioAsset)
+        .where(StudioAsset.project_id.in_(items.keys()), StudioAsset.origin["kind"].as_string() == "board")
+        .with_only_columns(StudioAsset.project_id, source_id.label("revision_id"), func.min(StudioAsset.id).label("cover_id"))
+        .group_by(StudioAsset.project_id, source_id)
+        .subquery()
+    )
     card = StudioRevision.impact["library"]
     # Already-saved heads are immutable. Only these need a document to derive their missing summary.
     previous = case((card.is_(None), StudioRevision.document))
@@ -136,11 +146,14 @@ async def list_projects(db: AsyncSession, actor: Actor) -> Json:
         actor.rows(StudioBranch)
         .where(StudioBranch.project_id.in_(items.keys()), StudioRevision.tenant_id == actor.tenant_id, StudioRevision.owner_id == actor.owner_id)
         .join(StudioRevision, (StudioRevision.branch_id == StudioBranch.id) & (StudioRevision.number == StudioBranch.head))
-        .with_only_columns(StudioBranch, card, previous)
+        .outerjoin(covers, (covers.c.revision_id == StudioRevision.id) & (covers.c.project_id == StudioBranch.project_id))
+        .with_only_columns(StudioBranch, card, previous, covers.c.cover_id)
         .order_by(StudioBranch.updated_at.desc(), StudioBranch.id)
     )
-    for branch, summary, legacy in await db.execute(heads):
+    for branch, summary, legacy, cover in await db.execute(heads):
         brief = summary or library_card(Cut.model_validate(legacy))
+        if cover and not brief["clips"] and brief["layers"]:
+            brief = {**brief, "cover_id": cover}
         items[branch.project_id]["branches"].append({**branch_view(branch), **brief})
     return {"items": list(items.values())}
 

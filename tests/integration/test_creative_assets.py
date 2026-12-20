@@ -49,6 +49,8 @@ def test_media_is_private(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     tile = s.data("GET", ROOT)["items"][0]["branches"][0]
     assert tile["cover_id"] == image["id"] and tile["layers"] == 2 and tile["frames"] == 0
     proof = s.data("POST", path + "/boards", 201, json={"name": "Hero", "revision_id": rev["id"]}, headers={"Idempotency-Key": key()})
+    assert s.data("GET", ROOT)["items"][0]["branches"][0]["cover_id"] == proof["id"]
+    assert s.data("GET", ROOT, actor="other")["items"] == []
     pixels = s.request("GET", path + "/assets/" + proof["id"] + "/content/original")
     with Image.open(BytesIO(pixels.content)) as result:
         assert result.size == (1280, 720) and result.getpixel((1, 1))[:3] == (255, 0, 0) and result.getpixel((500, 10))[:3] == (33, 52, 86)
@@ -64,6 +66,9 @@ def test_media_is_private(image_http_api: dict[str, Any], monkeypatch: pytest.Mo
     assert s.data("POST", retry, 201, files=req, headers={"Idempotency-Key": key()})["id"] == image["id"]
     assert s.request("GET", dest + "proxy").content.startswith(b"\x89PNG")
     assert s.data("GET", path)["revision"] == rev
+    rev["document"]["board"]["layers"][0]["visible"] = False
+    s.save(path, rev)
+    assert s.data("GET", ROOT)["items"][0]["branches"][0]["cover_id"] is None
 
 
 def test_gallery_copy(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
