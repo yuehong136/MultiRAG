@@ -142,7 +142,7 @@ def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lo
 
 def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *, lock: bool = False) -> list[dict[str, Any]]:
     templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
-    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] not in {"tree", "artifacts"}]
+    return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "artifacts"]
 
 
 @lru_cache(maxsize=1)
@@ -211,17 +211,21 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
             if {row.id for row in await db.scalars(stmt)} != model_ids:
                 raise ValueError("Unknown or unavailable chat model")
         old = {t["id"]: t for t in group.templates or []}
-        by_name = {t["name"]: t["id"] for t in old.values()}
+        previous = list(old)
+        positional = not any(child.id for child in body.templates)
         seen = set()
         children = []
-        for child in body.templates:
+        for position, child in enumerate(body.templates):
             key = child.id
-            # Existing editors can still submit the old builtin ID. Stored children use group-local IDs.
-            if key == "artifacts" and child.kind == "artifacts" and key not in old:
-                key = "wiki"
-            if key and key not in old and key not in {t["id"] for t in builtin_templates()}:
-                raise ValueError("Template does not belong to this group")
-            key = key if key in old else by_name.get(child.name, uuid4().hex)
+            if key and key not in old:
+                # Only the create endpoint accepts a builtin as the seed.
+                if not isinstance(body, GroupCreate) or key not in {"artifacts", *(t["id"] for t in builtin_templates())}:
+                    raise ValueError("Template does not belong to this group")
+                key = None
+            if not key:
+                # Once a client carries IDs, an unbound child is a new item,
+                # even if it takes the position or name of a previous one.
+                key = previous[position] if positional and position < len(previous) else uuid4().hex
             if key in seen:
                 raise ValueError("Duplicate template ID")
             seen.add(key)

@@ -33,22 +33,12 @@ def _templates(tenant: str, groups: list[str]) -> list[dict[str, Any]]:
 class Compiler(ProcessBase):
     component_name = "Compiler"
 
-    def get_input_elements(self) -> dict[str, Any]:
-        # Resolve saved prompt references without constructing an unused chat model.
-        inputs = self.get_input_elements_from_text(self._param.sys_prompt)
-        prompts = self._param.prompts
-        if isinstance(prompts, str):
-            prompts = [{"content": prompts}]
-        for prompt in prompts:
-            inputs.update(self.get_input_elements_from_text(prompt["content"]))
-        return inputs
-
     async def _invoke(self, **kwargs: Any) -> None:
         self._param.check()
         self.set_output("output_format", "chunks")
         raw = kwargs.get("chunks")
         if raw is None:
-            raw = next((item["value"] for item in self.get_input_elements().values() if isinstance(item.get("value"), list)), [])
+            raw = next((value for value in kwargs.values() if isinstance(value, list)), [])
         if not isinstance(raw, list):
             raise ValueError("Compiler requires a list of chunks")
         chunks = deepcopy(raw)
@@ -62,7 +52,7 @@ class Compiler(ProcessBase):
         groups = self._param.compilation_template_group_ids
         templates = await thread_pool_exec(_templates, self._canvas.get_tenant_id(), groups)
         if not templates:
-            self.callback(0.5, "No flow templates. Tree and artifact templates run from document or dataset tasks.")
+            self.callback(0, "No active document templates resolved from the configured groups.")
             return
         language = kwargs.get("language") or self._canvas._language
         chunk_ids = list(dict.fromkeys(chunk["id"] for chunk in chunks if not chunk.get("toc_kwd") and chunk.get("available_int", 1) == 1))

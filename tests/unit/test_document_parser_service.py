@@ -235,3 +235,17 @@ def test_presentation_update_does_not_require_source(monkeypatch: pytest.MonkeyP
     for parser_patch in [{"parser_config": {}}, {"chunk_method": "naive"}, {"pipeline_id": ""}]:
         with pytest.raises(DocumentUpdateError, match="Document source is unavailable"):
             prepare(document(), {**patch, **parser_patch})
+
+
+def test_changed_template_selection_resets_even_zero_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    field = "compilation_template_group_id"
+    doc = document()
+    doc.pipeline_id = "a" * 32
+    doc.parser_config[field] = ["old"]
+    monkeypatch.setattr(service, "resolve_templates", lambda *args, **kwargs: [])
+    plan = prepare(doc, {"parser_config": {field: []}})
+    assert plan.reset and plan.values["pipeline_id"] == ""
+    assert plan.values["parser_config"][field] == []
+    doc.pipeline_id = ""
+    assert not prepare(doc, {"parser_config": {field: ["old"]}}).reset
+    assert prepare(doc, {"chunk_method": "naive", "parser_config": {field: ["new"]}}).reset

@@ -177,7 +177,6 @@ async def synthesize_graph(store: CompilationStore, source: Row, task: Row, temp
 
 
 async def compile_structure(store: CompilationStore, source: Row, task: Row, bundles: dict[str, Any], embedding: Any) -> None:
-    texts = {row["id"]: row["content_with_weight"] for row in source["chunks"]}
     for order, template in enumerate(source["templates"]):
         if template["kind"] == "artifacts":
             continue
@@ -185,7 +184,14 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
         config = template["config"]
         chat = bundles[template["id"]]
         key = template["id"]
+        chunks = source["chunks"]
+        if "pipeline_chunk_ids" in template:
+            indexed = {row["id"]: row for row in chunks}
+            if not indexed.keys() >= set(template["pipeline_chunk_ids"]):
+                raise TaskCanceledException("Pipeline source chunks changed")
+            chunks = [indexed[cid] for cid in template["pipeline_chunk_ids"]]
         if template["kind"] == "tree":
+            texts = {row["id"]: row["content_with_weight"] for row in chunks}
             cfg = config.get("raptor", {})
             raptor = Raptor(cfg.get("max_cluster", 64), chat, embedding, cfg.get("prompt", "Summarize the following:\n{cluster_content}"), cfg.get("max_token", 512), cfg.get("threshold", 0.1))
             vectors = await encode(embedding, list(texts.values()))
@@ -198,12 +204,6 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:
-            chunks = source["chunks"]
-            if "pipeline_chunk_ids" in template:
-                indexed = {row["id"]: row for row in chunks}
-                if not indexed.keys() >= set(template["pipeline_chunk_ids"]):
-                    raise TaskCanceledException("Pipeline source chunks changed")
-                chunks = [indexed[cid] for cid in template["pipeline_chunk_ids"]]
             await run_structure_compile_over_batches(
                 chunks, template, chat, embedding, store.tenant_id, store.kb_id, source["id"], template.get("pipeline_language") or task["language"], lambda: has_canceled(task["id"])
             )

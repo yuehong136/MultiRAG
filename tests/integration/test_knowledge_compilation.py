@@ -85,6 +85,22 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             group_id = group["id"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
             assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"
+            tree = {"kind": "tree", "name": "Root", "config": {"raptor": {}}}
+            new = (await client.post(groups, json={"name": "Trees", "templates": [tree]})).json()["data"]
+            path = f"{groups}/{new['id']}"
+            key = new["templates"][0]["id"]
+            legacy = (await client.put(path, json={"templates": [{**tree, "name": "Renamed"}]})).json()["data"]
+            assert legacy["templates"][0]["id"] == key
+            mixed = [tree, {**tree, "name": "Moved", "id": key}]
+            saved = (await client.put(path, json={"templates": mixed})).json()["data"]
+            first, second = saved["templates"]
+            assert first["id"] != key and second["id"] == key
+            for invalid in (key, "wiki", group["templates"][0]["id"]):
+                rejected = await client.put(path, json={"templates": [{**tree, "id": invalid}, mixed[1]]})
+                assert rejected.json()["code"] != 0
+                assert (await client.get(path)).json()["data"]["templates"] == saved["templates"]
+            assert (await client.put(path, json={"templates": [mixed[1]]})).json()["data"]["templates"] == [second]
+            assert (await client.delete(path)).json()["code"] == 0
             current[0] = uuid4().hex
             assert (await client.get(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).status_code == 404

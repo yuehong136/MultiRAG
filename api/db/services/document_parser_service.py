@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from api.constants import FILE_NAME_LEN_LIMIT
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserTenant
-from api.db.services.compilation_template_group_service import GROUP_FIELD, resolve_templates
+from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids, resolve_templates
 from api.db.services.document_ingest_service import DocumentMutationPlan, Selection, _operate, writable_kb
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_update_effects import prepare_update_effects
@@ -84,7 +84,8 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     source_required = bool({"chunk_method", "pipeline_id", "parser_config"} & provided.keys())
     file_type, filename = _source(db, doc) if source_required else ("", "")
     current_flow = doc.pipeline_id
-    if "pipeline_id" in provided or "chunk_method" in provided:
+    group_changed = False
+    if "pipeline_id" in provided or "chunk_method" in provided or "parser_config" in provided:
         current_flow = resolve_pipeline_id(doc.pipeline_id, getattr(kb, "pipeline_id", None))
     try:
         plan = resolve_parser_mode(
@@ -98,19 +99,23 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
             values["parser_config"] = merge_document_parser_config(doc.parser_config, request.parser_config)
             if GROUP_FIELD in provided["parser_config"]:
                 resolve_templates(db, kb.tenant_id, values["parser_config"], lock=lock)
+                group_changed = compilation_group_ids(doc.parser_config) != compilation_group_ids(values["parser_config"])
+                if group_changed and "pipeline_id" not in provided and "chunk_method" not in provided:
+                    plan = resolve_parser_mode(doc.parser_id, current_flow, pipeline_id="", file_type=file_type, filename=filename)
     except ValueError:
         raise DocumentUpdateError("Document parser selection or configuration is invalid.") from None
     if plan.pipeline_id:
         _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
     if "chunk_method" in provided:
         values["parser_id"] = plan.parser_id
-    if "pipeline_id" in provided or ("chunk_method" in provided and current_flow):
+    if "pipeline_id" in provided or (("chunk_method" in provided or group_changed) and current_flow):
         values["pipeline_id"] = plan.pipeline_id
     if "enabled" in provided:
         values["status"] = str(int(provided["enabled"]))
     metadata = provided.get("meta_fields")
-    effects = prepare_update_effects(db, doc, kb, values, plan.reset_needed, metadata, principal_id, allow_missing_files=not source_required) if lock else {}
-    return DocumentMutationPlan(values, plan.reset_needed, effects)
+    reset = plan.reset_needed or group_changed
+    effects = prepare_update_effects(db, doc, kb, values, reset, metadata, principal_id, allow_missing_files=not source_required) if lock else {}
+    return DocumentMutationPlan(values, reset, effects)
 
 
 def preflight_document_update(db: Session, dataset_id: str, document_id: str, principal_id: str, request: DocumentUpdatePatch) -> Selection:
