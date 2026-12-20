@@ -12,6 +12,7 @@ from api.db.db_models import StudioAsset, StudioBranch, StudioProject, StudioRev
 from api.db.services.artwork_store import digest, now
 from api.db.services.runtime_attachment_service import RuntimeAttachmentService
 from api.media.studio_protocol import Board, Commit, Create, Cut, Edit, Fork, Source, StudioError, impact, uses, validate_sources
+from api.media.studio_sequence import references
 from common.app_config import get_app_config
 
 T = TypeVar("T", bound=_StudioRecord)
@@ -270,7 +271,7 @@ async def commit(db: AsyncSession, actor: Actor, pid: str, bid: str, match: str 
 
 async def locate(db: AsyncSession, actor: Actor, pid: str, asset_id: str) -> Json:
     await actor.assets(db, pid, {asset_id})
-    refs = []
+    refs: list[Json] = []
     heads = (
         actor.rows(StudioBranch)
         .where(StudioBranch.project_id == pid)
@@ -279,6 +280,7 @@ async def locate(db: AsyncSession, actor: Actor, pid: str, asset_id: str) -> Jso
     )
     for branch, data in await db.execute(heads):
         doc = Cut.model_validate(data)
+        refs.extend({"branch_id": branch.id, "title": branch.title, "id": cid, "track": "v1", "start": start} for cid, start in references(doc, asset_id))
         for item in uses(doc):
             if item.get("asset_id") == asset_id:
                 refs.append({"branch_id": branch.id, "title": branch.title, "id": item["id"], "track": item["track"], "start": item.get("start")})

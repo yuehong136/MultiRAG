@@ -4,32 +4,25 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import Field, model_validator
 
-Id = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+from api.media.studio_script import FPS as FPS
+from api.media.studio_script import MAX_FRAMES as MAX_FRAMES
+from api.media.studio_script import TICK, Book, Script
+from api.media.studio_script import Id as Id
+from api.media.studio_script import Name as Name
+from api.media.studio_script import Strict as Strict
+from api.media.studio_script import StudioError as StudioError
+
 Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 Coord = Annotated[int, Field(ge=0, le=1000)]
 Format = Literal["wide", "square", "tall"]
 Fit = Literal["cover", "contain"]
 SIZES = {"wide": (1280, 720), "square": (1080, 1080), "tall": (720, 1280)}
-FPS = 24
-MAX_FRAMES = 60 * 30 * FPS
 Frame = Annotated[int, Field(ge=0, le=MAX_FRAMES)]
 Span = Annotated[int, Field(ge=1, le=MAX_FRAMES)]
 MAX_ITEMS = 2048
-
-
-class StudioError(Exception):
-    def __init__(self, code: str, status: int = 422) -> None:
-        self.code = code
-        self.status = status
-        super().__init__(code)
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, allow_inf_nan=False)
 
 
 class Layer(Strict):
@@ -93,6 +86,7 @@ class Clip(Strict):
     frames: Span
     fit: Fit = "contain"
     locked: bool = False
+    script: Script | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Audio(Strict):
@@ -114,11 +108,22 @@ class Cut(Strict):
     clips: list[Clip] = Field(default_factory=list, max_length=MAX_ITEMS)
     audio: list[Audio] = Field(default_factory=list, max_length=512)
 
+    book: Book | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    def voices(self) -> set[str]:
+        return {line.voice.asset_id for c in self.clips if c.script for line in c.script.lines if line.voice}
+
     def duration(self) -> int:
         return max([sum(c.frames for c in self.clips), *(a.start + a.frames for a in self.audio)])
 
     def media(self) -> set[str]:
-        return {t.asset_id for s in self.shots for t in s.takes} | {c.asset_id for c in self.audio} | {l.asset_id for l in self.board.layers if l.asset_id}
+        return (
+            self.voices()
+            | (self.book.pictures() if self.book else set())
+            | {t.asset_id for s in self.shots for t in s.takes}
+            | {c.asset_id for c in self.audio}
+            | {l.asset_id for l in self.board.layers if l.asset_id}
+        )
 
     def selected(self) -> dict[str, str]:
         return {t.id: t.asset_id for s in self.shots for t in s.takes}
@@ -128,6 +133,7 @@ class Cut(Strict):
         ids = [s.id for s in self.shots] + [a.id for a in self.audio] + [c.id for c in self.clips] + [layer.id for layer in self.board.layers]
         takes = {s.id: {t.id for t in s.takes} for s in self.shots}
         ids.extend(t.id for s in self.shots for t in s.takes)
+        validate_script(self, ids)
         if len(set(ids)) != len(ids) or len(ids) > 10000:
             raise ValueError("duplicate or excessive objects")
         for c in self.clips:
@@ -202,9 +208,62 @@ class Source:
     sound: bool
 
 
+def validate_script(doc: Cut, ids: list[str]) -> None:
+    book = doc.book or Book()
+    scenes = {s.id: ep.id for ep in book.episodes for s in ep.scenes}
+    versions = {r.id: {v.id for v in r.versions} for r in book.roles}
+    ids.extend(ep.id for ep in book.episodes)
+    ids.extend(s.id for ep in book.episodes for s in ep.scenes)
+    ids.extend(r.id for r in book.roles)
+    ids.extend(v.id for r in book.roles for v in r.versions)
+    ids.extend(cam.id for cam in book.cameras)
+    seen: set[str] = set()
+    last: set[str] = set()
+    for clip in doc.clips:
+        script = clip.script
+        this: set[str] = set()
+        if script:
+            if script.scene_id:
+                if script.scene_id not in scenes:
+                    raise ValueError("unknown scene")
+                this = {script.scene_id, scenes[script.scene_id]}
+            if any(p.version_id not in versions.get(p.role_id, set()) for p in script.pins):
+                raise ValueError("invalid binding")
+            if script.lines and script.lines[-1].end > clip.frames * TICK:
+                raise ValueError("dialogue outside clip")
+            ids.extend(line.id for line in script.lines)
+        # A sequence has exactly one in and one out. No ambiguous scene edits.
+        if (this - last) & seen:
+            raise ValueError("discontinuous sequence")
+        seen.update(this)
+        last = this
+
+
+def protect_looks(previous: Cut, proposal: Cut) -> None:
+    """An existing pin must never silently resolve to a different spec."""
+    old = {v.id: (r.id, r.kind, v) for r in (previous.book or Book()).roles for v in r.versions}
+    for role in (proposal.book or Book()).roles:
+        for v in role.versions:
+            if v.id in old and old[v.id] != (role.id, role.kind, v):
+                raise StudioError("look_changed", 409)
+
+
+def validate_script_media(doc: Cut, sources: dict[str, Source]) -> None:
+    if doc.book and any(sources[key].kind != "image" for key in doc.book.pictures()):
+        raise StudioError("invalid_source")
+    for clip in doc.clips:
+        for line in clip.script.lines if clip.script else ():
+            voice = line.voice
+            if voice:
+                src = sources[voice.asset_id]
+                if not src.sound or voice.in_sample + voice.samples > src.frames * TICK:
+                    raise StudioError("invalid_sound")
+
+
 def validate_sources(doc: Cut, sources: dict[str, Source]) -> None:
     if not doc.media() <= sources.keys():
         raise StudioError("source_missing", 404)
+    validate_script_media(doc, sources)
     selected = doc.selected()
     if any(sources[k].kind == "audio" for k in selected.values()) or any(l.asset_id and sources[l.asset_id].kind != "image" for l in doc.board.layers):
         raise StudioError("invalid_source")
@@ -233,6 +292,7 @@ def uses(doc: Cut) -> list[dict[str, Any]]:
 
 def impact(previous: Cut, proposal: Cut) -> dict[str, Any]:
     """Compare *resolved* placements. Moving a locked shot via an earlier ripple also fails."""
+    protect_looks(previous, proposal)
     old_takes = previous.selected()
     new_takes = proposal.selected()
     if any(old_takes[t] != new_takes[t] for t in old_takes.keys() & new_takes.keys()):
@@ -268,4 +328,13 @@ def impact(previous: Cut, proposal: Cut) -> dict[str, Any]:
                 "frames": item.get("frames"),
             }
         )
-    return {"placements": result, "duration": proposal.duration(), "previous_duration": previous.duration(), "board": previous.board != proposal.board, "shots": previous.shots != proposal.shots}
+    from api.media.studio_sequence import changes
+
+    return {
+        **changes(previous, proposal),
+        "placements": result,
+        "duration": proposal.duration(),
+        "previous_duration": previous.duration(),
+        "board": previous.board != proposal.board,
+        "shots": previous.shots != proposal.shots,
+    }
