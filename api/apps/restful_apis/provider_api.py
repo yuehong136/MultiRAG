@@ -39,6 +39,7 @@ from api.db.services.provider_model_resolution import model_records
 from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
+from common.constants import canonical_model_type
 from core.llm import ImageGenerationModel
 
 
@@ -152,6 +153,11 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
 
 @router.get("/providers")
 async def providers(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+    configured = set(
+        await db.scalars(
+            select(TenantModelProvider.provider_name).join(TenantModelInstance, TenantModelInstance.provider_id == TenantModelProvider.id).where(TenantModelProvider.tenant_id == user.id).distinct()
+        )
+    )
     if flag(request, "available"):
         items = [
             {
@@ -178,6 +184,8 @@ async def providers(request: Request, db: AsyncSession = Depends(get_async_db), 
                     **({"url": provider_urls(row.provider_name)} if provider_urls(row.provider_name) else {}),
                 }
             )
+    for item in items:
+        item["has_instance"] = item["name"] in configured
     return page(sorted(items, key=lambda item: provider_order(item["name"])), request)
 
 
@@ -478,7 +486,7 @@ async def set_default(body: DefaultModelInput, db: AsyncSession = Depends(get_as
 @router.get("/models")
 async def models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     active = flag(request, "active")
-    capabilities = request.query_params.getlist("model_type")
+    capabilities = [canonical_model_type(kind) for kind in request.query_params.getlist("model_type")]
     if len(capabilities) > 1 or (capabilities and capabilities[0] not in MODEL_TYPE_BITS):
         raise failure(422, "Invalid model capability")
     owners = request.query_params.getlist("owner_tenant_id")

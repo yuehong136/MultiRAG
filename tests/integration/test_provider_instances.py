@@ -2514,3 +2514,29 @@ def test_compilation_templates_follow_registered_defaults_without_overwriting_ex
     invalid = {"templates": [{"name": "Invalid", "kind": "artifacts", "config": {"llm_id": uuid4().hex}}]}
     assert client.put(path, json=invalid).json()["code"] != 0
     assert client.get(path).json()["data"] == after
+
+
+def test_instance_inventory_aliases_atomic_replace_and_secret_retention(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    path = "/api/v1/providers/OpenAI/instances"
+    assert client.put("/api/v1/providers", json={"provider_name": "OpenAI"}).status_code == 200
+    assert not client.get("/api/v1/providers").json()["data"]["items"][0]["has_instance"]
+    first = {"model_name": "probe", "model_type": ["vision", "asr"], "max_tokens": 2048, "extra": {"thinking": True}}
+    second = {"model_name": "old", "model_type": ["chat"], "max_tokens": 1}
+    response = client.post(path, json={"instance_name": "test", "api_key": "private-test-key", "model_info": [first, second]})
+    assert response.status_code == 200 and "private-test-key" not in response.text, response.text
+    assert client.get("/api/v1/providers").json()["data"]["items"][0]["has_instance"]
+    identifier = client.get("/api/v1/models?model_type=vision").json()["data"]["items"][0]["id"]
+    assert client.get("/api/v1/models?model_type=asr").json()["data"]["items"][0]["id"] == identifier
+    assert client.patch("/api/v1/models/default", json={"model_type": "vision", "model_id": identifier}).status_code == 200
+    path += "/test"
+    assert client.put(path, json={"api_key": "", "model_info": [{**first, "max_tokens": 4096}]}).status_code == 200
+    assert client.put(path, json={"api_key": "other", "model_info": [second], "verify": False}).status_code == 409
+    assert client.put(path, json={"model_info": [{**first, "model_type": ["vision", "image2text"]}]}).status_code == 422
+    with Session(engine) as db:
+        model = db.scalars(select(TenantModel)).one()
+        assert model.id == identifier and model.model_type == 12 and model.extra["max_tokens"] == 4096
+        assert model.extra["thinking"] and model.extra["verify"] == "success"
+        assert db.scalars(select(TenantModelInstance)).one().api_key == "private-test-key"
+        assert get_tenant_default_model_by_type(db, owner, "vision")["mdl_type"] == "image2text"
+        assert get_model_config_by_id(db, identifier, tenant_id=owner, model_type="asr")["mdl_type"] == "speech2text"

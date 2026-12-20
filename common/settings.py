@@ -224,6 +224,8 @@ _LAZY: dict[str, Callable[[], Any]] = {
     "EMBEDDING_CFG": lambda: _resolved_cfg("embedding_model"),
     "RERANK_CFG": lambda: _resolved_cfg("rerank_model"),
     "ASR_CFG": lambda: _resolved_cfg("asr_model"),
+    "VISION_CFG": lambda: _resolved_cfg("vision_model"),
+    "VISION_MDL": lambda: _resolved_cfg("vision_model")["model"],
     "IMAGE2TEXT_CFG": lambda: _resolved_cfg("image2text_model"),
     "CHAT_MDL": lambda: _resolved_cfg("chat_model")["model"],
     "EMBEDDING_MDL": _embedding_mdl,

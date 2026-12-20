@@ -22,6 +22,7 @@ from api.db.model_contract import (
     DiscoveredModel,
     DiscoveryInput,
     InstanceInput,
+    InstanceModelInput,
     InstanceModelTypesInput,
     InstancePatch,
     ModelRegistration,
@@ -31,7 +32,7 @@ from api.db.services.model_deletion_policy import ModelReference, collect_blocki
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
 from common import settings
-from common.constants import StatusEnum
+from common.constants import StatusEnum, canonical_model_type
 from common.video_protocol import VIDEO_MODELS
 
 
@@ -56,7 +57,8 @@ def catalog_entries(provider_name: str, region: str = "") -> list[tuple[ModelReg
     for item in factory.get("llm", []):
         raw_types = item.get("mdl_type", item.get("model_type"))
         capabilities = list(raw_types) if isinstance(raw_types, list) else [raw_types]
-        if "IMAGE2TEXT" in {tag.strip().upper() for tag in item.get("tags", "").split(",")} and "image2text" not in capabilities:
+        capabilities = [canonical_model_type(value) if isinstance(value, str) else value for value in capabilities]
+        if {"IMAGE2TEXT", "VISION"} & {tag.strip().upper() for tag in item.get("tags", "").split(",")} and "image2text" not in capabilities:
             capabilities.append("image2text")
         features = item.get("features")
         if features is not None and (not isinstance(features, list) or any(value not in {"is_tools", "thinking"} for value in features)):
@@ -339,6 +341,10 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
         raise LookupError("Provider not found")
     validate_key(provider_name, request.api_key)
     provider_transport(provider_name, request.api_key, request.base_url, request.region)
+    if isinstance(request, InstanceInput) and request.model_info is not None:
+        for entry in request.model_info:
+            validate_video_model(provider_name, entry.model_name, entry.model_type)
+        return [entry.registration() for entry in request.model_info]
     models = catalog(provider_name, request.region)
     if request.model_ids is not None:
         available = {model.model_name for model in models}
@@ -392,7 +398,7 @@ async def _verify_registration(
     from api.db.services.provider_verification import verify_model
 
     probe = models[0]
-    if request.model_ids is None and request.custom_model is None and not request.custom_models:
+    if request.model_ids is None and request.custom_model is None and not request.custom_models and not (isinstance(request, InstanceInput) and request.model_info):
         target = regional_provider(provider_name, request.region)
         factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
         preferred = factory.get("default_probe_model")
@@ -643,14 +649,67 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     )
     db.add(instance)
     await db.flush()
+    extras = {item.model_name: dict(item.extra) for item in request.model_info or []}
     for model in models:
-        await add_model(db, tenant_id, provider.id, instance.id, model, verified=verification.get("verified") is True and verification.get("model_name") == model.model_name)
+        await add_model(
+            db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verification.get("verified") is True and verification.get("model_name") == model.model_name
+        )
     return instance_projection(instance, provider)
 
 
+async def _replace_model_inventory(db: AsyncSession, tenant_id: str, provider: TenantModelProvider, instance: TenantModelInstance, entries: list[InstanceModelInput], verified: str | None) -> None:
+    rows = await db.scalars(select(TenantModel).where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id).order_by(TenantModel.id).with_for_update())
+    existing = {model.model_name: model for model in rows}
+    for entry in entries:
+        model = existing.pop(entry.model_name, None)
+        if model is None:
+            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=entry.model_name == verified)
+            continue
+        mask = sum(MODEL_TYPE_BITS[kind] for kind in entry.model_type)
+        if model.model_type & ~mask:
+            await require_unreferenced(db, [(model, instance, provider)])
+        if mask != model.model_type:
+            model.model_type = mask
+            model.extra = {**model.extra, "verify": "unknown"}
+        model.extra = {**model.extra, **entry.extra, "max_tokens": entry.max_tokens}
+        if entry.model_name == verified:
+            model.extra = {**model.extra, "verify": "success"}
+    await delete_models(db, [(model, instance, provider) for model in existing.values()])
+
+
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
+    verified = None
+    snapshot = None
+    if request.model_info:
+        provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+        for item in request.model_info:
+            validate_video_model(provider.provider_name, item.model_name, item.model_type)
+        if request.verify:
+            from api.db.services.provider_verification import verify_model
+
+            if request.clear_api_key or (request.base_url is not None and request.base_url != instance.base_url and not request.api_key and instance.api_key):
+                raise ValueError("Supply credentials to verify a changed endpoint")
+            snapshot = (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status)
+            name = provider.provider_name
+            key, base, _ = provider_transport(
+                name,
+                request.api_key or instance.api_key,
+                request.base_url if request.base_url is not None else instance.base_url,
+                request.region if request.region is not None else instance.region,
+                stored=not bool(request.api_key),
+            )
+            probe = request.model_info[0].registration()
+            if db.new or db.dirty or db.deleted:
+                raise ValueError("Connection verification requires a clean transaction")
+            await db.rollback()
+            result = await verify_model(name, key, base, probe)
+            if result.get("verified") is not True or result.get("model_name") != probe.model_name:
+                raise ValueError("Model verification failed")
+            verified = probe.model_name
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
+    if snapshot is not None and snapshot != (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status):
+        raise ModelConflict("Instance changed during verification")
     previous = (instance.api_key, instance.base_url, instance.region)
     if request.instance_name is not None and request.instance_name != instance.instance_name:
         await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
@@ -684,6 +743,9 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
             if "verify" in model.extra:
                 model.extra = {**model.extra, "verify": "unknown"}
     await db.flush()
+    if request.model_info is not None:
+        await _replace_model_inventory(db, tenant_id, provider, instance, request.model_info, verified)
+        await db.flush()
     return instance_projection(instance, provider)
 
 

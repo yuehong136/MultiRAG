@@ -22,16 +22,29 @@ class ActiveEnum(Enum):
     INACTIVE = False
 
 
+def canonical_model_type(value: str) -> str:
+    """Keep persisted capability names and accept upstream ASR and vision selectors."""
+    return {"asr": "speech2text", "vision": "image2text"}.get(value, value)
+
+
 class LLMType(StrEnum):
     CHAT = "chat"
     EMBEDDING = "embedding"
     SPEECH2TEXT = "speech2text"
     IMAGE2TEXT = "image2text"
+    ASR = SPEECH2TEXT
+    VISION = IMAGE2TEXT
     RERANK = "rerank"
     TTS = "tts"
     OCR = "ocr"
     IMAGE_GENERATION = "image_generation"
     VIDEO_GENERATION = "video_generation"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "LLMType | None":
+        if isinstance(value, str) and (kind := canonical_model_type(value)) != value:
+            return cls(kind)
+        return None
 
 
 class TaskStatus(StrEnum):

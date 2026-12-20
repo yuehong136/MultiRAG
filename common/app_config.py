@@ -741,6 +741,8 @@ class UserDefaultLLMConfig(_Section):
         entry 自带字段优先，缺失回退 user_default_llm 顶层兜底；
         name 无 '@' 且能确定 factory 时拼接为 'name@factory'。
         """
+        if kind in {"image2text_model", "vision_model"}:
+            kind = "vision_model" if "vision_model" in self.default_models else "image2text_model"
         entry = _parse_model_entry(self.default_models.get(kind, ""))
         name = (entry.get("name") or "").strip()
         m_factory = entry.get("factory") or self.factory or ""

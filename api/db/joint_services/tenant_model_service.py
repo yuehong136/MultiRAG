@@ -13,7 +13,7 @@ from api.db.services.provider_model_resolution import model_config, model_for_id
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService
 from common import settings
-from common.constants import LLMType
+from common.constants import LLMType, canonical_model_type
 
 
 def get_ocr_model_reference(db: Session, tenant_id: str, provider_name: str) -> str | None:
@@ -117,7 +117,7 @@ def get_tenant_default_model_by_type(
     if not tenant:
         raise LookupError("Tenant not found")
 
-    model_type_val = model_type if isinstance(model_type, str) else model_type.value
+    model_type_val = canonical_model_type(model_type if isinstance(model_type, str) else model_type.value)
     field = DEFAULT_MODEL_FIELDS.get(model_type_val)
     if field is None:
         raise ValueError(f"Unknown model type {model_type_val}")

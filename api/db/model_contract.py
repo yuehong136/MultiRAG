@@ -4,12 +4,19 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+
+from common.constants import canonical_model_type
+
+
+def _capability(value: object) -> object:
+    return canonical_model_type(value) if isinstance(value, str) else value
+
 
 # Generation models are chosen per call and have no tenant default.
-DefaultModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"]
+DefaultModelType = Annotated[Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr"], BeforeValidator(_capability)]
 # ``image_generation`` is the name LiteLLM's cost map (``mode``) and OpenAI's hosted tool use for these models.
-ModelType = Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr", "image_generation", "video_generation"]
+ModelType = Annotated[Literal["chat", "embedding", "rerank", "image2text", "speech2text", "tts", "ocr", "image_generation", "video_generation"], BeforeValidator(_capability)]
 ModelStatus = Literal["active", "inactive"]
 ModelID = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
 # The first seven are RAGFlow's capability bits. RAGFlow's Go implementation has since taken 128 (decision) and
@@ -97,11 +104,40 @@ def validate_instance_name(value: str) -> str:
 InstanceName = Annotated[StrictStr, Field(min_length=1, max_length=128), AfterValidator(validate_instance_name)]
 
 
+class InstanceModelInput(ModelInput):
+    model_name: StrictStr = Field(min_length=1, max_length=128)
+    model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
+    max_tokens: StrictInt = Field(ge=0, le=2147483647)
+    extra: dict[Literal["is_tools", "thinking"], StrictBool] = Field(default_factory=dict)
+
+    def registration(self) -> ModelRegistration:
+        return ModelRegistration(model_name=self.model_name, model_types=self.model_type, max_tokens=self.max_tokens, is_tools=self.extra.get("is_tools", False))
+
+
+def _validate_inventory(models: list[InstanceModelInput] | None) -> None:
+    if models is None:
+        return
+    names = {item.registration().model_name for item in models}
+    if len(names) != len(models):
+        raise ValueError("Duplicate instance model")
+
+
 class InstanceInput(ConnectionCandidate):
+    model_info: list[InstanceModelInput] | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def exclusive_inventory(self) -> "InstanceInput":
+        if self.model_info is not None and (self.model_ids is not None or self.custom_model or self.custom_models):
+            raise ValueError("Use only one inventory format")
+        _validate_inventory(self.model_info)
+        return self
+
     instance_name: InstanceName
 
 
 class InstancePatch(ModelInput):
+    model_info: list[InstanceModelInput] | None = Field(default=None, max_length=100)
+    verify: StrictBool = True
     instance_name: InstanceName | None = None
     api_key: StrictStr | None = Field(default=None, repr=False)
     clear_api_key: StrictBool = False
@@ -111,7 +147,8 @@ class InstancePatch(ModelInput):
 
     @model_validator(mode="after")
     def valid_patch(self) -> "InstancePatch":
-        if not self.model_fields_set:
+        _validate_inventory(self.model_info)
+        if not self.model_fields_set - {"verify"}:
             raise ValueError("At least one field is required")
         if self.clear_api_key and self.api_key:
             raise ValueError("Cannot replace and clear the API key together")
@@ -120,16 +157,6 @@ class InstancePatch(ModelInput):
         if self.base_url is not None:
             ConnectionCandidate.valid_url(self.base_url)
         return self
-
-
-class InstanceModelInput(ModelInput):
-    model_name: StrictStr = Field(min_length=1, max_length=128)
-    model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
-    max_tokens: StrictInt = Field(ge=0, le=2147483647)
-    extra: dict[Literal["is_tools", "thinking"], StrictBool] = Field(default_factory=dict)
-
-    def registration(self) -> ModelRegistration:
-        return ModelRegistration(model_name=self.model_name, model_types=self.model_type, max_tokens=self.max_tokens, is_tools=self.extra.get("is_tools", False))
 
 
 class InstanceModelTypesInput(ModelInput):

@@ -10,6 +10,7 @@ from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvid
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.provider_catalog import regional_provider
 from common import settings
+from common.constants import canonical_model_type
 
 
 def _lookup_factory_llm_info(provider_name: str, pure_model_name: str, extra_fields: dict[str, Any]) -> dict[str, Any] | None:
@@ -57,6 +58,7 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
         if len(types) != 1:
             raise LookupError("Model capability is required for a model with multiple capabilities")
         capability = types[0]
+    capability = canonical_model_type(capability)
     if not model.model_type & MODEL_TYPE_BITS.get(capability, 0):
         raise LookupError("Model does not support the requested capability")
     if "max_tokens" in model.extra:
