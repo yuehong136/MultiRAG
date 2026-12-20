@@ -138,6 +138,7 @@ func (e *Ingestor) executeTask(taskCtx *TaskContext) {
 		return
 	}
 	ctx = component.WithTaskDocument(ctx, task.UserID, task.DatasetID, task.DocumentID, service.ResolveIngestionModel, service.EmbedIngestionChunks)
+	ctx = component.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 	_, err = pl.Run(ctx, map[string]any{"doc_id": task.DocumentID})
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		e.finishTask(taskCtx, common.IngestionTaskStopped, nil)

@@ -10,7 +10,6 @@ import (
 
 	modelModule "multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/schema"
-	"multirag/internal/service"
 	"multirag/internal/utility"
 )
 
@@ -24,7 +23,7 @@ type pdfVisionPage struct {
 var (
 	pdfVisionPromptLoader  = loadPDFVisionPrompt
 	pdfVisionPageRenderer  = defaultRenderPDFVisionPages
-	pdfVisionModelResolver = service.ResolveIngestionPDFModel
+	pdfVisionModelResolver = resolvePDFVisionModel
 	pdfVisionChatInvoker   = defaultPDFVisionChatInvoker
 )
 
@@ -32,6 +31,23 @@ var (
 	pdfVisionPromptCache   = make(map[string]string)
 	pdfVisionPromptCacheMu sync.RWMutex
 )
+
+type pdfVisionResolverKey struct{}
+type pdfVisionResolver func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error)
+
+// WithPDFVisionModelResolver injects the tenant-aware binding at the worker
+// boundary. A pipeline without this binding cannot select a provider itself.
+func WithPDFVisionModelResolver(ctx context.Context, resolve pdfVisionResolver) context.Context {
+	return context.WithValue(ctx, pdfVisionResolverKey{}, resolve)
+}
+
+func resolvePDFVisionModel(ctx context.Context, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	resolve, _ := ctx.Value(pdfVisionResolverKey{}).(pdfVisionResolver)
+	if resolve == nil {
+		return nil, "", nil, fmt.Errorf("missing tenant PDF vision model resolver")
+	}
+	return resolve(ctx, tenantID, modelID)
+}
 
 func maybeDispatchPDFVision(
 	ctx context.Context,
