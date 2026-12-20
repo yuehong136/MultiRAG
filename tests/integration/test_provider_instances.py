@@ -2472,3 +2472,45 @@ def test_openai_provider_all_probe_transports_keep_proxy_and_version(http: tuple
     assert len(seen) == 2 * len(routes)
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(TenantModel)) == 0
+
+
+def test_compilation_templates_follow_registered_defaults_without_overwriting_explicit_ids(http: tuple[Any, ...]) -> None:
+    from api.apps.restful_apis import compilation_template_api
+    from api.db.db_models import CompilationTemplateGroup
+
+    client, owner, engine, _module = http
+    client.app.include_router(compilation_template_api.router, prefix="/api/v1")
+    client.app.dependency_overrides[compilation_template_api.async_current_tenant_id] = lambda: owner
+    create(client, "first")
+    create(client, "second")
+    rows = client.get("/api/v1/models").json()["data"]["items"]
+    ids = {model["instance_name"]: model["id"] for model in rows if model["name"] == "catalog-chat"}
+    url = "/api/v1/models/default"
+    assert client.patch(url, json={"model_type": "chat", "model_id": ids["second"]}).status_code == 200
+    with Session(engine) as db:
+        db.execute(update(Tenant).where(Tenant.id == owner).values(llm_id="stale-name"))
+        db.commit()
+    builtins = client.get("/api/v1/compilation_templates/builtins").json()["data"]
+    assert builtins and {template["config"]["llm_id"] for template in builtins} == {ids["second"]}
+    groups = "/api/v1/compilation_template_groups"
+    body = {
+        "name": "Defaults",
+        "templates": [
+            {"name": "Inherited", "kind": "tree", "config": {}},
+            {"name": "Pinned", "kind": "mind_map", "config": {"llm_id": ids["first"]}},
+        ],
+    }
+    saved = client.post(groups, json=body)
+    assert saved.status_code == 200 and saved.json()["code"] == 0, saved.text
+    group = saved.json()["data"]
+    assert [template["config"]["llm_id"] for template in group["templates"]] == [ids["second"], ids["first"]]
+    with Session(engine) as db:
+        stored = db.get(CompilationTemplateGroup, group["id"])
+        assert stored is not None and not stored.templates[0]["config"].get("llm_id") and stored.templates[1]["config"]["llm_id"] == ids["first"]
+    assert client.patch(url, json={"model_type": "chat"}).status_code == 200
+    path = f"{groups}/{group['id']}"
+    after = client.get(path).json()["data"]
+    assert [template["config"]["llm_id"] for template in after["templates"]] == ["", ids["first"]]
+    invalid = {"templates": [{"name": "Invalid", "kind": "artifacts", "config": {"llm_id": uuid4().hex}}]}
+    assert client.put(path, json=invalid).json()["code"] != 0
+    assert client.get(path).json()["data"] == after
